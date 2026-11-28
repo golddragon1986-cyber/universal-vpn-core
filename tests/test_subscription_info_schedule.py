@@ -1,6 +1,7 @@
 """Subscription metadata refreshes only while one of its nodes is enabled."""
 
 import sys
+import threading
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,16 +23,6 @@ class StopOnce:
         self.stopped = True
 
 
-class FakeQueue:
-    def __init__(self):
-        self.stop = StopOnce()
-        self.jobs = []
-
-    def submit(self, label, payload):
-        self.jobs.append((label, payload))
-        return len(self.jobs)
-
-
 class SubscriptionInfoScheduleTests(unittest.TestCase):
     def db(self, enabled=True, updated=None):
         sub = {"name": "test", "automation": {"enabled": False}}
@@ -42,21 +33,49 @@ class SubscriptionInfoScheduleTests(unittest.TestCase):
                            "balance": enabled}], "balance_overrides": {}}
 
     def run_watch(self, db):
-        queue = FakeQueue()
-        with patch.object(automation.manager, "read", return_value=db):
-            automation.watch(queue)
-        return queue.jobs
+        lock = threading.Lock()
+        with patch.object(automation.manager, "read", return_value=db), \
+             patch.object(automation.subscriptions, "refresh_info") as refresh:
+            automation.watch_info(StopOnce(), lock)
+        return refresh.call_args_list, lock
 
-    def test_enabled_node_schedules_metadata_without_balance_automation(self):
-        jobs = self.run_watch(self.db())
-        self.assertEqual(len(jobs), 1)
-        self.assertIn("action=subscription_info_refresh", jobs[0][1]["body"])
-        self.assertIn("subscription=subscription-id", jobs[0][1]["body"])
+    def test_enabled_node_polls_outside_configuration_queue(self):
+        calls, lock = self.run_watch(self.db())
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0].args, ("subscription-id",))
+        self.assertEqual(calls[0].kwargs, {"automatic": True, "commit_lock": lock})
+
+    def test_metadata_fetch_does_not_hold_either_mutation_lock(self):
+        metadata = {"url": "https://example.test/feed", "profile": "standard"}
+        db = {"subscriptions": {"id": metadata}}
+        lock = threading.Lock()
+
+        def fetch(_url, _profile):
+            self.assertFalse(lock.locked())
+            # Another thread must be able to acquire the configuration lock.
+            result = []
+            def try_lock():
+                acquired = automation.clients.LOCK.acquire(blocking=False)
+                result.append(acquired)
+                if acquired:
+                    automation.clients.LOCK.release()
+            worker = threading.Thread(target=try_lock)
+            worker.start()
+            worker.join()
+            self.assertEqual(result, [True])
+            return [], {"total": 100}
+
+        with patch.object(automation.manager, "read", return_value=db), \
+             patch.object(automation.manager, "put") as put, \
+             patch.object(automation.subscriptions, "fetch", side_effect=fetch):
+            automation.subscriptions.refresh_info("id", automatic=True, commit_lock=lock)
+        put.assert_called_once()
+        self.assertEqual(metadata["usage"], {"total": 100})
 
     def test_disabled_or_recent_subscription_is_skipped(self):
-        self.assertEqual(self.run_watch(self.db(enabled=False)), [])
+        self.assertEqual(self.run_watch(self.db(enabled=False))[0], [])
         recent = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-        self.assertEqual(self.run_watch(self.db(updated=recent)), [])
+        self.assertEqual(self.run_watch(self.db(updated=recent))[0], [])
 
     def test_manual_override_controls_eligibility(self):
         db = self.db(enabled=True)
@@ -68,7 +87,7 @@ class SubscriptionInfoScheduleTests(unittest.TestCase):
     def test_zero_interval_disables_metadata_requests(self):
         db = self.db()
         db["subscriptions"]["subscription-id"]["usage_interval"] = 0
-        self.assertEqual(self.run_watch(db), [])
+        self.assertEqual(self.run_watch(db)[0], [])
 
     def test_custom_interval_controls_when_metadata_is_due(self):
         now = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)

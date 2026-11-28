@@ -6,7 +6,6 @@ import json
 import time
 from datetime import datetime, timezone
 from urllib.request import urlopen
-from urllib.parse import urlencode
 
 import proxy_manager as manager
 import vpn_clients as clients
@@ -145,7 +144,6 @@ def check(pool, settings, nodes, state):
 
 def watch(queue):
     states = {}
-    info_states = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         while not queue.stop.is_set():
             try:
@@ -153,26 +151,8 @@ def watch(queue):
                 configured = db.get("subscriptions", {})
                 states = {sid: state for sid, state in states.items()
                           if configured.get(sid, {}).get("automation", {}).get("enabled")}
-                info_states = {sid: state for sid, state in info_states.items() if sid in configured}
                 for sid in configured:
                     sub, settings, nodes = snapshot(db, sid)
-                    info_interval = subscriptions.usage_interval(sub) * 60
-                    if info_interval and has_enabled_node(db, nodes):
-                        info = info_states.setdefault(sid, {})
-                        if job := info.get("job"):
-                            with queue.db() as conn:
-                                row = conn.execute("SELECT status FROM jobs WHERE id=?", (job,)).fetchone()
-                            busy = bool(row and row["status"] in ("queued", "running"))
-                            if not busy:
-                                info.pop("job", None)
-                        else:
-                            busy = False
-                        now = time.monotonic()
-                        if not busy and now - info.get("last_try", float("-inf")) >= info_interval and info_due(sub):
-                            info["last_try"] = now
-                            info["job"] = queue.submit("Обновление данных подписки",
-                                {"path": "/action", "body": urlencode({
-                                    "action": "subscription_info_refresh", "subscription": sid, "automatic": "1"})})
                     if not settings.get("enabled"):
                         continue
                     state = states.setdefault(sid, {})
@@ -201,3 +181,30 @@ def watch(queue):
             except Exception as error:
                 print("Subscription automation:", type(error).__name__, flush=True)
             queue.stop.wait(CHECK_INTERVAL)
+
+
+def watch_info(stop, mutation_lock):
+    """Poll provider metadata independently of queued configuration actions."""
+    last_attempt = {}
+    while not stop.is_set():
+        try:
+            db = manager.read()
+            configured = db.get("subscriptions", {})
+            last_attempt = {sid: stamp for sid, stamp in last_attempt.items() if sid in configured}
+            for sid in configured:
+                if stop.is_set():
+                    break
+                sub, _, nodes = snapshot(db, sid)
+                interval = subscriptions.usage_interval(sub) * 60
+                now = time.monotonic()
+                if (not interval or not has_enabled_node(db, nodes) or not info_due(sub)
+                        or now - last_attempt.get(sid, float("-inf")) < interval):
+                    continue
+                last_attempt[sid] = now
+                try:
+                    subscriptions.refresh_info(sid, automatic=True, commit_lock=mutation_lock)
+                except Exception as error:
+                    print("Subscription metadata refresh:", type(error).__name__, flush=True)
+        except Exception as error:
+            print("Subscription metadata scheduler:", type(error).__name__, flush=True)
+        stop.wait(CHECK_INTERVAL)

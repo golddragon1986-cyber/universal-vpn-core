@@ -49,7 +49,7 @@ def component_name(payload):
 
 class ActionQueue:
  def __init__(self,path,execute,start=True,describe=None,recovery=None):
-  self.path=path;self.execute=execute;self.describe=describe;self.recovery=recovery;self.wake=threading.Event();self.stop=threading.Event()
+  self.path=path;self.execute=execute;self.describe=describe;self.recovery=recovery;self.wake=threading.Event();self.stop=threading.Event();self.mutation_lock=threading.Lock()
   fd=os.open(path,os.O_CREAT|os.O_RDWR,0o600);os.close(fd);os.chmod(path,0o600)
   with self.db() as db:
    db.execute("CREATE TABLE IF NOT EXISTS jobs (id INTEGER PRIMARY KEY AUTOINCREMENT,label TEXT NOT NULL,payload TEXT,status TEXT NOT NULL,message TEXT NOT NULL DEFAULT '',created REAL NOT NULL,updated REAL NOT NULL)")
@@ -116,62 +116,64 @@ class ActionQueue:
     started=time.time()
     if row:db.execute("UPDATE jobs SET status='running',started=?,updated=? WHERE id=?",(started,started,row["id"]))
    if not row:self.wake.wait(.5);self.wake.clear();continue
-   clock=time.monotonic();subject=row["label"];change="";after_commit=[]
-   recovery_started=False
-   recovery_times=[]
-   try:
-    payload=json.loads(row["payload"])
-    action=parse_qs(payload.get("body","")).get("action",[""])[0]
-    transactional=action not in RUNTIME_ACTIONS and action!="geodata_source_download"
-    subscription_refresh=(action=="subscription_refresh"
-                          or payload.get("subscription_automation",{}).get("operation")=="refresh")
-    def begin_recovery():
-     nonlocal recovery_started
-     if not self.recovery or recovery_started:return
-     recovery_started=True
-     start=time.monotonic()
-     self.recovery.begin(row["id"],payload)
-     recovery_times.append(f"снимок для отката {time.monotonic()-start:.2f} с")
-    if transactional and not subscription_refresh:begin_recovery()
-    if self.describe:
-     try:subject,change=self.describe(payload)
-     except Exception:subject=row["label"];change="Применение настроек"
-    with self.db() as db:db.execute("UPDATE jobs SET subject=?,change_text=? WHERE id=?",(subject,change,row["id"]))
-    def report(stage):
-     with self.live_lock:self.live_messages[row["id"]]=(str(stage),time.time())
-    if subscription_refresh:
-     payload["_progress"]=report
-     payload["_before_subscription_apply"]=begin_recovery
-    if parse_qs(payload.get("body","")).get("action",[""])[0] in {"service_refresh_geodata","service_update_source","geodata_source_download","route_apply","configuration_apply","panel_update_install",*RUNTIME_ACTIONS}:
-     payload["_job_id"]=row["id"]
-     payload["_progress"]=report
-     payload["_after_commit"]=after_commit.append
-    message=self.execute(payload)
-    if recovery_started:
-     start=time.monotonic()
-     self.recovery.flush(row["id"])
-     recovery_times.append(f"запись журнала {time.monotonic()-start:.2f} с")
-    state="done";message=str(message or "Изменения применены")
-    if subscription_refresh:
-     message+="\nОткат: "+(", ".join(recovery_times) if recovery_times else "снимок не потребовался.")
-   except Exception as error:
-    state="failed";message=str(error) or type(error).__name__
-    if recovery_started:
-     try:self.recovery.abort(row["id"])
-     except Exception as rollback_error:message+="; ошибка отката: "+str(rollback_error)
-   duration=time.monotonic()-clock;finished=time.time()
-   with self.db() as db:
-    db.execute("UPDATE jobs SET status=?,message=?,payload=NULL,updated=?,finished=?,duration=? WHERE id=?",(state,message,finished,finished,duration,row["id"]))
-   with self.live_lock:self.live_messages.pop(row["id"],None)
+   with self.mutation_lock:self.run_job(row)
+ def run_job(self,row):
+  clock=time.monotonic();subject=row["label"];change="";after_commit=[]
+  recovery_started=False
+  recovery_times=[]
+  try:
+   payload=json.loads(row["payload"])
+   action=parse_qs(payload.get("body","")).get("action",[""])[0]
+   transactional=action not in RUNTIME_ACTIONS and action!="geodata_source_download"
+   subscription_refresh=(action=="subscription_refresh"
+                         or payload.get("subscription_automation",{}).get("operation")=="refresh")
+   def begin_recovery():
+    nonlocal recovery_started
+    if not self.recovery or recovery_started:return
+    recovery_started=True
+    start=time.monotonic()
+    self.recovery.begin(row["id"],payload)
+    recovery_times.append(f"снимок для отката {time.monotonic()-start:.2f} с")
+   if transactional and not subscription_refresh:begin_recovery()
+   if self.describe:
+    try:subject,change=self.describe(payload)
+    except Exception:subject=row["label"];change="Применение настроек"
+   with self.db() as db:db.execute("UPDATE jobs SET subject=?,change_text=? WHERE id=?",(subject,change,row["id"]))
+   def report(stage):
+    with self.live_lock:self.live_messages[row["id"]]=(str(stage),time.time())
+   if subscription_refresh:
+    payload["_progress"]=report
+    payload["_before_subscription_apply"]=begin_recovery
+   if parse_qs(payload.get("body","")).get("action",[""])[0] in {"service_refresh_geodata","service_update_source","geodata_source_download","route_apply","configuration_apply","panel_update_install",*RUNTIME_ACTIONS}:
+    payload["_job_id"]=row["id"]
+    payload["_progress"]=report
+    payload["_after_commit"]=after_commit.append
+   message=self.execute(payload)
    if recovery_started:
-    try:self.recovery.finish(row["id"],state)
-    except Exception as journal_error:
-     print("Journal cleanup error:",journal_error,flush=True)
-     continue
-   if state=="done":
-    for cleanup in after_commit:
-     try:cleanup()
-     except OSError as cleanup_error:print("Service file cleanup error:",cleanup_error,flush=True)
+    start=time.monotonic()
+    self.recovery.flush(row["id"])
+    recovery_times.append(f"запись журнала {time.monotonic()-start:.2f} с")
+   state="done";message=str(message or "Изменения применены")
+   if subscription_refresh:
+    message+="\nОткат: "+(", ".join(recovery_times) if recovery_times else "снимок не потребовался.")
+  except Exception as error:
+   state="failed";message=str(error) or type(error).__name__
+   if recovery_started:
+    try:self.recovery.abort(row["id"])
+    except Exception as rollback_error:message+="; ошибка отката: "+str(rollback_error)
+  duration=time.monotonic()-clock;finished=time.time()
+  with self.db() as db:
+   db.execute("UPDATE jobs SET status=?,message=?,payload=NULL,updated=?,finished=?,duration=? WHERE id=?",(state,message,finished,finished,duration,row["id"]))
+  with self.live_lock:self.live_messages.pop(row["id"],None)
+  if recovery_started:
+   try:self.recovery.finish(row["id"],state)
+   except Exception as journal_error:
+    print("Journal cleanup error:",journal_error,flush=True)
+    return
+  if state=="done":
+   for cleanup in after_commit:
+    try:cleanup()
+    except OSError as cleanup_error:print("Service file cleanup error:",cleanup_error,flush=True)
  def close(self):
   self.stop.set();self.wake.set()
   if self.worker:self.worker.join(timeout=5)

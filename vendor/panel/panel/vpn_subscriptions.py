@@ -14,6 +14,7 @@ import ssl
 import time
 import uuid
 from collections import Counter
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
@@ -551,7 +552,7 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
                 f"Сохранено активных или привязанных каналов: {len(referenced)}. Кандидатов ожидают замены: {pending}.")
 
 
-def refresh_info(subscription_id, *, automatic=False):
+def refresh_info(subscription_id, *, automatic=False, commit_lock=None):
     """Update provider usage without touching nodes, routes, or VPN clients."""
     with clients.LOCK:
         sub = manager.read().get("subscriptions", {}).get(subscription_id)
@@ -561,11 +562,13 @@ def refresh_info(subscription_id, *, automatic=False):
             return "Автообновление данных подписки отключено."
         url, profile = sub["url"], sub["profile"]
     _, usage = fetch(url, profile)
-    with clients.LOCK:
+    with (commit_lock if commit_lock is not None else nullcontext()), clients.LOCK:
         db = manager.read()
         sub = db.get("subscriptions", {}).get(subscription_id)
         if sub is None or (sub["url"], sub["profile"]) != (url, profile):
             raise ValueError("Подписка изменилась во время обновления данных.")
+        if automatic and usage_interval(sub) == 0:
+            return "Автообновление данных подписки отключено."
         sub["usage"] = usage
         sub["usage_updated"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         manager.put(manager.DB, db)

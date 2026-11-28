@@ -1475,8 +1475,9 @@ if __name__ == "__main__":
     from action_log import describe
     from action_recovery import Recovery
     QUEUE=ActionQueue(os.path.join(BASE,"configuration-jobs.sqlite3"),execute_queued_action,describe=describe,recovery=Recovery())
-    from subscription_automation import watch
+    from subscription_automation import watch, watch_info
     threading.Thread(target=watch,args=(QUEUE,),name="subscription-automation",daemon=True).start()
+    threading.Thread(target=watch_info,args=(QUEUE.stop,QUEUE.mutation_lock),name="subscription-metadata",daemon=True).start()
     import router_routes
     if router_routes.auto_rest():
         threading.Thread(target=router_routes.watch_service_routes,daemon=True).start()
