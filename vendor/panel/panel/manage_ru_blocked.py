@@ -993,8 +993,13 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 from proxy_manager import render as render_proxy_manager
                 import vpn_subscriptions
-                fragment = (vpn_subscriptions.render() if params.get("view") == ["subscriptions"]
-                            else render_proxy_manager(vpn_subscriptions.navigation(False)))
+                view = params.get("view", [""])[0]
+                if view == "balancers":
+                    from vpn_balancers import render
+                    fragment = render()
+                else:
+                    fragment = (vpn_subscriptions.render() if view == "subscriptions"
+                                else render_proxy_manager(vpn_subscriptions.navigation(False)))
                 page = '<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>VPN</title><style></style></head><body>' + fragment + '</body></html>'
                 message = _ui_message(params.get("msg", [""])[0])
                 if message:
@@ -1345,6 +1350,10 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception:
                     message = "Ошибка подписки при применении конфигурации."
                 self.redirect_message(message, tab='vpn', view='subscriptions')
+                return
+            if action == 'balancer_change':
+                from vpn_balancers import change
+                self.redirect_message(change(data), tab='vpn', view='balancers')
                 return
             if action == 'vpn_client':
                 import vpn_clients

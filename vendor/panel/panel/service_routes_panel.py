@@ -397,6 +397,8 @@ def route_targets():
 
     if "LOADBALANCE" not in targets:
         raise RuntimeError("В Mihomo отсутствует группа LOADBALANCE")
+    from vpn_balancers import labels
+    targets.extend(name for name in labels() if name in groups)
     return ["SELECTOR", *targets]
 
 
@@ -850,6 +852,11 @@ def apply_services(items, original, extra_message):
     return "\n".join(message for message in messages if message)
 
 def render_services(params, targets=None):
+    from vpn_balancers import labels
+    custom_labels = labels()
+
+    def route_label(target):
+        return _ui(ROUTE_LABELS[target]) if target in ROUTE_LABELS else custom_labels.get(target, target)
     items = read_services()
     if targets is None:
         targets = route_targets()
@@ -898,7 +905,7 @@ def render_services(params, targets=None):
     options = []
     for target in targets:
         selected = " selected" if target == selected_target else ""
-        options.append(f'<option value="{esc(target)}"{selected}>{esc(_ui(ROUTE_LABELS[target]) if target in ROUTE_LABELS else target)}</option>')
+        options.append(f'<option value="{esc(target)}"{selected}>{esc(route_label(target))}</option>')
 
     domain_sources = []
     try:
@@ -925,7 +932,7 @@ def render_services(params, targets=None):
         for sid, source in domain_sources
     )
     domain_route_options = "".join(
-        f'<option value="{esc(target)}"{" selected" if target == "SELECTOR" else ""}>{esc(_ui(ROUTE_LABELS[target]) if target in ROUTE_LABELS else target)}</option>'
+        f'<option value="{esc(target)}"{" selected" if target == "SELECTOR" else ""}>{esc(route_label(target))}</option>'
         for target in targets
     )
     if domain_sources:
@@ -981,7 +988,7 @@ def render_services(params, targets=None):
         )
         target = item.get("target", "")
         selection = "".join(
-            f'<option value="{esc(value)}"{" selected" if value == target else ""}>{esc(_ui(ROUTE_LABELS[value]) if value in ROUTE_LABELS else value)}</option>'
+            f'<option value="{esc(value)}"{" selected" if value == target else ""}>{esc(route_label(value))}</option>'
             for value in dict.fromkeys([target, *targets])
         )
         target_form = ''.join(('<form method="post" class="service-route-form"><input type="hidden" name="action" value="service_set_target">\n<input type="hidden" name="index" value="', f'{i}', '"><input type="hidden" name="service_id" value="', f"{esc(item.get('id') or 'name:' + str(item.get('name', '')))}", _ui('">\n<select name="target" aria-label="Группа правила '), f"{esc(item.get('name', ''))}", '" onchange="this.form.requestSubmit()">', f'{selection}', '</select></form>'))

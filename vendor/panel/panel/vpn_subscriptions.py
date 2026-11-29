@@ -617,14 +617,14 @@ def handle(action, data, *, before_apply=None, report=None):
         return refresh_info(field("subscription"), automatic=field("automatic") == "1")
     if action == "subscription_automation":
         sid = field("subscription")
-        limits = {"refresh": (5, 10080), "target": (1, 32), "grace": (1, 1440)}
+        limits = {"refresh": (5, 10080), "target": (1, 32), "traffic_factor": (0, 1000)}
         settings = {"enabled": field("enabled") == "1"}
         for key, (minimum, maximum) in limits.items():
             try:
-                value = int(field(key))
+                value = int(field(key, "0"))
             except ValueError:
-                value = 0
-            if not minimum <= value <= maximum:
+                value = -1
+            if not minimum <= value <= maximum or (key == "traffic_factor" and value == 1):
                 raise ValueError("Проверьте диапазоны настроек автобалансировки.")
             settings[key] = value
         with clients.LOCK:
@@ -632,6 +632,16 @@ def handle(action, data, *, before_apply=None, report=None):
             sub = db.get("subscriptions", {}).get(sid)
             if sub is None:
                 raise ValueError("Подписка не найдена.")
+            nodes = [node for node in db["nodes"] if node.get("subscription") == sid]
+            old = sub.get("automation", {})
+            choices = {
+                "excluded_nodes": {node["proxy"]["name"] for node in nodes},
+                "excluded_protocols": {node_protocol(node) for node in nodes},
+            }
+            settings["excluded_countries"] = sorted({code for code in data.get("excluded_countries", [])
+                                                       if re.fullmatch(r"[A-Z]{2}", code)})
+            for key, allowed in choices.items():
+                settings[key] = sorted(set(data.get(key, [])) & (allowed | set(old.get(key, ()))))
             sub["automation"] = settings
             manager.put(manager.DB, db)
         return "Настройки автобалансировки сохранены."
@@ -646,8 +656,9 @@ def handle(action, data, *, before_apply=None, report=None):
 def navigation(subscriptions):
     return ('<nav class="unified-tabs vpn-subnav" aria-label="VPN">'
             f'<a href="/?tab=vpn" {"class=active aria-current=page" if not subscriptions else ""}>{_ui("Соединения")}</a>'
-            f'<a href="/?tab=vpn&amp;view=subscriptions" {"class=active aria-current=page" if subscriptions else ""}>{_ui("Подписки")}</a>'
-            '</nav><style>body .unified-main .unified-tabs.vpn-subnav{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}'
+            f'<a href="/?tab=vpn&amp;view=subscriptions" {"class=active aria-current=page" if subscriptions is True else ""}>{_ui("Подписки")}</a>'
+            f'<a href="/?tab=vpn&amp;view=balancers" {"class=active aria-current=page" if subscriptions == "balancers" else ""}>{_ui("Балансировщики")}</a>'
+            '</nav><style>body .unified-main .unified-tabs.vpn-subnav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}'
             '.vpn-subnav a{text-align:center}'
             '</style>')
 
@@ -657,7 +668,17 @@ def usage_snapshot():
                               for sid, sub in manager.read().get("subscriptions", {}).items()}}
 
 
-def automation_dialog(sid, sub):
+def node_host(node):
+    return str((node.get("connection") or {}).get("server") or node["proxy"].get("server", "")).strip("[]")
+
+
+def node_protocol(node):
+    proxy = node["proxy"]
+    return str((node.get("connection") or {}).get("type") or proxy.get("type", "")).lower()
+
+
+def automation_dialog(sid, sub, nodes):
+    from vpn_geoip import countries
     e = lambda value: html.escape(str(value), quote=True)
     auto = sub.get("automation", {})
     enabled = bool(auto.get("enabled"))
@@ -666,13 +687,31 @@ def automation_dialog(sid, sub):
         for key, label, minimum, maximum, default in (
             ("refresh", "Обновлять каждые, мин", 5, 10080, 60),
             ("target", "Серверов в балансе", 1, 32, 3),
-            ("grace", "Исключать через, мин", 1, 1440, 5)))
+            ("traffic_factor", "Трафик меньше лидера в N раз (0 — выкл.)", 0, 1000, 0)))
+    country_codes = set(countries([node_host(node) for node in nodes]).values()) - {""}
+
+    def filters(key, title, values, label=str):
+        selected = set(auto.get(key, ()))
+        items = "".join(
+            f'<label><input type="checkbox" name="{key}" value="{e(value)}"{" checked" if value in selected else ""}> {e(label(value))}</label>'
+            for value in sorted(set(values) | selected) if value)
+        return f'<details class="vpn-auto-exclusions"><summary>{_ui(title)}</summary>{items or _ui("Нет доступных вариантов")}</details>'
+
+    exclusions = (
+        filters("excluded_countries", "Страны", country_codes,
+                lambda code: "".join(chr(0x1f1e6 + ord(letter) - ord("A")) for letter in code) + " " + code)
+        + filters("excluded_protocols", "Протоколы", (node_protocol(node) for node in nodes))
+        + filters("excluded_nodes", "Серверы", (node["proxy"]["name"] for node in nodes))
+    )
     return (f'<dialog class="vpn-auto-dialog" id="vpn-auto-{e(sid)}">'
             f'<h2>{_ui("Автобалансировка")}: {e(sub["name"])}</h2>'
             f'<form method="post" action="/action"><input type="hidden" name="action" value="subscription_automation">'
             f'<input type="hidden" name="subscription" value="{e(sid)}">'
             f'<input type="hidden" name="enabled" value="{"1" if enabled else "0"}">'
-            f'<div class="vpn-auto-fields">{fields}</div><div class="vpn-auto-actions">'
+            f'<div class="vpn-auto-fields">{fields}</div>'
+            f'<p>{_ui("Выбытие после 6 неудачных проверок подряд или по объёму трафика за 5 минут.")}</p>'
+            f'<fieldset><legend>{_ui("Исключить из автобалансировки")}</legend>{exclusions}</fieldset>'
+            '<div class="vpn-auto-actions">'
             f'<button type="button" class="vpn-auto-toggle" data-vpn-auto-toggle data-toggle-on="{"1" if enabled else "0"}" aria-pressed="{str(enabled).lower()}">'
             f'{_ui("Включено" if enabled else "Отключено")}</button>'
             f'<button type="submit">{_ui("Сохранить")}</button>'
@@ -712,7 +751,7 @@ def render():
     groups = {}
     dialogs = []
     for sid, sub in db.get("subscriptions", {}).items():
-        dialogs.append(automation_dialog(sid, sub))
+        dialogs.append(automation_dialog(sid, sub, [node for node in db["nodes"] if node.get("subscription") == sid]))
         dialogs.append(edit_dialog(sid, sub))
         groups[sid] = (sub["name"],
                      f'<small class="vpn-group-meta" title="{escape(sub.get("updated", "—"), quote=True)}">'
@@ -732,6 +771,10 @@ body .vpn-auto-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))
 body .vpn-auto-fields label{display:grid;gap:6px;min-width:0;font-size:14px}
 body .vpn-auto-fields :is(input,select){width:100%;height:40px;margin:0}
 body .vpn-auto-fields .vpn-subscription-url{grid-column:1/-1}
+.vpn-auto-exclusions{margin:.5rem 0}
+.vpn-auto-exclusions label{display:flex;align-items:center;gap:.45rem;margin:.35rem 0}
+.vpn-auto-exclusions[open]{max-height:12rem;overflow:auto}
+.vpn-auto-exclusions input[type=checkbox]{width:auto;height:auto}
 body .vpn-auto-actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:20px}
 body .vpn-auto-actions button{min-height:40px;margin:0;padding:8px 12px;white-space:nowrap}
 body .vpn-auto-toggle[data-toggle-on="1"]{background:#128038;border-color:#128038;color:#fff;font-weight:700}

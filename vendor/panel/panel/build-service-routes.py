@@ -39,7 +39,7 @@ def replace_marked_block(text, begin, end, content):
         )
     return text
 
-def read_proxy_names():
+def read_proxy_names(manager_db):
     names = []
     in_proxies = False
     with open(PROVIDER_FILE, encoding="utf-8") as f:
@@ -58,15 +58,9 @@ def read_proxy_names():
                     if not name or "," in name or "\n" in name:
                         raise SystemExit("ERROR: invalid proxy name in srv.yaml")
                     names.append(name)
-    user_db = "/etc/mihomo/rules/managed-proxies.json"
-    if os.path.isfile(user_db):
-        with open(user_db, encoding="utf-8") as f:
-            managed = json.load(f).get("nodes", [])
-        names.extend(item["proxy"]["name"] for item in managed)
+    names.extend(item["proxy"]["name"] for item in manager_db["nodes"])
     if len(set(names)) != len(names):
         raise SystemExit("ERROR: duplicate proxy names")
-    if len(set(names)) != len(names):
-        raise SystemExit("ERROR: duplicate proxy names in " + PROVIDER_FILE)
     return names
 
 def make_group_names(names):
@@ -81,10 +75,14 @@ def make_group_names(names):
         result[name] = group
     return result
 
-proxy_names = read_proxy_names()
+from proxy_manager import read as read_managed_proxies
+manager_db = read_managed_proxies()
+proxy_names = read_proxy_names(manager_db)
 group_names = make_group_names(proxy_names)
 from retired_routes import disable_missing
-disable_missing(group_names.values(),group_names.keys())
+from vpn_balancers import labels, policy_groups
+balancer_names = labels(manager_db)
+disable_missing([*group_names.values(), *balancer_names], group_names.keys())
 
 with open(DATA, encoding="utf-8") as f:
     services = json.load(f)
@@ -94,18 +92,11 @@ local_dns_file = os.path.join(BASE, "local-domain-dns.json")
 if os.path.exists(local_dns_file):
     with open(local_dns_file, encoding="utf-8") as f:
         local_dns = json.load(f)
-    targets = {"FakeIP": "LOADBALANCE", "RealIP": "DIRECT", "NODOMAIN": "REJECT"}
     for domain, mode in local_dns.items():
-        if mode not in targets or not domain_re.fullmatch(domain):
+        if mode not in ("FakeIP", "RealIP", "NODOMAIN") or not domain_re.fullmatch(domain):
             raise ValueError("Некорректный режим DNS локального домена")
-        services.append({"name": domain, "domains": [domain], "target": targets[mode]})
 
-proxy_names = read_proxy_names()
-group_names = make_group_names(proxy_names)
-from retired_routes import disable_missing
-disable_missing(group_names.values(),group_names.keys())
-with open(DATA,encoding='utf-8') as source:services=json.load(source)
-standard_targets = {"SELECTOR", "LOADBALANCE", "TRANSIT", "DIRECT", "REJECT", "PASS"}
+standard_targets = {"SELECTOR", "LOADBALANCE", "TRANSIT", "DIRECT", "REJECT", "PASS", *balancer_names}
 rules = []
 fake_ip_rules = []
 seen = set()
@@ -214,17 +205,18 @@ for name, group in group_names.items():
         f"    filter: '^{escaped}$'",
         ""
     ])
+group_lines.extend("  - " + json.dumps(group, ensure_ascii=False)
+                   for group in policy_groups(manager_db, group_names))
 group_block = GROUP_BEGIN + "\n"
 if group_lines:
     group_block += "\n".join(group_lines).rstrip() + "\n"
 group_block += GROUP_END
 
-selector_lines = [f"      - {group}" for group in group_names.values()]
+selector_lines = [f"      - {group}" for group in [*group_names.values(), *balancer_names]]
 selector_block = SELECTOR_BEGIN + "\n"
 if selector_lines:
     selector_block += "\n".join(selector_lines) + "\n"
 selector_block += SELECTOR_END
-manager_db = json.load(open("/etc/mihomo/rules/managed-proxies.json", encoding="utf-8"))
 managed_by_name = {n["proxy"]["name"]: n for n in manager_db.get("nodes", [])}
 overrides = manager_db.get("balance_overrides", {})
 balance_lines = [

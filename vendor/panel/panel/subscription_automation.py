@@ -10,6 +10,8 @@ from urllib.request import urlopen
 import proxy_manager as manager
 import vpn_clients as clients
 import vpn_subscriptions as subscriptions
+import vpn_geoip
+import vpn_traffic
 
 
 CHECK_INTERVAL = 30
@@ -25,6 +27,12 @@ def snapshot(db, sid):
 
 def signature(data):
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+
+
+def balance_snapshot(db, nodes):
+    overrides = db.get("balance_overrides", {})
+    return [nodes, {name: overrides[name] for node in nodes
+                    if (name := node["proxy"]["name"]) in overrides}]
 
 
 def refresh_due(sub, settings):
@@ -64,7 +72,7 @@ def apply(task, *, before_apply=None, report=None):
             if refresh_due(sub, settings):
                 return subscriptions.refresh(sid,before_apply=before_apply,report=report)
             return "Подписка уже обновлена."
-        if time.time() - task["checked_at"] > 2 * CHECK_INTERVAL or signature(nodes) != task["signature"]:
+        if time.time() - task["checked_at"] > 2 * CHECK_INTERVAL or signature(balance_snapshot(db, nodes)) != task["signature"]:
             return "Состав подписки изменился или результаты проверки устарели."
         enabled, disabled = set(task["enable"]), set(task["disable"])
         changes = {
@@ -101,44 +109,95 @@ def core_ready():
         return response.status == 200
 
 
-def check(pool, settings, nodes, state):
+TRAFFIC_WINDOW = 300
+FAILURE_LIMIT = 5
+
+
+def traffic_deltas(state, names, now):
+    sample = vpn_traffic.snapshot()
+    clocks = state.setdefault("active_since", {})
+    state["active_since"] = {name: clocks.get(name, now) for name in names}
+    history = state.setdefault("traffic", [])
+    if sample["status"] != "Обновляется" or (history and now - history[-1][0] > 2 * CHECK_INTERVAL):
+        history.clear()
+    if sample["status"] != "Обновляется":
+        return {}
+    totals = {name: sum(sample["servers"].get(name, {}).values()) for name in names}
+    history.append((now, totals))
+    while len(history) > 1 and history[1][0] <= now - TRAFFIC_WINDOW:
+        history.pop(0)
+    stamp, baseline = history[0]
+    if stamp > now - TRAFFIC_WINDOW:
+        return {}
+    return {name: value - baseline[name] for name, value in totals.items()
+            if name in baseline and state["active_since"][name] <= stamp and value >= baseline[name]}
+
+
+def check(pool, settings, nodes, state, overrides=None):
     if not nodes or not core_ready():
         return None
-    failures = state.setdefault("failures", {})
-    active = [node for node in nodes if node.get("balance")]
-    active_keys = {signature(node) for node in active}
-    state["failures"] = failures = {key: since for key, since in failures.items() if key in active_keys}
-    names = [node["proxy"]["name"] for node in active]
+    overrides = overrides or {}
+    by_name = {node["proxy"]["name"]: node for node in nodes}
+    keys = {name: signature(node["proxy"]) for name, node in by_name.items()}
+    previous_keys = state.get("keys", {})
+    changed = {name for name, key in keys.items() if previous_keys.get(name) != key}
+    state["keys"] = keys
+    if changed:
+        state.pop("traffic", None)
+        state.pop("active_since", None)
+    countries = vpn_geoip.countries([subscriptions.node_host(node) for node in nodes]) if settings.get("excluded_countries") else {}
+    excluded = {name for name, node in by_name.items() if
+                name in settings.get("excluded_nodes", ()) or
+                subscriptions.node_protocol(node) in settings.get("excluded_protocols", ()) or
+                countries.get(subscriptions.node_host(node)) in settings.get("excluded_countries", ())}
+    active = {name for name, node in by_name.items() if overrides.get(name, node.get("balance", False))}
+    names = [name for name in by_name if name in active and name not in excluded]
     results = dict(zip(names, pool.map(probe, names)))
     if not core_ready():
         return None
     now = time.monotonic()
-    expired = set()
-    for node in active:
-        key = signature(node)
-        name = node["proxy"]["name"]
-        if results[name] is not None:
-            failures.pop(key, None)
-        elif now - failures.setdefault(key, now) >= settings["grace"] * 60:
-            expired.add(name)
-    eligible = [name for name in names if name not in expired]
-    eligible.sort(key=lambda name: results[name] is None)
+    previous = state.get("failures", {})
+    failures = {name: (previous.get(name, 0) if name not in changed else 0) + 1
+                for name in names if results[name] is None}
+    state["failures"] = failures
+    retiring = {name for name, count in failures.items() if count > FAILURE_LIMIT}
+    factor = settings.get("traffic_factor", 0)
+    if factor:
+        traffic = traffic_deltas(state, names, now)
+        leader = max((volume for name, volume in traffic.items() if results[name] is not None), default=0)
+        if leader:
+            retiring.update(name for name, volume in traffic.items() if volume * factor <= leader)
+    retired = state.setdefault("retired", set())
+    retired.intersection_update(by_name.keys() - changed)
+    retired.update(retiring)
+    eligible = sorted((name for name in names if name not in retiring), key=lambda name: results[name] is None)
     target = settings["target"]
-    disable = expired | set(eligible[target:])
-    slots = target - min(target, len(eligible))
+    disable = retiring | (active & excluded) | set(eligible[target:])
+    slots = max(0, target - len(eligible))
     enable = []
     if slots:
-        candidates = [node["proxy"]["name"] for node in nodes
-                      if not node.get("balance") and not node.get("stale") and not node.get("replacement_for")]
-        if candidates:
-            start = state.get("cursor", 0) % len(candidates)
-            batch = (candidates[start:] + candidates[:start])[:CANDIDATE_BATCH]
-            state["cursor"] = start + len(batch)
-            passing = [(delay, name) for name, delay in zip(batch, pool.map(probe, batch)) if delay is not None]
-            enable = [name for _, name in sorted(passing)[:slots]]
+        candidates = {name for name, node in by_name.items()
+                      if name not in active and name not in excluded and not node.get("stale")
+                      and not node.get("replacement_for")}
+        first_pass = candidates - retired
+        seen = state.setdefault("candidate_seen", set())
+        seen.intersection_update(first_pass - changed)
+        batch = sorted(first_pass - seen)[:CANDIDATE_BATCH]
+        if not batch:
+            fallback = sorted(candidates & retired)
+            cursor = state.get("retired_cursor", 0) % max(1, len(fallback))
+            batch = (fallback[cursor:] + fallback[:cursor])[:CANDIDATE_BATCH]
+            state["retired_cursor"] = cursor + len(batch)
+            seen.clear()
+        else:
+            seen.update(batch)
+        passing = [(delay, name) for name, delay in zip(batch, pool.map(probe, batch)) if delay is not None]
+        enable = [name for _, name in sorted(passing)[:slots]]
+    else:
+        state.pop("candidate_seen", None)
     if enable or disable:
         return {"operation": "balance", "enable": enable, "disable": sorted(disable),
-                "signature": signature(nodes), "checked_at": time.time()}
+                "signature": signature(balance_snapshot({"balance_overrides": overrides}, nodes)), "checked_at": time.time()}
     return None
 
 
@@ -162,6 +221,9 @@ def watch(queue):
                         if row and row["status"] in ("queued", "running"):
                             continue
                         state.pop("job", None)
+                    if state.get("settings") != settings:
+                        state.clear()
+                        state["settings"] = settings
                     now = time.monotonic()
                     refresh = now >= state.get("next_refresh", 0) and refresh_due(sub, settings)
                     if refresh:
@@ -169,7 +231,7 @@ def watch(queue):
                         task = {"operation": "refresh"}
                     else:
                         try:
-                            task = check(pool, settings, nodes, state)
+                            task = check(pool, settings, nodes, state, db.get("balance_overrides"))
                         except OSError:
                             state.pop("failures", None)
                             continue

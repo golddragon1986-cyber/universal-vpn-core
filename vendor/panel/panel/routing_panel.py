@@ -129,11 +129,14 @@ def render_routing_panel():
 
         selected = settings["main_proxy"] if settings["main_proxy"] in choices else "DIRECT"
 
+        from vpn_balancers import labels as balancer_labels
+        custom_labels = balancer_labels()
         labels = {}
         options = []
         for name in choices:
             label = ("TRANSIT · контейнер → NAT RouterOS" if name == "TRANSIT" else
                      name[len("CHANNEL-"):] if name.startswith("CHANNEL-") else name)
+            label = custom_labels.get(name, label)
             mark = " selected" if name == selected else ""
             current_class = ' class="current-route"' if name == selected else ""
             options.append(

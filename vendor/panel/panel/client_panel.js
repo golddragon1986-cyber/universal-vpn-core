@@ -100,7 +100,7 @@ function draw(){
   tr.title=status(row,removed,readonly);
   const routeCell=tr.insertCell(),routeSelect=document.createElement('select');routeSelect.setAttribute('aria-label','Маршрут клиента '+row.address);if(old.has(row.id))routeSelect.dataset.activeRoute=old.get(row.id).route||'RULES';
   const labels={RULES:'По общим правилам',BYPASS:'Через RouterOS (NAT)',SELECTOR:'Основной маршрут',LOADBALANCE:'Балансировка'};
-  for(const value of seed.routes){const option=document.createElement('option');option.value=value;option.textContent=labels[value]||value.replace(/^CHANNEL-/,'');routeSelect.append(option);}
+  for(const value of seed.routes){const option=document.createElement('option');option.value=value;option.textContent=labels[value]||seed.route_labels?.[value]||value.replace(/^CHANNEL-/,'');routeSelect.append(option);}
   if(!seed.routes.includes(row.route||'RULES')){const option=document.createElement('option');option.value=row.route;option.textContent=row.route+' (недоступен)';routeSelect.append(option);}
   routeSelect.value=row.route||'RULES';routeSelect.disabled=removed||readonly||!seed.state.live;routeSelect.addEventListener('change',()=>{row.route=routeSelect.value;persist();updateStatus();});routeCell.append(routeSelect);
   const actions=tr.insertCell();
@@ -259,7 +259,7 @@ function renderDhcp(){
   }
   if(pending){const note=document.createElement('small');note.textContent='Станет статической после применения';state.append(note);}
   const select=document.createElement('select');select.setAttribute('aria-label','Маршрут DHCP-клиента '+(lease.ip||lease.mac));
-  for(const value of seed.routes){const option=document.createElement('option');option.value=value;option.textContent=routeLabels[value]||value.replace(/^CHANNEL-/,'');select.append(option);}
+  for(const value of seed.routes){const option=document.createElement('option');option.value=value;option.textContent=routeLabels[value]||seed.route_labels?.[value]||value.replace(/^CHANNEL-/,'');select.append(option);}
   const linked=linkedRow(lease);
   select.value=effectiveDisabled?assignedRoute(leaseAddress(lease),true):linked?.route||assignedRoute(leaseAddress(lease));
   select.disabled=!leaseAddress(lease)||effectiveDisabled||action?.action==='unpin'||!seed.state.live;

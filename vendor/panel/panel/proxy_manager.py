@@ -232,7 +232,7 @@ def route_transfer(names, destination=None):
     changes[Path(B)/filename]=data
  if changes:
   choices=routing_panel.available_main_routes(routing_panel.global_info())
-  if destination in targets or destination not in choices or not (destination=='LOADBALANCE' or destination.startswith('CHANNEL-')):
+  if destination in targets or destination not in choices or not (destination=='LOADBALANCE' or destination.startswith(('CHANNEL-', 'BAL-'))):
    raise ValueError('Выберите доступный маршрут, который останется после удаления.')
   draft=load()
   if draft.get('files') or draft.get('clients') or draft.get('routes'):
@@ -342,6 +342,23 @@ def client_endpoints():
     endpoints[str(inbound.get('listen_port'))]={'server':outbound['server'],'port':outbound['server_port'],'type':outbound.get('type','')}
   return endpoints
  except (OSError,ValueError,TypeError,AttributeError):return {}
+
+VPN_GROUP_TABLE_STYLE = '''<style>
+.subscription-table [hidden]{display:none!important}
+body .proxy-manager-table.subscription-table .vpn-group-heading th{width:auto;background:var(--ui-surface-alt);padding:6px 10px}
+.vpn-group-bar{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:10px}
+.vpn-group-actions{display:flex;align-items:center;gap:6px;flex-wrap:nowrap}
+.vpn-group-actions form{margin:0}
+body .proxy-manager .subscription-table .vpn-group-delete button{background:#c62828;border-color:#c62828;color:#fff}
+body .proxy-manager .subscription-table .vpn-group-delete button:hover{background:#a91f1f;border-color:#a91f1f}
+body .proxy-manager .subscription-table .vpn-group-bar button{width:auto!important;min-height:38px;padding:6px 9px;font-size:14px;white-space:nowrap}
+body .proxy-manager .subscription-table .vpn-group-toggle{display:flex;align-items:center;justify-content:flex-start;gap:8px;min-width:0;text-align:left;background:transparent;border-color:transparent}
+body .proxy-manager .subscription-table .vpn-group-toggle>span{display:block;min-width:0;overflow:hidden}
+.vpn-group-active{color:#64e5a2}
+.vpn-group-toggle::before{content:"▸"}.vpn-group-toggle[aria-expanded=true]::before{content:"▾"}
+.vpn-group-meta{display:inline;margin-left:6px;color:var(--ui-muted);font-size:14px;font-weight:400}
+.vpn-subscription-usage{display:block;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ui-text);font-size:14px;font-weight:500;line-height:1.3}
+</style>'''
 
 def render(navigation="", *, subscription_controls=None, subscription_groups=None):
  import html
@@ -460,20 +477,7 @@ body .proxy-manager .vpn-subscription-add .vpn-subscription-form{grid-template-c
 body .proxy-manager .vpn-subscription-add .vpn-subscription-form label{margin:0}
 body .proxy-manager .vpn-subscription-add .vpn-subscription-form :is(input,select,button){height:40px;margin:0}
 body .proxy-manager .vpn-subscription-add .vpn-subscription-form button{width:100%;min-width:0;white-space:nowrap}
-.subscription-table [hidden]{display:none!important}
-body .proxy-manager-table.subscription-table .vpn-group-heading th{width:auto;background:var(--ui-surface-alt);padding:6px 10px}
-.vpn-group-bar{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:10px}
-.vpn-group-actions{display:flex;align-items:center;gap:6px;flex-wrap:nowrap}
-.vpn-group-actions form{margin:0}
-body .proxy-manager .subscription-table .vpn-group-delete button{background:#c62828;border-color:#c62828;color:#fff}
-body .proxy-manager .subscription-table .vpn-group-delete button:hover{background:#a91f1f;border-color:#a91f1f}
-body .proxy-manager .subscription-table .vpn-group-bar button{width:auto!important;min-height:38px;padding:6px 9px;font-size:14px;white-space:nowrap}
-body .proxy-manager .subscription-table .vpn-group-toggle{display:flex;align-items:center;justify-content:flex-start;gap:8px;min-width:0;text-align:left;background:transparent;border-color:transparent}
-body .proxy-manager .subscription-table .vpn-group-toggle>span{display:block;min-width:0;overflow:hidden}
-.vpn-group-active{color:#64e5a2}
-.vpn-group-toggle::before{content:"▸"}.vpn-group-toggle[aria-expanded=true]::before{content:"▾"}
-.vpn-group-meta{display:inline;margin-left:6px;color:var(--ui-muted);font-size:14px;font-weight:400}
-.vpn-subscription-usage{display:block;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ui-text);font-size:14px;font-weight:500;line-height:1.3}
+</style>'''+ VPN_GROUP_TABLE_STYLE + '''<style>
 @media(max-width:850px){.vpn-subscription-form,.vpn-subscription-filters{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:600px){body .subscription-table tbody tr.vpn-group-heading,body .subscription-table .vpn-group-heading th{display:block}}
 

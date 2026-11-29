@@ -111,7 +111,8 @@ def render(params):
     from configuration_draft import load
     state,error=snapshot()
     from client_policy import choices
-    seed={'state':state,'baseline':fingerprint(state),'rows_baseline':rows_fingerprint(state['rows']),
+    from vpn_balancers import labels
+    seed={'route_labels':labels(),'state':state,'baseline':fingerprint(state),'rows_baseline':rows_fingerprint(state['rows']),
           'pending':load().get('clients'),'token':rr.TOKEN,'routes':choices(),
           'view':{key:params.get(key,[''])[0] for key in ('q','source','status')}}
     data=json.dumps(seed,ensure_ascii=False).replace('<','\\u003c')

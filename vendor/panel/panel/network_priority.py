@@ -24,10 +24,12 @@ def apply(text):
     from routes_table_ui import service_networks
     import router_routes
     from routing_panel import read_settings
+    from vpn_balancers import labels
     items=read_services() if read_settings().get('services_enabled',True) else []
     capture=transit_active()
     manual=router_routes.read_targets()
-    signature=[manual,capture]
+    balancers=labels()
+    signature=[manual,capture,sorted(balancers)]
     for item in items:
         files=[]
         for name in item.get('geo_sets',[]):
@@ -48,7 +50,7 @@ def apply(text):
         for position,item in enumerate(items):
             if not item.get('enabled',True) or item.get('target')=='PASS':continue
             target=item.get('target') or 'SELECTOR'
-            if target not in {'SELECTOR','DIRECT','TRANSIT','REJECT','LOADBALANCE'} and not target.startswith('CHANNEL-'):target='CHANNEL-'+target
+            if target not in {'SELECTOR','DIRECT','TRANSIT','REJECT','LOADBALANCE'} and target not in balancers and not target.startswith('CHANNEL-'):target='CHANNEL-'+target
             for net in service_networks(item):add(net,target,100,position)
         exported = [] if capture else sorted(map(str, entries))
         for position,(net,item) in enumerate(manual.items()):
