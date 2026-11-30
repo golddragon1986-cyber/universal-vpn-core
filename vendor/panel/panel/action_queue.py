@@ -61,7 +61,7 @@ class ActionQueue:
    now=time.time()
    db.execute("UPDATE jobs SET status='failed',payload=NULL,message=?,updated=?,finished=?,duration=CASE WHEN started IS NOT NULL THEN ?-started ELSE NULL END WHERE status='running'",
     ("Выполнение прервано перезапуском панели. Проверьте состояние и повторите действие при необходимости.",now,now,now))
-  self.worker=None;self.live_lock=threading.Lock();self.live_messages={}
+  self.worker=None;self.live_lock=threading.Lock();self.live_messages={};self.cancelled_scenarios=set()
   if start:self.start()
  @contextmanager
  def db(self):
@@ -91,6 +91,17 @@ class ActionQueue:
    now=time.time()
    job=db.execute("INSERT INTO jobs(label,payload,status,created,updated) VALUES (?,?,'queued',?,?)",(label,json.dumps(payload,ensure_ascii=False),now,now)).lastrowid
   self.wake.set();return job
+ def cancel_scenario(self,job_id):
+  with self.db() as db:
+   db.execute("BEGIN IMMEDIATE")
+   row=db.execute("SELECT status FROM jobs WHERE id=? AND label=?", (job_id,LABELS["quick_scenario"])).fetchone()
+   if row is None:raise ValueError("Задание подготовки сценария не найдено")
+   if row["status"]=="queued":
+    now=time.time()
+    db.execute("UPDATE jobs SET status='failed',payload=NULL,message=?,updated=?,finished=? WHERE id=?",
+               ("Подготовка сценария отменена",now,now,job_id))
+   elif row["status"]=="running":
+    with self.live_lock:self.cancelled_scenarios.add(job_id)
  def history(self,before=0,limit=50):
   fields="id,label,status,message,created,updated,started,finished,duration,subject,change_text"
   limit=max(1,min(100,int(limit)))
@@ -142,7 +153,9 @@ class ActionQueue:
     except Exception:subject=row["label"];change="Применение настроек"
    with self.db() as db:db.execute("UPDATE jobs SET subject=?,change_text=? WHERE id=?",(subject,change,row["id"]))
    def report(stage):
-    with self.live_lock:self.live_messages[row["id"]]=(str(stage),time.time())
+    with self.live_lock:
+     if row["id"] in self.cancelled_scenarios:raise RuntimeError("Подготовка сценария отменена")
+     self.live_messages[row["id"]]=(str(stage),time.time())
    if subscription_refresh:
     payload["_progress"]=report
     payload["_before_subscription_apply"]=begin_recovery
@@ -166,7 +179,9 @@ class ActionQueue:
   duration=time.monotonic()-clock;finished=time.time()
   with self.db() as db:
    db.execute("UPDATE jobs SET status=?,message=?,payload=NULL,updated=?,finished=?,duration=? WHERE id=?",(state,message,finished,finished,duration,row["id"]))
-  with self.live_lock:self.live_messages.pop(row["id"],None)
+  with self.live_lock:
+   self.live_messages.pop(row["id"],None)
+   self.cancelled_scenarios.discard(row["id"])
   if recovery_started:
    try:self.recovery.finish(row["id"],state)
    except Exception as journal_error:

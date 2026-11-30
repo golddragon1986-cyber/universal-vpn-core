@@ -1293,6 +1293,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"ok":False,"message":"Недопустимый размер запроса"},413)
                 return
             raw=self.rfile.read(length).decode("utf-8-sig")
+            if path=="/api/actions/quick-scenario/cancel":
+                data=parse_qs(raw)
+                QUEUE.cancel_scenario(int(data.get("job_id",[""])[0]))
+                self.send_json({"ok":True})
+                return
             if is_restore:
                 uploaded=json.loads(raw)
                 if not isinstance(uploaded,dict) or uploaded.get("format")!=BACKUP_FORMAT:

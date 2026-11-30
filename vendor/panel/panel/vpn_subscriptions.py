@@ -82,7 +82,7 @@ def subscription_target(url):
     return target, port, addresses
 
 
-def fetch_subscription_response(target, port, addresses, headers, context):
+def fetch_subscription_response(target, port, addresses, headers, context, *, progress=None):
     class PinnedHTTPS(http.client.HTTPSConnection):
         def connect(self):
             raw = socket.create_connection(addresses[0][4][:2], self.timeout)
@@ -99,8 +99,21 @@ def fetch_subscription_response(target, port, addresses, headers, context):
             path += "?" + target.query
         conn.request("GET", path, headers=headers)
         response = conn.getresponse()
-        return (response.status, response.getheader("Location"),
-                response.read(MAX_BYTES + 1) if response.status == 200 else b"",
+        data = b""
+        if response.status == 200:
+            if progress is None:
+                data = response.read(MAX_BYTES + 1)
+            else:
+                chunks = bytearray()
+                progress(0)
+                while len(chunks) <= MAX_BYTES:
+                    chunk = response.read1(min(64 * 1024, MAX_BYTES + 1 - len(chunks)))
+                    if not chunk:
+                        break
+                    chunks.extend(chunk)
+                    progress(len(chunks))
+                data = bytes(chunks)
+        return (response.status, response.getheader("Location"), data,
                 response.getheader("Subscription-Userinfo") if response.status == 200 else None)
     except (OSError, http.client.HTTPException, UnicodeError):
         raise ValueError("Ошибка HTTPS при загрузке подписки.") from None

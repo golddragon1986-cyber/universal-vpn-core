@@ -59,13 +59,13 @@ def source_url(value):
     return url
 
 
-def download(url):
+def download(url, progress=None):
     context = ssl.create_default_context()
     for _ in range(6):
         try:
             target, port, addresses = subscription_target(url)
             status, location, data, *_subscription_metadata = fetch_subscription_response(
-                target, port, addresses, {"User-Agent": "UvpnC/GeoDAT"}, context)
+                target, port, addresses, {"User-Agent": "UvpnC/GeoDAT"}, context, progress=progress)
         except ValueError:
             raise ValueError("Не удалось загрузить файл по публичному HTTPS-адресу.") from None
         if status == 200:
@@ -285,7 +285,9 @@ def handle(form, progress=None, *, expected_behavior=None):
         else:
             raise ValueError("Неизвестное действие GeoDAT.")
         if url:require(ROOT,MAX_FILE,'Обновление MRS')
-        data = download(url) if url else form.get("file", b"")
+        def report_download(received):
+            progress("Загружено " + format(received / 1048576, ".1f") + " МиБ")
+        data = download(url, report_download if progress else None) if url else form.get("file", b"")
         ROOT.mkdir(mode=0o700, exist_ok=True)
         if operation=='upload':
             source=io.BytesIO(data) if isinstance(data,bytes) else data

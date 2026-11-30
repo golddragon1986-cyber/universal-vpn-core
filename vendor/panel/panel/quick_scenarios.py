@@ -11,12 +11,14 @@ def stage(scenario, report):
     from routing_panel import read_settings, write_settings
     if scenario not in PRESETS:
         raise ValueError("Неизвестный сценарий маршрутизации")
+    report("Подготовка сценария")
     settings = read_settings()
     if scenario != "custom" and settings["main_proxy"] in {"DIRECT", "TRANSIT", "REJECT"}:
         raise ValueError("Выберите VPN или балансировщик как основной маршрут")
     if scenario == "blocked":
         prepare_blocked(report)
         settings["services_enabled"] = True
+    report("Сохранение сценария в черновик")
     settings["quick_scenario"] = scenario
     write_settings(settings)
     return "Сценарий сохранён в черновик"
