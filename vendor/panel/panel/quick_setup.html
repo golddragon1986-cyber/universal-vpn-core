@@ -16,6 +16,9 @@
     #quick-setup .quick-header h1 { margin: 0; }
     #quick-dns .dns-table-toolbar > button[type=submit] { height: 40px; margin: 0; }
     #quick-dns .dns-table-toolbar > button[type=submit]:not(:disabled) { background: #16803c; border-color: #16803c; color: white; }
+    #quick-scenario-custom { margin-top: 16px; }
+    #quick-scenario-custom iframe { display: block; width: 100%; min-height: 160px; border: 0; margin-top: 12px; }
+    #quick-scenario-custom [aria-pressed=true] { color: var(--ui-success); border-color: var(--ui-success); }
     #quick-setup [hidden] { display: none !important; }
     #quick-setup .quick-steps { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
     #quick-setup .quick-steps button { padding: 6px 10px; border: 1px solid var(--ui-border, #343d4c); border-radius: 8px; }
@@ -125,8 +128,13 @@
         <button type="button" id="quick-scenario-next" disabled>Далее</button>
       </div>
     </form>
-    <div id="quick-scenario-custom" class="quick-controls" hidden>
-      <a href="/?tab=geodata" target="_blank" rel="noopener">GeoDAT</a><a href="/?tab=services" target="_blank" rel="noopener">Правила</a>
+    <div id="quick-scenario-custom" hidden>
+      <nav class="quick-controls" aria-label="Ручная настройка">
+        <button type="button" data-manual-tab="geodata" aria-pressed="true">GeoDAT</button>
+        <button type="button" data-manual-tab="services" aria-pressed="false">Правила</button>
+      </nav>
+      <iframe title="GeoDAT" data-manual-frame="geodata"></iframe>
+      <iframe title="Правила" data-manual-frame="services" hidden></iframe>
     </div>
     <p id="quick-scenario-status" role="status" hidden></p>
   </section>
@@ -258,6 +266,30 @@
   const scenarioNext = wizard.querySelector("#quick-scenario-next");
   const scenarioCustom = wizard.querySelector("#quick-scenario-custom");
   const scenarioStatus = wizard.querySelector("#quick-scenario-status");
+  const manualButtons = [...scenarioCustom.querySelectorAll("[data-manual-tab]")];
+  const manualFrames = [...scenarioCustom.querySelectorAll("[data-manual-frame]")];
+  let manualTab = "geodata";
+  function openManualTab(tab) {
+    manualTab = tab;
+    manualButtons.forEach(button => button.setAttribute("aria-pressed", String(button.dataset.manualTab === tab)));
+    manualFrames.forEach(frame => {
+      frame.hidden = frame.dataset.manualFrame !== tab;
+      if (!frame.hidden && !frame.hasAttribute("src")) frame.src = "/?tab=" + tab + "&wizard_embed=1";
+    });
+  }
+  manualButtons.forEach(button => button.addEventListener("click", () => openManualTab(button.dataset.manualTab)));
+  manualFrames.forEach(frame => {
+    let observer;
+    frame.addEventListener("load", () => {
+      observer?.disconnect();
+      const content = frame.contentDocument?.querySelector(".wizard-embedded");
+      if (!content) return;
+      observer = new ResizeObserver(() => {
+        if (!frame.hidden) frame.style.height = Math.ceil(content.getBoundingClientRect().bottom + 8) + "px";
+      });
+      observer.observe(content);
+    });
+  });
   let scenarioBusy = false;
   let scenarioJob = null;
   let scenarioJobChoice = null;
@@ -269,6 +301,7 @@
       (scenarioBusy && (!scenarioJob || scenarioJobChoice === scenario.value));
     scenarioNext.disabled = replacing || scenarioBusy || !scenarioConfirmed;
     scenarioCustom.hidden = scenario.value !== "custom";
+    if (!scenarioCustom.hidden) openManualTab(manualTab);
     scenarioStatus.hidden = !scenarioStatus.textContent;
   }
   async function prepareScenario(resume = false) {

@@ -537,7 +537,7 @@ def group_rule_creation_panels(page):
             labels[0] + '">' + tab_buttons + '</div>' + sections + '</details></div>\n' + tabs_script + page[list_start:])
 
 
-def decorate_page(page, active_tab, targets=None, domain_counts=None):
+def decorate_page(page, active_tab, targets=None, domain_counts=None, *, embedded=False):
     _ui('Добавляет общую оболочку к существующей странице.')
     missing_providers = []
     try:
@@ -677,6 +677,8 @@ setInterval(refreshProxyHealth, 120000);
     if active_tab == "quick-setup":
         page = page.replace("<!--QUICK_ACTIVE_VPN-->", str(proxy_active_count), 1)
         shell = '<main class="unified-main">' + queue_html
+    elif embedded:
+        shell = '<main class="unified-main wizard-embedded">' + queue_html
     else:
         quick_link = f'<a href="/?tab=quick-setup">{_ui("Быстрая настройка")}</a>'
         shell = shell.replace('</header>', quick_link + '</header>', 1)
@@ -710,6 +712,33 @@ setInterval(refreshProxyHealth, 120000);
         page = re.sub(r"(<table\b[^>]*>.*?</table>)", lambda match: '<div class="ui-table-scroll">' + match.group(0) + '</div>', page, flags=re.S|re.I)
     page = re.sub(r"<body\b([^>]*)>", lambda match: '<body' + match.group(1) + ' data-page="' + html.escape(active_tab, quote=True) + '">', page, count=1, flags=re.I)
     common_css = Path(os.path.join(BASE, "control_shared.css")).read_text(encoding="utf-8")
+    if embedded:
+        common_css += """
+body:has(.wizard-embedded),body .unified-main.wizard-embedded{width:100%;min-width:0;margin:0;padding:0}
+body .wizard-embedded #config-queue{margin:0 0 12px}
+"""
+        embed_script = """<script>
+document.addEventListener("submit",event=>{
+ const form=event.target,url=new URL(form.action,location.href);
+ if(url.origin!==location.origin)return;
+ if(form.method.toLowerCase()==="get"){
+  const flag=document.createElement("input");
+  flag.type="hidden";flag.name="wizard_embed";flag.value="1";
+  if(!form.elements.namedItem(flag.name))form.append(flag);
+ }else{
+  url.searchParams.set("wizard_embed","1");form.action=url.href;
+ }
+},true);
+document.addEventListener("click",event=>{
+ const link=event.target.closest("a[href]");
+ if(!link)return;
+ const url=new URL(link.href,location.href);
+ if(url.origin===location.origin && ["geodata","services"].includes(url.searchParams.get("tab"))){
+  url.searchParams.set("wizard_embed","1");link.href=url.href;
+ }
+},true);
+</script>"""
+        page = page.replace("</body>", embed_script + "</body>", 1)
     from interaction_ui import render as render_interaction
     page = re.sub(r'(<body\b[^>]*>)',lambda match:match[1]+render_interaction(BASE),page,count=1,flags=re.I)
     page = page.replace("</body>", '<style id="control-shared-style">' + common_css + '</style></body>', 1)
@@ -830,6 +859,8 @@ class Handler(BaseHTTPRequestHandler):
             params["tab"] = tab
         if view:
             params["view"] = view
+        if tab in {"geodata", "services"} and parse_qs(urlsplit(self.path).query).get("wizard_embed") == ["1"]:
+            params["wizard_embed"] = "1"
         query = urlencode(params)
         self.send_response(303)
         self.send_header("Location", "/?" + query)
@@ -936,7 +967,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if params.get("tab") == ["geodata"]:
             import geodata_panel
-            self.send_html(decorate_page(geodata_panel.render(_ui_message(params.get("msg", [""])[0])), "geodata"))
+            self.send_html(decorate_page(geodata_panel.render(_ui_message(params.get("msg", [""])[0])), "geodata", embedded=params.get("wizard_embed") == ["1"]))
             return
         if self.path.split('?',1)[0]=='/api/components/versions':
             try:
@@ -1049,7 +1080,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 targets = route_targets()
                 page = group_rule_creation_panels(render_services(params, targets=targets))
-                self.send_html(decorate_page(page, "services", targets=targets))
+                self.send_html(decorate_page(page, "services", targets=targets, embedded=params.get("wizard_embed") == ["1"]))
             except Exception as e:
                 self.send_html(_ui('<h1>Ошибка раздела правил</h1><pre>') + esc(_ui_message(e)) + "</pre>", 500)
             return
