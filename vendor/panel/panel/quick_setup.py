@@ -1,6 +1,7 @@
 """First step of the local setup wizard."""
 
 from pathlib import Path
+from shutil import disk_usage
 
 from router_routes import Router
 
@@ -13,7 +14,6 @@ RESOURCE_FIELDS = {
     'cores': 'cpu-count',
     'load': 'cpu-load',
     'memory': 'free-memory',
-    'storage': 'free-hdd-space',
 }
 
 
@@ -23,6 +23,23 @@ def read_number(value):
     except (TypeError, ValueError):
         return None
     return number if number >= 0 else None
+
+
+def max_cpu_frequency(board):
+    frequencies = []
+    for path in Path("/sys/devices/system/cpu/cpufreq").glob("policy*/cpuinfo_max_freq"):
+        try:
+            value = read_number(path.read_text(encoding="ascii").strip())
+        except OSError:
+            continue
+        if value:
+            frequencies.append(value // 1000)
+    if frequencies:
+        return max(frequencies)
+    # RouterOS system/resource reports the current clock for this model.
+    if board in {"hAP ax^3", "hAP ax³", "hAP ax3"}:
+        return 1800  # https://mikrotik.com/product/hap_ax3
+    return None
 
 
 def assess():
@@ -37,6 +54,14 @@ def assess():
         for name, field in RESOURCE_FIELDS.items() if name != 'board'
     }
     resources['board'] = response.get('board-name') or None
+    resources['architecture'] = response.get('architecture-name') or response.get('cpu')
+    resources['max_frequency'] = max_cpu_frequency(resources['board'])
+    try:
+        usage = disk_usage('/etc/mihomo')
+    except OSError:
+        resources.update(storage=None, storage_used=None)
+    else:
+        resources.update(storage=usage.free, storage_used=usage.used)
     limits = {'cores': MIN_CPU_CORES, 'memory': MIN_FREE_MEMORY, 'storage': MIN_FREE_STORAGE}
     missing = [key for key in limits if resources[key] is None]
     limited = [key for key, threshold in limits.items()

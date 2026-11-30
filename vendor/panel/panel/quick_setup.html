@@ -16,6 +16,14 @@
     #quick-scenario-custom [aria-pressed=true] { color: var(--ui-success); border-color: var(--ui-success); }
     #quick-setup .quick-step-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 16px; min-height: 40px; }
     #quick-setup .quick-step-header h2 { margin: 0; font-size: 20px; }
+    #quick-setup :is(#quick-dns,#quick-clients) > .quick-step-header {
+      margin-bottom: 0; padding: 16px 20px; border: 1px solid var(--ui-border);
+      border-radius: 14px 14px 0 0; background: var(--ui-surface);
+    }
+    #quick-setup :is(#quick-dns,#quick-clients) > :is(.dns-table-panel,.clients-panel) {
+      margin-top: 0; border-top: 0; border-radius: 0 0 14px 14px;
+    }
+    #quick-metrics dd small { display: block; color: var(--ui-muted); font-weight: 400; }
     #quick-setup .quick-next:not(:disabled) { background: #16803c; border-color: #16803c; color: #fff; }
     #quick-clients .clients-panel > .hint { display: none; }
     #quick-main-proxy:has(option.current-route:checked), #quick-main-proxy option.current-route { color: var(--ui-success); font-weight: 700; }
@@ -82,10 +90,10 @@
     <p id="quick-mode-detail"></p>
     <dl id="quick-metrics" hidden>
       <div><dt>Модель</dt><dd data-metric="board"></dd></div>
-      <div><dt>Ядра CPU</dt><dd data-metric="cores"></dd></div>
+      <div><dt>CPU</dt><dd><span data-metric="cores"></span><small data-metric="architecture"></small><small data-metric="max_frequency"></small></dd></div>
       <div><dt>Загрузка CPU</dt><dd data-metric="load"></dd></div>
       <div><dt>Свободная ОЗУ</dt><dd data-metric="memory"></dd></div>
-      <div><dt>Место на RouterOS</dt><dd data-metric="storage"></dd></div>
+      <div><dt>Носитель контейнера</dt><dd><span data-metric="storage_used"></span><small data-metric="storage"></small></dd></div>
     </dl>
   </section>
   <section class="panel quick-card" id="quick-vpn" data-active-count="<!--QUICK_ACTIVE_VPN-->" hidden>
@@ -476,8 +484,11 @@
         const value = result.resources[key];
         let display = value ?? '—';
         if (value != null && key === 'load') display = value + '%';
-        if (value != null && ['memory', 'storage'].includes(key)) {
-          display = Math.round(value / 1024 ** 2) + ' МиБ';
+        if (value != null && key === 'cores') display = value + ' ядра';
+        if (value != null && key === 'max_frequency') display = 'До ' + value + ' МГц';
+        if (value != null && ['memory', 'storage', 'storage_used'].includes(key)) {
+          const size = value >= 1024 ** 3 ? (value / 1024 ** 3).toFixed(1) + ' ГиБ' : Math.round(value / 1024 ** 2) + ' МиБ';
+          display = key === 'storage_used' ? 'Занято: ' + size : key === 'storage' ? 'Свободно: ' + size : size;
         }
         element.textContent = display;
       }
