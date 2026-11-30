@@ -6,6 +6,7 @@ import json
 import os
 import re
 import socket
+import ssl
 import subprocess
 import tempfile
 import threading
@@ -14,8 +15,13 @@ import time
 from dns_panel import receive, read_socks_address
 from router_routes import ROOT
 
-HOST = "speed.cloudflare.com"
-SAMPLE_BYTES = 2 * 1024**2
+HOST = "speedtest.wtnet.de"
+PATH = "/files/1000mb.rbin"
+SAMPLE_LIMIT = 25 * 1024**2
+SAMPLE_SECONDS = 6
+IDLE_TIMEOUT = 2.5
+CONNECT_TIMEOUT = 4
+CONNECT_ATTEMPTS = 3
 LOCK = threading.Lock()
 
 
@@ -121,59 +127,113 @@ def listener(route, scenario=None):
                     process.wait()
 
 
-def download(port):
-    class ThroughSocks(http.client.HTTPSConnection):
-        def connect(self):
-            if port is None:
-                return super().connect()
-            with_socket = socket.create_connection(("127.0.0.1", port), timeout=self.timeout)
-            try:
-                with_socket.sendall(b"\x05\x01\x00")
-                if receive(with_socket, 2) != b"\x05\x00":
-                    raise OSError("SOCKS не принял соединение")
-                hostname = HOST.encode("ascii")
-                with_socket.sendall(b"\x05\x01\x00\x03" + bytes([len(hostname)]) + hostname + b"\x01\xbb")
-                if receive(with_socket, 3) != b"\x05\x00\x00":
-                    raise OSError("VPN не подключился к серверу теста")
-                read_socks_address(with_socket)
-                self.sock = self._context.wrap_socket(with_socket, server_hostname=HOST)
-            except Exception:
-                with_socket.close()
-                raise
-
-    conn = ThroughSocks(HOST, timeout=8)
+def open_download(port, tls_context):
+    stream = None
+    stage = "TCP"
     try:
-        conn.request("GET", f"/__down?bytes={SAMPLE_BYTES}", headers={"Cache-Control": "no-store"})
-        response = conn.getresponse()
-        if response.status != 200:
-            raise OSError(f"Сервер теста вернул HTTP {response.status}")
-        remaining = SAMPLE_BYTES
-        deadline = time.monotonic() + 20
-        while remaining:
-            if time.monotonic() >= deadline:
-                raise TimeoutError("Истекло время загрузки")
-            chunk = response.read(min(remaining, 64 * 1024))
-            if not chunk:
-                raise OSError("Сервер теста вернул неполный ответ")
-            remaining -= len(chunk)
-        return SAMPLE_BYTES
-    finally:
-        conn.close()
+        address = ("127.0.0.1", port) if port is not None else (HOST, 443)
+        stream = socket.create_connection(address, timeout=CONNECT_TIMEOUT)
+        if port is not None:
+            stage = "SOCKS"
+            stream.sendall(b"\x05\x01\x00")
+            if receive(stream, 2) != b"\x05\x00":
+                raise ValueError("Вход отклонил подключение")
+            hostname = HOST.encode("ascii")
+            stream.sendall(b"\x05\x01\x00\x03" + bytes([len(hostname)]) + hostname + b"\x01\xbb")
+            if receive(stream, 3) != b"\x05\x00\x00":
+                raise ValueError("VPN не подключился к серверу теста")
+            read_socks_address(stream)
+        stage = "TLS"
+        stream = tls_context.wrap_socket(stream, server_hostname=HOST)
+        stage = "HTTP"
+        connection = http.client.HTTPConnection(HOST)
+        connection.sock = stream
+        last_byte = SAMPLE_LIMIT - 1
+        connection.request("GET", PATH, headers={
+            "Range": f"bytes=0-{last_byte}",
+            "Accept-Encoding": "identity",
+        })
+        response = connection.getresponse()
+        if response.status != 206 or not response.getheader("Content-Range", "").startswith(f"bytes 0-{last_byte}/"):
+            response.close()
+            raise ValueError(f"Сервер не выдал запрошенный диапазон (HTTP {response.status})")
+        return (stream, response), None
+    except (OSError, ValueError, http.client.HTTPException) as error:
+        if stream is not None:
+            stream.close()
+        return None, f"{stage} — {error}"
 
 
-def measure_pass(port, streams):
+def prepare_download(port, tls_context):
     errors = []
-    for attempt in range(2):
+    for attempt in range(CONNECT_ATTEMPTS):
         if attempt:
-            time.sleep(0.5)
+            time.sleep(0.25 * attempt)
+        download, error = open_download(port, tls_context)
+        if download is not None:
+            return download, errors
+        errors.append(error)
+    return None, errors
+
+
+def sample_download(download, deadline):
+    stream, response = download
+    received = 0
+    last_data = None
+    error = None
+    try:
+        with stream, response:
+            while received < SAMPLE_LIMIT:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                stream.settimeout(min(IDLE_TIMEOUT, remaining))
+                try:
+                    chunk = response.read1(min(SAMPLE_LIMIT - received, 64 * 1024))
+                except TimeoutError:
+                    if time.monotonic() < deadline - 0.05:
+                        error = "Поток перестал получать данные"
+                    break
+                if not chunk:
+                    error = "Сервер закрыл поток до конца замера"
+                    break
+                received += len(chunk)
+                last_data = time.monotonic()
+    except (OSError, http.client.HTTPException) as exc:
+        error = f"Ошибка передачи — {exc}"
+    if error is None and received < SAMPLE_LIMIT and (last_data is None or deadline - last_data >= 1.5):
+        error = "Поток не передавал данные к концу замера"
+    return received, last_data, error
+
+
+def measure_pass(port, streams, tls_context):
+    with ThreadPoolExecutor(max_workers=streams) as pool:
+        prepared = list(pool.map(lambda _: prepare_download(port, tls_context), range(streams)))
+        opened = [download for download, _ in prepared if download is not None]
+        retries = sum(len(errors) - (download is None) for download, errors in prepared)
+        errors = [error for download, attempts in prepared if download is None for error in attempts]
+        if len(opened) < streams:
+            for stream, response in opened:
+                response.close()
+                stream.close()
+            return {"mbps": None, "opened": len(opened), "completed": 0, "retries": retries,
+                    "errors": list(dict.fromkeys(errors))}
+
         start = time.monotonic()
-        try:
-            with ThreadPoolExecutor(max_workers=streams) as pool:
-                size = sum(pool.map(download, [port] * streams))
-            return round(size * 8 / 1_000_000 / (time.monotonic() - start), 1)
-        except (OSError, ValueError, http.client.HTTPException) as error:
-            errors.append(str(error))
-    return " / ".join(dict.fromkeys(errors))
+        deadline = start + SAMPLE_SECONDS
+        samples = list(pool.map(lambda download: sample_download(download, deadline), opened))
+
+    completed = sum(error is None for _, _, error in samples)
+    errors = [error for _, _, error in samples if error is not None]
+    mbps = None
+    if completed == streams:
+        transferred = sum(received for received, _, _ in samples)
+        elapsed = SAMPLE_SECONDS
+        if all(received == SAMPLE_LIMIT for received, _, _ in samples):
+            elapsed = max(last_data for _, last_data, _ in samples) - start
+        mbps = round(transferred * 8 / 1_000_000 / elapsed, 1)
+    return {"mbps": mbps, "opened": streams, "completed": completed, "retries": retries,
+            "errors": list(dict.fromkeys(errors))}
 
 
 def measure(requested):
@@ -201,12 +261,11 @@ def measure(requested):
         if route == "REJECT":
             raise ValueError("Сценарий блокирует адрес сервера теста")
         results = []
+        tls_context = ssl.create_default_context()
         with listener(route, scenario) as port:
             for streams in (1, 4):
-                mbps = []
-                for _ in range(2):
-                    mbps.append(measure_pass(port, streams))
-                results.append({"streams": streams, "passes": mbps})
+                passes = [measure_pass(port, streams, tls_context) for _ in range(2)]
+                results.append({"streams": streams, "passes": passes})
         return {"route": route, "results": results}
     finally:
         LOCK.release()

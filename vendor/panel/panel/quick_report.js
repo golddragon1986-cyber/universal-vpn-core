@@ -67,6 +67,18 @@
     for (const value of values) row.insertCell().textContent = value;
   }
 
+  function speedResult(result, streams) {
+    if (typeof result === "number") return number(result) + " Мбит/с";
+    if (typeof result === "string") return result;
+    const details = [];
+    if (result.mbps != null) details.push(number(result.mbps) + " Мбит/с");
+    else if (result.opened < streams) details.push(`Подключилось ${result.opened} из ${streams}`);
+    else details.push(`Завершилось ${result.completed} из ${streams} потоков`);
+    if (result.retries) details.push(`Повторов подключения — ${result.retries}`);
+    details.push(...result.errors);
+    return details.join(" · ");
+  }
+
   speed.addEventListener("click", async () => {
     if (!report || measuring || applying) return;
     const paths = ["scenario", "DIRECT", ...report.channels];
@@ -79,8 +91,7 @@
         status.textContent = "Замер: " + label;
         try {
           const result = await request("/api/quick-setup/speed", new URLSearchParams({route}));
-          const values = result.results.flatMap(row => row.passes).map(value =>
-            typeof value === "number" ? number(value) + " Мбит/с" : value);
+          const values = result.results.flatMap(row => row.passes.map(value => speedResult(value, row.streams)));
           addRow([label, ...values]);
         } catch (error) { addRow([label, error.message, "—", "—", "—"]); }
       }
