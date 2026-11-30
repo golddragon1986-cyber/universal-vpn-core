@@ -162,7 +162,7 @@
   const vpnEnabled = Number(panels[1].dataset.activeCount) > 0;
   vpnNext.hidden = !vpnEnabled;
   vpnNext.addEventListener('click', () => openStep(2));
-  const modeKey = 'uvpnc-quick-setup-mode';
+  const progressKey = 'uvpnc-quick-setup-progress';
   let current = 0;
   let assessmentFinished = false;
   let confirmedMode = '';
@@ -186,6 +186,17 @@
     });
   }
 
+  function saveProgress() {
+    try {
+      sessionStorage.setItem(progressKey, JSON.stringify({
+        mode: confirmedMode, step: steps[current].dataset.step,
+        route: routeConfirmed ? selectedRoute : null, dnsConfirmed,
+        scenario: scenario.value, scenarioConfirmed,
+        clientsConfirmed: confirmations[0].checked
+      }));
+    } catch {}
+  }
+
   function openStep(index) {
     if (steps[index].disabled || index === current) return;
     steps[current].removeAttribute('aria-current');
@@ -196,12 +207,14 @@
     const heading = panels[current].querySelector('h2');
     heading.tabIndex = -1;
     heading.focus();
+    saveProgress();
   }
 
   steps.forEach((step, index) => step.addEventListener('click', () => openStep(index)));
   routeSelect.addEventListener("change", () => {
     routeConfirmed = false;
     updateSteps();
+    saveProgress();
   });
   routeForm.addEventListener("submit", async event => {
     event.preventDefault();
@@ -230,6 +243,7 @@
   panels[3].addEventListener("wizard-dns-changed", () => {
     dnsConfirmed = false;
     updateSteps();
+    saveProgress();
   });
   panels[3].addEventListener("wizard-dns-confirmed", () => {
     dnsConfirmed = true;
@@ -251,6 +265,7 @@
     scenarioConfirmed = false;
     updateScenario();
     updateSteps();
+    saveProgress();
   });
   scenarioForm.addEventListener("submit", event => {
     event.preventDefault();
@@ -264,12 +279,13 @@
     confirmation.addEventListener('change', () => {
       updateSteps();
       if (confirmation.checked) openStep(index + 6);
+      saveProgress();
     });
   });
   choose.addEventListener('click', () => {
     if (choose.disabled) return;
     confirmedMode = mode.value;
-    try { sessionStorage.setItem(modeKey, confirmedMode); } catch {}
+    saveProgress();
     updateSteps();
     openStep(1);
   });
@@ -331,11 +347,23 @@
     updateDetail();
   } else {
     try {
-      const savedMode = sessionStorage.getItem(modeKey);
+      const saved = JSON.parse(sessionStorage.getItem(progressKey) || 'null');
+      const savedMode = saved?.mode || sessionStorage.getItem('uvpnc-quick-setup-mode');
       if (Object.hasOwn(descriptions, savedMode)) {
         mode.value = confirmedMode = savedMode;
+        routeConfirmed = Boolean(selectedRoute && saved?.route === selectedRoute);
+        dnsConfirmed = saved?.dnsConfirmed === true;
+        if ([...scenario.options].some(option => option.value === saved?.scenario)) {
+          scenario.value = saved.scenario;
+        }
+        scenarioConfirmed = saved?.scenarioConfirmed === true && scenario.value === 'custom';
+        confirmations[0].checked = saved?.clientsConfirmed === true;
+        updateScenario();
         updateSteps();
-        openStep(1);
+        let step = steps.findIndex(item => item.dataset.step === saved?.step);
+        if (step < 0) step = 1;
+        while (step > 0 && steps[step].disabled) step--;
+        openStep(step);
       }
     } catch {}
     checkResources();
