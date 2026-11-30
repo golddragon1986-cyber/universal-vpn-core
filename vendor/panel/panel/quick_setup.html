@@ -152,8 +152,24 @@
     <!--QUICK_CLIENTS_PANEL-->
   </section>
   <section class="panel quick-card" id="quick-apply" hidden>
-    <header class="quick-step-header"><h2>Проверка и применение</h2></header>
-    <p>Общая проверка и применение из мастера пока в разработке.</p>
+    <header class="quick-step-header">
+      <h2>Проверка и применение</h2>
+      <button type="button" class="quick-next" id="quick-report-apply" disabled>Применить конфигурацию</button>
+    </header>
+    <div class="quick-controls">
+      <button type="button" id="quick-report-refresh">Обновить отчёт</button>
+      <button type="button" id="quick-report-speed" disabled>Измерить скорость</button>
+      <button type="button" id="quick-report-client">Проверить это устройство</button>
+    </div>
+    <p id="quick-report-status" role="status"></p>
+    <dl id="quick-report-summary" hidden></dl>
+    <p class="hint">Списки доменов обрабатывает Mihomo. Кеш RouterOS заполняется DNS-ответами на реальные запросы, поэтому число доменов в правилах не равно числу записей в кеше.</p>
+    <p id="quick-report-client-status" role="status"></p>
+    <div class="ui-table-scroll" id="quick-report-speed-output" hidden>
+      <table><thead><tr><th>Путь теста</th><th>1 поток · 1</th><th>1 поток · 2</th><th>4 потока · 1</th><th>4 потока · 2</th></tr></thead><tbody></tbody></table>
+    </div>
+    <p class="hint">Скорость загрузки измеряется из контейнера по HTTPS, 2 МиБ на поток. Сценарий оценивается для домена сервера теста. Проверка этого устройства использует действующую конфигурацию.</p>
+    <!--QUICK_REPORT_SCRIPT-->
   </section>
 </section>
 <script>
@@ -231,6 +247,7 @@
     steps[current].setAttribute('aria-current', 'step');
     panels[current].hidden = false;
     if (current === 5) panels[current].dispatchEvent(new Event("wizard-clients-open"));
+    if (current === 6) panels[current].dispatchEvent(new Event("wizard-report-open"));
     const heading = panels[current].querySelector('h2');
     heading.tabIndex = -1;
     heading.focus();

@@ -872,6 +872,13 @@ class Handler(BaseHTTPRequestHandler):
         select_language('ui_language=ru' if (self.path.startswith('/api/') and not self.path.startswith('/api/subscription-usage')) or 'download=backup' in self.path else self.headers.get('Cookie', ''))
         from configuration_draft import preview, status
         path = self.path.split("?",1)[0]
+        if path == "/api/quick-setup/report":
+            from quick_report import report
+            try:
+                self.send_json({"ok": True, **report(self.client_address[0])})
+            except Exception as error:
+                self.send_json({"ok": False, "message": str(error)}, 503)
+            return
         if path == "/api/configuration/status":
             self.send_json({"ok":True, **status()});return
         if path == "/api/panel-update/local":
@@ -1327,6 +1334,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"ok":False,"message":"Недопустимый размер запроса"},413)
                 return
             raw=self.rfile.read(length).decode("utf-8-sig")
+            if path=="/api/quick-setup/speed":
+                from quick_speed import measure
+                route=parse_qs(raw).get("route", [""])[0]
+                self.send_json({"ok": True, **measure(route)})
+                return
             if path=="/api/actions/quick-scenario/cancel":
                 data=parse_qs(raw)
                 QUEUE.cancel_scenario(int(data.get("job_id",[""])[0]))

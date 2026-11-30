@@ -99,6 +99,11 @@ def apply(data, report=lambda _stage:None, after_commit=None, job_id=None, *, pr
             foreign=[r for r in routes if r.get('dst-address')==net and r.get('routing-table','main')=='main' and not rr.mutable(r) and r.get('comment')!=rr.SERVICE_ROUTE]
             if foreign:raise ValueError('Сеть '+net+' управляется вне панели')
         if not force and fingerprint(original)==fingerprint([{**value,'net':net} for net,value in desired.items()]):return 'Изменений маршрутов нет'
+        from quick_report import route_plan, require_safe_routes
+        plan = route_plan(router, routes, original, [{**value, 'net': net} for net, value in desired.items()])
+        require_safe_routes(plan['planned'], plan['pending'])
+        if plan['warning']:
+            report(f"Высокая нагрузка RouterOS: {plan['planned']} маршрутов, {plan['pending']} изменений")
         before=rr.saved_files();external=external_snapshot(router)
         old_networks=rr.service_networks((rr.ROOT/'default_config_candidate.yaml').read_text())
         import client_policy

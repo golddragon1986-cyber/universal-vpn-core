@@ -184,6 +184,8 @@ def sync_service_routes(networks):
         rules = router.rules()
         managed_routes = {r['dst-address']:r for r in routes if via_container(r) and r.get('comment') == SERVICE_ROUTE}
         managed_rules = {r['dst-address']:r for r in rules if r.get('src-address') == '172.31.41.2/32' and r.get('comment') == SERVICE_RETURN}
+        from quick_report import require_safe_routes
+        require_safe_routes(len(networks), len(networks ^ managed_routes.keys()))
         if not (networks or managed_routes or managed_rules):
             SERVICE_STATE.unlink(missing_ok=True)
             return

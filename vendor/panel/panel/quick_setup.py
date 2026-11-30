@@ -93,7 +93,9 @@ def render(subscriptions=False, *, dns="", clients=""):
     template = text(Path(__file__).with_name('quick_setup.html').read_text(encoding='utf-8'))
     vpn = (vpn_subscriptions.render('quick-setup') if subscriptions else
            proxy_manager.render(vpn_subscriptions.navigation(False, 'quick-setup')))
-    return (template.replace('<!--QUICK_LANGUAGE-->', language_button(), 1)
+    report_script = Path(__file__).with_name('quick_report.js').read_text(encoding='utf-8')
+    return (template.replace('<!--QUICK_REPORT_SCRIPT-->', '<script>' + text(report_script) + '</script>', 1)
+            .replace('<!--QUICK_LANGUAGE-->', language_button(), 1)
             .replace('<!--QUICK_MAIN_ROUTES-->', options, 1)
             .replace('<!--QUICK_DNS_PANEL-->', dns, 1)
             .replace('<!--QUICK_CLIENTS_PANEL-->', clients, 1)
