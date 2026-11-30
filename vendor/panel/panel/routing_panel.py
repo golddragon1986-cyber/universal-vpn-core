@@ -120,6 +120,23 @@ def apply_services():
     return (result.stdout or "Service rules applied").strip()
 
 
+def main_route_options(choices, selected):
+    from vpn_balancers import labels as balancer_labels
+    custom_labels = balancer_labels()
+    options = []
+    for name in choices:
+        label = ("TRANSIT · контейнер → NAT RouterOS" if name == "TRANSIT" else
+                 name[len("CHANNEL-"):] if name.startswith("CHANNEL-") else name)
+        label = custom_labels.get(name, label)
+        mark = " selected" if name == selected else ""
+        current_class = ' class="current-route"' if name == selected else ""
+        options.append(
+            '<option value="' + html.escape(name, quote=True) + '"' +
+            current_class + mark + '>' + html.escape(label) + '</option>'
+        )
+    return options
+
+
 def render_routing_panel():
     try:
         info = global_info()
@@ -129,20 +146,7 @@ def render_routing_panel():
 
         selected = settings["main_proxy"] if settings["main_proxy"] in choices else "DIRECT"
 
-        from vpn_balancers import labels as balancer_labels
-        custom_labels = balancer_labels()
-        labels = {}
-        options = []
-        for name in choices:
-            label = ("TRANSIT · контейнер → NAT RouterOS" if name == "TRANSIT" else
-                     name[len("CHANNEL-"):] if name.startswith("CHANNEL-") else name)
-            label = custom_labels.get(name, label)
-            mark = " selected" if name == selected else ""
-            current_class = ' class="current-route"' if name == selected else ""
-            options.append(
-                '<option value="' + html.escape(name, quote=True) + '"' +
-                current_class + mark + '>' + html.escape(label) + '</option>'
-            )
+        options = main_route_options(choices, selected)
 
         services_enabled = bool(settings["services_enabled"])
         error = ""
@@ -173,7 +177,7 @@ def handle_routing_action(data):
     current = info.get("now", "DIRECT")
     old_settings = read_settings(current)
     new_proxy = data.get("main_proxy", [current])[0]
-    new_enabled = data.get("services_enabled", ["0"])[-1] == "1"
+    new_enabled = data.get("services_enabled", ["1" if old_settings["services_enabled"] else "0"])[-1] == "1"
 
     choices = available_main_routes(info)
     if new_proxy not in choices:

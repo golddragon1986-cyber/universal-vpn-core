@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Быстрая настройка</title>
   <style>
-    body[data-page="quick-setup"] #config-queue,
+    body[data-page="quick-setup"] #config-queue { display: none !important; }
     #quick-setup .quick-vpn-intro { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
     #quick-setup .quick-vpn-intro p { margin: 0; }
     #quick-setup #quick-vpn-next:not(:disabled) { background: #16803c; border-color: #16803c; color: #fff; }
@@ -45,7 +45,7 @@
   <nav class="quick-steps" aria-label="Шаги настройки">
     <button type="button" data-step="quick-resources" aria-controls="quick-resources" aria-current="step" disabled>RouterOS</button>
     <button type="button" data-step="quick-vpn" aria-controls="quick-vpn" disabled>VPN</button>
-    <button type="button" data-step="quick-balance" aria-controls="quick-balance" disabled>Балансировка</button>
+    <button type="button" data-step="quick-balance" aria-controls="quick-balance" disabled>Основной маршрут</button>
     <button type="button" data-step="quick-dns" aria-controls="quick-dns" disabled>DNS</button>
     <button type="button" data-step="quick-rules" aria-controls="quick-rules" disabled>Сценарии</button>
     <button type="button" data-step="quick-clients" aria-controls="quick-clients" disabled>Клиенты</button>
@@ -78,15 +78,19 @@
     <h2>VPN и подписки</h2>
     <div class="quick-vpn-intro">
       <button type="button" id="quick-vpn-next" hidden>Дальше</button>
-      <p>Добавьте VPN-соединение или подписку. Включите хотя бы один VPN, чтобы перейти к балансировке.</p>
+      <p>Добавьте VPN-соединение или подписку. Включите хотя бы один VPN, чтобы выбрать основной маршрут.</p>
     </div>
     <div id="quick-vpn-panel"><!--QUICK_VPN_PANEL--></div>
     <p id="quick-vpn-local" hidden>Добавление и проверка VPN доступны при открытии мастера через панель.</p>
   </section>
   <section class="panel quick-card" id="quick-balance" hidden>
-    <h2>Основной балансировщик</h2>
-    <a href="/?tab=vpn">Выбрать подключения в разделе VPN</a>
-    <label class="quick-confirm"><input type="checkbox"> Состав выбран или используется один VPN</label>
+    <h2>Основной маршрут</h2>
+    <form id="quick-main-route" class="quick-controls">
+      <input type="hidden" name="action" value="routing_save">
+      <label>Маршрут<select name="main_proxy" required><!--QUICK_MAIN_ROUTES--></select></label>
+      <button type="submit">Выбрать</button>
+      <span role="status"></span>
+    </form>
   </section>
   <section class="panel quick-card" id="quick-dns" hidden>
     <h2>Настройка DNS</h2>
@@ -118,7 +122,13 @@
   const detail = wizard.querySelector('#quick-mode-detail');
   const steps = [...wizard.querySelectorAll('[data-step]')];
   const panels = steps.map(step => document.getElementById(step.dataset.step));
-  const confirmations = panels.slice(2, -1).map(panel => panel.querySelector('input[type=checkbox]'));
+  const routeForm = wizard.querySelector("#quick-main-route");
+  const routeSelect = routeForm.elements.main_proxy;
+  const routeButton = routeForm.querySelector("button");
+  routeButton.disabled = !routeSelect.value;
+  let selectedRoute = routeSelect.value;
+  let routeConfirmed = false;
+  const confirmations = panels.slice(3, -1).map(panel => panel.querySelector('input[type=checkbox]'));
   const vpnPanel = wizard.querySelector('#quick-vpn-panel');
   const vpnNext = wizard.querySelector('#quick-vpn-next');
   const vpnEnabled = Number(panels[1].dataset.activeCount) > 0;
@@ -139,7 +149,8 @@
         vpnNext.disabled = Boolean(vpnPanel.querySelector('[data-queue-sending="1"], [data-inline-busy="1"]'));
         complete = vpnEnabled && !vpnNext.disabled;
       }
-      else complete = Boolean(confirmations[index - 2]?.checked);
+      else if (index === 2) complete = routeConfirmed;
+      else complete = Boolean(confirmations[index - 3]?.checked);
       step.classList.toggle('quick-complete', available && complete);
       available = available && complete;
     });
@@ -158,10 +169,38 @@
   }
 
   steps.forEach((step, index) => step.addEventListener('click', () => openStep(index)));
+  routeSelect.addEventListener("change", () => {
+    routeConfirmed = false;
+    updateSteps();
+  });
+  routeForm.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (routeButton.disabled || !routeSelect.value) return;
+    const status = routeForm.querySelector('[role="status"]');
+    const data = new URLSearchParams(new FormData(routeForm));
+    routeButton.disabled = routeSelect.disabled = true;
+    try {
+      if (routeSelect.value !== selectedRoute) {
+        status.textContent = "Сохраняем маршрут…";
+        const response = await fetch("/api/configuration/stage", {method: "POST", body: data});
+        const result = await response.json();
+        if (!response.ok || !result.ok) throw new Error(result.message || "Не удалось сохранить маршрут");
+        selectedRoute = routeSelect.value;
+      }
+      status.textContent = "";
+      routeConfirmed = true;
+      updateSteps();
+      openStep(3);
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      routeButton.disabled = routeSelect.disabled = false;
+    }
+  });
   confirmations.forEach((confirmation, index) => {
     confirmation.addEventListener('change', () => {
       updateSteps();
-      if (confirmation.checked) openStep(index + 3);
+      if (confirmation.checked) openStep(index + 4);
     });
   });
   choose.addEventListener('click', () => {

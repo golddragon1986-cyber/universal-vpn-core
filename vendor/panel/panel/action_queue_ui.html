@@ -115,7 +115,10 @@ const viewRefreshJobs=new Set();
 const deleteJobs=new Map();
 const quickVpnJobs=new Map();
 function quickVpnStatus(form,message,error=false){
- const toolbar=form.id==="delete-selected-form"?form.closest(".proxy-check-select-toolbar"):null;
+ const panel=form.closest("#quick-vpn");
+ const action=form.elements.namedItem("action")?.value;
+ const toolbar=(form.id==="delete-selected-form" || action==="proxy_balance")
+  ? panel?.querySelector(".proxy-check-select-toolbar") : null;
  let note=toolbar?toolbar.nextElementSibling:form.querySelector(".quick-vpn-status");
  if(!note?.classList.contains("quick-vpn-status")){
   note=document.createElement("p");note.className="quick-vpn-status";
