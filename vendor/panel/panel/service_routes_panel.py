@@ -18,6 +18,8 @@ from urllib.parse import parse_qs, quote
 BASE = "/etc/mihomo/rules"
 DATA = os.path.join(BASE, "service-routes.json")
 BUILDER = os.path.join(BASE, "build-service-routes.py")
+# Match the boot-time budget for compiling the same rule sets.
+BUILDER_TIMEOUT = 240
 DOMAIN_BUILDER = os.path.join(BASE, "update-ru-blocked.sh")
 SERVICE_LOOKUP_LOCK = threading.Lock()
 MRS_DOMAIN_CACHE_LOCK = threading.Lock()
@@ -786,13 +788,13 @@ def apply_services(items, original, extra_message):
     if staging(): return "Правило сохранено в черновик. " + extra_message
     result = subprocess.run(
         ["python3", BUILDER],
-        capture_output=True, text=True, timeout=15
+        capture_output=True, text=True, timeout=BUILDER_TIMEOUT
     )
     if result.returncode:
         write_services(original)
         subprocess.run(
             ["python3", BUILDER],
-            capture_output=True, text=True, timeout=15
+            capture_output=True, text=True, timeout=BUILDER_TIMEOUT
         )
         raise RuntimeError(
             (result.stderr or result.stdout or "Builder failed").strip()
@@ -805,7 +807,7 @@ def apply_services(items, original, extra_message):
         write_services(original)
         subprocess.run(
             ["python3", BUILDER],
-            capture_output=True, text=True, timeout=15
+            capture_output=True, text=True, timeout=BUILDER_TIMEOUT
         )
         domain_rollback = subprocess.run(
             [DOMAIN_BUILDER, "--overlays"], capture_output=True, text=True, timeout=30
@@ -823,7 +825,7 @@ def apply_services(items, original, extra_message):
         write_services(original)
         rollback = subprocess.run(
             ["python3", BUILDER],
-            capture_output=True, text=True, timeout=15
+            capture_output=True, text=True, timeout=BUILDER_TIMEOUT
         )
         domain_rollback = subprocess.run(
             [DOMAIN_BUILDER, "--overlays"], capture_output=True, text=True, timeout=30
