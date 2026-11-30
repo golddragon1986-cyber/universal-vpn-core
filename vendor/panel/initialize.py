@@ -104,7 +104,10 @@ def main():
         create(rules / name, 'payload: []\n')
     create(rules / 'user-proxies.yaml', '{"proxies": []}\n')
     create(ROOT / 'srv.yaml', 'proxies: []\n')
-    create(ROOT / '.mihomo-panel-managed', '1\n')
+    managed = ROOT / '.mihomo-panel-managed'
+    if not managed.exists():
+        create(rules / '.quick-setup-pending', '1\n')
+    create(managed, '1\n')
 
 
 if __name__ == '__main__':

@@ -298,6 +298,8 @@ window.uiCatalog = {
   "из": "of",
   "Назад": "Back",
   "Далее": "Next",
+  "Пропустить": "Skip",
+  "Быстрая настройка": "Quick setup",
   "Добавить клиента": "Add client",
   "Новый клиент": "New client",
   "Начало диапазона должно быть меньше конца": "Range start must be less than range end",

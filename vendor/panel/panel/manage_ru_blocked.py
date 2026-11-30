@@ -1,5 +1,5 @@
 from ui_i18n import text as _ui, message as _ui_message
-from durable_io import replace as durable_replace
+from durable_io import replace as durable_replace, sync_dir
 from pathlib import Path
 from configuration_draft import state_path
 #!/usr/bin/env python3
@@ -19,6 +19,7 @@ from service_routes_panel import render_services, handle_action, route_targets, 
 from routing_panel import render_routing_panel, handle_routing_action, restore_routing_settings
 
 BASE = "/etc/mihomo/rules"
+QUICK_SETUP_PENDING = Path(BASE) / ".quick-setup-pending"
 SOURCE = os.path.join(BASE, "ru-blocked-source.txt")
 SOURCE_NAME = os.path.splitext(os.path.basename(SOURCE))[0]
 ADDS = os.path.join(BASE, "ru-blocked-local-add.txt")
@@ -270,7 +271,7 @@ def _create_data_backup():
 
 
 def render_backup_page():
-    return _ui('\n<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Резервная копия</title><style></style></head><body>\n<section class="panel backup-panel"><h2>Резервная копия</h2>\n<p>Сохраняются полные настройки Mihomo: активная и стартовая конфигурации, шаблон, настройки DNS, маршрутов и прокси, базы доменов и правил, ручные изменения и фильтры загрузки.</p>\n<p>Конфигурация RouterOS и DHCP-аренды требуют отдельной резервной копии RouterOS.</p>\n<p class="backup-note"><strong>Важно:</strong> файл содержит адреса серверов и данные доступа к прокси. Храните его в безопасном месте.</p>\n<div class="backup-actions"><a class="backup-download" href="/?download=backup">Скачать резервную копию</a></div>\n<hr><h3>Восстановить из файла</h3>\n<p>Выберите ранее сохранённый JSON-файл. Текущие настройки Mihomo, базы доменов и правил будут заменены данными из файла.</p>\n<div class="backup-actions"><input id="backup-file" type="file" accept=".json,application/json">\n<button id="backup-restore" type="button" disabled>Восстановить из файла</button></div>\n<div id="backup-result" role="status" aria-live="polite"></div></section>\n<style>\n.backup-panel{width:100%;max-width:none;box-sizing:border-box;padding:24px;margin:0 0 18px}.backup-panel p{line-height:1.55}\nbody .backup-panel .backup-note{padding:12px 14px;border-left:4px solid #315ee8;background:#eef3ff;color:#182033;border-radius:7px}body .backup-panel .backup-note strong{color:inherit}\n.backup-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:14px 0}\nbody .backup-panel .backup-download,body .backup-panel #backup-restore{display:inline-flex;align-items:center;justify-content:center;min-height:40px;margin:0;padding:8px 14px;box-sizing:border-box;border:1px solid #315ee8;border-radius:7px;background:#315ee8;color:#fff;text-decoration:none;font:inherit;font-weight:700;line-height:1.4;cursor:pointer}body .backup-panel #backup-restore:disabled{opacity:.5;cursor:not-allowed}body .backup-panel .backup-download:hover,body .backup-panel #backup-restore:not(:disabled):hover{background:#244dcc;border-color:#244dcc}@media(prefers-color-scheme:dark){body .backup-panel .backup-note{background:#202a3b;color:#edf1fa;border-left-color:#8aa9ff}}\n.backup-panel hr{border:0;border-top:1px solid #d8deea;margin:22px 0}\n#backup-result{margin-top:12px;white-space:pre-wrap}#backup-result.error{color:#b42318}#backup-result.success{color:#087443}\n</style>\n<script>\nconst bf=document.getElementById("backup-file"),br=document.getElementById("backup-restore"),out=document.getElementById("backup-result");\nbf.addEventListener("change",()=>{br.disabled=!bf.files.length;out.textContent="";out.className="";});\nbr.addEventListener("click",async()=>{const file=bf.files[0];if(!file)return;\n if(file.size>32*1024*1024){out.textContent="Файл превышает допустимый размер 32 МБ.";out.className="error";return;}\n if(!confirm("Настройки Mihomo и базы доменов и правил будут заменены. Продолжить восстановление?"))return;\n br.disabled=true;out.textContent="Проверка и восстановление…";out.className="";\n try{const r=await fetch("/api/backup/restore",{method:"POST",headers:{"Content-Type":"application/json"},body:file});\n const j=await r.json();if(!r.ok||!j.ok)throw new Error(j.message||"Не удалось восстановить данные");\n const jobId=Number(j.job_id);if(!Number.isSafeInteger(jobId)||jobId<1)throw new Error("Панель не вернула номер задания");\n bf.disabled=true;out.textContent="Восстановление в очереди. Задание №"+jobId+".";\n const deadline=Date.now()+15*60*1000;\n while(Date.now()<deadline){\n  await new Promise(resolve=>setTimeout(resolve,1500));\n  let job;\n  try{\n   const status=await fetch("/api/actions/history?before="+(jobId+1),{cache:"no-store",signal:AbortSignal.timeout(6000)});\n   if(!status.ok)throw new Error();\n   job=(await status.json()).jobs.find(item=>item.id===jobId);\n  }catch(e){out.textContent="Ожидаем связь с панелью. Задание №"+jobId+".";continue;}\n  if(job?.status==="failed")throw new Error(job.message||"Не удалось восстановить данные");\n  if(job?.status==="done"){out.textContent=job.message||"Восстановление завершено.";out.className="success";bf.disabled=false;bf.value="";return;}\n  if(job?.status==="running")out.textContent=job.message||"Выполняется восстановление…";\n }\n out.textContent="Результат ещё не получен. Проверьте задание №"+jobId+" в очереди.";out.className="";\n }catch(e){out.textContent="Ошибка восстановления: "+e.message;out.className="error";bf.disabled=false;br.disabled=false;}});\n</script>\n</body></html>\n')
+    return _ui('\n<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Резервная копия</title><style></style></head><body>\n<section class="panel backup-panel"><h2>Резервная копия</h2>\n<p>Сохраняются полные настройки Mihomo: активная и стартовая конфигурации, шаблон, настройки DNS, маршрутов и прокси, базы доменов и правил, ручные изменения и фильтры загрузки.</p>\n<p>Конфигурация RouterOS и DHCP-аренды требуют отдельной резервной копии RouterOS.</p>\n<p class="backup-note"><strong>Важно:</strong> файл содержит адреса серверов и данные доступа к прокси. Храните его в безопасном месте.</p>\n<div class="backup-actions"><a class="backup-download" href="/?download=backup">Скачать резервную копию</a> <a class="backup-download" href="/?tab=quick-setup">Быстрая настройка</a></div>\n<hr><h3>Восстановить из файла</h3>\n<p>Выберите ранее сохранённый JSON-файл. Текущие настройки Mihomo, базы доменов и правил будут заменены данными из файла.</p>\n<div class="backup-actions"><input id="backup-file" type="file" accept=".json,application/json">\n<button id="backup-restore" type="button" disabled>Восстановить из файла</button></div>\n<div id="backup-result" role="status" aria-live="polite"></div></section>\n<style>\n.backup-panel{width:100%;max-width:none;box-sizing:border-box;padding:24px;margin:0 0 18px}.backup-panel p{line-height:1.55}\nbody .backup-panel .backup-note{padding:12px 14px;border-left:4px solid #315ee8;background:#eef3ff;color:#182033;border-radius:7px}body .backup-panel .backup-note strong{color:inherit}\n.backup-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:14px 0}\nbody .backup-panel .backup-download,body .backup-panel #backup-restore{display:inline-flex;align-items:center;justify-content:center;min-height:40px;margin:0;padding:8px 14px;box-sizing:border-box;border:1px solid #315ee8;border-radius:7px;background:#315ee8;color:#fff;text-decoration:none;font:inherit;font-weight:700;line-height:1.4;cursor:pointer}body .backup-panel #backup-restore:disabled{opacity:.5;cursor:not-allowed}body .backup-panel .backup-download:hover,body .backup-panel #backup-restore:not(:disabled):hover{background:#244dcc;border-color:#244dcc}@media(prefers-color-scheme:dark){body .backup-panel .backup-note{background:#202a3b;color:#edf1fa;border-left-color:#8aa9ff}}\n.backup-panel hr{border:0;border-top:1px solid #d8deea;margin:22px 0}\n#backup-result{margin-top:12px;white-space:pre-wrap}#backup-result.error{color:#b42318}#backup-result.success{color:#087443}\n</style>\n<script>\nconst bf=document.getElementById("backup-file"),br=document.getElementById("backup-restore"),out=document.getElementById("backup-result");\nbf.addEventListener("change",()=>{br.disabled=!bf.files.length;out.textContent="";out.className="";});\nbr.addEventListener("click",async()=>{const file=bf.files[0];if(!file)return;\n if(file.size>32*1024*1024){out.textContent="Файл превышает допустимый размер 32 МБ.";out.className="error";return;}\n if(!confirm("Настройки Mihomo и базы доменов и правил будут заменены. Продолжить восстановление?"))return;\n br.disabled=true;out.textContent="Проверка и восстановление…";out.className="";\n try{const r=await fetch("/api/backup/restore",{method:"POST",headers:{"Content-Type":"application/json"},body:file});\n const j=await r.json();if(!r.ok||!j.ok)throw new Error(j.message||"Не удалось восстановить данные");\n const jobId=Number(j.job_id);if(!Number.isSafeInteger(jobId)||jobId<1)throw new Error("Панель не вернула номер задания");\n bf.disabled=true;out.textContent="Восстановление в очереди. Задание №"+jobId+".";\n const deadline=Date.now()+15*60*1000;\n while(Date.now()<deadline){\n  await new Promise(resolve=>setTimeout(resolve,1500));\n  let job;\n  try{\n   const status=await fetch("/api/actions/history?before="+(jobId+1),{cache:"no-store",signal:AbortSignal.timeout(6000)});\n   if(!status.ok)throw new Error();\n   job=(await status.json()).jobs.find(item=>item.id===jobId);\n  }catch(e){out.textContent="Ожидаем связь с панелью. Задание №"+jobId+".";continue;}\n  if(job?.status==="failed")throw new Error(job.message||"Не удалось восстановить данные");\n  if(job?.status==="done"){out.textContent=job.message||"Восстановление завершено.";out.className="success";bf.disabled=false;bf.value="";return;}\n  if(job?.status==="running")out.textContent=job.message||"Выполняется восстановление…";\n }\n out.textContent="Результат ещё не получен. Проверьте задание №"+jobId+" в очереди.";out.className="";\n }catch(e){out.textContent="Ошибка восстановления: "+e.message;out.className="error";bf.disabled=false;br.disabled=false;}});\n</script>\n</body></html>\n')
 
 
 def _atomic_write(path, content):
@@ -680,8 +681,6 @@ setInterval(refreshProxyHealth, 120000);
     elif embedded:
         shell = '<main class="unified-main wizard-embedded">' + queue_html
     else:
-        quick_link = f'<a href="/?tab=quick-setup">{_ui("Быстрая настройка")}</a>'
-        shell = shell.replace('</header>', quick_link + '</header>', 1)
         shell = shell.replace("<!--CONFIG_QUEUE_SLOT-->", "", 1)
         shell = re.sub(r'(</section>)(\s*<nav class="unified-tabs")', lambda match: queue_html + match.group(1) + match.group(2), shell, count=1)
     # Общие стили макета поверх прежних стилей страниц.
@@ -868,6 +867,13 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
+        if self.path == "/" and QUICK_SETUP_PENDING.is_file():
+            self.send_response(302)
+            self.send_header("Location", "/?tab=quick-setup")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         from ui_i18n import select_language
         select_language('ui_language=ru' if (self.path.startswith('/api/') and not self.path.startswith('/api/subscription-usage')) or 'download=backup' in self.path else self.headers.get('Cookie', ''))
         from configuration_draft import preview, status
@@ -1284,6 +1290,20 @@ class Handler(BaseHTTPRequestHandler):
         self.send_html(decorate_page(body, "domains", domain_counts=domain_counts))
 
     def do_POST(self):
+        if self.path == "/api/quick-setup/finish":
+            try:
+                QUICK_SETUP_PENDING.unlink()
+                sync_dir(QUICK_SETUP_PENDING.parent)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                self.send_error(500, "Could not finish quick setup")
+                return
+            self.send_response(303)
+            self.send_header("Location", "/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         from ui_i18n import select_language
         select_language('ui_language=ru')
         if self.path.split("?",1)[0] in ("/api/configuration/stage", "/api/configuration/discard"):

@@ -99,12 +99,17 @@
     <button type="button" data-step="quick-apply" aria-controls="quick-apply" disabled>Проверка и применение</button>
   </nav>
   <section class="panel quick-card" id="quick-resources">
-    <header class="quick-step-header"><h2>Ресурсы RouterOS</h2><button type="button" class="quick-next" id="quick-choose" disabled>Далее</button></header>
+    <header class="quick-step-header">
+      <h2>Ресурсы RouterOS</h2>
+      <form class="quick-controls" id="quick-setup-exit" method="post" action="/api/quick-setup/finish">
+        <button type="submit">Пропустить</button>
+        <button type="button" class="quick-next" id="quick-choose" disabled>Далее</button>
+      </form>
+    </header>
     <div class="quick-controls">
       <label>Режим настройки
         <select id="quick-mode">
           <option value="">Выберите режим</option>
-          <option value="manual">Ручная настройка</option>
           <option value="full">Полная маршрутизация</option>
           <option value="light">Один VPN и компактный набор правил</option>
         </select>
@@ -510,7 +515,6 @@
     link.rel = 'noopener';
   }
   const descriptions = {
-    manual: 'Выберите VPN, правила и клиентов в соответствующих разделах панели.',
     full: 'Добавьте VPN для балансировки и выберите нужные наборы правил.',
     light: 'Начните с одного VPN и правил для нужных сервисов.'
   };
@@ -548,11 +552,13 @@
       const reasons = result.recommendation === 'manual' ? result.missing : result.limited;
       const recommendation = mode.querySelector('option[value="' + result.recommendation + '"]');
       const explanation = result.recommendation === 'manual' ? 'Недоступны данные' : 'Ограничения';
-      status.textContent = 'Рекомендация — ' + recommendation.textContent
-        + (reasons.length ? '. ' + explanation + ' — ' + reasons.map(key => labels[key]).join(', ') : '.');
+      status.textContent = [
+        recommendation ? 'Рекомендация — ' + recommendation.textContent : '',
+        reasons.length ? explanation + ' — ' + reasons.map(key => labels[key]).join(', ') : ''
+      ].filter(Boolean).join('. ') + '.';
     } catch (error) {
       status.textContent = (error.message || 'Не удалось получить данные RouterOS.')
-        + ' Можно продолжить настройку вручную.';
+        + ' Можно продолжить настройку.';
     } finally {
       assessmentFinished = true;
       updateDetail();
@@ -567,7 +573,8 @@
   } else {
     try {
       const saved = JSON.parse(sessionStorage.getItem(progressKey) || 'null');
-      const savedMode = saved?.mode || sessionStorage.getItem('uvpnc-quick-setup-mode');
+      const persistedMode = saved?.mode || sessionStorage.getItem('uvpnc-quick-setup-mode');
+      const savedMode = persistedMode === 'manual' ? 'full' : persistedMode;
       if (Object.hasOwn(descriptions, savedMode)) {
         mode.value = confirmedMode = savedMode;
         routeConfirmed = Boolean(selectedRoute && saved?.route === selectedRoute);
