@@ -52,7 +52,10 @@ function matches(row){
  const q=(view.q||'').trim().toLowerCase();if(!q)return true;
  try{const [a,b]=interval(row.address),[c,d]=interval(q);return a<=d&&c<=b;}catch(e){return [row.address,row.name,row.label,row.list].some(v=>String(v).toLowerCase().includes(q));}
 }
+const wizardClients=document.getElementById('quick-clients');
+wizardClients?.addEventListener('wizard-clients-validate',event=>{event.detail.message=routeConflict();});
 function persist(){
+ wizardClients?.dispatchEvent(new Event('wizard-clients-changed'));
  error=routeConflict();
  if(error){updateStatus();return;}
  error='';window.configurationDraft?.set('clients',new URLSearchParams({action:'client_apply',client_token:seed.token,baseline,rows_baseline:seed.rows_baseline,clients:JSON.stringify(rows),lease_requests:JSON.stringify(leaseRequests),lease_actions:JSON.stringify(leaseActions)}));
@@ -279,7 +282,7 @@ function renderDhcp(){
 }
 let dhcpLoading=false;
 async function refreshDhcp(){
- if(dhcpLoading||document.visibilityState==='hidden')return;
+ if(dhcpLoading||document.visibilityState==='hidden'||wizardClients?.hidden)return;
  dhcpLoading=true;
  try{
   const response=await fetch('/api/clients/dhcp',{cache:'no-store'}),data=await response.json();
@@ -292,6 +295,7 @@ async function refreshDhcp(){
 }
 draw();
 refreshDhcp();
+wizardClients?.addEventListener('wizard-clients-open',refreshDhcp);
 document.getElementById('dhcp-refresh')?.addEventListener('click',refreshDhcp);
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')refreshDhcp();});
 setInterval(refreshDhcp,30000);

@@ -28,7 +28,7 @@ body .unified-main .rule-create-tabs button.active{color:var(--ui-primary);borde
 body .unified-main .rule-create-panel .rule-create-option{border:1px solid var(--ui-border);border-radius:10px;background:var(--ui-surface-alt);padding:14px 16px;margin-top:12px}
 body .unified-main .rule-create-panel.js-tabs .rule-create-option:not(.active){display:none}
 body .unified-main .rule-create-panel.js-tabs .rule-create-option>details>summary{display:none}
-body .unified-main>.panel,body .unified-main>.routing-panel,body .unified-main #quick-dns>.panel{
+body .unified-main>.panel,body .unified-main>.routing-panel,body .unified-main #quick-dns>.panel,body .unified-main #quick-clients>.routing-panel{
  width:100%;max-width:none;box-sizing:border-box;padding:20px;margin:16px 0;
  border:1px solid var(--ui-border);border-radius:14px;background:var(--ui-surface);color:var(--ui-text);box-shadow:var(--ui-shadow);
 }

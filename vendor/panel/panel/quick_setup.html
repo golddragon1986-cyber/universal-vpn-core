@@ -19,6 +19,10 @@
     #quick-scenario-custom { margin-top: 16px; }
     #quick-setup .quick-embedded-frame { display: block; width: 100%; min-height: 160px; border: 0; margin-top: 12px; }
     #quick-scenario-custom [aria-pressed=true] { color: var(--ui-success); border-color: var(--ui-success); }
+    #quick-setup .quick-clients-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+    #quick-setup .quick-clients-header h2 { margin: 0; }
+    #quick-setup #quick-clients-next:not(:disabled) { background: #16803c; border-color: #16803c; color: #fff; }
+    #quick-setup #quick-clients-status:empty { display: none; }
     #quick-setup [hidden] { display: none !important; }
     #quick-setup .quick-steps { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
     #quick-setup .quick-steps button { padding: 6px 10px; border: 1px solid var(--ui-border, #343d4c); border-radius: 8px; }
@@ -138,11 +142,13 @@
     </div>
     <p id="quick-scenario-status" role="status" hidden></p>
   </section>
-  <section class="panel quick-card" id="quick-clients" hidden>
-    <h2>Выбор клиентов</h2>
-    <iframe class="quick-embedded-frame" id="quick-clients-frame" title="Клиенты"></iframe>
-    <label class="quick-confirm"><input type="checkbox"> Клиенты выбраны</label>
+  <section id="quick-clients" hidden>
+    <header class="quick-clients-header">
+      <h2>Выбор клиентов</h2>
+      <button type="button" id="quick-clients-next">Продолжить</button>
+    </header>
     <p id="quick-clients-status" role="status"></p>
+    <!--QUICK_CLIENTS_PANEL-->
   </section>
   <section class="panel quick-card" id="quick-apply" hidden>
     <h2>Проверка и применение</h2>
@@ -167,8 +173,8 @@
   let routeConfirmed = false;
   let dnsConfirmed = false;
   let scenarioConfirmed = false;
-  const clientsConfirmed = panels[5].querySelector('input[type=checkbox]');
-  const clientsFrame = wizard.querySelector("#quick-clients-frame");
+  let clientsConfirmed = false;
+  const clientsNext = wizard.querySelector("#quick-clients-next");
   const clientsStatus = wizard.querySelector("#quick-clients-status");
   let clientsSaving = false;
   const vpnPanel = wizard.querySelector('#quick-vpn-panel');
@@ -194,7 +200,7 @@
       else if (index === 2) complete = routeConfirmed;
       else if (index === 3) complete = dnsConfirmed;
       else if (index === 4) complete = scenarioConfirmed;
-      else complete = clientsConfirmed.checked && !clientsSaving;
+      else complete = clientsConfirmed && !clientsSaving;
       step.classList.toggle('quick-complete', available && complete);
       available = available && complete;
     });
@@ -206,7 +212,7 @@
         mode: confirmedMode, step: steps[current].dataset.step,
         route: routeConfirmed ? selectedRoute : null, dnsConfirmed,
         scenario: scenario.value, scenarioConfirmed, scenarioJob, scenarioJobChoice,
-        clientsConfirmed: clientsConfirmed.checked && !clientsSaving
+        clientsConfirmed: clientsConfirmed && !clientsSaving
       }));
     } catch {}
   }
@@ -218,7 +224,7 @@
     current = index;
     steps[current].setAttribute('aria-current', 'step');
     panels[current].hidden = false;
-    if (current === 5) loadEmbeddedFrame(clientsFrame, "clients");
+    if (current === 5) panels[current].dispatchEvent(new Event("wizard-clients-open"));
     const heading = panels[current].querySelector('h2');
     heading.tabIndex = -1;
     heading.focus();
@@ -286,7 +292,7 @@
   function loadEmbeddedFrame(frame, tab) {
     if (!frame.hasAttribute("src")) frame.src = "/?tab=" + tab + "&wizard_embed=1";
   }
-  [...manualFrames, clientsFrame].forEach(frame => {
+  manualFrames.forEach(frame => {
     let observer;
     frame.addEventListener("load", () => {
       observer?.disconnect();
@@ -404,31 +410,34 @@
     if (!scenarioNext.disabled) openStep(5);
   });
   updateScenario();
-  clientsConfirmed.addEventListener("change", async () => {
-    if (!clientsConfirmed.checked) {
-      updateSteps();
-      saveProgress();
-      return;
-    }
+  panels[5].addEventListener("wizard-clients-changed", () => {
+    clientsConfirmed = false;
+    updateSteps();
+    saveProgress();
+  });
+  clientsNext.addEventListener("click", async () => {
+    if (clientsSaving) return;
     clientsSaving = true;
-    clientsConfirmed.disabled = true;
+    clientsConfirmed = false;
+    clientsNext.disabled = true;
     updateSteps();
     clientsStatus.textContent = "Сохраняем выбор клиентов…";
     try {
-      const draft = clientsFrame.contentWindow?.configurationDraft;
-      if (!draft?.flush) throw new Error("Дождитесь загрузки списка клиентов.");
-      await draft.flush();
+      const validation = {};
+      panels[5].dispatchEvent(new CustomEvent("wizard-clients-validate", {detail: validation}));
+      if (validation.message) throw new Error(validation.message);
+      await window.configurationDraft.flush();
+      clientsConfirmed = true;
       clientsStatus.textContent = "";
     } catch (error) {
-      clientsConfirmed.checked = false;
       clientsStatus.textContent = error.message;
     } finally {
       clientsSaving = false;
-      clientsConfirmed.disabled = false;
+      clientsNext.disabled = false;
       updateSteps();
       saveProgress();
     }
-    if (clientsConfirmed.checked) openStep(6);
+    if (clientsConfirmed) openStep(6);
   });
   choose.addEventListener('click', () => {
     if (choose.disabled) return;
@@ -506,7 +515,7 @@
         }
         scenarioConfirmed = saved?.scenarioConfirmed === true && Boolean(scenario.value);
         scenarioJob = Number.isSafeInteger(saved?.scenarioJob) && saved.scenarioJob > 0 ? saved.scenarioJob : null;
-        clientsConfirmed.checked = saved?.clientsConfirmed === true;
+        clientsConfirmed = saved?.clientsConfirmed === true;
         updateScenario();
         updateSteps();
         let step = steps.findIndex(item => item.dataset.step === saved?.step);

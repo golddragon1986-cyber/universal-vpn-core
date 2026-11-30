@@ -733,7 +733,7 @@ document.addEventListener("click",event=>{
  const link=event.target.closest("a[href]");
  if(!link)return;
  const url=new URL(link.href,location.href);
- if(url.origin===location.origin && ["geodata","services","clients"].includes(url.searchParams.get("tab"))){
+ if(url.origin===location.origin && ["geodata","services"].includes(url.searchParams.get("tab"))){
   url.searchParams.set("wizard_embed","1");link.href=url.href;
  }
 },true);
@@ -859,7 +859,7 @@ class Handler(BaseHTTPRequestHandler):
             params["tab"] = tab
         if view:
             params["view"] = view
-        if tab in {"geodata", "services", "clients"} and parse_qs(urlsplit(self.path).query).get("wizard_embed") == ["1"]:
+        if tab in {"geodata", "services"} and parse_qs(urlsplit(self.path).query).get("wizard_embed") == ["1"]:
             params["wizard_embed"] = "1"
         query = urlencode(params)
         self.send_response(303)
@@ -911,7 +911,10 @@ class Handler(BaseHTTPRequestHandler):
         if params.get("tab") == ["quick-setup"]:
             from quick_setup import render
 
-            self.send_html(decorate_page(render(params.get("view") == ["subscriptions"], dns=self._dns_page({}, wizard=True)), "quick-setup"))
+            from client_panel import render as render_clients
+            page = render(params.get("view") == ["subscriptions"],
+                          dns=self._dns_page({}, wizard=True), clients=render_clients({}, fragment=True))
+            self.send_html(decorate_page(page, "quick-setup"))
             return
         if self.path.split("?", 1)[0] == "/api/dns/probe":
             from dns_panel import probe
@@ -977,7 +980,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if params.get('tab',[''])[0]=='clients':
             import client_panel
-            self.send_html(decorate_page(client_panel.render(params), "clients", embedded=params.get("wizard_embed") == ["1"]))
+            self.send_html(decorate_page(client_panel.render(params), "clients"))
             return
         if params.get('tab',[''])[0]=='routes':
             import router_routes

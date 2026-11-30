@@ -46,7 +46,7 @@ def assess():
             'missing': missing, 'limited': limited}
 
 
-def render(subscriptions=False, *, dns=""):
+def render(subscriptions=False, *, dns="", clients=""):
     import proxy_manager
     import vpn_subscriptions
     from html import escape
@@ -71,4 +71,5 @@ def render(subscriptions=False, *, dns=""):
     return (template.replace('<!--QUICK_LANGUAGE-->', language_button(), 1)
             .replace('<!--QUICK_MAIN_ROUTES-->', options, 1)
             .replace('<!--QUICK_DNS_PANEL-->', dns, 1)
+            .replace('<!--QUICK_CLIENTS_PANEL-->', clients, 1)
             .replace('<!--QUICK_VPN_PANEL-->', vpn, 1))

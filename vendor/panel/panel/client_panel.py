@@ -107,7 +107,7 @@ def snapshot():
         return {'rows':[],'readonly':[],'raw':[],'lists':{},'bindings':[],'management_bindings':[],'protected':[],'live':False,'observed':''},str(error)
 
 
-def render(params):
+def render(params, *, fragment=False):
     from configuration_draft import load
     state,error=snapshot()
     from client_policy import choices
@@ -137,5 +137,6 @@ def render(params):
 .clients-scroll{overflow:auto}.clients-table{width:100%;border-collapse:collapse}.clients-table :is(th,td){padding:10px;border-bottom:1px solid var(--ui-border);text-align:left;vertical-align:middle}.clients-table input{width:160px;max-width:100%;height:40px;margin:0;box-sizing:border-box}.clients-table td:first-child input{width:185px}.clients-table button{display:inline-block;margin:0 6px 0 0;white-space:nowrap}.clients-table .client-pending{background:rgba(72,106,170,.12)}.clients-table .client-removed{opacity:.6}#clients-pages{display:flex;gap:10px;align-items:center;margin-top:16px}.clients-error{color:#ee8d8d}.clients-table small{display:block;color:var(--ui-muted);font-size:12px}.clients-panel .hint{margin-top:16px}
 .clients-table{min-width:940px}.clients-table input{width:130px}.clients-table td:first-child input{width:155px}.clients-table td:nth-child(3){min-width:120px;font-size:12px}.clients-table select{width:175px;height:40px;margin:0}.clients-table td:nth-child(4){white-space:nowrap}.clients-table td:last-child{min-width:160px}.clients-table td:last-child button{padding:10px 9px;margin-right:4px}.clients-table :is(th,td){padding:9px 6px}
 </style><script>'''+_ui(Path(__file__).with_suffix('.js').read_text(encoding='utf-8'))+'''</script></body></html>'''
-    return page.replace('<script type="application/json" id="clients-data">',
+    page = page.replace('<script type="application/json" id="clients-data">',
                         dhcp_markup + '<script type="application/json" id="clients-data">', 1)
+    return page.split("<body>", 1)[1].rsplit("</body>", 1)[0] if fragment else page
