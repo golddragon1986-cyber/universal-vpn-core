@@ -1,7 +1,7 @@
 """Routing presets staged by the quick setup wizard."""
 import re
 
-BLOCKED = {"blocked-from-ru": "domain", "blocked-for-ru": "domain", "blocked-from-ru-ip": "ipcidr"}
+BLOCKED = {"blocked-from-ru": "domain", "blocked-for-ru": "domain"}
 PRESETS = {"all", "blocked", "outside-ru", "custom"}
 RULES = ("  # BEGIN QUICK SCENARIO", "  # END QUICK SCENARIO")
 DNS = ("    # BEGIN QUICK SCENARIO DNS", "    # END QUICK SCENARIO DNS")
