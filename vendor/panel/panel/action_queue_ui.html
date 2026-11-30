@@ -191,6 +191,7 @@ async function refreshVpnHeader(){
  current.replaceChildren(...updated.childNodes);
  restoreProxyHealth();
 }
+let expandNewSubscriptions=false;
 const subscriptionViewKey="mihomo-subscription-view";
 function subscriptionControls(){
  const panel=document.querySelector(".subscription-table")?.closest(".proxy-manager");
@@ -209,6 +210,7 @@ function saveSubscriptionView(){
  if(!view)return;
  sessionStorage.setItem(subscriptionViewKey,JSON.stringify({
   add:view.add?.open,
+  existingGroups:expandNewSubscriptions ? view.groups.map(group=>group.dataset.vpnGroup) : null,
   groups:view.groups.filter(group=>group.querySelector(".vpn-group-toggle").getAttribute("aria-expanded")==="true").map(group=>group.dataset.vpnGroup),
   tls:view.tls.filter(details=>details.open).map(tlsNode),
   filters:Object.fromEntries(view.filters.map(filter=>[filter.dataset.vpnFilter,filter.value]))
@@ -220,11 +222,13 @@ document.addEventListener("DOMContentLoaded",()=>{
   sessionStorage.removeItem(subscriptionViewKey);
   if(!view||!state)return;
   if(view.add)view.add.open=Boolean(state.add);
-  for(const group of view.groups)group.querySelector(".vpn-group-toggle").setAttribute("aria-expanded",String(state.groups.includes(group.dataset.vpnGroup)));
+  const newGroups=new Set(state.existingGroups ? view.groups.filter(group=>!state.existingGroups.includes(group.dataset.vpnGroup)).map(group=>group.dataset.vpnGroup) : []);
+  for(const group of view.groups)group.querySelector(".vpn-group-toggle").setAttribute("aria-expanded",String(newGroups.has(group.dataset.vpnGroup)||state.groups.includes(group.dataset.vpnGroup)));
   for(const details of view.tls)details.open=state.tls.includes(tlsNode(details));
   for(const filter of view.filters){
    const value=state.filters[filter.dataset.vpnFilter];
-   if([...filter.options].some(option=>option.value===value))filter.value=value;
+   if(newGroups.size)filter.selectedIndex=0;
+   else if([...filter.options].some(option=>option.value===value))filter.value=value;
   }
   updateSubscriptionGroups(view.panel);
  }catch(e){}
@@ -271,7 +275,7 @@ document.addEventListener("submit",async event=>{
   const dialog=form.closest("dialog");
   if(quickWait){
    form.dataset.inlineBusy="1";
-   quickVpnJobs.set(result.job_id,{form,button,dialog});
+   quickVpnJobs.set(result.job_id,{form,button,dialog,action});
   }else if(dialog?.open)dialog.close();
   if(["subscription_delete","proxy_delete","proxy_delete_selected"].includes(data.get("action")))deleteJobs.set(result.job_id,data);
   if(["subscription_add","subscription_refresh","subscription_info_refresh","subscription_delete","subscription_automation","subscription_edit"].includes(data.get("action")))viewRefreshJobs.add(result.job_id);
@@ -304,6 +308,7 @@ async function poll(){
    delete waiting.form.dataset.inlineBusy;
    if(waiting.button)waiting.button.disabled=false;
    if(job.status==="done"){
+    if(waiting.action==="subscription_add")expandNewSubscriptions=true;
     if(waiting.dialog?.open)waiting.dialog.close();
     quickVpnStatus(waiting.form,"Готово.");
    }else{

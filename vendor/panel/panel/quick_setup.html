@@ -6,6 +6,9 @@
   <title>Быстрая настройка</title>
   <style>
     body[data-page="quick-setup"] #config-queue,
+    #quick-setup .quick-vpn-intro { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+    #quick-setup .quick-vpn-intro p { margin: 0; }
+    #quick-setup #quick-vpn-next:not(:disabled) { background: #16803c; border-color: #16803c; color: #fff; }
     #quick-vpn-panel .vpn-traffic-note { display: none !important; }
     #quick-vpn-panel .quick-vpn-status { grid-column: 1 / -1; flex-basis: 100%; }
     #quick-vpn-panel .quick-vpn-status[role=alert] { color: #ff9b9b; }
@@ -73,9 +76,11 @@
   </section>
   <section class="panel quick-card" id="quick-vpn" data-active-count="<!--QUICK_ACTIVE_VPN-->" hidden>
     <h2>VPN и подписки</h2>
-    <p>Добавьте VPN-соединение или подписку. Включите хотя бы один VPN, чтобы перейти к балансировке.</p>
+    <div class="quick-vpn-intro">
+      <button type="button" id="quick-vpn-next" hidden>Дальше</button>
+      <p>Добавьте VPN-соединение или подписку. Включите хотя бы один VPN, чтобы перейти к балансировке.</p>
+    </div>
     <div id="quick-vpn-panel"><!--QUICK_VPN_PANEL--></div>
-    <button type="button" id="quick-vpn-next" hidden>Дальше</button>
     <p id="quick-vpn-local" hidden>Добавление и проверка VPN доступны при открытии мастера через панель.</p>
   </section>
   <section class="panel quick-card" id="quick-balance" hidden>
