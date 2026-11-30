@@ -20,6 +20,10 @@
     #quick-setup button:disabled { cursor: default; }
     #quick-setup .quick-confirm { display: block; margin-top: 16px; }
     #quick-setup .quick-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+    #quick-setup #quick-main-route label { display: block; margin-bottom: 8px; }
+    #quick-setup .quick-route-fields { align-items: center; }
+    #quick-setup .quick-route-fields :is(select,button) { box-sizing: border-box; height: 40px; margin: 0; }
+    #quick-setup #quick-main-route [role=status]:empty { display: none; }
     #quick-setup .quick-controls label { display: grid; gap: 8px; min-width: 0; }
     #quick-setup select { width: min(100%, 330px); }
     #quick-setup .quick-card { padding: 16px; }
@@ -85,11 +89,14 @@
   </section>
   <section class="panel quick-card" id="quick-balance" hidden>
     <h2>Основной маршрут</h2>
-    <form id="quick-main-route" class="quick-controls">
+    <form id="quick-main-route">
       <input type="hidden" name="action" value="routing_save">
-      <label>Маршрут<select name="main_proxy" required><!--QUICK_MAIN_ROUTES--></select></label>
-      <button type="submit">Выбрать</button>
-      <span role="status"></span>
+      <label for="quick-main-proxy">Маршрут</label>
+      <div class="quick-controls quick-route-fields">
+        <select id="quick-main-proxy" name="main_proxy" required><!--QUICK_MAIN_ROUTES--></select>
+        <button type="submit">Выбрать</button>
+      </div>
+      <p role="status"></p>
     </form>
   </section>
   <section class="panel quick-card" id="quick-dns" hidden>
