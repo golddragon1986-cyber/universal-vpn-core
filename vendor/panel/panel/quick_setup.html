@@ -6,22 +6,19 @@
   <title>Быстрая настройка</title>
   <style>
     body[data-page="quick-setup"] #config-queue { display: none !important; }
-    #quick-setup .quick-vpn-intro { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
-    #quick-setup .quick-vpn-intro p { margin: 0; }
-    #quick-setup #quick-vpn-next:not(:disabled) { background: #16803c; border-color: #16803c; color: #fff; }
     #quick-vpn-panel .vpn-traffic-note { display: none !important; }
     #quick-vpn-panel .quick-vpn-status { grid-column: 1 / -1; flex-basis: 100%; }
     #quick-vpn-panel .quick-vpn-status[role=alert] { color: #ff9b9b; }
     #quick-setup .quick-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 16px; }
     #quick-setup .quick-header h1 { margin: 0; }
-    #quick-dns .dns-table-toolbar > button[type=submit] { height: 40px; margin: 0; }
-    #quick-dns .dns-table-toolbar > button[type=submit]:not(:disabled) { background: #16803c; border-color: #16803c; color: white; }
     #quick-scenario-custom { margin-top: 16px; }
     #quick-setup .quick-embedded-frame { display: block; width: 100%; min-height: 160px; border: 0; margin-top: 12px; }
     #quick-scenario-custom [aria-pressed=true] { color: var(--ui-success); border-color: var(--ui-success); }
-    #quick-setup .quick-clients-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
-    #quick-setup .quick-clients-header h2 { margin: 0; }
-    #quick-setup #quick-clients-next:not(:disabled) { background: #16803c; border-color: #16803c; color: #fff; }
+    #quick-setup .quick-step-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 16px; min-height: 40px; }
+    #quick-setup .quick-step-header h2 { margin: 0; font-size: 20px; }
+    #quick-setup .quick-next:not(:disabled) { background: #16803c; border-color: #16803c; color: #fff; }
+    #quick-clients .clients-panel > .hint { display: none; }
+    #quick-main-proxy:has(option.current-route:checked), #quick-main-proxy option.current-route { color: var(--ui-success); font-weight: 700; }
     #quick-setup #quick-clients-status:empty { display: none; }
     #quick-setup [hidden] { display: none !important; }
     #quick-setup .quick-steps { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
@@ -70,7 +67,7 @@
     <button type="button" data-step="quick-apply" aria-controls="quick-apply" disabled>Проверка и применение</button>
   </nav>
   <section class="panel quick-card" id="quick-resources">
-    <h2>Ресурсы RouterOS</h2>
+    <header class="quick-step-header"><h2>Ресурсы RouterOS</h2><button type="button" class="quick-next" id="quick-choose" disabled>Далее</button></header>
     <div class="quick-controls">
       <label>Режим настройки
         <select id="quick-mode">
@@ -80,7 +77,6 @@
           <option value="light">Один VPN и компактный набор правил</option>
         </select>
       </label>
-      <button type="button" id="quick-choose" disabled>Выбрать</button>
     </div>
     <p id="quick-status" role="status"></p>
     <p id="quick-mode-detail"></p>
@@ -93,16 +89,13 @@
     </dl>
   </section>
   <section class="panel quick-card" id="quick-vpn" data-active-count="<!--QUICK_ACTIVE_VPN-->" hidden>
-    <h2>VPN и подписки</h2>
-    <div class="quick-vpn-intro">
-      <button type="button" id="quick-vpn-next" hidden>Дальше</button>
-      <p>Добавьте VPN-соединение или подписку. Включите хотя бы один VPN, чтобы выбрать основной маршрут.</p>
-    </div>
+    <header class="quick-step-header"><h2>VPN и подписки</h2><button type="button" class="quick-next" id="quick-vpn-next" hidden>Далее</button></header>
+    <p>Добавьте VPN-соединение или подписку. Включите хотя бы один VPN, чтобы выбрать основной маршрут.</p>
     <div id="quick-vpn-panel"><!--QUICK_VPN_PANEL--></div>
     <p id="quick-vpn-local" hidden>Добавление и проверка VPN доступны при открытии мастера через панель.</p>
   </section>
   <section class="panel quick-card" id="quick-balance" hidden>
-    <h2>Основной маршрут</h2>
+    <header class="quick-step-header"><h2>Основной маршрут</h2><button type="button" class="quick-next" id="quick-route-next" disabled>Далее</button></header>
     <form id="quick-main-route">
       <input type="hidden" name="action" value="routing_save">
       <label for="quick-main-proxy">Маршрут</label>
@@ -114,10 +107,11 @@
     </form>
   </section>
   <section id="quick-dns" aria-label="DNS" hidden>
+    <header class="quick-step-header"><h2>Настройка DNS</h2><button type="submit" form="dns-table-form" class="quick-next" id="quick-dns-next">Далее</button></header>
     <!--QUICK_DNS_PANEL-->
   </section>
   <section class="panel quick-card" id="quick-rules" hidden>
-    <h2>Сценарии маршрутизации</h2>
+    <header class="quick-step-header"><h2>Сценарии маршрутизации</h2><button type="button" class="quick-next" id="quick-scenario-next" disabled>Далее</button></header>
     <form id="quick-scenario">
       <label for="quick-scenario-select">Сценарий</label>
       <div class="quick-controls quick-route-fields">
@@ -129,7 +123,6 @@
           <option value="custom">Настроить</option>
         </select>
         <button type="submit" disabled>Выбрать</button>
-        <button type="button" id="quick-scenario-next" disabled>Далее</button>
       </div>
     </form>
     <div id="quick-scenario-custom" hidden>
@@ -143,15 +136,15 @@
     <p id="quick-scenario-status" role="status" hidden></p>
   </section>
   <section id="quick-clients" hidden>
-    <header class="quick-clients-header">
+    <header class="quick-step-header">
       <h2>Выбор клиентов</h2>
-      <button type="button" id="quick-clients-next">Продолжить</button>
+      <button type="button" id="quick-clients-next" class="quick-next">Далее</button>
     </header>
     <p id="quick-clients-status" role="status"></p>
     <!--QUICK_CLIENTS_PANEL-->
   </section>
   <section class="panel quick-card" id="quick-apply" hidden>
-    <h2>Проверка и применение</h2>
+    <header class="quick-step-header"><h2>Проверка и применение</h2></header>
     <p>Общая проверка и применение из мастера пока в разработке.</p>
   </section>
 </section>
@@ -171,6 +164,8 @@
   routeButton.disabled = !routeSelect.value;
   let selectedRoute = routeSelect.value;
   let routeConfirmed = false;
+  const routeNext = wizard.querySelector("#quick-route-next");
+  routeNext.addEventListener("click", () => { if (routeConfirmed) openStep(3); });
   let dnsConfirmed = false;
   let scenarioConfirmed = false;
   let clientsConfirmed = false;
@@ -197,7 +192,10 @@
         vpnNext.disabled = Boolean(vpnPanel.querySelector('[data-queue-sending="1"], [data-inline-busy="1"]'));
         complete = vpnEnabled && !vpnNext.disabled;
       }
-      else if (index === 2) complete = routeConfirmed;
+      else if (index === 2) {
+        routeNext.disabled = !routeConfirmed;
+        complete = routeConfirmed;
+      }
       else if (index === 3) complete = dnsConfirmed;
       else if (index === 4) complete = scenarioConfirmed;
       else complete = clientsConfirmed && !clientsSaving;
@@ -251,10 +249,11 @@
         if (!response.ok || !result.ok) throw new Error(result.message || "Не удалось сохранить маршрут");
         selectedRoute = routeSelect.value;
       }
-      status.textContent = "";
+      status.textContent = "Маршрут выбран.";
+      for (const option of routeSelect.options) option.classList.toggle("current-route", option.value === selectedRoute);
       routeConfirmed = true;
       updateSteps();
-      openStep(3);
+      saveProgress();
     } catch (error) {
       status.textContent = error.message;
     } finally {
