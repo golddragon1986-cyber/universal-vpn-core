@@ -229,3 +229,8 @@ body .proxy-manager .proxy-manager-table .vpn-traffic{white-space:normal!importa
 /* Runtime maintenance never submits the configuration draft. */
 body .unified-main form.runtime-action{display:none}
 body .unified-main .runtime-result{font-size:13px;color:var(--ui-muted);margin:10px 0 0;line-height:1.4}
+
+/* Embedded wizard tabs follow the parent page's scroll. */
+html:has(.wizard-embedded),body:has(.wizard-embedded){overflow:hidden}
+body .unified-main.wizard-embedded{display:flow-root}
+body .wizard-embedded #config-queue{display:none!important}

@@ -285,7 +285,7 @@
       const content = frame.contentDocument?.querySelector(".wizard-embedded");
       if (!content) return;
       observer = new ResizeObserver(() => {
-        if (!frame.hidden) frame.style.height = Math.ceil(content.getBoundingClientRect().bottom + 8) + "px";
+        if (!frame.hidden && content.getClientRects().length) frame.style.height = Math.ceil(content.getBoundingClientRect().height) + "px";
       });
       observer.observe(content);
     });
