@@ -51,6 +51,30 @@
     #quick-metrics > div { padding: 8px 12px; border: 1px solid var(--ui-border, #343d4c); border-radius: 8px; }
     #quick-metrics dt { color: var(--ui-muted, #b3bfd3); font-size: 12px; }
     #quick-metrics dd { margin: 4px 0 0; font-weight: 700; overflow-wrap: anywhere; }
+    #quick-report-status:empty, #quick-report-client-status:empty { display: none; }
+    #quick-apply .quick-report-table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+    #quick-apply .quick-report-table :is(th, td) {
+      padding: 8px 12px; border-bottom: 1px solid var(--ui-border, #343d4c);
+      text-align: left; vertical-align: top; overflow-wrap: anywhere;
+    }
+    #quick-apply .quick-report-table thead th { background: var(--ui-surface-alt, #202633); }
+    #quick-apply .quick-report-table th[scope="row"] { background: transparent; font-size: inherit; }
+    #quick-apply .quick-report-table small {
+      display: block; margin-top: 2px; font-size: 12px; line-height: 1.4;
+      color: var(--ui-muted, #b3bfd3); font-weight: 400;
+    }
+    #quick-report-summary { margin-top: 16px; min-width: 0; }
+    #quick-report-summary col:first-child { width: 38%; }
+    #quick-report-summary td, #quick-report-speed-output td { font-variant-numeric: tabular-nums; }
+    #quick-report-speed-output { margin-top: 16px; overflow-x: auto; }
+    #quick-report-speed-output table { min-width: 620px; }
+    #quick-report-speed-output colgroup:first-child { width: 24%; }
+    #quick-apply #quick-report-speed-output :is(th[scope="col"], th[scope="colgroup"], td) { text-align: center; }
+    #quick-apply #quick-report-speed-output thead tr:first-child th { vertical-align: middle; }
+    #quick-apply #quick-report-speed-output thead th[rowspan] { text-align: left; }
+    #quick-report-speed-output :is(thead tr:first-child th:last-child, thead tr:last-child th:nth-child(3), tbody td:nth-child(4)) {
+      border-left: 1px solid var(--ui-border, #343d4c);
+    }
     body.quick-local { margin: 0; background: #10141d; color: #edf1fa; font: 15px/1.5 system-ui, sans-serif; }
     .quick-local #quick-setup { max-width: 992px; margin: 20px auto; padding: 0 16px; }
     .quick-local .quick-card { background: #171d29; border: 1px solid #343d4c; border-radius: 14px; }
@@ -162,11 +186,22 @@
       <button type="button" id="quick-report-client">Проверить это устройство</button>
     </div>
     <p id="quick-report-status" role="status"></p>
-    <dl id="quick-report-summary" hidden></dl>
+    <table id="quick-report-summary" class="quick-report-table" aria-label="Сводка конфигурации" hidden>
+      <colgroup><col><col></colgroup>
+      <thead><tr><th scope="col">Параметр</th><th scope="col">Значение</th></tr></thead>
+      <tbody></tbody>
+    </table>
     <p class="hint">Списки доменов обрабатывает Mihomo. Кеш RouterOS заполняется DNS-ответами на реальные запросы, поэтому число доменов в правилах не равно числу записей в кеше.</p>
     <p id="quick-report-client-status" role="status"></p>
     <div class="ui-table-scroll" id="quick-report-speed-output" hidden>
-      <table><thead><tr><th>Путь теста</th><th>1 поток · 1</th><th>1 поток · 2</th><th>4 потока · 1</th><th>4 потока · 2</th></tr></thead><tbody></tbody></table>
+      <table class="quick-report-table" aria-label="Результаты проверки скорости">
+        <colgroup><col></colgroup><colgroup span="2"></colgroup><colgroup span="2"></colgroup>
+        <thead>
+          <tr><th scope="col" rowspan="2">Маршрут</th><th scope="colgroup" colspan="2">1 поток</th><th scope="colgroup" colspan="2">4 потока</th></tr>
+          <tr><th scope="col">Проход 1</th><th scope="col">Проход 2</th><th scope="col">Проход 1</th><th scope="col">Проход 2</th></tr>
+        </thead>
+        <tbody></tbody>
+      </table>
     </div>
     <p class="hint">Из контейнера измеряем HTTPS-загрузку с wilhelm.tel до 6 секунд и до 25 МиБ на поток. Сценарий оценивается для домена этого сервера. Проверка этого устройства использует действующую конфигурацию.</p>
     <!--QUICK_REPORT_SCRIPT-->

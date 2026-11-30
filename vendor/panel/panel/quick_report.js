@@ -1,11 +1,13 @@
 (() => {
   const panel = document.getElementById("quick-apply");
   const summary = panel.querySelector("#quick-report-summary");
+  const summaryRows = summary.tBodies[0];
   const status = panel.querySelector("#quick-report-status");
   const apply = panel.querySelector("#quick-report-apply");
   const speed = panel.querySelector("#quick-report-speed");
   const refresh = panel.querySelector("#quick-report-refresh");
   const output = panel.querySelector("#quick-report-speed-output");
+  const speedRows = output.querySelector("tbody");
   const client = panel.querySelector("#quick-report-client");
   const clientStatus = panel.querySelector("#quick-report-client-status");
   let report, measuring = false, applying = false;
@@ -20,11 +22,25 @@
     return data;
   }
 
-  function field(label, value) {
-    const term = document.createElement("dt"), description = document.createElement("dd");
-    term.textContent = label;
-    description.textContent = value;
-    summary.append(term, description);
+  function labeledRow(body, label) {
+    const row = body.insertRow();
+    const heading = document.createElement("th");
+    heading.scope = "row";
+    heading.textContent = label;
+    row.append(heading);
+    return row;
+  }
+
+  function addDetail(cell, text) {
+    const detail = document.createElement("small");
+    detail.textContent = text;
+    cell.append(detail);
+  }
+
+  function field(label, value, detail) {
+    const cell = labeledRow(summaryRows, label).insertCell();
+    cell.textContent = value;
+    if (detail) addDetail(cell, detail);
   }
 
   async function update() {
@@ -34,16 +50,17 @@
     try {
       report = await request("/api/quick-setup/report");
       const {routes, dns} = report;
-      summary.replaceChildren();
+      summaryRows.replaceChildren();
       field("Сценарий", scenarios[report.scenario] || report.scenario);
       field("Основной маршрут", report.main_route);
       field("Маршруты в черновике", number(routes.draft));
       field("Из них для RouterOS", number(routes.planned));
-      field("Ожидают применения на RouterOS", number(routes.pending) + " · +" +
-        number(routes.added) + " / ~" + number(routes.updated) + " / −" + number(routes.removed));
+      field("Ожидают применения на RouterOS", number(routes.pending),
+        `Добавить ${number(routes.added)} · Изменить ${number(routes.updated)} · Удалить ${number(routes.removed)}`);
       if (dns.real_suffixes.length) field("Правила RealIP", dns.real_suffixes.join(", ") + " · остальное FakeIP");
-      else field("Имена для FakeIP в наборах", dns.mode === "real-ip" ? "0 · используется RealIP" :
-        "Оценка: " + number(dns.fake_entries) + (dns.patterns ? " · шаблонов: " + number(dns.patterns) : ""));
+      else if (dns.mode === "real-ip") field("Имена для FakeIP в наборах", "0", "Используется RealIP");
+      else field("Имена для FakeIP в наборах", "Около " + number(dns.fake_entries),
+        dns.patterns ? "Шаблонов — " + number(dns.patterns) : "");
       const cache = dns.router_cache;
       field("Кеш DNS RouterOS, занято / лимит", cache["cache-used"] != null && cache["cache-size"] != null
         ? number(cache["cache-used"]) + " / " + number(cache["cache-size"]) + " КиБ" : "Нет данных");
@@ -62,38 +79,47 @@
     }
   }
 
-  function addRow(values) {
-    const row = output.querySelector("tbody").insertRow();
-    for (const value of values) row.insertCell().textContent = value;
-  }
-
-  function speedResult(result, streams) {
-    if (typeof result === "number") return number(result) + " Мбит/с";
-    if (typeof result === "string") return result;
-    const details = [];
-    if (result.mbps != null) details.push(number(result.mbps) + " Мбит/с");
-    else if (result.opened < streams) details.push(`Подключилось ${result.opened} из ${streams}`);
-    else details.push(`Завершилось ${result.completed} из ${streams} потоков`);
-    if (result.retries) details.push(`Повторов подключения — ${result.retries}`);
-    details.push(...result.errors);
-    return details.join(" · ");
+  function renderSpeedResult(cell, result, streams) {
+    const speed = typeof result === "number" ? result : result?.mbps;
+    if (speed != null) {
+      const reading = document.createElement("strong");
+      reading.textContent = number(speed) + " Мбит/с";
+      cell.append(reading);
+    } else if (typeof result === "string") {
+      addDetail(cell, result);
+      return;
+    } else if (result.opened < streams) {
+      cell.textContent = `Подключилось ${result.opened} из ${streams}`;
+    } else {
+      cell.textContent = `Завершилось ${result.completed} из ${streams} потоков`;
+    }
+    if (result.retries) addDetail(cell, `Повторов подключения — ${result.retries}`);
+    for (const error of result.errors || []) addDetail(cell, error);
   }
 
   speed.addEventListener("click", async () => {
     if (!report || measuring || applying) return;
     const paths = ["scenario", "DIRECT", ...report.channels];
     measuring = apply.disabled = speed.disabled = true;
-    output.querySelector("tbody").replaceChildren();
+    speedRows.replaceChildren();
     output.hidden = false;
     try {
       for (const route of paths) {
-        const label = route === "scenario" ? "Сценарий" : route.replace(/^CHANNEL-/, "");
+        const label = route === "scenario" ? "Сценарий" :
+          route === "DIRECT" ? "Напрямую (DIRECT)" : route.replace(/^CHANNEL-/, "");
         status.textContent = "Замер: " + label;
+        const row = labeledRow(speedRows, label);
         try {
           const result = await request("/api/quick-setup/speed", new URLSearchParams({route}));
-          const values = result.results.flatMap(row => row.passes.map(value => speedResult(value, row.streams)));
-          addRow([label, ...values]);
-        } catch (error) { addRow([label, error.message, "—", "—", "—"]); }
+          for (const mode of result.results) {
+            for (const pass of mode.passes) renderSpeedResult(row.insertCell(), pass, mode.streams);
+          }
+        } catch (error) {
+          while (row.cells.length > 1) row.deleteCell(-1);
+          const cell = row.insertCell();
+          cell.colSpan = 4;
+          cell.textContent = error.message;
+        }
       }
     } finally {
       measuring = false;
