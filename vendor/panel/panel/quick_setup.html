@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Быстрая настройка</title>
+  <style>
+    #quick-setup [hidden] { display: none !important; }
+    #quick-setup .quick-steps { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+    #quick-setup .quick-steps button { padding: 6px 10px; border: 1px solid var(--ui-border, #343d4c); border-radius: 8px; }
+    #quick-setup .quick-steps [aria-current="step"] { border-color: #6d94ff; opacity: 1; }
+    #quick-setup .quick-steps .quick-complete { border-color: var(--ui-success, #35c58a); color: var(--ui-success, #78d99b); }
+    #quick-setup button:disabled { cursor: default; }
+    #quick-setup .quick-confirm { display: block; margin-top: 16px; }
+    #quick-setup .quick-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+    #quick-setup .quick-controls label { display: grid; gap: 8px; min-width: 0; }
+    #quick-setup select { width: min(100%, 330px); }
+    #quick-setup .quick-card { padding: 16px; }
+    #quick-setup h1 { margin: 0 0 16px; }
+    #quick-setup h2 { margin: 0 0 12px; font-size: 16px; }
+    #quick-setup p { margin: 12px 0 0; }
+    #quick-status, #quick-mode-detail { color: var(--ui-muted, #b3bfd3); }
+    #quick-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin-bottom: 0; }
+    #quick-metrics > div { padding: 8px 12px; border: 1px solid var(--ui-border, #343d4c); border-radius: 8px; }
+    #quick-metrics dt { color: var(--ui-muted, #b3bfd3); font-size: 12px; }
+    #quick-metrics dd { margin: 4px 0 0; font-weight: 700; overflow-wrap: anywhere; }
+    body.quick-local { margin: 0; background: #10141d; color: #edf1fa; font: 15px/1.5 system-ui, sans-serif; }
+    .quick-local #quick-setup { max-width: 992px; margin: 20px auto; padding: 0 16px; }
+    .quick-local .quick-card { background: #171d29; border: 1px solid #343d4c; border-radius: 14px; }
+    .quick-local button, .quick-local select { min-height: 40px; padding: 8px 12px; font: inherit; color: inherit; background: #252d3b; border: 1px solid #465168; border-radius: 8px; }
+    .quick-local button { cursor: pointer; }
+    .quick-local a { color: #9bb4ff; }
+  </style>
+</head>
+<body>
+<section id="quick-setup">
+  <h1>Быстрая настройка</h1>
+  <nav class="quick-steps" aria-label="Шаги настройки">
+    <button type="button" data-step="quick-resources" aria-controls="quick-resources" aria-current="step" disabled>RouterOS</button>
+    <button type="button" data-step="quick-vpn" aria-controls="quick-vpn" disabled>VPN</button>
+    <button type="button" data-step="quick-balance" aria-controls="quick-balance" disabled>Балансировка</button>
+    <button type="button" data-step="quick-dns" aria-controls="quick-dns" disabled>DNS</button>
+    <button type="button" data-step="quick-rules" aria-controls="quick-rules" disabled>Сценарии</button>
+    <button type="button" data-step="quick-clients" aria-controls="quick-clients" disabled>Клиенты</button>
+    <button type="button" data-step="quick-apply" aria-controls="quick-apply" disabled>Проверка и применение</button>
+  </nav>
+  <section class="panel quick-card" id="quick-resources">
+    <h2>Ресурсы RouterOS</h2>
+    <div class="quick-controls">
+      <label>Режим настройки
+        <select id="quick-mode">
+          <option value="">Выберите режим</option>
+          <option value="manual">Ручная настройка</option>
+          <option value="full">Полная маршрутизация</option>
+          <option value="light">Один VPN и компактный набор правил</option>
+        </select>
+      </label>
+      <button type="button" id="quick-choose" disabled>Выбрать</button>
+    </div>
+    <p id="quick-status" role="status"></p>
+    <p id="quick-mode-detail"></p>
+    <dl id="quick-metrics" hidden>
+      <div><dt>Модель</dt><dd data-metric="board"></dd></div>
+      <div><dt>Ядра CPU</dt><dd data-metric="cores"></dd></div>
+      <div><dt>Загрузка CPU</dt><dd data-metric="load"></dd></div>
+      <div><dt>Свободная ОЗУ</dt><dd data-metric="memory"></dd></div>
+      <div><dt>Место на RouterOS</dt><dd data-metric="storage"></dd></div>
+    </dl>
+  </section>
+  <section class="panel quick-card" id="quick-vpn" hidden>
+    <h2>VPN и подписки</h2>
+    <div id="quick-vpn-panel"><!--QUICK_VPN_PANEL--></div>
+    <p id="quick-vpn-local" hidden>Добавление и проверка VPN доступны при открытии мастера через панель.</p>
+  </section>
+  <section class="panel quick-card" id="quick-balance" hidden>
+    <h2>Основной балансировщик</h2>
+    <a href="/?tab=vpn">Выбрать подключения в разделе VPN</a>
+    <label class="quick-confirm"><input type="checkbox"> Состав выбран или используется один VPN</label>
+  </section>
+  <section class="panel quick-card" id="quick-dns" hidden>
+    <h2>Настройка DNS</h2>
+    <a href="/">Открыть настройки DNS</a>
+    <label class="quick-confirm"><input type="checkbox"> Настройки DNS выбраны</label>
+  </section>
+  <section class="panel quick-card" id="quick-rules" hidden>
+    <h2>Сценарии маршрутизации</h2>
+    <div class="quick-controls"><a href="/?tab=services">Правила</a><a href="/?tab=routes">Маршруты</a></div>
+    <label class="quick-confirm"><input type="checkbox"> Правила и маршруты выбраны</label>
+  </section>
+  <section class="panel quick-card" id="quick-clients" hidden>
+    <h2>Выбор клиентов</h2>
+    <a href="/?tab=clients">Открыть список клиентов</a>
+    <label class="quick-confirm"><input type="checkbox"> Клиенты выбраны</label>
+  </section>
+  <section class="panel quick-card" id="quick-apply" hidden>
+    <h2>Проверка и применение</h2>
+    <p>Общая проверка и применение из мастера пока в разработке.</p>
+  </section>
+</section>
+<script>
+(() => {
+  const wizard = document.getElementById('quick-setup');
+  const choose = wizard.querySelector('#quick-choose');
+  const status = wizard.querySelector('#quick-status');
+  const metrics = wizard.querySelector('#quick-metrics');
+  const mode = wizard.querySelector('#quick-mode');
+  const detail = wizard.querySelector('#quick-mode-detail');
+  const steps = [...wizard.querySelectorAll('[data-step]')];
+  const panels = steps.map(step => document.getElementById(step.dataset.step));
+  const confirmations = panels.slice(2, -1).map(panel => panel.querySelector('input[type=checkbox]'));
+  const vpnPanel = wizard.querySelector('#quick-vpn-panel');
+  const healthGroup = document.querySelector('.unified-topbar .unified-health-group');
+  const modeKey = 'uvpnc-quick-setup-mode';
+  let current = 0;
+  let assessmentFinished = false;
+  let confirmedMode = '';
+
+  function updateSteps() {
+    let available = Boolean(confirmedMode);
+    steps.forEach((step, index) => {
+      step.disabled = !available;
+      let complete;
+      if (index === 0) complete = Boolean(confirmedMode);
+      else if (index === 1) complete = Boolean(
+        vpnPanel.querySelector('.proxy-row-health.health-ok') || healthGroup?.querySelector('.health-ok')
+      );
+      else complete = Boolean(confirmations[index - 2]?.checked);
+      step.classList.toggle('quick-complete', available && complete);
+      available = available && complete;
+    });
+  }
+
+  function openStep(index) {
+    if (steps[index].disabled || index === current) return;
+    steps[current].removeAttribute('aria-current');
+    panels[current].hidden = true;
+    current = index;
+    steps[current].setAttribute('aria-current', 'step');
+    panels[current].hidden = false;
+    const heading = panels[current].querySelector('h2');
+    heading.tabIndex = -1;
+    heading.focus();
+  }
+
+  steps.forEach((step, index) => step.addEventListener('click', () => openStep(index)));
+  confirmations.forEach((confirmation, index) => {
+    confirmation.addEventListener('change', () => {
+      updateSteps();
+      if (confirmation.checked) openStep(index + 3);
+    });
+  });
+  choose.addEventListener('click', () => {
+    if (choose.disabled) return;
+    confirmedMode = mode.value;
+    try { sessionStorage.setItem(modeKey, confirmedMode); } catch {}
+    updateSteps();
+    openStep(1);
+  });
+  for (const link of wizard.querySelectorAll('.quick-card:not(#quick-vpn) a')) {
+    link.target = '_blank';
+    link.rel = 'noopener';
+  }
+  const descriptions = {
+    manual: 'Выберите VPN, правила и клиентов в соответствующих разделах панели.',
+    full: 'Добавьте VPN для балансировки и выберите нужные наборы правил.',
+    light: 'Начните с одного VPN и правил для нужных сервисов.'
+  };
+  const labels = {cores: 'ядра CPU', memory: 'свободная ОЗУ', storage: 'свободное место'};
+  const updateDetail = () => {
+    detail.textContent = descriptions[mode.value] || '';
+    choose.disabled = !assessmentFinished || !mode.value;
+  };
+  mode.addEventListener('change', updateDetail);
+  updateDetail();
+  const healthObserver = new MutationObserver(updateSteps);
+  for (const container of [vpnPanel, healthGroup]) {
+    if (container) healthObserver.observe(container, {subtree: true, attributes: true, attributeFilter: ['class']});
+  }
+
+  async function checkResources() {
+    metrics.hidden = true;
+    status.textContent = 'Опрос RouterOS…';
+    try {
+      const response = await fetch('/api/quick-setup/resources', {cache: 'no-store'});
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.message);
+      for (const element of metrics.querySelectorAll('[data-metric]')) {
+        const key = element.dataset.metric;
+        const value = result.resources[key];
+        let display = value ?? '—';
+        if (value != null && key === 'load') display = value + '%';
+        if (value != null && ['memory', 'storage'].includes(key)) {
+          display = Math.round(value / 1024 ** 2) + ' МиБ';
+        }
+        element.textContent = display;
+      }
+      metrics.hidden = false;
+      const reasons = result.recommendation === 'manual' ? result.missing : result.limited;
+      const recommendation = mode.querySelector('option[value="' + result.recommendation + '"]');
+      const explanation = result.recommendation === 'manual' ? 'Недоступны данные' : 'Ограничения';
+      status.textContent = 'Рекомендация — ' + recommendation.textContent
+        + (reasons.length ? '. ' + explanation + ' — ' + reasons.map(key => labels[key]).join(', ') : '.');
+    } catch (error) {
+      status.textContent = (error.message || 'Не удалось получить данные RouterOS.')
+        + ' Можно продолжить настройку вручную.';
+    } finally {
+      assessmentFinished = true;
+      updateDetail();
+    }
+  }
+  if (location.protocol === 'file:') {
+    document.body.classList.add('quick-local');
+    wizard.querySelector('#quick-vpn-local').hidden = false;
+    status.textContent = 'Опрос RouterOS доступен при открытии страницы через панель.';
+    assessmentFinished = true;
+    updateDetail();
+  } else {
+    try {
+      const savedMode = sessionStorage.getItem(modeKey);
+      if (Object.hasOwn(descriptions, savedMode)) {
+        mode.value = confirmedMode = savedMode;
+        updateSteps();
+        openStep(1);
+      }
+    } catch {}
+    checkResources();
+  }
+})();
+</script>
+</body>
+</html>

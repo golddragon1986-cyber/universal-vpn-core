@@ -653,10 +653,10 @@ def handle(action, data, *, before_apply=None, report=None):
     raise ValueError("Неизвестное действие подписки.")
 
 
-def navigation(subscriptions):
+def navigation(subscriptions, tab="vpn"):
     return ('<nav class="unified-tabs vpn-subnav" aria-label="VPN">'
-            f'<a href="/?tab=vpn" {"class=active aria-current=page" if not subscriptions else ""}>{_ui("Соединения")}</a>'
-            f'<a href="/?tab=vpn&amp;view=subscriptions" {"class=active aria-current=page" if subscriptions is True else ""}>{_ui("Подписки")}</a>'
+            f'<a href="/?tab={tab}" {"class=active aria-current=page" if not subscriptions else ""}>{_ui("Соединения")}</a>'
+            f'<a href="/?tab={tab}&amp;view=subscriptions" {"class=active aria-current=page" if subscriptions is True else ""}>{_ui("Подписки")}</a>'
             f'<a href="/?tab=vpn&amp;view=balancers" {"class=active aria-current=page" if subscriptions == "balancers" else ""}>{_ui("Балансировщики")}</a>'
             '</nav><style>body .unified-main .unified-tabs.vpn-subnav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}'
             '.vpn-subnav a{text-align:center}'
@@ -740,7 +740,7 @@ def edit_dialog(sid, sub):
         f'<button type="button" data-vpn-auto-close>{_ui("Отмена")}</button></div></form></dialog>')
 
 
-def render():
+def render(tab="vpn"):
     escape = html.escape
     db = manager.read()
     options = "".join(f'<option value="{key}" {"selected" if key == "xray" else ""}>{label}</option>' for key, label in clients.NAMES.items()
@@ -807,4 +807,4 @@ document.addEventListener('DOMContentLoaded',()=>{
  window.addEventListener('pagehide',()=>clearInterval(timer),{once:true});
 });
 </script>''')
-    return manager.render(navigation(True), subscription_controls="".join(parts), subscription_groups=groups) + ''.join(dialogs) + assets
+    return manager.render(navigation(True, tab), subscription_controls="".join(parts), subscription_groups=groups) + ''.join(dialogs) + assets

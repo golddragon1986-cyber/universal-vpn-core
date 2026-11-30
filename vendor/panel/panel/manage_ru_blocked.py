@@ -674,6 +674,9 @@ setInterval(refreshProxyHealth, 120000);
 
     shell = ''.join(('\n<header class="unified-topbar">\n  <div class="unified-brand">\n    <div class="unified-logo" aria-hidden="true">UvpnC</div>\n    <div>\n      <div class="unified-brand-title">Universal VPN Core</div>\n    </div>\n  </div>\n  <div class="unified-status">\n    <div class="unified-health-group">', f'{proxy_buttons}', '</div>\n  </div>\n</header>\n', f'{health_script}', '\n<main class="unified-main">\n  <section class="unified-metrics">\n    <div class="unified-metric"><div>VPN</div><strong>', f'{proxy_active_count}', '/', f'{proxy_count}', _ui('</strong><small>Активные / всего в конфигурации</small></div>\n    <div class="unified-metric"><div>Правила</div><strong>'), f'{service_count}', _ui('</strong><small>В пользовательском списке</small></div>\n    <div class="unified-metric"><div>Домены</div><strong>'), f'{domain_count}', _ui('</strong><small>В текущем списке</small></div>\n    <div class="unified-metric"><div>Маршруты</div><strong>'), f'{ip_route_count}', _ui('</strong><small>IP-маршруты через контейнер</small></div>\n  </section>\n  <!--CONFIG_QUEUE_SLOT-->\n  '), f'{render_routing_panel()}', _ui('\n  <nav class="unified-tabs" aria-label="Разделы">\n    <a class="'), f"{('active' if active_tab == 'proxies' else '')}", '" href="/?tab=vpn">VPN</a>\n    <a class="', f"{('active' if active_tab == 'services' else '')}", _ui('" href="/?tab=services">Правила</a>\n    <a class="'), f"{('active' if active_tab == 'geodata' else '')}", '" href="/?tab=geodata">GeoDAT</a>\n    <a class="', f"{('active' if active_tab == 'domains' else '')}", '" href="/">DNS</a>\n    <a class="', f"{('active' if active_tab == 'routes' else '')}", _ui('" href="/?tab=routes">Маршруты</a>\n    <a class="'), f"{('active' if active_tab == 'clients' else '')}", _ui('" href="/?tab=clients">Клиенты</a>\n    <a class="'), f"{('active' if active_tab == 'components' else '')}", _ui('" href="/?tab=components">Компоненты</a>\n    <a class="'), f"{('active' if active_tab == 'logs' else '')}", _ui('" href="/?tab=logs">Логи</a>\n    <a class="'), f"{('active' if active_tab == 'backup' else '')}", _ui('" href="/?tab=backup">Резервная копия</a>\n  </nav>\n')))
     queue_html = _ui(Path(os.path.join(BASE, "action_queue_ui.html")).read_text(encoding="utf-8"))
+    quick_current = ' aria-current="page"' if active_tab == 'quick-setup' else ''
+    quick_link = f'<a{quick_current} href="/?tab=quick-setup">{_ui("Быстрая настройка")}</a>'
+    shell = shell.replace('</header>', quick_link + '</header>', 1)
     shell = shell.replace("<!--CONFIG_QUEUE_SLOT-->", "", 1)
     shell = re.sub(r'(</section>)(\s*<nav class="unified-tabs")', lambda match: queue_html + match.group(1) + match.group(2), shell, count=1)
     # Общие стили макета поверх прежних стилей страниц.
@@ -852,6 +855,19 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(snapshot())
             except Exception as error:
                 self.send_json({'ok': False, 'message': str(error)}, 503)
+            return
+        if self.path.split("?", 1)[0] == "/api/quick-setup/resources":
+            from quick_setup import assess
+
+            try:
+                self.send_json(assess())
+            except (KeyError, ValueError, OSError, RuntimeError):
+                self.send_json({"message": "Не удалось получить данные RouterOS."}, 503)
+            return
+        if params.get("tab") == ["quick-setup"]:
+            from quick_setup import render
+
+            self.send_html(decorate_page(render(params.get("view") == ["subscriptions"]), "quick-setup"))
             return
         if self.path.split("?", 1)[0] == "/api/dns/probe":
             from dns_panel import probe
