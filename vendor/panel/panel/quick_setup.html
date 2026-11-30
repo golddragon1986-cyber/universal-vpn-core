@@ -12,7 +12,8 @@
     #quick-vpn-panel .vpn-traffic-note { display: none !important; }
     #quick-vpn-panel .quick-vpn-status { grid-column: 1 / -1; flex-basis: 100%; }
     #quick-vpn-panel .quick-vpn-status[role=alert] { color: #ff9b9b; }
-    #quick-dns .dns-table-toolbar > h2 { margin: 0; }
+    #quick-setup .quick-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 16px; }
+    #quick-setup .quick-header h1 { margin: 0; }
     #quick-dns .dns-table-toolbar > button[type=submit] { height: 40px; margin: 0; }
     #quick-dns .dns-table-toolbar > button[type=submit]:not(:disabled) { background: #16803c; border-color: #16803c; color: white; }
     #quick-setup [hidden] { display: none !important; }
@@ -28,11 +29,11 @@
     #quick-setup .quick-route-fields :is(select,button) { box-sizing: border-box; height: 40px; margin: 0; }
     #quick-setup #quick-main-route [role=status]:empty { display: none; }
     #quick-setup .quick-controls label { display: grid; gap: 8px; min-width: 0; }
-    #quick-setup select { width: min(100%, 330px); }
+    #quick-setup .quick-card:not(#quick-dns) select { width: min(100%, 330px); }
     #quick-setup .quick-card { padding: 16px; }
     #quick-setup h1 { margin: 0 0 16px; }
-    #quick-setup h2 { margin: 0 0 12px; font-size: 16px; }
-    #quick-setup p { margin: 12px 0 0; }
+    #quick-setup .quick-card:not(#quick-dns) h2 { margin: 0 0 12px; font-size: 16px; }
+    #quick-setup .quick-card:not(#quick-dns) p { margin: 12px 0 0; }
     #quick-status, #quick-mode-detail { color: var(--ui-muted, #b3bfd3); }
     #quick-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin-bottom: 0; }
     #quick-metrics > div { padding: 8px 12px; border: 1px solid var(--ui-border, #343d4c); border-radius: 8px; }
@@ -48,7 +49,10 @@
 </head>
 <body>
 <section id="quick-setup">
-  <h1>Быстрая настройка</h1>
+  <header class="quick-header">
+    <h1>Быстрая настройка</h1>
+    <!--QUICK_LANGUAGE-->
+  </header>
   <nav class="quick-steps" aria-label="Шаги настройки">
     <button type="button" data-step="quick-resources" aria-controls="quick-resources" aria-current="step" disabled>RouterOS</button>
     <button type="button" data-step="quick-vpn" aria-controls="quick-vpn" disabled>VPN</button>
@@ -102,8 +106,7 @@
       <p role="status"></p>
     </form>
   </section>
-  <section class="panel quick-card" id="quick-dns" hidden>
-    <h2>Настройка DNS</h2>
+  <section id="quick-dns" aria-label="DNS" hidden>
     <!--QUICK_DNS_PANEL-->
   </section>
   <section class="panel quick-card" id="quick-rules" hidden>

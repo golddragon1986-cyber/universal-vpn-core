@@ -51,7 +51,7 @@ def render(subscriptions=False, *, dns=""):
     import vpn_subscriptions
     from html import escape
     from routing_panel import available_main_routes, global_info, main_route_options, read_settings
-    from ui_i18n import text
+    from ui_i18n import language_button, text
 
     try:
         info = global_info()
@@ -68,6 +68,7 @@ def render(subscriptions=False, *, dns=""):
     template = text(Path(__file__).with_name('quick_setup.html').read_text(encoding='utf-8'))
     vpn = (vpn_subscriptions.render('quick-setup') if subscriptions else
            proxy_manager.render(vpn_subscriptions.navigation(False, 'quick-setup')))
-    return (template.replace('<!--QUICK_MAIN_ROUTES-->', options, 1)
+    return (template.replace('<!--QUICK_LANGUAGE-->', language_button(), 1)
+            .replace('<!--QUICK_MAIN_ROUTES-->', options, 1)
             .replace('<!--QUICK_DNS_PANEL-->', dns, 1)
             .replace('<!--QUICK_VPN_PANEL-->', vpn, 1))

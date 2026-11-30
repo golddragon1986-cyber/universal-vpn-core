@@ -28,7 +28,7 @@ body .unified-main .rule-create-tabs button.active{color:var(--ui-primary);borde
 body .unified-main .rule-create-panel .rule-create-option{border:1px solid var(--ui-border);border-radius:10px;background:var(--ui-surface-alt);padding:14px 16px;margin-top:12px}
 body .unified-main .rule-create-panel.js-tabs .rule-create-option:not(.active){display:none}
 body .unified-main .rule-create-panel.js-tabs .rule-create-option>details>summary{display:none}
-body .unified-main>.panel,body .unified-main>.routing-panel{
+body .unified-main>.panel,body .unified-main>.routing-panel,body .unified-main #quick-dns>.panel{
  width:100%;max-width:none;box-sizing:border-box;padding:20px;margin:16px 0;
  border:1px solid var(--ui-border);border-radius:14px;background:var(--ui-surface);color:var(--ui-text);box-shadow:var(--ui-shadow);
 }
@@ -138,12 +138,16 @@ body .unified-main .off{color:var(--ui-danger);font-weight:700}
 body .unified-main :is(#domain-list,.routes-table) td a{color:var(--ui-text);text-decoration:none}
 body .unified-main :is(#domain-list,.routes-table) td a:hover{color:var(--ui-text);text-decoration:underline;text-underline-offset:3px}
 body .unified-main .domain{font-weight:500;overflow-wrap:anywhere}
+body .unified-main #domain-list .inline{display:inline-block;margin:2px}
+body .unified-main #domain-list .actions{min-width:260px}
+body .unified-main #domain-list nav{margin:18px 0}
+@media(max-width:760px){body .unified-main #domain-list .actions{min-width:190px}}
 body .unified-main .proxy-select-cell{width:44px;text-align:center!important}
 body .unified-main .catalog-service{padding:12px;border-color:var(--ui-border);border-radius:8px}
 body .unified-main .catalog-service-list{gap:8px;margin:16px 0}
 body .unified-main .catalog-service input[type=checkbox]{width:18px;margin:0}
 body .unified-main .catalog-service small{color:var(--ui-muted)}
-body .unified-main .search{align-items:center;gap:8px;margin:0}
+body .unified-main .search{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0}
 body .unified-main .search input[name=q]{flex:1 1 200px}
 body .unified-main .search select{flex:0 1 auto;max-width:100%}
 body .unified-main .domain-refresh-row{gap:16px;margin-top:16px}
