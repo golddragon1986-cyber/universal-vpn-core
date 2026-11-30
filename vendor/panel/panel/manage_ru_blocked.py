@@ -702,6 +702,9 @@ setInterval(refreshProxyHealth, 120000);
     else:
         page = re.sub(r"</body\s*>", "</main></body>", page, count=1, flags=re.I)
 
+    if active_tab == "quick-setup":
+        page = page.replace("</main></body>", health_script + "</main></body>", 1)
+
     if active_tab != "proxies":
         page = re.sub(r"(<table\b[^>]*>.*?</table>)", lambda match: '<div class="ui-table-scroll">' + match.group(0) + '</div>', page, flags=re.S|re.I)
     page = re.sub(r"<body\b([^>]*)>", lambda match: '<body' + match.group(1) + ' data-page="' + html.escape(active_tab, quote=True) + '">', page, count=1, flags=re.I)

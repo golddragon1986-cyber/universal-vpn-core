@@ -113,6 +113,16 @@ more.addEventListener("click",async()=>{
 try{wasPending=sessionStorage.getItem("mihomo-actions-pending")==="1";}catch(e){}
 const viewRefreshJobs=new Set();
 const deleteJobs=new Map();
+const quickVpnJobs=new Map();
+function quickVpnStatus(form,message,error=false){
+ let note=form.querySelector(".quick-vpn-status");
+ if(!note){
+  note=document.createElement("p");note.className="quick-vpn-status";
+  form.append(note);
+ }
+ note.setAttribute("role",error?"alert":"status");
+ note.textContent=message;
+}
 const editorActions=new Set(["vpn_edit","subscription_edit","subscription_automation"]);
 const editorValues=new WeakMap(),editorJobs=new Map();
 const formValues=form=>new URLSearchParams(new FormData(form)).toString();
@@ -251,12 +261,18 @@ document.addEventListener("submit",async event=>{
  event.preventDefault();form.dataset.queueSending="1";requests++;
  if(component){sendingComponents.add(component);renderComponentLocks();}
  const button=event.submitter;if(button)button.disabled=true;
+ const action=data.get("action");
+ const quickWait=form.closest("#quick-vpn") && ["subscription_add","vpn_edit","subscription_edit"].includes(action);
+ if(quickWait)quickVpnStatus(form,action==="subscription_add"?"Загружаем серверы подписки…":"Применяем изменения…");
  try{
   const r=await fetch("/api/actions/queue",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:data});
   const result=await r.json();if(!r.ok||!result.ok)throw new Error(result.message||"Не удалось добавить действие");
   if(editorValues.has(form))editorJobs.set(result.job_id,{form,baseline});
   const dialog=form.closest("dialog");
-  if(dialog?.open)dialog.close();
+  if(quickWait){
+   form.dataset.inlineBusy="1";
+   quickVpnJobs.set(result.job_id,{form,button,dialog});
+  }else if(dialog?.open)dialog.close();
   if(["subscription_delete","proxy_delete","proxy_delete_selected"].includes(data.get("action")))deleteJobs.set(result.job_id,data);
   if(["subscription_add","subscription_refresh","subscription_info_refresh","subscription_delete","subscription_automation","subscription_edit"].includes(data.get("action")))viewRefreshJobs.add(result.job_id);
   if(["proxy_import","proxy_enable_selected","proxy_delete","proxy_delete_selected","component_change"].includes(data.get("action")))viewRefreshJobs.add(result.job_id);
@@ -270,7 +286,7 @@ document.addEventListener("submit",async event=>{
   if(component)submittedComponents.add(component);
   if(new URLSearchParams(new FormData(form)).toString()===baseline)delete form.dataset.queueDirty;
   optimistic(form,data);queued();
- }catch(error){box.hidden=false;title.textContent="Действие не принято: "+error.message;if(data.get("action")==="configuration_apply")window.configurationDraft?.applyFailed(error.message);}
+ }catch(error){box.hidden=false;title.textContent="Действие не принято: "+error.message;if(quickWait)quickVpnStatus(form,error.message,true);if(data.get("action")==="configuration_apply")window.configurationDraft?.applyFailed(error.message);}
  finally{delete form.dataset.queueSending;requests--;if(button)button.disabled=form.dataset.inlineBusy==="1";if(data.get("action")==="route_apply"&&!form.dataset.inlineBusy)window.routeDraftBusy?.(false);if(component){sendingComponents.delete(component);renderComponentLocks();}poll();}
 });
 async function poll(){
@@ -280,6 +296,20 @@ async function poll(){
  try{
   const r=await fetch("/api/actions/status",{cache:"no-store"});if(!r.ok)return;
   const data=await r.json(),pending=data.queued+data.running;
+  for(const job of data.jobs){
+   const waiting=quickVpnJobs.get(job.id);
+   if(!waiting||!["done","failed"].includes(job.status))continue;
+   quickVpnJobs.delete(job.id);
+   delete waiting.form.dataset.inlineBusy;
+   if(waiting.button)waiting.button.disabled=false;
+   if(job.status==="done"){
+    if(waiting.dialog?.open)waiting.dialog.close();
+    quickVpnStatus(waiting.form,"Готово.");
+   }else{
+    viewRefreshJobs.delete(job.id);
+    quickVpnStatus(waiting.form,job.message||"Действие не выполнено",true);
+   }
+  }
   for(const job of data.jobs){
    const editor=editorJobs.get(job.id);
    if(!editor||!["done","failed"].includes(job.status))continue;
@@ -308,7 +338,7 @@ async function poll(){
     deleteJobs.delete(job.id);
     if(job.status==="failed")offerRouteTransfer(job.message,deletion);
    }
-   if(!requests && data.jobs.some(job=>viewRefreshJobs.has(job.id) && job.status==="done")){
+   if(!requests && !quickVpnJobs.size && data.jobs.some(job=>viewRefreshJobs.has(job.id) && job.status==="done")){
    reloadView();return;
   }
   for(const job of data.jobs)if(job.status==="failed" && viewRefreshJobs.delete(job.id)){
