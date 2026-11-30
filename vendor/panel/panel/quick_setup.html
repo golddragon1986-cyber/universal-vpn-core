@@ -111,8 +111,22 @@
   </section>
   <section class="panel quick-card" id="quick-rules" hidden>
     <h2>Сценарии маршрутизации</h2>
-    <div class="quick-controls"><a href="/?tab=services">Правила</a><a href="/?tab=routes">Маршруты</a></div>
-    <label class="quick-confirm"><input type="checkbox"> Правила и маршруты выбраны</label>
+    <form id="quick-scenario" class="quick-controls">
+      <label>Сценарий
+        <select name="scenario" required>
+          <option value="" selected disabled>Выберите сценарий</option>
+          <option value="all">Всё через VPN</option>
+          <option value="blocked">Всё что заблокировано через VPN</option>
+          <option value="outside-ru">Всё кроме России через VPN</option>
+          <option value="custom">Настроить</option>
+        </select>
+      </label>
+      <button type="submit" disabled>Далее</button>
+    </form>
+    <div id="quick-scenario-custom" class="quick-controls" hidden>
+      <a href="/?tab=services">Правила</a><a href="/?tab=routes">Маршруты</a>
+    </div>
+    <p id="quick-scenario-status" role="status" hidden>Автоматическая настройка этого сценария пока недоступна.</p>
   </section>
   <section class="panel quick-card" id="quick-clients" hidden>
     <h2>Выбор клиентов</h2>
@@ -141,7 +155,8 @@
   let selectedRoute = routeSelect.value;
   let routeConfirmed = false;
   let dnsConfirmed = false;
-  const confirmations = panels.slice(4, -1).map(panel => panel.querySelector('input[type=checkbox]'));
+  let scenarioConfirmed = false;
+  const confirmations = panels.slice(5, -1).map(panel => panel.querySelector('input[type=checkbox]'));
   const vpnPanel = wizard.querySelector('#quick-vpn-panel');
   const vpnNext = wizard.querySelector('#quick-vpn-next');
   const vpnEnabled = Number(panels[1].dataset.activeCount) > 0;
@@ -164,7 +179,8 @@
       }
       else if (index === 2) complete = routeConfirmed;
       else if (index === 3) complete = dnsConfirmed;
-      else complete = Boolean(confirmations[index - 4]?.checked);
+      else if (index === 4) complete = scenarioConfirmed;
+      else complete = Boolean(confirmations[index - 5]?.checked);
       step.classList.toggle('quick-complete', available && complete);
       available = available && complete;
     });
@@ -220,10 +236,34 @@
     updateSteps();
     openStep(4);
   });
+  const scenarioForm = wizard.querySelector("#quick-scenario");
+  const scenario = scenarioForm.elements.scenario;
+  const scenarioNext = scenarioForm.querySelector("button");
+  const scenarioCustom = wizard.querySelector("#quick-scenario-custom");
+  const scenarioStatus = wizard.querySelector("#quick-scenario-status");
+  function updateScenario() {
+    const manual = scenario.value === "custom";
+    scenarioNext.disabled = !manual;
+    scenarioCustom.hidden = !manual;
+    scenarioStatus.hidden = !scenario.value || manual;
+  }
+  scenario.addEventListener("change", () => {
+    scenarioConfirmed = false;
+    updateScenario();
+    updateSteps();
+  });
+  scenarioForm.addEventListener("submit", event => {
+    event.preventDefault();
+    if (scenario.value !== "custom") return;
+    scenarioConfirmed = true;
+    updateSteps();
+    openStep(5);
+  });
+  updateScenario();
   confirmations.forEach((confirmation, index) => {
     confirmation.addEventListener('change', () => {
       updateSteps();
-      if (confirmation.checked) openStep(index + 5);
+      if (confirmation.checked) openStep(index + 6);
     });
   });
   choose.addEventListener('click', () => {
