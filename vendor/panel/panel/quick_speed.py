@@ -161,6 +161,21 @@ def download(port):
         conn.close()
 
 
+def measure_pass(port, streams):
+    errors = []
+    for attempt in range(2):
+        if attempt:
+            time.sleep(0.5)
+        start = time.monotonic()
+        try:
+            with ThreadPoolExecutor(max_workers=streams) as pool:
+                size = sum(pool.map(download, [port] * streams))
+            return round(size * 8 / 1_000_000 / (time.monotonic() - start), 1)
+        except (OSError, ValueError, http.client.HTTPException) as error:
+            errors.append(str(error))
+    return " / ".join(dict.fromkeys(errors))
+
+
 def measure(requested):
     from configuration_draft import preview
     from routing_panel import global_info, read_settings
@@ -190,13 +205,7 @@ def measure(requested):
             for streams in (1, 4):
                 mbps = []
                 for _ in range(2):
-                    start = time.monotonic()
-                    try:
-                        with ThreadPoolExecutor(max_workers=streams) as pool:
-                            size = sum(pool.map(download, [port] * streams))
-                        mbps.append(round(size * 8 / 1_000_000 / (time.monotonic() - start), 1))
-                    except (OSError, ValueError, http.client.HTTPException) as error:
-                        mbps.append(str(error))
+                    mbps.append(measure_pass(port, streams))
                 results.append({"streams": streams, "passes": mbps})
         return {"route": route, "results": results}
     finally:
