@@ -654,13 +654,17 @@ def handle(action, data, *, before_apply=None, report=None):
 
 
 def navigation(subscriptions, tab="vpn"):
-    return ('<nav class="unified-tabs vpn-subnav" aria-label="VPN">'
-            f'<a href="/?tab={tab}" {"class=active aria-current=page" if not subscriptions else ""}>{_ui("Соединения")}</a>'
-            f'<a href="/?tab={tab}&amp;view=subscriptions" {"class=active aria-current=page" if subscriptions is True else ""}>{_ui("Подписки")}</a>'
-            f'<a href="/?tab=vpn&amp;view=balancers" {"class=active aria-current=page" if subscriptions == "balancers" else ""}>{_ui("Балансировщики")}</a>'
-            '</nav><style>body .unified-main .unified-tabs.vpn-subnav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}'
+    links = [
+        f'<a href="/?tab={tab}" {"class=active aria-current=page" if not subscriptions else ""}>{_ui("Соединения")}</a>',
+        f'<a href="/?tab={tab}&amp;view=subscriptions" {"class=active aria-current=page" if subscriptions is True else ""}>{_ui("Подписки")}</a>',
+    ]
+    if tab == "vpn":
+        links.append(f'<a href="/?tab=vpn&amp;view=balancers" {"class=active aria-current=page" if subscriptions == "balancers" else ""}>{_ui("Балансировщики")}</a>')
+    return ('<nav class="unified-tabs vpn-subnav" aria-label="VPN">' + ''.join(links) +
+            f'</nav><style>body .unified-main .unified-tabs.vpn-subnav{{display:grid;grid-template-columns:repeat({len(links)},minmax(0,1fr))}}'
             '.vpn-subnav a{text-align:center}'
             '</style>')
+
 
 
 def usage_snapshot():

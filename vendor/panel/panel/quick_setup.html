@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Быстрая настройка</title>
   <style>
+    body[data-page="quick-setup"] #config-queue,
+    #quick-vpn-panel .vpn-traffic-note { display: none !important; }
     #quick-setup [hidden] { display: none !important; }
     #quick-setup .quick-steps { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
     #quick-setup .quick-steps button { padding: 6px 10px; border: 1px solid var(--ui-border, #343d4c); border-radius: 8px; }
@@ -109,7 +111,6 @@
   const panels = steps.map(step => document.getElementById(step.dataset.step));
   const confirmations = panels.slice(2, -1).map(panel => panel.querySelector('input[type=checkbox]'));
   const vpnPanel = wizard.querySelector('#quick-vpn-panel');
-  const healthGroup = document.querySelector('.unified-topbar .unified-health-group');
   const modeKey = 'uvpnc-quick-setup-mode';
   let current = 0;
   let assessmentFinished = false;
@@ -122,7 +123,7 @@
       let complete;
       if (index === 0) complete = Boolean(confirmedMode);
       else if (index === 1) complete = Boolean(
-        vpnPanel.querySelector('.proxy-row-health.health-ok') || healthGroup?.querySelector('.health-ok')
+        vpnPanel.querySelector('.proxy-row-health.health-ok')
       );
       else complete = Boolean(confirmations[index - 2]?.checked);
       step.classList.toggle('quick-complete', available && complete);
@@ -173,9 +174,7 @@
   mode.addEventListener('change', updateDetail);
   updateDetail();
   const healthObserver = new MutationObserver(updateSteps);
-  for (const container of [vpnPanel, healthGroup]) {
-    if (container) healthObserver.observe(container, {subtree: true, attributes: true, attributeFilter: ['class']});
-  }
+  healthObserver.observe(vpnPanel, {subtree: true, attributes: true, attributeFilter: ['class']});
 
   async function checkResources() {
     metrics.hidden = true;

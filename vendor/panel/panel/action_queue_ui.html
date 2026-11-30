@@ -311,7 +311,12 @@ async function poll(){
    if(!requests && data.jobs.some(job=>viewRefreshJobs.has(job.id) && job.status==="done")){
    reloadView();return;
   }
-  for(const job of data.jobs)if(job.status==="failed"){if(viewRefreshJobs.has(job.id))window.configurationDraft?.applyFailed(job.message);viewRefreshJobs.delete(job.id);}
+  for(const job of data.jobs)if(job.status==="failed" && viewRefreshJobs.delete(job.id)){
+   window.configurationDraft?.applyFailed(job.message);
+   if(document.body.dataset.page==="quick-setup" && !job.message?.includes("Каналы используются напрямую:")){
+    window.alert(job.message||"Действие не выполнено");
+   }
+  }
   const vpnDone=data.jobs.filter(job=>vpnHeaderJobs.has(job.id)&&job.status==="done");
   if(vpnDone.length){
    await refreshVpnHeader();
