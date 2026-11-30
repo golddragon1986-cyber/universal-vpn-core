@@ -160,8 +160,8 @@
         if (job.message) status.textContent = job.message;
         if (job.status === "failed") throw new Error(job.message || "Не удалось применить конфигурацию");
         if (job.status === "done") {
-          client.click();
-          break;
+          window.location.replace("/");
+          return;
         }
       }
     } catch (error) { status.textContent = error.message; }
