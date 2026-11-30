@@ -51,7 +51,7 @@ def with_fallback(text):
 def active():
     from routing_panel import read_settings
     settings = read_settings()
-    if settings['main_proxy'] == 'TRANSIT': return True
+    if settings['main_proxy'] == 'TRANSIT' or settings.get('quick_scenario') in {'all', 'outside-ru'}: return True
     if not settings['services_enabled']: return False
     from service_routes_panel import read_services
     return any(row.get('enabled', True) and row.get('target') == 'TRANSIT'

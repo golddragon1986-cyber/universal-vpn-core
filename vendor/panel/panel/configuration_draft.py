@@ -147,10 +147,10 @@ def status():
                 'sections': list(manifest['files']) + (['routes'] if manifest.get('routes') else []) + (['clients'] if manifest.get('clients') else [])}
 
 
-def stage(raw, execute):
+def stage(raw, execute, *, scenario=False):
     from urllib.parse import parse_qs
     data = parse_qs(raw); action = data.get('action', [''])[0]
-    if not staged_action(action): raise ValueError('Это действие применяется отдельно')
+    if not staged_action(action) and not (scenario and action == 'quick_scenario'): raise ValueError('Это действие применяется отдельно')
     with LOCK:
         manifest = load()
         if manifest.get('applying_job'):raise ValueError('Дождитесь завершения применения конфигурации')

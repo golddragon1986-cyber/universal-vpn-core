@@ -74,7 +74,8 @@ def read_settings():
 
 
 def tunnel_mode():
-    from routing_panel import resolve_target
+    from routing_panel import read_settings as routing_settings, resolve_target
+    if routing_settings().get("quick_scenario") == "outside-ru": return False
     return not read_settings()["fake_ip"] or resolve_target() == "TRANSIT"
 
 

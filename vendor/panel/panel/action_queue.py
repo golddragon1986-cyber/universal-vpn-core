@@ -32,6 +32,7 @@ LABELS = {
  "service_reorder":"Применение порядка правил",
  "service_delete":"Удаление правила", "service_catalog_import":"Загрузка правил",
  "service_geodata_import":"Создание правила из GeoDAT",
+ "quick_scenario":"Подготовка сценария маршрутизации",
  "service_refresh_geodata":"Обновление правила GeoDAT",
  "service_update_source":"Обновление правила", "filter_save":"Фильтры загрузки доменов",
  "geodata_source_download":"Скачивание источника GeoDAT",
@@ -145,7 +146,7 @@ class ActionQueue:
    if subscription_refresh:
     payload["_progress"]=report
     payload["_before_subscription_apply"]=begin_recovery
-   if parse_qs(payload.get("body","")).get("action",[""])[0] in {"service_refresh_geodata","service_update_source","geodata_source_download","route_apply","configuration_apply","panel_update_install",*RUNTIME_ACTIONS}:
+   if parse_qs(payload.get("body","")).get("action",[""])[0] in {"quick_scenario","service_refresh_geodata","service_update_source","geodata_source_download","route_apply","configuration_apply","panel_update_install",*RUNTIME_ACTIONS}:
     payload["_job_id"]=row["id"]
     payload["_progress"]=report
     payload["_after_commit"]=after_commit.append

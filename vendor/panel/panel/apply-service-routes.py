@@ -229,6 +229,9 @@ def main():
     old_networks = service_networks(old_text)
     from network_priority import apply as apply_network_priority
     new_text = apply_network_priority(new_text)
+    from quick_scenarios import compose as scenario_compose
+    new_text = scenario_compose(new_text, routing_settings)
+    flush_dns_caches = flush_dns_caches or new_text != old_text
     new_networks = service_networks(new_text)
     new_text = with_service_tun_routes(new_text, template_text)
     routes_synced = False

@@ -25,7 +25,8 @@ def apply(text):
     import router_routes
     from routing_panel import read_settings
     from vpn_balancers import labels
-    items=read_services() if read_settings().get('services_enabled',True) else []
+    from quick_scenarios import service_rows
+    items=service_rows(read_services()) if read_settings().get('services_enabled',True) else []
     capture=transit_active()
     manual=router_routes.read_targets()
     balancers=labels()

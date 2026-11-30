@@ -727,7 +727,14 @@ setInterval(refreshProxyHealth, 120000);
 QUEUE = None
 
 def execute_queued_action(payload):
-    action=parse_qs(payload.get("body","")).get("action",[""])[0]
+    data=parse_qs(payload.get("body",""))
+    action=data.get("action",[""])[0]
+    if action == "quick_scenario":
+        from configuration_draft import stage
+        from quick_scenarios import stage as prepare
+        report = payload.get("_progress", lambda _stage: None)
+        result = stage(payload["body"], lambda _: prepare(data.get("scenario", [""])[0], report), scenario=True)
+        return result["message"]
     if action in {"geodata_source_download", "service_refresh_geodata", "service_update_source"}:
         return _execute_queued_action(payload)
     from configuration_draft import LOCK

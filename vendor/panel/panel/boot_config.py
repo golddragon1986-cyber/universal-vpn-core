@@ -48,6 +48,8 @@ def compose(text,settings):
     from router_routes import with_service_tun_routes
     from network_priority import apply as apply_network_priority
     text=apply_network_priority(text)
+    from quick_scenarios import compose as scenario_compose
+    text=scenario_compose(text,settings)
     text=with_service_tun_routes(text,template)
     from client_policy import compose as client_compose
     text=client_compose(text)

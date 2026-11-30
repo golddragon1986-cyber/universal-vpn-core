@@ -103,7 +103,8 @@ seen = set()
 geo_providers = []
 dns_policies = []
 
-for service_index, service in enumerate(services):
+from quick_scenarios import service_rows
+for service_index, service in enumerate(service_rows(services)):
     if not isinstance(service, dict):
         raise SystemExit("ERROR: invalid service entry")
     if not service.get("enabled", True):

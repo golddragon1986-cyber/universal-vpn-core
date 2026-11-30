@@ -126,7 +126,7 @@
     <div id="quick-scenario-custom" class="quick-controls" hidden>
       <a href="/?tab=services">Правила</a><a href="/?tab=routes">Маршруты</a>
     </div>
-    <p id="quick-scenario-status" role="status" hidden>Автоматическая настройка этого сценария пока недоступна.</p>
+    <p id="quick-scenario-status" role="status" hidden></p>
   </section>
   <section class="panel quick-card" id="quick-clients" hidden>
     <h2>Выбор клиентов</h2>
@@ -191,7 +191,7 @@
       sessionStorage.setItem(progressKey, JSON.stringify({
         mode: confirmedMode, step: steps[current].dataset.step,
         route: routeConfirmed ? selectedRoute : null, dnsConfirmed,
-        scenario: scenario.value, scenarioConfirmed,
+        scenario: scenario.value, scenarioConfirmed, scenarioJob,
         clientsConfirmed: confirmations[0].checked
       }));
     } catch {}
@@ -255,24 +255,77 @@
   const scenarioNext = scenarioForm.querySelector("button");
   const scenarioCustom = wizard.querySelector("#quick-scenario-custom");
   const scenarioStatus = wizard.querySelector("#quick-scenario-status");
+  let scenarioBusy = false;
+  let scenarioJob = null;
   function updateScenario() {
-    const manual = scenario.value === "custom";
-    scenarioNext.disabled = !manual;
-    scenarioCustom.hidden = !manual;
-    scenarioStatus.hidden = !scenario.value || manual;
+    scenario.disabled = scenarioBusy;
+    scenarioNext.disabled = scenarioBusy || !scenario.value;
+    scenarioNext.textContent = scenario.value === "blocked" && !scenarioConfirmed ? "Подготовить" : "Далее";
+    scenarioCustom.hidden = scenario.value !== "custom";
+    scenarioStatus.hidden = !scenarioStatus.textContent;
+  }
+  async function prepareScenario(resume = false) {
+    if (scenarioBusy || !scenario.value) return false;
+    scenarioBusy = true;
+    scenarioStatus.textContent = "Подготавливаем сценарий…";
+    updateScenario();
+    try {
+      if (!resume) {
+        const response = await fetch("/api/actions/queue", {
+          method: "POST", body: new URLSearchParams({action: "quick_scenario", scenario: scenario.value})
+        });
+        const result = await response.json();
+        if (!response.ok || !result.ok || !Number.isSafeInteger(result.job_id)) {
+          throw new Error(result.message || "Не удалось поставить сценарий в очередь");
+        }
+        scenarioJob = result.job_id;
+        saveProgress();
+      }
+      while (scenarioJob) {
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        let job;
+        try {
+          const response = await fetch("/api/actions/history?before=" + (scenarioJob + 1), {cache: "no-store"});
+          if (!response.ok) throw new Error();
+          job = (await response.json()).jobs.find(row => row.id === scenarioJob);
+        } catch {
+          scenarioStatus.textContent = "Ожидаем связь с панелью…";
+          continue;
+        }
+        if (!job) {
+          scenarioJob = null;
+          throw new Error("Задание подготовки сценария не найдено");
+        }
+        scenarioStatus.textContent = job.message || "Сценарий в очереди…";
+        if (job.status === "done" || job.status === "failed") {
+          scenarioJob = null;
+          if (job.status === "failed") throw new Error(job.message || "Не удалось подготовить сценарий");
+          scenarioConfirmed = true;
+          return true;
+        }
+      }
+    } catch (error) {
+      scenarioStatus.textContent = error.message;
+      return false;
+    } finally {
+      scenarioBusy = false;
+      updateScenario();
+      updateSteps();
+      saveProgress();
+    }
   }
   scenario.addEventListener("change", () => {
     scenarioConfirmed = false;
+    scenarioStatus.textContent = "";
     updateScenario();
     updateSteps();
     saveProgress();
+    if (scenario.value === "blocked") void prepareScenario();
   });
-  scenarioForm.addEventListener("submit", event => {
+  scenarioForm.addEventListener("submit", async event => {
     event.preventDefault();
-    if (scenario.value !== "custom") return;
-    scenarioConfirmed = true;
-    updateSteps();
-    openStep(5);
+    if (scenarioBusy || !scenario.value) return;
+    if (scenarioConfirmed || await prepareScenario()) openStep(5);
   });
   updateScenario();
   confirmations.forEach((confirmation, index) => {
@@ -356,7 +409,8 @@
         if ([...scenario.options].some(option => option.value === saved?.scenario)) {
           scenario.value = saved.scenario;
         }
-        scenarioConfirmed = saved?.scenarioConfirmed === true && scenario.value === 'custom';
+        scenarioConfirmed = saved?.scenarioConfirmed === true && Boolean(scenario.value);
+        scenarioJob = Number.isSafeInteger(saved?.scenarioJob) && saved.scenarioJob > 0 ? saved.scenarioJob : null;
         confirmations[0].checked = saved?.clientsConfirmed === true;
         updateScenario();
         updateSteps();
@@ -364,6 +418,7 @@
         if (step < 0) step = 1;
         while (step > 0 && steps[step].disabled) step--;
         openStep(step);
+        if (scenarioJob && scenario.value) void prepareScenario(true);
       }
     } catch {}
     checkResources();

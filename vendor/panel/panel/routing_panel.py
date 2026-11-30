@@ -63,6 +63,8 @@ def read_settings(current="DIRECT"):
         "main_proxy": str(data.get("main_proxy", current)),
         "services_enabled": bool(data.get("services_enabled", True)),
     }
+    if data.get("quick_scenario") in {"all", "blocked", "outside-ru", "custom"}:
+        result["quick_scenario"] = data["quick_scenario"]
     if "dns_enhanced_mode_before_direct" in data:
         result["dns_enhanced_mode_before_direct"] = str(data["dns_enhanced_mode_before_direct"])
     return result
