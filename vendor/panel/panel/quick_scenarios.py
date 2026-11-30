@@ -2,7 +2,7 @@
 import json
 import re
 
-BLOCKED = {"blocked-from-ru": "domain", "blocked-for-ru": "domain"}
+BLOCKED = {"blocked-from-ru": "domain", "blocked-for-ru": "domain", "telegram-ip": "ipcidr"}
 PRESETS = {"all", "blocked", "outside-ru", "custom"}
 RULES = ("  # BEGIN QUICK SCENARIO", "  # END QUICK SCENARIO")
 DNS = ("    # BEGIN QUICK SCENARIO DNS", "    # END QUICK SCENARIO DNS")
@@ -64,6 +64,8 @@ def prepare_blocked(report):
     selected = {}
     for name, behavior in BLOCKED.items():
         matches = [(sid, row) for sid, row in sources.items() if str(row.get("name", "")).strip().casefold() == name]
+        if name == "telegram-ip" and not matches:
+            continue
         if len(matches) != 1 or matches[0][1].get("behavior") != behavior:
             raise ValueError(f"Нужен один источник GeoDAT «{name}» типа {behavior}")
         selected[name] = matches[0]
