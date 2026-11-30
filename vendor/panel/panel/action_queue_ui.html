@@ -231,6 +231,11 @@ document.addEventListener("DOMContentLoaded",()=>{
    else if([...filter.options].some(option=>option.value===value))filter.value=value;
   }
   updateSubscriptionGroups(view.panel);
+  for(const group of view.groups){
+   if(newGroups.has(group.dataset.vpnGroup)){
+    group.querySelector(".vpn-group-actions button[data-subscription]")?.click();
+   }
+  }
  }catch(e){}
 });
 function reloadView(){if(reloading)return;reloading=true;try{sessionStorage.setItem("mihomo-proxy-tab-navigation","1");sessionStorage.removeItem("mihomo-actions-pending");saveSubscriptionView();}catch(e){}location.reload();}
@@ -266,8 +271,12 @@ document.addEventListener("submit",async event=>{
  if(component){sendingComponents.add(component);renderComponentLocks();}
  const button=event.submitter;if(button)button.disabled=true;
  const action=data.get("action");
- const quickWait=form.closest("#quick-vpn") && ["subscription_add","vpn_edit","subscription_edit","proxy_enable_selected","proxy_balance"].includes(action);
- if(quickWait)quickVpnStatus(form,action==="subscription_add"?"Загружаем серверы подписки…":"Применяем изменения…");
+ const quickWait=form.closest("#quick-vpn") && ["subscription_add","subscription_delete","vpn_edit","subscription_edit","proxy_enable_selected","proxy_balance"].includes(action);
+ if(quickWait){
+  const message=action==="subscription_add"?"Загружаем серверы подписки…":
+   action==="subscription_delete"?"Удаляем подписку…":"Применяем изменения…";
+  quickVpnStatus(form,message);
+ }
  try{
   const r=await fetch("/api/actions/queue",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:data});
   const result=await r.json();if(!r.ok||!result.ok)throw new Error(result.message||"Не удалось добавить действие");
@@ -342,7 +351,10 @@ async function poll(){
     const deletion=deleteJobs.get(job.id);
     if(!deletion||!["done","failed"].includes(job.status))continue;
     deleteJobs.delete(job.id);
-    if(job.status==="failed")offerRouteTransfer(job.message,deletion);
+    if(job.status==="failed" && (document.body.dataset.page!=="quick-setup" ||
+       deletion.get("action")!=="subscription_delete" || job.message?.includes("Каналы используются напрямую:"))){
+     offerRouteTransfer(job.message,deletion);
+    }
    }
    if(!requests && !quickVpnJobs.size && data.jobs.some(job=>viewRefreshJobs.has(job.id) && job.status==="done")){
    reloadView();return;
