@@ -77,6 +77,12 @@ foreach ($arch in @('armv7','arm64')) {
     if ($panelVersion.version -ne '0.4.4' -or $panelVersion.tag -ne "v$Version") { throw "$arch panel version mismatch" }
     foreach ($fileName in $panelFiles.Keys) {
         $name = $prefix + 'panel/' + $fileName
+        if ($fileName.EndsWith('.sh') -and $layer.ContainsKey($name)) {
+            $shell = [Text.Encoding]::UTF8.GetString([byte[]]$layer[$name])
+            if (!$shell.StartsWith("#!/bin/sh"+[char]10) -or $shell.Contains([char]13)) {
+                throw "$arch shell file must use LF and have no byte order mark: $fileName"
+            }
+        }
         if (-not $layer.ContainsKey($name) -or (Get-Sha256 ([byte[]]$layer[$name])) -ne (Get-Sha256 ([IO.File]::ReadAllBytes($panelFiles[$fileName])))) {
             throw "$arch panel file mismatch: $fileName"
         }
