@@ -757,6 +757,13 @@ def _execute_queued_action(payload):
 class Handler(BaseHTTPRequestHandler):
     server_version = "RUBlockedPanel/2.0"
 
+    def log_request(self, code="-", size="-"):
+        if (str(code) == "200" and self.command == "GET"
+                and self.path.partition("?")[0] == "/api/actions/status"):
+            return
+        super().log_request(code, size)
+
+
     def log_message(self, fmt, *args):
         print("%s - %s" % (self.client_address[0], fmt % args))
 
