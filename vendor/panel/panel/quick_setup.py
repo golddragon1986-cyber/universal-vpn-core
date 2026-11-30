@@ -46,12 +46,10 @@ def assess():
             'missing': missing, 'limited': limited}
 
 
-def render(subscriptions=False):
+def render(subscriptions=False, *, dns=""):
     import proxy_manager
     import vpn_subscriptions
     from html import escape
-    from dns_panel import read_settings as read_dns, route_choices
-    from dns_table_ui import render_settings
     from routing_panel import available_main_routes, global_info, main_route_options, read_settings
     from ui_i18n import text
 
@@ -70,11 +68,6 @@ def render(subscriptions=False):
     template = text(Path(__file__).with_name('quick_setup.html').read_text(encoding='utf-8'))
     vpn = (vpn_subscriptions.render('quick-setup') if subscriptions else
            proxy_manager.render(vpn_subscriptions.navigation(False, 'quick-setup')))
-    try:
-        dns_routes = route_choices()
-    except (OSError, ValueError, RuntimeError):
-        dns_routes = ['DIRECT', 'LOADBALANCE']
-    dns = render_settings(read_dns(), dns_routes, wizard=True)
     return (template.replace('<!--QUICK_MAIN_ROUTES-->', options, 1)
             .replace('<!--QUICK_DNS_PANEL-->', dns, 1)
             .replace('<!--QUICK_VPN_PANEL-->', vpn, 1))

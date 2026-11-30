@@ -49,9 +49,10 @@ document.addEventListener('submit',async event=>{
  if(!isDraft(data.get('action')))return;
  event.preventDefault();event.stopImmediatePropagation();
  const geodataImport=data.get('action')==='service_geodata_import';
- const button=geodataImport?event.submitter:null;
+ const wizardDomain=Boolean(form.closest('#quick-dns'));
+ const button=geodataImport||wizardDomain?event.submitter:null;
  let status;
- if(geodataImport){
+ if(geodataImport||wizardDomain){
   if(form.dataset.saving==='1')return;
   form.dataset.saving='1';
   if(button)button.disabled=true;
@@ -60,17 +61,24 @@ document.addEventListener('submit',async event=>{
    status=document.createElement('p');
    status.dataset.importStatus='';
    status.setAttribute('role','status');
-   form.append(status);
+   if(wizardDomain && form.closest('#domain-list-content'))form.closest('#domain-list-content').before(status);
+   else form.append(status);
   }
   status.textContent='Сохранение черновика…';
  }
  error='';
- try{await flush();await stage(data);location.reload();}
+ try{
+  await flush();await stage(data);
+  if(wizardDomain){
+   status.textContent='Сохранено в черновик.';
+   document.dispatchEvent(new Event('wizard-domains-staged'));
+  }else location.reload();
+ }
  catch(e){
   if(status)status.textContent=window.uiText?.(e.message)||e.message;
   controls();
  }finally{
-  if(geodataImport)delete form.dataset.saving;
+  if(geodataImport||wizardDomain)delete form.dataset.saving;
   if(button)button.disabled=false;
  }
 });

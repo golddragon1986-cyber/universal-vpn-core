@@ -12,6 +12,9 @@
     #quick-vpn-panel .vpn-traffic-note { display: none !important; }
     #quick-vpn-panel .quick-vpn-status { grid-column: 1 / -1; flex-basis: 100%; }
     #quick-vpn-panel .quick-vpn-status[role=alert] { color: #ff9b9b; }
+    #quick-dns .dns-table-toolbar > h2 { margin: 0; }
+    #quick-dns .dns-table-toolbar > button[type=submit] { height: 40px; margin: 0; }
+    #quick-dns .dns-table-toolbar > button[type=submit]:not(:disabled) { background: #16803c; border-color: #16803c; color: white; }
     #quick-setup [hidden] { display: none !important; }
     #quick-setup .quick-steps { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
     #quick-setup .quick-steps button { padding: 6px 10px; border: 1px solid var(--ui-border, #343d4c); border-radius: 8px; }
@@ -227,7 +230,7 @@
     updateSteps();
     openStep(1);
   });
-  for (const link of wizard.querySelectorAll('.quick-card:not(#quick-vpn) a')) {
+  for (const link of wizard.querySelectorAll('.quick-card:not(#quick-vpn):not(#quick-dns) a')) {
     link.target = '_blank';
     link.rel = 'noopener';
   }
