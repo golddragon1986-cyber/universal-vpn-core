@@ -71,9 +71,11 @@
       <div><dt>Место на RouterOS</dt><dd data-metric="storage"></dd></div>
     </dl>
   </section>
-  <section class="panel quick-card" id="quick-vpn" hidden>
+  <section class="panel quick-card" id="quick-vpn" data-active-count="<!--QUICK_ACTIVE_VPN-->" hidden>
     <h2>VPN и подписки</h2>
+    <p>Добавьте VPN-соединение или подписку. Включите хотя бы один VPN, чтобы перейти к балансировке.</p>
     <div id="quick-vpn-panel"><!--QUICK_VPN_PANEL--></div>
+    <button type="button" id="quick-vpn-next" hidden>Дальше</button>
     <p id="quick-vpn-local" hidden>Добавление и проверка VPN доступны при открытии мастера через панель.</p>
   </section>
   <section class="panel quick-card" id="quick-balance" hidden>
@@ -113,6 +115,10 @@
   const panels = steps.map(step => document.getElementById(step.dataset.step));
   const confirmations = panels.slice(2, -1).map(panel => panel.querySelector('input[type=checkbox]'));
   const vpnPanel = wizard.querySelector('#quick-vpn-panel');
+  const vpnNext = wizard.querySelector('#quick-vpn-next');
+  const vpnEnabled = Number(panels[1].dataset.activeCount) > 0;
+  vpnNext.hidden = !vpnEnabled;
+  vpnNext.addEventListener('click', () => openStep(2));
   const modeKey = 'uvpnc-quick-setup-mode';
   let current = 0;
   let assessmentFinished = false;
@@ -124,9 +130,10 @@
       step.disabled = !available;
       let complete;
       if (index === 0) complete = Boolean(confirmedMode);
-      else if (index === 1) complete = Boolean(
-        vpnPanel.querySelector('.proxy-row-health.health-ok')
-      );
+      else if (index === 1) {
+        vpnNext.disabled = Boolean(vpnPanel.querySelector('[data-queue-sending="1"], [data-inline-busy="1"]'));
+        complete = vpnEnabled && !vpnNext.disabled;
+      }
       else complete = Boolean(confirmations[index - 2]?.checked);
       step.classList.toggle('quick-complete', available && complete);
       available = available && complete;
@@ -175,8 +182,8 @@
   };
   mode.addEventListener('change', updateDetail);
   updateDetail();
-  const healthObserver = new MutationObserver(updateSteps);
-  healthObserver.observe(vpnPanel, {subtree: true, attributes: true, attributeFilter: ['class']});
+  const pendingObserver = new MutationObserver(updateSteps);
+  pendingObserver.observe(vpnPanel, {subtree: true, attributes: true, attributeFilter: ['data-queue-sending', 'data-inline-busy']});
 
   async function checkResources() {
     metrics.hidden = true;

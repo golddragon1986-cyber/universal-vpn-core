@@ -262,7 +262,7 @@ document.addEventListener("submit",async event=>{
  if(component){sendingComponents.add(component);renderComponentLocks();}
  const button=event.submitter;if(button)button.disabled=true;
  const action=data.get("action");
- const quickWait=form.closest("#quick-vpn") && ["subscription_add","vpn_edit","subscription_edit"].includes(action);
+ const quickWait=form.closest("#quick-vpn") && ["subscription_add","vpn_edit","subscription_edit","proxy_enable_selected","proxy_balance"].includes(action);
  if(quickWait)quickVpnStatus(form,action==="subscription_add"?"Загружаем серверы подписки…":"Применяем изменения…");
  try{
   const r=await fetch("/api/actions/queue",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:data});
@@ -285,7 +285,8 @@ document.addEventListener("submit",async event=>{
   if(["proxy_balance","proxy_enable_selected","proxy_delete","proxy_delete_selected"].includes(data.get("action"))&&!form.closest("#quick-vpn"))vpnHeaderJobs.add(result.job_id);
   if(component)submittedComponents.add(component);
   if(new URLSearchParams(new FormData(form)).toString()===baseline)delete form.dataset.queueDirty;
-  optimistic(form,data);queued();
+  if(!quickWait)optimistic(form,data);
+  queued();
  }catch(error){box.hidden=false;title.textContent="Действие не принято: "+error.message;if(quickWait)quickVpnStatus(form,error.message,true);if(data.get("action")==="configuration_apply")window.configurationDraft?.applyFailed(error.message);}
  finally{delete form.dataset.queueSending;requests--;if(button)button.disabled=form.dataset.inlineBusy==="1";if(data.get("action")==="route_apply"&&!form.dataset.inlineBusy)window.routeDraftBusy?.(false);if(component){sendingComponents.delete(component);renderComponentLocks();}poll();}
 });
