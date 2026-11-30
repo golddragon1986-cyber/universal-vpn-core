@@ -127,7 +127,7 @@ def main_route_options(choices, selected):
     custom_labels = balancer_labels()
     options = []
     for name in choices:
-        label = ("TRANSIT · контейнер → NAT RouterOS" if name == "TRANSIT" else
+        label = (_ui("TRANSIT · контейнер → NAT RouterOS") if name == "TRANSIT" else
                  name[len("CHANNEL-"):] if name.startswith("CHANNEL-") else name)
         label = custom_labels.get(name, label)
         mark = " selected" if name == selected else ""

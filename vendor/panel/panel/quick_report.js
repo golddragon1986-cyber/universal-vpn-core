@@ -86,7 +86,7 @@
       reading.textContent = number(speed) + " Мбит/с";
       cell.append(reading);
     } else if (typeof result === "string") {
-      addDetail(cell, result);
+      addDetail(cell, window.uiText(result));
       return;
     } else if (result.opened < streams) {
       cell.textContent = `Подключилось ${result.opened} из ${streams}`;
@@ -94,7 +94,7 @@
       cell.textContent = `Завершилось ${result.completed} из ${streams} потоков`;
     }
     if (result.retries) addDetail(cell, `Повторов подключения — ${result.retries}`);
-    for (const error of result.errors || []) addDetail(cell, error);
+    for (const error of result.errors || []) addDetail(cell, window.uiText(error));
   }
 
   speed.addEventListener("click", async () => {
