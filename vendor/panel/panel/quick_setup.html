@@ -17,7 +17,7 @@
     #quick-dns .dns-table-toolbar > button[type=submit] { height: 40px; margin: 0; }
     #quick-dns .dns-table-toolbar > button[type=submit]:not(:disabled) { background: #16803c; border-color: #16803c; color: white; }
     #quick-scenario-custom { margin-top: 16px; }
-    #quick-scenario-custom iframe { display: block; width: 100%; min-height: 160px; border: 0; margin-top: 12px; }
+    #quick-setup .quick-embedded-frame { display: block; width: 100%; min-height: 160px; border: 0; margin-top: 12px; }
     #quick-scenario-custom [aria-pressed=true] { color: var(--ui-success); border-color: var(--ui-success); }
     #quick-setup [hidden] { display: none !important; }
     #quick-setup .quick-steps { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
@@ -133,15 +133,16 @@
         <button type="button" data-manual-tab="geodata" aria-pressed="true">GeoDAT</button>
         <button type="button" data-manual-tab="services" aria-pressed="false">Правила</button>
       </nav>
-      <iframe title="GeoDAT" data-manual-frame="geodata"></iframe>
-      <iframe title="Правила" data-manual-frame="services" hidden></iframe>
+      <iframe class="quick-embedded-frame" title="GeoDAT" data-manual-frame="geodata"></iframe>
+      <iframe class="quick-embedded-frame" title="Правила" data-manual-frame="services" hidden></iframe>
     </div>
     <p id="quick-scenario-status" role="status" hidden></p>
   </section>
   <section class="panel quick-card" id="quick-clients" hidden>
     <h2>Выбор клиентов</h2>
-    <a href="/?tab=clients">Открыть список клиентов</a>
+    <iframe class="quick-embedded-frame" id="quick-clients-frame" title="Клиенты"></iframe>
     <label class="quick-confirm"><input type="checkbox"> Клиенты выбраны</label>
+    <p id="quick-clients-status" role="status"></p>
   </section>
   <section class="panel quick-card" id="quick-apply" hidden>
     <h2>Проверка и применение</h2>
@@ -166,7 +167,10 @@
   let routeConfirmed = false;
   let dnsConfirmed = false;
   let scenarioConfirmed = false;
-  const confirmations = panels.slice(5, -1).map(panel => panel.querySelector('input[type=checkbox]'));
+  const clientsConfirmed = panels[5].querySelector('input[type=checkbox]');
+  const clientsFrame = wizard.querySelector("#quick-clients-frame");
+  const clientsStatus = wizard.querySelector("#quick-clients-status");
+  let clientsSaving = false;
   const vpnPanel = wizard.querySelector('#quick-vpn-panel');
   const vpnNext = wizard.querySelector('#quick-vpn-next');
   const vpnEnabled = Number(panels[1].dataset.activeCount) > 0;
@@ -190,7 +194,7 @@
       else if (index === 2) complete = routeConfirmed;
       else if (index === 3) complete = dnsConfirmed;
       else if (index === 4) complete = scenarioConfirmed;
-      else complete = Boolean(confirmations[index - 5]?.checked);
+      else complete = clientsConfirmed.checked && !clientsSaving;
       step.classList.toggle('quick-complete', available && complete);
       available = available && complete;
     });
@@ -202,7 +206,7 @@
         mode: confirmedMode, step: steps[current].dataset.step,
         route: routeConfirmed ? selectedRoute : null, dnsConfirmed,
         scenario: scenario.value, scenarioConfirmed, scenarioJob, scenarioJobChoice,
-        clientsConfirmed: confirmations[0].checked
+        clientsConfirmed: clientsConfirmed.checked && !clientsSaving
       }));
     } catch {}
   }
@@ -214,6 +218,7 @@
     current = index;
     steps[current].setAttribute('aria-current', 'step');
     panels[current].hidden = false;
+    if (current === 5) loadEmbeddedFrame(clientsFrame, "clients");
     const heading = panels[current].querySelector('h2');
     heading.tabIndex = -1;
     heading.focus();
@@ -274,11 +279,14 @@
     manualButtons.forEach(button => button.setAttribute("aria-pressed", String(button.dataset.manualTab === tab)));
     manualFrames.forEach(frame => {
       frame.hidden = frame.dataset.manualFrame !== tab;
-      if (!frame.hidden && !frame.hasAttribute("src")) frame.src = "/?tab=" + tab + "&wizard_embed=1";
+      if (!frame.hidden) loadEmbeddedFrame(frame, tab);
     });
   }
   manualButtons.forEach(button => button.addEventListener("click", () => openManualTab(button.dataset.manualTab)));
-  manualFrames.forEach(frame => {
+  function loadEmbeddedFrame(frame, tab) {
+    if (!frame.hasAttribute("src")) frame.src = "/?tab=" + tab + "&wizard_embed=1";
+  }
+  [...manualFrames, clientsFrame].forEach(frame => {
     let observer;
     frame.addEventListener("load", () => {
       observer?.disconnect();
@@ -396,12 +404,31 @@
     if (!scenarioNext.disabled) openStep(5);
   });
   updateScenario();
-  confirmations.forEach((confirmation, index) => {
-    confirmation.addEventListener('change', () => {
+  clientsConfirmed.addEventListener("change", async () => {
+    if (!clientsConfirmed.checked) {
       updateSteps();
-      if (confirmation.checked) openStep(index + 6);
       saveProgress();
-    });
+      return;
+    }
+    clientsSaving = true;
+    clientsConfirmed.disabled = true;
+    updateSteps();
+    clientsStatus.textContent = "Сохраняем выбор клиентов…";
+    try {
+      const draft = clientsFrame.contentWindow?.configurationDraft;
+      if (!draft?.flush) throw new Error("Дождитесь загрузки списка клиентов.");
+      await draft.flush();
+      clientsStatus.textContent = "";
+    } catch (error) {
+      clientsConfirmed.checked = false;
+      clientsStatus.textContent = error.message;
+    } finally {
+      clientsSaving = false;
+      clientsConfirmed.disabled = false;
+      updateSteps();
+      saveProgress();
+    }
+    if (clientsConfirmed.checked) openStep(6);
   });
   choose.addEventListener('click', () => {
     if (choose.disabled) return;
@@ -479,7 +506,7 @@
         }
         scenarioConfirmed = saved?.scenarioConfirmed === true && Boolean(scenario.value);
         scenarioJob = Number.isSafeInteger(saved?.scenarioJob) && saved.scenarioJob > 0 ? saved.scenarioJob : null;
-        confirmations[0].checked = saved?.clientsConfirmed === true;
+        clientsConfirmed.checked = saved?.clientsConfirmed === true;
         updateScenario();
         updateSteps();
         let step = steps.findIndex(item => item.dataset.step === saved?.step);
