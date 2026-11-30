@@ -101,8 +101,7 @@
   </section>
   <section class="panel quick-card" id="quick-dns" hidden>
     <h2>Настройка DNS</h2>
-    <a href="/">Открыть настройки DNS</a>
-    <label class="quick-confirm"><input type="checkbox"> Настройки DNS выбраны</label>
+    <!--QUICK_DNS_PANEL-->
   </section>
   <section class="panel quick-card" id="quick-rules" hidden>
     <h2>Сценарии маршрутизации</h2>
@@ -135,7 +134,8 @@
   routeButton.disabled = !routeSelect.value;
   let selectedRoute = routeSelect.value;
   let routeConfirmed = false;
-  const confirmations = panels.slice(3, -1).map(panel => panel.querySelector('input[type=checkbox]'));
+  let dnsConfirmed = false;
+  const confirmations = panels.slice(4, -1).map(panel => panel.querySelector('input[type=checkbox]'));
   const vpnPanel = wizard.querySelector('#quick-vpn-panel');
   const vpnNext = wizard.querySelector('#quick-vpn-next');
   const vpnEnabled = Number(panels[1].dataset.activeCount) > 0;
@@ -157,7 +157,8 @@
         complete = vpnEnabled && !vpnNext.disabled;
       }
       else if (index === 2) complete = routeConfirmed;
-      else complete = Boolean(confirmations[index - 3]?.checked);
+      else if (index === 3) complete = dnsConfirmed;
+      else complete = Boolean(confirmations[index - 4]?.checked);
       step.classList.toggle('quick-complete', available && complete);
       available = available && complete;
     });
@@ -204,10 +205,19 @@
       routeButton.disabled = routeSelect.disabled = false;
     }
   });
+  panels[3].addEventListener("wizard-dns-changed", () => {
+    dnsConfirmed = false;
+    updateSteps();
+  });
+  panels[3].addEventListener("wizard-dns-confirmed", () => {
+    dnsConfirmed = true;
+    updateSteps();
+    openStep(4);
+  });
   confirmations.forEach((confirmation, index) => {
     confirmation.addEventListener('change', () => {
       updateSteps();
-      if (confirmation.checked) openStep(index + 4);
+      if (confirmation.checked) openStep(index + 5);
     });
   });
   choose.addEventListener('click', () => {
