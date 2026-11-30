@@ -143,7 +143,8 @@ def format_bytes(value):
     while amount >= 1024 and index < len(units) - 1:
         amount /= 1024
         index += 1
-    return f"{amount:.1f}".rstrip("0").rstrip(".") + " " + units[index] if index else f"{value} Б"
+    number = f"{amount:.1f}".rstrip("0").rstrip(".") if index else str(value)
+    return number + " " + _ui(units[index])
 
 
 def usage_html(usage):

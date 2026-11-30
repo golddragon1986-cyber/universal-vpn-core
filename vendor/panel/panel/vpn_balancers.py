@@ -5,6 +5,7 @@ import json
 import uuid
 
 import proxy_manager as manager
+from ui_i18n import text as _ui
 
 STRATEGIES = {
     "round-robin": "По очереди",
@@ -23,7 +24,7 @@ def labels(db=None):
 def member_labels(db):
     members = {"node:" + node["proxy"]["name"]: node["proxy"]["name"]
                for node in db.get("nodes", []) if not node.get("stale")}
-    members.update({"sub:" + key: "Подписка · " + row["name"]
+    members.update({"sub:" + key: _ui("Подписка") + " · " + row["name"]
                     for key, row in db.get("subscriptions", {}).items()})
     return members
 
@@ -134,65 +135,69 @@ def render():
                        for key, label in values.items())
 
     failure_labels = {"REJECT": "Блокировать", "DIRECT": "Напрямую (DIRECT)"}
+    strategies = {key: _ui(label) for key, label in STRATEGIES.items()}
+    failures = {key: _ui(label) for key, label in failure_labels.items()}
+    unavailable = _ui(" (недоступен)")
 
     def editor(key, row):
         members = "".join(
-            f'<li><span>{escape(labels_by_member.get(member, member + " (недоступен)"))}</span>'
+            f'<li><span>{escape(labels_by_member.get(member, member + unavailable))}</span>'
             f'<input type="hidden" name="member" value="{escape(member)}">'
-            '<button type="button" data-move="-1" aria-label="Выше">↑</button>'
-            '<button type="button" data-move="1" aria-label="Ниже">↓</button>'
-            '<button type="button" data-remove>Убрать</button></li>' for member in row["members"])
-        title = escape(row["name"] or "Добавить балансировщик")
+            + _ui('<button type="button" data-move="-1" aria-label="Выше">↑</button>'
+                  '<button type="button" data-move="1" aria-label="Ниже">↓</button>'
+                  '<button type="button" data-remove>Убрать</button></li>') for member in row["members"])
+        title = escape(row["name"] or _ui("Добавить балансировщик"))
         return (f'<dialog class="vpn-auto-dialog balancer-editor" id="balancer-{escape(key or "new")}"'
                 f' aria-labelledby="balancer-title-{escape(key or "new")}">'
                 f'<h2 id="balancer-title-{escape(key or "new")}">{title}</h2>'
                 '<form method="post" action="/action"><input type="hidden" name="action" value="balancer_change">'
                 f'<input type="hidden" name="balancer" value="{escape(key)}">'
-                '<div class="vpn-auto-fields"><label>Название'
+                f'<div class="vpn-auto-fields"><label>{_ui("Название")}'
                 f'<input name="name" maxlength="64" value="{escape(row["name"])}" required></label>'
-                f'<label>Стратегия<select name="strategy">{options(STRATEGIES, row["strategy"])}</select></label>'
-                '<label class="balancer-failure">Если все узлы недоступны<select name="failure">'
-                + options(failure_labels, row["failure"])
-                + '</select></label></div><h3>Участники</h3><ol class="balancer-members">' + members + '</ol>'
-                '<div class="balancer-add-row"><select data-member aria-label="Участник"><option value="">Выберите соединение или подписку</option>'
-                + options(labels_by_member, "") + '</select><button type="button" data-add>Добавить</button></div>'
-                '<div class="vpn-auto-actions"><button type="submit">Сохранить</button>'
-                '<button type="button" data-balancer-close>Отмена</button></div></form></dialog>')
+                f'<label>{_ui("Стратегия")}<select name="strategy">{options(strategies, row["strategy"])}</select></label>'
+                f'<label class="balancer-failure">{_ui("Если все узлы недоступны")}<select name="failure">'
+                + options(failures, row["failure"])
+                + f'</select></label></div><h3>{_ui("Участники")}</h3><ol class="balancer-members">{members}</ol>'
+                + _ui('<div class="balancer-add-row"><select data-member aria-label="Участник"><option value="">Выберите соединение или подписку</option>')
+                + options(labels_by_member, "")
+                + _ui('</select><button type="button" data-add>Добавить</button></div>'
+                      '<div class="vpn-auto-actions"><button type="submit">Сохранить</button>'
+                      '<button type="button" data-balancer-close>Отмена</button></div></form></dialog>'))
 
     def table_row(key, row):
         if not key:
-            return ('<tbody><tr class="vpn-group-heading"><th scope="rowgroup" colspan="4">'
+            return _ui('<tbody><tr class="vpn-group-heading"><th scope="rowgroup" colspan="4">'
                     '<div class="vpn-group-bar"><div class="balancer-legacy"><strong>LOADBALANCE</strong> '
                     '<small class="vpn-group-meta">Общий пул включённых соединений</small>'
                     '</div></div></th></tr></tbody>')
         group = escape(key)
         name = escape(row["name"])
         count = len(row["members"])
-        strategy = escape(STRATEGIES[row["strategy"]])
-        failure = escape(failure_labels[row["failure"]])
-        members = "".join(f'<li>{escape(labels_by_member.get(item, item + " (недоступен)"))}</li>'
+        strategy = escape(strategies[row["strategy"]])
+        failure = escape(failures[row["failure"]])
+        members = "".join(f'<li>{escape(labels_by_member.get(item, item + unavailable))}</li>'
                           for item in row["members"])
-        detail = f'<ol>{members}</ol>' if members else '<span>Участников нет</span>'
+        detail = f'<ol>{members}</ol>' if members else _ui('<span>Участников нет</span>')
         return (f'<tbody><tr class="vpn-group-heading"><th scope="rowgroup" colspan="4"><div class="vpn-group-bar">'
                 f'<button type="button" class="vpn-group-toggle" aria-expanded="false" data-balancer-toggle'
                 f' aria-controls="balancer-members-{group}"><span><strong>{name}</strong> <small>({count})</small>'
-                f'<small class="vpn-group-meta">{strategy} · При отказе: {failure}</small></span></button>'
-                f'<div class="vpn-group-actions"><button type="button" data-balancer-open="{group}">Изменить</button>'
-                '<form class="vpn-group-delete" method="post" action="/action" onsubmit="return confirm(\'Удалить балансировщик?\')">'
-                '<input type="hidden" name="action" value="balancer_change">'
+                f'<small class="vpn-group-meta">{strategy} · {_ui("При отказе:")} {failure}</small></span></button>'
+                f'<div class="vpn-group-actions"><button type="button" data-balancer-open="{group}">{_ui("Изменить")}</button>'
+                + _ui('<form class="vpn-group-delete" method="post" action="/action" onsubmit="return confirm(\'Удалить балансировщик?\')">')
+                + '<input type="hidden" name="action" value="balancer_change">'
                 '<input type="hidden" name="operation" value="delete">'
-                f'<input type="hidden" name="balancer" value="{group}"><button type="submit">Удалить</button></form>'
+                f'<input type="hidden" name="balancer" value="{group}"><button type="submit">{_ui("Удалить")}</button></form>'
                 f'</div></div></th></tr><tr id="balancer-members-{group}" hidden>'
                 f'<td colspan="4" class="balancer-expanded">{detail}</td></tr></tbody>')
 
     groups = db.get("balancers", {})
     return ('<section class="routing-panel proxy-manager balancers">' + navigation("balancers")
-            + '<div class="balancer-toolbar"><button type="button" data-balancer-open="new">Добавить балансировщик</button></div>'
-            '<div class="proxy-table-wrap"><table class="proxy-manager-table subscription-table" aria-label="Балансировщики">'
+            + _ui('<div class="balancer-toolbar"><button type="button" data-balancer-open="new">Добавить балансировщик</button></div>'
+                  '<div class="proxy-table-wrap"><table class="proxy-manager-table subscription-table" aria-label="Балансировщики">')
             + table_row("", DEFAULT) + "".join(table_row(key, row) for key, row in groups.items())
             + '</table></div></section>'
             + editor("", DEFAULT) + "".join(editor(key, row) for key, row in groups.items())
-            + manager.VPN_GROUP_TABLE_STYLE + '''<style>
+            + manager.VPN_GROUP_TABLE_STYLE + _ui('''<style>
 .balancer-toolbar{margin:12px 0}.balancer-legacy{padding:8px 9px}
 .balancer-expanded ol{margin:0;padding:3px 0 3px 28px}
 body .balancer-editor{width:min(560px,calc(100vw - 36px));max-height:calc(100vh - 40px);overflow:auto;box-sizing:border-box;padding:22px;background:var(--ui-surface,#171e2b);color:var(--ui-text,#f4f7ff);border:1px solid var(--ui-border,#344056);border-radius:12px}
@@ -242,4 +247,4 @@ for(const form of document.querySelectorAll('.balancer-editor form')){
   }
  });
 }
-</script>''')
+</script>'''))
