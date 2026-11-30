@@ -1,4 +1,5 @@
 """Routing presets staged by the quick setup wizard."""
+import json
 import re
 
 BLOCKED = {"blocked-from-ru": "domain", "blocked-for-ru": "domain"}
@@ -15,6 +16,7 @@ def stage(scenario, report):
     settings = read_settings()
     if scenario != "custom" and settings["main_proxy"] in {"DIRECT", "TRANSIT", "REJECT"}:
         raise ValueError("Выберите VPN или балансировщик как основной маршрут")
+    remove_legacy_ip_rule()
     if scenario == "blocked":
         prepare_blocked(report)
         settings["services_enabled"] = True
@@ -22,6 +24,34 @@ def stage(scenario, report):
     settings["quick_scenario"] = scenario
     write_settings(settings)
     return "Сценарий сохранён в черновик"
+
+
+def remove_legacy_ip_rule():
+    """Drop the draft-only rule made by the original blocked preset."""
+    from configuration_draft import active_bytes
+    from geodata_panel import entries
+    from geodata_service_files import remove_providers
+    from service_routes_panel import GEO_INLINE_FIELDS, geo_sources, read_services, write_services
+
+    name = "blocked-from-ru-ip"
+    items = read_services()
+    rule = next((row for row in items if row["name"].casefold() == name), None)
+    if not rule or rule.get("target") != "SELECTOR" or any(rule.get(field) for field in GEO_INLINE_FIELDS):
+        return
+    active = json.loads(active_bytes("service-routes.json") or b"[]")
+    if any(row["name"].casefold() == name or row.get("id") == rule.get("id") for row in active):
+        return
+
+    refs = geo_sources(rule)
+    # The old preset set whole_file explicitly; the manual import may use the same source.
+    if len(refs) != 1 or not refs[0].get("whole_file") or refs[0].get("category") != "*":
+        return
+    source = entries().get(refs[0].get("id"), {})
+    if source.get("behavior") != "ipcidr" or source.get("name", "").strip().casefold() != name:
+        return
+    items.remove(rule)
+    write_services(items)
+    remove_providers(rule.get("geo_sets", []))
 
 
 def prepare_blocked(report):

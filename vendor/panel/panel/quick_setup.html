@@ -343,6 +343,10 @@
           scenarioJob = null;
           if (job.status === "failed") throw new Error(job.message || "Не удалось подготовить сценарий");
           scenarioConfirmed = scenario.value === scenarioJobChoice;
+          if (scenarioConfirmed && scenarioJobChoice === "custom") {
+            const rules = manualFrames.find(frame => frame.dataset.manualFrame === "services");
+            if (rules.hasAttribute("src")) rules.contentWindow.location.reload();
+          }
           return true;
         }
       }
