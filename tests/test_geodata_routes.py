@@ -7,7 +7,7 @@ import types
 import unittest
 from contextlib import nullcontext
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 PANEL = Path(__file__).resolve().parents[1] / "vendor" / "panel" / "panel"
@@ -15,6 +15,7 @@ sys.path.insert(0, str(PANEL))
 import geodata_panel
 import geodata_search
 import geodata_transport
+import quick_scenarios
 import quick_speed
 
 
@@ -64,6 +65,41 @@ class GeoDataRoutesTests(unittest.TestCase):
         transport.assert_called_once_with("CHANNEL-test")
         ranged.assert_called_once_with(source["url"], reader, connect=dial)
         read.assert_called_once_with(source["url"], reader, connect=dial)
+
+    def test_outside_ru_requests_vpn_for_both_geodata_files(self):
+        sources = {name: {"name": name, "url": url, "behavior": behavior}
+                   for name, url, behavior, _ in quick_scenarios.OUTSIDE_RU_SOURCES}
+        service = types.SimpleNamespace(read_services=list, write_services=Mock(),
+                                        geo_service_rules=lambda *args, **kwargs: ({}, []),
+                                        GEO_INLINE_FIELDS=())
+        with patch.dict(sys.modules, service_routes_panel=service), \
+                patch.object(geodata_panel, "entries", return_value=sources), \
+                patch.object(geodata_panel, "handle") as handle:
+            quick_scenarios.prepare_outside_ru(lambda _message: None)
+        self.assertEqual(len(handle.call_args_list), 2)
+        for name, call in zip(sources, handle.call_args_list):
+            self.assertEqual(call.args[0]["id"], name)
+            self.assertEqual(call.kwargs["vpn_route"], "SELECTOR")
+
+    def test_main_route_in_wizard_uses_pending_selection(self):
+        import configuration_draft
+        import routing_panel
+
+        listener = Mock(return_value=nullcontext(18080))
+        with tempfile.TemporaryDirectory() as work, \
+                patch.object(configuration_draft, "ROOT", Path(work)), \
+                patch.object(routing_panel, "SETTINGS", Path(work) / "rules/routing-settings.json"), \
+                patch.object(geodata_transport, "routes", return_value=["CHANNEL-vpn"]), \
+                patch.object(quick_speed, "listener", listener), \
+                patch.dict(sys.modules, dns_panel=types.SimpleNamespace(route_socket=lambda: None)):
+            path = configuration_draft.directory()
+            path.mkdir(parents=True)
+            (path / "route.json").write_text('{"main_proxy":"CHANNEL-vpn"}')
+            (path / "manifest.json").write_text('{"files":{"routing-settings.json":{"file":"route.json"}}}')
+            self.assertEqual(routing_panel.resolve_target("SELECTOR"), "DIRECT")
+            with configuration_draft.preview(), geodata_transport.connection_for("SELECTOR", vpn_required=True):
+                pass
+        listener.assert_called_once_with("CHANNEL-vpn", vpn_only=True)
 
     def test_vpn_only_removes_direct_failover_from_generated_groups(self):
         section = ('proxy-groups:\n  - name: LOADBALANCE\n    proxies:\n      - DIRECT\n'
