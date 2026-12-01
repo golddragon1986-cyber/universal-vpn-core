@@ -27,7 +27,7 @@ LOCK = threading.Lock()
 
 def scenario_config(settings, choices):
     from geodata_service_files import provider_file
-    from quick_scenarios import outside_ru_suffix_rules, service_rows
+    from quick_scenarios import outside_ru_policy, service_rows
     from service_routes_panel import read_services
 
     preset = settings.get("quick_scenario")
@@ -37,7 +37,8 @@ def scenario_config(settings, choices):
     if preset == "all":
         return {}, ["MATCH," + selected]
     if preset == "outside-ru":
-        return {}, [*outside_ru_suffix_rules("DIRECT"), "MATCH," + selected]
+        providers, rules, _ = outside_ru_policy(settings, selected)
+        return providers, rules
     providers, rules = {}, []
     items = service_rows(read_services()) if settings["services_enabled"] else []
     for row in items:

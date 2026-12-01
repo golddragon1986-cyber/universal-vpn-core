@@ -65,6 +65,8 @@ def read_settings(current="DIRECT"):
     }
     if data.get("quick_scenario") in {"all", "blocked", "outside-ru", "custom"}:
         result["quick_scenario"] = data["quick_scenario"]
+    if result.get("quick_scenario") == "outside-ru" and data.get("outside_ru_geodata") is True:
+        result["outside_ru_geodata"] = True
     if "dns_enhanced_mode_before_direct" in data:
         result["dns_enhanced_mode_before_direct"] = str(data["dns_enhanced_mode_before_direct"])
     return result

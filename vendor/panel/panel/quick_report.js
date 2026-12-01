@@ -57,7 +57,10 @@
       field("Из них для RouterOS", number(routes.planned));
       field("Ожидают применения на RouterOS", number(routes.pending),
         `Добавить ${number(routes.added)} · Изменить ${number(routes.updated)} · Удалить ${number(routes.removed)}`);
-      if (dns.real_suffixes.length) field("Правила RealIP", dns.real_suffixes.join(", ") + " · остальное FakeIP");
+      if (dns.direct_sets?.length) {
+        field("Режим DNS", "FakeIP");
+        field("Наборы DIRECT", dns.direct_sets.join(", "));
+      } else if (dns.real_suffixes.length) field("Правила RealIP", dns.real_suffixes.join(", ") + " · остальное FakeIP");
       else if (dns.mode === "real-ip") field("Имена для FakeIP в наборах", "0", "Используется RealIP");
       else field("Имена для FakeIP в наборах", "Около " + number(dns.fake_entries),
         dns.patterns ? "Шаблонов — " + number(dns.patterns) : "");

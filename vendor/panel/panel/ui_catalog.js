@@ -1422,6 +1422,8 @@ window.uiCatalog = {
   "Из них для RouterOS": "RouterOS routes in the draft",
   "Ожидают применения на RouterOS": "Pending changes on RouterOS",
   "Правила RealIP": "RealIP rules",
+  "Режим DNS": "DNS mode",
+  "Наборы DIRECT": "DIRECT rulesets",
   "остальное FakeIP": "FakeIP for other domains",
   "Имена для FakeIP в наборах": "FakeIP domain names in rulesets",
   "Используется RealIP": "Using RealIP",

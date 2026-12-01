@@ -271,6 +271,7 @@
         resourcesConfirmed, step: steps[current].dataset.step,
         route: confirmedRoute || null, dnsConfirmed,
         scenario: scenario.value, confirmedScenario, scenarioJob, scenarioJobChoice,
+        outsideRuGeoPrepared: confirmedScenario === "outside-ru",
         confirmedClients
       }));
     } catch {}
@@ -595,6 +596,7 @@
           scenario.value = saved.scenario;
         }
         confirmedScenario = saved?.confirmedScenario ?? (saved?.scenarioConfirmed === true ? scenario.value : "");
+        if (confirmedScenario === "outside-ru" && !saved?.outsideRuGeoPrepared) confirmedScenario = "";
         scenarioJob = Number.isSafeInteger(saved?.scenarioJob) && saved.scenarioJob > 0 ? saved.scenarioJob : null;
         confirmedClients = saved?.confirmedClients ?? (saved?.clientsConfirmed === true ? currentClients : null);
         if (scenarioJob && scenario.value) {

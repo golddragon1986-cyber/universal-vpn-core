@@ -60,7 +60,7 @@ def require_safe_routes(planned, pending):
 def dns_report(router, settings, items):
     from configuration_draft import state_path
     from dns_panel import tunnel_mode
-    from quick_scenarios import OUTSIDE_RU_DIRECT_SUFFIXES, service_rows
+    from quick_scenarios import OUTSIDE_RU_DIRECT_SUFFIXES, OUTSIDE_RU_SOURCES, service_rows
     from routing_panel import resolve_target
     from service_routes_panel import service_domains_for_listing
 
@@ -93,10 +93,15 @@ def dns_report(router, settings, items):
         dns_cache = {key: cache.get(key) for key in ("cache-size", "cache-used")}
     except (OSError, ValueError, RuntimeError, TypeError, AttributeError):
         dns_cache = {}
-    real_suffixes = ["." + suffix for suffix in OUTSIDE_RU_DIRECT_SUFFIXES] if scenario == "outside-ru" else []
+    real_suffixes, direct_sets = [], []
+    if scenario == "outside-ru":
+        if settings.get("outside_ru_geodata"):
+            direct_sets = [name for name, _, _, _ in OUTSIDE_RU_SOURCES]
+        else:
+            real_suffixes = ["." + suffix for suffix in OUTSIDE_RU_DIRECT_SUFFIXES]
     return dict(mode="fake-ip" if fake else "real-ip",
                 fake_entries=None if scenario == "outside-ru" else len(records),
-                patterns=pattern_count, real_suffixes=real_suffixes,
+                patterns=pattern_count, real_suffixes=real_suffixes, direct_sets=direct_sets,
                 router_cache=dns_cache)
 
 
