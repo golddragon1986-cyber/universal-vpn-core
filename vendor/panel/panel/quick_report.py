@@ -59,7 +59,7 @@ def require_safe_routes(planned, pending):
 def dns_report(router, settings, items):
     from configuration_draft import state_path
     from dns_panel import real_ip_default, tunnel_mode
-    from quick_scenarios import OUTSIDE_RU_TRANSIT_SUFFIXES, service_rows
+    from quick_scenarios import OUTSIDE_RU_TRANSIT_SUFFIXES, VPN_EXCEPTIONS, service_rows
     from routing_panel import resolve_target
     from service_network_policy import dns_answer
     from service_routes_panel import service_domains_for_listing
@@ -69,7 +69,7 @@ def dns_report(router, settings, items):
     pattern_count = 0
     fake = not tunnel_mode()
     real_default = real_ip_default()
-    if fake and scenario not in {"outside-ru", "all"}:
+    if fake and scenario not in VPN_EXCEPTIONS | {"all"}:
         for item in service_rows(items if settings["services_enabled"] else []):
             if not item.get("enabled", True) or item["target"] == "PASS":
                 continue
@@ -77,7 +77,7 @@ def dns_report(router, settings, items):
                 continue
             records.update(domain for domain in service_domains_for_listing(item) if domain)
             pattern_count += len(item.get("keyword_domains", [])) + len(item.get("regex_domains", []))
-    if fake and not real_default and scenario not in {"blocked", "outside-ru"} and resolve_target() not in {"DIRECT", "REJECT"}:
+    if fake and not real_default and scenario not in VPN_EXCEPTIONS | {"blocked"} and resolve_target() not in {"DIRECT", "REJECT"}:
         root = rr.ROOT / "rules"
         # These are finite inputs to the legacy domain provider, independent of the live cache.
         def names(file):
@@ -95,16 +95,17 @@ def dns_report(router, settings, items):
     except (OSError, ValueError, RuntimeError, TypeError, AttributeError):
         dns_cache = {}
     direct_sets = []
-    if scenario == "outside-ru":
-        if settings.get("outside_ru_geodata"):
+    if scenario in VPN_EXCEPTIONS:
+        if scenario == "whitelist" or settings.get("outside_ru_geodata"):
             direct_sets = [row["name"] for row in service_rows(items) if
                            settings["services_enabled"] and row.get("enabled", True)
                            and row["target"] in {"DIRECT", "TRANSIT"}]
         else:
             direct_sets = ["." + suffix for suffix in OUTSIDE_RU_TRANSIT_SUFFIXES]
     return dict(mode="fake-ip" if fake else "real-ip",
-                fake_entries=None if scenario == "outside-ru" else len(records),
+                fake_entries=None if scenario in VPN_EXCEPTIONS else len(records),
                 patterns=pattern_count, real_suffixes=[], direct_sets=direct_sets,
+                vpn_server_dns=settings.get("whitelist_node_dns", {}).get("servers", []),
                 router_cache=dns_cache)
 
 

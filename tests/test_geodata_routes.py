@@ -50,7 +50,7 @@ class GeoDataRoutesTests(unittest.TestCase):
                 patch.object(geodata_panel, "download", return_value=b"mrs") as download:
             geodata_panel.handle({"operation": "refresh", "token": geodata_panel.TOKEN, "id": "source_id"},
                                  vpn_route="SELECTOR")
-        transport.assert_called_once_with("SELECTOR", vpn_required=True)
+        transport.assert_called_once_with("SELECTOR", vpn_required=True, node_dns=None)
         download.assert_called_once_with(source["url"], None, connect=dial)
         self.assertEqual(items["source_id"]["route"], "DIRECT")
 
@@ -99,7 +99,7 @@ class GeoDataRoutesTests(unittest.TestCase):
             self.assertEqual(routing_panel.resolve_target("SELECTOR"), "DIRECT")
             with configuration_draft.preview(), geodata_transport.connection_for("SELECTOR", vpn_required=True):
                 pass
-        listener.assert_called_once_with("CHANNEL-vpn", vpn_only=True)
+        listener.assert_called_once_with("CHANNEL-vpn", vpn_only=True, node_dns=None)
 
     def test_vpn_only_removes_direct_failover_from_generated_groups(self):
         section = ('proxy-groups:\n  - name: LOADBALANCE\n    proxies:\n      - DIRECT\n'

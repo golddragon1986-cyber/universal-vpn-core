@@ -63,10 +63,13 @@ def read_settings(current="DIRECT"):
         "main_proxy": str(data.get("main_proxy", current)),
         "services_enabled": bool(data.get("services_enabled", True)),
     }
-    if data.get("quick_scenario") in {"all", "blocked", "outside-ru", "custom"}:
+    from quick_scenarios import PRESETS
+    if data.get("quick_scenario") in PRESETS:
         result["quick_scenario"] = data["quick_scenario"]
     if result.get("quick_scenario") == "outside-ru" and data.get("outside_ru_geodata") is True:
         result["outside_ru_geodata"] = True
+    if result.get("quick_scenario") == "whitelist" and isinstance(data.get("whitelist_node_dns"), dict):
+        result["whitelist_node_dns"] = data["whitelist_node_dns"]
     if "dns_enhanced_mode_before_direct" in data:
         result["dns_enhanced_mode_before_direct"] = str(data["dns_enhanced_mode_before_direct"])
     return result

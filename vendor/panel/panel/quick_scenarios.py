@@ -3,7 +3,8 @@ import json
 import re
 
 BLOCKED = {"blocked-from-ru": "domain", "blocked-for-ru": "domain", "telegram-ip": "ipcidr"}
-PRESETS = {"all", "blocked", "outside-ru", "custom"}
+VPN_EXCEPTIONS = {"outside-ru", "whitelist"}
+PRESETS = {"all", "blocked", "custom"} | VPN_EXCEPTIONS
 OUTSIDE_RU_TRANSIT_SUFFIXES = (
     "ru", "su", "рф", "рус", "москва", "дети", "онлайн", "сайт", "ком", "орг",
 )
@@ -13,6 +14,14 @@ OUTSIDE_RU_SOURCES = (
      "domain", "ru-available-only-inside"),
     ("geoip-ru",
      "https://raw.githubusercontent.com/runetfreedom/russia-blocked-geoip/release/mrs/ru.mrs",
+     "ipcidr", "*"),
+)
+WHITELIST_SOURCES = (
+    ("ru-whitelist-domain",
+     "https://raw.githubusercontent.com/hydraponique/roscomvpn-geosite/release/mihomo/whitelist.mrs",
+     "domain", "*"),
+    ("ru-whitelist-ip",
+     "https://raw.githubusercontent.com/runetfreedom/russia-blocked-geoip/release/mrs/ru-whitelist.mrs",
      "ipcidr", "*"),
 )
 RULES = ("  # BEGIN QUICK SCENARIO", "  # END QUICK SCENARIO")
@@ -36,8 +45,18 @@ def stage(scenario, report):
         prepare_outside_ru(report)
         settings["services_enabled"] = True
         settings["outside_ru_geodata"] = True
+    elif scenario == "whitelist":
+        from dns_panel import routeros_upstream_dns
+
+        report("Чтение DNS-серверов RouterOS")
+        node_dns = routeros_upstream_dns()
+        prepare_vpn_sources(WHITELIST_SOURCES, scenario, report, node_dns=node_dns)
+        settings["services_enabled"] = True
+        settings["whitelist_node_dns"] = node_dns
     if scenario != "outside-ru":
         settings.pop("outside_ru_geodata", None)
+    if scenario != "whitelist":
+        settings.pop("whitelist_node_dns", None)
     report("Сохранение сценария в черновик")
     settings["quick_scenario"] = scenario
     write_settings(settings)
@@ -89,24 +108,33 @@ def prepare_blocked(report):
 
 
 def prepare_outside_ru(report):
+    prepare_vpn_sources(OUTSIDE_RU_SOURCES, "outside-ru", report)
+
+
+def prepare_vpn_sources(sources, preset, report, *, node_dns=None):
     import geodata_panel as geo
 
     selected = []
-    for name, url, behavior, category in OUTSIDE_RU_SOURCES:
+    for name, url, behavior, category in sources:
         source = next(((sid, item) for sid, item in geo.entries().items() if item.get("url") == url), None)
         if source is None:
-            geo.handle({"operation": "register", "name": name, "url": url, "token": geo.TOKEN})
+            geo.handle({"operation": "register", "name": name, "url": url, "token": geo.TOKEN,
+                        "route": "SELECTOR" if preset == "whitelist" else "DIRECT"})
             source = next((sid, item) for sid, item in geo.entries().items() if item.get("url") == url)
         sid, row = source
         if row.get("behavior") not in (None, behavior):
             raise ValueError(f"Источник GeoDAT «{name}» должен иметь тип {behavior}")
         local_file = row.get("file")
-        refresh = not local_file or not (geo.ROOT / local_file).is_file()
+        refresh = preset == "whitelist" or not local_file or not (geo.ROOT / local_file).is_file()
         selected.append((name, sid, category, "TRANSIT", behavior, refresh))
-    prepare_geo_rules(selected, report, preset="outside-ru")
+    prepare_geo_rules(selected, report, preset=preset, node_dns=node_dns)
+    if preset == "whitelist":
+        for _, sid, *_ in selected:
+            if geo.entries()[sid].get("route") != "SELECTOR":
+                geo.handle({"operation": "set_route", "id": sid, "route": "SELECTOR", "token": geo.TOKEN})
 
 
-def prepare_geo_rules(selected, report, *, preset=None):
+def prepare_geo_rules(selected, report, *, preset=None, node_dns=None):
     import geodata_panel as geo
     import service_routes_panel as service
     from geodata_service_files import remove_providers
@@ -120,7 +148,7 @@ def prepare_geo_rules(selected, report, *, preset=None):
             if refresh:
                 step("Скачивание GeoDAT")
                 geo.handle({"operation": "refresh", "id": sid, "token": geo.TOKEN}, progress=step,
-                           vpn_route="SELECTOR" if preset == "outside-ru" else None)
+                           vpn_route="SELECTOR" if preset in VPN_EXCEPTIONS else None, node_dns=node_dns)
                 if geo.entries().get(sid, {}).get("behavior") != behavior:
                     raise ValueError(f"Источник GeoDAT «{name}» должен иметь тип {behavior}")
             step("Формирование правила")
@@ -159,7 +187,7 @@ def service_rows(items):
     scenario = settings.get("quick_scenario")
     if scenario == "blocked":
         return [row for row in items if row["name"].casefold() in BLOCKED]
-    if scenario == "outside-ru" and settings.get("outside_ru_geodata"):
+    if scenario == "whitelist" or (scenario == "outside-ru" and settings.get("outside_ru_geodata")):
         return [row for row in items if row.get("quick_scenario") == scenario]
     if scenario in {"all", "outside-ru"}:
         return []
@@ -183,7 +211,7 @@ def compose(text, settings):
     elif scenario == "outside-ru" and not settings.get("outside_ru_geodata"):
         rules = [*outside_ru_suffix_rules("TRANSIT"), "MATCH,SELECTOR"]
         dns = ["MATCH,fake-ip"]
-    elif scenario in {"blocked", "outside-ru"}:
+    elif scenario == "blocked" or scenario in VPN_EXCEPTIONS:
         rules, dns = (["MATCH,DIRECT"], ["MATCH,real-ip"]) if scenario == "blocked" else (
             ["MATCH,SELECTOR"], ["MATCH,fake-ip"])
         for marker, block, lines in (("  # END SERVICE-ROUTES", RULES, rules),

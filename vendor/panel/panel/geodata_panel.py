@@ -211,7 +211,7 @@ def upload_dat(items, sid, name, source):
     return 'Локальная база GeoDAT добавлена.'
 
 
-def handle(form, progress=None, *, expected_behavior=None, vpn_route=None):
+def handle(form, progress=None, *, expected_behavior=None, vpn_route=None, node_dns=None):
     if not secrets.compare_digest(form.get("token", ""), TOKEN):
         raise ValueError("Обновите вкладку GeoDAT и повторите действие.")
     operation = form.get("operation")
@@ -266,7 +266,7 @@ def handle(form, progress=None, *, expected_behavior=None, vpn_route=None):
             def report_download(received):
                 if progress is not None:
                     progress("Загружено " + format(received / 1048576, ".1f") + " МиБ")
-            with connection_for(route, vpn_required=vpn_route is not None) as connect:
+            with connection_for(route, vpn_required=vpn_route is not None, node_dns=node_dns) as connect:
                 kind, size = save_database(old["url"], ROOT / filename, progress=report_download, connect=connect)
             if expected_behavior is not None and kind != expected_behavior:
                 (ROOT / filename).unlink()
@@ -300,7 +300,7 @@ def handle(form, progress=None, *, expected_behavior=None, vpn_route=None):
         def report_download(received):
             progress("Загружено " + format(received / 1048576, ".1f") + " МиБ")
         if url:
-            with connection_for(route, vpn_required=vpn_route is not None) as connect:
+            with connection_for(route, vpn_required=vpn_route is not None, node_dns=node_dns) as connect:
                 data = download(url, report_download if progress else None, connect=connect)
         else:
             data = form.get("file", b"")

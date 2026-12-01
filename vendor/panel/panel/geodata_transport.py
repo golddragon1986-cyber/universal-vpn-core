@@ -18,7 +18,7 @@ def validate(route):
 
 
 @contextmanager
-def connection_for(route="DIRECT", *, vpn_required=False):
+def connection_for(route="DIRECT", *, vpn_required=False, node_dns=None):
     from routing_panel import resolve_target
 
     target = resolve_target(route)
@@ -31,7 +31,7 @@ def connection_for(route="DIRECT", *, vpn_required=False):
     from dns_panel import route_socket
     from quick_speed import listener
 
-    with listener(target, vpn_only=vpn_required) as port:
+    with listener(target, vpn_only=vpn_required, node_dns=node_dns) as port:
         if port is None:
             raise ValueError("Маршрут загрузки GeoDAT недоступен.")
 

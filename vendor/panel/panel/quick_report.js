@@ -13,7 +13,7 @@
   let report, measuring = false, applying = false;
   const number = value => Number(value).toLocaleString(document.documentElement.lang);
   const scenarios = {all: "Всё через VPN", blocked: "Всё что заблокировано через VPN",
-    "outside-ru": "Всё кроме России через VPN", custom: "Настроить"};
+    "outside-ru": "Всё кроме России через VPN", whitelist: "Работа в Белые списки", custom: "Настроить"};
 
   async function request(path, body) {
     const response = await fetch(path, body ? {method: "POST", body} : {cache: "no-store"});
@@ -65,6 +65,7 @@
       else field("Имена для FakeIP в наборах", "Около " + number(dns.fake_entries),
         dns.patterns ? "Шаблонов — " + number(dns.patterns) : "");
       const cache = dns.router_cache;
+      if (dns.vpn_server_dns?.length) field("DNS для VPN-серверов", dns.vpn_server_dns.join(", "));
       field("Кеш DNS RouterOS, занято / лимит", cache["cache-used"] != null && cache["cache-size"] != null
         ? number(cache["cache-used"]) + " / " + number(cache["cache-size"]) + " КиБ" : "Нет данных");
       field("Устройство настройки", report.client);

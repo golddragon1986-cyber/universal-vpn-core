@@ -134,8 +134,9 @@ def apply(text):
     # Replace the previous direct/manual block with the unified priority policy.
     text=re.sub(r'(?ms)^  # BEGIN MANUAL-NETWORK-ROUTES\n.*?^  # END MANUAL-NETWORK-ROUTES\n','',text)
     if cached['rules']:
-        anchor = ('  # END SERVICE-ROUTES\n' if settings.get('quick_scenario') == 'outside-ru'
-                  and settings.get('outside_ru_geodata') else 'rules:\n')
+        scenario = settings.get('quick_scenario')
+        domains_first = scenario == 'whitelist' or (scenario == 'outside-ru' and settings.get('outside_ru_geodata'))
+        anchor = '  # END SERVICE-ROUTES\n' if domains_first else 'rules:\n'
         text=text.replace(anchor,anchor+RULE_START+cached['rules']+RULE_END,1)
         text=text.replace('rule-providers:\n','rule-providers:\n'+PROVIDER_START+cached['providers']+PROVIDER_END,1)
     text = text.rstrip('\n') + '\n'

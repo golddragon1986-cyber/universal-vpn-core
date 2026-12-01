@@ -79,7 +79,8 @@ def read_settings():
 
 def real_ip_default():
     from routing_panel import read_settings as routing_settings, resolve_target
-    if routing_settings().get("quick_scenario") == "outside-ru": return False
+    from quick_scenarios import VPN_EXCEPTIONS
+    if routing_settings().get("quick_scenario") in VPN_EXCEPTIONS: return False
     return not read_settings()["fake_ip"] or resolve_target() == "TRANSIT"
 
 
@@ -115,6 +116,74 @@ def bootstrap_servers(values):
         except ValueError: continue
         result.append(row["address"])
     return list(dict.fromkeys(result))
+
+
+def routeros_upstream_dns():
+    from router_routes import FAKE, Router
+
+    router = Router()
+    data = router.call("ip/dns")
+    if isinstance(data, list):
+        data = data[0] if data else {}
+    own = {ipaddress.ip_interface(row["address"]).ip for row in router.addresses()}
+    own.update(map(ipaddress.ip_address, ("172.31.41.1", "172.31.41.2")))
+
+    def usable(address):
+        return (address not in own and address not in FAKE and not address.is_loopback
+                and not address.is_unspecified and not address.is_multicast and not address.is_link_local
+                and str(address) != "255.255.255.255")
+
+    servers = []
+    for field in ("servers", "dynamic-servers"):
+        values = data.get(field) or []
+        if isinstance(values, str):
+            values = values.split(",")
+        for value in values:
+            try:
+                address = ipaddress.ip_address(value.strip())
+            except ValueError:
+                continue
+            if usable(address):
+                literal = str(address) if address.version == 4 else f"udp://[{address}]:53"
+                if literal not in servers:
+                    servers.append(literal)
+
+    doh = (data.get("use-doh-server") or "").strip()
+    if doh:
+        try:
+            parsed, _ = endpoint(doh)
+            if parsed.scheme != "https" or parsed.fragment or parsed.hostname == "localhost":
+                raise ValueError
+            try:
+                ip = ipaddress.ip_address(parsed.hostname)
+            except ValueError:
+                if not servers:
+                    raise ValueError from None
+            else:
+                if not usable(ip):
+                    raise ValueError
+                if not servers:
+                    servers.append(doh)
+        except ValueError:
+            doh = ""
+    if not servers:
+        raise ValueError("В RouterOS нет подходящих DNS-серверов для подключения VPN.")
+    return {"bootstrap": servers, "servers": [doh] if doh else servers}
+
+
+def whitelist_node_nameservers(snapshot):
+    """Validate the DNS snapshot before writing it to a Mihomo config."""
+    result = {}
+    for key, field in (("default-nameserver", "bootstrap"), ("proxy-server-nameserver", "servers")):
+        values = snapshot.get(field) if isinstance(snapshot, dict) else None
+        if not isinstance(values, list) or not values:
+            raise ValueError("В RouterOS нет подходящих DNS-серверов для подключения VPN.")
+        for value in values:
+            address, _ = endpoint(value, bootstrap=field == "bootstrap")
+            if address.fragment:
+                raise ValueError("В RouterOS нет подходящих DNS-серверов для подключения VPN.")
+        result[key] = values
+    return result
 
 
 def ensure_service_dns(values):
@@ -199,23 +268,33 @@ def parse_settings(form):
 
 def apply_settings(text):
     from transit_mode import with_group, with_sniffer, with_fallback
+    from routing_panel import read_settings as routing_settings, resolve_target
+
     text = with_fallback(with_sniffer(with_group(text)))
-    if not SETTINGS.exists():
+    routing = routing_settings()
+    whitelist = routing.get("quick_scenario") == "whitelist"
+    if not SETTINGS.exists() and not whitelist:
         if tunnel_mode():
             text = re.sub(r"(?m)^(  enhanced-mode:)\s*[^\n]+", r"\1 redir-host", text)
         return with_probe_listener(text)
     values = read_settings()
     original = dns_section(text)
     section = original[0]
-    for key, servers in {"default-nameserver": bootstrap_servers(values), "proxy-server-nameserver": bootstrap_servers(values),
-                         "nameserver": ["tcp://127.0.0.1:1054"], "direct-nameserver": ["tcp://127.0.0.1:1054"]}.items():
+    bootstrap = bootstrap_servers(values)
+    nameservers = {"default-nameserver": bootstrap, "proxy-server-nameserver": bootstrap,
+                   "nameserver": ["tcp://127.0.0.1:1054"], "direct-nameserver": ["tcp://127.0.0.1:1054"]}
+    if whitelist:
+        nameservers.update(whitelist_node_nameservers(routing.get("whitelist_node_dns")))
+        nameservers["direct-nameserver"] = nameservers["proxy-server-nameserver"]
+        nameservers["nameserver"] = ["https://1.1.1.1/dns-query#SELECTOR", "https://8.8.8.8/dns-query#SELECTOR"]
+    for key, servers in nameservers.items():
         pattern = re.compile(r"(?m)^  " + re.escape(key) + r":[^\n]*\n(?:    - [^\n]*\n)*")
         block = "  " + key + ":\n" + "".join("    - " + json.dumps(value) + "\n" for value in servers)
         section = pattern.sub(lambda _: block, section, count=1) if pattern.search(section) else section.replace("dns:\n", "dns:\n" + block, 1)
-    # All managed domain policies use the ordered table, except explicit NXDOMAIN.
+    # Keep the legacy providers on the same DNS fallback as ordinary client domains.
     section = re.sub(r"(?m)^(    ['\"]rule-set:RU-BLOCKED[^\n]*['\"]:\n)(?:      - [^\n]*\n)+",
-                     lambda m: m[1] + '      - "tcp://127.0.0.1:1054"\n', section)
-    from routing_panel import resolve_target
+                     lambda m: m[1] + "".join("      - " + json.dumps(server) + "\n"
+                                               for server in nameservers["nameserver"]), section)
     inherited_answer = "real-ip" if real_ip_default() or resolve_target() == "DIRECT" else "fake-ip"
     section = re.sub(r"(?m)^(    - RULE-SET,RU-BLOCKED(?:-LOCAL)?,)(?:fake-ip|real-ip)$",lambda m:m[1]+inherited_answer,section)
     text = text[:original.start()] + section + text[original.end():]

@@ -27,7 +27,7 @@ LOCK = threading.Lock()
 
 def scenario_config(settings, choices):
     from geodata_service_files import provider_file
-    from quick_scenarios import outside_ru_suffix_rules, service_rows
+    from quick_scenarios import VPN_EXCEPTIONS, outside_ru_suffix_rules, service_rows
     from service_network_policy import dns_answer
     from service_routes_panel import read_services
 
@@ -66,7 +66,7 @@ def scenario_config(settings, choices):
                 continue
             for value in row.get(field, []):
                 rules.append(f"{rule},{value},{target}" + (",no-resolve" if field == "networks" else ""))
-    if preset not in {"blocked", "all", "outside-ru"}:
+    if preset not in VPN_EXCEPTIONS | {"blocked", "all"}:
         template = (ROOT / "default_config_candidate.yaml").read_text(encoding="utf-8")
         for name in ("RU-BLOCKED", "RU-BLOCKED-LOCAL"):
             entry = re.search(r"(?ms)^  " + name + r":\n(.*?)(?=^  \S|^[a-z][a-z0-9-]*:|\Z)", template)
@@ -76,16 +76,27 @@ def scenario_config(settings, choices):
             if fields.get("type") == "file" and "path" in fields:
                 providers[name] = fields
                 rules.append(f"RULE-SET,{name},{selected}")
-    fallback = selected if preset == "outside-ru" or selected == "TRANSIT" else "DIRECT"
+    fallback = selected if preset in VPN_EXCEPTIONS or selected == "TRANSIT" else "DIRECT"
     rules.append("MATCH," + fallback)
     return providers, rules
 
 
 @contextmanager
-def listener(route, scenario=None, *, vpn_only=False):
+def listener(route, scenario=None, *, vpn_only=False, node_dns=None):
     if route in {"DIRECT", "TRANSIT"}:
         yield None
         return
+    if node_dns is None:
+        from routing_panel import read_settings
+
+        node_dns = read_settings().get("whitelist_node_dns")
+    dns_config = ""
+    if node_dns is not None:
+        from dns_panel import whitelist_node_nameservers
+
+        nameservers = whitelist_node_nameservers(node_dns)
+        dns_config = "dns: " + json.dumps({"enable": True, **nameservers,
+                                             "nameserver": nameservers["proxy-server-nameserver"]}) + "\n"
     text = (ROOT / "default_config_candidate.yaml").read_text(encoding="utf-8")
     with socket.socket() as port_probe:
         port_probe.bind(("127.0.0.1", 0))
@@ -104,7 +115,7 @@ def listener(route, scenario=None, *, vpn_only=False):
     providers, rules = scenario or ({}, ["MATCH,REJECT"])
     if scenario is None:
         inbound["proxy"] = route
-    config = ("log-level: error\nmode: rule\nprofile: {store-selected: false, store-fake-ip: false}\n"
+    config = ("log-level: error\nmode: rule\nprofile: {store-selected: false, store-fake-ip: false}\n" + dns_config
               + "\n".join(sections) + "\nlisteners:\n  - " + json.dumps(inbound)
               + "\nrule-providers: " + json.dumps(providers) + "\nrules:\n"
               + "".join("  - " + json.dumps(rule) + "\n" for rule in rules))
@@ -272,9 +283,10 @@ def measure(requested):
         choices = global_info().get("all", [])
         scenario = None
         with preview():
+            settings = read_settings()
             if requested == "scenario":
                 route = "scenario"
-                scenario = scenario_config(read_settings(), choices)
+                scenario = scenario_config(settings, choices)
             elif requested == "DIRECT" or requested.startswith("CHANNEL-") and requested in choices:
                 route = requested
             else:
@@ -288,7 +300,7 @@ def measure(requested):
             raise ValueError("Сценарий блокирует адрес сервера теста")
         results = []
         tls_context = ssl.create_default_context()
-        with listener(route, scenario) as port:
+        with listener(route, scenario, node_dns=settings.get("whitelist_node_dns")) as port:
             for streams in (1, 4):
                 passes = [measure_pass(port, streams, tls_context) for _ in range(2)]
                 results.append({"streams": streams, "passes": passes})

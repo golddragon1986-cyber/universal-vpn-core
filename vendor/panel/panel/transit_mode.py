@@ -50,12 +50,12 @@ def with_fallback(text):
 
 def capture_mode(*, check_networks=True):
     from routing_panel import read_settings
+    from quick_scenarios import VPN_EXCEPTIONS, service_rows
     settings = read_settings()
-    if settings['main_proxy'] == 'TRANSIT' or settings.get('quick_scenario') in {'all', 'outside-ru'}:
+    if settings['main_proxy'] == 'TRANSIT' or settings.get('quick_scenario') in VPN_EXCEPTIONS | {'all'}:
         return "main"
     if not settings['services_enabled']:
         return None
-    from quick_scenarios import service_rows
     from service_network_policy import needs_capture
     from service_routes_panel import read_services
 
