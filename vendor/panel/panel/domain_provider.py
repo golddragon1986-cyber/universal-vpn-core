@@ -74,6 +74,8 @@ def domain_payload(domains):
 
 def update_split(root=ROOT, *, source=False, offline=False):
     from configuration_draft import staging
+    from quick_scenarios import service_rows
+
     if staging():return "Домены сохранены в черновик"
     base = root / "rules"
     configs = (base/"panel-managed-template.yaml", root/"default_config_candidate.yaml",
@@ -82,7 +84,9 @@ def update_split(root=ROOT, *, source=False, offline=False):
     added = read_domains(base/"ru-blocked-local-add.txt")
     excluded = read_domains(base/"ru-blocked-local-remove.txt") | read_domains(base/"ru-blocked-local-delete.txt")
     services = json.loads((base/"service-routes.json").read_bytes())
-    excluded.update(domain for service in services for domain in service.get("domains", []))
+    settings_path = base / "routing-settings.json"
+    settings = json.loads(settings_path.read_bytes()) if settings_path.exists() else {}
+    excluded.update(domain for service in service_rows(services, settings) for domain in service.get("domains", []))
     providers = {"RU-BLOCKED-LOCAL": (base/"ru-blocked-local.txt", domain_payload(added)),
                  "RU-BLOCKED-EXCLUDED": (base/"ru-blocked-excluded.txt", domain_payload(excluded))}
     changes = {path: raw for path, raw in providers.values() if not path.exists() or path.read_bytes() != raw}

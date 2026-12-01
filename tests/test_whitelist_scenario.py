@@ -1,6 +1,8 @@
 """Verify the whitelist preset's routing and independent VPN bootstrap DNS."""
 
 import importlib.util
+import json
+import re
 import sys
 import types
 import unittest
@@ -13,6 +15,7 @@ sys.path.insert(0, str(PACKAGE / "panel"))
 import quick_scenarios
 import router_routes
 import routing_panel
+import service_routes_panel
 
 spec = importlib.util.spec_from_file_location("whitelist_dns_test", PACKAGE / "panel" / "dns_panel.py")
 dns = importlib.util.module_from_spec(spec)
@@ -20,6 +23,25 @@ spec.loader.exec_module(dns)
 
 
 class WhitelistScenarioTests(unittest.TestCase):
+    def test_selected_scenario_limits_table_and_keeps_other_rules_when_reordered(self):
+        first = {"id": "first", "name": "blocked-from-ru", "target": "SELECTOR"}
+        outside = {"id": "outside", "name": "geoip-ru", "target": "TRANSIT", "quick_scenario": "outside-ru"}
+        last = {"id": "last", "name": "telegram-ip", "target": "SELECTOR"}
+        items = [first, outside, last]
+        settings = {"quick_scenario": "blocked", "main_proxy": "LOADBALANCE", "services_enabled": True}
+        with patch.object(routing_panel, "read_settings", return_value=settings), \
+                patch.object(service_routes_panel, "read_services", return_value=items), \
+                patch.object(service_routes_panel, "apply_services") as apply, \
+                patch("geodata_panel.entries", return_value={}), \
+                patch("vpn_balancers.labels", return_value={}):
+            page = service_routes_panel.render_services({}, ["SELECTOR"])
+            self.assertEqual(re.findall(r'data-rule-id="([^"]+)"', page), ["first", "last"])
+            self.assertIn('name="order_before" value="[&quot;first&quot;, &quot;last&quot;]"', page)
+            service_routes_panel.handle_action({"action": ["service_reorder"],
+                                                "order_before": [json.dumps(["first", "last"])],
+                                                "order": [json.dumps(["last", "first"])]})
+        self.assertEqual(apply.call_args.args[0], [last, outside, first])
+
     def test_reads_routeros_dns_and_filters_resolver_loops(self):
         router = Mock()
         router.call.return_value = {"servers": "10.0.0.253,8.8.8.8,127.0.0.1",

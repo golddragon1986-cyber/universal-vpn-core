@@ -123,6 +123,7 @@ body .unified-main .configured-services th:nth-child(7){width:256px}
 body .unified-main .configured-services .rule-order{white-space:nowrap}
 body .unified-main .configured-services .rule-routeros-export{box-sizing:border-box;width:100%;min-width:0;white-space:nowrap}
 body .unified-main .configured-services .rule-routeros-export[aria-pressed=true]{color:var(--ui-green,#65df8d);font-weight:700}
+body .unified-main .configured-services .rule-toggle{box-sizing:border-box;width:100%;min-width:0;max-width:100%;margin:0;padding:0 6px;white-space:nowrap;font-weight:700}
 body[data-page=services] .unified-main .panel .configured-services .service-route-form>select{width:100%;min-width:0!important;max-width:100%}
 body .unified-main .configured-services .service-row-actions{gap:4px!important;flex-wrap:nowrap;min-width:0}
 body .unified-main .configured-services .service-row-actions :is(button,.action-button){padding:8px 6px;min-width:0}

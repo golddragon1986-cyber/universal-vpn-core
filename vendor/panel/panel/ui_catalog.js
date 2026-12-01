@@ -221,7 +221,7 @@ window.uiCatalog = {
   "недоступен": "unavailable",
   "Действие добавлено в очередь": "Action queued",
   "Включено": "Enabled",
-  "Вне сценария": "Outside scenario",
+  "Правило недоступно в выбранном сценарии.": "This rule is unavailable in the selected scenario.",
   "Отключено": "Disabled",
   "Не удалось добавить действие": "Could not queue action",
   "Действие не принято:": "Action rejected:",

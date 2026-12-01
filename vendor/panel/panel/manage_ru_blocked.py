@@ -2,8 +2,10 @@ from ui_i18n import text as _ui, message as _ui_message
 from durable_io import replace as durable_replace, sync_dir
 from pathlib import Path
 from configuration_draft import state_path
+from quick_scenarios import service_rows
 #!/usr/bin/env python3
 import html
+from contextvars import copy_context
 import json
 import os
 import re
@@ -46,19 +48,14 @@ DOMAIN_RE = re.compile(
 
 
 def read_service_domain_states(query=""):
-    services_enabled = True
-    settings_path = state_path(os.path.join(BASE, "routing-settings.json"))
-    if os.path.isfile(settings_path):
-        with open(settings_path, encoding="utf-8") as f:
-            settings = json.load(f)
-        services_enabled = bool(settings.get("services_enabled", True))
+    from routing_panel import read_settings
+
+    settings = read_settings()
 
     states = {}
-    for service in read_services():
-        if not isinstance(service, dict):
-            continue
+    for service in service_rows(read_services(), settings):
         name = str(service.get("name", "")).strip() or "Правило"
-        active = services_enabled and bool(service.get("enabled", True))
+        active = settings["services_enabled"] and bool(service.get("enabled", True))
         state = {"names": [name], "enabled": active}
         for raw in service_domains_for_listing(service):
             domain = str(raw).strip().lower().rstrip(".")
@@ -406,7 +403,8 @@ _DOMAIN_COUNTS_CACHE = None
 
 def domain_counts_signature():
     result = []
-    for path in (SOURCE, ADDS, REMOVES, DELETED, os.path.join(BASE, "service-routes.json")):
+    for path in (SOURCE, ADDS, REMOVES, DELETED,
+                 os.path.join(BASE, "service-routes.json"), os.path.join(BASE, "routing-settings.json")):
         try:
             stat = os.stat(state_path(path))
             result.append((stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
@@ -474,7 +472,7 @@ def cached_domain_counts():
         if not _DOMAIN_REFRESH_RUNNING and _DOMAIN_REFRESH_SIGNATURE != signature:
             _DOMAIN_REFRESH_SIGNATURE = signature
             _DOMAIN_REFRESH_RUNNING = True
-            threading.Thread(target=refresh_domain_counts, args=(signature,),
+            threading.Thread(target=copy_context().run, args=(refresh_domain_counts, signature),
                              name="domain-counts", daemon=True).start()
         return cached[1] if cached is not None else ("—", "—")
 
@@ -546,7 +544,7 @@ def decorate_page(page, active_tab, targets=None, domain_counts=None, *, embedde
     except Exception:
         domain_count = enabled_domains = 0
     try:
-        services = read_services()
+        services = service_rows(read_services())
         service_count = len(services)
     except Exception:
         service_count = 0
@@ -1165,7 +1163,8 @@ class Handler(BaseHTTPRequestHandler):
 
         settings_path = state_path(Path(BASE) / "routing-settings.json")
         settings = json.loads(settings_path.read_text(encoding="utf-8")) if settings_path.exists() else {}
-        owners = effective_domain_rules(read_services(), shown) if settings.get("services_enabled", True) else {}
+        scenario_services = service_rows(read_services(), settings)
+        owners = effective_domain_rules(scenario_services, shown) if settings.get("services_enabled", True) else {}
         local_dns_path = state_path(Path(BASE) / "local-domain-dns.json")
         local_dns = json.loads(local_dns_path.read_text()) if local_dns_path.exists() else {}
         runtime = Path(BASE).parent / "default_config.yaml"
@@ -1239,7 +1238,7 @@ class Handler(BaseHTTPRequestHandler):
         if page < pages:
             nav += " " + page_link(page + 1, _ui('Вперёд →'))
 
-        service_names = sorted({item["name"] for item in read_services() if item.get("name")}, key=str.casefold)
+        service_names = sorted({item["name"] for item in scenario_services if item.get("name")}, key=str.casefold)
         service_filter_options = [
             _ui('<option value="service" %s>S:Все правила</option>') % (
                 "selected" if source_filter == "service" else ""
