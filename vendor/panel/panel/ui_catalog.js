@@ -1332,7 +1332,7 @@ window.uiCatalog = {
   "хранится отдельным файлом. Записей в наборе —": "is stored in a separate file. Entries in set —",
   "DNS-серверы": "DNS servers",
   "DNS-записи": "DNS records",
-  "IP-маршруты через контейнер": "IP routes through the container",
+  "RouterOS / Внутренние": "RouterOS / Internal",
   "Ядро Linux контейнера —": "Container Linux kernel —",
   "Журнал ядра Mihomo.": "Mihomo core log.",
   "Локальные DNS-записи RouterOS": "Local RouterOS DNS records",

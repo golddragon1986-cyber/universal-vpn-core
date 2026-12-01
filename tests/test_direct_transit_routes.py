@@ -45,9 +45,12 @@ class DirectTransitTests(unittest.TestCase):
     def test_priority_compiles_direct_bypass_and_transit_provider(self):
         direct = {'name': 'Direct', 'networks': ['9.20.0.0/24'], 'target': 'DIRECT', 'routeros_export': True}
         transit = {'name': 'Transit', 'networks': ['9.20.0.0/25'], 'target': 'TRANSIT', 'routeros_export': True}
-        rows = [direct, transit]
+        internal = {'name': 'VPN', 'networks': ['9.20.1.0/24', '9.20.1.0/24', '9.20.0.0/25'],
+                    'target': 'SELECTOR', 'routeros_export': False}
+        rows = [direct, transit, internal]
         with tempfile.TemporaryDirectory() as folder, \
              patch.object(network_priority, 'ROOT', Path(folder)), \
+             patch.object(network_priority, 'CANDIDATE', Path(folder) / 'candidate.yaml'), \
              patch.object(network_priority, 'write', lambda path, data: path.write_bytes(data)), \
              patch('routing_panel.read_settings', return_value={'services_enabled': True, 'main_proxy': 'LOADBALANCE'}), \
              patch('service_routes_panel.read_services', return_value=rows), \
@@ -58,6 +61,9 @@ class DirectTransitTests(unittest.TestCase):
             self.assertEqual(router_routes.direct_networks(result), {'9.20.0.128/25'})
             self.assertIn(',TRANSIT,no-resolve', result)
             self.assertNotIn(',DIRECT,no-resolve', result)
+            network_priority.CANDIDATE.write_text(result, encoding='utf-8')
+            self.assertEqual(network_priority.internal_route_count(), 1)
+            self.assertEqual(network_priority.apply(result).count(network_priority.INTERNAL_COUNT), 1)
 
     def test_transit_accepts_network_domain_and_mixed_rules(self):
         item = {'target': 'TRANSIT', 'networks': ['9.20.0.0/24']}

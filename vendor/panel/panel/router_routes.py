@@ -98,9 +98,17 @@ def server_ips():
             if p.get('server'):result.extend(x[4][0] for x in socket.getaddrinfo(p['server'],None,socket.AF_INET))
     return list(set(result))
 
+def ingress_routes(rows):
+    from client_policy import TABLE as CLIENT_TABLE, TAG as CLIENT_TAG
+
+    return [row for row in rows if via_container(row) or (
+        row.get('routing-table') == CLIENT_TABLE and row.get('comment') == CLIENT_TAG
+        and row.get('dst-address') == '0.0.0.0/0'
+    )]
+
+
 def snapshot():
     global _COUNT_CACHE
-    from client_policy import TABLE as CLIENT_TABLE, TAG as CLIENT_TAG
 
     live=configured()
     if live:
@@ -108,12 +116,9 @@ def snapshot():
         write(CACHE,json.dumps(data).encode())
     elif CACHE.exists():data=json.loads(CACHE.read_text(encoding='utf-8-sig'))
     else:data={'routes':[],'observed':''}
-    routes = [row for row in data['routes'] if via_container(row) or (
-        row.get('routing-table') == CLIENT_TABLE and row.get('comment') == CLIENT_TAG
-        and row.get('dst-address') == '0.0.0.0/0'
-    )]
+    routes = ingress_routes(data['routes'])
     with _COUNT_LOCK:
-        _COUNT_CACHE = (time.monotonic(), sum(via_container(row) for row in routes))
+        _COUNT_CACHE = (time.monotonic(), len(routes))
     return {'routes':routes,'live':live,'observed':data['observed']}
 
 
@@ -121,21 +126,24 @@ _COUNT_CACHE = (0, None)
 _COUNT_LOCK = threading.Lock()
 
 def route_count(*, cached_only=False):
-    """Actual RouterOS routes through the container, without domain rules."""
+    """Count applied RouterOS ingress routes, including the capture route."""
     global _COUNT_CACHE
     with _COUNT_LOCK:
         if cached_only:
-            return _COUNT_CACHE[1]
+            if _COUNT_CACHE[1] is not None:
+                return _COUNT_CACHE[1]
+            try: return len(ingress_routes(json.loads(CACHE.read_bytes())['routes']))
+            except (OSError, ValueError, KeyError): return None
         now=time.monotonic()
         if now-_COUNT_CACHE[0]<5:return _COUNT_CACHE[1]
         try:
             if not configured():raise RuntimeError('RouterOS недоступен')
-            count=sum(via_container(row) for row in Router().routes())
+            count=len(ingress_routes(Router().routes()))
         except Exception:
             count=_COUNT_CACHE[1]
             if count is None and CACHE.exists():
-                try:count=sum(via_container(row) for row in json.loads(CACHE.read_bytes())['routes'])
-                except (ValueError,KeyError):pass
+                try:count=len(ingress_routes(json.loads(CACHE.read_bytes())['routes']))
+                except (OSError,ValueError,KeyError):pass
         _COUNT_CACHE=(now,count)
         return count
 

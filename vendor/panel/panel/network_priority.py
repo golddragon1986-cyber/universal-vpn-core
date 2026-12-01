@@ -2,6 +2,7 @@
 import hashlib
 import heapq
 import json
+import os
 import re
 import ipaddress
 import subprocess
@@ -18,6 +19,19 @@ EXPORT_START='# BEGIN SERVICE-NETWORK-EXPORT\n'
 EXPORT_END='# END SERVICE-NETWORK-EXPORT\n'
 DIRECT_START='# BEGIN ROUTEROS-DIRECT-NETWORKS\n'
 DIRECT_END='# END ROUTEROS-DIRECT-NETWORKS\n'
+INTERNAL_COUNT = '# MIHOMO-INTERNAL-NETWORK-COUNT: '
+CANDIDATE = ROOT.parent.parent / 'default_config_candidate.yaml'
+
+
+def internal_route_count():
+    """Read the compiled count without loading the rule providers."""
+    try:
+        with CANDIDATE.open('rb') as config:
+            config.seek(max(0, os.fstat(config.fileno()).st_size - 256))
+            line = config.read().splitlines()[-1].decode('ascii')
+        return int(line.removeprefix(INTERNAL_COUNT)) if line.startswith(INTERNAL_COUNT) else None
+    except (OSError, ValueError, IndexError):
+        return None
 
 
 def direct_networks(entries):
@@ -75,7 +89,7 @@ def apply(text):
             path,behavior,_=provider_file(name)
             if behavior=='ipcidr':files.append((name,path.stat().st_mtime_ns,path.stat().st_size))
         signature.append((item.get('enabled',True),item.get('target'),item.get('networks',[]),files,item.get('routeros_export')))
-    key=hashlib.sha256(json.dumps([4, signature],sort_keys=True).encode()).hexdigest()
+    key=hashlib.sha256(json.dumps([5, signature],sort_keys=True).encode()).hexdigest()
     ROOT.mkdir(parents=True,exist_ok=True)
     index=ROOT/'index.json'
     cached=json.loads(index.read_text()) if index.exists() else {}
@@ -126,11 +140,16 @@ def apply(text):
             files.append(path.name)
             providers+='  '+name+':\n    type: file\n    behavior: ipcidr\n    format: '+fmt+'\n    path: '+str(path)+'\n'
             rules+='  - '+json.dumps('RULE-SET,'+name+','+target+',no-resolve')+'\n'
+        routeros_networks = exported | {str(router_routes.FAKE)}
+        routeros_networks.update(net for net, item in manual.items() if item.get('enabled', True))
+        internal_count = sum(target != 'DIRECT' and str(net) not in routeros_networks
+                             for net, (_, _, target) in entries.items())
         cached={'key':key,'files':files,'rules':rules,'providers':providers,
-                'exported':sorted(exported),'direct':direct_networks(entries)}
+                'exported':sorted(exported),'direct':direct_networks(entries), 'internal_count':internal_count}
         write(index,json.dumps(cached).encode())
     for start,end in [(RULE_START,RULE_END),(PROVIDER_START,PROVIDER_END),(EXPORT_START,EXPORT_END),(DIRECT_START,DIRECT_END)]:
         text=re.sub(re.escape(start)+'.*?'+re.escape(end),'',text,flags=re.S)
+    text = re.sub(r'(?m)^' + re.escape(INTERNAL_COUNT) + r'\d+\n', '', text)
     # Replace the previous direct/manual block with the unified priority policy.
     text=re.sub(r'(?ms)^  # BEGIN MANUAL-NETWORK-ROUTES\n.*?^  # END MANUAL-NETWORK-ROUTES\n','',text)
     if cached['rules']:
@@ -142,4 +161,4 @@ def apply(text):
     text = text.rstrip('\n') + '\n'
     for begin, end, key in ((EXPORT_START, EXPORT_END, 'exported'), (DIRECT_START, DIRECT_END, 'direct')):
         text += begin + ''.join(f'# {network}\n' for network in cached[key]) + end
-    return text
+    return text + INTERNAL_COUNT + str(cached['internal_count']) + '\n'
