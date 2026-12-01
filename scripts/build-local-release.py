@@ -7,6 +7,7 @@ import io
 import json
 import re
 import subprocess
+import sys
 import tarfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,6 +19,8 @@ PANEL = ROOT / 'vendor/panel'
 PREFIX = 'usr/local/lib/mihomo-panel/'
 ROUTER_SCRIPTS = ('01-install.rsc', '02-enable-routing.rsc', '03-disable-routing.rsc', '04-uninstall.rsc')
 PANEL_FILES = {'.py', '.js', '.html', '.css', '.sh'}
+sys.path.insert(0, str(PANEL / 'panel'))
+from builtin_geodata import TELEGRAM_IP, telegram_ip_source
 
 
 def json_bytes(value):
@@ -99,9 +102,9 @@ def clean_seed(telegram):
     files.pop('default-state/service-routes.json', None)
     files['default-services.json'] = (PANEL / 'default-services.json').read_bytes()
 
-    key = hashlib.sha256(b'uvpnc-builtin-telegram-ip').hexdigest()[:32]
-    sources[key] = {'name': 'telegram-ip', 'kind': 'mrs', 'behavior': 'ipcidr', 'url': ''}
-    store_mrs(key, telegram)
+    key, source = telegram_ip_source(telegram)
+    sources[key] = source
+    files[f'default-state/geodata/{source["file"]}'] = telegram
     files[sources_path] = json_bytes(sources)
     return files
 
@@ -180,7 +183,7 @@ def build_image(source, destination, replacements, image_version, created, sourc
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', type=Path)
-    parser.add_argument('--telegram-ip', type=Path, default=PANEL / 'telegram-ip.mrs')
+    parser.add_argument('--telegram-ip', type=Path)
     parser.add_argument('--public', action='store_true', help='include the release notes and GitHub installer')
     args = parser.parse_args()
     output = args.output.resolve()
@@ -199,7 +202,7 @@ def main():
     entries.extend((f'panel/{name}', payload, mode) for name, (payload, mode) in panel.items())
     bundle = archive_bytes(entries, compressed=True)
     (output / 'panel.tar.gz').write_bytes(bundle)
-    seed = clean_seed(args.telegram_ip.read_bytes())
+    seed = clean_seed(args.telegram_ip.read_bytes() if args.telegram_ip else TELEGRAM_IP)
     seed['default-state/panel-version.json'] = json_bytes(
         {'version': panel_version, 'tag': f'v{image_version}', 'sha256': sha(bundle)}
     )

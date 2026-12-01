@@ -17,9 +17,35 @@ import geodata_search
 import geodata_transport
 import quick_scenarios
 import quick_speed
+from builtin_geodata import TELEGRAM_IP, telegram_ip_source
 
 
 class GeoDataRoutesTests(unittest.TestCase):
+    def test_panel_update_installs_local_telegram_set_once(self):
+        source_id, source = telegram_ip_source()
+        original = {"existing": {"name": "local-source", "route": "DIRECT"}}
+        with tempfile.TemporaryDirectory() as work, \
+                patch.object(geodata_panel, "ROOT", Path(work)), \
+                patch.object(geodata_panel, "write", side_effect=lambda path, data: path.write_bytes(data)):
+            geodata_panel.save_entries(original)
+            geodata_panel.seed_telegram_ip()
+            geodata_panel.seed_telegram_ip()
+            self.assertEqual(geodata_panel.entries(), {**original, source_id: source})
+            self.assertEqual((Path(work) / source["file"]).read_bytes(), TELEGRAM_IP)
+            geodata_panel.save_entries(original)
+            geodata_panel.seed_telegram_ip()
+            self.assertEqual(geodata_panel.entries(), original)
+
+    def test_panel_update_preserves_an_existing_telegram_source(self):
+        original = {"user": {"name": "Telegram-IP", "url": "https://example.com/telegram.mrs"}}
+        with tempfile.TemporaryDirectory() as work, \
+                patch.object(geodata_panel, "ROOT", Path(work)), \
+                patch.object(geodata_panel, "write", side_effect=lambda path, data: path.write_bytes(data)):
+            geodata_panel.save_entries(original)
+            geodata_panel.seed_telegram_ip()
+            self.assertEqual(geodata_panel.entries(), original)
+            self.assertEqual(list(Path(work).glob("*.mrs")), [])
+
     def test_direct_is_default_and_vpn_only_uses_concrete_main_route(self):
         routing = types.SimpleNamespace(resolve_target=lambda route: "LOADBALANCE" if route == "SELECTOR" else route)
         speed = types.SimpleNamespace(listener=lambda route, **kwargs: nullcontext(18080))

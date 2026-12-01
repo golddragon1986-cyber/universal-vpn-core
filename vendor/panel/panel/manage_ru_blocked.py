@@ -1580,6 +1580,11 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     import panel_updater
     panel_updater.recover()
+    from geodata_panel import seed_telegram_ip
+    try:
+        seed_telegram_ip()
+    except (OSError, ValueError) as error:
+        print("Could not install the local Telegram GeoDAT:", error, flush=True)
     import dns_forwarder
     dns_forwarder.start()
     from boot_config import ready
