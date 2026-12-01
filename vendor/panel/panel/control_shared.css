@@ -94,8 +94,7 @@ body .unified-main .backup-download{
 body .unified-main button.danger{
  background:var(--ui-danger-bg);border-color:var(--ui-danger-border);color:var(--ui-danger);font-weight:700;
 }
-body .unified-main :is(button[name=enabled],.service-toggle),
-body .unified-main form:has(input[name=action][value=service_toggle]) button{
+body .unified-main :is(button[name=enabled],.service-toggle){
  width:130px;min-width:130px;height:40px;border-color:transparent;color:#fff;font-weight:700;white-space:nowrap;
 }
 body .unified-main .service-on{background:#16803c}
