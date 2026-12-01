@@ -201,6 +201,17 @@ def main():
 
     for name in ROUTER_SCRIPTS:
         script = (BASE / name).read_text(encoding='utf-8-sig')
+        if name == '01-install.rsc':
+            client_access = ('    /ip firewall filter add chain=uvpn-main-in in-interface-list=$lan '
+                             'src-address-list=$clients protocol=tcp dst-port=9091,9090,1080 action=accept comment=$tag')
+            panel_access = ('    /ip firewall filter add chain=uvpn-main-in in-interface-list=$lan '
+                            'dst-address=172.31.41.2 protocol=tcp dst-port=9091 connection-state=new '
+                            'connection-nat-state=dstnat action=accept comment=$tag')
+            panel_forward = 'chain=dstnat in-interface-list=$lan src-address-list=$clients dst-address=$localIp protocol=tcp dst-port=19091'
+            if script.count(client_access) != 1 or script.count(panel_forward) != 1:
+                raise ValueError('Expected one RouterOS panel filter and port-forward template')
+            script = script.replace(client_access, panel_access + '\n' + client_access)
+            script = script.replace(panel_forward, panel_forward.replace('src-address-list=$clients ', ''))
         if name == '04-uninstall.rsc':
             marker = ':local policyTag "uvpn-main: client policy"'
             cleanup = ':foreach id in=[/ip firewall address-list find where list="uvpn-main-direct-destinations" and comment=$policyTag] do={ /ip firewall address-list remove $id }'

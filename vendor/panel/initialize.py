@@ -73,13 +73,19 @@ def main():
     main_dns = os.environ.get('UVPNC_MAIN_DNS')
     if primary_dns or main_dns:
         sys.path.insert(0, str(PACKAGE / 'panel'))
-        from dns_panel import parse_settings
+        from dns_panel import parse_settings, settings_from_template
         primary_dns = (primary_dns or '').replace(',', '\n')
         main_dns = main_dns or ''
         if not main_dns.startswith('https://'):
             main_dns = main_dns.replace(',', '\n')
         values = parse_settings({'default-nameserver': [primary_dns],
                                  'nameserver': [main_dns]})
+        doh = [{**row, 'id': 'default-' + row['id']}
+               for row in settings_from_template(template)['servers']
+               if row['address'].startswith('https://')]
+        addresses = {row['address'] for row in doh}
+        inherited = [row for row in values['servers'] if row['address'] not in addresses]
+        values['servers'] = doh + inherited[:32 - len(doh)]
         create(rules / 'dns-settings.json', json.dumps(values, ensure_ascii=False) + '\n')
     seed_state = PACKAGE / 'default-state'
     for source in seed_state.rglob('*'):
