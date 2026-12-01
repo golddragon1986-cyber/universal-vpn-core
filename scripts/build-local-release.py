@@ -1,0 +1,220 @@
+"""Repackage the verified 0.45b OCI images with the current panel and local release metadata."""
+import argparse
+import copy
+import gzip
+import hashlib
+import io
+import json
+import re
+import subprocess
+import tarfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+BASE = ROOT / 'version/0.45b/universal-vpn'
+PANEL = ROOT / 'vendor/panel'
+PREFIX = 'usr/local/lib/mihomo-panel/'
+ROUTER_SCRIPTS = ('01-install.rsc', '02-enable-routing.rsc', '03-disable-routing.rsc', '04-uninstall.rsc')
+PANEL_FILES = {'.py', '.js', '.html', '.css', '.sh'}
+
+
+def json_bytes(value):
+    return (json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2) + '\n').encode()
+
+
+def sha(content):
+    return hashlib.sha256(content).hexdigest()
+
+
+def blob_name(digest):
+    algorithm, value = digest.split(':', 1)
+    if algorithm != 'sha256' or not re.fullmatch(r'[0-9a-f]{64}', value):
+        raise ValueError(f'Unsupported OCI digest: {digest}')
+    return f'blobs/sha256/{value}'
+
+
+def read_blob(archive, reference):
+    data = archive.extractfile(blob_name(reference['digest'])).read()
+    if len(data) != reference['size'] or 'sha256:' + sha(data) != reference['digest']:
+        raise ValueError('OCI descriptor does not match the blob')
+    return data
+
+
+def update_blob(reference, data):
+    reference.update(digest='sha256:' + sha(data), size=len(data))
+
+
+def archive_bytes(entries, *, compressed=False):
+    tar_bytes = io.BytesIO()
+    with tarfile.open(fileobj=tar_bytes, mode='w', format=tarfile.GNU_FORMAT) as archive:
+        for name, payload, mode in entries:
+            append(archive, name, payload, mode)
+    raw = tar_bytes.getvalue()
+    return gzip.compress(raw, mtime=0) if compressed else raw
+
+
+def append(archive, name, payload, mode=0o644):
+    member = tarfile.TarInfo(name)
+    member.size = len(payload)
+    member.mode = mode
+    member.uid = member.gid = 0
+    member.uname = member.gname = 'root'
+    archive.addfile(member, io.BytesIO(payload))
+
+
+def panel_files():
+    files = {}
+    for path in sorted((PANEL / 'panel').iterdir()):
+        if path.is_file() and path.suffix in PANEL_FILES:
+            files[path.name] = (path.read_bytes(), 0o755 if path.suffix == '.sh' else 0o644)
+    for name, (payload, mode) in files.items():
+        if mode == 0o755:
+            files[name] = (payload.replace(b'\r\n', b'\n'), mode)
+    return files
+
+
+def clean_seed(telegram):
+    with tarfile.open(BASE / 'SEED-STATE.tgz', 'r:gz') as archive:
+        files = {member.name: archive.extractfile(member).read()
+                 for member in archive if member.isfile()}
+    sources_path = 'default-state/geodata/sources.json'
+    sources = json.loads(files[sources_path])
+    key = hashlib.sha256(b'uvpnc-builtin-telegram-ip').hexdigest()[:32]
+    name = f'{key}-{sha(telegram)}.mrs'
+    sources[key] = {'name': 'telegram-ip', 'file': name, 'kind': 'mrs', 'behavior': 'ipcidr',
+                    'size': len(telegram), 'sha256': sha(telegram)}
+    files[sources_path] = json_bytes(sources)
+    files[f'default-state/geodata/{name}'] = telegram
+    return files
+
+
+def build_image(source, destination, replacements, image_version, created):
+    with tarfile.open(source, 'r:') as outer:
+        layout = outer.extractfile('oci-layout').read()
+        index = json.load(outer.extractfile('index.json'))
+        if len(index['manifests']) != 1:
+            raise ValueError('Expected exactly one platform')
+        descriptor = index['manifests'][0]
+        manifest = json.loads(read_blob(outer, descriptor))
+        if len(manifest['layers']) != 1:
+            raise ValueError('Expected exactly one base layer')
+        layer = manifest['layers'][0]
+        config = json.loads(read_blob(outer, manifest['config']))
+        base_layer = read_blob(outer, layer)
+
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=io.BytesIO(base_layer), mode='r:gz') as original, \
+         tarfile.open(fileobj=raw, mode='w', format=tarfile.GNU_FORMAT) as updated:
+        for member in original:
+            name = member.name
+            if name in replacements or (member.isfile() and name.startswith(PREFIX + 'panel/')):
+                continue
+            if member.isfile():
+                with original.extractfile(member) as content:
+                    updated.addfile(copy.copy(member), content)
+            else:
+                updated.addfile(copy.copy(member))
+        for name, (content, mode) in sorted(replacements.items()):
+            append(updated, name, content, mode)
+
+    raw_layer = raw.getbuffer()
+    new_layer = gzip.compress(raw_layer, mtime=0)
+    config['rootfs']['diff_ids'] = ['sha256:' + sha(raw_layer)]
+    config['created'] = created
+    config['config'].setdefault('Labels', {})['org.opencontainers.image.version'] = image_version
+    config_bytes = json_bytes(config)
+    update_blob(manifest['config'], config_bytes)
+    update_blob(layer, new_layer)
+    manifest_bytes = json_bytes(manifest)
+    update_blob(descriptor, manifest_bytes)
+
+    with tarfile.open(destination, 'w', format=tarfile.GNU_FORMAT) as outer:
+        for name, content in (
+            ('oci-layout', layout), ('index.json', json_bytes(index)),
+            (blob_name(descriptor['digest']), manifest_bytes),
+            (blob_name(manifest['config']['digest']), config_bytes),
+            (blob_name(layer['digest']), new_layer),
+        ):
+            append(outer, name, content)
+
+    with tarfile.open(destination, 'r:') as outer:
+        verified = json.load(outer.extractfile('index.json'))['manifests'][0]
+        manifest = json.loads(read_blob(outer, verified))
+        config = json.loads(read_blob(outer, manifest['config']))
+        compressed = read_blob(outer, manifest['layers'][0])
+        assert config['rootfs']['diff_ids'] == ['sha256:' + sha(gzip.decompress(compressed))]
+        assert config['config']['Labels']['org.opencontainers.image.version'] == image_version
+        with tarfile.open(fileobj=io.BytesIO(compressed), mode='r:gz') as built:
+            for name, (payload, _) in replacements.items():
+                assert built.extractfile(name).read() == payload, name
+            assert not any(name.startswith('etc/mihomo/') and built.getmember(name).isfile() for name in built.getnames())
+    return {'size': destination.stat().st_size, 'sha256': sha(destination.read_bytes()),
+            'platform': verified['platform']}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('output', type=Path)
+    parser.add_argument('--telegram-ip', required=True, type=Path)
+    args = parser.parse_args()
+    output = args.output.resolve()
+    output.mkdir(parents=True, exist_ok=False)
+
+    image_version, panel_version = '0.5b', '0.5.0'
+    created = datetime.now(timezone.utc).isoformat()
+    source_commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
+    panel = panel_files()
+    bundle_manifest = {'version': panel_version, 'files': [
+        {'name': name, 'size': len(payload), 'sha256': sha(payload), 'mode': mode}
+        for name, (payload, mode) in panel.items()
+    ]}
+    entries = [('panel/panel-release.json', json_bytes(bundle_manifest), 0o644)]
+    entries.extend((f'panel/{name}', payload, mode) for name, (payload, mode) in panel.items())
+    bundle = archive_bytes(entries, compressed=True)
+    (output / 'panel.tar.gz').write_bytes(bundle)
+    seed = clean_seed(args.telegram_ip.read_bytes())
+    seed['default-state/panel-version.json'] = json_bytes(
+        {'version': panel_version, 'tag': f'v{image_version}', 'sha256': sha(bundle)}
+    )
+    (output / 'SEED-STATE.tgz').write_bytes(archive_bytes(
+        [(name, data, 0o644) for name, data in sorted(seed.items())], compressed=True
+    ))
+    replacements = {PREFIX + 'panel/' + name: value for name, value in panel.items()}
+    replacements.update({PREFIX + name: (payload, 0o644) for name, payload in seed.items()})
+    for name, mode in (('initialize.py', 0o644), ('entrypoint.sh', 0o755), ('default-config.yaml', 0o644)):
+        replacements[PREFIX + name] = ((PANEL / name).read_bytes().replace(b'\r\n', b'\n'), mode)
+    replacements[PREFIX + 'VERSION'] = ((image_version + '\n').encode(), 0o644)
+
+    verified = {}
+    sums = {}
+    for line in (BASE / 'SHA256SUMS').read_text(encoding='ascii').splitlines():
+        digest, name = line.split(maxsplit=1)
+        sums[name.strip()] = digest
+    for arch in ('arm64', 'armv7'):
+        name = f'universal-vpn-core-{arch}.tar'
+        if sha((BASE / name).read_bytes()) != sums[name]:
+            raise ValueError('Invalid base image checksum: ' + name)
+        verified[arch] = build_image(BASE / name, output / name, replacements, image_version, created)
+        print(arch, verified[arch]['sha256'], flush=True)
+
+    for name in ROUTER_SCRIPTS:
+        script = (BASE / name).read_text(encoding='utf-8-sig')
+        if name == '04-uninstall.rsc':
+            marker = ':local policyTag "uvpn-main: client policy"'
+            cleanup = ':foreach id in=[/ip firewall address-list find where list="uvpn-main-direct-destinations" and comment=$policyTag] do={ /ip firewall address-list remove $id }'
+            if script.count(marker) != 1:
+                raise ValueError('Expected one RouterOS uninstall policy section')
+            script = script.replace(marker, marker + '\n' + cleanup)
+        (output / name).write_text(script, encoding='utf-8', newline='\n')
+    metadata = {'version': image_version, 'panel_version': panel_version, 'source_commit': source_commit,
+                'created': created, 'base_version': '0.45b', 'architectures': verified,
+                'vpn_profiles': 0, 'subscriptions': 0, 'release': 'local'}
+    (output / 'BUILD-INFO.json').write_bytes(json_bytes(metadata))
+    (output / 'SHA256SUMS').write_text(''.join(f'{sha(path.read_bytes())}  {path.name}\n'
+                                             for path in sorted(output.iterdir())), encoding='ascii', newline='\n')
+
+
+if __name__ == '__main__':
+    main()
