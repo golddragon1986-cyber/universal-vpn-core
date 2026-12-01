@@ -114,12 +114,15 @@ body .unified-main input[type=file]::file-selector-button{
 body .unified-main .ui-table-scroll{width:100%;overflow-x:auto;box-sizing:border-box}
 body .unified-main .configured-services{width:100%;min-width:0;table-layout:fixed}
 body .unified-main .configured-services :is(th,td){box-sizing:border-box;min-width:0;padding:10px 6px!important;overflow-wrap:anywhere}
-body .unified-main .configured-services th:nth-child(1){width:9%}
-body .unified-main .configured-services th:nth-child(2){width:13%}
-body .unified-main .configured-services th:nth-child(3){width:8%}
-body .unified-main .configured-services th:nth-child(4){width:24%}
-body .unified-main .configured-services th:nth-child(5){width:15%}
-body .unified-main .configured-services th:nth-child(6){width:31%}
+body .unified-main .configured-services th:nth-child(1){width:8%}
+body .unified-main .configured-services th:nth-child(2){width:12%}
+body .unified-main .configured-services th:nth-child(3){width:7%}
+body .unified-main .configured-services th:nth-child(4){width:21%}
+body .unified-main .configured-services th:nth-child(5){width:9%}
+body .unified-main .configured-services th:nth-child(6){width:13%}
+body .unified-main .configured-services th:nth-child(7){width:30%}
+body .unified-main .configured-services .rule-routeros-export{min-width:0;white-space:nowrap}
+body .unified-main .configured-services .rule-routeros-export[aria-pressed=true]{color:var(--ui-green,#65df8d);font-weight:700}
 body[data-page=services] .unified-main .panel .configured-services .service-route-form>select{width:100%;min-width:0!important;max-width:100%}
 body .unified-main .configured-services .service-row-actions{gap:4px!important;flex-wrap:nowrap;min-width:0}
 body .unified-main .configured-services .service-row-actions :is(button,.action-button){padding:8px 6px;min-width:0}
@@ -211,6 +214,8 @@ body .unified-main .routing-panel fieldset legend{padding:0 6px;font-weight:700;
 body .unified-main .routing-panel fieldset label{display:grid;gap:6px;flex:1 1 180px;margin:0;color:var(--ui-muted)}
 body .unified-main .routing-panel fieldset input{width:100%;min-height:40px}
 body .unified-main .routing-panel .routes-table :is(th,td){border-color:var(--ui-border)}
+body .unified-main .routing-panel .routes-search{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:16px 0}
+body .unified-main .routing-panel .routes-search input:not([type=hidden]){flex:1;min-width:180px;margin:0}
 
 body .proxy-manager .proxy-manager-table{width:100%;min-width:0;table-layout:fixed}
 body .proxy-manager .proxy-manager-table th,body .proxy-manager .proxy-manager-table td{min-width:0;padding:10px 7px;white-space:normal;overflow-wrap:anywhere;box-sizing:border-box}

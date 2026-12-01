@@ -117,11 +117,14 @@ class TransitTests(unittest.TestCase):
         routing = types.SimpleNamespace(read_settings=lambda: {
             'main_proxy': 'LOADBALANCE', 'services_enabled': True, 'quick_scenario': 'custom'})
         networks = [f'{IPv4Address(0xcb000000 + index)}/32' for index in range(1001)]
-        rule = {'target': 'SELECTOR', 'networks': networks[:1000] + [networks[0], '2001:db8::/32']}
+        rule = {'target': 'SELECTOR', 'networks': networks[:999] + [networks[0], '2001:db8::/32']}
         services = types.SimpleNamespace(read_services=lambda: [rule])
         with patch.dict(sys.modules, routing_panel=routing, service_routes_panel=services,
                         quick_scenarios=scenarios, service_network_policy=network_policy):
             self.assertFalse(transit.active())
+            rule['networks'].append(networks[999])
+            self.assertEqual(transit.capture_mode(), "rules")
+            network_policy.require_vpn_target(rule, 'DIRECT')
             rule['networks'].append(networks[-1])
             self.assertTrue(transit.active())
             source = (PANEL / 'default-config.yaml').read_text(encoding='utf-8')
@@ -134,6 +137,21 @@ class TransitTests(unittest.TestCase):
                 network_policy.require_vpn_target(rule, 'LOADBALANCE')
             rule['quick_scenario'] = 'outside-ru'
             self.assertFalse(transit.active())
+
+    def test_explicit_export_is_independent_of_capture(self):
+        rule = {'target': 'SELECTOR', 'networks': ['203.0.113.1/32']}
+        self.assertTrue(network_policy.export_selected(rule, None))
+        self.assertFalse(network_policy.export_selected(rule, 'main'))
+        rule['routeros_export'] = True
+        self.assertTrue(network_policy.export_selected(rule, 'main'))
+        self.assertFalse(network_policy.needs_capture(rule))
+        self.assertTrue(network_policy.can_export(rule, 999))
+        self.assertFalse(network_policy.can_export(rule, 1000))
+        rule['routeros_export'] = False
+        self.assertFalse(network_policy.export_selected(rule, None))
+        self.assertTrue(network_policy.needs_capture(rule))
+        rule['target'] = 'PASS'
+        self.assertFalse(network_policy.needs_capture(rule))
 
     def test_template_upgrade_is_idempotent(self):
         source = (PANEL / 'default-config.yaml').read_text(encoding='utf-8')

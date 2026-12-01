@@ -48,7 +48,7 @@ def with_fallback(text):
     return text
 
 
-def capture_mode():
+def capture_mode(*, check_networks=True):
     from routing_panel import read_settings
     settings = read_settings()
     if settings['main_proxy'] == 'TRANSIT' or settings.get('quick_scenario') in {'all', 'outside-ru'}:
@@ -56,13 +56,13 @@ def capture_mode():
     if not settings['services_enabled']:
         return None
     from quick_scenarios import service_rows
-    from service_network_policy import requires_container
+    from service_network_policy import needs_capture
     from service_routes_panel import read_services
 
     items = [row for row in service_rows(read_services()) if row.get('enabled', True)]
     if any(row.get('target') == 'TRANSIT' for row in items):
         return "main"
-    if any(row.get('target') != 'PASS' and requires_container(row) for row in items):
+    if check_networks and any(needs_capture(row) for row in items):
         return "rules"
     return None
 

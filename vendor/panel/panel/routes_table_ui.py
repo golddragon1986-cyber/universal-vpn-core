@@ -6,7 +6,121 @@ import json
 import os
 import subprocess
 import tempfile
+from itertools import islice
 from urllib.parse import urlencode
+
+PAGE_SIZE = 25
+
+
+def escape(value):
+    return html.escape(str(value), quote=True)
+
+
+def route_url(**params):
+    return "/?" + escape(urlencode({"tab": "routes", **params}))
+
+
+def route_tabs(container):
+    return (
+        '<nav class="unified-tabs" aria-label="' + _ui('Таблицы маршрутов') + '">'
+        '<a href="' + route_url() + '"' + ('' if container else ' class="active" aria-current="page"') + '>RouterOS</a>'
+        '<a href="' + route_url(route_view="container") + '"' + (' class="active" aria-current="page"' if container else '') +
+        '>' + _ui('Внутри контейнера') + '</a></nav>'
+    )
+
+
+def route_label(route):
+    from service_routes_panel import ROUTE_LABELS
+
+    return _ui(ROUTE_LABELS[route]) if route in ROUTE_LABELS else route.removeprefix('CHANNEL-')
+
+
+def route_query(query):
+    try:
+        return ipaddress.ip_network(query, strict=False)
+    except ValueError:
+        return None
+
+
+def route_page(params):
+    try:
+        return max(1, int(params.get('page', ['1'])[0]))
+    except ValueError:
+        return 1
+
+
+def container_networks(item, exported, query):
+    """Stream distinct IPv4 network matches for one rule."""
+    search = route_query(query)
+    seen = set()
+    for value in service_networks(item):
+        net = ipaddress.ip_network(value, strict=False)
+        if net.version != 4 or net in seen or str(net) in exported:
+            continue
+        if search is not None and (search.version != 4 or not net.overlaps(search)):
+            continue
+        if search is None and query and query not in str(net):
+            continue
+        seen.add(net)
+        yield net
+
+
+def render_container(params):
+    import router_routes as rr
+    from quick_report import service_destinations
+    from service_network_policy import draft_rules, has_networks
+    from service_routes_panel import service_edit_url
+
+    rules = {}
+    error = ''
+    for item in draft_rules(include_preset=True):
+        try:
+            if item.get('enabled', True) and item.get('target') != 'PASS' and has_networks(item):
+                rules[item.get('id') or 'name:' + item['name']] = item
+        except (ValueError, OSError) as exc:
+            error = str(exc)
+    selected = params.get('rule', [''])[0]
+    query = params.get('q', [''])[0].strip().lower()
+    page = route_page(params)
+    options = '<option value="">' + _ui('Выберите правило') + '</option>'
+    options += ''.join(
+        f'<option value="{escape(key)}"{" selected" if key == selected else ""}>{escape(item["name"])}</option>'
+        for key, item in rules.items()
+    )
+    form = _ui('<form class="routes-search" method="get" action="/"><input type="hidden" name="tab" value="routes">'
+               '<input type="hidden" name="route_view" value="container"><select name="rule" aria-label="Правило">') + options
+    form += _ui('</select><input name="q" aria-label="Поиск маршрута" placeholder="IP или сеть" value="') + escape(query)
+    form += _ui('"><button>Показать</button></form>')
+    item = rules.get(selected)
+    content = ''
+    if item:
+        rows = []
+        navigation = []
+        try:
+            exported = service_destinations() | {str(rr.FAKE)}
+            exported.update(net for net, value in rr.read_targets().items() if value.get('enabled', True))
+            offset = (page - 1) * PAGE_SIZE
+            matches = list(islice(container_networks(item, exported, query), offset, offset + PAGE_SIZE + 1))
+            rule = '<a href="' + escape(service_edit_url(item)) + '">' + escape(item['name']) + '</a>'
+            target = escape(route_label(item.get('target') or 'SELECTOR'))
+            for net in matches[:PAGE_SIZE]:
+                rows.append(f'<tr><td>{net}</td><td>{rule}</td><td>{target}</td></tr>')
+            for next_page, label in ((page - 1, _ui('Назад')), (page + 1, _ui('Вперёд'))):
+                if 1 <= next_page < page or (next_page > page and len(matches) > PAGE_SIZE):
+                    url = route_url(route_view='container', rule=selected, q=query, page=next_page)
+                    navigation.append(f'<a href="{url}">{label}</a>')
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            error = str(exc)
+        empty = _ui('<tr><td colspan="3">Нет маршрутов по заданному запросу</td></tr>')
+        content = (_ui('<div class="routes-scroll"><table class="routes-table"><thead><tr>'
+                       '<th>Сеть</th><th>Правило</th><th>Маршрут</th></tr></thead><tbody>')
+                   + (''.join(rows) or empty) + '</tbody></table></div>')
+        if navigation:
+            content += '<p>' + ' · '.join(navigation) + '</p>'
+    elif not rules:
+        content = _ui('<p>Нет включённых правил с IP-сетями.</p>')
+    alert = '<p role="alert">' + escape(_ui_message(error)) + '</p>' if error else ''
+    return _ui('<section class="routing-panel"><h2>Маршруты внутри контейнера</h2>') + form + alert + content + '</section>'
 
 
 def decode_mrs_networks(path, fmt, destination):
@@ -38,39 +152,59 @@ def service_networks(item):
 
 
 def render_table(params):
+    container = params.get('route_view') == ['container']
+    if container:
+        body = render_container(params)
+    elif any(key in params for key in ('load', 'q', 'source', 'status', 'page')):
+        body = render_routeros(params)
+    else:
+        body = (_ui('<section class="routing-panel"><h2>Маршруты RouterOS</h2><a class="action-button" href="')
+                + route_url(load=1) + _ui('">Показать маршруты</a></section>'))
+    return (_ui('<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>Маршруты</title></head><body>')
+            + route_tabs(container) + body + '</body></html>')
+
+
+def render_routeros(params):
     import router_routes as rr
-    from service_routes_panel import read_services, service_edit_url
+    from client_policy import TAG as CLIENT_TAG
+    from service_network_policy import draft_rules, export_selected
+    from service_routes_panel import service_edit_url
+    from transit_mode import capture_mode
     e=lambda x:html.escape(str(x),quote=True)
     query=params.get('q',[''])[0].strip().lower()
     source_filter=params.get('source',['all'])[0]
     status_filter=params.get('status',['all'])[0]
-    try: page=max(1,int(params.get('page',['1'])[0]))
-    except ValueError: page=1
+    page=route_page(params)
     try: data=rr.snapshot();error=''
     except Exception as ex: data={'routes':[],'live':False,'observed':''};error=str(ex)
     try: choices=rr.target_choices()
     except Exception: choices=['DIRECT','LOADBALANCE']
     targets=rr.read_targets();fallback=rr.default_target()
-    labels=lambda route: _ui('Основной маршрут') if route=='SELECTOR' else _ui('Напрямую (DIRECT)') if route=='DIRECT' else _ui('Балансировка (LOADBALANCE)') if route=='LOADBALANCE' else route.removeprefix('CHANNEL-')
     def options(selected):
-        return ''.join('<option value="'+e(route)+'"'+(' selected' if route==selected else '')+'>'+e(labels(route))+'</option>' for route in dict.fromkeys(choices+[selected]))
+        return ''.join('<option value="'+e(route)+'"'+(' selected' if route==selected else '')+'>'+e(route_label(route))+'</option>' for route in dict.fromkeys(choices+[selected]))
     disabled='' if data['live'] else ' disabled'
     records={r['dst-address']:{'net':r['dst-address'],'router':r,'source':'local','name':r.get('comment','').replace(rr.PREFIX,''),'owner':None} for r in data['routes']}
+    for record in records.values():
+        if record['router'].get('comment') == rr.SERVICE_ROUTE:
+            record.update(source='service', name=_ui('Сеть из правила'))
+        elif record['router'].get('comment') == CLIENT_TAG:
+            record.update(source='protected', name=_ui('Маршрут перехвата трафика'))
     owner_index={}
     try:
-        for index,item in enumerate(read_services()):
+        capture = capture_mode(check_networks=False)
+        for index,item in enumerate(draft_rules()):
+            if not item.get('enabled', True) or not export_selected(item, capture):
+                continue
             for raw in service_networks(item):
                 net=ipaddress.ip_network(raw,strict=False)
                 if net.version!=4:continue
                 key=str(net)
                 record=records.setdefault(key,{'net':key,'router':None,'source':'service','name':item['name'],'owner':item})
                 if record['router'] is None or record['router'].get('comment')==rr.SERVICE_ROUTE:
-                    record.update(source='service',name=item['name'],owner=record['owner'] or item)
-                if item.get('enabled',True) and item.get('target')!='PASS':
-                    owner_index.setdefault((net.prefixlen,int(net.network_address)),(index,item))
+                    record.update(source='service',name=item['name'],owner=record['owner'] or item,planned=True)
+                owner_index.setdefault((net.prefixlen,int(net.network_address)),(index,item))
     except Exception as ex:error=(error+' '+str(ex)).strip()
-    try: search_net=ipaddress.ip_network(query,strict=False) if query else None
-    except ValueError:search_net=None
+    search_net=route_query(query)
     found=[]
     display_records=list(records.values())
     for net,value in targets.items():
@@ -97,14 +231,14 @@ def render_table(params):
         if query and not matches:continue
         found.append(record)
     found.sort(key=lambda r:((r.get('manual') or {}).get('metric',100),-ipaddress.ip_network(r['net']).prefixlen,int(ipaddress.ip_network(r['net']).network_address)))
-    count=len(found);pages=max(1,(count+24)//25);page=min(page,pages)
+    count=len(found);pages=max(1,(count+PAGE_SIZE-1)//PAGE_SIZE);page=min(page,pages)
     rows=[]
-    for record in found[(page-1)*25:page*25]:
+    for record in found[(page-1)*PAGE_SIZE:page*PAGE_SIZE]:
         net=record['net'];route=record['router'];owner=record['owner'];name=e(record['name'])
         action='';control='—'
         if owner:
             url=e(service_edit_url(owner));name='<a href="'+url+'">'+e(owner['name'])+'</a>'
-            control='<a href="'+url+'">'+e(labels(owner['target']))+'</a>'
+            control='<a href="'+url+'">'+e(route_label(owner['target']))+'</a>'
             action=_ui('Управляется правилом')
         elif record.get('manual') or (route and rr.mutable(route)):
             value=record.get('manual') or {'target':fallback,'metric':100}
@@ -115,6 +249,9 @@ def render_table(params):
             action='<div class="route-row-actions"><form method="post">'+fields('route_toggle')+'<button'+disabled+'>'+(_ui('Отключить') if record['enabled'] else _ui('Включить'))+'</button></form><form method="post">'+fields('route_delete')+'<button class="danger"'+disabled+_ui('>Удалить</button></form></div>')
         elif record['source']=='protected': action=_ui('Защищён')
         status=_ui('Активен') if record['enabled'] and route and rr.yes(route.get('active')) else _ui('Ожидает применения') if record['enabled'] and not route else _ui('Неактивен') if record['enabled'] else _ui('Отключён')
+        override = targets.get(net, {})
+        if not error and route and route.get('comment') == rr.SERVICE_ROUTE and not record.get('planned') and not (override.get('override') and override.get('enabled', True)):
+            status = _ui('Ожидает удаления')
         metric='100' if owner else '—'
         if record.get('manual') or (route and rr.mutable(route)):
             value=record.get('manual') or {'metric':100}
@@ -128,9 +265,9 @@ def render_table(params):
     filters=pick('source',[('all',_ui('Все источники')),('local',_ui('Локальные')),('service',_ui('Правила')),('protected',_ui('Защищённые'))],source_filter)+pick('status',[('all',_ui('Все статусы')),('enabled',_ui('Включённые')),('disabled',_ui('Отключённые'))],status_filter)
     navigation=''
     for offset,title in [(-1,_ui('Назад')),(1,_ui('Вперёд'))]:
-        if 1<=page+offset<=pages:navigation+='<a href="/?'+e(urlencode({'tab':'routes','q':query,'source':source_filter,'status':status_filter,'page':page+offset}))+'">'+title+'</a> '
+        if 1<=page+offset<=pages:navigation+='<a href="'+route_url(load=1,q=query,source=source_filter,status=status_filter,page=page+offset)+'">'+title+'</a> '
     state=_ui('Данные RouterOS · шлюз 172.31.41.2') if data['live'] else _ui('Снимок маршрутов. Нет подключения к RouterOS.')
     from route_draft_ui import render as render_draft
     draft_toolbar,draft_script=render_draft(data['routes'],choices,params)
-    refresh_script = _ui("<script>document.getElementById('routes-reset-search').addEventListener('click',()=>{location.href='/?tab=routes';});window.refreshRouteRows=async function(context,job){\nconst status=document.getElementById('route-inline-status');\nif(job.status==='done'||context.action==='route_apply'){\n const response=await fetch(location.href,{cache:'no-store'});if(!response.ok)throw Error('Не удалось обновить таблицу маршрутов');\n const doc=new DOMParser().parseFromString(await response.text(),'text/html'),fresh=doc.getElementById('route-results');\n if(!fresh)throw Error('Таблица маршрутов не найдена');\n document.getElementById('route-results').replaceWith(document.importNode(fresh,true));\n if(context.action==='route_apply'){window.routeDraftRefresh(JSON.parse(doc.getElementById('route-draft-data').textContent),job.status==='done');if(job.status!=='done')window.routeDraftError('Ошибка: '+job.message);}\n if(context.action==='route_add'&&context.form.isConnected&&new URLSearchParams(new FormData(context.form)).toString()===context.baseline){context.form.elements.destination.value='';context.form.elements.label.value='';delete context.form.dataset.queueDirty;}\n status.textContent=job.status!=='done'?'Ошибка: '+job.message:context.action==='route_apply'?'Изменения применены.':context.action==='route_add'?'Маршрут добавлен.':context.action==='route_delete'?'Маршрут удалён.':'Маршрут изменён.';\n}else status.textContent='Ошибка: '+(job.message||'Маршрут не применён');\n};</script>")
-    return _ui('<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>Маршруты</title></head><body><section class="routing-panel"><h2>Маршруты через контейнер</h2><p>')+e(state)+'</p><p role="alert">'+e(_ui_message(error))+_ui('</p><details><summary>Добавить маршрут</summary><form method="post" class="route-add-form"><input type="hidden" name="action" value="route_add"><input type="hidden" name="route_token" value="')+e(rr.TOKEN)+_ui('"><input name="destination" required placeholder="IPv4-сеть/маска" aria-label="IPv4-сеть"><input name="label" maxlength="80" placeholder="Название" aria-label="Название маршрута"><input type="number" name="metric" value="100" min="1" max="254" aria-label="Метрика нового маршрута"><select name="target" aria-label="Маршрут новой сети">')+options(fallback)+'</select><button'+disabled+_ui('>Добавить</button></form><p id="route-inline-status" role="status"></p></details>')+draft_toolbar+'<form method="get" class="routes-search"><input type="hidden" name="tab" value="routes"><input name="q" value="'+e(query)+_ui('" placeholder="IP, сеть или название" aria-label="Поиск маршрута">')+filters+_ui('<button>Найти</button><button type="button" id="routes-reset-search">Сбросить поиск</button></form><div id="route-results"><p>Найдено: ')+str(count)+_ui('</p><div class="routes-scroll"><table class="routes-table"><thead><tr><th>Сеть</th><th>Источник / название</th><th>Маршрут</th><th>Метрика</th><th>Состояние</th><th>Действия</th></tr></thead><tbody>')+(''.join(rows) or _ui('<tr><td colspan="6">Нет маршрутов по заданному запросу</td></tr>'))+_ui('</tbody></table></div><p>Страница ')+str(page)+_ui(' из ')+str(pages)+' · '+navigation+_ui('</p></div><p class="hint">Метрика правил — 100. Меньшая метрика имеет приоритет, при равенстве — более узкая сеть. Сети правил редактируются в соответствующем правиле. Локальные и служебные сети, VPN-серверы и DNS защищены. Маршрут Fake IP удалить нельзя.</p></section><style>.routes-table{width:100%;border-collapse:collapse}.routes-table th,.routes-table td{text-align:left;padding:10px;border-bottom:1px solid #526078;vertical-align:middle}.routes-table form{margin:0}.routes-table select{max-width:240px;min-width:160px;margin:0}.route-row-actions{display:flex;gap:6px}.routes-table input[name=metric]{width:70px;height:40px;box-sizing:border-box;margin:0}.routes-scroll{overflow:auto}.routes-search,.route-add-form{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:16px 0}.routes-search input{flex:1;min-width:180px}.route-add-form input{flex:1;min-width:170px}.routes-search input,.routes-search select,.routes-search button,.route-add-form input,.route-add-form select,.route-add-form button{height:40px;box-sizing:border-box;margin:0}.routing-panel a,.routing-panel a:visited{color:#b8d5ff}.routing-panel button:disabled{opacity:.45;cursor:not-allowed}</style>')+refresh_script+draft_script+'</body></html>'
+    refresh_script = _ui("<script>document.getElementById('routes-reset-search').addEventListener('click',()=>{location.href='/?tab=routes&load=1';});window.refreshRouteRows=async function(context,job){\nconst status=document.getElementById('route-inline-status');\nif(job.status==='done'||context.action==='route_apply'){\n const response=await fetch(location.href,{cache:'no-store'});if(!response.ok)throw Error('Не удалось обновить таблицу маршрутов');\n const doc=new DOMParser().parseFromString(await response.text(),'text/html'),fresh=doc.getElementById('route-results');\n if(!fresh)throw Error('Таблица маршрутов не найдена');\n document.getElementById('route-results').replaceWith(document.importNode(fresh,true));\n if(context.action==='route_apply'){window.routeDraftRefresh(JSON.parse(doc.getElementById('route-draft-data').textContent),job.status==='done');if(job.status!=='done')window.routeDraftError('Ошибка: '+job.message);}\n if(context.action==='route_add'&&context.form.isConnected&&new URLSearchParams(new FormData(context.form)).toString()===context.baseline){context.form.elements.destination.value='';context.form.elements.label.value='';delete context.form.dataset.queueDirty;}\n status.textContent=job.status!=='done'?'Ошибка: '+job.message:context.action==='route_apply'?'Изменения применены.':context.action==='route_add'?'Маршрут добавлен.':context.action==='route_delete'?'Маршрут удалён.':'Маршрут изменён.';\n}else status.textContent='Ошибка: '+(job.message||'Маршрут не применён');\n};</script>")
+    return _ui('<section class="routing-panel"><h2>Маршруты RouterOS</h2><p>')+e(state)+'</p><p role="alert">'+e(_ui_message(error))+_ui('</p><details><summary>Добавить маршрут</summary><form method="post" class="route-add-form"><input type="hidden" name="action" value="route_add"><input type="hidden" name="route_token" value="')+e(rr.TOKEN)+_ui('"><input name="destination" required placeholder="IPv4-сеть/маска" aria-label="IPv4-сеть"><input name="label" maxlength="80" placeholder="Название" aria-label="Название маршрута"><input type="number" name="metric" value="100" min="1" max="254" aria-label="Метрика нового маршрута"><select name="target" aria-label="Маршрут новой сети">')+options(fallback)+'</select><button'+disabled+_ui('>Добавить</button></form><p id="route-inline-status" role="status"></p></details>')+draft_toolbar+'<form method="get" class="routes-search"><input type="hidden" name="tab" value="routes"><input type="hidden" name="load" value="1"><input name="q" value="'+e(query)+_ui('" placeholder="IP, сеть или название" aria-label="Поиск маршрута">')+filters+_ui('<button>Найти</button><button type="button" id="routes-reset-search">Сбросить поиск</button></form><div id="route-results"><p>Найдено: ')+str(count)+_ui('</p><div class="routes-scroll"><table class="routes-table"><thead><tr><th>Сеть</th><th>Источник / название</th><th>Маршрут</th><th>Метрика</th><th>Состояние</th><th>Действия</th></tr></thead><tbody>')+(''.join(rows) or _ui('<tr><td colspan="6">Нет маршрутов по заданному запросу</td></tr>'))+_ui('</tbody></table></div><p>Страница ')+str(page)+_ui(' из ')+str(pages)+' · '+navigation+_ui('</p></div><p class="hint">Метрика правил — 100. Меньшая метрика имеет приоритет, при равенстве — более узкая сеть. Сети правил редактируются в соответствующем правиле. Локальные и служебные сети, VPN-серверы и DNS защищены. Маршрут Fake IP удалить нельзя.</p></section><style>.routes-table{width:100%;border-collapse:collapse}.routes-table th,.routes-table td{text-align:left;padding:10px;border-bottom:1px solid #526078;vertical-align:middle}.routes-table form{margin:0}.routes-table select{max-width:240px;min-width:160px;margin:0}.route-row-actions{display:flex;gap:6px}.routes-table input[name=metric]{width:70px;height:40px;box-sizing:border-box;margin:0}.routes-scroll{overflow:auto}.routes-search,.route-add-form{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:16px 0}.routes-search input{flex:1;min-width:180px}.route-add-form input{flex:1;min-width:170px}.routes-search input,.routes-search select,.routes-search button,.route-add-form input,.route-add-form select,.route-add-form button{height:40px;box-sizing:border-box;margin:0}.routing-panel a,.routing-panel a:visited{color:#b8d5ff}.routing-panel button:disabled{opacity:.45;cursor:not-allowed}</style>')+refresh_script+draft_script

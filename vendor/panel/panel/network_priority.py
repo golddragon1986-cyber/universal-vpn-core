@@ -18,7 +18,7 @@ EXPORT_END='# END SERVICE-NETWORK-EXPORT\n'
 
 
 def apply(text):
-    from transit_mode import active as transit_active
+    from transit_mode import capture_mode
     from service_routes_panel import read_services
     from geodata_service_files import provider_file, mrs_command
     from routes_table_ui import service_networks
@@ -26,8 +26,9 @@ def apply(text):
     from routing_panel import read_settings
     from vpn_balancers import labels
     from quick_scenarios import service_rows
+    from service_network_policy import export_selected
     items=service_rows(read_services()) if read_settings().get('services_enabled',True) else []
-    capture=transit_active()
+    capture=capture_mode(check_networks=False)
     manual=router_routes.read_targets()
     balancers=labels()
     signature=[manual,capture,sorted(balancers)]
@@ -36,13 +37,14 @@ def apply(text):
         for name in item.get('geo_sets',[]):
             path,behavior,_=provider_file(name)
             if behavior=='ipcidr':files.append((name,path.stat().st_mtime_ns,path.stat().st_size))
-        signature.append((item.get('enabled',True),item.get('target'),item.get('networks',[]),files))
-    key=hashlib.sha256(json.dumps([2, signature],sort_keys=True).encode()).hexdigest()
+        signature.append((item.get('enabled',True),item.get('target'),item.get('networks',[]),files,item.get('routeros_export')))
+    key=hashlib.sha256(json.dumps([3, signature],sort_keys=True).encode()).hexdigest()
     ROOT.mkdir(parents=True,exist_ok=True)
     index=ROOT/'index.json'
     cached=json.loads(index.read_text()) if index.exists() else {}
     if cached.get('key')!=key or any(not (ROOT/name).exists() for name in cached.get('files',[])):
         entries={}
+        exported=set()
         def add(net,target,metric,order):
             net=ipaddress.ip_network(net,strict=False)
             if net.version!=4:return
@@ -52,8 +54,12 @@ def apply(text):
             if not item.get('enabled',True) or item.get('target')=='PASS':continue
             target=item.get('target') or 'SELECTOR'
             if target not in {'SELECTOR','DIRECT','TRANSIT','REJECT','LOADBALANCE'} and target not in balancers and not target.startswith('CHANNEL-'):target='CHANNEL-'+target
-            for net in service_networks(item):add(net,target,100,position)
-        exported = [] if capture else sorted(map(str, entries))
+            export = export_selected(item, capture)
+            for value in service_networks(item):
+                net = ipaddress.ip_network(value, strict=False)
+                add(net, target, 100, position)
+                if export and net.version == 4:
+                    exported.add(str(net))
         for position,(net,item) in enumerate(manual.items()):
             if item.get('enabled',True):add(net,item['target'],item.get('metric',100),len(items)+position)
         groups={}
@@ -75,7 +81,7 @@ def apply(text):
             files.append(path.name)
             providers+='  '+name+':\n    type: file\n    behavior: ipcidr\n    format: '+fmt+'\n    path: '+str(path)+'\n'
             rules+='  - '+json.dumps('RULE-SET,'+name+','+target+',no-resolve')+'\n'
-        cached={'key':key,'files':files,'rules':rules,'providers':providers,'exported':exported}
+        cached={'key':key,'files':files,'rules':rules,'providers':providers,'exported':sorted(exported)}
         write(index,json.dumps(cached).encode())
     for start,end in [(RULE_START,RULE_END),(PROVIDER_START,PROVIDER_END),(EXPORT_START,EXPORT_END)]:
         text=re.sub(re.escape(start)+'.*?'+re.escape(end),'',text,flags=re.S)

@@ -99,22 +99,33 @@ def server_ips():
     return list(set(result))
 
 def snapshot():
+    global _COUNT_CACHE
+    from client_policy import TABLE as CLIENT_TABLE, TAG as CLIENT_TAG
+
     live=configured()
     if live:
-        r=Router();data={'routes':r.routes(),'addresses':r.addresses(),'observed':time.strftime('%Y-%m-%d %H:%M:%S')}
+        data={'routes':Router().routes(),'observed':time.strftime('%Y-%m-%d %H:%M:%S')}
         write(CACHE,json.dumps(data).encode())
     elif CACHE.exists():data=json.loads(CACHE.read_text(encoding='utf-8-sig'))
-    else:data={'routes':[],'addresses':[],'observed':''}
-    return {'routes':[x for x in data['routes'] if via_container(x)],'live':live,'observed':data['observed']}
+    else:data={'routes':[],'observed':''}
+    routes = [row for row in data['routes'] if via_container(row) or (
+        row.get('routing-table') == CLIENT_TABLE and row.get('comment') == CLIENT_TAG
+        and row.get('dst-address') == '0.0.0.0/0'
+    )]
+    with _COUNT_LOCK:
+        _COUNT_CACHE = (time.monotonic(), sum(via_container(row) for row in routes))
+    return {'routes':routes,'live':live,'observed':data['observed']}
 
 
 _COUNT_CACHE = (0, None)
 _COUNT_LOCK = threading.Lock()
 
-def route_count():
+def route_count(*, cached_only=False):
     """Actual RouterOS routes through the container, without domain rules."""
     global _COUNT_CACHE
     with _COUNT_LOCK:
+        if cached_only:
+            return _COUNT_CACHE[1]
         now=time.monotonic()
         if now-_COUNT_CACHE[0]<5:return _COUNT_CACHE[1]
         try:
@@ -169,9 +180,6 @@ def with_service_tun_routes(text, template):
     return re.sub(r'(?m)^tun:\n', lambda _: 'tun:\n'+route_addresses, text, count=1)
 
 def sync_service_routes(networks):
-    from transit_mode import active as transit_active
-    if transit_active():
-        networks = set()
     if not configured():
         return
     with LOCK:

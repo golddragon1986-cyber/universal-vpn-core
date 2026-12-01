@@ -89,9 +89,8 @@ def prepare():
     finally:
         if os.path.exists(tmp):os.unlink(tmp)
     from transit_mode import active as transit_active
-    # The catchall RouterOS policy is installed after Mihomo starts. Until then,
-    # retain existing per-network routes; the watcher removes them afterward.
-    if not transit_active() and (networks or previous_networks or SERVICE_STATE.exists()):
+    # Keep old routes during catchall startup when there are no explicit exports.
+    if networks or (not transit_active() and (previous_networks or SERVICE_STATE.exists())):
         try:
             sync_service_routes(networks)
         except Exception as error:

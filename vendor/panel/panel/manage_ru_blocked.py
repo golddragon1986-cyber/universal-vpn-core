@@ -573,7 +573,7 @@ def decorate_page(page, active_tab, targets=None, domain_counts=None, *, embedde
         api_ok = False
 
     from router_routes import route_count
-    ip_route_count = route_count()
+    ip_route_count = route_count(cached_only=active_tab == "routes")
     if ip_route_count is None:ip_route_count = '—'
     try:
         with urlopen(MIHOMO_API + "/version", timeout=3) as response:

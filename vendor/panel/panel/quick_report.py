@@ -8,16 +8,14 @@ BLOCK_ROUTES = 10000
 
 
 def service_destinations(*, include_container=False):
-    from quick_scenarios import service_rows
     from routes_table_ui import service_networks
-    from routing_panel import read_settings
-    from service_routes_panel import read_services
-    from transit_mode import active
+    from transit_mode import capture_mode
+    from service_network_policy import draft_rules, export_selected
 
-    if not include_container and active():
-        return set()
-    items = service_rows(read_services()) if read_settings()["services_enabled"] else []
-    return {str(network) for row in items if row.get("enabled", True) and row.get("target") != "PASS"
+    capture = None if include_container else capture_mode(check_networks=False)
+    return {str(network) for row in draft_rules(include_preset=include_container)
+            if row.get("enabled", True) and row.get("target") != "PASS"
+            and (include_container or export_selected(row, capture))
             for value in service_networks(row)
             if (network := ipaddress.ip_network(value, strict=False)).version == 4}
 

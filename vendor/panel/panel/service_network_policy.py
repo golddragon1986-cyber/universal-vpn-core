@@ -9,32 +9,35 @@ from pathlib import Path
 ROUTEROS_RULE_LIMIT = 1000
 NON_VPN_TARGETS = {"DIRECT", "TRANSIT", "PASS", "REJECT", "BLOCK", ""}
 VPN_ONLY_MESSAGE = "Правило содержит более 1000 IPv4-сетей. Выберите VPN или балансировщик."
+EXPORT_LIMIT_MESSAGE = "В RouterOS можно добавить от 1 до 999 IPv4-сетей из одного правила."
 
 
-def exceeds_limit(values):
+def network_count(values):
     seen = set()
     for raw in values:
         net = ipaddress.ip_network(raw, strict=False)
         if net.version == 4:
             seen.add(net)
             if len(seen) > ROUTEROS_RULE_LIMIT:
-                return True
-    return False
+                break
+    return len(seen)
+
+
+def exceeds_limit(values):
+    return network_count(values) > ROUTEROS_RULE_LIMIT
 
 
 @lru_cache(maxsize=256)
-def _large_rule(networks, providers):
+def _rule_count(networks, providers):
     from routes_table_ui import service_networks
 
-    return exceeds_limit(service_networks({"networks": networks, "geo_sets": [name for name, _ in providers]}))
+    return network_count(service_networks({"networks": networks, "geo_sets": [name for name, _, _ in providers]}))
 
 
-def requires_container(item):
-    if item.get("quick_scenario"):
-        return False
+def rule_network_count(item):
     networks = item.get("networks", [])
     if not item.get("geo_sets"):
-        return exceeds_limit(networks)
+        return network_count(networks)
 
     from geodata_service_files import provider_file
 
@@ -42,8 +45,52 @@ def requires_container(item):
     for name in item.get("geo_sets", []):
         path, behavior, _ = provider_file(name)
         if behavior == "ipcidr":
-            providers.append((name, path.stat().st_mtime_ns))
-    return _large_rule(tuple(networks), tuple(providers))
+            stat = path.stat()
+            providers.append((name, stat.st_mtime_ns, stat.st_size))
+    return _rule_count(tuple(networks), tuple(providers))
+
+
+def has_networks(item):
+    from geodata_service_files import provider_file
+
+    return bool(item.get("networks")) or any(
+        provider_file(name)[1] == "ipcidr" for name in item.get("geo_sets", [])
+    )
+
+
+def requires_container(item):
+    return not item.get("quick_scenario") and rule_network_count(item) > ROUTEROS_RULE_LIMIT
+
+
+def can_export(item, count):
+    return not item.get("quick_scenario") and item.get("target") != "PASS" and 0 < count < ROUTEROS_RULE_LIMIT
+
+
+def export_selected(item, capture_mode, count=None):
+    selected = item.get("routeros_export", capture_mode != "main")
+    if selected is not True or item.get("quick_scenario") or item.get("target") == "PASS":
+        return False
+    return can_export(item, rule_network_count(item) if count is None else count)
+
+
+def draft_rules(*, include_preset=False):
+    from quick_scenarios import service_rows
+    from routing_panel import read_settings
+    from service_routes_panel import read_services
+
+    settings = read_settings()
+    items = read_services()
+    if include_preset and settings.get("quick_scenario") == "outside-ru" and settings.get("outside_ru_geodata"):
+        return [row for row in items if row.get("quick_scenario") == "outside-ru"]
+    return service_rows(items) if settings["services_enabled"] else []
+
+
+def needs_capture(item):
+    if item.get("quick_scenario") or item.get("target") == "PASS":
+        return False
+    if item.get("routeros_export") is False:
+        return rule_network_count(item) > 0
+    return rule_network_count(item) >= ROUTEROS_RULE_LIMIT
 
 
 def vpn_target(target, main_proxy):
