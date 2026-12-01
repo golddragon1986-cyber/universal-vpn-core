@@ -1374,6 +1374,7 @@ window.uiCatalog = {
   "Модель": "Model",
   "Загрузка CPU": "CPU usage",
   "Свободная ОЗУ": "Available RAM",
+  "ОЗУ, свободно / всего": "RAM, free / total",
   "Носитель контейнера": "Container storage",
   "Добавьте VPN-соединение или подписку. Включите хотя бы один VPN, чтобы выбрать основной маршрут.": "Add a VPN connection or subscription. Enable at least one VPN to select the main route.",
   "Добавление и проверка VPN доступны при открытии мастера через панель.": "Open the wizard from the panel to add and test VPN connections.",

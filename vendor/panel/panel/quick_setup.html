@@ -46,7 +46,7 @@
     #quick-setup h1 { margin: 0 0 16px; }
     #quick-setup .quick-card:not(#quick-dns) h2 { margin: 0 0 12px; font-size: 16px; }
     #quick-setup .quick-card:not(#quick-dns) p { margin: 12px 0 0; }
-    #quick-status, #quick-mode-detail { color: var(--ui-muted, #b3bfd3); }
+    #quick-status { color: var(--ui-muted, #b3bfd3); }
     #quick-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin-bottom: 0; }
     #quick-metrics > div { padding: 8px 12px; border: 1px solid var(--ui-border, #343d4c); border-radius: 8px; }
     #quick-metrics dt { color: var(--ui-muted, #b3bfd3); font-size: 12px; }
@@ -103,25 +103,15 @@
       <h2>Ресурсы RouterOS</h2>
       <form class="quick-controls" id="quick-setup-exit" method="post" action="/api/quick-setup/finish">
         <button type="submit">Пропустить</button>
-        <button type="button" class="quick-next" id="quick-choose" disabled>Далее</button>
+        <button type="button" class="quick-next" id="quick-choose">Далее</button>
       </form>
     </header>
-    <div class="quick-controls">
-      <label>Режим настройки
-        <select id="quick-mode">
-          <option value="">Выберите режим</option>
-          <option value="full">Полная маршрутизация</option>
-          <option value="light">Один VPN и компактный набор правил</option>
-        </select>
-      </label>
-    </div>
     <p id="quick-status" role="status"></p>
-    <p id="quick-mode-detail"></p>
     <dl id="quick-metrics" hidden>
       <div><dt>Модель</dt><dd data-metric="board"></dd></div>
       <div><dt>CPU</dt><dd><span data-metric="cores"></span><small data-metric="architecture"></small><small data-metric="max_frequency"></small></dd></div>
       <div><dt>Загрузка CPU</dt><dd data-metric="load"></dd></div>
-      <div><dt>Свободная ОЗУ</dt><dd data-metric="memory"></dd></div>
+      <div><dt>ОЗУ, свободно / всего</dt><dd><span data-metric="memory"></span> / <span data-metric="memory_total"></span></dd></div>
       <div><dt>Носитель контейнера</dt><dd><span data-metric="storage_used"></span><small data-metric="storage"></small></dd></div>
     </dl>
   </section>
@@ -218,8 +208,6 @@
   const choose = wizard.querySelector('#quick-choose');
   const status = wizard.querySelector('#quick-status');
   const metrics = wizard.querySelector('#quick-metrics');
-  const mode = wizard.querySelector('#quick-mode');
-  const detail = wizard.querySelector('#quick-mode-detail');
   const steps = [...wizard.querySelectorAll('[data-step]')];
   const panels = steps.map(step => document.getElementById(step.dataset.step));
   const routeForm = wizard.querySelector("#quick-main-route");
@@ -243,15 +231,14 @@
   vpnNext.addEventListener('click', () => openStep(2));
   const progressKey = 'uvpnc-quick-setup-progress';
   let current = 0;
-  let assessmentFinished = false;
-  let confirmedMode = '';
+  let resourcesConfirmed = false;
 
   function updateSteps() {
-    let available = Boolean(confirmedMode);
+    let available = true;
     steps.forEach((step, index) => {
       step.disabled = !available;
       let complete;
-      if (index === 0) complete = Boolean(confirmedMode);
+      if (index === 0) complete = resourcesConfirmed;
       else if (index === 1) {
         vpnNext.disabled = Boolean(vpnPanel.querySelector('[data-queue-sending="1"], [data-inline-busy="1"]'));
         complete = vpnEnabled && !vpnNext.disabled;
@@ -271,7 +258,7 @@
   function saveProgress() {
     try {
       sessionStorage.setItem(progressKey, JSON.stringify({
-        mode: confirmedMode, step: steps[current].dataset.step,
+        resourcesConfirmed, step: steps[current].dataset.step,
         route: routeConfirmed ? selectedRoute : null, dnsConfirmed,
         scenario: scenario.value, scenarioConfirmed, scenarioJob, scenarioJobChoice,
         clientsConfirmed: clientsConfirmed && !clientsSaving
@@ -504,9 +491,7 @@
     if (clientsConfirmed) openStep(6);
   });
   choose.addEventListener('click', () => {
-    if (choose.disabled) return;
-    confirmedMode = mode.value;
-    saveProgress();
+    resourcesConfirmed = true;
     updateSteps();
     openStep(1);
   });
@@ -514,17 +499,12 @@
     link.target = '_blank';
     link.rel = 'noopener';
   }
-  const descriptions = {
-    full: 'Добавьте VPN для балансировки и выберите нужные наборы правил.',
-    light: 'Начните с одного VPN и правил для нужных сервисов.'
+  const recommendations = {
+    full: 'Полная маршрутизация',
+    light: 'Один VPN и компактный набор правил'
   };
   const labels = {cores: 'ядра CPU', memory: 'свободная ОЗУ', storage: 'свободное место'};
-  const updateDetail = () => {
-    detail.textContent = descriptions[mode.value] || '';
-    choose.disabled = !assessmentFinished || !mode.value;
-  };
-  mode.addEventListener('change', updateDetail);
-  updateDetail();
+  updateSteps();
   const pendingObserver = new MutationObserver(updateSteps);
   pendingObserver.observe(vpnPanel, {subtree: true, attributes: true, attributeFilter: ['data-queue-sending', 'data-inline-busy']});
 
@@ -542,7 +522,7 @@
         if (value != null && key === 'load') display = value + '%';
         if (value != null && key === 'cores') display = value + ' ядра';
         if (value != null && key === 'max_frequency') display = 'До ' + value + ' МГц';
-        if (value != null && ['memory', 'storage', 'storage_used'].includes(key)) {
+        if (value != null && ['memory', 'memory_total', 'storage', 'storage_used'].includes(key)) {
           const size = value >= 1024 ** 3 ? (value / 1024 ** 3).toFixed(1) + ' ГиБ' : Math.round(value / 1024 ** 2) + ' МиБ';
           display = key === 'storage_used' ? 'Занято: ' + size : key === 'storage' ? 'Свободно: ' + size : size;
         }
@@ -550,33 +530,27 @@
       }
       metrics.hidden = false;
       const reasons = result.recommendation === 'manual' ? result.missing : result.limited;
-      const recommendation = mode.querySelector('option[value="' + result.recommendation + '"]');
+      const recommendation = recommendations[result.recommendation];
       const explanation = result.recommendation === 'manual' ? 'Недоступны данные' : 'Ограничения';
       status.textContent = [
-        recommendation ? 'Рекомендация — ' + recommendation.textContent : '',
+        recommendation ? 'Рекомендация — ' + recommendation : '',
         reasons.length ? explanation + ' — ' + reasons.map(key => labels[key]).join(', ') : ''
       ].filter(Boolean).join('. ') + '.';
     } catch (error) {
       status.textContent = (error.message || 'Не удалось получить данные RouterOS.')
         + ' Можно продолжить настройку.';
-    } finally {
-      assessmentFinished = true;
-      updateDetail();
     }
   }
   if (location.protocol === 'file:') {
     document.body.classList.add('quick-local');
     wizard.querySelector('#quick-vpn-local').hidden = false;
     status.textContent = 'Опрос RouterOS доступен при открытии страницы через панель.';
-    assessmentFinished = true;
-    updateDetail();
   } else {
     try {
       const saved = JSON.parse(sessionStorage.getItem(progressKey) || 'null');
-      const persistedMode = saved?.mode || sessionStorage.getItem('uvpnc-quick-setup-mode');
-      const savedMode = persistedMode === 'manual' ? 'full' : persistedMode;
-      if (Object.hasOwn(descriptions, savedMode)) {
-        mode.value = confirmedMode = savedMode;
+      const legacyMode = saved?.mode || sessionStorage.getItem('uvpnc-quick-setup-mode');
+      resourcesConfirmed = saved?.resourcesConfirmed ?? ['full', 'light', 'manual'].includes(legacyMode);
+      if (resourcesConfirmed) {
         routeConfirmed = Boolean(selectedRoute && saved?.route === selectedRoute);
         dnsConfirmed = saved?.dnsConfirmed === true;
         if ([...scenario.options].some(option => option.value === saved?.scenario)) {

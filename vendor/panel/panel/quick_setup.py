@@ -14,6 +14,7 @@ RESOURCE_FIELDS = {
     'cores': 'cpu-count',
     'load': 'cpu-load',
     'memory': 'free-memory',
+    'memory_total': 'total-memory',
 }
 
 
