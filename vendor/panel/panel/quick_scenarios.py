@@ -4,6 +4,9 @@ import re
 
 BLOCKED = {"blocked-from-ru": "domain", "blocked-for-ru": "domain", "telegram-ip": "ipcidr"}
 PRESETS = {"all", "blocked", "outside-ru", "custom"}
+OUTSIDE_RU_DIRECT_SUFFIXES = (
+    "ru", "su", "рф", "рус", "москва", "дети", "онлайн", "сайт", "ком", "орг",
+)
 RULES = ("  # BEGIN QUICK SCENARIO", "  # END QUICK SCENARIO")
 DNS = ("    # BEGIN QUICK SCENARIO DNS", "    # END QUICK SCENARIO DNS")
 
@@ -111,6 +114,13 @@ def service_rows(items):
     return items
 
 
+def outside_ru_suffix_rules(action):
+    return [
+        f"DOMAIN-SUFFIX,{suffix.encode('idna').decode('ascii')},{action}"
+        for suffix in OUTSIDE_RU_DIRECT_SUFFIXES
+    ]
+
+
 def compose(text, settings):
     for begin, end in (RULES, DNS):
         text = re.sub(r"(?ms)^" + re.escape(begin) + r"\n.*?^" + re.escape(end) + r"\n", "", text)
@@ -119,8 +129,8 @@ def compose(text, settings):
         rules = ["MATCH,SELECTOR"]
         dns = []
     elif scenario == "outside-ru":
-        rules = ["DOMAIN-SUFFIX,ru,DIRECT", "DOMAIN-SUFFIX,su,DIRECT", "MATCH,SELECTOR"]
-        dns = ["DOMAIN-SUFFIX,ru,real-ip", "DOMAIN-SUFFIX,su,real-ip", "MATCH,fake-ip"]
+        rules = [*outside_ru_suffix_rules("DIRECT"), "MATCH,SELECTOR"]
+        dns = [*outside_ru_suffix_rules("real-ip"), "MATCH,fake-ip"]
     elif scenario == "blocked":
         # Keep only the preset service providers for matching, then exit directly.
         rules, dns = ["MATCH,DIRECT"], ["MATCH,real-ip"]
