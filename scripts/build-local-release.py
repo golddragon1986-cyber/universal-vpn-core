@@ -1,4 +1,4 @@
-"""Repackage the verified 0.45b OCI images with the current panel and local release metadata."""
+"""Build 0.5b RouterOS release artifacts from verified 0.45b OCI images."""
 import argparse
 import copy
 import gzip
@@ -106,7 +106,7 @@ def clean_seed(telegram):
     return files
 
 
-def build_image(source, destination, replacements, image_version, created):
+def build_image(source, destination, replacements, image_version, created, source_commit):
     with tarfile.open(source, 'r:') as outer:
         layout = outer.extractfile('oci-layout').read()
         index = json.load(outer.extractfile('index.json'))
@@ -140,7 +140,9 @@ def build_image(source, destination, replacements, image_version, created):
     new_layer = gzip.compress(raw_layer, mtime=0)
     config['rootfs']['diff_ids'] = ['sha256:' + sha(raw_layer)]
     config['created'] = created
-    config['config'].setdefault('Labels', {})['org.opencontainers.image.version'] = image_version
+    labels = config['config'].setdefault('Labels', {})
+    labels['org.opencontainers.image.version'] = image_version
+    labels['org.opencontainers.image.revision'] = source_commit
     config_bytes = json_bytes(config)
     update_blob(manifest['config'], config_bytes)
     update_blob(layer, new_layer)
@@ -163,6 +165,7 @@ def build_image(source, destination, replacements, image_version, created):
         compressed = read_blob(outer, manifest['layers'][0])
         assert config['rootfs']['diff_ids'] == ['sha256:' + sha(gzip.decompress(compressed))]
         assert config['config']['Labels']['org.opencontainers.image.version'] == image_version
+        assert config['config']['Labels']['org.opencontainers.image.revision'] == source_commit
         with tarfile.open(fileobj=io.BytesIO(compressed), mode='r:gz') as built:
             for name, (payload, _) in replacements.items():
                 assert built.extractfile(name).read() == payload, name
@@ -177,12 +180,14 @@ def build_image(source, destination, replacements, image_version, created):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', type=Path)
-    parser.add_argument('--telegram-ip', required=True, type=Path)
+    parser.add_argument('--telegram-ip', type=Path, default=PANEL / 'telegram-ip.mrs')
+    parser.add_argument('--public', action='store_true', help='include the release notes and GitHub installer')
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
 
-    image_version, panel_version = '0.5b', '0.5.0'
+    image_version = '0.5b'
+    panel_version = (ROOT / 'version/panel/VERSION').read_text(encoding='ascii').strip()
     created = datetime.now(timezone.utc).isoformat()
     source_commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
     panel = panel_files()
@@ -216,7 +221,7 @@ def main():
         name = f'universal-vpn-core-{arch}.tar'
         if sha((BASE / name).read_bytes()) != sums[name]:
             raise ValueError('Invalid base image checksum: ' + name)
-        verified[arch] = build_image(BASE / name, output / name, replacements, image_version, created)
+        verified[arch] = build_image(BASE / name, output / name, replacements, image_version, created, source_commit)
         print(arch, verified[arch]['sha256'], flush=True)
 
     for name in ROUTER_SCRIPTS:
@@ -239,9 +244,15 @@ def main():
                 raise ValueError('Expected one RouterOS uninstall policy section')
             script = script.replace(marker, marker + '\n' + cleanup)
         (output / name).write_text(script, encoding='utf-8', newline='\n')
+    if args.public:
+        docs = ROOT / 'version' / image_version / 'universal-vpn'
+        for path in (docs / 'README.md', docs / 'README.html', docs / 'CHANGELOG.md',
+                     ROOT / 'scripts/install-latest.rsc'):
+            (output / path.name).write_text(path.read_text(encoding='utf-8'), encoding='utf-8', newline='\n')
+
     metadata = {'version': image_version, 'panel_version': panel_version, 'source_commit': source_commit,
                 'created': created, 'base_version': '0.45b', 'architectures': verified,
-                'vpn_profiles': 0, 'subscriptions': 0, 'release': 'local'}
+                'vpn_profiles': 0, 'subscriptions': 0, 'release': image_version if args.public else 'local'}
     (output / 'BUILD-INFO.json').write_bytes(json_bytes(metadata))
     (output / 'SHA256SUMS').write_text(''.join(f'{sha(path.read_bytes())}  {path.name}\n'
                                              for path in sorted(output.iterdir())), encoding='ascii', newline='\n')
