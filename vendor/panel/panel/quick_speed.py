@@ -38,7 +38,7 @@ def scenario_config(settings, choices):
     if preset == "all":
         return {}, ["MATCH," + selected]
     if preset == "outside-ru" and not settings.get("outside_ru_geodata"):
-        return {}, [*outside_ru_suffix_rules("DIRECT"), "MATCH," + selected]
+        return {}, [*outside_ru_suffix_rules("TRANSIT"), "MATCH," + selected]
     providers, rules = {}, []
     items = service_rows(read_services()) if settings["services_enabled"] else []
     for row in items:
@@ -55,14 +55,14 @@ def scenario_config(settings, choices):
             target = "CHANNEL-" + target
         for provider in row.get("geo_sets", []):
             path, behavior, fmt = provider_file(provider)
-            if (target == "TRANSIT" and behavior != "ipcidr") or (target == "DIRECT" and behavior == "ipcidr"):
+            if target == "DIRECT" and behavior == "ipcidr":
                 continue
             providers[provider] = {"type": "file", "path": str(path), "behavior": behavior, "format": fmt}
             rules.append(f"RULE-SET,{provider},{target}" + (",no-resolve" if behavior == "ipcidr" else ""))
         for field, rule in (("domains", "DOMAIN-SUFFIX"), ("exact_domains", "DOMAIN"),
                             ("keyword_domains", "DOMAIN-KEYWORD"), ("regex_domains", "DOMAIN-REGEX"),
                             ("networks", "IP-CIDR")):
-            if (target == "TRANSIT" and field != "networks") or (target == "DIRECT" and field == "networks"):
+            if target == "DIRECT" and field == "networks":
                 continue
             for value in row.get(field, []):
                 rules.append(f"{rule},{value},{target}" + (",no-resolve" if field == "networks" else ""))

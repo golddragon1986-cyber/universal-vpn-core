@@ -59,7 +59,7 @@
         `Добавить ${number(routes.added)} · Изменить ${number(routes.updated)} · Удалить ${number(routes.removed)}`);
       if (dns.direct_sets?.length) {
         field("Режим DNS", "FakeIP");
-        field("Наборы DIRECT", dns.direct_sets.join(", "));
+        field("Правила без VPN", dns.direct_sets.join(", "));
       } else if (dns.real_suffixes.length) field("Правила RealIP", dns.real_suffixes.join(", ") + " · остальное FakeIP");
       else if (dns.mode === "real-ip") field("Имена для FakeIP в наборах", "0", "Используется RealIP");
       else field("Имена для FakeIP в наборах", "Около " + number(dns.fake_entries),

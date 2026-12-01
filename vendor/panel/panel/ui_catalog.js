@@ -1562,7 +1562,8 @@ window.uiCatalog = {
   "Без VPN через контейнер": "Via container without VPN",
   "Через RouterOS (DIRECT)": "Via RouterOS (DIRECT)",
   "Сети направляются через RouterOS": "Networks are routed by RouterOS",
-  "Транзит доступен только для правил с IP-адресами и сетями.": "Transit is available only for rules with IP addresses and networks.",
+  "Транзит всегда использует FakeIP для доменов.": "Transit always uses FakeIP for domains.",
+  "Правила без VPN": "Rules without VPN",
   "Политика DIRECT": "DIRECT policy",
   "По сценарию": "Set by scenario",
   "Для правила DIRECT укажите IPv4-сеть с маской от 1 до 32.": "Use an IPv4 network with a prefix length from 1 to 32 for a DIRECT rule."

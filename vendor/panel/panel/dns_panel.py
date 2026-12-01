@@ -77,10 +77,24 @@ def read_settings():
     return settings_from_template((ROOT / "default_config.yaml").read_text(encoding="utf-8"))
 
 
-def tunnel_mode():
+def real_ip_default():
     from routing_panel import read_settings as routing_settings, resolve_target
     if routing_settings().get("quick_scenario") == "outside-ru": return False
     return not read_settings()["fake_ip"] or resolve_target() == "TRANSIT"
+
+
+def tunnel_mode():
+    if not real_ip_default():
+        return False
+    from quick_scenarios import service_rows
+    from routing_panel import read_settings as routing_settings, resolve_target
+    from service_network_policy import has_domains
+    from service_routes_panel import read_services
+
+    return not routing_settings()["services_enabled"] or not any(
+        row.get("enabled", True) and resolve_target(row["target"]) == "TRANSIT" and has_domains(row)
+        for row in service_rows(read_services())
+    )
 
 
 def route_ports(values=None):
@@ -202,7 +216,7 @@ def apply_settings(text):
     section = re.sub(r"(?m)^(    ['\"]rule-set:RU-BLOCKED[^\n]*['\"]:\n)(?:      - [^\n]*\n)+",
                      lambda m: m[1] + '      - "tcp://127.0.0.1:1054"\n', section)
     from routing_panel import resolve_target
-    inherited_answer = "real-ip" if resolve_target() in {"DIRECT", "TRANSIT"} else "fake-ip"
+    inherited_answer = "real-ip" if real_ip_default() or resolve_target() == "DIRECT" else "fake-ip"
     section = re.sub(r"(?m)^(    - RULE-SET,RU-BLOCKED(?:-LOCAL)?,)(?:fake-ip|real-ip)$",lambda m:m[1]+inherited_answer,section)
     text = text[:original.start()] + section + text[original.end():]
     text = re.sub(r"(?m)^(  enhanced-mode:)\s*[^\n]+", lambda m: m[1] + (" redir-host" if tunnel_mode() else " fake-ip"), text)

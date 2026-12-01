@@ -102,6 +102,8 @@ dns_policies = []
 
 from quick_scenarios import service_rows
 from service_network_policy import dns_answer
+from dns_panel import real_ip_default
+use_real_ip_by_default = real_ip_default()
 for service_index, service in enumerate(service_rows(services)):
     if not isinstance(service, dict):
         raise SystemExit("ERROR: invalid service entry")
@@ -133,10 +135,10 @@ for service_index, service in enumerate(service_rows(services)):
     actual_target = group_names.get(target, target)
     from routing_panel import resolve_target
     policy_target = resolve_target(actual_target)
-    answer = dns_answer(service, policy_target)
-    dns_only = actual_target == "TRANSIT" or (actual_target == "DIRECT" and answer == "real-ip")
-    if actual_target in {"DIRECT", "TRANSIT"}:
-        policy_target = "DIRECT"  # Legacy TRANSIT domain rules keep their real-IP DNS behavior.
+    answer = dns_answer(service, policy_target, real_ip_default=use_real_ip_by_default)
+    dns_only = actual_target == "DIRECT" and answer == "real-ip"
+    if policy_target == "TRANSIT":
+        policy_target = "DIRECT"
     service_domains = []
     service_providers = []
     for provider in geo_sets:

@@ -1,4 +1,4 @@
-"""Verify that DIRECT destinations bypass Mihomo and TRANSIT remains an IP rule."""
+"""Verify DIRECT bypass and TRANSIT routing for domains and networks."""
 import ipaddress
 import sys
 import tempfile
@@ -59,13 +59,13 @@ class DirectTransitTests(unittest.TestCase):
             self.assertIn(',TRANSIT,no-resolve', result)
             self.assertNotIn(',DIRECT,no-resolve', result)
 
-    def test_transit_rejects_mixed_and_domain_only_rules(self):
+    def test_transit_accepts_network_domain_and_mixed_rules(self):
         item = {'target': 'TRANSIT', 'networks': ['9.20.0.0/24']}
         service_network_policy.require_rule_target(item, 'LOADBALANCE')
-        with self.assertRaisesRegex(ValueError, 'Транзит'):
-            service_network_policy.require_rule_target({**item, 'domains': ['example.net']}, 'LOADBALANCE')
-        with self.assertRaisesRegex(ValueError, 'Транзит'):
-            service_network_policy.require_rule_target({'target': 'TRANSIT', 'domains': ['example.net']}, 'LOADBALANCE')
+        service_network_policy.require_rule_target({**item, 'domains': ['example.net']}, 'LOADBALANCE')
+        domain = {'target': 'TRANSIT', 'domains': ['example.net']}
+        service_network_policy.require_rule_target(domain, 'LOADBALANCE')
+        self.assertFalse(service_network_policy.needs_capture(domain))
 
     def test_direct_is_bounded_even_when_ingress_export_is_disabled(self):
         networks = [str(ipaddress.IPv4Address(0x09140000 + i)) + '/32' for i in range(1000)]

@@ -4,7 +4,7 @@ import re
 
 BLOCKED = {"blocked-from-ru": "domain", "blocked-for-ru": "domain", "telegram-ip": "ipcidr"}
 PRESETS = {"all", "blocked", "outside-ru", "custom"}
-OUTSIDE_RU_DIRECT_SUFFIXES = (
+OUTSIDE_RU_TRANSIT_SUFFIXES = (
     "ru", "su", "рф", "рус", "москва", "дети", "онлайн", "сайт", "ком", "орг",
 )
 OUTSIDE_RU_SOURCES = (
@@ -102,8 +102,7 @@ def prepare_outside_ru(report):
             raise ValueError(f"Источник GeoDAT «{name}» должен иметь тип {behavior}")
         local_file = row.get("file")
         refresh = not local_file or not (geo.ROOT / local_file).is_file()
-        target = "TRANSIT" if behavior == "ipcidr" else "DIRECT"
-        selected.append((name, sid, category, target, behavior, refresh))
+        selected.append((name, sid, category, "TRANSIT", behavior, refresh))
     prepare_geo_rules(selected, report, preset="outside-ru")
 
 
@@ -144,8 +143,7 @@ def prepare_geo_rules(selected, report, *, preset=None):
             if preset:
                 item["quick_scenario"] = preset
                 item["routeros_export"] = False
-                if behavior == "domain":
-                    item["dns_answer"] = "fake-ip"
+                item.pop("dns_answer", None)
         report("Сохранение правил в черновик")
         service.write_services(items)
     except Exception:
@@ -170,7 +168,7 @@ def service_rows(items):
 def outside_ru_suffix_rules(action):
     return [
         f"DOMAIN-SUFFIX,{suffix.encode('idna').decode('ascii')},{action}"
-        for suffix in OUTSIDE_RU_DIRECT_SUFFIXES
+        for suffix in OUTSIDE_RU_TRANSIT_SUFFIXES
     ]
 
 
@@ -182,8 +180,8 @@ def compose(text, settings):
         rules = ["MATCH,SELECTOR"]
         dns = []
     elif scenario == "outside-ru" and not settings.get("outside_ru_geodata"):
-        rules = [*outside_ru_suffix_rules("DIRECT"), "MATCH,SELECTOR"]
-        dns = [*outside_ru_suffix_rules("real-ip"), "MATCH,fake-ip"]
+        rules = [*outside_ru_suffix_rules("TRANSIT"), "MATCH,SELECTOR"]
+        dns = ["MATCH,fake-ip"]
     elif scenario in {"blocked", "outside-ru"}:
         rules, dns = (["MATCH,DIRECT"], ["MATCH,real-ip"]) if scenario == "blocked" else (
             ["MATCH,SELECTOR"], ["MATCH,fake-ip"])

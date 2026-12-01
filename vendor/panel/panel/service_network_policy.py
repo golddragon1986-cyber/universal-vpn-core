@@ -10,7 +10,6 @@ ROUTEROS_RULE_LIMIT = 1000
 NON_VPN_TARGETS = {"DIRECT", "TRANSIT", "PASS", "REJECT", "BLOCK", ""}
 VPN_ONLY_MESSAGE = "Правило содержит более 1000 IPv4-сетей. Выберите VPN или балансировщик."
 EXPORT_LIMIT_MESSAGE = "В RouterOS можно добавить от 1 до 999 IPv4-сетей из одного правила."
-TRANSIT_IP_MESSAGE = "Транзит доступен только для правил с IP-адресами и сетями."
 
 
 def network_count(values):
@@ -67,19 +66,21 @@ def has_domains(item):
     )
 
 
-def dns_answer(item, target):
+def dns_answer(item, target, *, real_ip_default=False):
+    if target == "TRANSIT":
+        return "fake-ip"
+    if real_ip_default or target == "REJECT":
+        return "real-ip"
     answer = item.get("dns_answer")
-    if answer in {"fake-ip", "real-ip"} and target not in {"REJECT", "TRANSIT"}:
+    if answer in {"fake-ip", "real-ip"}:
         return answer
-    return "real-ip" if target in {"DIRECT", "TRANSIT", "REJECT"} else "fake-ip"
+    return "real-ip" if target == "DIRECT" else "fake-ip"
 
 
 def require_rule_target(item, main_proxy):
     target = item.get("target", "SELECTOR")
     if target == "DIRECT" and rule_network_count(item) >= ROUTEROS_RULE_LIMIT:
         raise ValueError(EXPORT_LIMIT_MESSAGE)
-    if target == "TRANSIT" and (has_domains(item) or not has_networks(item)):
-        raise ValueError(TRANSIT_IP_MESSAGE)
     require_vpn_target(item, main_proxy)
 
 
