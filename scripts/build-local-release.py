@@ -81,12 +81,28 @@ def clean_seed(telegram):
                  for member in archive if member.isfile()}
     sources_path = 'default-state/geodata/sources.json'
     sources = json.loads(files[sources_path])
+
+    def store_mrs(source_id, payload):
+        digest = sha(payload)
+        name = f'{source_id}-{digest}.mrs'
+        sources[source_id].update(file=name, size=len(payload), sha256=digest)
+        files[f'default-state/geodata/{name}'] = payload
+
+    rule_files = 'default-state/geodata-services/'
+    for rule in json.loads(files['default-services.json']):
+        references, providers = rule.get('geo_sources', []), rule.get('geo_sets', [])
+        if len(references) == len(providers) == 1 and references[0].get('whole_file'):
+            source_id = references[0]['id']
+            store_mrs(source_id, files[rule_files + providers[0] + '.mrs'])
+
+    files = {name: payload for name, payload in files.items() if not name.startswith(rule_files)}
+    files.pop('default-state/service-routes.json', None)
+    files['default-services.json'] = (PANEL / 'default-services.json').read_bytes()
+
     key = hashlib.sha256(b'uvpnc-builtin-telegram-ip').hexdigest()[:32]
-    name = f'{key}-{sha(telegram)}.mrs'
-    sources[key] = {'name': 'telegram-ip', 'file': name, 'kind': 'mrs', 'behavior': 'ipcidr',
-                    'size': len(telegram), 'sha256': sha(telegram)}
+    sources[key] = {'name': 'telegram-ip', 'kind': 'mrs', 'behavior': 'ipcidr', 'url': ''}
+    store_mrs(key, telegram)
     files[sources_path] = json_bytes(sources)
-    files[f'default-state/geodata/{name}'] = telegram
     return files
 
 
@@ -109,7 +125,8 @@ def build_image(source, destination, replacements, image_version, created):
          tarfile.open(fileobj=raw, mode='w', format=tarfile.GNU_FORMAT) as updated:
         for member in original:
             name = member.name
-            if name in replacements or (member.isfile() and name.startswith(PREFIX + 'panel/')):
+            if name in replacements or (member.isfile() and name.startswith(
+                    (PREFIX + 'panel/', PREFIX + 'default-state/'))):
                 continue
             if member.isfile():
                 with original.extractfile(member) as content:
@@ -149,6 +166,9 @@ def build_image(source, destination, replacements, image_version, created):
         with tarfile.open(fileobj=io.BytesIO(compressed), mode='r:gz') as built:
             for name, (payload, _) in replacements.items():
                 assert built.extractfile(name).read() == payload, name
+            assert json.load(built.extractfile(PREFIX + 'default-services.json')) == []
+            assert not any(name.startswith(PREFIX + 'default-state/geodata-services/') and built.getmember(name).isfile()
+                           for name in built.getnames())
             assert not any(name.startswith('etc/mihomo/') and built.getmember(name).isfile() for name in built.getnames())
     return {'size': destination.stat().st_size, 'sha256': sha(destination.read_bytes()),
             'platform': verified['platform']}
