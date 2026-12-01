@@ -112,16 +112,16 @@ body .unified-main input[type=file]::file-selector-button{
  margin-right:12px;padding:5px 10px;border:1px solid var(--ui-border);border-radius:6px;background:var(--ui-button);color:var(--ui-text);font:inherit;cursor:pointer;
 }
 body .unified-main .ui-table-scroll{width:100%;overflow-x:auto;box-sizing:border-box}
-body .unified-main .configured-services{width:100%;min-width:0;table-layout:fixed}
+body .unified-main .configured-services{width:100%;min-width:930px;table-layout:fixed}
 body .unified-main .configured-services :is(th,td){box-sizing:border-box;min-width:0;padding:10px 6px!important;overflow-wrap:anywhere}
-body .unified-main .configured-services th:nth-child(1){width:8%}
-body .unified-main .configured-services th:nth-child(2){width:12%}
-body .unified-main .configured-services th:nth-child(3){width:7%}
-body .unified-main .configured-services th:nth-child(4){width:21%}
-body .unified-main .configured-services th:nth-child(5){width:9%}
-body .unified-main .configured-services th:nth-child(6){width:13%}
-body .unified-main .configured-services th:nth-child(7){width:30%}
-body .unified-main .configured-services .rule-routeros-export{min-width:0;white-space:nowrap}
+body .unified-main .configured-services th:nth-child(1){width:104px}
+body .unified-main .configured-services th:nth-child(3){width:68px}
+body .unified-main .configured-services th:nth-child(4){width:224px}
+body .unified-main .configured-services th:nth-child(5){width:88px}
+body .unified-main .configured-services th:nth-child(6){width:124px}
+body .unified-main .configured-services th:nth-child(7){width:256px}
+body .unified-main .configured-services .rule-order{white-space:nowrap}
+body .unified-main .configured-services .rule-routeros-export{box-sizing:border-box;width:100%;min-width:0;white-space:nowrap}
 body .unified-main .configured-services .rule-routeros-export[aria-pressed=true]{color:var(--ui-green,#65df8d);font-weight:700}
 body[data-page=services] .unified-main .panel .configured-services .service-route-form>select{width:100%;min-width:0!important;max-width:100%}
 body .unified-main .configured-services .service-row-actions{gap:4px!important;flex-wrap:nowrap;min-width:0}
