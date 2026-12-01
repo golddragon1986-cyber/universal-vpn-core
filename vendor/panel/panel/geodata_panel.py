@@ -7,6 +7,7 @@ import json
 import io
 import os
 import secrets
+import socket
 import ssl
 import subprocess
 import tempfile
@@ -20,6 +21,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urljoin, urlsplit
 
 from durable_io import sync_dir, write
+from geodata_transport import connection_for, routes, validate
 from vpn_subscriptions import fetch_subscription_response, subscription_target
 from storage_space import require
 
@@ -59,13 +61,13 @@ def source_url(value):
     return url
 
 
-def download(url, progress=None):
+def download(url, progress=None, *, connect=socket.create_connection):
     context = ssl.create_default_context()
     for _ in range(6):
         try:
             target, port, addresses = subscription_target(url)
             status, location, data, *_subscription_metadata = fetch_subscription_response(
-                target, port, addresses, {"User-Agent": "UvpnC/GeoDAT"}, context, progress=progress)
+                target, port, addresses, {"User-Agent": "UvpnC/GeoDAT"}, context, progress=progress, connect=connect)
         except ValueError:
             raise ValueError("Не удалось загрузить файл по публичному HTTPS-адресу.") from None
         if status == 200:
@@ -209,17 +211,23 @@ def upload_dat(items, sid, name, source):
     return 'Локальная база GeoDAT добавлена.'
 
 
-def handle(form, progress=None, *, expected_behavior=None):
+def handle(form, progress=None, *, expected_behavior=None, vpn_route=None):
     if not secrets.compare_digest(form.get("token", ""), TOKEN):
         raise ValueError("Обновите вкладку GeoDAT и повторите действие.")
     operation = form.get("operation")
     if form.get("id") == "catalog-index":
         from geodata_catalog import manage_index
-        return manage_index(operation)
+        return manage_index(operation, form.get("route", "DIRECT"))
     with LOCK:
         items = entries()
         sid = form.get("id")
         old = items.get(sid)
+        if operation == "set_route":
+            if not old or not old.get("url"):
+                raise ValueError("У источника нет адреса для обновления.")
+            old["route"] = validate(form.get("route", "DIRECT"))
+            save_entries(items)
+            return "Маршрут загрузки GeoDAT сохранён."
         if operation == "remove":
             if old is None:
                 raise ValueError("Источник уже удалён.")
@@ -235,6 +243,7 @@ def handle(form, progress=None, *, expected_behavior=None):
                 raise ValueError("Укажите название источника.")
             url = source_url(form.get("url", ""))
             items[secrets.token_hex(16)] = {"name": name, "kind": "mrs" if is_mrs_url(url) else "geodat", "url": url,
+                                           "route": validate(form.get("route", "DIRECT")),
                                            "updated": timestamp()}
             save_entries(items)
             return "Ссылка на источник GeoDAT сохранена."
@@ -247,7 +256,9 @@ def handle(form, progress=None, *, expected_behavior=None):
                 (ROOT / previous).unlink(missing_ok=True)
                 sync_dir(ROOT)
             return "Локальный файл удалён. Ссылка сохранена."
-        if (old and old.get("kind") == "geodat" and operation == "refresh"
+        stored_route = old.get("route", "DIRECT") if old else "DIRECT"
+        route = vpn_route or stored_route
+        if (old and old.get("url") and old.get("kind") == "geodat" and operation == "refresh"
                 and (expected_behavior is not None or not is_mrs_url(old["url"]))):
             previous = old.get("file")
             from geodata_search import save_database
@@ -255,7 +266,8 @@ def handle(form, progress=None, *, expected_behavior=None):
             def report_download(received):
                 if progress is not None:
                     progress("Загружено " + format(received / 1048576, ".1f") + " МиБ")
-            kind, size = save_database(old["url"], ROOT / filename, progress=report_download)
+            with connection_for(route, vpn_required=vpn_route is not None) as connect:
+                kind, size = save_database(old["url"], ROOT / filename, progress=report_download, connect=connect)
             if expected_behavior is not None and kind != expected_behavior:
                 (ROOT / filename).unlink()
                 raise ValueError("Источник должен содержать доменную базу GeoSite.")
@@ -287,7 +299,11 @@ def handle(form, progress=None, *, expected_behavior=None):
         if url:require(ROOT,MAX_FILE,'Обновление MRS')
         def report_download(received):
             progress("Загружено " + format(received / 1048576, ".1f") + " МиБ")
-        data = download(url, report_download if progress else None) if url else form.get("file", b"")
+        if url:
+            with connection_for(route, vpn_required=vpn_route is not None) as connect:
+                data = download(url, report_download if progress else None, connect=connect)
+        else:
+            data = form.get("file", b"")
         ROOT.mkdir(mode=0o700, exist_ok=True)
         if operation=='upload':
             source=io.BytesIO(data) if isinstance(data,bytes) else data
@@ -304,7 +320,7 @@ def handle(form, progress=None, *, expected_behavior=None):
         require(ROOT,len(data),'Сохранение MRS')
         write(ROOT / filename, data)
         items[sid] = {"name": name, "kind": "mrs", "behavior": behavior, "url": url, "file": filename,
-                      "size": len(data), "updated": timestamp()}
+                      "size": len(data), "updated": timestamp(), "route": stored_route}
         try:
             save_entries(items)
         except OSError:
@@ -320,6 +336,27 @@ def handle(form, progress=None, *, expected_behavior=None):
 def render(message=""):
     escape = html.escape
     token = f'<input type="hidden" name="token" value="{TOKEN}">'
+    from vpn_balancers import labels
+
+    choices = {"DIRECT": _ui("Напрямую (DIRECT)"), "SELECTOR": _ui("Основной маршрут")}
+    try:
+        balancers = labels()
+        choices.update((route, balancers.get(route, route.removeprefix("CHANNEL-"))) for route in routes())
+    except (OSError, ValueError, RuntimeError):
+        pass
+
+    def route_select(selected, name="", *, save=False):
+        options = dict(choices)
+        if selected not in options:
+            options[selected] = _ui("Недоступно") + " · " + selected
+        items = "".join(
+            f'<option value="{escape(route)}"{" selected" if route == selected else ""}>{escape(label)}</option>'
+            for route, label in options.items()
+        )
+        label = _ui("Маршрут загрузки") + (" · " + name if name else "")
+        submit = ' onchange="this.form.requestSubmit()"' if save else ""
+        return f'<select name="route" aria-label="{escape(label)}"{submit}>{items}</select>'
+
     fields = _ui('<input name="name" aria-label="Название" placeholder="Название" maxlength="100" required>')
     file_field = (_ui('<span class="geodata-file"><input type="file" name="file" aria-label="Выберите файл .mrs или .dat" accept=".mrs,.dat" required><span class="geodata-file-button" aria-hidden="true">Выберите .mrs / .dat</span><span class="geodata-file-name" aria-live="polite"></span></span>'))
     forms = []
@@ -330,8 +367,9 @@ def render(message=""):
         forms.append(f'<details class="panel-spoiler"><summary>{title}</summary>'
                      f'<form class="geodata-form" method="post" action="/api/geodata"{encoding}>{token}'
                      f'<input type="hidden" name="operation" value="{op}">{fields}{field}'
+                     + (route_select("DIRECT") if op == "register" else "") +
                      f'<button type="submit">{submit}</button></form></details>')
-    from geodata_catalog import INDEX, INDEX_DISABLED, INDEX_URL
+    from geodata_catalog import INDEX, INDEX_DISABLED, INDEX_URL, index_route
     try:
         index_stat = INDEX.stat()
     except FileNotFoundError:
@@ -340,14 +378,16 @@ def render(message=""):
         "kind": "catalog",
         "name": _ui("Поисковый индекс MetaCubeX"),
         "url": INDEX_URL,
+        "route": index_route(),
         "file": INDEX.name if index_stat else "",
         "size": index_stat.st_size if index_stat else 0,
         "updated": datetime.fromtimestamp(index_stat.st_mtime, timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if index_stat else "—",
     }
     rows = []
     for sid, item in [("catalog-index", index), *entries().items()]:
-        geodat = item.get("kind") == "geodat" and not is_mrs_url(item["url"])
-        source = item["url"] or _ui('Локальный файл')
+        url = item.get("url") or ""
+        geodat = item.get("kind") == "geodat" and not is_mrs_url(url)
+        source = url or _ui('Локальный файл')
         behavior = item.get("behavior")
         suffix = {"domain": ":domain", "ipcidr": ":ip"}.get(behavior, "")
         kind = ("GeoDAT" if geodat else "MRS") + suffix
@@ -366,8 +406,8 @@ def render(message=""):
                     f'<button type="submit"{button_class}>{label}</button></form>')
         refresh_label = _ui('Скачать') if not item.get("file") else _ui('Обновить')
         actions = (f'<button class="geodata-refresh-placeholder" type="button" disabled>{_ui("Обновить")}</button>'
-                   if item["url"] and not item.get("file") else "")
-        if item["url"]:
+                   if url and not item.get("file") else "")
+        if url:
             actions += button("refresh", refresh_label)
         if item.get("file") and item.get('url'):
             actions += button("delete_file", _ui('Удалить файл'), _ui('onsubmit="return confirm(\'Удалить локальную копию базы?\')" '))
@@ -376,16 +416,24 @@ def render(message=""):
             actions += button("enable" if disabled else "disable", _ui("Включить" if disabled else "Отключить"))
         else:
             actions += button("remove", _ui('Удалить'), _ui('onsubmit="return confirm(\'Удалить этот источник?\')" '))
+        route_form = "—"
+        if url:
+            route_form = (f'<form class="geodata-route-form" method="post" action="/api/geodata">{token}'
+                          f'<input type="hidden" name="operation" value="set_route">'
+                          f'<input type="hidden" name="id" value="{escape(sid)}">'
+                          f'{route_select(item.get("route", "DIRECT"), item["name"], save=True)}</form>')
         rows.append(f'<tr><td title="{escape(source)}"><strong>{escape(item["name"])}</strong></td>'
                     f'<td>{kind}</td><td>{size}</td>'
-                    f'<td>{escape(item.get("updated") or "—")}</td><td class="geodata-actions"><div class="geodata-action-grid">{actions}</div></td></tr>')
+                    f'<td>{escape(item.get("updated") or "—")}</td><td>{route_form}</td>'
+                    f'<td class="geodata-actions"><div class="geodata-action-grid">{actions}</div></td></tr>')
     status = f'<p class="msg" role="status">{escape(message)}</p>' if message else ""
-    listing = (_ui('<table class="geodata-sources-table"><thead><tr><th>Название</th><th>Тип</th><th>Размер</th><th>Добавлен / обновлён</th><th>Управление</th></tr></thead><tbody>') + "".join(rows) + '</tbody></table>') if rows else _ui('<p>Источники ещё не добавлены.</p>')
+    listing = (_ui('<table class="geodata-sources-table"><thead><tr><th>Название</th><th>Тип</th><th>Размер</th><th>Добавлен / обновлён</th><th>Маршрут загрузки</th><th>Управление</th></tr></thead><tbody>') + "".join(rows) + '</tbody></table>') if rows else _ui('<p>Источники ещё не добавлены.</p>')
     return ('<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>GeoDAT</title></head><body>'
             + status + "".join('<div class="panel">' + form + '</div>' for form in forms)
             + _ui('<div class="panel"><h2>Источники GeoDAT</h2>') + listing + '</div>'
             '<style>.geodata-form{display:grid;grid-template-columns:minmax(0,220px) minmax(0,360px) max-content;'
             'gap:10px;align-items:center;margin-top:12px}'
+            '.geodata-form:has(select){grid-template-columns:minmax(0,190px) minmax(0,1fr) minmax(0,180px) max-content}'
             'body .unified-main .geodata-form>input:not([type=hidden]){width:100%;min-width:0;margin:0;height:40px}'
             'body .unified-main .geodata-form>button{margin:0;height:40px;justify-self:start}'
             '.geodata-form>input:focus::placeholder{color:transparent}'
@@ -396,13 +444,15 @@ def render(message=""):
             '.geodata-file:hover .geodata-file-button{background:var(--ui-button-hover)}'
             '.geodata-file:focus-within .geodata-file-button{outline:2px solid var(--ui-primary);outline-offset:2px}'
             '.geodata-file-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ui-muted)}'
-            'body .unified-main .geodata-sources-table{width:100%;min-width:0;table-layout:fixed}'
+            'body .unified-main .geodata-sources-table{width:100%;min-width:940px;table-layout:fixed}'
             'body .unified-main .geodata-sources-table :is(th,td){padding:10px 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}'
-            'body .unified-main .geodata-sources-table th:nth-child(1){width:25%}'
-            'body .unified-main .geodata-sources-table th:nth-child(2){width:15%}'
-            'body .unified-main .geodata-sources-table th:nth-child(3){width:8%}'
-            'body .unified-main .geodata-sources-table th:nth-child(4){width:19%}'
-            'body .unified-main .geodata-sources-table th:last-child{width:310px}'
+            'body .unified-main .geodata-sources-table th:nth-child(2){width:115px}'
+            'body .unified-main .geodata-sources-table th:nth-child(3){width:82px}'
+            'body .unified-main .geodata-sources-table th:nth-child(4){width:152px}'
+            'body .unified-main .geodata-sources-table th:nth-child(5){width:166px}'
+            'body .unified-main .geodata-sources-table th:last-child{width:316px}'
+            'body .unified-main .geodata-route-form{margin:0}'
+            'body .unified-main :is(.geodata-form,.geodata-route-form) select{width:100%;min-width:0;margin:0}'
             'body .unified-main .geodata-action-grid{display:grid;grid-template-columns:90px 112px 90px;gap:5px;align-items:center}'
             'body .unified-main .geodata-action-grid form{display:block;margin:0;min-width:0}'
             'body .unified-main .geodata-action-grid :is(.geodata-action-download,.geodata-action-delete_file){grid-column:2}'
@@ -410,7 +460,7 @@ def render(message=""):
             'body .unified-main .geodata-action-grid button{box-sizing:border-box;width:100%;height:40px;margin:0;padding:8px 5px;white-space:nowrap;text-align:center}'
             'body .unified-main .geodata-action-enable button{background:#16803c;border-color:#16803c;color:#fff;font-weight:700}'
             'body .unified-main .geodata-action-disable button{background:#c62828;border-color:#c62828;color:#fff;font-weight:700}'
-            '@media(max-width:700px){.geodata-form{grid-template-columns:minmax(0,1fr)}}</style>'
+            '@media(max-width:700px){.geodata-form,.geodata-form:has(select){grid-template-columns:minmax(0,1fr)}}</style>'
             '<script>document.querySelectorAll(".geodata-file").forEach(field=>{'
             'const input=field.querySelector("input"),name=field.querySelector(".geodata-file-name");'
             'const update=()=>{name.textContent=input.files[0]?.name||"";name.title=name.textContent;};'

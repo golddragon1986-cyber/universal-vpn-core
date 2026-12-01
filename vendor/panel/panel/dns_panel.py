@@ -343,8 +343,9 @@ def read_socks_address(sock):
     return host, struct.unpack('!H', receive(sock, 2))[0]
 
 
-def route_socket(address, port, *, udp=False, route="SELECTOR", timeout=5):
-    sock = socket.create_connection(('127.0.0.1', route_ports()[route]), timeout=timeout)
+def route_socket(address, port, *, udp=False, route="SELECTOR", timeout=5, listener_port=None):
+    proxy_port = route_ports()[route] if listener_port is None else listener_port
+    sock = socket.create_connection(('127.0.0.1', proxy_port), timeout=timeout)
     try:
         sock.sendall(b'\x05\x01\x00')
         if receive(sock, 2) != b'\x05\x00':

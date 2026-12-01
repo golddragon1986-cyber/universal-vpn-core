@@ -30,12 +30,24 @@ INDEX_TTL = 7 * 86400
 SLUG_RE = re.compile(r"[A-Za-z0-9._!@-]{1,128}")
 INDEX_LOCK = threading.Lock()
 INDEX_DISABLED = ROOT / "geodata-search.disabled"
+INDEX_ROUTE = ROOT / "geodata-search-route"
 
 
-def manage_index(operation):
+def index_route():
+    try:
+        return INDEX_ROUTE.read_text(encoding="utf-8").strip() or "DIRECT"
+    except FileNotFoundError:
+        return "DIRECT"
+
+
+def manage_index(operation, route="DIRECT"):
     from durable_io import write
+    from geodata_transport import validate
 
     with INDEX_LOCK:
+        if operation == "set_route":
+            write(INDEX_ROUTE, validate(route).encode("utf-8"))
+            return "Маршрут загрузки GeoDAT сохранён."
         if operation == "refresh":
             _ensure_index(force=True)
             return "Поисковый индекс GeoDAT обновлён."
@@ -52,9 +64,17 @@ def manage_index(operation):
 
 
 def _download(url, limit, *, timeout=25):
-    request = urllib.request.Request(url, headers={"User-Agent": "UvpnC/GeoDAT-Catalog"})
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        data = response.read(limit + 1)
+    route = index_route()
+    if route == "DIRECT":
+        request = urllib.request.Request(url, headers={"User-Agent": "UvpnC/GeoDAT-Catalog"})
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            data = response.read(limit + 1)
+    else:
+        from geodata_search import read_url
+        from geodata_transport import connection_for
+
+        with connection_for(route) as connect:
+            data = read_url(url, lambda stream: stream.read(limit + 1), timeout=timeout, connect=connect)
     if len(data) > limit:
         raise ValueError("Ответ каталога превышает допустимый размер.")
     return data

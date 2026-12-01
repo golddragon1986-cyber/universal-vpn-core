@@ -82,10 +82,11 @@ def subscription_target(url):
     return target, port, addresses
 
 
-def fetch_subscription_response(target, port, addresses, headers, context, *, progress=None):
+def fetch_subscription_response(target, port, addresses, headers, context, *, progress=None,
+                                connect=socket.create_connection):
     class PinnedHTTPS(http.client.HTTPSConnection):
         def connect(self):
-            raw = socket.create_connection(addresses[0][4][:2], self.timeout)
+            raw = connect(addresses[0][4][:2], self.timeout)
             try:
                 self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
             except Exception:

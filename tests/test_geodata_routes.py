@@ -1,0 +1,73 @@
+"""Verify that GeoDAT loading uses the configured or scenario-specific route."""
+
+import socket
+import sys
+import tempfile
+import types
+import unittest
+from contextlib import nullcontext
+from pathlib import Path
+from unittest.mock import patch
+
+
+PANEL = Path(__file__).resolve().parents[1] / "vendor" / "panel" / "panel"
+sys.path.insert(0, str(PANEL))
+import geodata_panel
+import geodata_search
+import geodata_transport
+import quick_speed
+
+
+class GeoDataRoutesTests(unittest.TestCase):
+    def test_direct_is_default_and_vpn_only_uses_concrete_main_route(self):
+        routing = types.SimpleNamespace(resolve_target=lambda route: "LOADBALANCE" if route == "SELECTOR" else route)
+        speed = types.SimpleNamespace(listener=lambda route, **kwargs: nullcontext(18080))
+        dns = types.SimpleNamespace(route_socket=lambda *args, **kwargs: ((args, kwargs), None))
+        with patch.dict(sys.modules, routing_panel=routing, quick_speed=speed, dns_panel=dns), \
+                patch.object(geodata_transport, "routes", return_value=["LOADBALANCE"]):
+            with geodata_transport.connection_for() as connect:
+                self.assertIs(connect, socket.create_connection)
+            with geodata_transport.connection_for("SELECTOR", vpn_required=True) as connect:
+                self.assertEqual(connect(("1.1.1.1", 443), 12),
+                                 (("1.1.1.1", 443), {"listener_port": 18080, "timeout": 12}))
+            with self.assertRaises(ValueError), geodata_transport.connection_for("DIRECT", vpn_required=True):
+                self.fail("A VPN-only load must reject DIRECT")
+
+    def test_refresh_override_keeps_source_preference(self):
+        source = {"name": "example", "url": "https://example.com/rules.mrs",
+                  "kind": "mrs", "behavior": "domain", "route": "DIRECT"}
+        items = {"source_id": source}
+        dial = object()
+        with tempfile.TemporaryDirectory() as work, \
+                patch.object(geodata_panel, "ROOT", Path(work)), \
+                patch.object(geodata_panel, "entries", return_value=items), \
+                patch.object(geodata_panel, "require"), \
+                patch.object(geodata_panel, "detect_behavior", return_value="domain"), \
+                patch.object(geodata_panel, "save_entries"), \
+                patch.object(geodata_panel, "write"), \
+                patch.object(geodata_panel, "connection_for", return_value=nullcontext(dial)) as transport, \
+                patch.object(geodata_panel, "download", return_value=b"mrs") as download:
+            geodata_panel.handle({"operation": "refresh", "token": geodata_panel.TOKEN, "id": "source_id"},
+                                 vpn_route="SELECTOR")
+        transport.assert_called_once_with("SELECTOR", vpn_required=True)
+        download.assert_called_once_with(source["url"], None, connect=dial)
+        self.assertEqual(items["source_id"]["route"], "DIRECT")
+
+    def test_remote_reads_keep_the_same_route_after_range_fallback(self):
+        source = {"url": "https://example.com/geosite.dat", "route": "CHANNEL-test"}
+        dial = object()
+        reader = object()
+        with patch.object(geodata_search, "connection_for", return_value=nullcontext(dial)) as transport, \
+                patch.object(geodata_search, "read_url_parallel", return_value=None) as ranged, \
+                patch.object(geodata_search, "read_url", return_value="result") as read:
+            self.assertEqual(geodata_search.read_source(source, reader), "result")
+        transport.assert_called_once_with("CHANNEL-test")
+        ranged.assert_called_once_with(source["url"], reader, connect=dial)
+        read.assert_called_once_with(source["url"], reader, connect=dial)
+
+    def test_vpn_only_removes_direct_failover_from_generated_groups(self):
+        section = ('proxy-groups:\n  - name: LOADBALANCE\n    proxies:\n      - DIRECT\n'
+                   '  - {"name": "Pool", "proxies": ["CHANNEL-test", "DIRECT"]}')
+        result = quick_speed.vpn_group_config(section)
+        self.assertIn("      - REJECT", result)
+        self.assertIn('"proxies": ["CHANNEL-test", "REJECT"]', result)

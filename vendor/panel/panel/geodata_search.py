@@ -18,6 +18,7 @@ from urllib.parse import urljoin
 
 from geodata_domains import fields, normalize_domain, read_bytes, read_varint
 from geodata_panel import entries
+from geodata_transport import connection_for
 from vpn_subscriptions import subscription_target
 
 
@@ -52,16 +53,17 @@ class LimitedStream:
 
 
 class PinnedHTTPS(http.client.HTTPSConnection):
-    def __init__(self, host, port, address, context):
+    def __init__(self, host, port, address, context, connect=socket.create_connection):
         super().__init__(host, port, timeout=12, context=context)
         self.address = address
+        self.dial = connect
 
     def connect(self):
-        with socket.create_connection(self.address, self.timeout) as raw:
+        with self.dial(self.address, self.timeout) as raw:
             self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
 
 
-def read_url(url, reader, *, storage=None, timeout=180):
+def read_url(url, reader, *, storage=None, timeout=180, connect=socket.create_connection):
     context = ssl.create_default_context()
     deadline = time.monotonic() + timeout
     for _ in range(6):
@@ -69,7 +71,7 @@ def read_url(url, reader, *, storage=None, timeout=180):
             target, port, addresses = subscription_target(url)
         except ValueError:
             raise ValueError("Источник должен иметь публичный HTTPS-адрес.") from None
-        conn = PinnedHTTPS(target.hostname, port, addresses[0][4][:2], context)
+        conn = PinnedHTTPS(target.hostname, port, addresses[0][4][:2], context, connect)
         try:
             path = target.path or "/"
             if target.query:
@@ -100,13 +102,13 @@ def search_url(url, query):
     return read_url(url, lambda stream: scan(stream, query))
 
 
-def _https_request(url, method, headers):
+def _https_request(url, method, headers, connect):
     """Make one pinned HTTPS request using the same public-host checks as subscriptions."""
     try:
         target, port, addresses = subscription_target(url)
     except ValueError:
         raise ValueError("Источник должен иметь публичный HTTPS-адрес.") from None
-    conn = PinnedHTTPS(target.hostname, port, addresses[0][4][:2], ssl.create_default_context())
+    conn = PinnedHTTPS(target.hostname, port, addresses[0][4][:2], ssl.create_default_context(), connect)
     path = target.path or "/"
     if target.query:
         path += "?" + target.query
@@ -119,10 +121,11 @@ def _https_request(url, method, headers):
         raise
 
 
-def _range_metadata(url):
+def _range_metadata(url, connect):
     """Return a final URL and size only when HEAD advertises byte-range support."""
     for _ in range(6):
-        conn, response = _https_request(url, "HEAD", {"User-Agent": "UvpnC/GeoDAT", "Accept-Encoding": "identity"})
+        conn, response = _https_request(
+            url, "HEAD", {"User-Agent": "UvpnC/GeoDAT", "Accept-Encoding": "identity"}, connect)
         try:
             if response.status in (301, 302, 303, 307, 308) and response.getheader("Location"):
                 url = urljoin(url, response.getheader("Location"))
@@ -137,13 +140,13 @@ def _range_metadata(url):
     raise ValueError("Слишком много перенаправлений.")
 
 
-def _fetch_range(url, start, end, total, deadline):
+def _fetch_range(url, start, end, total, deadline, connect):
     if time.monotonic() > deadline:
         raise ValueError("Истекло время чтения GeoDAT.")
     conn, response = _https_request(url, "GET", {
         "User-Agent": "UvpnC/GeoDAT", "Accept-Encoding": "identity",
         "Range": f"bytes={start}-{end}",
-    })
+    }, connect)
     try:
         content_range = response.getheader("Content-Range", "")
         expected = end - start + 1
@@ -159,10 +162,11 @@ def _fetch_range(url, start, end, total, deadline):
 
 class RangeStream:
     """Present parallel HTTP byte ranges as one sequential, bounded-memory stream."""
-    def __init__(self, url, size, deadline):
+    def __init__(self, url, size, deadline, connect):
         self.url = url
         self.remaining = size
         self.deadline = deadline
+        self._connect = connect
         self._size = size
         self._next = 0
         self._buffer = b""
@@ -176,7 +180,7 @@ class RangeStream:
             start = self._next
             end = min(start + RANGE_CHUNK, self._size) - 1
             self._futures[start] = self._executor.submit(
-                _fetch_range, self.url, start, end, self._size, self.deadline)
+                _fetch_range, self.url, start, end, self._size, self.deadline, self._connect)
             self._next = end + 1
 
     def _next_chunk(self):
@@ -213,12 +217,12 @@ class RangeStream:
         self._executor.shutdown(wait=True, cancel_futures=True)
 
 
-def read_url_parallel(url, reader, timeout=180):
-    metadata = _range_metadata(url)
+def read_url_parallel(url, reader, timeout=180, *, connect=socket.create_connection):
+    metadata = _range_metadata(url, connect)
     if metadata is None:
         return None
     final_url, size = metadata
-    stream = RangeStream(final_url, size, time.monotonic() + timeout)
+    stream = RangeStream(final_url, size, time.monotonic() + timeout, connect)
     try:
         return reader(stream)
     finally:
@@ -412,7 +416,8 @@ def search(query, source_id=None):
     try:
         for sid, source in sources:
             try:
-                key = ("file", source["file"]) if source.get("file") else ("url", source["url"])
+                key = (("file", source["file"]) if source.get("file") else
+                       ("url", source["url"], source.get("route", "DIRECT")))
                 if key not in scanned:
                     scanned[key] = read_source(source, lambda stream: scan(stream, query))
                 matches = scanned[key]
@@ -501,13 +506,14 @@ def read_source(source, reader):
     if source.get("file"):
         with (ROOT / source["file"]).open("rb") as handle:
             return reader(LimitedStream(handle, MAX_SOURCE, time.monotonic() + 180))
-    result = read_url_parallel(source["url"], reader)
-    if result is not None:
-        return result
-    return read_url(source["url"], reader)
+    with connection_for(source.get("route", "DIRECT")) as connect:
+        result = read_url_parallel(source["url"], reader, connect=connect)
+        if result is not None:
+            return result
+        return read_url(source["url"], reader, connect=connect)
 
 
-def save_database(url, destination, progress=None):
+def save_database(url, destination, progress=None, *, connect=socket.create_connection):
     """Stream a GeoDAT copy and validate its category framing before replacing it."""
     from durable_io import sync_dir
     from storage_space import require
@@ -544,7 +550,7 @@ def save_database(url, destination, progress=None):
                 if tee.pending:tee.flush_chunk()
                 if progress is not None:progress(tee.received)
                 return kind,tee.received
-            kind,size=read_url(url, download, storage=destination.parent, timeout=9900)
+            kind,size=read_url(url, download, storage=destination.parent, timeout=9900, connect=connect)
             out.flush();os.fsync(out.fileno())
         os.replace(temporary, destination);sync_dir(destination.parent)
         return kind, size

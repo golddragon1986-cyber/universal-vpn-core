@@ -119,7 +119,8 @@ def prepare_geo_rules(selected, report, *, preset=None):
                 report(f"{name} · {message}")
             if refresh:
                 step("Скачивание GeoDAT")
-                geo.handle({"operation": "refresh", "id": sid, "token": geo.TOKEN}, progress=step)
+                geo.handle({"operation": "refresh", "id": sid, "token": geo.TOKEN}, progress=step,
+                           vpn_route="SELECTOR" if preset == "outside-ru" else None)
                 if geo.entries().get(sid, {}).get("behavior") != behavior:
                     raise ValueError(f"Источник GeoDAT «{name}» должен иметь тип {behavior}")
             step("Формирование правила")

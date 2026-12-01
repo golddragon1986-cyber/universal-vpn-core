@@ -31,6 +31,7 @@ EXTRA.add('rules/dns-settings.json')
 EXTRA.add('rules/client-settings.json')
 EXTRA.add('rules/vpn-traffic-totals.json')
 EXTRA.add('rules/geodata/sources.json')
+EXTRA.add('rules/geodata-search-route')
 EXTRA.update(("rules/ru-blocked-local.txt", "rules/ru-blocked-excluded.txt"))
 
 def allowed(name):

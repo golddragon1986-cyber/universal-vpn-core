@@ -82,7 +82,7 @@ def scenario_config(settings, choices):
 
 
 @contextmanager
-def listener(route, scenario=None):
+def listener(route, scenario=None, *, vpn_only=False):
     if route in {"DIRECT", "TRANSIT"}:
         yield None
         return
@@ -94,7 +94,10 @@ def listener(route, scenario=None):
     for name in ("proxies", "proxy-providers", "proxy-groups"):
         section = re.search(r"(?ms)^" + name + r":.*?(?=^[a-z][a-z0-9-]*:|\Z)", text)
         if section:
-            sections.append(section.group().rstrip())
+            config_section = section.group().rstrip()
+            if vpn_only and name == "proxy-groups":
+                config_section = vpn_group_config(config_section)
+            sections.append(config_section)
     if not sections:
         raise ValueError("Конфигурация VPN недоступна")
     inbound = {"name": "quick-speed", "type": "socks", "listen": "127.0.0.1", "port": port}
@@ -132,6 +135,22 @@ def listener(route, scenario=None):
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait()
+
+
+def vpn_group_config(section):
+    """Keep automatic DIRECT fallback out of the isolated VPN-only listener."""
+    bypass = {"DIRECT", "TRANSIT"}
+    section = re.sub(r"(?m)^(      - )(?:DIRECT|TRANSIT)$", r"\1REJECT", section)
+
+    def replace_group(match):
+        group = json.loads(match[1])
+        proxies = group.get("proxies", [])
+        if bypass.intersection(proxies):
+            group["proxies"] = list(dict.fromkeys("REJECT" if name in bypass else name for name in proxies))
+            return "  - " + json.dumps(group, ensure_ascii=False)
+        return match[0]
+
+    return re.sub(r"(?m)^  - (\{.*\})$", replace_group, section)
 
 
 def open_download(port, tls_context):
