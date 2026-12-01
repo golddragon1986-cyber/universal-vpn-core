@@ -31,8 +31,11 @@
     #quick-setup [hidden] { display: none !important; }
     #quick-setup .quick-steps { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
     #quick-setup .quick-steps button { padding: 6px 10px; border: 1px solid var(--ui-border, #343d4c); border-radius: 8px; }
-    #quick-setup .quick-steps [aria-current="step"] { border-color: #6d94ff; opacity: 1; font-weight: 700; }
     #quick-setup .quick-steps .quick-complete { border-color: var(--ui-success, #35c58a); color: var(--ui-success, #78d99b); }
+    #quick-setup .quick-steps button[aria-current="step"] {
+      background: var(--ui-primary, #315ee8); border-color: var(--ui-primary, #315ee8);
+      color: #fff; opacity: 1; font-weight: 700;
+    }
     #quick-setup button:disabled { cursor: default; }
     #quick-setup .quick-confirm { display: block; margin-top: 16px; }
     #quick-setup .quick-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
