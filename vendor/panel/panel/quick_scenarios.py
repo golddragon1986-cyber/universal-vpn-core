@@ -181,9 +181,10 @@ def prepare_geo_rules(selected, report, *, preset=None, node_dns=None):
     remove_providers(set(obsolete) - set(created))
 
 
-def service_rows(items):
-    from routing_panel import read_settings
-    settings = read_settings()
+def service_rows(items, settings=None):
+    if settings is None:
+        from routing_panel import read_settings
+        settings = read_settings()
     scenario = settings.get("quick_scenario")
     if scenario == "blocked":
         return [row for row in items if row["name"].casefold() in BLOCKED]

@@ -885,6 +885,7 @@ def apply_services(items, original, extra_message):
     return "\n".join(message for message in messages if message)
 
 def render_services(params, targets=None):
+    from quick_scenarios import service_rows
     from routing_panel import read_settings
     from service_network_policy import (
         EXPORT_LIMIT_MESSAGE, ROUTEROS_RULE_LIMIT, can_export, export_selected,
@@ -904,7 +905,9 @@ def render_services(params, targets=None):
     items = read_services()
     if targets is None:
         targets = route_targets()
-    main_proxy = read_settings()["main_proxy"]
+    settings = read_settings()
+    main_proxy = settings["main_proxy"]
+    scenario_items = {id(item) for item in service_rows(items, settings)}
     capture = capture_mode(check_networks=False)
 
     def target_options(values, selected, vpn_only=False, *, item=None, ip_count=None):
@@ -1081,9 +1084,17 @@ def render_services(params, targets=None):
         target_form = ''.join(('<form method="post" class="service-route-form"><input type="hidden" name="action" value="service_set_target">\n<input type="hidden" name="index" value="', f'{i}', '"><input type="hidden" name="service_id" value="', f"{esc(item.get('id') or 'name:' + str(item.get('name', '')))}", _ui('">\n<select name="target" aria-label="Группа правила '), f"{esc(item.get('name', ''))}", '" onchange="this.form.requestSubmit()">', f'{selection}', '</select></form>'))
         count_label = "—" if item.get("geo_sets") and "geo_count" not in item else f"{total:,}".replace(",", "\u202f")
         enabled = bool(item.get("enabled", True))
+        in_scenario = id(item) in scenario_items
         status_label = _ui('Включено') if enabled else _ui('Отключено')
-        status_color = "#16803c" if enabled else "#c62828"
-        status_button = f'''<form method="post"><input type="hidden" name="action" value="service_toggle"><input type="hidden" name="index" value="{i}"><input type="hidden" name="service_id" value="{esc(item.get('id') or 'name:'+str(item.get('name','')))}"><button type="submit" style="background:{status_color};color:white;font-weight:700;width:100%;min-width:0;box-sizing:border-box;text-align:center;white-space:nowrap">{status_label}</button></form>'''
+        outside = enabled and not in_scenario
+        state = "state-outside-scenario" if outside else "state-on" if enabled else "state-off"
+        note = _ui("<small>Вне сценария</small>") if outside else ""
+        status_button = f'''<form method="post">
+<input type="hidden" name="action" value="service_toggle">
+<input type="hidden" name="index" value="{i}">
+<input type="hidden" name="service_id" value="{esc(item.get('id') or 'name:' + item['name'])}">
+<button type="submit" class="rule-toggle state-toggle {state}" aria-pressed="{str(enabled).lower()}"
+ data-rule-enabled="{int(enabled)}" data-rule-in-scenario="{int(in_scenario)}"><span>{status_label}</span>{note}</button></form>'''
         source_update = _ui('<button type="button" disabled>Обновить</button>')
         if geo_sources(item):
             source_update = ''.join(('<form method="post"><input type="hidden" name="action" value="service_refresh_geodata">\n<input type="hidden" name="index" value="', f'{i}', '"><input type="hidden" name="service_id" value="', f"{esc(item.get('id') or 'name:' + str(item.get('name', '')))}", _ui('">\n<button type="submit">Обновить</button></form>')))

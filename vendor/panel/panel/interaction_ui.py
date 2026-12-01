@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 
 def render(base):
+    from quick_scenarios import service_rows
+
     def read(name,default):
         path=Path(base)/name
         return json.loads(path.read_bytes()) if path.exists() else default
@@ -11,8 +13,12 @@ def render(base):
     dns=read('dns-settings.json',{}).get('servers',[])
     routing=read('routing-settings.json',{})
     targets=read('route-targets.json',{})
-    active={'services':{row.get('id'):row.get('enabled',True) for row in services},
-            'serviceRoutes':{row.get('id'):row.get('target','SELECTOR') for row in services},
+    def service_id(row):
+        return row.get('id') or 'name:' + row['name']
+
+    active={'services':{service_id(row):row.get('enabled',True) for row in services},
+            'serviceRoutes':{service_id(row):row.get('target','SELECTOR') for row in services},
+            'scenarioServices':[service_id(row) for row in service_rows(services, routing)],
             'dns':{row['id']:row['enabled'] for row in dns},
             'dnsRoutes':{row['id']:row.get('route','SELECTOR') for row in dns},
             'manualRoutes':{net:item.get('target','SELECTOR') for net,item in targets.items() if isinstance(item,dict)},
