@@ -42,20 +42,33 @@ def with_fallback(text):
     """Captured traffic not matched by a TRANSIT rule follows the main route."""
     text = text.replace('  - MATCH,SELECTOR # TRANSIT-FALLBACK\n',
                         '  - MATCH,DIRECT\n')
-    if active():
+    if capture_mode() == "main":
         text = re.sub(r'(?m)^  - MATCH,DIRECT$',
                       '  - MATCH,SELECTOR # TRANSIT-FALLBACK', text, count=1)
     return text
 
 
-def active():
+def capture_mode():
     from routing_panel import read_settings
     settings = read_settings()
-    if settings['main_proxy'] == 'TRANSIT' or settings.get('quick_scenario') in {'all', 'outside-ru'}: return True
-    if not settings['services_enabled']: return False
+    if settings['main_proxy'] == 'TRANSIT' or settings.get('quick_scenario') in {'all', 'outside-ru'}:
+        return "main"
+    if not settings['services_enabled']:
+        return None
+    from quick_scenarios import service_rows
+    from service_network_policy import requires_container
     from service_routes_panel import read_services
-    return any(row.get('enabled', True) and row.get('target') == 'TRANSIT'
-               for row in read_services())
+
+    items = [row for row in service_rows(read_services()) if row.get('enabled', True)]
+    if any(row.get('target') == 'TRANSIT' for row in items):
+        return "main"
+    if any(row.get('target') != 'PASS' and requires_container(row) for row in items):
+        return "rules"
+    return None
+
+
+def active():
+    return capture_mode() is not None
 
 
 def sniffer_active():

@@ -9,9 +9,17 @@ import tempfile
 from urllib.parse import urlencode
 
 
+def decode_mrs_networks(path, fmt, destination):
+    from geodata_service_files import mrs_command
+
+    subprocess.run(mrs_command(131072, 'ipcidr', fmt, str(path), str(destination)),
+                   capture_output=True, check=True, timeout=15,
+                   env={**os.environ, 'GOGC': '35', 'GOMEMLIMIT': '80MiB'})
+
+
 def service_networks(item):
     yield from item.get('networks', [])
-    from geodata_service_files import provider_file, mrs_command
+    from geodata_service_files import provider_file
     from service_routes_panel import MRS_DOMAIN_CACHE_LOCK
     for provider in item.get('geo_sets', []):
         path, behavior, fmt = provider_file(provider)
@@ -21,8 +29,7 @@ def service_networks(item):
             if not cache.exists() or cache.stat().st_mtime_ns < path.stat().st_mtime_ns:
                 with tempfile.TemporaryDirectory(prefix='.net-cache-', dir=path.parent) as tmp:
                     dest = os.path.join(tmp, 'networks.txt')
-                    subprocess.run(mrs_command(131072,'ipcidr',fmt,str(path),dest),capture_output=True,check=True,timeout=15,
-                                   env={**os.environ,'GOGC':'35','GOMEMLIMIT':'80MiB'})
+                    decode_mrs_networks(path, fmt, dest)
                     os.replace(dest, cache)
         with cache.open(encoding='utf-8') as source:
             for line in source:

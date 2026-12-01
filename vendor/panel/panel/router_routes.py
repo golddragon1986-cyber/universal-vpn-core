@@ -135,10 +135,14 @@ def container_files():
     return [ROOT/'rules/panel-managed-template.yaml',ROOT/'default_config.yaml',ROOT/'default_config_candidate.yaml',ROOT/'template/default_config.yaml',ROOT/'rules/router-ip.yaml',ROOT/'rules/client-settings.json',TARGETS]
 
 def service_networks(text):
-    block = text.partition('# BEGIN SERVICE-ROUTES')[2].partition('# END SERVICE-ROUTES')[0]
-    nets=set(re.findall(r'^  - IP-CIDR,([^,\n]+),[^,\n]+,no-resolve$', block, re.M))
-    exported = text.partition('# BEGIN SERVICE-NETWORK-EXPORT')[2].partition('# END SERVICE-NETWORK-EXPORT')[0]
-    nets.update(re.findall(r'^# ([0-9.]+/\d+)$', exported, re.M))
+    _, marker, after_export = text.partition('# BEGIN SERVICE-NETWORK-EXPORT')
+    if marker:
+        exported = after_export.partition('# END SERVICE-NETWORK-EXPORT')[0]
+        nets = set(re.findall(r'^# ([0-9.]+/\d+)$', exported, re.M))
+    else:
+        # Older configurations stored the RouterOS routes in the legacy service block.
+        block = text.partition('# BEGIN SERVICE-ROUTES')[2].partition('# END SERVICE-ROUTES')[0]
+        nets = set(re.findall(r'^  - IP-CIDR,([^,\n]+),[^,\n]+,no-resolve$', block, re.M))
     nets.update(net for net,value in read_targets().items() if value.get('override') and value.get('enabled',True))
     return nets
 

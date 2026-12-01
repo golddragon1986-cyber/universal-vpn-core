@@ -1424,6 +1424,8 @@ window.uiCatalog = {
   "Правила RealIP": "RealIP rules",
   "Режим DNS": "DNS mode",
   "Наборы DIRECT": "DIRECT rulesets",
+  "Правило содержит более 1000 IPv4-сетей. Выберите VPN или балансировщик.": "The rule contains more than 1000 IPv4 networks. Select a VPN or load balancer.",
+  "Для крупного или ещё не загруженного набора доступны VPN и балансировщики.": "Large rulesets and rulesets that have yet to be downloaded offer VPN and load-balancer routes.",
   "остальное FakeIP": "FakeIP for other domains",
   "Имена для FakeIP в наборах": "FakeIP domain names in rulesets",
   "Используется RealIP": "Using RealIP",

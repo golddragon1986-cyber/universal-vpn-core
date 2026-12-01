@@ -187,6 +187,16 @@ def handle_routing_action(data):
     if new_proxy not in choices:
         raise RuntimeError("Маршрут недоступен: прокси выключен в балансировке или отсутствует")
 
+    if new_enabled and new_proxy != old_settings["main_proxy"]:
+        from quick_scenarios import service_rows
+        from service_network_policy import require_vpn_target, vpn_target
+        from service_routes_panel import read_services
+
+        if not vpn_target(new_proxy, new_proxy):
+            for row in service_rows(read_services()):
+                if row.get("enabled", True) and row.get("target", "SELECTOR") == "SELECTOR":
+                    require_vpn_target(row, new_proxy)
+
     new_settings = dict(old_settings)
     new_settings["main_proxy"] = new_proxy
     new_settings["services_enabled"] = new_enabled

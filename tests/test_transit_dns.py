@@ -31,6 +31,8 @@ def read_name(packet, offset):
 sys.modules['dns_panel'] = types.SimpleNamespace(read_name=read_name)
 cache = load('dns_response_cache', 'dns_response_cache.py')
 transit = load('transit_mode', 'transit_mode.py')
+scenarios = load('quick_scenarios', 'quick_scenarios.py')
+network_policy = load('service_network_policy', 'service_network_policy.py')
 
 
 def packet(ident, ttl=30, flags=0x8180):
@@ -90,11 +92,11 @@ class CacheTests(unittest.TestCase):
 class TransitTests(unittest.TestCase):
     def test_unmatched_capture_uses_main_route_and_restores_direct(self):
         source = (PANEL / 'default-config.yaml').read_text(encoding='utf-8')
-        with patch.object(transit, 'active', return_value=True):
+        with patch.object(transit, 'capture_mode', return_value="main"):
             captured = transit.with_fallback(source)
             self.assertIn('  - MATCH,SELECTOR # TRANSIT-FALLBACK\n', captured)
             self.assertEqual(transit.with_fallback(captured), captured)
-        with patch.object(transit, 'active', return_value=False):
+        with patch.object(transit, 'capture_mode', return_value=None):
             self.assertEqual(transit.with_fallback(captured), source)
 
     def test_main_and_standalone_rule_enable_capture(self):
@@ -102,11 +104,35 @@ class TransitTests(unittest.TestCase):
             'main_proxy': 'DIRECT', 'services_enabled': True})
         services = types.SimpleNamespace(read_services=lambda: [
             {'enabled': True, 'target': 'TRANSIT'}])
-        with patch.dict(sys.modules, routing_panel=routing, service_routes_panel=services):
+        with patch.dict(sys.modules, routing_panel=routing, service_routes_panel=services,
+                        quick_scenarios=scenarios, service_network_policy=network_policy):
             self.assertTrue(transit.active())
             routing.read_settings = lambda: {'main_proxy': 'TRANSIT', 'services_enabled': False}
             self.assertTrue(transit.active())
             routing.read_settings = lambda: {'main_proxy': 'DIRECT', 'services_enabled': False}
+            self.assertFalse(transit.active())
+
+    def test_large_vpn_rule_captures_traffic_without_changing_the_fallback(self):
+        from ipaddress import IPv4Address
+        routing = types.SimpleNamespace(read_settings=lambda: {
+            'main_proxy': 'LOADBALANCE', 'services_enabled': True, 'quick_scenario': 'custom'})
+        networks = [f'{IPv4Address(0xcb000000 + index)}/32' for index in range(1001)]
+        rule = {'target': 'SELECTOR', 'networks': networks[:1000] + [networks[0], '2001:db8::/32']}
+        services = types.SimpleNamespace(read_services=lambda: [rule])
+        with patch.dict(sys.modules, routing_panel=routing, service_routes_panel=services,
+                        quick_scenarios=scenarios, service_network_policy=network_policy):
+            self.assertFalse(transit.active())
+            rule['networks'].append(networks[-1])
+            self.assertTrue(transit.active())
+            source = (PANEL / 'default-config.yaml').read_text(encoding='utf-8')
+            self.assertEqual(transit.with_fallback(source), source)
+            network_policy.require_vpn_target(rule, 'LOADBALANCE')
+            with self.assertRaises(ValueError):
+                network_policy.require_vpn_target(rule, 'DIRECT')
+            rule['target'] = 'TRANSIT'
+            with self.assertRaises(ValueError):
+                network_policy.require_vpn_target(rule, 'LOADBALANCE')
+            rule['quick_scenario'] = 'outside-ru'
             self.assertFalse(transit.active())
 
     def test_template_upgrade_is_idempotent(self):

@@ -84,8 +84,7 @@ def apply(text):
     if cached['rules']:
         text=text.replace('rules:\n','rules:\n'+RULE_START+cached['rules']+RULE_END,1)
         text=text.replace('rule-providers:\n','rule-providers:\n'+PROVIDER_START+cached['providers']+PROVIDER_END,1)
-    if cached['exported']:
-        text = text.rstrip('\n') + '\n' + EXPORT_START + ''.join(
-            f'# {network}\n' for network in cached['exported']
-        ) + EXPORT_END
+    text = text.rstrip('\n') + '\n' + EXPORT_START + ''.join(
+        f'# {network}\n' for network in cached['exported']
+    ) + EXPORT_END
     return text
