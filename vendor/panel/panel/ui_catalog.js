@@ -1469,6 +1469,8 @@ window.uiCatalog = {
   "Задание подготовки сценария не найдено": "Scenario setup job not found",
   "Сценарий в очереди…": "Scenario queued…",
   "Не удалось подготовить сценарий": "Could not prepare the scenario",
+  "Не удалось проверить сохранённый сценарий": "Could not verify the saved scenario",
+  "Сценарий не сохранён. Нажмите «Выбрать» ещё раз.": "The scenario was not saved. Select it again.",
   "Отменяем предыдущую подготовку…": "Cancelling the previous setup…",
   "Не удалось отменить подготовку": "Could not cancel the setup",
   "Сохраняем выбор клиентов…": "Saving selected clients…",

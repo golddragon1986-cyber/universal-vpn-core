@@ -142,7 +142,7 @@
   </section>
   <section class="panel quick-card" id="quick-rules" hidden>
     <header class="quick-step-header"><h2>Сценарии маршрутизации</h2><button type="button" class="quick-next" id="quick-scenario-next" disabled>Далее</button></header>
-    <form id="quick-scenario">
+    <form id="quick-scenario" data-confirmed-scenario="<!--QUICK_CONFIRMED_SCENARIO-->">
       <label for="quick-scenario-select">Сценарий</label>
       <div class="quick-controls quick-route-fields">
         <select id="quick-scenario-select" name="scenario" required>
@@ -226,7 +226,6 @@
   routeNext.addEventListener("click", () => { if (routeConfirmed()) openStep(3); });
   let dnsConfirmed = false;
   let dnsDirty = false;
-  let confirmedScenario = "";
   let confirmedClients = null;
   let currentClients = null;
   const clientsConfirmed = () => confirmedClients !== null && currentClients === confirmedClients;
@@ -271,8 +270,7 @@
       sessionStorage.setItem(progressKey, JSON.stringify({
         resourcesConfirmed, step: steps[current].dataset.step,
         route: confirmedRoute || null, dnsConfirmed,
-        scenario: scenario.value, confirmedScenario, scenarioJob, scenarioJobChoice,
-        outsideRuGeoPrepared: confirmedScenario === "outside-ru",
+        scenario: scenario.value, scenarioJob, scenarioJobChoice,
         confirmedClients
       }));
     } catch {}
@@ -335,6 +333,10 @@
   });
   const scenarioForm = wizard.querySelector("#quick-scenario");
   const scenario = scenarioForm.elements.scenario;
+  const scenarioOptions = [...scenario.options].filter(option => option.value).map(option => option.value);
+  let confirmedScenario = scenarioForm.dataset.confirmedScenario;
+  if (scenarioOptions.includes(confirmedScenario)) scenario.value = confirmedScenario;
+  else confirmedScenario = "";
   const scenarioConfirmed = () => Boolean(confirmedScenario) && scenario.value === confirmedScenario;
   const scenarioChoose = scenarioForm.querySelector('button[type="submit"]');
   const scenarioNext = wizard.querySelector("#quick-scenario-next");
@@ -421,7 +423,12 @@
         if (job.status === "done" || job.status === "failed") {
           scenarioJob = null;
           if (job.status === "failed") throw new Error(job.message || "Не удалось подготовить сценарий");
-          confirmedScenario = scenarioJobChoice;
+          const response = await fetch("/api/quick-setup/scenario", {cache: "no-store"});
+          if (!response.ok) throw new Error("Не удалось проверить сохранённый сценарий");
+          confirmedScenario = (await response.json()).scenario;
+          if (confirmedScenario !== scenarioJobChoice) {
+            throw new Error("Сценарий не сохранён. Нажмите «Выбрать» ещё раз.");
+          }
           if (scenarioConfirmed() && confirmedScenario === "custom") {
             const rules = manualFrames.find(frame => frame.dataset.manualFrame === "services");
             if (rules.hasAttribute("src")) rules.contentWindow.location.reload();
@@ -593,11 +600,9 @@
       if (resourcesConfirmed) {
         confirmedRoute = saved?.route === selectedRoute ? selectedRoute : '';
         dnsConfirmed = saved?.dnsConfirmed === true;
-        if ([...scenario.options].some(option => option.value === saved?.scenario)) {
+        if (scenarioOptions.includes(saved?.scenario)) {
           scenario.value = saved.scenario;
         }
-        confirmedScenario = saved?.confirmedScenario ?? (saved?.scenarioConfirmed === true ? scenario.value : "");
-        if (confirmedScenario === "outside-ru" && !saved?.outsideRuGeoPrepared) confirmedScenario = "";
         scenarioJob = Number.isSafeInteger(saved?.scenarioJob) && saved.scenarioJob > 0 ? saved.scenarioJob : null;
         confirmedClients = saved?.confirmedClients ?? (saved?.clientsConfirmed === true ? currentClients : null);
         if (scenarioJob && scenario.value) {

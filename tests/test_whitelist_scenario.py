@@ -13,6 +13,7 @@ from unittest.mock import Mock, patch
 PACKAGE = Path(__file__).resolve().parents[1] / "vendor" / "panel"
 sys.path.insert(0, str(PACKAGE / "panel"))
 import quick_scenarios
+import quick_setup
 import router_routes
 import routing_panel
 import service_routes_panel
@@ -23,6 +24,16 @@ spec.loader.exec_module(dns)
 
 
 class WhitelistScenarioTests(unittest.TestCase):
+    def test_wizard_only_confirms_a_scenario_saved_by_the_current_installation(self):
+        for data, expected in (
+            ({}, ""),
+            ({"quick_scenario": "custom"}, "custom"),
+            ({"quick_scenario": "outside-ru"}, ""),
+            ({"quick_scenario": "outside-ru", "outside_ru_geodata": True}, "outside-ru"),
+        ):
+            with self.subTest(data=data), patch.object(routing_panel, "read_settings", return_value=data):
+                self.assertEqual(quick_setup.confirmed_scenario(), expected)
+
     def test_selected_scenario_limits_table_and_keeps_other_rules_when_reordered(self):
         first = {"id": "first", "name": "blocked-from-ru", "target": "SELECTOR"}
         outside = {"id": "outside", "name": "geoip-ru", "target": "TRANSIT", "quick_scenario": "outside-ru"}

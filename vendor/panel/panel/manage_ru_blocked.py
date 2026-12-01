@@ -878,6 +878,15 @@ class Handler(BaseHTTPRequestHandler):
         select_language('ui_language=ru' if (self.path.startswith('/api/') and not self.path.startswith('/api/subscription-usage')) or 'download=backup' in self.path else self.headers.get('Cookie', ''))
         from configuration_draft import preview, status
         path = self.path.split("?",1)[0]
+        if path == "/api/quick-setup/scenario":
+            from quick_setup import confirmed_scenario
+            try:
+                with preview():
+                    scenario = confirmed_scenario()
+                self.send_json({"scenario": scenario})
+            except (OSError, ValueError, RuntimeError):
+                self.send_json({"message": "Не удалось проверить сохранённый сценарий"}, 503)
+            return
         if path == "/api/quick-setup/report":
             from quick_report import report
             try:
