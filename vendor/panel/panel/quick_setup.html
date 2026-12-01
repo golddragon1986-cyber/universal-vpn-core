@@ -226,8 +226,10 @@
   routeNext.addEventListener("click", () => { if (routeConfirmed()) openStep(3); });
   let dnsConfirmed = false;
   let dnsDirty = false;
-  let scenarioConfirmed = false;
-  let clientsConfirmed = false;
+  let confirmedScenario = "";
+  let confirmedClients = null;
+  let currentClients = null;
+  const clientsConfirmed = () => confirmedClients !== null && currentClients === confirmedClients;
   const clientsNext = wizard.querySelector("#quick-clients-next");
   const clientsStatus = wizard.querySelector("#quick-clients-status");
   let clientsSaving = false;
@@ -257,8 +259,8 @@
         routeNext.disabled = !complete;
       }
       else if (index === 3) complete = dnsConfirmed && !dnsDirty;
-      else if (index === 4) complete = scenarioConfirmed;
-      else complete = clientsConfirmed && !clientsSaving;
+      else if (index === 4) complete = scenarioConfirmed() && !scenarioBusy && !replacing;
+      else complete = clientsConfirmed() && !clientsSaving;
       step.classList.toggle('quick-complete', available && complete);
       available = available && complete;
     });
@@ -269,8 +271,8 @@
       sessionStorage.setItem(progressKey, JSON.stringify({
         resourcesConfirmed, step: steps[current].dataset.step,
         route: confirmedRoute || null, dnsConfirmed,
-        scenario: scenario.value, scenarioConfirmed, scenarioJob, scenarioJobChoice,
-        clientsConfirmed: clientsConfirmed && !clientsSaving
+        scenario: scenario.value, confirmedScenario, scenarioJob, scenarioJobChoice,
+        confirmedClients
       }));
     } catch {}
   }
@@ -291,7 +293,10 @@
     scheduleResourcePoll(0);
   }
 
-  steps.forEach((step, index) => step.addEventListener('click', () => openStep(index)));
+  steps.forEach((step, index) => step.addEventListener('click', () => {
+    if (index === 6 && !step.disabled) confirmClients();
+    else openStep(index);
+  }));
   routeSelect.addEventListener("change", updateSteps);
   routeForm.addEventListener("submit", async event => {
     event.preventDefault();
@@ -329,6 +334,7 @@
   });
   const scenarioForm = wizard.querySelector("#quick-scenario");
   const scenario = scenarioForm.elements.scenario;
+  const scenarioConfirmed = () => Boolean(confirmedScenario) && scenario.value === confirmedScenario;
   const scenarioChoose = scenarioForm.querySelector('button[type="submit"]');
   const scenarioNext = wizard.querySelector("#quick-scenario-next");
   const scenarioCustom = wizard.querySelector("#quick-scenario-custom");
@@ -367,12 +373,14 @@
   let replacing = false;
   function updateScenario() {
     scenario.disabled = replacing;
-    scenarioChoose.disabled = replacing || !scenario.value || scenarioConfirmed ||
-      (scenarioBusy && (!scenarioJob || scenarioJobChoice === scenario.value));
-    scenarioNext.disabled = replacing || scenarioBusy || !scenarioConfirmed;
+    scenarioChoose.disabled = replacing || !scenario.value || (scenarioBusy
+      ? !scenarioJob || scenarioJobChoice === scenario.value
+      : scenarioConfirmed());
+    scenarioNext.disabled = replacing || scenarioBusy || !scenarioConfirmed();
     scenarioCustom.hidden = scenario.value !== "custom";
     if (!scenarioCustom.hidden) openManualTab(manualTab);
     scenarioStatus.hidden = !scenarioStatus.textContent;
+    updateSteps();
   }
   async function prepareScenario(resume = false) {
     if (scenarioBusy || !scenario.value) return false;
@@ -412,8 +420,8 @@
         if (job.status === "done" || job.status === "failed") {
           scenarioJob = null;
           if (job.status === "failed") throw new Error(job.message || "Не удалось подготовить сценарий");
-          scenarioConfirmed = scenario.value === scenarioJobChoice;
-          if (scenarioConfirmed && scenarioJobChoice === "custom") {
+          confirmedScenario = scenarioJobChoice;
+          if (scenarioConfirmed() && confirmedScenario === "custom") {
             const rules = manualFrames.find(frame => frame.dataset.manualFrame === "services");
             if (rules.hasAttribute("src")) rules.contentWindow.location.reload();
           }
@@ -427,15 +435,12 @@
       scenarioBusy = false;
       scenarioJobChoice = null;
       updateScenario();
-      updateSteps();
       saveProgress();
     }
   }
   scenario.addEventListener("change", () => {
-    scenarioConfirmed = false;
     if (!scenarioBusy) scenarioStatus.textContent = "";
     updateScenario();
-    updateSteps();
     saveProgress();
   });
   scenarioForm.addEventListener("submit", async event => {
@@ -466,35 +471,44 @@
     if (!scenarioNext.disabled) openStep(5);
   });
   updateScenario();
-  panels[5].addEventListener("wizard-clients-changed", () => {
-    clientsConfirmed = false;
+  function readClientSelection() {
+    const selection = {snapshot: null};
+    panels[5].dispatchEvent(new CustomEvent("wizard-clients-validate", {detail: selection}));
+    return selection;
+  }
+  currentClients = readClientSelection().snapshot;
+  panels[5].addEventListener("wizard-clients-changed", event => {
+    currentClients = event.detail;
     updateSteps();
-    saveProgress();
   });
-  clientsNext.addEventListener("click", async () => {
-    if (clientsSaving) return;
+  async function confirmClients() {
+    if (clientsSaving || steps[5].disabled) return;
     clientsSaving = true;
-    clientsConfirmed = false;
+    panels[5].inert = true;
     clientsNext.disabled = true;
     updateSteps();
     clientsStatus.textContent = "Сохраняем выбор клиентов…";
+    let saved = false;
     try {
-      const validation = {};
-      panels[5].dispatchEvent(new CustomEvent("wizard-clients-validate", {detail: validation}));
-      if (validation.message) throw new Error(validation.message);
+      const selection = readClientSelection();
+      if (selection.message) throw new Error(selection.message);
       await window.configurationDraft.flush();
-      clientsConfirmed = true;
+      confirmedClients = selection.snapshot;
       clientsStatus.textContent = "";
+      saved = true;
     } catch (error) {
       clientsStatus.textContent = error.message;
     } finally {
       clientsSaving = false;
+      panels[5].inert = false;
       clientsNext.disabled = false;
       updateSteps();
       saveProgress();
     }
-    if (clientsConfirmed) openStep(6);
-  });
+    if (!saved) openStep(5);
+    else if (clientsConfirmed()) openStep(6);
+  }
+  clientsNext.addEventListener("click", confirmClients);
   choose.addEventListener('click', () => {
     resourcesConfirmed = true;
     updateSteps();
@@ -581,19 +595,19 @@
         if ([...scenario.options].some(option => option.value === saved?.scenario)) {
           scenario.value = saved.scenario;
         }
-        scenarioConfirmed = saved?.scenarioConfirmed === true && Boolean(scenario.value);
+        confirmedScenario = saved?.confirmedScenario ?? (saved?.scenarioConfirmed === true ? scenario.value : "");
         scenarioJob = Number.isSafeInteger(saved?.scenarioJob) && saved.scenarioJob > 0 ? saved.scenarioJob : null;
-        clientsConfirmed = saved?.clientsConfirmed === true;
-        updateScenario();
-        updateSteps();
+        confirmedClients = saved?.confirmedClients ?? (saved?.clientsConfirmed === true ? currentClients : null);
+        if (scenarioJob && scenario.value) {
+          scenarioJobChoice = saved.scenarioJobChoice || scenario.value;
+          scenarioTask = prepareScenario(true);
+        } else {
+          updateScenario();
+        }
         let step = steps.findIndex(item => item.dataset.step === saved?.step);
         if (step < 0) step = 1;
         while (step > 0 && steps[step].disabled) step--;
         openStep(step);
-        if (scenarioJob && scenario.value) {
-          scenarioJobChoice = saved.scenarioJobChoice || scenario.value;
-          scenarioTask = prepareScenario(true);
-        }
       }
     } catch {}
     document.addEventListener('visibilitychange', () => scheduleResourcePoll(0));

@@ -53,9 +53,14 @@ function matches(row){
  try{const [a,b]=interval(row.address),[c,d]=interval(q);return a<=d&&c<=b;}catch(e){return [row.address,row.name,row.label,row.list].some(v=>String(v).toLowerCase().includes(q));}
 }
 const wizardClients=document.getElementById('quick-clients');
-wizardClients?.addEventListener('wizard-clients-validate',event=>{event.detail.message=routeConflict();});
+const leaseSignatures=items=>items.map(item=>JSON.stringify(Object.entries(item).sort())).sort();
+const clientSnapshot=()=>JSON.stringify([rows.map(signature).sort(),leaseSignatures(leaseRequests),leaseSignatures(leaseActions)]);
+wizardClients?.addEventListener('wizard-clients-validate',event=>{
+ event.detail.message=routeConflict();
+ event.detail.snapshot=clientSnapshot();
+});
 function persist(){
- wizardClients?.dispatchEvent(new Event('wizard-clients-changed'));
+ wizardClients?.dispatchEvent(new CustomEvent('wizard-clients-changed',{detail:clientSnapshot()}));
  error=routeConflict();
  if(error){updateStatus();return;}
  error='';window.configurationDraft?.set('clients',new URLSearchParams({action:'client_apply',client_token:seed.token,baseline,rows_baseline:seed.rows_baseline,clients:JSON.stringify(rows),lease_requests:JSON.stringify(leaseRequests),lease_actions:JSON.stringify(leaseActions)}));
