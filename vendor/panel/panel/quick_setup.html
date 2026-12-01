@@ -211,6 +211,7 @@
   const choose = wizard.querySelector('#quick-choose');
   const status = wizard.querySelector('#quick-status');
   const metrics = wizard.querySelector('#quick-metrics');
+  const cpuLoad = metrics.querySelector('[data-metric="load"]');
   const steps = [...wizard.querySelectorAll('[data-step]')];
   const panels = steps.map(step => document.getElementById(step.dataset.step));
   const routeForm = wizard.querySelector("#quick-main-route");
@@ -235,6 +236,8 @@
   const progressKey = 'uvpnc-quick-setup-progress';
   let current = 0;
   let resourcesConfirmed = false;
+  let resourceTimer;
+  let resourceRequest = false;
 
   function updateSteps() {
     let available = true;
@@ -282,6 +285,7 @@
     heading.tabIndex = -1;
     heading.focus();
     saveProgress();
+    scheduleResourcePoll(0);
   }
 
   steps.forEach((step, index) => step.addEventListener('click', () => openStep(index)));
@@ -511,18 +515,31 @@
   const pendingObserver = new MutationObserver(updateSteps);
   pendingObserver.observe(vpnPanel, {subtree: true, attributes: true, attributeFilter: ['data-queue-sending', 'data-inline-busy']});
 
+  function scheduleResourcePoll(delay = 5000) {
+    clearTimeout(resourceTimer);
+    if (location.protocol !== 'file:' && current === 0 && !document.hidden && !resourceRequest) {
+      resourceTimer = setTimeout(checkResources, delay);
+    }
+  }
+
   async function checkResources() {
-    metrics.hidden = true;
-    status.textContent = 'Опрос RouterOS…';
+    resourceRequest = true;
+    const initial = metrics.hidden;
+    if (initial) status.textContent = 'Опрос RouterOS…';
     try {
-      const response = await fetch('/api/quick-setup/resources', {cache: 'no-store'});
+      const response = await fetch('/api/quick-setup/resources', {
+        cache: 'no-store', signal: AbortSignal.timeout(10000)
+      });
       const result = await response.json();
       if (!response.ok) throw new Error(result.message);
+      const load = result.resources.load;
+      cpuLoad.textContent = load == null ? '—' : load + '%';
+      if (!initial) return;
       for (const element of metrics.querySelectorAll('[data-metric]')) {
         const key = element.dataset.metric;
+        if (key === 'load') continue;
         const value = result.resources[key];
         let display = value ?? '—';
-        if (value != null && key === 'load') display = value + '%';
         if (value != null && key === 'cores') display = value + ' ядра';
         if (value != null && key === 'max_frequency') display = 'До ' + value + ' МГц';
         if (value != null && ['memory', 'memory_total', 'storage', 'storage_used'].includes(key)) {
@@ -540,8 +557,15 @@
         reasons.length ? explanation + ' — ' + reasons.map(key => labels[key]).join(', ') : ''
       ].filter(Boolean).join('. ') + '.';
     } catch (error) {
-      status.textContent = (error.message || 'Не удалось получить данные RouterOS.')
-        + ' Можно продолжить настройку.';
+      if (initial) {
+        status.textContent = (error.message || 'Не удалось получить данные RouterOS.')
+          + ' Можно продолжить настройку.';
+      } else {
+        cpuLoad.textContent = '—';
+      }
+    } finally {
+      resourceRequest = false;
+      scheduleResourcePoll();
     }
   }
   if (location.protocol === 'file:') {
@@ -574,7 +598,8 @@
         }
       }
     } catch {}
-    checkResources();
+    document.addEventListener('visibilitychange', () => scheduleResourcePoll(0));
+    scheduleResourcePoll(0);
   }
 })();
 </script>
