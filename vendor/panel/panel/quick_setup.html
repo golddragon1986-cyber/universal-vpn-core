@@ -16,6 +16,7 @@
     #quick-scenario-custom [aria-pressed=true] { color: var(--ui-success); border-color: var(--ui-success); }
     #quick-setup .quick-step-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 16px; min-height: 40px; }
     #quick-setup .quick-step-header h2 { margin: 0; font-size: 20px; }
+    #quick-setup .quick-step-header h2[tabindex="-1"]:focus { outline: none; }
     #quick-setup :is(#quick-dns,#quick-clients) > .quick-step-header {
       margin-bottom: 0; padding: 16px 20px; border: 1px solid var(--ui-border);
       border-radius: 14px 14px 0 0; background: var(--ui-surface);
@@ -219,9 +220,10 @@
   const routeButton = routeForm.querySelector("button");
   routeButton.disabled = !routeSelect.value;
   let selectedRoute = routeSelect.value;
-  let routeConfirmed = false;
+  let confirmedRoute = '';
+  const routeConfirmed = () => Boolean(confirmedRoute) && routeSelect.value === confirmedRoute;
   const routeNext = wizard.querySelector("#quick-route-next");
-  routeNext.addEventListener("click", () => { if (routeConfirmed) openStep(3); });
+  routeNext.addEventListener("click", () => { if (routeConfirmed()) openStep(3); });
   let dnsConfirmed = false;
   let scenarioConfirmed = false;
   let clientsConfirmed = false;
@@ -250,8 +252,8 @@
         complete = vpnEnabled && !vpnNext.disabled;
       }
       else if (index === 2) {
-        routeNext.disabled = !routeConfirmed;
-        complete = routeConfirmed;
+        complete = routeConfirmed();
+        routeNext.disabled = !complete;
       }
       else if (index === 3) complete = dnsConfirmed;
       else if (index === 4) complete = scenarioConfirmed;
@@ -265,7 +267,7 @@
     try {
       sessionStorage.setItem(progressKey, JSON.stringify({
         resourcesConfirmed, step: steps[current].dataset.step,
-        route: routeConfirmed ? selectedRoute : null, dnsConfirmed,
+        route: confirmedRoute || null, dnsConfirmed,
         scenario: scenario.value, scenarioConfirmed, scenarioJob, scenarioJobChoice,
         clientsConfirmed: clientsConfirmed && !clientsSaving
       }));
@@ -289,11 +291,7 @@
   }
 
   steps.forEach((step, index) => step.addEventListener('click', () => openStep(index)));
-  routeSelect.addEventListener("change", () => {
-    routeConfirmed = false;
-    updateSteps();
-    saveProgress();
-  });
+  routeSelect.addEventListener("change", updateSteps);
   routeForm.addEventListener("submit", async event => {
     event.preventDefault();
     if (routeButton.disabled || !routeSelect.value) return;
@@ -310,7 +308,7 @@
       }
       status.textContent = "Маршрут выбран.";
       for (const option of routeSelect.options) option.classList.toggle("current-route", option.value === selectedRoute);
-      routeConfirmed = true;
+      confirmedRoute = selectedRoute;
       updateSteps();
       saveProgress();
     } catch (error) {
@@ -578,7 +576,7 @@
       const legacyMode = saved?.mode || sessionStorage.getItem('uvpnc-quick-setup-mode');
       resourcesConfirmed = saved?.resourcesConfirmed ?? ['full', 'light', 'manual'].includes(legacyMode);
       if (resourcesConfirmed) {
-        routeConfirmed = Boolean(selectedRoute && saved?.route === selectedRoute);
+        confirmedRoute = saved?.route === selectedRoute ? selectedRoute : '';
         dnsConfirmed = saved?.dnsConfirmed === true;
         if ([...scenario.options].some(option => option.value === saved?.scenario)) {
           scenario.value = saved.scenario;
