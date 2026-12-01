@@ -60,6 +60,12 @@ def normalize(saved):
     return ensure_service_dns({"version": 2, "fake_ip": saved.get("mode", "fake-ip") != "tunnel-real-ip", "servers": rows})
 
 
+def settings_from_template(template):
+    section = dns_section(template)[0]
+    return normalize({"default-nameserver": list_values(section, "default-nameserver"),
+                      "nameserver": list_values(section, "nameserver")})
+
+
 def read_settings():
     from configuration_draft import state_path
     path = state_path(SETTINGS)
@@ -68,9 +74,7 @@ def read_settings():
         if path != SETTINGS: return saved
         values = normalize(saved)
         return values
-    section = dns_section((ROOT / "default_config.yaml").read_text(encoding="utf-8"))[0]
-    return normalize({"default-nameserver": list_values(section, "default-nameserver"),
-                      "nameserver": list_values(section, "nameserver")})
+    return settings_from_template((ROOT / "default_config.yaml").read_text(encoding="utf-8"))
 
 
 def tunnel_mode():

@@ -1,6 +1,7 @@
 """Create empty state on the first managed start; never reset existing state."""
 import json
 import os
+import sys
 from pathlib import Path
 
 ROOT = Path('/etc/mihomo')
@@ -41,7 +42,6 @@ def update_branding(path):
         b"",
     )
     if updated != source:
-        import sys
         sys.path.insert(0, str(PACKAGE / 'panel'))
         from durable_io import write
         write(path, updated)
@@ -72,7 +72,6 @@ def main():
     primary_dns = os.environ.get('UVPNC_PRIMARY_DNS')
     main_dns = os.environ.get('UVPNC_MAIN_DNS')
     if primary_dns or main_dns:
-        import sys
         sys.path.insert(0, str(PACKAGE / 'panel'))
         from dns_panel import parse_settings
         primary_dns = (primary_dns or '').replace(',', '\n')
@@ -86,6 +85,12 @@ def main():
     for source in seed_state.rglob('*'):
         if source.is_file():
             create(rules / source.relative_to(seed_state), source.read_bytes())
+    managed = ROOT / '.mihomo-panel-managed'
+    if not managed.exists() and not (rules / 'dns-settings.json').exists():
+        sys.path.insert(0, str(PACKAGE / 'panel'))
+        from dns_panel import settings_from_template
+        values = settings_from_template(template)
+        create(rules / 'dns-settings.json', json.dumps(values, ensure_ascii=False) + '\n')
     empty = {
         'resource-limits.json': {'disk_limit_bytes': 0},
         'service-routes.json': json.loads((PACKAGE / 'default-services.json').read_text(encoding='utf-8')),
@@ -104,7 +109,6 @@ def main():
         create(rules / name, 'payload: []\n')
     create(rules / 'user-proxies.yaml', '{"proxies": []}\n')
     create(ROOT / 'srv.yaml', 'proxies: []\n')
-    managed = ROOT / '.mihomo-panel-managed'
     if not managed.exists():
         create(rules / '.quick-setup-pending', '1\n')
     create(managed, '1\n')

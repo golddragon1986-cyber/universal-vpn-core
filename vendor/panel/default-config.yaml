@@ -36,6 +36,8 @@ dns:
   proxy-server-nameserver:
     - 8.8.8.8
   nameserver:
+    - 'https://1.1.1.1/dns-query'
+    - 'https://8.8.8.8/dns-query'
     - 8.8.8.8
   nameserver-policy:
     'rule-set:RU-BLOCKED':
