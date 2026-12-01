@@ -37,7 +37,9 @@ body .vpn-transfer-actions{display:flex;justify-content:flex-end;gap:8px;margin-
 <script>
 (()=>{
 const box=document.getElementById("config-queue"),title=document.getElementById("config-queue-title"),list=document.getElementById("config-queue-list"),refresh=document.getElementById("config-queue-refresh");
+const ACTIVE_POLL_MS=1500,IDLE_POLL_MS=30000;
 let wasPending=false,requests=0,reloading=false,polling=false;
+let pollTimer,pollAgain=false,queuePending=false;
 const inlineRouteJobs=new Map();
 const maintenanceJobs=new Map();
 function maintenanceLock(form,on){for(const button of document.querySelectorAll('[form="'+form.id+'"]'))button.disabled=on;}
@@ -309,12 +311,15 @@ document.addEventListener("submit",async event=>{
  finally{delete form.dataset.queueSending;requests--;if(button)button.disabled=form.dataset.inlineBusy==="1";if(data.get("action")==="route_apply"&&!form.dataset.inlineBusy)window.routeDraftBusy?.(false);if(component){sendingComponents.delete(component);renderComponentLocks();}poll();}
 });
 async function poll(){
- if(reloading||polling)return;
+ if(reloading)return;
+ if(polling){pollAgain=true;return;}
+ clearTimeout(pollTimer);
  polling=true;
  const acknowledged=[...submittedComponents];
  try{
   const r=await fetch("/api/actions/status",{cache:"no-store"});if(!r.ok)return;
   const data=await r.json(),pending=data.queued+data.running;
+  queuePending=pending>0;
   for(const job of data.jobs){
    const waiting=quickVpnJobs.get(job.id);
    if(!waiting||!["done","failed"].includes(job.status))continue;
@@ -387,9 +392,17 @@ async function poll(){
   else{box.hidden=false;title.textContent="Очередь пуста";refresh.hidden=true;}
   mergeRecent(data);
  }catch(error){if(wasPending){box.hidden=false;title.textContent="Ожидаем связь с панелью. Принятые действия сохранены в очереди.";}}
- finally{polling=false;}
+ finally{
+  polling=false;
+  if(!reloading){
+   const active=queuePending||wasPending||requests||inlineRouteJobs.size||maintenanceJobs.size;
+   pollTimer=setTimeout(poll,pollAgain?0:active?ACTIVE_POLL_MS:IDLE_POLL_MS);
+  }
+  pollAgain=false;
+ }
 }
-setTimeout(poll,0);setInterval(poll,1500);
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)poll();});
+pollTimer=setTimeout(poll,0);
 })();
 </script>
 <script>
