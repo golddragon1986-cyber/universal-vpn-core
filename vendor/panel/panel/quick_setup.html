@@ -40,7 +40,7 @@
     #quick-setup button:disabled { cursor: default; }
     #quick-setup .quick-confirm { display: block; margin-top: 16px; }
     #quick-setup .quick-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
-    #quick-setup :is(#quick-main-route,#quick-scenario) label { display: block; margin-bottom: 8px; }
+    #quick-setup #quick-scenario label { display: block; margin-bottom: 8px; }
     #quick-setup .quick-route-fields { align-items: center; }
     #quick-setup .quick-route-fields :is(select,button) { box-sizing: border-box; height: 40px; margin: 0; }
     #quick-setup #quick-main-route [role=status]:empty { display: none; }
@@ -126,12 +126,11 @@
     <p id="quick-vpn-local" hidden>Добавление и проверка VPN доступны при открытии мастера через панель.</p>
   </section>
   <section class="panel quick-card" id="quick-balance" hidden>
-    <header class="quick-step-header"><h2>Основной маршрут</h2><button type="button" class="quick-next" id="quick-route-next" disabled>Далее</button></header>
+    <header class="quick-step-header"><h2 id="quick-main-route-heading">Основной маршрут</h2><button type="button" class="quick-next" id="quick-route-next" disabled>Далее</button></header>
     <form id="quick-main-route">
       <input type="hidden" name="action" value="routing_save">
-      <label for="quick-main-proxy">Маршрут</label>
       <div class="quick-controls quick-route-fields">
-        <select id="quick-main-proxy" name="main_proxy" required><!--QUICK_MAIN_ROUTES--></select>
+        <select id="quick-main-proxy" name="main_proxy" aria-labelledby="quick-main-route-heading" required><!--QUICK_MAIN_ROUTES--></select>
         <button type="submit">Выбрать</button>
       </div>
       <p role="status"></p>
