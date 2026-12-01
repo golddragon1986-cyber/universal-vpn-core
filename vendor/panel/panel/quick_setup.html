@@ -225,6 +225,7 @@
   const routeNext = wizard.querySelector("#quick-route-next");
   routeNext.addEventListener("click", () => { if (routeConfirmed()) openStep(3); });
   let dnsConfirmed = false;
+  let dnsDirty = false;
   let scenarioConfirmed = false;
   let clientsConfirmed = false;
   const clientsNext = wizard.querySelector("#quick-clients-next");
@@ -255,7 +256,7 @@
         complete = routeConfirmed();
         routeNext.disabled = !complete;
       }
-      else if (index === 3) complete = dnsConfirmed;
+      else if (index === 3) complete = dnsConfirmed && !dnsDirty;
       else if (index === 4) complete = scenarioConfirmed;
       else complete = clientsConfirmed && !clientsSaving;
       step.classList.toggle('quick-complete', available && complete);
@@ -317,10 +318,9 @@
       routeButton.disabled = routeSelect.disabled = false;
     }
   });
-  panels[3].addEventListener("wizard-dns-changed", () => {
-    dnsConfirmed = false;
+  panels[3].addEventListener("wizard-dns-changed", event => {
+    dnsDirty = event.detail.changed;
     updateSteps();
-    saveProgress();
   });
   panels[3].addEventListener("wizard-dns-confirmed", () => {
     dnsConfirmed = true;
