@@ -135,6 +135,9 @@ for service_index, service in enumerate(service_rows(services)):
     actual_target = group_names.get(target, target)
     from routing_panel import resolve_target
     policy_target = resolve_target(actual_target)
+    dns_only = actual_target in {"DIRECT", "TRANSIT"}
+    if dns_only:
+        policy_target = "DIRECT"  # Legacy TRANSIT domain rules keep their real-IP DNS behavior.
     service_domains = []
     service_providers = []
     for provider in geo_sets:
@@ -144,19 +147,18 @@ for service_index, service in enumerate(service_rows(services)):
         if behavior == "ipcidr":
             continue  # Compiled by network_priority with metric and prefix ordering.
         geo_providers.append(f"  {provider}:\n    type: file\n    behavior: {behavior}\n    format: {fmt}\n    path: {path}\n")
-        if behavior == "ipcidr":
-            rules.append(f"  - RULE-SET,{provider},{actual_target},no-resolve")
-        else:
+        if not dns_only:
             rules.append(f"  - RULE-SET,{provider},{actual_target}")
-            if actual_target != "PASS":
-                service_providers.append(provider)
-                answer = "real-ip" if policy_target in {"DIRECT", "TRANSIT", "REJECT"} else "fake-ip"
-                fake_ip_rules.append(f"    - RULE-SET,{provider},{answer}")
+        if actual_target != "PASS":
+            service_providers.append(provider)
+            answer = "real-ip" if policy_target in {"DIRECT", "TRANSIT", "REJECT"} else "fake-ip"
+            fake_ip_rules.append(f"    - RULE-SET,{provider},{answer}")
     if networks:
         from router_routes import validate_destination
         for value in networks:
             network = validate_destination(value)
-            rules.append(f"  - IP-CIDR,{network},{actual_target},no-resolve")
+            if actual_target != "DIRECT":
+                rules.append(f"  - IP-CIDR,{network},{actual_target},no-resolve")
     typed_rules = (
         [(value, "DOMAIN-SUFFIX") for value in domains]
         + [(value, "DOMAIN") for value in exact_domains]
@@ -177,7 +179,7 @@ for service_index, service in enumerate(service_rows(services)):
             raise SystemExit("ERROR: invalid domain regular expression in service " + name)
 
         key = (rule_type, value, actual_target)
-        if key not in seen:
+        if not dns_only and key not in seen:
             seen.add(key)
             route_rule = f"{rule_type},{value},{actual_target}"
             rules.append("  - " + (json.dumps(route_rule, ensure_ascii=False) if rule_type in {"DOMAIN-KEYWORD", "DOMAIN-REGEX"} else route_rule))

@@ -1,5 +1,6 @@
 """Compile IPv4 policy by metric then prefix length into compact file providers."""
 import hashlib
+import heapq
 import json
 import re
 import ipaddress
@@ -15,6 +16,41 @@ PROVIDER_START='  # BEGIN NETWORK-PRIORITY-PROVIDERS\n'
 PROVIDER_END='  # END NETWORK-PRIORITY-PROVIDERS\n'
 EXPORT_START='# BEGIN SERVICE-NETWORK-EXPORT\n'
 EXPORT_END='# END SERVICE-NETWORK-EXPORT\n'
+DIRECT_START='# BEGIN ROUTEROS-DIRECT-NETWORKS\n'
+DIRECT_END='# END ROUTEROS-DIRECT-NETWORKS\n'
+
+
+def direct_networks(entries):
+    """Keep the same metric and prefix precedence when bypassing Mihomo."""
+    if not any(target == 'DIRECT' for _, _, target in entries.values()):
+        return []
+    from router_routes import FAKE, PRIVATE
+
+    ranges = [(int(net.network_address), int(net.broadcast_address) + 1,
+               metric, -net.prefixlen, order, target)
+              for net, (metric, order, target) in entries.items()]
+    # FakeIP stays reachable through the container even inside a broad prefix.
+    ranges.extend((int(net.network_address), int(net.broadcast_address) + 1, 0, 0, 0, 'PROTECTED')
+                  for net in [*PRIVATE, FAKE])
+    ranges.sort()
+    boundaries = sorted({point for start, stop, *_ in ranges for point in (start, stop)})
+    active = []
+    index = 0
+    selected = []
+    for start, stop in zip(boundaries, boundaries[1:]):
+        while index < len(ranges) and ranges[index][0] == start:
+            _, end, metric, prefix, order, target = ranges[index]
+            heapq.heappush(active, (metric, prefix, order, end, target))
+            index += 1
+        while active and active[0][3] <= start:
+            heapq.heappop(active)
+        if active and active[0][4] == 'DIRECT':
+            if selected and selected[-1][1] == start:
+                selected[-1] = (selected[-1][0], stop)
+            else:
+                selected.append((start, stop))
+    return [str(net) for start, stop in selected
+            for net in ipaddress.summarize_address_range(ipaddress.IPv4Address(start), ipaddress.IPv4Address(stop - 1))]
 
 
 def apply(text):
@@ -26,7 +62,7 @@ def apply(text):
     from routing_panel import read_settings
     from vpn_balancers import labels
     from quick_scenarios import service_rows
-    from service_network_policy import export_selected
+    from service_network_policy import EXPORT_LIMIT_MESSAGE, ROUTEROS_RULE_LIMIT, export_selected, rule_network_count
     items=service_rows(read_services()) if read_settings().get('services_enabled',True) else []
     capture=capture_mode(check_networks=False)
     manual=router_routes.read_targets()
@@ -38,7 +74,7 @@ def apply(text):
             path,behavior,_=provider_file(name)
             if behavior=='ipcidr':files.append((name,path.stat().st_mtime_ns,path.stat().st_size))
         signature.append((item.get('enabled',True),item.get('target'),item.get('networks',[]),files,item.get('routeros_export')))
-    key=hashlib.sha256(json.dumps([3, signature],sort_keys=True).encode()).hexdigest()
+    key=hashlib.sha256(json.dumps([4, signature],sort_keys=True).encode()).hexdigest()
     ROOT.mkdir(parents=True,exist_ok=True)
     index=ROOT/'index.json'
     cached=json.loads(index.read_text()) if index.exists() else {}
@@ -48,11 +84,15 @@ def apply(text):
         def add(net,target,metric,order):
             net=ipaddress.ip_network(net,strict=False)
             if net.version!=4:return
+            if target == 'DIRECT' and net.prefixlen == 0:
+                raise ValueError('Для правила DIRECT укажите IPv4-сеть с маской от 1 до 32.')
             candidate=(metric,order,target)
             if net not in entries or candidate[:2]<entries[net][:2]:entries[net]=candidate
         for position,item in enumerate(items):
             if not item.get('enabled',True) or item.get('target')=='PASS':continue
             target=item.get('target') or 'SELECTOR'
+            if target == 'DIRECT' and rule_network_count(item) >= ROUTEROS_RULE_LIMIT:
+                raise ValueError(f'«{item["name"]}». {EXPORT_LIMIT_MESSAGE}')
             if target not in {'SELECTOR','DIRECT','TRANSIT','REJECT','LOADBALANCE'} and target not in balancers and not target.startswith('CHANNEL-'):target='CHANNEL-'+target
             export = export_selected(item, capture)
             for value in service_networks(item):
@@ -63,7 +103,11 @@ def apply(text):
         for position,(net,item) in enumerate(manual.items()):
             if item.get('enabled',True):add(net,item['target'],item.get('metric',100),len(items)+position)
         groups={}
-        for net,(metric,order,target) in entries.items():groups.setdefault((metric,-net.prefixlen,target),[]).append(net)
+        for net,(metric,order,target) in entries.items():
+            if target == 'DIRECT':
+                exported.discard(str(net))
+            else:
+                groups.setdefault((metric,-net.prefixlen,target),[]).append(net)
         rules='';providers='';files=[]
         for (metric,prefix,target),nets in sorted(groups.items()):
             payload=''.join(str(net)+'\n' for net in sorted(nets,key=lambda n:int(n.network_address))).encode()
@@ -81,16 +125,17 @@ def apply(text):
             files.append(path.name)
             providers+='  '+name+':\n    type: file\n    behavior: ipcidr\n    format: '+fmt+'\n    path: '+str(path)+'\n'
             rules+='  - '+json.dumps('RULE-SET,'+name+','+target+',no-resolve')+'\n'
-        cached={'key':key,'files':files,'rules':rules,'providers':providers,'exported':sorted(exported)}
+        cached={'key':key,'files':files,'rules':rules,'providers':providers,
+                'exported':sorted(exported),'direct':direct_networks(entries)}
         write(index,json.dumps(cached).encode())
-    for start,end in [(RULE_START,RULE_END),(PROVIDER_START,PROVIDER_END),(EXPORT_START,EXPORT_END)]:
+    for start,end in [(RULE_START,RULE_END),(PROVIDER_START,PROVIDER_END),(EXPORT_START,EXPORT_END),(DIRECT_START,DIRECT_END)]:
         text=re.sub(re.escape(start)+'.*?'+re.escape(end),'',text,flags=re.S)
     # Replace the previous direct/manual block with the unified priority policy.
     text=re.sub(r'(?ms)^  # BEGIN MANUAL-NETWORK-ROUTES\n.*?^  # END MANUAL-NETWORK-ROUTES\n','',text)
     if cached['rules']:
         text=text.replace('rules:\n','rules:\n'+RULE_START+cached['rules']+RULE_END,1)
         text=text.replace('rule-providers:\n','rule-providers:\n'+PROVIDER_START+cached['providers']+PROVIDER_END,1)
-    text = text.rstrip('\n') + '\n' + EXPORT_START + ''.join(
-        f'# {network}\n' for network in cached['exported']
-    ) + EXPORT_END
+    text = text.rstrip('\n') + '\n'
+    for begin, end, key in ((EXPORT_START, EXPORT_END, 'exported'), (DIRECT_START, DIRECT_END, 'direct')):
+        text += begin + ''.join(f'# {network}\n' for network in cached[key]) + end
     return text

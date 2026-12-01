@@ -10,6 +10,7 @@ ROUTEROS_RULE_LIMIT = 1000
 NON_VPN_TARGETS = {"DIRECT", "TRANSIT", "PASS", "REJECT", "BLOCK", ""}
 VPN_ONLY_MESSAGE = "Правило содержит более 1000 IPv4-сетей. Выберите VPN или балансировщик."
 EXPORT_LIMIT_MESSAGE = "В RouterOS можно добавить от 1 до 999 IPv4-сетей из одного правила."
+TRANSIT_IP_MESSAGE = "Транзит доступен только для правил с IP-адресами и сетями."
 
 
 def network_count(values):
@@ -58,17 +59,36 @@ def has_networks(item):
     )
 
 
+def has_domains(item):
+    from geodata_service_files import provider_file
+
+    return any(item.get(key) for key in ("domains", "exact_domains", "keyword_domains", "regex_domains")) or any(
+        provider_file(name)[1] != "ipcidr" for name in item.get("geo_sets", [])
+    )
+
+
+def require_rule_target(item, main_proxy):
+    if item.get("quick_scenario"):
+        return
+    target = item.get("target", "SELECTOR")
+    if target == "TRANSIT" and (has_domains(item) or not has_networks(item)):
+        raise ValueError(TRANSIT_IP_MESSAGE)
+    if target == "DIRECT" and rule_network_count(item) >= ROUTEROS_RULE_LIMIT:
+        raise ValueError(EXPORT_LIMIT_MESSAGE)
+    require_vpn_target(item, main_proxy)
+
+
 def requires_container(item):
     return not item.get("quick_scenario") and rule_network_count(item) > ROUTEROS_RULE_LIMIT
 
 
 def can_export(item, count):
-    return not item.get("quick_scenario") and item.get("target") != "PASS" and 0 < count < ROUTEROS_RULE_LIMIT
+    return not item.get("quick_scenario") and item.get("target") not in {"PASS", "DIRECT"} and 0 < count < ROUTEROS_RULE_LIMIT
 
 
 def export_selected(item, capture_mode, count=None):
     selected = item.get("routeros_export", capture_mode != "main")
-    if selected is not True or item.get("quick_scenario") or item.get("target") == "PASS":
+    if selected is not True or item.get("quick_scenario") or item.get("target") in {"PASS", "DIRECT"}:
         return False
     return can_export(item, rule_network_count(item) if count is None else count)
 
@@ -86,7 +106,7 @@ def draft_rules(*, include_preset=False):
 
 
 def needs_capture(item):
-    if item.get("quick_scenario") or item.get("target") == "PASS":
+    if item.get("quick_scenario") or item.get("target") in {"PASS", "DIRECT"}:
         return False
     if item.get("routeros_export") is False:
         return rule_network_count(item) > 0

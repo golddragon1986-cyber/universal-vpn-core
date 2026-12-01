@@ -22,9 +22,10 @@ def service_destinations(*, include_container=False):
 
 def route_plan(router, routes, current, desired, *, include_draft_count=False):
     existing = {row["net"]: row for row in current if not row.get("override")}
-    manual = {row["net"]: row for row in desired if not row.get("override")}
+    manual = {row["net"]: row for row in desired if not row.get("override") and row.get("target") != "DIRECT"}
     service = service_destinations()
-    service.update(row["net"] for row in desired if row.get("override") and row.get("enabled", True))
+    service.update(row["net"] for row in desired if row.get("override") and row.get("enabled", True)
+                   and row.get("target") != "DIRECT")
     main = {row["dst-address"] for row in routes if row.get("routing-table", "main") == "main"
             and row.get("comment") != rr.SERVICE_ROUTE and not rr.mutable(row)}
     addresses, servers = router.addresses(), rr.server_ips()

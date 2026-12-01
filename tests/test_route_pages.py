@@ -40,7 +40,7 @@ class RoutePageTests(unittest.TestCase):
         first_nets = [f'203.0.113.{index}/32' for index in range(10)]
         second_nets = [f'198.51.100.{index}/32' for index in range(22)]
         items = [
-            {'id': 'first', 'name': 'First', 'networks': first_nets, 'target': 'DIRECT'},
+            {'id': 'first', 'name': 'First', 'networks': first_nets, 'target': 'TRANSIT'},
             {'id': 'second', 'name': 'Second', 'networks': second_nets, 'target': 'SELECTOR'},
         ]
         with patch.object(service_network_policy, 'draft_rules', return_value=items), \

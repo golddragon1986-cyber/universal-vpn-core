@@ -1551,5 +1551,14 @@ window.uiCatalog = {
   "Недопустимое состояние экспорта": "Invalid export setting",
   "Сеть из правила": "Network from a rule",
   "Маршрут перехвата трафика": "Traffic capture route",
-  "Ожидает удаления": "Pending removal"
+  "Ожидает удаления": "Pending removal",
+  "Транзит через контейнер (TRANSIT)": "Via the container (TRANSIT)",
+  "Через RouterOS / реальный IP (DIRECT)": "Via RouterOS / real IP (DIRECT)",
+  "Реальный IP (DIRECT)": "Real IP (DIRECT)",
+  "Через RouterOS (DIRECT)": "Via RouterOS (DIRECT)",
+  "Сети направляются через RouterOS": "Networks are routed by RouterOS",
+  "Транзит доступен только для правил с IP-адресами и сетями.": "Transit is available only for rules with IP addresses and networks.",
+  "Политика DIRECT": "DIRECT policy",
+  "По сценарию": "Set by scenario",
+  "Для правила DIRECT укажите IPv4-сеть с маской от 1 до 32.": "Use an IPv4 network with a prefix length from 1 to 32 for a DIRECT rule."
 };

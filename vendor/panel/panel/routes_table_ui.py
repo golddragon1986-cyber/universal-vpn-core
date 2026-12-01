@@ -45,6 +45,8 @@ def route_tabs(container):
 def route_label(route):
     from service_routes_panel import ROUTE_LABELS
 
+    if route == 'DIRECT':
+        return _ui('Через RouterOS (DIRECT)')
     return _ui(ROUTE_LABELS[route]) if route in ROUTE_LABELS else route.removeprefix('CHANNEL-')
 
 
@@ -120,7 +122,7 @@ def render_container(params):
     errors = []
     for item in draft_rules(include_preset=True):
         try:
-            if item.get('enabled', True) and item.get('target') != 'PASS' and has_networks(item):
+            if item.get('enabled', True) and item.get('target') not in {'PASS', 'DIRECT'} and has_networks(item):
                 rules[item.get('id') or 'name:' + item['name']] = item
         except (ValueError, OSError) as exc:
             errors.append(str(exc))
@@ -226,15 +228,21 @@ def render_routeros(params):
         elif record['router'].get('comment') == CLIENT_TAG:
             record.update(source='protected', name=_ui('Маршрут перехвата трафика'))
     owner_index={}
+    direct_records = {}
     try:
         capture = capture_mode(check_networks=False)
         for index,item in enumerate(draft_rules()):
-            if not item.get('enabled', True) or not export_selected(item, capture):
+            direct = item.get('target') == 'DIRECT'
+            if not item.get('enabled', True) or (not direct and not export_selected(item, capture)):
                 continue
             for raw in service_networks(item):
                 net=ipaddress.ip_network(raw,strict=False)
                 if net.version!=4:continue
                 key=str(net)
+                if direct:
+                    direct_records.setdefault(key, {'net': key, 'source': 'service', 'name': item['name'],
+                                                    'owner': item, 'router': None, 'direct': True})
+                    continue
                 record=records.setdefault(key,{'net':key,'router':None,'source':'service','name':item['name'],'owner':item})
                 if record['router'] is None or record['router'].get('comment')==rr.SERVICE_ROUTE:
                     record.update(source='service',name=item['name'],owner=record['owner'] or item,planned=True)
@@ -242,7 +250,7 @@ def render_routeros(params):
     except Exception as ex:error=(error+' '+str(ex)).strip()
     search_net=route_query(query)
     found=[]
-    display_records=list(records.values())
+    display_records=[*records.values(), *direct_records.values()]
     for net,value in targets.items():
         if value.get('override'):
             display_records.append({'net':net,'router':None,'source':'local','owner':None,'name':value.get('label',_ui('Ручной маршрут')),'manual':value})
@@ -250,7 +258,7 @@ def render_routeros(params):
         net=ipaddress.ip_network(record['net'])
         route=record['router']
         if net==rr.FAKE:record.update(source='protected',name=_ui('Fake IP · защищён'),owner=None)
-        elif record['source']=='service':
+        elif record['source']=='service' and not record.get('direct'):
             candidates=[owner_index[(prefix,int(net.network_address) & ((0xffffffff << (32-prefix)) & 0xffffffff))]
                         for prefix in range(net.prefixlen+1)
                         if (prefix,int(net.network_address) & ((0xffffffff << (32-prefix)) & 0xffffffff)) in owner_index]
@@ -294,6 +302,8 @@ def render_routeros(params):
             metric='<form method="post">'+fields('route_metric')+'<input type="number" name="metric" min="1" max="254" value="'+str(value.get('metric',100))+_ui('" aria-label="Метрика сети ')+e(net)+'" onchange="this.form.requestSubmit()"'+disabled+'></form>'
         if record.get('manual') and record['manual'].get('override'):
             status=_ui('Активен') if record['enabled'] else _ui('Отключён')
+        if record.get('direct') or (record.get('manual') or {}).get('target') == 'DIRECT':
+            status = _ui('Политика DIRECT') if record['enabled'] else _ui('Отключён')
         row_attr=(' data-manual-net="'+e(net)+'"') if record.get('manual') or (route and rr.mutable(route)) else ''
         rows.append('<tr'+row_attr+'><td>'+e(net)+'</td><td>'+name+'</td><td>'+control+'</td><td>'+metric+'</td><td>'+status+'</td><td>'+action+'</td></tr>')
     def pick(name,values,current):

@@ -60,8 +60,6 @@ def capture_mode(*, check_networks=True):
     from service_routes_panel import read_services
 
     items = [row for row in service_rows(read_services()) if row.get('enabled', True)]
-    if any(row.get('target') == 'TRANSIT' for row in items):
-        return "main"
     if check_networks and any(needs_capture(row) for row in items):
         return "rules"
     return None

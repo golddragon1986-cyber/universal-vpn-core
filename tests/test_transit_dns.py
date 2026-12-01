@@ -99,14 +99,16 @@ class TransitTests(unittest.TestCase):
         with patch.object(transit, 'capture_mode', return_value=None):
             self.assertEqual(transit.with_fallback(captured), source)
 
-    def test_main_and_standalone_rule_enable_capture(self):
+    def test_standalone_transit_captures_only_when_not_exported(self):
         routing = types.SimpleNamespace(read_settings=lambda: {
             'main_proxy': 'DIRECT', 'services_enabled': True})
-        services = types.SimpleNamespace(read_services=lambda: [
-            {'enabled': True, 'target': 'TRANSIT'}])
+        rule = {'enabled': True, 'target': 'TRANSIT', 'networks': ['203.0.113.1/32'], 'routeros_export': False}
+        services = types.SimpleNamespace(read_services=lambda: [rule])
         with patch.dict(sys.modules, routing_panel=routing, service_routes_panel=services,
                         quick_scenarios=scenarios, service_network_policy=network_policy):
-            self.assertTrue(transit.active())
+            self.assertEqual(transit.capture_mode(), 'rules')
+            rule['routeros_export'] = True
+            self.assertIsNone(transit.capture_mode())
             routing.read_settings = lambda: {'main_proxy': 'TRANSIT', 'services_enabled': False}
             self.assertTrue(transit.active())
             routing.read_settings = lambda: {'main_proxy': 'DIRECT', 'services_enabled': False}

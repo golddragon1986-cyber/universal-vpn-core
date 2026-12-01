@@ -95,7 +95,10 @@ def apply(data, report=lambda _stage:None, after_commit=None, job_id=None, *, pr
                 for net in service_networks(item):
                     if net in needed:owned.add(net)
         for net,value in desired.items():
-            value['override']=net in owned or original_map.get(net,{}).get('override',False)
+            previous = original_map.get(net, {})
+            value['override'] = value['target'] == 'DIRECT' or net in owned or (
+                previous.get('override', False) and previous.get('target') != 'DIRECT'
+            )
             foreign=[r for r in routes if r.get('dst-address')==net and r.get('routing-table','main')=='main' and not rr.mutable(r) and r.get('comment')!=rr.SERVICE_ROUTE]
             if foreign:raise ValueError('Сеть '+net+' управляется вне панели')
         if not force and fingerprint(original)==fingerprint([{**value,'net':net} for net,value in desired.items()]):return 'Изменений маршрутов нет'

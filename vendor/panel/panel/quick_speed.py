@@ -42,7 +42,7 @@ def scenario_config(settings, choices):
     providers, rules = {}, []
     items = service_rows(read_services()) if settings["services_enabled"] else []
     for row in items:
-        if not row.get("enabled", True) or row["target"] == "PASS":
+        if not row.get("enabled", True) or row["target"] in {"PASS", "DIRECT"}:
             continue
         target = row["target"]
         if target == "SELECTOR":
@@ -53,11 +53,15 @@ def scenario_config(settings, choices):
             target = "CHANNEL-" + target
         for provider in row.get("geo_sets", []):
             path, behavior, fmt = provider_file(provider)
+            if target == "TRANSIT" and behavior != "ipcidr":
+                continue
             providers[provider] = {"type": "file", "path": str(path), "behavior": behavior, "format": fmt}
             rules.append(f"RULE-SET,{provider},{target}" + (",no-resolve" if behavior == "ipcidr" else ""))
         for field, rule in (("domains", "DOMAIN-SUFFIX"), ("exact_domains", "DOMAIN"),
                             ("keyword_domains", "DOMAIN-KEYWORD"), ("regex_domains", "DOMAIN-REGEX"),
                             ("networks", "IP-CIDR")):
+            if target == "TRANSIT" and field != "networks":
+                continue
             for value in row.get(field, []):
                 rules.append(f"{rule},{value},{target}" + (",no-resolve" if field == "networks" else ""))
     if preset not in {"blocked", "all", "outside-ru"}:
@@ -70,7 +74,7 @@ def scenario_config(settings, choices):
             if fields.get("type") == "file" and "path" in fields:
                 providers[name] = fields
                 rules.append(f"RULE-SET,{name},{selected}")
-    fallback = selected if selected == "TRANSIT" or any(rule.endswith(",TRANSIT") or ",TRANSIT,no-resolve" in rule for rule in rules) else "DIRECT"
+    fallback = selected if selected == "TRANSIT" else "DIRECT"
     rules.append("MATCH," + fallback)
     return providers, rules
 

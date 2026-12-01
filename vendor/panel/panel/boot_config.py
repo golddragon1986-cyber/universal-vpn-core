@@ -136,7 +136,8 @@ def ready(*, reload_config=False):
                 sync_transit()
             except Exception:
                 from transit_mode import active as transit_active
-                if transit_active():raise
+                from router_routes import direct_networks
+                if transit_active() or direct_networks():raise
                 print('TRANSIT policy: RouterOS synchronization deferred',flush=True)
             print("STARTUP READY: full configuration, proxy providers and selected route verified",flush=True)
             return

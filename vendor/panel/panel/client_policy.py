@@ -13,6 +13,9 @@ TAG='uvpn-main: client policy'
 CHAIN='uvpn-main-clients'
 DNS_CHAIN='uvpn-main-client-dns'
 TABLE='uvpn-main-clients'
+DIRECT_LIST='uvpn-main-direct-destinations'
+ADDRESS_LIST='ip/firewall/address-list'
+POLICY_PATHS=('ip/firewall/mangle','ip/firewall/nat','ip/firewall/filter','ip/route','routing/table',ADDRESS_LIST)
 
 def read():
     return json.loads(FILE.read_bytes()) if FILE.exists() else []
@@ -105,10 +108,10 @@ def runtime():
 
 def owned_snapshot(router):
     return {path:[row for row in router.call(path) if row.get('comment')==TAG]
-            for path in ('ip/firewall/mangle','ip/firewall/nat','ip/firewall/filter','ip/route','routing/table')}
+            for path in POLICY_PATHS}
 
 def clear(router):
-    for path in ('ip/firewall/mangle','ip/firewall/nat','ip/firewall/filter','ip/route','routing/table'):
+    for path in POLICY_PATHS:
         for row in router.call(path):
             if row.get('comment')==TAG:router.call(path+'/'+rr.rid(row['.id']),'DELETE')
 
@@ -121,16 +124,17 @@ def prepend(router,path,data):
 
 def restore(router,saved):
     clear(router)
-    allowed={'routing/table':{'name','fib','comment'},'ip/route':{'dst-address','gateway','routing-table','distance','comment','disabled'}}
-    firewall={'chain','action','src-address','dst-address','dst-address-type','in-interface-list','out-interface-list','connection-state','new-routing-mark','passthrough','jump-target','protocol','dst-port','to-addresses','to-ports','comment','disabled'}
-    for path in ('routing/table','ip/route','ip/firewall/filter','ip/firewall/nat','ip/firewall/mangle'):
+    allowed={'routing/table':{'name','fib','comment'},'ip/route':{'dst-address','gateway','routing-table','distance','comment','disabled'},
+             ADDRESS_LIST:{'address','list','comment','disabled'}}
+    firewall={'chain','action','src-address','dst-address','src-address-list','dst-address-list','dst-address-type','in-interface-list','out-interface-list','connection-state','new-routing-mark','passthrough','jump-target','protocol','dst-port','to-addresses','to-ports','comment','disabled'}
+    for path in (ADDRESS_LIST,'routing/table','ip/route','ip/firewall/filter','ip/firewall/nat','ip/firewall/mangle'):
         for row in reversed(saved.get(path,[])):
             data={k:v for k,v in row.items() if k in allowed.get(path,firewall)}
-            if path.startswith('ip/firewall/'):prepend(router,path,data)
+            if path.startswith('ip/firewall/') and path != ADDRESS_LIST:prepend(router,path,data)
             else:router.call(path,'PUT',data)
 
 def sync_transit(router=None):
-    """Rebuild RouterOS ingress only when full LAN capture changed."""
+    """Rebuild RouterOS ingress when capture or direct destinations change."""
     from transit_mode import active as transit_active
     router=router or rr.Router()
     mangle=router.call('ip/firewall/mangle')
@@ -138,27 +142,51 @@ def sync_transit(router=None):
     installed=any(row.get('comment')==TAG and row.get('chain')==CHAIN
                   and row.get('action')=='mark-routing'
                   and row.get('src-address','') in {'','0.0.0.0/0'}
+                  and not row.get('dst-address-list')
+                  and not rr.yes(row.get('disabled'))
                   for row in mangle)
     dns_ready=all(any(row.get('comment')==TAG and row.get('chain')==DNS_CHAIN
                       and row.get('protocol')==protocol and not row.get('src-address')
                       and row.get('action')=='dst-nat' and row.get('to-ports')=='53'
                       for row in nat) for protocol in ('udp','tcp'))
-    if installed==transit_active() and (not installed or dns_ready):return None
+    direct = rr.direct_networks()
+    mark_ready = any(row.get('comment') == TAG and row.get('chain') == CHAIN
+                     and row.get('dst-address-list') == DIRECT_LIST
+                     and row.get('new-routing-mark') == router.cfg['bypass_table']
+                     and not rr.yes(row.get('disabled')) for row in mangle)
+    observed = set()
+    if direct or any(row.get('comment') == TAG and row.get('dst-address-list') == DIRECT_LIST for row in mangle):
+        observed = {str(ipaddress.ip_network(row['address'], strict=False)) for row in router.call(ADDRESS_LIST)
+                    if row.get('comment') == TAG and row.get('list') == DIRECT_LIST and not rr.yes(row.get('disabled'))}
+    if installed == transit_active() and (not installed or dns_ready) and mark_ready == bool(direct) and observed == direct:
+        return None
     from client_panel import read_state
     previous=owned_snapshot(router)
-    try:apply(router,read(),read_state(router,cache=False))
+    try:apply(router,read(),read_state(router,cache=False),direct=direct)
     except Exception:
         restore(router,previous)
         raise
     return previous
 
 
-def apply(router,rows,state):
+def apply(router,rows,state,*,direct=None):
     from transit_mode import active as transit_active
+    from quick_report import require_safe_routes
     capture=transit_active()
-    clear(router)
+    if direct is None:
+        direct = rr.direct_networks()
+    require_safe_routes(len(direct), 0)
     entries=effective(rows)
-    if not capture and not any(row.get('route','RULES')!='RULES' for _,row in entries):return
+    has_client_overrides = any(row.get('route','RULES') != 'RULES' for _, row in entries)
+    if capture or direct or has_client_overrides:
+        rr.ensure_wan_route(router,router.routes())
+    if direct:
+        wan = router.cfg['bypass_table']
+        if not any(row.get('routing-table') == wan and row.get('dst-address') == '0.0.0.0/0'
+                   and rr.yes(row.get('active')) for row in router.routes()):
+            raise ValueError('Настройте активный маршрут по умолчанию в таблице обхода RouterOS')
+    clear(router)
+    if not capture and not direct and not has_client_overrides:return
     def add(path,data):
         data={**data,'comment':TAG}
         if 'place-before' in data:prepend(router,path,data)
@@ -167,7 +195,9 @@ def apply(router,rows,state):
     if forced:
         add('routing/table',{'name':TABLE,'fib':True})
         add('ip/route',{'dst-address':'0.0.0.0/0','gateway':'172.31.41.2@main','routing-table':TABLE})
-    rr.ensure_wan_route(router,router.routes())
+    if direct:
+        for net in sorted(direct):
+            add(ADDRESS_LIST, {'list': DIRECT_LIST, 'address': net})
     interfaces=sorted({interface for value in state['lists'].values() for interface in value['interfaces']})
     if any(value not in {'LAN'} for value in interfaces):raise ValueError('Индивидуальные маршруты поддерживают входной список интерфейсов LAN')
     # Keep local networks/router services on their original path.
@@ -185,6 +215,13 @@ def apply(router,rows,state):
         # Established traffic must not be fasttracked into the main table.
         for field in ('src-address','dst-address'):
             add('ip/firewall/filter',{'chain':'forward',field:str(net),'connection-state':'established,related','action':'accept','place-before':'0'})
+    if direct:
+        add('ip/firewall/mangle', {'chain': CHAIN, 'dst-address-list': DIRECT_LIST,
+                                  'action': 'mark-routing', 'new-routing-mark': wan, 'passthrough': False})
+        if not capture:
+            for direction, match in (('in-interface-list', 'dst-address-list'), ('out-interface-list', 'src-address-list')):
+                add('ip/firewall/filter', {'chain': 'forward', direction: 'LAN', match: DIRECT_LIST,
+                                           'connection-state': 'established,related', 'action': 'accept', 'place-before': '0'})
     if capture:
         # Specific BYPASS clients above keep their WAN route. Unmatched LAN
         # sources enter the TUN, where the final DIRECT exits via RouterOS NAT.
@@ -196,6 +233,6 @@ def apply(router,rows,state):
             add('ip/firewall/filter',{'chain':'forward',field:'LAN',
                                       'connection-state':'established,related','action':'accept','place-before':'0'})
     add('ip/firewall/mangle',{'chain':'prerouting','in-interface-list':'LAN','action':'jump','jump-target':CHAIN,'place-before':'0'})
-    if entries or capture:
+    if has_client_overrides or capture:
         add('ip/firewall/nat',{'chain':'dstnat','in-interface-list':'LAN','protocol':'udp','dst-port':'53','action':'jump','jump-target':DNS_CHAIN,'place-before':'0'})
         add('ip/firewall/nat',{'chain':'dstnat','in-interface-list':'LAN','protocol':'tcp','dst-port':'53','action':'jump','jump-target':DNS_CHAIN,'place-before':'0'})

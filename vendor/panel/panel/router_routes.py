@@ -154,8 +154,22 @@ def service_networks(text):
         # Older configurations stored the RouterOS routes in the legacy service block.
         block = text.partition('# BEGIN SERVICE-ROUTES')[2].partition('# END SERVICE-ROUTES')[0]
         nets = set(re.findall(r'^  - IP-CIDR,([^,\n]+),[^,\n]+,no-resolve$', block, re.M))
-    nets.update(net for net,value in read_targets().items() if value.get('override') and value.get('enabled',True))
+    nets.update(net for net, value in read_targets().items()
+                if value.get('override') and value.get('enabled', True) and value.get('target') != 'DIRECT')
     return nets
+
+
+def direct_networks(text=None):
+    from network_priority import DIRECT_START, DIRECT_END
+
+    if text is None:
+        candidate = ROOT / 'default_config_candidate.yaml'
+        if not candidate.exists():
+            return set()
+        text = candidate.read_text(encoding='utf-8')
+    block = text.partition(DIRECT_START)[2].partition(DIRECT_END)[0]
+    return set(re.findall(r'^# ([0-9.]+/\d+)$', block, re.M))
+
 
 def with_service_tun_routes(text, template):
     from transit_mode import active as transit_active
@@ -272,9 +286,13 @@ def watch_service_routes():
             with open(str(candidate)+'.apply.lock', 'a') as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 with LOCK:
-                    networks = service_networks(candidate.read_text()) if candidate.exists() else set()
+                    text = candidate.read_text() if candidate.exists() else ''
+                    networks = service_networks(text) if text else set()
                     if networks or SERVICE_STATE.exists():
                         sync_service_routes(networks)
+                    if not networks and direct_networks(text):
+                        router = Router()
+                        ensure_wan_route(router, router.routes())
             last_error = None
         except Exception as error:
             message = str(error)
@@ -313,6 +331,7 @@ def checked_target(value):
 
 def sync_container(routes,reload=True):
     import boot_config,os
+    previous_direct = direct_networks() if reload else None
     nets=sorted({r['dst-address'] for r in routes if via_container(r) and r.get('comment')!=SERVICE_ROUTE and not yes(r.get('disabled'))})
     if str(FAKE) not in nets:raise ValueError('Отсутствует защищённый маршрут Fake IP')
     template=ROOT/'rules/panel-managed-template.yaml';text=template.read_text()
@@ -352,6 +371,9 @@ def sync_container(routes,reload=True):
         from routing_panel import set_global_proxy
         set_global_proxy(settings['main_proxy'])
         apply.save_last_good()
+        if direct_networks(runtime) != previous_direct:
+            from client_policy import sync_transit
+            sync_transit()
 
 def intent(action,route,rules):
     write(JOURNAL,json.dumps({'action':action,'route':route,'rules':rules,'committed':False}).encode())
@@ -387,22 +409,42 @@ def recover_pending():
 def saved_files():return {p:p.read_bytes() if p.exists() else None for p in container_files()}
 def rollback_files(before):
     import boot_config
+    previous_direct = direct_networks()
     for p,raw in before.items():
         if raw is not None:write(p,raw)
         elif p.exists():p.unlink()
     boot_config.apply_module().put_config()
     from routing_panel import read_settings,set_global_proxy
     set_global_proxy(read_settings()['main_proxy'])
+    if direct_networks() != previous_direct:
+        from client_policy import sync_transit
+        sync_transit()
 
 def change(action,data):
     check_token(data.get('route_token',[''])[0])
     with LOCK:
         router=Router();routes=router.routes();before=saved_files()
         bypass_comment=PREFIX+'return path'
+        def set_target(net, value):
+            target = checked_target(data.get('target', [''])[0])
+            if target == 'DIRECT' or value['target'] == 'DIRECT':
+                from route_batch import apply, fingerprint, snapshot
+
+                rows = snapshot(routes)
+                baseline = fingerprint(rows)
+                next(row for row in rows if row['net'] == net)['target'] = target
+                return apply({'route_token': data['route_token'], 'baseline': [baseline],
+                              'draft': [json.dumps(rows)]}, force=True)
+            value['target'] = target
+            return None
+
         if action in {'route_target','route_toggle','route_metric','route_delete'} and data.get('route_id',[''])[0].startswith('local:'):
             net=data['route_id'][0][6:];targets=read_targets();value=targets.get(net)
             if not value or not value.get('override'): raise ValueError('Ручная запись не найдена')
-            if action=='route_target':value['target']=checked_target(data.get('target',[''])[0])
+            if action=='route_target':
+                result = set_target(net, value)
+                if result is not None:
+                    return result
             elif action=='route_metric':value['metric']=checked_metric(data.get('metric',[''])[0])
             elif action=='route_toggle':value['enabled']=not value.get('enabled',True)
             else:del targets[net]
@@ -418,7 +460,10 @@ def change(action,data):
             if not route or not mutable(route): raise ValueError('Маршрут управляется правилом или защищён')
             targets=read_targets();value=targets.setdefault(route['dst-address'],{'target':default_target(),'metric':100,'enabled':not yes(route.get('disabled')),'override':False})
             patch={}
-            if action=='route_target':value['target']=checked_target(data.get('target',[''])[0])
+            if action=='route_target':
+                result = set_target(route['dst-address'], value)
+                if result is not None:
+                    return result
             elif action=='route_toggle':
                 value['enabled']=yes(route.get('disabled'));patch['disabled']=not value['enabled']
             else:
@@ -444,7 +489,7 @@ def change(action,data):
             from routes_table_ui import service_networks as declared_networks
             is_service=(existing and existing.get('comment')==SERVICE_ROUTE) or any(net==str(ipaddress.ip_network(n)) for item in read_services() for n in declared_networks(item))
             if net in read_targets() or (existing and not is_service):raise ValueError('Такая ручная запись уже существует')
-            if is_service:
+            if is_service or target == 'DIRECT':
                 targets=read_targets();targets[net]={'target':target,'metric':metric,'enabled':True,'override':True,'label':label}
                 try:
                     write(TARGETS,json.dumps(targets,ensure_ascii=False).encode());sync_container(routes)

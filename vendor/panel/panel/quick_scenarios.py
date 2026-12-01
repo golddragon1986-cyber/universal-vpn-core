@@ -101,7 +101,8 @@ def prepare_outside_ru(report):
             raise ValueError(f"Источник GeoDAT «{name}» должен иметь тип {behavior}")
         local_file = row.get("file")
         refresh = not local_file or not (geo.ROOT / local_file).is_file()
-        selected.append((name, sid, category, "DIRECT", behavior, refresh))
+        target = "TRANSIT" if behavior == "ipcidr" else "DIRECT"
+        selected.append((name, sid, category, target, behavior, refresh))
     prepare_geo_rules(selected, report, preset="outside-ru")
 
 
@@ -188,7 +189,7 @@ def outside_ru_policy(settings, target):
                 raise ValueError(f"Неверный тип набора GeoDAT «{name}»")
             providers[provider] = {"type": "file", "behavior": behavior, "format": fmt, "path": str(path)}
             if behavior == "ipcidr":
-                rules.append(f"RULE-SET,{provider},DIRECT,no-resolve")
+                rules.append(f"RULE-SET,{provider},TRANSIT,no-resolve")
             else:
                 rules.append(f"RULE-SET,{provider},DIRECT")
     # Keep the domain in the FakeIP mapping even for DIRECT destinations.
