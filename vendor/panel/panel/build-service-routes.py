@@ -7,7 +7,6 @@ import re
 import tempfile
 
 BASE = "/etc/mihomo/rules"
-DATA = os.path.join(BASE, "service-routes.json")
 TEMPLATE = "/etc/mihomo/rules/panel-managed-template.yaml"
 PROVIDER_FILE = "/etc/mihomo/srv.yaml"
 
@@ -84,10 +83,8 @@ from vpn_balancers import labels, policy_groups
 balancer_names = labels(manager_db)
 disable_missing([*group_names.values(), *balancer_names], group_names.keys())
 
-with open(DATA, encoding="utf-8") as f:
-    services = json.load(f)
-if not isinstance(services, list):
-    raise SystemExit("ERROR: service-routes.json must contain a JSON list")
+from service_routes_panel import read_services
+services = read_services()
 local_dns_file = os.path.join(BASE, "local-domain-dns.json")
 if os.path.exists(local_dns_file):
     with open(local_dns_file, encoding="utf-8") as f:
@@ -104,6 +101,7 @@ geo_providers = []
 dns_policies = []
 
 from quick_scenarios import service_rows
+from service_network_policy import dns_answer
 for service_index, service in enumerate(service_rows(services)):
     if not isinstance(service, dict):
         raise SystemExit("ERROR: invalid service entry")
@@ -135,8 +133,9 @@ for service_index, service in enumerate(service_rows(services)):
     actual_target = group_names.get(target, target)
     from routing_panel import resolve_target
     policy_target = resolve_target(actual_target)
-    dns_only = actual_target in {"DIRECT", "TRANSIT"}
-    if dns_only:
+    answer = dns_answer(service, policy_target)
+    dns_only = actual_target == "TRANSIT" or (actual_target == "DIRECT" and answer == "real-ip")
+    if actual_target in {"DIRECT", "TRANSIT"}:
         policy_target = "DIRECT"  # Legacy TRANSIT domain rules keep their real-IP DNS behavior.
     service_domains = []
     service_providers = []
@@ -151,7 +150,6 @@ for service_index, service in enumerate(service_rows(services)):
             rules.append(f"  - RULE-SET,{provider},{actual_target}")
         if actual_target != "PASS":
             service_providers.append(provider)
-            answer = "real-ip" if policy_target in {"DIRECT", "TRANSIT", "REJECT"} else "fake-ip"
             fake_ip_rules.append(f"    - RULE-SET,{provider},{answer}")
     if networks:
         from router_routes import validate_destination
@@ -185,7 +183,6 @@ for service_index, service in enumerate(service_rows(services)):
             rules.append("  - " + (json.dumps(route_rule, ensure_ascii=False) if rule_type in {"DOMAIN-KEYWORD", "DOMAIN-REGEX"} else route_rule))
         if actual_target != "PASS":
             service_domains.append(f"{rule_type},{value}")
-            answer = "real-ip" if policy_target in {"DIRECT", "TRANSIT", "REJECT"} else "fake-ip"
             fake_rule = f"{rule_type},{value},{answer}"
             fake_ip_rules.append("    - " + (json.dumps(fake_rule, ensure_ascii=False) if rule_type in {"DOMAIN-KEYWORD", "DOMAIN-REGEX"} else fake_rule))
     if service_domains:

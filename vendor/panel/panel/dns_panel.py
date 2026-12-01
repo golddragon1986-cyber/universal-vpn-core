@@ -447,9 +447,10 @@ def fake_ip_origin(name, result):
     if not any(address.version == network.version and address in network for address in addresses for network in ranges):
         return {}
     from service_routes_panel import read_services, effective_domain_rules, service_edit_url
+    from quick_scenarios import service_rows
     settings_path = ROOT / 'rules/routing-settings.json'
     settings = json.loads(settings_path.read_text(encoding='utf-8')) if settings_path.exists() else {}
-    owner = effective_domain_rules(read_services(), [name]).get(name) if settings.get('services_enabled', True) else None
+    owner = effective_domain_rules(service_rows(read_services()), [name]).get(name) if settings.get('services_enabled', True) else None
     if owner is not None:
         return {'status': 'FakeIP', 'via': owner['name'], 'via_url': service_edit_url(owner)}
     return {'status': 'FakeIP', 'via': 'Локальный домен',

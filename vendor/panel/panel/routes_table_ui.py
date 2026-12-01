@@ -120,7 +120,7 @@ def render_container(params):
 
     rules = {}
     errors = []
-    for item in draft_rules(include_preset=True):
+    for item in draft_rules():
         try:
             if item.get('enabled', True) and item.get('target') not in {'PASS', 'DIRECT'} and has_networks(item):
                 rules[item.get('id') or 'name:' + item['name']] = item

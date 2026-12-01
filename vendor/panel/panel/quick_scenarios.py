@@ -34,6 +34,7 @@ def stage(scenario, report):
         settings["services_enabled"] = True
     elif scenario == "outside-ru":
         prepare_outside_ru(report)
+        settings["services_enabled"] = True
         settings["outside_ru_geodata"] = True
     if scenario != "outside-ru":
         settings.pop("outside_ru_geodata", None)
@@ -142,6 +143,9 @@ def prepare_geo_rules(selected, report, *, preset=None):
                                       "whole_file": category == "*"}])
             if preset:
                 item["quick_scenario"] = preset
+                item["routeros_export"] = False
+                if behavior == "domain":
+                    item["dns_answer"] = "fake-ip"
         report("Сохранение правил в черновик")
         service.write_services(items)
     except Exception:
@@ -152,9 +156,12 @@ def prepare_geo_rules(selected, report, *, preset=None):
 
 def service_rows(items):
     from routing_panel import read_settings
-    scenario = read_settings().get("quick_scenario")
+    settings = read_settings()
+    scenario = settings.get("quick_scenario")
     if scenario == "blocked":
         return [row for row in items if row["name"].casefold() in BLOCKED]
+    if scenario == "outside-ru" and settings.get("outside_ru_geodata"):
+        return [row for row in items if row.get("quick_scenario") == scenario]
     if scenario in {"all", "outside-ru"}:
         return []
     return [row for row in items if not row.get("quick_scenario")]
@@ -167,35 +174,6 @@ def outside_ru_suffix_rules(action):
     ]
 
 
-def outside_ru_policy(settings, target):
-    if not settings.get("outside_ru_geodata"):
-        return ({}, [*outside_ru_suffix_rules("DIRECT"), "MATCH," + target],
-                [*outside_ru_suffix_rules("real-ip"), "MATCH,fake-ip"])
-
-    from geodata_service_files import provider_file
-    from service_routes_panel import read_services
-
-    items = {row["name"].casefold(): row for row in read_services()
-             if row.get("quick_scenario") == "outside-ru" and row.get("enabled", True)}
-    providers = {}
-    rules = []
-    for name, _, expected, _ in OUTSIDE_RU_SOURCES:
-        sets = items.get(name, {}).get("geo_sets", [])
-        if not sets:
-            raise ValueError(f"Для сценария нужен включённый набор GeoDAT «{name}»")
-        for provider in sets:
-            path, behavior, fmt = provider_file(provider)
-            if not (behavior == expected or (expected == "domain" and behavior == "classical")):
-                raise ValueError(f"Неверный тип набора GeoDAT «{name}»")
-            providers[provider] = {"type": "file", "behavior": behavior, "format": fmt, "path": str(path)}
-            if behavior == "ipcidr":
-                rules.append(f"RULE-SET,{provider},TRANSIT,no-resolve")
-            else:
-                rules.append(f"RULE-SET,{provider},DIRECT")
-    # Keep the domain in the FakeIP mapping even for DIRECT destinations.
-    return providers, [*rules, "MATCH," + target], ["MATCH,fake-ip"]
-
-
 def compose(text, settings):
     for begin, end in (RULES, DNS, PROVIDERS):
         text = re.sub(r"(?ms)^" + re.escape(begin) + r"\n.*?^" + re.escape(end) + r"\n", "", text)
@@ -203,22 +181,19 @@ def compose(text, settings):
     if scenario == "all":
         rules = ["MATCH,SELECTOR"]
         dns = []
-    elif scenario == "outside-ru":
-        providers, rules, dns = outside_ru_policy(settings, "SELECTOR")
-        if providers:
-            block = "\n".join(f"  {name}: {json.dumps(value)}" for name, value in providers.items())
-            text = text.replace("\nrule-providers:\n", "\nrule-providers:\n" + PROVIDERS[0] + "\n" +
-                                block + "\n" + PROVIDERS[1] + "\n", 1)
-    elif scenario == "blocked":
-        # Keep only the preset service providers for matching, then exit directly.
-        rules, dns = ["MATCH,DIRECT"], ["MATCH,real-ip"]
+    elif scenario == "outside-ru" and not settings.get("outside_ru_geodata"):
+        rules = [*outside_ru_suffix_rules("DIRECT"), "MATCH,SELECTOR"]
+        dns = [*outside_ru_suffix_rules("real-ip"), "MATCH,fake-ip"]
+    elif scenario in {"blocked", "outside-ru"}:
+        rules, dns = (["MATCH,DIRECT"], ["MATCH,real-ip"]) if scenario == "blocked" else (
+            ["MATCH,SELECTOR"], ["MATCH,fake-ip"])
         for marker, block, lines in (("  # END SERVICE-ROUTES", RULES, rules),
                                      ("    # END SERVICE-FAKE-IP", DNS, dns)):
             offset = text.index(marker) + len(marker)
             if block == RULES:
-                net_end = "  # END NETWORK-PRIORITY"
+                net_end = "  # END NETWORK-PRIORITY\n"
                 if net_end in text:
-                    offset = max(offset, text.index(net_end) + len(net_end))
+                    offset = max(offset, text.index(net_end) + len(net_end) - 1)
             text = text[:offset] + "\n" + block[0] + "\n" + "".join(block[0].split("#")[0] + "- " + line + "\n" for line in lines) + block[1] + text[offset:]
         return text
     else:

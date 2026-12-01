@@ -90,6 +90,29 @@ class CacheTests(unittest.TestCase):
 
 
 class TransitTests(unittest.TestCase):
+    def test_outside_ru_uses_saved_rules_before_the_fallback(self):
+        settings = {'quick_scenario': 'outside-ru', 'outside_ru_geodata': True}
+        domains = {'name': 'ru-available-only-inside', 'quick_scenario': 'outside-ru',
+                   'target': 'DIRECT', 'dns_answer': 'fake-ip'}
+        networks = {'name': 'geoip-ru', 'quick_scenario': 'outside-ru', 'target': 'TRANSIT'}
+        with patch.dict(sys.modules, routing_panel=types.SimpleNamespace(read_settings=lambda: settings)):
+            self.assertEqual(scenarios.service_rows([{'name': 'Other'}, domains, networks]), [domains, networks])
+        self.assertEqual(network_policy.dns_answer(domains, 'DIRECT'), 'fake-ip')
+        self.assertEqual(network_policy.dns_answer({'target': 'DIRECT'}, 'DIRECT'), 'real-ip')
+
+        source = (PANEL / 'default-config.yaml').read_text(encoding='utf-8')
+        source = source.replace('rule-providers:\n', 'rule-providers:\n  # BEGIN NETWORK-PRIORITY-PROVIDERS\n'
+                                '  # END NETWORK-PRIORITY-PROVIDERS\n')
+        source = source.replace('  # END SERVICE-ROUTES', '  - DOMAIN,example.org,DIRECT\n  # END SERVICE-ROUTES')
+        source = source.replace('  - RULE-SET,RU-BLOCKED,SELECTOR',
+                                '  # BEGIN NETWORK-PRIORITY\n  - IP-CIDR,203.0.113.0/24,TRANSIT,no-resolve\n'
+                                '  # END NETWORK-PRIORITY\n  - RULE-SET,RU-BLOCKED,SELECTOR')
+        composed = scenarios.compose(source, settings)
+        self.assertLess(composed.index('DOMAIN,example.org,DIRECT'), composed.index('IP-CIDR,203.0.113.0/24,TRANSIT'))
+        self.assertLess(composed.index('IP-CIDR,203.0.113.0/24,TRANSIT'), composed.index('MATCH,SELECTOR'))
+        self.assertIn('    - MATCH,fake-ip\n', composed)
+        self.assertEqual(scenarios.compose(composed, settings), composed)
+
     def test_unmatched_capture_uses_main_route_and_restores_direct(self):
         source = (PANEL / 'default-config.yaml').read_text(encoding='utf-8')
         with patch.object(transit, 'capture_mode', return_value="main"):

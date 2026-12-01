@@ -13,7 +13,7 @@ def service_destinations(*, include_container=False):
     from service_network_policy import draft_rules, export_selected
 
     capture = None if include_container else capture_mode(check_networks=False)
-    return {str(network) for row in draft_rules(include_preset=include_container)
+    return {str(network) for row in draft_rules()
             if row.get("enabled", True) and row.get("target") != "PASS"
             and (include_container or export_selected(row, capture))
             for value in service_networks(row)
@@ -59,8 +59,9 @@ def require_safe_routes(planned, pending):
 def dns_report(router, settings, items):
     from configuration_draft import state_path
     from dns_panel import tunnel_mode
-    from quick_scenarios import OUTSIDE_RU_DIRECT_SUFFIXES, OUTSIDE_RU_SOURCES, service_rows
+    from quick_scenarios import OUTSIDE_RU_DIRECT_SUFFIXES, service_rows
     from routing_panel import resolve_target
+    from service_network_policy import dns_answer
     from service_routes_panel import service_domains_for_listing
 
     scenario = settings.get("quick_scenario", "custom")
@@ -71,7 +72,7 @@ def dns_report(router, settings, items):
         for item in service_rows(items if settings["services_enabled"] else []):
             if not item.get("enabled", True) or item["target"] == "PASS":
                 continue
-            if resolve_target(item["target"]) in {"DIRECT", "TRANSIT", "REJECT"}:
+            if dns_answer(item, resolve_target(item["target"])) != "fake-ip":
                 continue
             records.update(domain for domain in service_domains_for_listing(item) if domain)
             pattern_count += len(item.get("keyword_domains", [])) + len(item.get("regex_domains", []))
@@ -95,7 +96,9 @@ def dns_report(router, settings, items):
     real_suffixes, direct_sets = [], []
     if scenario == "outside-ru":
         if settings.get("outside_ru_geodata"):
-            direct_sets = [name for name, _, _, _ in OUTSIDE_RU_SOURCES]
+            direct_sets = [row["name"] for row in service_rows(items) if
+                           settings["services_enabled"] and row.get("enabled", True)
+                           and row["target"] in {"DIRECT", "TRANSIT"}]
         else:
             real_suffixes = ["." + suffix for suffix in OUTSIDE_RU_DIRECT_SUFFIXES]
     return dict(mode="fake-ip" if fake else "real-ip",

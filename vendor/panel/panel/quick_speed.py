@@ -27,7 +27,8 @@ LOCK = threading.Lock()
 
 def scenario_config(settings, choices):
     from geodata_service_files import provider_file
-    from quick_scenarios import outside_ru_policy, service_rows
+    from quick_scenarios import outside_ru_suffix_rules, service_rows
+    from service_network_policy import dns_answer
     from service_routes_panel import read_services
 
     preset = settings.get("quick_scenario")
@@ -36,31 +37,32 @@ def scenario_config(settings, choices):
         raise ValueError("Основной маршрут теста отсутствует в активном ядре")
     if preset == "all":
         return {}, ["MATCH," + selected]
-    if preset == "outside-ru":
-        providers, rules, _ = outside_ru_policy(settings, selected)
-        return providers, rules
+    if preset == "outside-ru" and not settings.get("outside_ru_geodata"):
+        return {}, [*outside_ru_suffix_rules("DIRECT"), "MATCH," + selected]
     providers, rules = {}, []
     items = service_rows(read_services()) if settings["services_enabled"] else []
     for row in items:
-        if not row.get("enabled", True) or row["target"] in {"PASS", "DIRECT"}:
+        if not row.get("enabled", True) or row["target"] == "PASS":
             continue
         target = row["target"]
+        if target == "DIRECT" and dns_answer(row, target) != "fake-ip":
+            continue
         if target == "SELECTOR":
             target = selected
         elif target == "BLOCK":
             target = "REJECT"
-        elif target not in choices and target not in {"DIRECT", "REJECT"}:
+        elif target not in choices and target not in {"DIRECT", "REJECT", "TRANSIT"}:
             target = "CHANNEL-" + target
         for provider in row.get("geo_sets", []):
             path, behavior, fmt = provider_file(provider)
-            if target == "TRANSIT" and behavior != "ipcidr":
+            if (target == "TRANSIT" and behavior != "ipcidr") or (target == "DIRECT" and behavior == "ipcidr"):
                 continue
             providers[provider] = {"type": "file", "path": str(path), "behavior": behavior, "format": fmt}
             rules.append(f"RULE-SET,{provider},{target}" + (",no-resolve" if behavior == "ipcidr" else ""))
         for field, rule in (("domains", "DOMAIN-SUFFIX"), ("exact_domains", "DOMAIN"),
                             ("keyword_domains", "DOMAIN-KEYWORD"), ("regex_domains", "DOMAIN-REGEX"),
                             ("networks", "IP-CIDR")):
-            if target == "TRANSIT" and field != "networks":
+            if (target == "TRANSIT" and field != "networks") or (target == "DIRECT" and field == "networks"):
                 continue
             for value in row.get(field, []):
                 rules.append(f"{rule},{value},{target}" + (",no-resolve" if field == "networks" else ""))
@@ -74,7 +76,7 @@ def scenario_config(settings, choices):
             if fields.get("type") == "file" and "path" in fields:
                 providers[name] = fields
                 rules.append(f"RULE-SET,{name},{selected}")
-    fallback = selected if selected == "TRANSIT" else "DIRECT"
+    fallback = selected if preset == "outside-ru" or selected == "TRANSIT" else "DIRECT"
     rules.append("MATCH," + fallback)
     return providers, rules
 

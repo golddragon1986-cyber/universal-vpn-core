@@ -63,7 +63,8 @@ def apply(text):
     from vpn_balancers import labels
     from quick_scenarios import service_rows
     from service_network_policy import EXPORT_LIMIT_MESSAGE, ROUTEROS_RULE_LIMIT, export_selected, rule_network_count
-    items=service_rows(read_services()) if read_settings().get('services_enabled',True) else []
+    settings=read_settings()
+    items=service_rows(read_services()) if settings.get('services_enabled',True) else []
     capture=capture_mode(check_networks=False)
     manual=router_routes.read_targets()
     balancers=labels()
@@ -133,7 +134,9 @@ def apply(text):
     # Replace the previous direct/manual block with the unified priority policy.
     text=re.sub(r'(?ms)^  # BEGIN MANUAL-NETWORK-ROUTES\n.*?^  # END MANUAL-NETWORK-ROUTES\n','',text)
     if cached['rules']:
-        text=text.replace('rules:\n','rules:\n'+RULE_START+cached['rules']+RULE_END,1)
+        anchor = ('  # END SERVICE-ROUTES\n' if settings.get('quick_scenario') == 'outside-ru'
+                  and settings.get('outside_ru_geodata') else 'rules:\n')
+        text=text.replace(anchor,anchor+RULE_START+cached['rules']+RULE_END,1)
         text=text.replace('rule-providers:\n','rule-providers:\n'+PROVIDER_START+cached['providers']+PROVIDER_END,1)
     text = text.rstrip('\n') + '\n'
     for begin, end, key in ((EXPORT_START, EXPORT_END, 'exported'), (DIRECT_START, DIRECT_END, 'direct')):

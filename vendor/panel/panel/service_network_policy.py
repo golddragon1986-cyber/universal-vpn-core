@@ -67,14 +67,19 @@ def has_domains(item):
     )
 
 
+def dns_answer(item, target):
+    answer = item.get("dns_answer")
+    if answer in {"fake-ip", "real-ip"} and target not in {"REJECT", "TRANSIT"}:
+        return answer
+    return "real-ip" if target in {"DIRECT", "TRANSIT", "REJECT"} else "fake-ip"
+
+
 def require_rule_target(item, main_proxy):
-    if item.get("quick_scenario"):
-        return
     target = item.get("target", "SELECTOR")
-    if target == "TRANSIT" and (has_domains(item) or not has_networks(item)):
-        raise ValueError(TRANSIT_IP_MESSAGE)
     if target == "DIRECT" and rule_network_count(item) >= ROUTEROS_RULE_LIMIT:
         raise ValueError(EXPORT_LIMIT_MESSAGE)
+    if target == "TRANSIT" and (has_domains(item) or not has_networks(item)):
+        raise ValueError(TRANSIT_IP_MESSAGE)
     require_vpn_target(item, main_proxy)
 
 
@@ -93,15 +98,13 @@ def export_selected(item, capture_mode, count=None):
     return can_export(item, rule_network_count(item) if count is None else count)
 
 
-def draft_rules(*, include_preset=False):
+def draft_rules():
     from quick_scenarios import service_rows
     from routing_panel import read_settings
     from service_routes_panel import read_services
 
     settings = read_settings()
     items = read_services()
-    if include_preset and settings.get("quick_scenario") == "outside-ru" and settings.get("outside_ru_geodata"):
-        return [row for row in items if row.get("quick_scenario") == "outside-ru"]
     return service_rows(items) if settings["services_enabled"] else []
 
 
