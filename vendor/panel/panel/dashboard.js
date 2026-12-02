@@ -15,6 +15,8 @@
     ]));
     const colors = ["#88aaff", "#69dbb0", "#ffae79", "#c5a6fd"];
     const svgNS = "http://www.w3.org/2000/svg";
+    const subscriptionsPerPage = 2;
+    let subscriptionPage = 0;
     let response, controller, timer;
 
     function svg(tag, attributes = {}, value) {
@@ -105,6 +107,14 @@
 
     function renderSubscriptions(subscriptions, now) {
         const list = get("subscription-list"), status = get("subscription-status");
+        const pageCount = Math.ceil((subscriptions?.length ?? 0) / subscriptionsPerPage);
+        subscriptionPage = Math.max(0, Math.min(subscriptionPage, pageCount - 1));
+        get("subscription-pages").hidden = pageCount <= 1;
+        get("subscription-previous").disabled = subscriptionPage === 0;
+        get("subscription-next").disabled = subscriptionPage + 1 >= pageCount;
+        const page = get("subscription-page");
+        const pageLabel = pageCount ? `${subscriptionPage + 1} / ${pageCount}` : "";
+        if (page.textContent !== pageLabel) page.textContent = pageLabel;
         if (!subscriptions?.length) {
             list.hidden = true;
             list.replaceChildren();
@@ -112,7 +122,8 @@
             status.textContent = subscriptions ? "Нет подписок" : "Нет данных";
             return;
         }
-        const items = subscriptions.map(subscription => {
+        const start = subscriptionPage * subscriptionsPerPage;
+        const items = subscriptions.slice(start, start + subscriptionsPerPage).map(subscription => {
             const item = document.createElement("li");
             const name = document.createElement("strong");
             name.title = name.textContent = subscription.name;
@@ -121,7 +132,7 @@
             const used = subscriptionBytes(subscription.used);
             const remaining = subscription.unlimited ? "без лимита" : subscriptionBytes(subscription.remaining);
             for (const [label, value, title] of [
-                ["Истрачено / осталось", used + " / " + remaining],
+                ["Трафик", used + " / " + remaining, "Потрачено / осталось"],
                 ["До окончания", expiry, expiryDate],
             ]) {
                 const term = document.createElement("dt"), detail = document.createElement("dd");
@@ -217,6 +228,12 @@
         }
     });
     [period, channel, comparison].forEach(control => control.addEventListener("change", update));
+    for (const [control, step] of [["subscription-previous", -1], ["subscription-next", 1]]) {
+        get(control).addEventListener("click", () => {
+            subscriptionPage += step;
+            renderSubscriptions(response?.subscriptions, response?.now);
+        });
+    }
     direction.addEventListener("change", render);
     new ResizeObserver(render).observe(get("traffic"));
     document.addEventListener("visibilitychange", () => {

@@ -114,6 +114,11 @@ body[data-page="home"] .panel-content { --dashboard-columns: minmax(0, 2.4fr) mi
   margin: 0; text-align: end; font-weight: 600; font-variant-numeric: tabular-nums;
   color: var(--ui-text); overflow-wrap: anywhere;
 }
+.dashboard-subscription-pages:not([hidden]) {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px;
+  color: var(--ui-muted); font-size: 13px; font-variant-numeric: tabular-nums;
+}
+body .unified-main .dashboard-subscription-pages button { min-width: 40px; min-height: 32px; padding: 4px 10px; font-size: 18px; }
 .dashboard-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 4px 0; font-size: 12px; }
 .dashboard-legend span { display: inline-flex; align-items: center; gap: 5px; }
 .dashboard-legend i { width: 14px; border-top: 2px solid currentColor; }
