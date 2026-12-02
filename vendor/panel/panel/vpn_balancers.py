@@ -245,8 +245,16 @@ document.addEventListener('click',event=>{
 });
 for(const form of document.querySelectorAll('.balancer-editor form')){
  const list=form.querySelector('.balancer-members'),select=form.querySelector('[data-member]');
+ const updateOrderButtons=()=>{
+  for(const row of list.children){
+   row.querySelector('[data-move="-1"]').disabled=!row.previousElementSibling;
+   row.querySelector('[data-move="1"]').disabled=!row.nextElementSibling;
+  }
+ };
+ updateOrderButtons();
  form.addEventListener('click',event=>{
-  const button=event.target.closest('button'); if(!button)return;
+  const button=event.target.closest('button:is([data-add],[data-remove],[data-move])');
+  if(!button||button.disabled)return;
   if(button.hasAttribute('data-add')){
    if(!select.value||Array.from(list.querySelectorAll('input')).some(input=>input.value===select.value))return;
    const li=document.createElement('li');
@@ -260,6 +268,7 @@ for(const form of document.querySelectorAll('.balancer-editor form')){
    if(button.dataset.move==='-1'&&row.previousElementSibling)list.insertBefore(row,row.previousElementSibling);
    if(button.dataset.move==='1'&&row.nextElementSibling)list.insertBefore(row.nextElementSibling,row);
   }
+  updateOrderButtons();
  });
 }
 </script>'''))
