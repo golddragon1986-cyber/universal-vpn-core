@@ -1611,7 +1611,5 @@ window.uiCatalog = {
   "Маршруты RouterOS / Внутренние": "RouterOS / internal routes",
   "Есть неприменённые изменения в предпросмотре.": "There are unapplied changes in this preview.",
   "Применено только в предпросмотре.": "Applied to the preview only.",
-  "Применить в предпросмотре": "Apply in preview",
-  "Тестовая панель": "Test panel",
-  "Старая панель": "Previous panel"
+  "Применить в предпросмотре": "Apply in preview"
 };

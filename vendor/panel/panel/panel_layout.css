@@ -20,13 +20,12 @@ body:has(.panel-shell) { min-width: 0; }
 .panel-topbar .unified-brand-title { font-size: 15px; color: inherit; }
 .panel-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; max-width: 100%; }
 .panel-toolbar details { position: relative; }
-.panel-toolbar > details > summary, .panel-toolbar > button, .panel-toolbar > .preview-badge {
+.panel-toolbar > details > summary, .panel-toolbar > button {
   box-sizing: border-box; min-height: 38px; margin: 0; padding: 6px 10px;
   align-items: center; border: 1px solid var(--ui-border); border-radius: 8px;
   font: 650 14px/20px system-ui, sans-serif;
 }
 .panel-toolbar > button { background: var(--ui-button); color: var(--ui-text); }
-.panel-toolbar > .preview-badge { font-size: 12px; }
 .panel-toolbar details > summary {
   cursor: pointer; list-style: none; display: flex; align-items: center; gap: 6px;
   background: var(--ui-button); color: var(--ui-text); height: auto;
