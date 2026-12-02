@@ -14,13 +14,35 @@ PANEL = Path(__file__).resolve().parents[1] / "vendor" / "panel" / "panel"
 sys.path.insert(0, str(PANEL))
 import geodata_panel
 import geodata_search
+import geodata_service_files
 import geodata_transport
 import quick_scenarios
 import quick_speed
+import routes_table_ui
 from builtin_geodata import TELEGRAM_IP, telegram_ip_source
+from service_routes_panel import matching_services
 
 
 class GeoDataRoutesTests(unittest.TestCase):
+    def test_rule_lookup_matches_ip_in_manual_and_geodata_networks(self):
+        provider = "GEO-" + "0" * 32 + "-ip"
+        manual = {"name": "manual", "networks": ["192.0.2.0/25"]}
+        imported = {"name": "imported", "geo_sets": [provider]}
+        domain = {"name": "domain", "domains": ["example.test", "192.0.2.42.example.test"]}
+        items = [manual, imported, domain]
+        with tempfile.TemporaryDirectory() as work, \
+                patch.object(geodata_service_files, "ROOT", Path(work)), \
+                patch.object(routes_table_ui, "decode_mrs_networks") as decode:
+            path, _, _ = geodata_service_files.provider_file(provider)
+            path.write_bytes(b"stub")
+            decode.side_effect = lambda _source, _format, dest: Path(dest).write_text("192.0.2.32/27\n")
+
+            self.assertEqual(matching_services(items, " 192.0.2.42 "), [manual, imported])
+            self.assertEqual(matching_services(items, "192.0.2.3"), [manual])
+            self.assertEqual(matching_services(items, "192.0.2.250"), [])
+            self.assertEqual(matching_services(items, "sub.example.test"), [domain])
+        decode.assert_called_once()
+
     def test_panel_update_installs_local_telegram_set_once(self):
         source_id, source = telegram_ip_source()
         original = {"existing": {"name": "local-source", "route": "DIRECT"}}
