@@ -1268,7 +1268,6 @@ window.uiCatalog = {
   "Формат": "Format",
   "Авто": "Auto",
   "Шаблоны JSON": "JSON templates",
-  "Имя соединения": "Connection name",
   "Данные подключения": "Connection data",
   "Вставьте URI, HTTPS-ссылку на список, JSON или конфигурацию WireGuard / AmneziaWG.": "Paste a URI, an HTTPS link to a list, JSON, or a WireGuard / AmneziaWG configuration.",
   "Вставьте содержимое .conf с секциями [Interface] и [Peer].": "Paste the .conf contents with [Interface] and [Peer] sections.",

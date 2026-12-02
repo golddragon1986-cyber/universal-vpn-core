@@ -191,6 +191,8 @@ def form():
   <form method="post" class="proxy-import-form vpn-import-form">
     <input type="hidden" name="action" value="vpn_import">
     <div class="vpn-import-fields">
+      <input id="vpn-import-name" name="vpn_name" maxlength="55" placeholder="Название"
+             aria-label="Название для .conf / .ovpn" title="Название для .conf / .ovpn">
       <label for="vpn-import-client">Клиент VPN
         <select name="client" id="vpn-import-client"><!--VPN_CLIENTS--></select>
       </label>
@@ -203,9 +205,6 @@ def form():
           <option value="json">JSON Mihomo</option>
           <optgroup label="Шаблоны JSON"><!--VPN_FORMATS--></optgroup>
         </select>
-      </label>
-      <label class="vpn-import-name" for="vpn-import-name">Имя соединения
-        <input id="vpn-import-name" name="vpn_name" value="VPN" maxlength="55">
       </label>
     </div>
     <div class="vpn-import-source-heading">
@@ -222,13 +221,12 @@ def form():
 <style>
 body .unified-main .vpn-import-form{display:grid;gap:12px;margin:0}
 .vpn-import-fields{
- display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.8fr);gap:8px 12px;
+ display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr) minmax(0,1.35fr);
+ align-items:center;gap:8px 12px;
 }
-.vpn-import-fields:has(.vpn-import-name:not([hidden])){
- grid-template-columns:minmax(0,1fr) minmax(0,1.8fr) minmax(0,1fr);
+.vpn-import-fields label{
+ display:grid;grid-template-columns:max-content minmax(0,1fr);align-items:center;gap:8px;min-width:0;
 }
-.vpn-import-fields label{display:grid;gap:4px;min-width:0}
-.vpn-import-fields label[hidden]{display:none}
 body .unified-main .vpn-import-fields :is(input,select){
  width:100%;min-width:0;height:40px;margin:0;
 }
@@ -239,7 +237,7 @@ body .unified-main .vpn-import-form .proxy-import-box textarea{
 }
 .vpn-import-form .proxy-import-box:focus-within{border-color:var(--ui-primary)}
 @media(max-width:600px){
- .vpn-import-fields,.vpn-import-fields:has(.vpn-import-name:not([hidden])){grid-template-columns:minmax(0,1fr)}
+ .vpn-import-fields{grid-template-columns:minmax(0,1fr)}
 }
 </style>
 <script>
@@ -247,7 +245,6 @@ body .unified-main .vpn-import-form .proxy-import-box textarea{
  const source=document.getElementById("vpn-source");
  const form=source.form;
  const format=form.elements.vpn_format;
- const name=form.querySelector(".vpn-import-name");
  const hint=form.querySelector("#vpn-import-hint");
  const automaticHint=hint.textContent;
  const confHint="Вставьте содержимое .conf с секциями [Interface] и [Peer].";
@@ -259,12 +256,6 @@ body .unified-main .vpn-import-form .proxy-import-box textarea{
   template:["Заполните параметры сервера в JSON для выбранного протокола.",'{ "server": "…" }'],
  };
  let previousTemplate="";
-
- function updateName(){
-  const value=source.value.trimStart();
-  name.hidden=!["wireguard","awg","openvpn"].includes(format.value)&&
-   !value.startsWith("[Interface]")&&!value.startsWith("https://");
- }
 
  function updateFormat(){
   const type=format.value.startsWith("json:")?format.value.slice(5):"";
@@ -282,11 +273,9 @@ body .unified-main .vpn-import-form .proxy-import-box textarea{
    previousTemplate=JSON.stringify(node,null,2);
    source.value=previousTemplate;
   }
-  updateName();
  }
 
  format.addEventListener("change",updateFormat);
- source.addEventListener("input",updateName);
  updateFormat();
 })();
 </script>''')
