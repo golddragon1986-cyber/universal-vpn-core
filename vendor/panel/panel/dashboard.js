@@ -140,7 +140,10 @@
             scenarioForm.requestSubmit();
         } catch {
             const original = [...scenario.options].find(option => option.defaultSelected);
-            if (original) scenario.value = original.value;
+            if (original) {
+                scenario.value = original.value;
+                scenario.title = original.textContent.trim();
+            }
         }
     });
     [period, channel, comparison].forEach(control => control.addEventListener("change", update));

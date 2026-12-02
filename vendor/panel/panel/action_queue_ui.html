@@ -327,7 +327,10 @@ function restoreScenario(form){
  form.inert=false;
  const select=form.elements.scenario;
  const original=[...select.options].find(option=>option.defaultSelected);
- if(original)select.value=original.value;
+ if(original){
+  select.value=original.value;
+  select.title=original.textContent.trim();
+ }
 }
 async function poll(){
  if(reloading)return;
