@@ -44,30 +44,6 @@ def save_entries(items):
     write(ROOT / "sources.json", json.dumps(items, ensure_ascii=False).encode())
 
 
-def seed_telegram_ip():
-    """Supply the local Telegram set on the first start after an update."""
-    from builtin_geodata import TELEGRAM_IP, telegram_ip_source
-
-    marker = ROOT / ".telegram-ip-initialized"
-    with LOCK:
-        if marker.is_file():
-            return
-        items = entries()
-        if not isinstance(items, dict):
-            raise ValueError("Некорректный список источников GeoDAT")
-        source_id, source = telegram_ip_source()
-        existing = source_id in items or any(
-            isinstance(row, dict) and str(row.get("name", "")).strip().casefold() == source["name"]
-            for row in items.values()
-        )
-        if not existing:
-            ROOT.mkdir(mode=0o700, exist_ok=True)
-            write(ROOT / source["file"], TELEGRAM_IP)
-            items[source_id] = source
-            save_entries(items)
-        write(marker, b"1\n")
-
-
 def timestamp():
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 

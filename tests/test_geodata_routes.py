@@ -1,5 +1,7 @@
 """Verify that GeoDAT loading uses the configured or scenario-specific route."""
 
+import importlib.util
+import json
 import socket
 import sys
 import tempfile
@@ -19,7 +21,6 @@ import geodata_transport
 import quick_scenarios
 import quick_speed
 import routes_table_ui
-from builtin_geodata import TELEGRAM_IP, telegram_ip_source
 from service_routes_panel import matching_services
 
 
@@ -43,30 +44,28 @@ class GeoDataRoutesTests(unittest.TestCase):
             self.assertEqual(matching_services(items, "sub.example.test"), [domain])
         decode.assert_called_once()
 
-    def test_panel_update_installs_local_telegram_set_once(self):
-        source_id, source = telegram_ip_source()
-        original = {"existing": {"name": "local-source", "route": "DIRECT"}}
-        with tempfile.TemporaryDirectory() as work, \
-                patch.object(geodata_panel, "ROOT", Path(work)), \
-                patch.object(geodata_panel, "write", side_effect=lambda path, data: path.write_bytes(data)):
-            geodata_panel.save_entries(original)
-            geodata_panel.seed_telegram_ip()
-            geodata_panel.seed_telegram_ip()
-            self.assertEqual(geodata_panel.entries(), {**original, source_id: source})
-            self.assertEqual((Path(work) / source["file"]).read_bytes(), TELEGRAM_IP)
-            geodata_panel.save_entries(original)
-            geodata_panel.seed_telegram_ip()
-            self.assertEqual(geodata_panel.entries(), original)
-
-    def test_panel_update_preserves_an_existing_telegram_source(self):
-        original = {"user": {"name": "Telegram-IP", "url": "https://example.com/telegram.mrs"}}
-        with tempfile.TemporaryDirectory() as work, \
-                patch.object(geodata_panel, "ROOT", Path(work)), \
-                patch.object(geodata_panel, "write", side_effect=lambda path, data: path.write_bytes(data)):
-            geodata_panel.save_entries(original)
-            geodata_panel.seed_telegram_ip()
-            self.assertEqual(geodata_panel.entries(), original)
-            self.assertEqual(list(Path(work).glob("*.mrs")), [])
+    def test_clean_release_seeds_only_source_links_and_blocked_scenario_uses_telegram(self):
+        builder_path = Path(__file__).resolve().parents[1] / "scripts" / "build-local-release.py"
+        spec = importlib.util.spec_from_file_location("release_builder", builder_path)
+        builder = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(builder)
+        seed = builder.clean_seed()
+        catalog = "default-state/geodata/sources.json"
+        self.assertEqual(set(seed), {"default-services.json", catalog})
+        self.assertEqual(json.loads(seed["default-services.json"]), [])
+        sources = json.loads(seed[catalog])
+        for source in sources.values():
+            self.assertTrue(source["url"].startswith("https://"))
+            self.assertNotIn("file", source)
+        with patch.object(geodata_panel, "entries", return_value=sources), \
+                patch.object(quick_scenarios, "prepare_geo_rules") as prepare:
+            quick_scenarios.prepare_blocked(Mock())
+        self.assertEqual(prepare.call_args.kwargs["preset"], "blocked")
+        selected = prepare.call_args.args[0]
+        self.assertEqual([row[0] for row in selected], list(quick_scenarios.BLOCKED))
+        telegram = sources[selected[-1][1]]
+        self.assertEqual(telegram["behavior"], "ipcidr")
+        self.assertTrue(telegram["url"].endswith("/telegram.mrs"))
 
     def test_direct_is_default_and_vpn_only_uses_concrete_main_route(self):
         routing = types.SimpleNamespace(resolve_target=lambda route: "LOADBALANCE" if route == "SELECTOR" else route)

@@ -1,4 +1,4 @@
-"""Build 0.5b RouterOS release artifacts from verified 0.45b OCI images."""
+"""Build clean RouterOS release artifacts from verified 0.45b OCI images."""
 import argparse
 import copy
 import gzip
@@ -7,7 +7,6 @@ import io
 import json
 import re
 import subprocess
-import sys
 import tarfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -19,8 +18,12 @@ PANEL = ROOT / 'vendor/panel'
 PREFIX = 'usr/local/lib/mihomo-panel/'
 ROUTER_SCRIPTS = ('01-install.rsc', '02-enable-routing.rsc', '03-disable-routing.rsc', '04-uninstall.rsc')
 PANEL_FILES = {'.py', '.js', '.html', '.css', '.sh'}
-sys.path.insert(0, str(PANEL / 'panel'))
-from builtin_geodata import TELEGRAM_IP, telegram_ip_source
+IMAGE_VERSION = '0.6b'
+TELEGRAM_SOURCE = {
+    'name': 'telegram-ip', 'kind': 'mrs', 'behavior': 'ipcidr',
+    'url': 'https://raw.githubusercontent.com/runetfreedom/russia-blocked-geoip/release/mrs/telegram.mrs',
+}
+LOCAL_DATA_SUFFIXES = {'.dat', '.mrs', '.mmdb', '.srs', '.sqlite', '.domains'}
 
 
 def json_bytes(value):
@@ -78,35 +81,20 @@ def panel_files():
     return files
 
 
-def clean_seed(telegram):
-    with tarfile.open(BASE / 'SEED-STATE.tgz', 'r:gz') as archive:
-        files = {member.name: archive.extractfile(member).read()
-                 for member in archive if member.isfile()}
+def clean_seed():
     sources_path = 'default-state/geodata/sources.json'
-    sources = json.loads(files[sources_path])
-
-    def store_mrs(source_id, payload):
-        digest = sha(payload)
-        name = f'{source_id}-{digest}.mrs'
-        sources[source_id].update(file=name, size=len(payload), sha256=digest)
-        files[f'default-state/geodata/{name}'] = payload
-
-    rule_files = 'default-state/geodata-services/'
-    for rule in json.loads(files['default-services.json']):
-        references, providers = rule.get('geo_sources', []), rule.get('geo_sets', [])
-        if len(references) == len(providers) == 1 and references[0].get('whole_file'):
-            source_id = references[0]['id']
-            store_mrs(source_id, files[rule_files + providers[0] + '.mrs'])
-
-    files = {name: payload for name, payload in files.items() if not name.startswith(rule_files)}
-    files.pop('default-state/service-routes.json', None)
-    files['default-services.json'] = (PANEL / 'default-services.json').read_bytes()
-
-    key, source = telegram_ip_source(telegram)
-    sources[key] = source
-    files[f'default-state/geodata/{source["file"]}'] = telegram
-    files[sources_path] = json_bytes(sources)
-    return files
+    with tarfile.open(BASE / 'SEED-STATE.tgz', 'r:gz') as archive:
+        catalog = json.load(archive.extractfile(sources_path))
+    sources = {
+        key: {field: source[field] for field in ('name', 'kind', 'behavior', 'url')}
+        for key, source in catalog.items() if source['url'].startswith('https://')
+    }
+    telegram_id = sha(b'uvpnc-builtin-telegram-ip')[:32]
+    sources[telegram_id] = TELEGRAM_SOURCE
+    return {
+        'default-services.json': (PANEL / 'default-services.json').read_bytes(),
+        sources_path: json_bytes(sources),
+    }
 
 
 def build_image(source, destination, replacements, image_version, created, source_commit):
@@ -128,8 +116,8 @@ def build_image(source, destination, replacements, image_version, created, sourc
          tarfile.open(fileobj=raw, mode='w', format=tarfile.GNU_FORMAT) as updated:
         for member in original:
             name = member.name
-            if name in replacements or (member.isfile() and name.startswith(
-                    (PREFIX + 'panel/', PREFIX + 'default-state/'))):
+            if name in replacements or (not member.isdir() and name.startswith(
+                    (PREFIX + 'panel/', PREFIX + 'default-state/', PREFIX + 'default-domains/', 'etc/mihomo/'))):
                 continue
             if member.isfile():
                 with original.extractfile(member) as content:
@@ -173,9 +161,13 @@ def build_image(source, destination, replacements, image_version, created, sourc
             for name, (payload, _) in replacements.items():
                 assert built.extractfile(name).read() == payload, name
             assert json.load(built.extractfile(PREFIX + 'default-services.json')) == []
-            assert not any(name.startswith(PREFIX + 'default-state/geodata-services/') and built.getmember(name).isfile()
-                           for name in built.getnames())
-            assert not any(name.startswith('etc/mihomo/') and built.getmember(name).isfile() for name in built.getnames())
+            for member in built:
+                if member.isdir():
+                    continue
+                assert not member.name.startswith(('etc/mihomo/', PREFIX + 'default-domains/')), member.name
+                assert Path(member.name).suffix.lower() not in LOCAL_DATA_SUFFIXES, member.name
+                if member.name.startswith(PREFIX + 'default-state/'):
+                    assert member.name in replacements, member.name
     return {'size': destination.stat().st_size, 'sha256': sha(destination.read_bytes()),
             'platform': verified['platform']}
 
@@ -183,13 +175,12 @@ def build_image(source, destination, replacements, image_version, created, sourc
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', type=Path)
-    parser.add_argument('--telegram-ip', type=Path)
     parser.add_argument('--public', action='store_true', help='include the release notes and GitHub installer')
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
 
-    image_version = '0.5b'
+    image_version = IMAGE_VERSION
     panel_version = (ROOT / 'version/panel/VERSION').read_text(encoding='ascii').strip()
     created = datetime.now(timezone.utc).isoformat()
     source_commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
@@ -202,7 +193,7 @@ def main():
     entries.extend((f'panel/{name}', payload, mode) for name, (payload, mode) in panel.items())
     bundle = archive_bytes(entries, compressed=True)
     (output / 'panel.tar.gz').write_bytes(bundle)
-    seed = clean_seed(args.telegram_ip.read_bytes() if args.telegram_ip else TELEGRAM_IP)
+    seed = clean_seed()
     seed['default-state/panel-version.json'] = json_bytes(
         {'version': panel_version, 'tag': f'v{image_version}', 'sha256': sha(bundle)}
     )
@@ -255,7 +246,8 @@ def main():
 
     metadata = {'version': image_version, 'panel_version': panel_version, 'source_commit': source_commit,
                 'created': created, 'base_version': '0.45b', 'architectures': verified,
-                'vpn_profiles': 0, 'subscriptions': 0, 'release': image_version if args.public else 'local'}
+                'vpn_profiles': 0, 'subscriptions': 0, 'custom_balancers': 0, 'local_geodata_files': 0,
+                'release': image_version if args.public else 'local'}
     (output / 'BUILD-INFO.json').write_bytes(json_bytes(metadata))
     (output / 'SHA256SUMS').write_text(''.join(f'{sha(path.read_bytes())}  {path.name}\n'
                                              for path in sorted(output.iterdir())), encoding='ascii', newline='\n')
