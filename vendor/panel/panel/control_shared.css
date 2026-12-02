@@ -54,22 +54,41 @@ body .unified-main :where(input:not([type=hidden]):not([type=checkbox]):not([typ
 }
 body .unified-main :is(input,textarea)::placeholder{color:var(--ui-muted);opacity:1}
 body .unified-main select.route-select {
- appearance:none;display:block;width:100%;height:40px;min-width:0;max-width:100%;margin:0;padding:0 32px 0 12px;
+ display:block;width:100%;height:40px;min-width:0;max-width:100%;margin:0;
+}
+body select.panel-select {
+ appearance:none;max-width:100%;padding-inline:12px 32px;
  overflow:hidden;white-space:nowrap;text-overflow:ellipsis;
  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='m4 6 4 4 4-4' stroke='%23b3bfd3' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
  background-repeat:no-repeat;background-size:16px 16px;background-position:right 10px center;
 }
 .route-select:has(option.current-route:checked),.route-select option.current-route{color:var(--ui-success);font-weight:700}
-@supports (appearance:base-select){
- body .unified-main select.route-select{appearance:base-select;display:flex;align-items:center}
- .route-select::picker(select){appearance:base-select;max-width:min(440px,95vw)}
- .route-select::picker-icon{display:none}
- body .unified-main .route-select > button{
-  display:block;flex:1 1 0;min-width:0;min-height:0;padding:0;
-  background:transparent;border:0;color:inherit;font:inherit;text-align:start
+@supports (appearance:base-select) and selector(select::picker(select)){
+ body select.panel-select{appearance:base-select}
+ body select.panel-select:not([hidden]){display:flex;align-items:center}
+ .panel-select::picker(select){
+  appearance:base-select;box-sizing:border-box;width:anchor-size(width);min-width:0;
+  max-width:calc(100vw - 24px);max-height:min(320px,50dvh);overflow:auto;
+  margin-block:4px;padding:4px;border:1px solid var(--ui-border);border-radius:8px;
+  background:var(--ui-surface);color:var(--ui-text);box-shadow:0 8px 24px #0004;
  }
- .route-select selectedcontent{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
- .route-select option{white-space:normal;overflow-wrap:anywhere}
+ .panel-select::picker-icon{display:none}
+ body select.panel-select > button.panel-select-trigger,
+ body .unified-main select.panel-select > button.panel-select-trigger{
+  all:unset;display:block;flex:1 1 0;min-width:0;max-width:100%;
+ }
+ .panel-select :is(selectedcontent,.panel-option-text){
+  display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+ }
+ .panel-select option{
+  display:flex;align-items:center;gap:6px;min-height:34px;padding:5px 8px;border-radius:5px;
+  color:var(--ui-text);font-weight:400;
+ }
+ .panel-select option:checked{background:var(--ui-surface-alt);font-weight:600}
+ .panel-select option:is(:hover,:focus-visible):not(:disabled){background:var(--ui-button-hover)}
+ .panel-select option:focus-visible{outline:1px solid var(--ui-primary);outline-offset:-1px}
+ .panel-select option.current-route{color:var(--ui-success);font-weight:700}
+ .panel-select option:disabled{color:var(--ui-muted)}
 }
 body .unified-main input[type=checkbox],body .unified-main input[type=radio]{
  display:inline-block;width:18px;min-width:18px;height:18px;min-height:18px;padding:0;margin:0;vertical-align:middle;accent-color:var(--ui-primary);
@@ -154,13 +173,7 @@ body .unified-main .configured-services .service-route-form{position:relative}
  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
 }
 .service-route-form > select.chosen-route + .rule-group-label{color:var(--ui-success);font-weight:700}
-body .unified-main .service-route-form.has-rule-group-label > select{appearance:none;color:transparent!important}
-body .unified-main .service-route-form.has-rule-group-label::after{
- content:"";position:absolute;inset-inline-end:13px;inset-block-start:calc(50% - 5px);
- width:7px;height:7px;border:solid var(--ui-muted);border-width:0 1.5px 1.5px 0;
- transform:rotate(45deg);pointer-events:none;
-}
-body .unified-main .service-route-form.has-rule-group-label > select option{color:var(--ui-text)}
+body .unified-main .service-route-form.has-rule-group-label > select{color:transparent!important}
 body .unified-main .configured-services .service-row-actions{gap:4px!important;flex-wrap:nowrap;min-width:0}
 body .unified-main .configured-services .service-row-actions :is(button,.action-button){padding:8px 6px;min-width:0}
 body .unified-main .proxy-table-wrap{margin-top:16px;padding:8px;border:1px solid var(--ui-border);border-radius:10px}

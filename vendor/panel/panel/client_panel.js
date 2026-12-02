@@ -108,7 +108,7 @@ function draw(){
   }
   tr.title=status(row,removed,readonly);
   const routeCell=tr.insertCell(),routeSelect=document.createElement('select');routeSelect.setAttribute('aria-label','Маршрут клиента '+row.address);if(old.has(row.id))routeSelect.dataset.activeRoute=old.get(row.id).route||'RULES';
-  const labels={RULES:'По общим правилам',BYPASS:'Через RouterOS (NAT)',SELECTOR:'Основной маршрут',LOADBALANCE:'Балансировка'};
+  const labels={RULES:'По общим правилам',BYPASS:'Через RouterOS (NAT)',SELECTOR:'Основной маршрут'};
   for(const value of seed.routes){const option=document.createElement('option');option.value=value;option.textContent=labels[value]||seed.route_labels?.[value]||value.replace(/^CHANNEL-/,'');routeSelect.append(option);}
   if(!seed.routes.includes(row.route||'RULES')){const option=document.createElement('option');option.value=row.route;option.textContent=row.route+' (недоступен)';routeSelect.append(option);}
   routeSelect.value=row.route||'RULES';routeSelect.disabled=removed||readonly||!seed.state.live;routeSelect.addEventListener('change',()=>{row.route=routeSelect.value;persist();updateStatus();});routeCell.append(routeSelect);
@@ -162,7 +162,7 @@ function updateDhcpServers(){
 }
 dhcpSearch.addEventListener('submit',event=>{event.preventDefault();const values=new FormData(dhcpSearch);for(const key of ['q','server','status','type'])dhcpFilter[key]=String(values.get(key)||'').trim();renderDhcp();});
 document.getElementById('dhcp-search-reset').addEventListener('click',()=>{dhcpSearch.reset();dhcpFilter={q:'',server:'',status:'',type:''};renderDhcp();});
-const routeLabels={RULES:'По общим правилам',BYPASS:'Через RouterOS (NAT)',SELECTOR:'Основной маршрут',LOADBALANCE:'Балансировка'};
+const routeLabels={RULES:'По общим правилам',BYPASS:'Через RouterOS (NAT)',SELECTOR:'Основной маршрут'};
 function assignedRoute(address, containerOnly=false){
  let best=null;
  try{

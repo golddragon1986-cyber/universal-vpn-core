@@ -360,11 +360,11 @@ def handle(form, progress=None, *, expected_behavior=None, vpn_route=None, node_
 def render(message=""):
     escape = html.escape
     token = f'<input type="hidden" name="token" value="{TOKEN}">'
-    from vpn_balancers import labels
+    from vpn_balancers import route_labels
 
     choices = {"DIRECT": _ui("Напрямую (DIRECT)"), "SELECTOR": _ui("Основной маршрут")}
     try:
-        balancers = labels()
+        balancers = route_labels()
         choices.update((route, balancers.get(route, route.removeprefix("CHANNEL-"))) for route in routes())
     except (OSError, ValueError, RuntimeError):
         pass

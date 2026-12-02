@@ -21,6 +21,23 @@ def labels(db=None):
     return {key: row["name"] for key, row in (manager.read() if db is None else db).get("balancers", {}).items()}
 
 
+def order_routes(routes, balancers):
+    system_routes = {"RULES", "BYPASS", "SELECTOR", "DIRECT", "TRANSIT", "REJECT", "PASS"}
+
+    def priority(route):
+        if route in system_routes:
+            return 0
+        if route in balancers:
+            return 1
+        return 2
+
+    return sorted(routes, key=priority)
+
+
+def route_labels(db=None):
+    return {key: f"⇄ {name}" for key, name in {"LOADBALANCE": "LOADBALANCE", **labels(db)}.items()}
+
+
 def member_labels(db):
     members = {"node:" + node["proxy"]["name"]: node["proxy"]["name"]
                for node in db.get("nodes", []) if not node.get("stale")}

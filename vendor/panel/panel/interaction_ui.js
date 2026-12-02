@@ -6,7 +6,40 @@ window.paintToggle=(button,on,pending=false)=>{
  button.classList.add('state-toggle');button.classList.toggle('state-on',on);button.classList.toggle('state-off',!on);
  button.setAttribute('aria-pressed',String(on));
 };
+const customPicker=CSS.supports('appearance','base-select')&&CSS.supports('selector(select::picker(select))');
+function syncSelectTitle(select){
+ const label=select.selectedOptions[0]?.label.trim();
+ if(label)select.title=label;
+ else select.removeAttribute('title');
+}
+function styleSelect(select){
+ if(select.multiple||select.size>1)return;
+ select.classList.add('panel-select');
+ syncSelectTitle(select);
+ if(!customPicker)return;
+ let trigger=select.querySelector(':scope > button');
+ if(!trigger){
+  trigger=document.createElement('button');
+  trigger.type='button';
+  trigger.append(document.createElement('selectedcontent'));
+  select.prepend(trigger);
+ }
+ trigger.classList.add('panel-select-trigger');
+ for(const option of select.options){
+  if(option.childNodes.length===1&&option.firstElementChild?.classList.contains('panel-option-text'))continue;
+  const label=document.createElement('span');
+  label.className='panel-option-text';
+  label.title=option.label;
+  label.append(...option.childNodes);
+  option.append(label);
+ }
+}
+document.addEventListener('pointerover',event=>{
+ const select=event.target.closest('select.panel-select');
+ if(select)syncSelectTitle(select);
+});
 function refresh(){
+ for(const select of document.querySelectorAll('select'))styleSelect(select);
  for(const button of document.querySelectorAll("button[data-toggle-on]"))window.paintToggle(button,button.dataset.toggleOn==='1',button.dataset.togglePending==='1');
  for(const select of document.querySelectorAll('select[aria-label^="Маршрут"],select[aria-label^="Группа правила"],#main_proxy')){
   let active=select.dataset.activeRoute;
@@ -22,7 +55,6 @@ function refresh(){
   for(const option of select.options){
    const isActive=active!==undefined&&active!==null&&option.value===String(active);
    option.classList.toggle('current-route',isActive);
-   option.style.color=isActive?'#6fdf99':'#e8edf7';option.style.fontWeight=isActive?'700':'400';
   }
   const isActive=active!==undefined&&active!==null&&select.value===String(active);
   select.classList.toggle('chosen-route',isActive);

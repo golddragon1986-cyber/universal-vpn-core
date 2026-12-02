@@ -25,6 +25,8 @@ def global_info():
 
 
 def available_main_routes(info):
+    from vpn_balancers import order_routes, route_labels
+
     choices = info.get("all", [])
     db = proxy_manager.read()
     managed = {
@@ -46,7 +48,7 @@ def available_main_routes(info):
             if not bool(enabled):
                 continue
         available.append(name)
-    return available
+    return order_routes(available, route_labels(db))
 
 
 def read_settings(current="DIRECT"):
@@ -127,13 +129,13 @@ def apply_services():
 
 
 def main_route_options(choices, selected, current=None):
-    from vpn_balancers import labels as balancer_labels
-    custom_labels = balancer_labels()
+    from vpn_balancers import route_labels
+    balancer_labels = route_labels()
     options = []
     for name in choices:
         label = (_ui("TRANSIT · контейнер → NAT RouterOS") if name == "TRANSIT" else
                  name[len("CHANNEL-"):] if name.startswith("CHANNEL-") else name)
-        label = custom_labels.get(name, label)
+        label = balancer_labels.get(name, label)
         mark = " selected" if name == selected else ""
         current_class = ' class="current-route"' if name == (selected if current is None else current) else ""
         options.append(

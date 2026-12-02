@@ -218,8 +218,10 @@ def render_routeros(params):
     try: choices=rr.target_choices()
     except Exception: choices=['DIRECT','LOADBALANCE']
     targets=rr.read_targets();fallback=rr.default_target()
+    from vpn_balancers import route_labels
+    balancer_labels = route_labels()
     def options(selected):
-        return ''.join('<option value="'+e(route)+'"'+(' selected' if route==selected else '')+'>'+e(route_label(route))+'</option>' for route in dict.fromkeys(choices+[selected]))
+        return ''.join('<option value="'+e(route)+'"'+(' selected' if route==selected else '')+'>'+e(balancer_labels.get(route, route_label(route)))+'</option>' for route in dict.fromkeys(choices+[selected]))
     disabled='' if data['live'] else ' disabled'
     records={r['dst-address']:{'net':r['dst-address'],'router':r,'source':'local','name':r.get('comment','').replace(rr.PREFIX,''),'owner':None} for r in data['routes']}
     for record in records.values():

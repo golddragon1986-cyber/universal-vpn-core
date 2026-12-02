@@ -217,7 +217,7 @@
   const panels = steps.map(step => document.getElementById(step.dataset.step));
   const routeForm = wizard.querySelector("#quick-main-route");
   const routeSelect = routeForm.elements.main_proxy;
-  const routeButton = routeForm.querySelector("button");
+  const routeButton = routeForm.querySelector('button[type="submit"]');
   routeButton.disabled = !routeSelect.value;
   let selectedRoute = routeSelect.value;
   let confirmedRoute = '';
