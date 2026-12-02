@@ -4,15 +4,25 @@ const readOnly=document.documentElement.hasAttribute('data-panel-preview');
 let state=initial?JSON.parse(initial.textContent):{pending:false,revision:0};
 let chain=Promise.resolve(),timer=null,busy=false,applying=false,scenarioBusy=false,error='',orderBefore=null;
 const edits=new Map();
+const previewRoutes=new Map();
+let previewApplied=false;
 const isDraft=action=>['routing_save','dns_save','domain_dns','filter_save','clear_auto_domains','add','enable','disable','delete','route_apply','client_apply'].includes(action)||(
  action?.startsWith('service_')&&!['service_refresh_geodata','service_update_source'].includes(action));
 function controls(){
  const apply=document.getElementById('configuration-apply'),cancel=document.getElementById('configuration-cancel'),message=document.getElementById('configuration-message');
  const bar=document.getElementById('configuration-bar');
- const pending=!readOnly&&(state.pending||edits.size>0);
+ if(readOnly){
+  const pending=[...previewRoutes].some(([select,value])=>select.value!==value);
+  if(bar)bar.hidden=!(pending||previewApplied);
+  if(apply){apply.disabled=!pending;apply.hidden=previewApplied;}
+  if(cancel){cancel.disabled=!pending;cancel.hidden=previewApplied;}
+  if(message)message.textContent=pending?'Есть неприменённые изменения в предпросмотре.':previewApplied?'Применено только в предпросмотре.':'';
+  return;
+ }
+ const pending=state.pending||edits.size>0;
  if(apply)apply.disabled=applying||busy||scenarioBusy||!pending;
  if(cancel)cancel.disabled=applying||busy||scenarioBusy||!pending;
- if(bar)bar.hidden=readOnly||!(pending||busy||applying||scenarioBusy||error);
+ if(bar)bar.hidden=!(pending||busy||applying||scenarioBusy||error);
  if(message)message.textContent=error?window.uiText?.(error)||error:applying?'Применение конфигурации…':scenarioBusy?'Подготавливаем сценарий…':busy?'Сохранение черновика…':pending?'Есть неприменённые изменения':'';
 }
 async function post(path,data){
@@ -97,6 +107,12 @@ document.addEventListener('click',async event=>{
 });
 document.addEventListener('DOMContentLoaded',()=>{
  const style=document.createElement('style');style.textContent='[hidden]{display:none!important} #dns-dirty{display:none}';document.head.append(style);
+ if(readOnly){
+  for(const select of document.querySelectorAll('#dashboard-scenario,#dashboard #main_proxy')){
+   previewRoutes.set(select,select.value);
+   select.addEventListener('change',()=>{previewApplied=false;controls();});
+  }
+ }
  const routing=document.querySelector('form.routing-controls');
  if(routing){
   routing.elements.main_proxy.addEventListener('change',()=>window.configurationDraft.set('routing',new URLSearchParams(new FormData(routing))));
@@ -107,7 +123,17 @@ document.addEventListener('DOMContentLoaded',()=>{
    window.configurationDraft.set('routing',new URLSearchParams(new FormData(routing)));
   });
  }
- document.getElementById('configuration-apply')?.addEventListener('click',async()=>{
+ const apply=document.getElementById('configuration-apply');
+ if(apply&&previewRoutes.size)apply.textContent='Применить в предпросмотре';
+ apply?.addEventListener('click',async()=>{
+  if(readOnly){
+   for(const select of previewRoutes.keys()){
+    previewRoutes.set(select,select.value);
+    for(const option of select.options)option.classList.toggle('current-route',option.selected);
+    if(select.id==='main_proxy'&&window.activeRouteStates)window.activeRouteStates.mainRoute=select.value;
+   }
+   previewApplied=true;controls();return;
+  }
   try{
    await flush();if(!state.pending||applying)return;
    applying=true;controls();
@@ -119,6 +145,15 @@ document.addEventListener('DOMContentLoaded',()=>{
   }catch(e){controls();}
  });
  document.getElementById('configuration-cancel')?.addEventListener('click',async()=>{
+  if(readOnly){
+   previewApplied=false;
+   for(const [select,value] of previewRoutes){
+    if(select.value===value)continue;
+    select.value=value;
+    select.dispatchEvent(new Event('change',{bubbles:true}));
+   }
+   controls();return;
+  }
   clearTimeout(timer);edits.clear();await chain;
   try{await post('/api/configuration/discard',new URLSearchParams({discard:'1'}));sessionStorage.removeItem('uvpnc-manual-route-draft-v1');location.reload();}catch(e){error=e.message;controls();}
  });

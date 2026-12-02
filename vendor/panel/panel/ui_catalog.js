@@ -1603,5 +1603,8 @@ window.uiCatalog = {
   "Накапливаем данные трафика…": "Collecting traffic data…",
   "Нет свежих данных от Mihomo.": "Waiting for fresh data from Mihomo.",
   "Не удалось загрузить данные.": "Could not load data.",
-  "Маршруты RouterOS / Внутренние": "RouterOS / internal routes"
+  "Маршруты RouterOS / Внутренние": "RouterOS / internal routes",
+  "Есть неприменённые изменения в предпросмотре.": "There are unapplied changes in this preview.",
+  "Применено только в предпросмотре.": "Applied to the preview only.",
+  "Применить в предпросмотре": "Apply in preview"
 };
