@@ -7,6 +7,12 @@
     const configuredChannels = [...channel.options].slice(1).map(option => option.value);
     const numbers = new Intl.NumberFormat(document.documentElement.lang, {maximumFractionDigits: 1});
     const timeLabel = new Intl.DateTimeFormat(document.documentElement.lang, {hour: "2-digit", minute: "2-digit"});
+    const expiryLabel = new Intl.DateTimeFormat(document.documentElement.lang, {
+        dateStyle: "medium", timeStyle: "short", timeZone: "Europe/Moscow",
+    });
+    const timeUnits = Object.fromEntries(["day", "hour", "minute"].map(unit => [unit,
+        new Intl.NumberFormat(document.documentElement.lang, {style: "unit", unit, unitDisplay: "short"}),
+    ]));
     const colors = ["#88aaff", "#69dbb0", "#ffae79", "#c5a6fd"];
     const svgNS = "http://www.w3.org/2000/svg";
     let response, controller, timer;
@@ -73,6 +79,64 @@
         });
     }
 
+    function subscriptionBytes(value) {
+        if (!Number.isFinite(value)) return "—";
+        const units = ["Б", "КиБ", "МиБ", "ГиБ", "ТиБ", "ПиБ"];
+        let unit = 0;
+        while (value >= 1024 && unit < units.length - 1) {
+            value /= 1024;
+            unit++;
+        }
+        return numbers.format(value) + " " + units[unit];
+    }
+
+    function subscriptionExpiry(expires, now) {
+        if (expires === 0) return ["Без срока действия", ""];
+        const date = new Date(expires * 1000);
+        if (!Number.isFinite(expires) || !Number.isFinite(date.getTime())) return ["—", ""];
+        const title = expiryLabel.format(date);
+        if (expires <= now) return ["Срок истёк", title];
+        const hours = Math.floor((expires - now) / 3600);
+        const days = Math.floor(hours / 24);
+        if (days) return [timeUnits.day.format(days) + " " + timeUnits.hour.format(hours % 24), title];
+        if (hours) return [timeUnits.hour.format(hours), title];
+        return [timeUnits.minute.format(Math.ceil((expires - now) / 60)), title];
+    }
+
+    function renderSubscriptions(subscriptions, now) {
+        const list = get("subscription-list"), status = get("subscription-status");
+        if (!subscriptions?.length) {
+            list.hidden = true;
+            list.replaceChildren();
+            status.hidden = false;
+            status.textContent = subscriptions ? "Нет подписок" : "Нет данных";
+            return;
+        }
+        const items = subscriptions.map(subscription => {
+            const item = document.createElement("li");
+            const name = document.createElement("strong");
+            name.title = name.textContent = subscription.name;
+            const values = document.createElement("dl");
+            const [expiry, expiryDate] = subscriptionExpiry(subscription.expires, now);
+            for (const [label, value, title] of [
+                ["Трафик", subscriptionBytes(subscription.used)],
+                ["Осталось", subscription.unlimited ? "Без лимита трафика" : subscriptionBytes(subscription.remaining)],
+                ["До окончания", expiry, expiryDate],
+            ]) {
+                const term = document.createElement("dt"), detail = document.createElement("dd");
+                term.textContent = label;
+                detail.textContent = value;
+                if (title) detail.title = title;
+                values.append(term, detail);
+            }
+            item.append(name, values);
+            return item;
+        });
+        list.replaceChildren(...items);
+        list.hidden = false;
+        status.hidden = true;
+    }
+
     function render() {
         if (!response) return;
         const old = response.now - response.minutes * 60;
@@ -117,11 +181,15 @@
             if (controller !== request) return;
             response = {...data, minutes: Number(query.get("minutes"))};
             availableChannels(data.channels);
+            renderSubscriptions(data.subscriptions, data.now);
             render();
             status.textContent = !data.connections && data.traffic.length ? "Нет свежих данных от Mihomo."
                 : data.traffic.length ? "" : "Накапливаем данные трафика…";
         } catch (error) {
-            if (!request.signal.aborted) status.textContent = "Не удалось загрузить данные.";
+            if (!request.signal.aborted) {
+                status.textContent = "Не удалось загрузить данные.";
+                if (!response) renderSubscriptions(null, 0);
+            }
         } finally {
             if (controller === request) timer = setTimeout(update, 15000);
         }

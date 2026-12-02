@@ -73,10 +73,32 @@ def start():
     threading.Thread(target=collect_resources, name="dashboard-resources", daemon=True).start()
 
 
+def subscription_counters():
+    from proxy_manager import read
+
+    try:
+        subscriptions = read().get("subscriptions") or {}
+    except (OSError, ValueError):
+        return None
+    rows = []
+    for sub in subscriptions.values():
+        usage = sub.get("usage")
+        if not isinstance(usage, dict):
+            usage = {}
+        upload, download, total = (usage.get(field) for field in ("upload", "download", "total"))
+        expires = usage.get("expire")
+        used = upload + download if isinstance(upload, int) and isinstance(download, int) else None
+        remaining = max(0, total - used) if isinstance(total, int) and total > 0 and used is not None else None
+        rows.append({"name": sub["name"], "used": used, "remaining": remaining,
+                     "unlimited": total == 0, "expires": expires if isinstance(expires, int) else None})
+    return rows
+
+
 def snapshot(minutes, requested):
     now = time.time()
     since = now - minutes * 60
     selected = list(dict.fromkeys(requested)) or [""]
+    subscriptions = subscription_counters()
     with LOCK:
         points = [(stamp, [rates.get(name, (0, 0)) for name in selected])
                   for stamp, rates in TRAFFIC if stamp >= since]
@@ -87,6 +109,7 @@ def snapshot(minutes, requested):
             "resources": [point for point in RESOURCES if point[0] >= since],
             "connections": CONNECTIONS[1:] if CONNECTIONS and now - CONNECTIONS[0] <= 90 else None,
             "channels": sorted(CHANNELS),
+            "subscriptions": subscriptions,
         }
 
 

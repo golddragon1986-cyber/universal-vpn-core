@@ -11,6 +11,7 @@ source = Path(__file__).resolve().parents[1] / "vendor" / "panel" / "panel"
 sys.path.insert(0, str(source))
 
 import subscription_automation as automation
+from dashboard import subscription_counters
 
 
 class StopOnce:
@@ -24,6 +25,20 @@ class StopOnce:
 
 
 class SubscriptionInfoScheduleTests(unittest.TestCase):
+    def test_dashboard_exposes_only_usage_and_expiry_metadata(self):
+        subscriptions = {
+            "limited": {"name": "Limited", "url": "https://example.test/private",
+                        "usage": {"upload": 20, "download": 60, "total": 50, "expire": 1800000000}},
+            "unlimited": {"name": "Unlimited", "usage": {"upload": 10, "download": 20, "total": 0, "expire": 0}},
+            "unknown": {"name": "Unknown", "usage": None},
+        }
+        with patch.object(automation.manager, "read", return_value={"subscriptions": subscriptions}):
+            self.assertEqual(subscription_counters(), [
+                {"name": "Limited", "used": 80, "remaining": 0, "unlimited": False, "expires": 1800000000},
+                {"name": "Unlimited", "used": 30, "remaining": None, "unlimited": True, "expires": 0},
+                {"name": "Unknown", "used": None, "remaining": None, "unlimited": False, "expires": None},
+            ])
+
     def db(self, enabled=True, updated=None):
         sub = {"name": "test", "automation": {"enabled": False}}
         if updated is not None:
