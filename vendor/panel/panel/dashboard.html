@@ -2,6 +2,7 @@
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Universal VPN Core</title><style></style></head>
 <body>
+<!--HOME_METRICS-->
 <div class="dashboard" id="dashboard">
   <div class="dashboard-charts">
     <section class="panel">
@@ -28,7 +29,10 @@
       <h2>Сценарий</h2>
       <form method="post" action="/action" id="dashboard-scenario-form">
         <input type="hidden" name="action" value="quick_scenario">
-        <select id="dashboard-scenario" name="scenario" aria-label="Сценарий"><!--SCENARIOS--></select>
+        <select id="dashboard-scenario" name="scenario" aria-label="Сценарий">
+          <button type="button"><selectedcontent></selectedcontent></button>
+          <!--SCENARIOS-->
+        </select>
       </form>
       <!--HOME_ROUTING-->
     </section>
@@ -39,6 +43,5 @@
     </section>
   </aside>
 </div>
-<!--HOME_METRICS-->
 <!--DASHBOARD_SCRIPT-->
 </body></html>

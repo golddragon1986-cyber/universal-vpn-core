@@ -129,6 +129,11 @@
 
     const scenario = get("scenario");
     const scenarioForm = get("scenario-form");
+    for (const select of [scenario, root.querySelector("#main_proxy")]) {
+        const showFullLabel = () => { select.title = select.selectedOptions[0]?.textContent.trim() || ""; };
+        select.addEventListener("change", showFullLabel);
+        showFullLabel();
+    }
     scenario.addEventListener("change", async () => {
         try {
             await window.configurationDraft.flush();

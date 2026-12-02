@@ -161,7 +161,7 @@ def render_container(params):
     )
     pagination = route_pagination(page, has_next=len(matches) > PAGE_SIZE, route_view='container', rule=selected, q=query)
     return (
-        _ui('<section class="routing-panel"><h2>Маршруты внутри контейнера</h2><h3>Список маршрутов</h3>')
+        _ui('<section class="routing-panel"><h2>Маршруты внутри контейнера</h2>')
         + route_search(query, filters, container=True) + alert + content + pagination + '</section>'
     )
 

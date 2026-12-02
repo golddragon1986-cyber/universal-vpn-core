@@ -143,7 +143,7 @@ def main_route_options(choices, selected, current=None):
     return options
 
 
-def render_routing_panel(*, hidden=False):
+def render_routing_panel(view):
     try:
         info = global_info()
         choices = available_main_routes(info)
@@ -158,9 +158,26 @@ def render_routing_panel(*, hidden=False):
         error = ""
     except Exception as e:
         options = ['<option value="DIRECT">DIRECT</option>']
-        selected = "DIRECT"
         services_enabled = False
         error = '<p class="routing-error">' + html.escape(_ui_message(e)) + '</p>'
+
+    select = '<select id="main_proxy" name="main_proxy"'
+    if view == "home":
+        select += '><button type="button"><selectedcontent></selectedcontent></button>'
+    else:
+        select += ' hidden>'
+    select += ''.join(options) + '</select>'
+    if view not in {"home", "services"}:
+        return select
+
+    routing_form = (
+        '<form method="post" action="/" class="routing-controls">'
+        '<input type="hidden" name="action" value="routing_save">'
+        '<input type="hidden" name="services_enabled" value="' + ('1' if services_enabled else '0') + '">'
+    )
+    if view == "home":
+        return ('<section class="panel routing-panel panel-routing">' + routing_form
+                + _ui('<label for="main_proxy">Основной маршрут</label>') + select + '</form>' + error + '</section>')
 
     if services_enabled:
         service_button = (
@@ -171,16 +188,7 @@ def render_routing_panel(*, hidden=False):
             _ui('<button type="submit" name="services_enabled" value="1" class="service-toggle service-off" title="Правила отключены — нажмите, чтобы включить" aria-label="Правила отключены, нажмите чтобы включить">Отключено</button>')
         )
 
-    return (
-        '<section class="panel routing-panel panel-routing"' + (' hidden' if hidden else '') + '>'
-        '<form method="post" action="/" class="routing-controls">'
-        '<input type="hidden" name="action" value="routing_save">'
-        '<input type="hidden" name="services_enabled" value="' + ('1' if services_enabled else '0') + '">'
-        + _ui('<label for="main_proxy">Основной маршрут</label>')
-        + '<select id="main_proxy" name="main_proxy">' + ''.join(options) + '</select>'
-        + _ui('<div class="panel-rule-toggle"><span>Правила</span>') + service_button + '</div>'
-        '</form>' + error + '</section>'
-    )
+    return routing_form + select + service_button + '</form>' + error
 
 def handle_routing_action(data):
     info = global_info()

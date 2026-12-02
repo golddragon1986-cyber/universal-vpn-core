@@ -1,13 +1,14 @@
 (()=>{
 const layout=document.createElement('style');layout.textContent=`
 body .unified-main .clients-table{min-width:700px;table-layout:fixed}
-body .unified-main .clients-table :is(th,td){padding:9px 6px}
-body .unified-main .clients-table :is(input,select){width:100%;min-width:0;max-width:100%;height:40px;margin:0}
-body .unified-main .clients-table :is(th,td):nth-child(1){width:150px}
-body .unified-main .clients-table :is(th,td):nth-child(2){width:125px}
-body .unified-main .clients-table :is(th,td):nth-child(3){width:200px;min-width:0}
-body .unified-main .clients-table :is(th,td):nth-child(4){width:170px;min-width:0;white-space:nowrap}
-body .unified-main .clients-table td:last-child button{font-size:13px;padding:8px;margin-right:4px}
+body .unified-main .clients-table :is(th,td){box-sizing:border-box;padding:9px 6px;vertical-align:middle}
+body .unified-main .clients-table :is(input,select){display:block;width:100%;min-width:0;max-width:100%;height:40px;margin:0}
+body .unified-main .clients-table th:nth-child(1){width:21%}
+body .unified-main .clients-table th:nth-child(2){width:23%}
+body .unified-main .clients-table th:nth-child(4){width:192px}
+body .unified-main .client-row-actions{display:flex;align-items:center;gap:6px}
+body .unified-main .client-row-actions button{height:40px;font-size:13px;padding:3px 9px;margin:0}
+body .unified-main .client-row-actions .state-toggle{min-width:94px}
 body .unified-main .dhcp-panel{margin-top:16px}
 body .unified-main .dhcp-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:10px 0}
 body .unified-main .dhcp-toolbar p{margin:0}
@@ -115,8 +116,9 @@ function draw(){
   if(readonly)actions.textContent='Динамическая / внешняя запись';
   else if(removed)actions.append(button('Вернуть',()=>{rows.push(clone(row));persist();draw();}));
   else{
-   const toggle=button(row.enabled?'Включено':'Отключено',()=>{row.enabled=!row.enabled;persist();draw();});toggle.dataset.toggleOn=row.enabled?'1':'0';toggle.dataset.togglePending=rowChanged(row)?'1':'0';window.paintToggle?.(toggle,row.enabled,rowChanged(row));actions.append(toggle);
-   actions.append(button('Удалить',()=>{rows=rows.filter(value=>value.id!==row.id);leaseRequests=leaseRequests.filter(request=>request.client_row_id!==row.id);persist();draw();},true));
+   const bar=document.createElement('div');bar.className='client-row-actions';actions.append(bar);
+   const toggle=button(row.enabled?'Включено':'Отключено',()=>{row.enabled=!row.enabled;persist();draw();});toggle.dataset.toggleOn=row.enabled?'1':'0';toggle.dataset.togglePending=rowChanged(row)?'1':'0';window.paintToggle?.(toggle,row.enabled,rowChanged(row));bar.append(toggle);
+   bar.append(button('Удалить',()=>{rows=rows.filter(value=>value.id!==row.id);leaseRequests=leaseRequests.filter(request=>request.client_row_id!==row.id);persist();draw();},true));
   }
  }
  if(!list.length){const cell=body.insertRow().insertCell();cell.colSpan=4;cell.textContent='Нет клиентов по заданному запросу';}

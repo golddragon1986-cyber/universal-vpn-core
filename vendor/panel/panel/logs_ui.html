@@ -1,4 +1,4 @@
-<section class="logs-panel">
+<section class="panel logs-panel">
 <h2>Логи</h2>
 <p>Журнал ядра Mihomo. В памяти хранятся последние 512 записей; после перезапуска журнал очищается.</p>
 <form id="log-settings"><label>Уровень записи ядра <select id="log-core-level" aria-label="Уровень записи ядра"><option>silent</option><option>error</option><option>warning</option><option>info</option><option>debug</option></select></label> <button>Сохранить уровень</button> <span id="log-setting-status" role="status"></span></form>
@@ -19,7 +19,12 @@ body .unified-main #log-settings{display:flex;align-items:center;flex-wrap:wrap;
 body .unified-main #log-settings>label{display:flex;align-items:center;gap:10px;margin:0;white-space:nowrap}
 body .unified-main #log-settings :is(select,button){height:40px;min-height:40px;margin:0;box-sizing:border-box}
 body .unified-main #log-settings>button{white-space:nowrap}
-.logs-panel{padding:20px;border:1px solid #cbd5e1;border-radius:12px}.log-filters{display:flex;flex-wrap:wrap;gap:12px;align-items:end;margin-top:18px}.log-filters label{display:grid;gap:5px}.logs-panel select,.logs-panel input,.logs-panel button{padding:8px;border:1px solid #94a3b8;border-radius:7px;font:inherit}.log-table-wrap{max-height:560px;overflow:auto}.log-table{width:100%;border-collapse:collapse;font-size:13px}.log-table th,.log-table td{text-align:left;vertical-align:top;padding:8px;border-bottom:1px solid #cbd5e1}.log-table td:last-child{white-space:pre-wrap;overflow-wrap:anywhere;min-width:220px}.log-table th{position:sticky;top:0;background:#edf2fa;color:#17243d}.log-table tr[data-level=error]{color:#b42318}.log-table tr[data-level=warning]{color:#996000}
+.log-filters{display:flex;flex-wrap:wrap;gap:12px;align-items:end;margin-top:18px}
+.log-filters label{display:grid;gap:5px}
+.log-table-wrap{max-height:560px;overflow:auto}
+.log-table td:last-child{white-space:pre-wrap;overflow-wrap:anywhere;min-width:220px}
+.log-table th{position:sticky;top:0}
+.log-table tr[data-level=error]{color:#b42318}.log-table tr[data-level=warning]{color:#996000}
 @media(prefers-color-scheme:dark){.log-table tr[data-level=error]{color:#ff9890}.log-table tr[data-level=warning]{color:#ffd180}}
 </style>
 <script>

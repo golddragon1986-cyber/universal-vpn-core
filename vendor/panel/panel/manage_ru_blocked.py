@@ -640,7 +640,7 @@ setInterval(refreshProxyHealth, 120000);
     else:
         from panel_layout import DRAFT_BAR, NAV_SCRIPT, navigation, toolbar
 
-        routing = render_routing_panel(hidden=active_tab not in {"home", "services"})
+        routing = render_routing_panel(active_tab)
         if active_tab == "home":
             from dashboard import render
             from panel_layout import metrics
@@ -650,6 +650,10 @@ setInterval(refreshProxyHealth, 120000);
             page = page.replace("<!--HOME_METRICS-->", metrics(len(active_proxies), len(channels),
                                 cached_domain_counts, read_services), 1)
             page = page.replace("<!--HOME_ROUTING-->", routing, 1)
+            routing = ""
+        if active_tab == "services":
+            toolbar_open = '<div class="rules-toolbar">'
+            page = page.replace(toolbar_open, toolbar_open + routing, 1)
             routing = ""
         if active_tab == "components":
             routing += _ui('<div class="panel core-actions">'
