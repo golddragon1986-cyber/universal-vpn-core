@@ -10,6 +10,7 @@ function refresh(){
  for(const button of document.querySelectorAll("button[data-toggle-on]"))window.paintToggle(button,button.dataset.toggleOn==='1',button.dataset.togglePending==='1');
  for(const select of document.querySelectorAll('select[aria-label^="Маршрут"],select[aria-label^="Группа правила"],#main_proxy')){
   let active=select.dataset.activeRoute;
+  const groupLabel=select.form?.querySelector('.rule-group-label');
   if(select.id==='main_proxy')active=window.activeRouteStates?.mainRoute;
   else if(select.getAttribute('aria-label')==='Маршрут DNS'){
    const id=select.closest('tr')?.dataset.dnsId;active=window.activeRouteStates?.dnsRoutes?.[id];
@@ -25,6 +26,14 @@ function refresh(){
   }
   const isActive=active!==undefined&&active!==null&&select.value===String(active);
   select.classList.toggle('chosen-route',isActive);
+  if(groupLabel){
+   const option=select.selectedOptions[0];
+   const full=option?.textContent||'';
+   const short=option?.dataset.shortLabel||full;
+   if(groupLabel.textContent!==short)groupLabel.textContent=short;
+   select.form.classList.toggle('has-rule-group-label',Boolean(short));
+   select.title=full;
+  }
  }
  for(const form of document.querySelectorAll('form:has(input[value="service_toggle"])')){
   const button=form.querySelector('button[data-rule-enabled]'),id=form.querySelector('[name=service_id]')?.value;

@@ -133,9 +133,9 @@ body .unified-main .configured-services{width:100%;min-width:930px;table-layout:
 body .unified-main .configured-services :is(th,td){box-sizing:border-box;min-width:0;padding:10px 6px!important;overflow-wrap:anywhere}
 body .unified-main .configured-services th:nth-child(1){width:104px}
 body .unified-main .configured-services th:nth-child(3){width:68px}
-body .unified-main .configured-services th:nth-child(4){width:224px}
-body .unified-main .configured-services th:nth-child(5){width:88px}
-body .unified-main .configured-services th:nth-child(6){width:124px}
+body .unified-main .configured-services th:nth-child(4){width:256px}
+body .unified-main .configured-services th:nth-child(5){width:72px;white-space:nowrap}
+body .unified-main .configured-services th:nth-child(6){width:108px}
 body .unified-main .configured-services th:nth-child(7){width:256px}
 body .unified-main .configured-services .rule-order{white-space:nowrap}
 body .unified-main .configured-services .rule-name-copy{
@@ -146,10 +146,24 @@ body .unified-main .configured-services .rule-name-copy:hover{text-decoration:un
 body .unified-main .configured-services .rule-name-copy[data-copy-state=ok]{color:var(--ui-success)}
 body .unified-main .configured-services .rule-name-copy[data-copy-state=error]{color:var(--ui-danger)}
 .rule-copy-status{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-body .unified-main .configured-services .rule-routeros-export{box-sizing:border-box;width:100%;min-width:0;white-space:nowrap}
+body .unified-main .configured-services .rule-routeros-export{box-sizing:border-box;width:100%;min-width:0;padding-inline:4px;font-size:13px;white-space:nowrap}
 body .unified-main .configured-services .rule-routeros-export[aria-pressed=true]{color:var(--ui-green,#65df8d);font-weight:700}
-body .unified-main .configured-services .rule-toggle{box-sizing:border-box;width:100%;min-width:0;max-width:100%;margin:0;padding:0 6px;white-space:nowrap;font-weight:700}
+body .unified-main .configured-services .rule-toggle{box-sizing:border-box;width:100%;min-width:0;max-width:100%;margin:0;padding:0 6px;font-size:13px;white-space:nowrap;font-weight:700}
+body .unified-main .configured-services .rule-toggle small{white-space:normal}
 body[data-page=services] .unified-main .panel .configured-services .service-route-form>select{width:100%;min-width:0!important;max-width:100%}
+body .unified-main .configured-services .service-route-form{position:relative}
+.rule-group-label{
+ position:absolute;inset:0 32px 0 12px;line-height:40px;pointer-events:none;
+ white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.service-route-form > select.chosen-route + .rule-group-label{color:var(--ui-success);font-weight:700}
+body .unified-main .service-route-form.has-rule-group-label > select{appearance:none;color:transparent!important}
+body .unified-main .service-route-form.has-rule-group-label::after{
+ content:"";position:absolute;inset-inline-end:13px;inset-block-start:calc(50% - 5px);
+ width:7px;height:7px;border:solid var(--ui-muted);border-width:0 1.5px 1.5px 0;
+ transform:rotate(45deg);pointer-events:none;
+}
+body .unified-main .service-route-form.has-rule-group-label > select option{color:var(--ui-text)}
 body .unified-main .configured-services .service-row-actions{gap:4px!important;flex-wrap:nowrap;min-width:0}
 body .unified-main .configured-services .service-row-actions :is(button,.action-button){padding:8px 6px;min-width:0}
 body .unified-main .proxy-table-wrap{margin-top:16px;padding:8px;border:1px solid var(--ui-border);border-radius:10px}
