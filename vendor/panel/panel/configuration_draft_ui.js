@@ -1,16 +1,18 @@
 (()=>{
 const initial=document.getElementById('configuration-state');
 let state=initial?JSON.parse(initial.textContent):{pending:false,revision:0};
-let chain=Promise.resolve(),timer=null,busy=false,applying=false,error='',orderBefore=null;
+let chain=Promise.resolve(),timer=null,busy=false,applying=false,scenarioBusy=false,error='',orderBefore=null;
 const edits=new Map();
 const isDraft=action=>['routing_save','dns_save','domain_dns','filter_save','clear_auto_domains','add','enable','disable','delete','route_apply','client_apply'].includes(action)||(
  action?.startsWith('service_')&&!['service_refresh_geodata','service_update_source'].includes(action));
 function controls(){
  const apply=document.getElementById('configuration-apply'),cancel=document.getElementById('configuration-cancel'),message=document.getElementById('configuration-message');
+ const bar=document.getElementById('configuration-bar');
  const pending=state.pending||edits.size>0;
- if(apply)apply.disabled=applying||busy||!pending;
- if(cancel)cancel.disabled=applying||busy||!pending;
- if(message)message.textContent=error||(applying?'Применение конфигурации…':busy?'Сохранение черновика…':pending?'Есть неприменённые изменения':'');
+ if(apply)apply.disabled=applying||busy||scenarioBusy||!pending;
+ if(cancel)cancel.disabled=applying||busy||scenarioBusy||!pending;
+ if(bar)bar.hidden=!(pending||busy||applying||scenarioBusy||error);
+ if(message)message.textContent=error?window.uiText?.(error)||error:applying?'Применение конфигурации…':scenarioBusy?'Подготавливаем сценарий…':busy?'Сохранение черновика…':pending?'Есть неприменённые изменения':'';
 }
 async function post(path,data){
  const response=await fetch(path,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:data});
@@ -36,12 +38,13 @@ async function flush(){
   try{await stage(payload);}catch(e){if(!edits.has(key))edits.set(key,payload);controls();throw e;}
  }
  await chain;
- if(error)throw Error(error);
+ if(edits.size&&error)throw Error(error);
 }
 window.configurationDraft={
  set(key,payload){edits.set(key,new URLSearchParams(payload));error='';controls();clearTimeout(timer);timer=setTimeout(()=>flush().catch(()=>{}),300);},
  flush,
- applyFailed(message){applying=false;error=message||'';controls();}
+ applyFailed(message){applying=false;error=message||'';controls();},
+ preparingScenario(on){scenarioBusy=on;if(on)error='';controls();}
 };
 document.addEventListener('submit',async event=>{
  const form=event.target;if(event.defaultPrevented||form.method?.toLowerCase()!=='post')return;
@@ -91,7 +94,7 @@ document.addEventListener('click',async event=>{
  try{await flush();location.href=link.href;}catch(e){controls();}
 });
 document.addEventListener('DOMContentLoaded',()=>{
- const style=document.createElement('style');style.textContent='[hidden]{display:none!important} #dns-dirty{display:none} body .routing-panel .routing-grid{grid-template-columns:220px 130px minmax(0,1fr);width:100%} body .routing-panel .routing-heading{text-align:left} body .routing-panel form.routing-controls{display:flex;grid-column:1/-1;align-items:center;gap:20px;flex-wrap:wrap} #configuration-message:not(:empty){flex-basis:100%} #configuration-cancel{background:var(--ui-button);border-color:var(--ui-border);color:var(--ui-text)} #configuration-message{font-size:12px;color:var(--ui-muted)} @media(max-width:600px){body .routing-panel .routing-grid{grid-template-columns:1fr}}';document.head.append(style);
+ const style=document.createElement('style');style.textContent='[hidden]{display:none!important} #dns-dirty{display:none}';document.head.append(style);
  const routing=document.querySelector('form.routing-controls');
  if(routing){
   routing.elements.main_proxy.addEventListener('change',()=>window.configurationDraft.set('routing',new URLSearchParams(new FormData(routing))));

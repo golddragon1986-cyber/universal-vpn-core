@@ -536,62 +536,17 @@ def group_rule_creation_panels(page):
             labels[0] + '">' + tab_buttons + '</div>' + sections + '</details></div>\n' + tabs_script + page[list_start:])
 
 
-def decorate_page(page, active_tab, targets=None, domain_counts=None, *, embedded=False):
+def decorate_page(page, active_tab, *, embedded=False):
     _ui('Добавляет общую оболочку к существующей странице.')
-    missing_providers = []
-    try:
-        domain_count, enabled_domains = domain_counts if domain_counts is not None else cached_domain_counts()
-    except Exception:
-        domain_count = enabled_domains = 0
-    try:
-        services = service_rows(read_services())
-        service_count = len(services)
-    except Exception:
-        service_count = 0
-    try:
-        proxy_names = set()
-        for provider_name in ("SRV", "USER-MANAGED"):
-            try:
-                with urlopen(MIHOMO_API + "/providers/proxies/" + provider_name, timeout=5) as response:
-                    provider = json.loads(response.read().decode("utf-8"))
-            except Exception as provider_error:
-                if getattr(provider_error, "code", None) == 404:
-                    missing_providers.append(provider_name)
-                    continue
-                raise
-            for proxy in provider.get("proxies", []):
-                name = proxy.get("name")
-                if isinstance(name, str) and name and name not in {"DIRECT", "REJECT", "PASS", "COMPATIBLE"}:
-                    proxy_names.add(name)
-        proxy_count = len(proxy_names)
-        proxy_active_count = len(set(get_active_proxy_nodes()) & proxy_names)
-        api_ok = True
-    except Exception:
-        proxy_count = proxy_active_count = 0
-        api_ok = False
-
-    from network_priority import internal_route_count
-    from router_routes import route_count
-    route_counts = (route_count(cached_only=active_tab == "routes"), internal_route_count())
-    route_count_label = ' / '.join('—' if count is None else f'{count:,}'.replace(',', '\u202f')
-                                  for count in route_counts)
-    try:
-        with urlopen(MIHOMO_API + "/version", timeout=3) as response:
-            api_ok = response.status == 200
-    except Exception:
-        api_ok = False
-    api_label = _ui('API Mihomo доступен') if api_ok else _ui('API Mihomo недоступен')
-    if api_ok and missing_providers:
-        api_label += _ui(' · конфигурация неполная')
-    api_dot = "#35c58a" if api_ok else "#e0a33e"
-
+    sidebar = active_tab != "quick-setup" and not embedded
+    active_proxies = get_active_proxy_nodes()
     proxy_buttons = "".join(
         '<button type="button" class="proxy-health-btn" '
         'data-node="' + html.escape(name, quote=True) + '" '
         'onclick="checkProxyHealth(this)">'
         + html.escape(name)
         + '<span class="proxy-health-result">—</span></button>'
-        for name in get_active_proxy_nodes()
+        for name in active_proxies
     )
 
     health_script = """
@@ -673,16 +628,38 @@ setInterval(refreshProxyHealth, 120000);
 </script>
 """
 
-    shell = ''.join(('\n<header class="unified-topbar">\n  <div class="unified-brand">\n    <div class="unified-logo" aria-hidden="true">UvpnC</div>\n    <div>\n      <div class="unified-brand-title">Universal VPN Core</div>\n    </div>\n  </div>\n  <div class="unified-status">\n    <div class="unified-health-group">', f'{proxy_buttons}', '</div>\n  </div>\n</header>\n', f'{health_script}', '\n<main class="unified-main">\n  <section class="unified-metrics">\n    <div class="unified-metric"><div>VPN</div><strong>', f'{proxy_active_count}', '/', f'{proxy_count}', _ui('</strong><small>Активные / всего в конфигурации</small></div>\n    <div class="unified-metric"><div>Правила</div><strong>'), f'{service_count}', _ui('</strong><small>В пользовательском списке</small></div>\n    <div class="unified-metric"><div>Домены</div><strong>'), f'{domain_count}', _ui('</strong><small>В текущем списке</small></div>\n    <div class="unified-metric"><div>Маршруты</div><strong>'), f'{route_count_label}', _ui('</strong><small>RouterOS / Внутренние</small></div>\n  </section>\n  <!--CONFIG_QUEUE_SLOT-->\n  '), f'{render_routing_panel()}', _ui('\n  <nav class="unified-tabs" aria-label="Разделы">\n    <a class="'), f"{('active' if active_tab == 'proxies' else '')}", '" href="/?tab=vpn">VPN</a>\n    <a class="', f"{('active' if active_tab == 'services' else '')}", _ui('" href="/?tab=services">Правила</a>\n    <a class="'), f"{('active' if active_tab == 'geodata' else '')}", '" href="/?tab=geodata">GeoDAT</a>\n    <a class="', f"{('active' if active_tab == 'domains' else '')}", '" href="/">DNS</a>\n    <a class="', f"{('active' if active_tab == 'routes' else '')}", _ui('" href="/?tab=routes">Маршруты</a>\n    <a class="'), f"{('active' if active_tab == 'clients' else '')}", _ui('" href="/?tab=clients">Клиенты</a>\n    <a class="'), f"{('active' if active_tab == 'components' else '')}", _ui('" href="/?tab=components">Компоненты</a>\n    <a class="'), f"{('active' if active_tab == 'logs' else '')}", _ui('" href="/?tab=logs">Логи</a>\n    <a class="'), f"{('active' if active_tab == 'backup' else '')}", _ui('" href="/?tab=backup">Резервная копия</a>\n  </nav>\n')))
-    queue_html = _ui(Path(os.path.join(BASE, "action_queue_ui.html")).read_text(encoding="utf-8"))
+    queue_status = '<span id="config-queue-title" role="status" aria-live="polite">Очередь пуста</span>'
+    queue_html = _ui(Path(BASE, "action_queue_ui.html").read_text(encoding="utf-8")
+                     .replace("<!--QUEUE_SUMMARY_STATUS-->", "" if sidebar else queue_status)
+                     .replace("<!--QUEUE_PANEL_STATUS-->", queue_status if sidebar else ""))
     if active_tab == "quick-setup":
-        page = page.replace("<!--QUICK_ACTIVE_VPN-->", str(proxy_active_count), 1)
+        page = page.replace("<!--QUICK_ACTIVE_VPN-->", str(len(active_proxies)), 1)
         shell = '<main class="unified-main">' + queue_html
     elif embedded:
         shell = '<main class="unified-main wizard-embedded">' + queue_html
     else:
-        shell = shell.replace("<!--CONFIG_QUEUE_SLOT-->", "", 1)
-        shell = re.sub(r'(</section>)(\s*<nav class="unified-tabs")', lambda match: queue_html + match.group(1) + match.group(2), shell, count=1)
+        from panel_layout import DRAFT_BAR, NAV_SCRIPT, navigation, toolbar
+
+        routing = render_routing_panel(hidden=active_tab not in {"home", "services"})
+        if active_tab == "home":
+            from dashboard import render
+            from panel_layout import metrics
+
+            channels = get_proxy_nodes()
+            page = render(channels)
+            page = page.replace("<!--HOME_METRICS-->", metrics(len(active_proxies), len(channels),
+                                cached_domain_counts, read_services), 1)
+            page = page.replace("<!--HOME_ROUTING-->", routing, 1)
+            routing = ""
+        if active_tab == "components":
+            routing += _ui('<div class="panel core-actions">'
+                           '<form method="post" class="runtime-action" id="core-restart-form">'
+                           '<input type="hidden" name="action" value="core_restart">'
+                           '<button type="submit" form="core-restart-form">Перезапустить ядро</button>'
+                           '</form></div>')
+        shell = ('<div class="panel-shell">' + toolbar(proxy_buttons, len(active_proxies), queue_html)
+                 + navigation(active_tab) + health_script + NAV_SCRIPT
+                 + '<main class="unified-main panel-content">' + _ui(DRAFT_BAR) + routing)
     # Общие стили макета поверх прежних стилей страниц.
     css = _ui('\n.unified-topbar{width:calc(100% - 32px);max-width:1100px;box-sizing:border-box;margin:0 auto;\nbackground:#17243d;color:#f7f9ff;padding:18px clamp(16px,4vw,48px);\ndisplay:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap}\n.unified-brand{display:flex;align-items:center;gap:12px}\n.unified-logo{height:40px;padding:0 9px;border-radius:13px;display:grid;place-items:center;\nbackground:#315ee8;color:white;font-weight:800;font-size:13px}\n.unified-brand-title{font-size:18px;font-weight:800;letter-spacing:-.4px}\n.unified-brand-sub{font-size:12px;color:#b9c5dd;margin-top:3px}\n.unified-api{display:flex;align-items:center;gap:8px;font-size:12px;color:#dce5f8;\nborder:1px solid #3c4a64;border-radius:999px;padding:8px 12px}\n.unified-api span{width:7px;height:7px;border-radius:50%;display:inline-block}\n.unified-main{width:calc(100% - 32px);max-width:1100px;box-sizing:border-box;margin:0 auto;padding:0 clamp(14px,3vw,32px) 44px}\n.unified-heading{margin-bottom:20px}\n.unified-eyebrow{font-size:11px;font-weight:800;letter-spacing:1.3px;color:#315ee8}\n.unified-title{font-size:28px;letter-spacing:-.8px;margin:7px 0}\n.unified-lead{font-size:14px;line-height:1.5;color:#69758a;margin:0}\n.unified-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:20px 0}\n.unified-metric{background:var(--surface,#fff);border:1px solid var(--border,#e0e5ef);\nborder-radius:14px;padding:15px;box-shadow:0 8px 28px #18203312;min-width:0}\n.unified-metric div{font-size:12px;color:#69758a}\n.unified-metric strong{display:block;font-size:25px;letter-spacing:-.8px;margin-top:6px}\n.unified-metric small{display:block;font-size:11px;color:#69758a;margin-top:4px}\n.routing-panel{\n  color:#182033;background:#fff;border:1px solid #d5dbe5;\n  border-radius:14px;padding:16px;margin:16px 0;\n  box-shadow:0 8px 28px #1820330b;box-sizing:border-box;\n}\n.routing-panel .routing-heading{\n  font-size:16px;font-weight:700;line-height:24px;margin:0 0 12px;\n}\n.routing-panel .routing-grid{\n  display:grid;\n  grid-template-columns:max-content max-content max-content;\n  column-gap:20px;\n  row-gap:12px;\n  align-items:start;\n  justify-content:start;\n}\n.routing-panel .routing-heading{\n  font-size:16px;font-weight:400;line-height:24px;\n  margin:0;color:inherit;white-space:nowrap;\n}\n.routing-panel form.routing-controls{\n  display:contents;\n}\n.routing-panel select option.current-route{color:#16803c;font-weight:700}\n.routing-panel select{\n  display:block;width:220px;max-width:100%;height:40px;\n  margin:0;padding:0 10px;box-sizing:border-box;line-height:20px;\n}\n.routing-panel button{\n  display:block;background:#315ee8;color:#fff;border:1px solid #315ee8;\n  border-radius:8px;padding:0 15px;height:40px;min-height:40px;\n  margin:0;box-sizing:border-box;line-height:20px;white-space:nowrap;\n}\n.routing-panel button.service-toggle{\n  min-width:130px;height:40px;padding:0 16px;\n  color:#fff;border:0;border-radius:8px;font-weight:400;\n}\n.routing-panel button.service-on{background:#16803c;border-color:#16803c}\n.routing-panel button.service-off{background:#c62828;border-color:#c62828}\n@media(max-width:600px){\n  .routing-panel .routing-grid{grid-template-columns:1fr;row-gap:10px}\n  .routing-panel .routing-heading:nth-child(1){grid-column:1;grid-row:1}\n  .routing-panel .routing-heading:nth-child(2){grid-column:1;grid-row:3}\n  .routing-panel .routing-heading:nth-child(3){display:none}\n  .routing-panel select{grid-column:1}\n  .routing-panel button.service-toggle{grid-column:1}\n  .routing-panel form.routing-controls > button[type="submit"]:last-child{grid-column:1}\n}\n.routing-panel .routing-error{color:#b42318}\n\n.routing-panel button.service-toggle{\n  min-width:130px;height:40px;padding:0 16px;\n  color:#fff;border:0;border-radius:8px;font-weight:700;\n}\n.routing-panel button.service-on{background:#16803c;border-color:#16803c}\n.routing-panel button.service-off{background:#c62828;border-color:#c62828}\n\n@media(prefers-color-scheme:dark){\n  .routing-panel{color:#edf1fa;background:#171d29;border-color:#343d4c}\n  .routing-panel .routing-check{color:#edf1fa}\n  .routing-panel button{color:#fff;background:#315ee8;border-color:#315ee8}\n}\n.unified-tabs{display:flex;gap:5px;border-bottom:1px solid #e0e5ef;margin:0 0 18px}\n.unified-tabs a{padding:12px 17px;border-bottom:3px solid transparent;margin-bottom:-1px;\ncolor:#69758a;text-decoration:none;font-weight:750}\n.unified-tabs a.active{color:#315ee8;border-bottom-color:#315ee8}\nbody{width:100%;max-width:none;box-sizing:border-box;margin:0;padding:0;background:#f3f5fa;color:#182033;font-family:Inter,ui-sans-serif,system-ui,sans-serif}\nbody>h1,body>p,body>div.panel,body>form{margin-left:auto;margin-right:auto;max-width:1200px}\nbutton,input,select,textarea{font:inherit}\ninput:not([type="hidden"]),select,textarea{\n  color:#182033;background-color:#fff;border:1px solid #b8c2d3;\n  border-radius:7px;padding:9px 10px;box-sizing:border-box;\n}\ninput:not([type="hidden"])::placeholder,textarea::placeholder{\n  color:#69758a;opacity:1;\n}\ninput:not([type="hidden"]):focus,select:focus,textarea:focus{\n  outline:2px solid #8aa9ff;outline-offset:1px;border-color:#315ee8;\n}\ninput:disabled,select:disabled,textarea:disabled{\n  color:#69758a;background-color:#edf0f5;opacity:1;\n}\nbutton{cursor:pointer;border-radius:8px}\n.panel{background:var(--surface,#fff);border-color:var(--border,#e0e5ef);border-radius:14px;\nbox-shadow:0 8px 28px #1820330b}\ntable{border-collapse:collapse}\nth{background:#f7f8fc}\na{color:#315ee8}\n\n/* Контраст старой и новой разметки */\nbody{color:#182033}\nbody h1,body h2,body h3,body p,body b,body strong,\nbody label,body td,body th,body .panel,body .msg{\n  color:#182033;\n}\nbody .panel{\n  color:#182033;background-color:#fff;border-color:#d5dbe5;\n}\nbody .msg{\n  color:#182033;background-color:#eef3ff;\n}\nbody table{background-color:#fff}\nbody th{color:#182033;background-color:#e9eef6}\nbody td{color:#182033}\nbody .unified-lead,body .unified-metric div,\nbody .unified-metric small{\n  color:#475569;\n}\nbody .unified-tabs a{color:#475569}\nbody .unified-tabs a.active{color:#244dcc}\nbody button{\n  color:#182033;background-color:#eef1f6;border-color:#aab4c4;\n}\nbody button.danger{color:#8b1e1e;background-color:#fee2e2;border-color:#efb4b4}\nbody .on{color:#176b35}\nbody .off{color:#8a4b00}\n\n@media(max-width:760px){\n.unified-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}\n.unified-title{font-size:24px}\n.unified-main{padding-top:18px}\n}\n@media(prefers-color-scheme:dark){\nbody{background:#10141d;color:#edf1fa}\n.unified-title{color:#edf1fa}\n.unified-lead,.unified-metric div,.unified-metric small{color:#a0abc0}\n.unified-metric{background:#171b24;border-color:#343d4c}\n.unified-tabs{border-color:#343d4c}\nth{background:#202633}\ninput:not([type="hidden"]),select,textarea{\n  color:#edf1fa;background-color:#1b2230;border-color:#465168;\n}\ninput:not([type="hidden"])::placeholder,textarea::placeholder{\n  color:#a0abc0;\n}\ninput:disabled,select:disabled,textarea:disabled{\n  color:#a0abc0;background-color:#252d3b;\n}\nbody{color:#edf1fa}\nbody h1,body h2,body h3,body p,body b,body strong,\nbody label,body td,body th,body .panel,body .msg{\n  color:#edf1fa;\n}\nbody .panel{\n  color:#edf1fa;background-color:#171d29;border-color:#343d4c;\n}\nbody .msg{color:#edf1fa;background-color:#202a3b}\nbody table{background-color:#171d29}\nbody th{color:#edf1fa;background-color:#202633}\nbody td{color:#edf1fa}\nbody .unified-lead,body .unified-metric div,\nbody .unified-metric small{color:#b3bfd3}\nbody .unified-tabs a{color:#b3bfd3}\nbody .unified-tabs a.active{color:#9bb4ff}\nbody button{\n  color:#edf1fa;background-color:#252d3b;border-color:#465168;\n}\nbody button.danger{\n  color:#ffd1d1;background-color:#48272b;border-color:#754047;\n}\nbody .on{color:#78d99b}\nbody .off{color:#ffc66d}\n\n.unified-status{display:flex;align-items:center;justify-content:flex-end;\ngap:10px;flex-wrap:wrap;margin-left:auto}\n.unified-health-group{display:flex;align-items:center;gap:8px;flex-wrap:wrap}\nbody button.proxy-health-btn{\n  display:inline-flex;align-items:center;justify-content:center;gap:9px;\n  min-height:36px;padding:8px 12px;border:1px solid #465168;border-radius:999px;\n  color:#edf1fa;background:#252d3b;font-size:12px;font-weight:700;\n  cursor:pointer;white-space:nowrap\n}\nbody button.proxy-health-btn .proxy-health-result{\n  display:inline-block;min-width:42px;text-align:center;font-variant-numeric:tabular-nums;\n  color:#b3bfd3;font-weight:800\n}\nbody button.proxy-health-btn.health-ok{border-color:#35c58a;color:#a6f0c9}\nbody button.proxy-health-btn.health-ok .proxy-health-result{color:#35c58a}\nbody button.proxy-health-btn.health-error{border-color:#ef626c;color:#ff858d}\nbody button.proxy-health-btn.health-error .proxy-health-result{color:#ff858d}\nbody button.proxy-health-btn.health-checking{opacity:.75;cursor:wait}\n@media(max-width:620px){\n  .unified-status{width:100%;justify-content:flex-start}\n  .unified-health-group{width:100%}\n}\n}\n')
     if "</style>" in page:
@@ -704,13 +681,18 @@ setInterval(refreshProxyHealth, 120000);
     else:
         page = re.sub(r"</body\s*>", "</main></body>", page, count=1, flags=re.I)
 
+    if sidebar:
+        page = page.replace("</main></body>", "</main></div></body>", 1)
+
     if active_tab == "quick-setup":
         page = page.replace("</main></body>", health_script + "</main></body>", 1)
 
     if active_tab != "proxies":
         page = re.sub(r"(<table\b[^>]*>.*?</table>)", lambda match: '<div class="ui-table-scroll">' + match.group(0) + '</div>', page, flags=re.S|re.I)
     page = re.sub(r"<body\b([^>]*)>", lambda match: '<body' + match.group(1) + ' data-page="' + html.escape(active_tab, quote=True) + '">', page, count=1, flags=re.I)
-    common_css = Path(os.path.join(BASE, "control_shared.css")).read_text(encoding="utf-8")
+    common_css = Path(BASE, "control_shared.css").read_text(encoding="utf-8")
+    if sidebar:
+        page = page.replace('</body>', '<style>' + Path(BASE, "panel_layout.css").read_text(encoding="utf-8") + '</style></body>', 1)
     if embedded:
         common_css += """
 body:has(.wizard-embedded),body .unified-main.wizard-embedded{width:100%;min-width:0;margin:0;padding:0}
@@ -886,6 +868,13 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"scenario": scenario})
             except (OSError, ValueError, RuntimeError):
                 self.send_json({"message": "Не удалось проверить сохранённый сценарий"}, 503)
+            return
+        if path == "/api/dashboard":
+            from dashboard import snapshot
+
+            params = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+            minutes = 60 if params.get("minutes") == ["60"] else 15
+            self.send_json(snapshot(minutes, params.get("channel", [""])[:2]))
             return
         if path == "/api/quick-setup/report":
             from quick_report import report
@@ -1105,11 +1094,14 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 targets = route_targets()
                 page = group_rule_creation_panels(render_services(params, targets=targets))
-                self.send_html(decorate_page(page, "services", targets=targets, embedded=params.get("wizard_embed") == ["1"]))
+                self.send_html(decorate_page(page, "services", embedded=params.get("wizard_embed") == ["1"]))
             except Exception as e:
                 self.send_html(_ui('<h1>Ошибка раздела правил</h1><pre>') + esc(_ui_message(e)) + "</pre>", 500)
             return
-        self._dns_page(params)
+        if urlsplit(self.path).path == "/" and (not params or params.get("tab") == ["home"]):
+            self.send_html(decorate_page("", "home"))
+        else:
+            self._dns_page(params)
 
     def _dns_page(self, params, *, wizard=False):
         query = params.get("q", [""])[0].strip().lower()
@@ -1128,7 +1120,6 @@ class Handler(BaseHTTPRequestHandler):
         load_domains = params.get("load") == ["1"] or any(key in params for key in ("q", "source", "status", "page"))
         source = adds = removes = deleted = effective = set()
         service_domains = {}
-        domain_counts = None
         matches = shown = []
         pages = 1
         if load_domains:
@@ -1140,7 +1131,7 @@ class Handler(BaseHTTPRequestHandler):
                 removes = read_local(REMOVES)
                 deleted = read_local(DELETED)
     
-                domain_counts = get_domain_counts(
+                get_domain_counts(
                     (source, adds, removes, deleted), expected_signature=counts_signature,
                     service_domains=service_domains if not query else None,
                 )
@@ -1262,7 +1253,7 @@ class Handler(BaseHTTPRequestHandler):
                 )
             )
 
-        body = _ui('<!doctype html>\n<html lang="ru">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width,initial-scale=1">\n<title>Universal VPN Core — DNS</title>\n<style>\nbody{{font:16px system-ui,sans-serif;max-width:1250px;margin:24px auto;padding:0 14px;color:#222}}\ninput,button{{font:inherit;padding:8px}}input{{max-width:100%;box-sizing:border-box}}\nbutton{{cursor:pointer;border:1px solid #999;border-radius:5px;background:#eee}}\nbutton:disabled{{opacity:.4;cursor:default}}\n.danger{{background:#fee}}\n.panel{{border:1px solid #ccc;border-radius:8px;padding:14px;margin:14px 0}}\n.panel-spoiler>summary{{cursor:pointer;font-size:1.25em;font-weight:700;list-style:none;display:flex;align-items:center;gap:9px}}\n.panel-spoiler>summary::-webkit-details-marker{{display:none}}\n.panel-spoiler>summary::before{{content:"";width:0;height:0;border-top:5px solid transparent;border-bottom:5px solid transparent;border-left:7px solid currentColor;flex:none}}\n.panel-spoiler[open]>summary{{margin-bottom:14px}}\n.panel-spoiler[open]>summary::before{{transform:rotate(90deg)}}\ntable{{width:100%;border-collapse:collapse}}\nth,td{{text-align:left;border-bottom:1px solid #ddd;padding:8px;overflow-wrap:anywhere}}\nth{{background:#f4f4f4}}\n.inline{{display:inline-block;margin:2px}}\n.actions{{min-width:260px}}\n.domain{{font-weight:500}}\n.on{{color:#176b35;font-weight:600}}\n.off{{color:#a45b00;font-weight:600}}\n.msg{{white-space:pre-wrap;background:#f3f6ff;padding:12px;overflow-wrap:anywhere}}\nnav{{margin:18px 0}}form.search{{display:flex;gap:8px;flex-wrap:wrap}}\n.domain-filter-form{{width:100%;margin:0}}\n.domain-filter-box{{width:100%;box-sizing:border-box;border:1px solid #b8c2d3;border-radius:8px;overflow:hidden}}\n.domain-filter-box textarea{{display:block;width:100%;height:10em;min-height:10em;max-height:10em;box-sizing:border-box;resize:none;overflow:auto;white-space:pre;border:0!important;border-radius:0!important}}\n.domain-filter-footer{{display:flex;justify-content:flex-end;padding:8px 10px;border-top:1px solid #b8c2d3}}\n.domain-refresh-row{{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-top:12px}}\n.domain-refresh-row p{{margin:0}}\n.domain-refresh-row form{{flex:0 0 auto;margin:0}}\n@media(max-width:760px){{.domain-refresh-row{{align-items:stretch;flex-direction:column}}.domain-refresh-row form button{{width:100%}}}}\n@media(max-width:760px){{\n table{{font-size:14px}}\n th,td{{padding:5px}}\n .actions{{min-width:190px}}\n}}\n</style>\n</head>\n<body>\n{message}\n<div class="panel">\n<details class="panel-spoiler"><summary>Добавить локальные домены</summary>\n<form method="post" action="/action" class="domain-filter-form">\n<input type="hidden" name="action" value="add">\n<div class="domain-filter-box">\n<textarea name="new" rows="8" wrap="off" placeholder="example.com; example.org&#10;example.net" required></textarea>\n<div class="domain-filter-footer"><button type="submit">Добавить и включить домены</button></div>\n</div>\n</form>\n<p>Перечислите домены через точку с запятой или каждый с новой строки. Для каждого домена сразу создаётся правило <code>DOMAIN-SUFFIX</code>, поэтому оно распространяется и на все его поддомены. Домены получают источник «Локальный».</p>\n</details>\n</div>\n<div class="panel">\n<details class="panel-spoiler" id="domain-list"{list_open}><summary>Список доменов</summary>\n<div id="domain-list-content">\n<form id="clear-auto-domains-form" method="post" action="/action"\nonsubmit="return confirm(\'Очистить все автоматически загруженные домены? Локальные домены останутся.\')">\n<input type="hidden" name="action" value="clear_auto_domains">\n</form>\n<form class="search" method="get" action="/">\n<input type="hidden" name="load" value="1">\n<input name="q" value="{query}" placeholder="Поиск по домену">\n<select name="source">\n<option value="all" {source_all}>Все источники</option>\n<option value="rkn" {source_rkn}>{source_name}</option>\n<option value="local" {source_local}>Локальный</option>\n{service_filter_options}\n</select>\n<select name="status">\n<option value="all" {status_all}>Все статусы</option>\n<option value="enabled" {status_enabled}>Включено</option>\n<option value="disabled" {status_disabled}>Отключено</option>\n</select>\n<button type="submit">Найти</button>\n<a class="reset-button" href="/?load=1">Сбросить поиск</a>\n<button type="submit" form="clear-auto-domains-form" class="danger" style="font-weight:700">Очистить список доменов</button>\n</form>\n<p>Найдено: {match_count}</p>\n<table>\n<thead><tr><th>Домен</th><th>Источник</th><th>Статус</th><th>Действия</th></tr></thead>\n<tbody>{rows}</tbody>\n</table>\n<nav>{nav}</nav>\n</div></details></div>\n</body>\n</html>').format(
+        body = _ui('<!doctype html>\n<html lang="ru">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width,initial-scale=1">\n<title>Universal VPN Core — DNS</title>\n<style>\nbody{{font:16px system-ui,sans-serif;max-width:1250px;margin:24px auto;padding:0 14px;color:#222}}\ninput,button{{font:inherit;padding:8px}}input{{max-width:100%;box-sizing:border-box}}\nbutton{{cursor:pointer;border:1px solid #999;border-radius:5px;background:#eee}}\nbutton:disabled{{opacity:.4;cursor:default}}\n.danger{{background:#fee}}\n.panel{{border:1px solid #ccc;border-radius:8px;padding:14px;margin:14px 0}}\n.panel-spoiler>summary{{cursor:pointer;font-size:1.25em;font-weight:700;list-style:none;display:flex;align-items:center;gap:9px}}\n.panel-spoiler>summary::-webkit-details-marker{{display:none}}\n.panel-spoiler>summary::before{{content:"";width:0;height:0;border-top:5px solid transparent;border-bottom:5px solid transparent;border-left:7px solid currentColor;flex:none}}\n.panel-spoiler[open]>summary{{margin-bottom:14px}}\n.panel-spoiler[open]>summary::before{{transform:rotate(90deg)}}\ntable{{width:100%;border-collapse:collapse}}\nth,td{{text-align:left;border-bottom:1px solid #ddd;padding:8px;overflow-wrap:anywhere}}\nth{{background:#f4f4f4}}\n.inline{{display:inline-block;margin:2px}}\n.actions{{min-width:260px}}\n.domain{{font-weight:500}}\n.on{{color:#176b35;font-weight:600}}\n.off{{color:#a45b00;font-weight:600}}\n.msg{{white-space:pre-wrap;background:#f3f6ff;padding:12px;overflow-wrap:anywhere}}\nnav{{margin:18px 0}}form.search{{display:flex;gap:8px;flex-wrap:wrap}}\n.domain-filter-form{{width:100%;margin:0}}\n.domain-filter-box{{width:100%;box-sizing:border-box;border:1px solid #b8c2d3;border-radius:8px;overflow:hidden}}\n.domain-filter-box textarea{{display:block;width:100%;height:10em;min-height:10em;max-height:10em;box-sizing:border-box;resize:none;overflow:auto;white-space:pre;border:0!important;border-radius:0!important}}\n.domain-filter-footer{{display:flex;justify-content:flex-end;padding:8px 10px;border-top:1px solid #b8c2d3}}\n.domain-refresh-row{{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-top:12px}}\n.domain-refresh-row p{{margin:0}}\n.domain-refresh-row form{{flex:0 0 auto;margin:0}}\n@media(max-width:760px){{.domain-refresh-row{{align-items:stretch;flex-direction:column}}.domain-refresh-row form button{{width:100%}}}}\n@media(max-width:760px){{\n table{{font-size:14px}}\n th,td{{padding:5px}}\n .actions{{min-width:190px}}\n}}\n</style>\n</head>\n<body>\n{message}\n<div class="panel">\n<details class="panel-spoiler"><summary>Добавить локальные домены</summary>\n<form method="post" action="/action" class="domain-filter-form">\n<input type="hidden" name="action" value="add">\n<div class="domain-filter-box">\n<textarea name="new" rows="8" wrap="off" placeholder="example.com; example.org&#10;example.net" required></textarea>\n<div class="domain-filter-footer"><button type="submit">Добавить и включить домены</button></div>\n</div>\n</form>\n<p>Перечислите домены через точку с запятой или каждый с новой строки. Для каждого домена сразу создаётся правило <code>DOMAIN-SUFFIX</code>, поэтому оно распространяется и на все его поддомены. Домены получают источник «Локальный».</p>\n</details>\n</div>\n<div class="panel">\n<details class="panel-spoiler" id="domain-list"{list_open}><summary>Список доменов</summary>\n<div id="domain-list-content">\n<form id="clear-auto-domains-form" method="post" action="/action"\nonsubmit="return confirm(\'Очистить все автоматически загруженные домены? Локальные домены останутся.\')">\n<input type="hidden" name="action" value="clear_auto_domains">\n</form>\n<form class="search" method="get" action="/">\n<input type="hidden" name="tab" value="dns">\n<input type="hidden" name="load" value="1">\n<input name="q" value="{query}" placeholder="Поиск по домену">\n<select name="source">\n<option value="all" {source_all}>Все источники</option>\n<option value="rkn" {source_rkn}>{source_name}</option>\n<option value="local" {source_local}>Локальный</option>\n{service_filter_options}\n</select>\n<select name="status">\n<option value="all" {status_all}>Все статусы</option>\n<option value="enabled" {status_enabled}>Включено</option>\n<option value="disabled" {status_disabled}>Отключено</option>\n</select>\n<button type="submit">Найти</button>\n<a class="reset-button" href="/?tab=dns&amp;load=1">Сбросить поиск</a>\n<button type="submit" form="clear-auto-domains-form" class="danger" style="font-weight:700">Очистить список доменов</button>\n</form>\n<p>Найдено: {match_count}</p>\n<table>\n<thead><tr><th>Домен</th><th>Источник</th><th>Статус</th><th>Действия</th></tr></thead>\n<tbody>{rows}</tbody>\n</table>\n<nav>{nav}</nav>\n</div></details></div>\n</body>\n</html>').format(
             source_count=len(source),
             add_count=len(adds - source),
             remove_count=len(removes & effective),
@@ -1297,7 +1288,7 @@ class Handler(BaseHTTPRequestHandler):
         body = body.replace(marker, render_dns(wizard=wizard) + marker, 1)
         if wizard:
             return body.split("<body>", 1)[1].rsplit("</body>", 1)[0]
-        self.send_html(decorate_page(body, "domains", domain_counts=domain_counts))
+        self.send_html(decorate_page(body, "domains"))
 
     def do_POST(self):
         if self.path == "/api/quick-setup/finish":
@@ -1602,6 +1593,8 @@ if __name__ == "__main__":
     log_panel.start()
     import vpn_traffic
     vpn_traffic.start()
+    import dashboard
+    dashboard.start()
     import vpn_clients
     vpn_clients.start()
     from action_queue import ActionQueue

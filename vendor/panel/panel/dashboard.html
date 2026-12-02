@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Universal VPN Core</title><style></style></head>
+<body>
+<div class="dashboard" id="dashboard">
+  <div class="dashboard-charts">
+    <section class="panel">
+      <h2>Трафик по каналам</h2>
+      <div class="dashboard-controls">
+        <select id="dashboard-channel" aria-label="Канал"><option value="">Весь трафик Mihomo</option><!--CHANNELS--></select>
+        <select id="dashboard-comparison" aria-label="Сравнить с каналом"><option value="">Без сравнения</option><!--CHANNELS--></select>
+        <select id="dashboard-direction" aria-label="Направление трафика"><option value="0">Входящий</option><option value="1">Исходящий</option></select>
+        <select id="dashboard-period" aria-label="Период графиков"><option value="15">15 мин</option><option value="60">1 ч</option></select>
+      </div>
+      <div class="dashboard-legend" id="dashboard-traffic-legend"></div>
+      <div class="dashboard-chart" id="dashboard-traffic" role="img" aria-label="Скорость передачи данных, Мбит/с"></div>
+      <p class="dashboard-caption" id="dashboard-estimate" hidden>Трафик по отдельным каналам оценивается по снимкам активных соединений.</p>
+    </section>
+    <section class="panel">
+      <h2>Нагрузка RouterOS</h2>
+      <div class="dashboard-legend" id="dashboard-resource-legend"></div>
+      <div class="dashboard-chart" id="dashboard-resources" role="img" aria-label="Загрузка CPU и занятой оперативной памяти"></div>
+    </section>
+    <p class="dashboard-status" id="dashboard-status" role="status">Загрузка данных…</p>
+  </div>
+  <aside class="dashboard-side">
+    <section class="panel dashboard-routing">
+      <h2>Сценарий</h2>
+      <form method="post" action="/action" id="dashboard-scenario-form">
+        <input type="hidden" name="action" value="quick_scenario">
+        <select id="dashboard-scenario" name="scenario" aria-label="Сценарий"><!--SCENARIOS--></select>
+      </form>
+      <!--HOME_ROUTING-->
+    </section>
+    <section class="panel">
+      <h2>Активные соединения</h2>
+      <output class="dashboard-output" id="dashboard-connections">—</output>
+      <small id="dashboard-connections-detail"></small>
+    </section>
+  </aside>
+</div>
+<!--HOME_METRICS-->
+<!--DASHBOARD_SCRIPT-->
+</body></html>

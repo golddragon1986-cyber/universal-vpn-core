@@ -19,8 +19,8 @@ function refresh(){
    const id=select.closest('form')?.querySelector('[name="service_id"]')?.value;active=window.activeRouteStates?.serviceRoutes?.[id];
   }
   for(const option of select.options){
-   option.classList.remove('current-route');
    const isActive=active!==undefined&&active!==null&&option.value===String(active);
+   option.classList.toggle('current-route',isActive);
    option.style.color=isActive?'#6fdf99':'#e8edf7';option.style.fontWeight=isActive?'700':'400';
   }
   const isActive=active!==undefined&&active!==null&&select.value===String(active);

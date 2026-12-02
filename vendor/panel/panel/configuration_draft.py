@@ -117,8 +117,11 @@ def save(manifest):
 
 
 def clean_shadows(manifest):
+    root = directory()
+    if not root.is_dir():
+        return
     keep = {entry.get('file', name) for name, entry in manifest['files'].items()}
-    for path in directory().iterdir():
+    for path in root.iterdir():
         if path.name not in keep and (path.name.startswith('data-') or path.name in FILES):
             path.unlink(missing_ok=True)
 

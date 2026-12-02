@@ -2,7 +2,6 @@ from ui_i18n import text as _ui, message as _ui_message
 from durable_io import replace as durable_replace
 #!/usr/bin/env python3
 import html
-from ui_i18n import language_button
 import json
 import os
 import proxy_manager
@@ -127,7 +126,7 @@ def apply_services():
     return (result.stdout or "Service rules applied").strip()
 
 
-def main_route_options(choices, selected):
+def main_route_options(choices, selected, current=None):
     from vpn_balancers import labels as balancer_labels
     custom_labels = balancer_labels()
     options = []
@@ -136,7 +135,7 @@ def main_route_options(choices, selected):
                  name[len("CHANNEL-"):] if name.startswith("CHANNEL-") else name)
         label = custom_labels.get(name, label)
         mark = " selected" if name == selected else ""
-        current_class = ' class="current-route"' if name == selected else ""
+        current_class = ' class="current-route"' if name == (selected if current is None else current) else ""
         options.append(
             '<option value="' + html.escape(name, quote=True) + '"' +
             current_class + mark + '>' + html.escape(label) + '</option>'
@@ -144,7 +143,7 @@ def main_route_options(choices, selected):
     return options
 
 
-def render_routing_panel():
+def render_routing_panel(*, hidden=False):
     try:
         info = global_info()
         choices = available_main_routes(info)
@@ -153,7 +152,7 @@ def render_routing_panel():
 
         selected = settings["main_proxy"] if settings["main_proxy"] in choices else "DIRECT"
 
-        options = main_route_options(choices, selected)
+        options = main_route_options(choices, selected, current)
 
         services_enabled = bool(settings["services_enabled"])
         error = ""
@@ -162,11 +161,6 @@ def render_routing_panel():
         selected = "DIRECT"
         services_enabled = False
         error = '<p class="routing-error">' + html.escape(_ui_message(e)) + '</p>'
-
-    heading = _ui('Основной маршрут')
-    button_text = _ui('Применить конфигурацию')
-    services_title = _ui('Правила')
-    selected_value = html.escape(selected, quote=True)
 
     if services_enabled:
         service_button = (
@@ -177,7 +171,16 @@ def render_routing_panel():
             _ui('<button type="submit" name="services_enabled" value="1" class="service-toggle service-off" title="Правила отключены — нажмите, чтобы включить" aria-label="Правила отключены, нажмите чтобы включить">Отключено</button>')
         )
 
-    return ''.join(('\n<section class="routing-panel">\n  <div class="routing-grid">\n    <div class="routing-heading">', f'{heading}', '</div>\n    <div class="routing-heading">', f'{services_title}', '</div>\n    <div class="routing-heading"></div>\n\n    <form method="post" action="/" class="routing-controls">\n      <input type="hidden" name="action" value="routing_save">\n      <input type="hidden" name="services_enabled" value="', f"{('1' if services_enabled else '0')}", '">\n      <select id="main_proxy" name="main_proxy">', f"{''.join(options)}", '</select>\n      ', f'{service_button}', '\n      <button type="button" id="configuration-apply" disabled>', f'{button_text}', _ui('</button>\n      <button type="button" id="configuration-cancel" disabled>Отмена</button>\n      <button type="submit" form="core-restart-form">Перезапустить ядро</button>\n      '), f'{language_button()}', '\n      <span id="configuration-message" role="status"></span>\n    </form>\n  </div>\n  <form method="post" class="runtime-action" id="core-restart-form"><input type="hidden" name="action" value="core_restart"></form>\n  ', f'{error}', '\n</section>\n'))
+    return (
+        '<section class="panel routing-panel panel-routing"' + (' hidden' if hidden else '') + '>'
+        '<form method="post" action="/" class="routing-controls">'
+        '<input type="hidden" name="action" value="routing_save">'
+        '<input type="hidden" name="services_enabled" value="' + ('1' if services_enabled else '0') + '">'
+        + _ui('<label for="main_proxy">Основной маршрут</label>')
+        + '<select id="main_proxy" name="main_proxy">' + ''.join(options) + '</select>'
+        + _ui('<div class="panel-rule-toggle"><span>Правила</span>') + service_button + '</div>'
+        '</form>' + error + '</section>'
+    )
 
 def handle_routing_action(data):
     info = global_info()

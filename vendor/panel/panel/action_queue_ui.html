@@ -6,9 +6,12 @@ const observer=new MutationObserver(format);observer.observe(root,{childList:tru
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start,{once:true});else start();})();
 </script>
 <details id="config-queue" class="config-queue">
-<summary class="config-queue-summary"><strong>Очередь/Журнал</strong><span id="config-queue-title" role="status" aria-live="polite">Очередь пуста</span></summary>
+<summary class="config-queue-summary"><strong>Очередь</strong><span class="queue-count" hidden></span><!--QUEUE_SUMMARY_STATUS--></summary>
+<div class="config-queue-contents">
+<!--QUEUE_PANEL_STATUS-->
 <div class="config-queue-heading"><strong>Последние действия</strong><button id="config-queue-refresh" type="button" hidden>Обновить отображение</button></div>
 <ol id="config-queue-list"></ol><button id="config-queue-more" type="button" hidden>Показать ещё</button>
+</div>
 </details>
 <style>
 body .config-queue{height:56px;min-height:56px;max-height:56px;width:100%;box-sizing:border-box;overflow:hidden;margin:0 0 18px;padding:14px 16px;border:1px solid #b8c9ef;border-radius:10px;background:#eef3ff;color:#182033}
@@ -37,11 +40,13 @@ body .vpn-transfer-actions{display:flex;justify-content:flex-end;gap:8px;margin-
 <script>
 (()=>{
 const box=document.getElementById("config-queue"),title=document.getElementById("config-queue-title"),list=document.getElementById("config-queue-list"),refresh=document.getElementById("config-queue-refresh");
+const queueCount=box.querySelector(".queue-count");
 const ACTIVE_POLL_MS=1500,IDLE_POLL_MS=30000;
 let wasPending=false,requests=0,reloading=false,polling=false;
 let pollTimer,pollAgain=false,queuePending=false;
 const inlineRouteJobs=new Map();
 const maintenanceJobs=new Map();
+const scenarioJobs=new Map();
 function maintenanceLock(form,on){for(const button of document.querySelectorAll('[form="'+form.id+'"]'))button.disabled=on;}
 let activeComponents=new Set();
 const sendingComponents=new Set(),submittedComponents=new Set();
@@ -196,6 +201,9 @@ async function refreshVpnHeader(){
  const current=document.querySelector(selector),updated=page.querySelector(selector);
  if(!current||!updated)throw new Error("Список VPN недоступен");
  current.replaceChildren(...updated.childNodes);
+ const counter=document.querySelector(".panel-vpn-health summary span");
+ const newCounter=page.querySelector(".panel-vpn-health summary span");
+ if(counter&&newCounter)counter.textContent=newCounter.textContent;
  restoreProxyHealth();
 }
 let expandNewSubscriptions=false;
@@ -248,7 +256,7 @@ document.addEventListener("DOMContentLoaded",()=>{
 function reloadView(){if(reloading)return;reloading=true;try{sessionStorage.setItem("mihomo-proxy-tab-navigation","1");sessionStorage.removeItem("mihomo-actions-pending");saveSubscriptionView();}catch(e){}location.reload();}
 refresh.addEventListener("click",reloadView);
 for(const kind of ["input","change"])document.addEventListener(kind,e=>{const f=e.target.form;if(f)f.dataset.queueDirty="1";});
-function queued(){wasPending=true;box.hidden=false;title.textContent="Действие добавлено в очередь";try{sessionStorage.setItem("mihomo-actions-pending","1");}catch(e){}}
+function queued(){wasPending=true;box.hidden=false;title.textContent="Действие добавлено в очередь";queueCount.hidden=false;queueCount.textContent="…";try{sessionStorage.setItem("mihomo-actions-pending","1");}catch(e){}}
 function optimistic(form,data){
  const action=data.get("action"),button=form.querySelector('button[type="submit"]');
  if(action==="proxy_balance"&&button){const on=data.get("enabled")==="1";button.textContent=on?"Включено":"Отключено";button.style.background=on?"#16803c":"#c62828";button.value=on?"0":"1";
@@ -278,6 +286,8 @@ document.addEventListener("submit",async event=>{
  if(component){sendingComponents.add(component);renderComponentLocks();}
  const button=event.submitter;if(button)button.disabled=true;
  const action=data.get("action");
+ const scenario=action==="quick_scenario"&&form.id==="dashboard-scenario-form";
+ if(scenario){form.inert=true;window.configurationDraft?.preparingScenario(true);}
  const quickWait=form.closest("#quick-vpn") && ["subscription_add","subscription_delete","vpn_edit","subscription_edit","proxy_enable_selected","proxy_balance"].includes(action);
  if(quickWait){
   const message=action==="subscription_add"?"Загружаем серверы подписки…":
@@ -287,6 +297,7 @@ document.addEventListener("submit",async event=>{
  try{
   const r=await fetch("/api/actions/queue",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:data});
   const result=await r.json();if(!r.ok||!result.ok)throw new Error(result.message||"Не удалось добавить действие");
+  if(scenario)scenarioJobs.set(result.job_id,form);
   if(editorValues.has(form))editorJobs.set(result.job_id,{form,baseline});
   const dialog=form.closest("dialog");
   if(quickWait){
@@ -300,16 +311,24 @@ document.addEventListener("submit",async event=>{
   if(form.closest("#quick-vpn"))viewRefreshJobs.add(result.job_id);
   if(form.classList.contains("domain-toggle"))viewRefreshJobs.add(result.job_id);
   if(["dns_flush","core_restart"].includes(data.get("action"))){maintenanceJobs.set(result.job_id,form);form.dataset.inlineBusy="1";maintenanceLock(form,true);}
-  if(["dns_save","configuration_apply","geodata_source_download"].includes(data.get("action")))viewRefreshJobs.add(result.job_id);
+  if(["dns_save","configuration_apply","geodata_source_download","quick_scenario"].includes(action))viewRefreshJobs.add(result.job_id);
   if(["route_add","route_target","route_delete","route_toggle","route_metric","route_apply"].includes(data.get("action"))&&window.refreshRouteRows){inlineRouteJobs.set(result.job_id,{form,baseline,action:data.get("action")});form.dataset.inlineBusy="1";form.inert=true;}
   if(["proxy_balance","proxy_enable_selected","proxy_delete","proxy_delete_selected"].includes(data.get("action"))&&!form.closest("#quick-vpn"))vpnHeaderJobs.add(result.job_id);
   if(component)submittedComponents.add(component);
   if(new URLSearchParams(new FormData(form)).toString()===baseline)delete form.dataset.queueDirty;
   if(!quickWait)optimistic(form,data);
   queued();
- }catch(error){box.hidden=false;title.textContent="Действие не принято: "+error.message;if(quickWait)quickVpnStatus(form,error.message,true);if(data.get("action")==="configuration_apply")window.configurationDraft?.applyFailed(error.message);}
+ }catch(error){box.hidden=false;title.textContent="Действие не принято: "+error.message;if(quickWait)quickVpnStatus(form,error.message,true);if(data.get("action")==="configuration_apply"||scenario)window.configurationDraft?.applyFailed(error.message);
+  if(scenario){restoreScenario(form);window.configurationDraft?.preparingScenario(false);}
+ }
  finally{delete form.dataset.queueSending;requests--;if(button)button.disabled=form.dataset.inlineBusy==="1";if(data.get("action")==="route_apply"&&!form.dataset.inlineBusy)window.routeDraftBusy?.(false);if(component){sendingComponents.delete(component);renderComponentLocks();}poll();}
 });
+function restoreScenario(form){
+ form.inert=false;
+ const select=form.elements.scenario;
+ const original=[...select.options].find(option=>option.defaultSelected);
+ if(original)select.value=original.value;
+}
 async function poll(){
  if(reloading)return;
  if(polling){pollAgain=true;return;}
@@ -320,6 +339,11 @@ async function poll(){
   const r=await fetch("/api/actions/status",{cache:"no-store"});if(!r.ok)return;
   const data=await r.json(),pending=data.queued+data.running;
   queuePending=pending>0;
+  for(const job of data.jobs){
+   const form=scenarioJobs.get(job.id);
+   if(!form||job.status!=="failed")continue;
+   scenarioJobs.delete(job.id);restoreScenario(form);window.configurationDraft?.preparingScenario(false);
+  }
   for(const job of data.jobs){
    const waiting=quickVpnJobs.get(job.id);
    if(!waiting||!["done","failed"].includes(job.status))continue;
@@ -385,6 +409,9 @@ async function poll(){
   for(const component of acknowledged)submittedComponents.delete(component);
   renderComponentLocks();
   const failed=data.jobs.filter(j=>j.status==="failed");
+  queueCount.hidden=!pending&&!failed.length;
+  queueCount.textContent=pending?String(pending):"!";
+  box.toggleAttribute("data-failed",Boolean(failed.length));
   if(pending){box.hidden=false;title.textContent="Применяется: "+data.running+". В очереди: "+data.queued+".";refresh.hidden=true;}
   else if(wasPending){box.hidden=false;title.textContent=failed.length?"Очередь завершена. Есть ошибки — откройте список действий.":"Все изменения применены.";refresh.hidden=false;
    if(!requests&&!inlineRouteJobs.size&&!maintenanceJobs.size){wasPending=false;try{sessionStorage.removeItem("mihomo-actions-pending");}catch(e){}}}

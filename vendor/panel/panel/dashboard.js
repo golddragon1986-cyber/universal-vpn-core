@@ -1,0 +1,150 @@
+(() => {
+    const root = document.getElementById("dashboard");
+    const get = name => root.querySelector("#dashboard-" + name);
+    const channel = get("channel"), comparison = get("comparison"), direction = get("direction"), period = get("period");
+    const status = get("status");
+    const defaults = [channel.options[0].textContent, comparison.options[0].textContent];
+    const configuredChannels = [...channel.options].slice(1).map(option => option.value);
+    const numbers = new Intl.NumberFormat(document.documentElement.lang, {maximumFractionDigits: 1});
+    const timeLabel = new Intl.DateTimeFormat(document.documentElement.lang, {hour: "2-digit", minute: "2-digit"});
+    const colors = ["#88aaff", "#69dbb0", "#ffae79", "#c5a6fd"];
+    const svgNS = "http://www.w3.org/2000/svg";
+    let response, controller, timer;
+
+    function svg(tag, attributes = {}, value) {
+        const element = document.createElementNS(svgNS, tag);
+        for (const [name, setting] of Object.entries(attributes)) element.setAttribute(name, setting);
+        if (value !== undefined) element.textContent = value;
+        return element;
+    }
+
+    function plot(container, curves, ceiling, since, until, maxGap) {
+        const width = container.clientWidth, height = container.clientHeight;
+        if (width < 100) return;
+        const left = 38, right = width - 8, top = 7, bottom = height - 23;
+        const frame = svg("svg", {"aria-hidden": "true", viewBox: `0 0 ${width} ${height}`});
+        for (let tick = 0; tick <= 4; tick++) {
+            const y = bottom - (bottom - top) * tick / 4;
+            frame.append(svg("line", {x1: left, x2: right, y1: y, y2: y}));
+            if (tick !== 4 || width >= 180) {
+                frame.append(svg("text", {x: left - 6, y: y + 4, "text-anchor": "end"}, numbers.format(ceiling * tick / 4)));
+            }
+        }
+        const clock = stamp => timeLabel.format(new Date(stamp * 1000));
+        frame.append(svg("text", {x: left, y: height - 4}, clock(since)), svg("text", {x: right, y: height - 4, "text-anchor": "end"}, clock(until)));
+        for (const [index, curve] of curves.entries()) {
+            let previous = null;
+            const coordinates = [];
+            for (const [stamp, value] of curve.points) {
+                if (!Number.isFinite(value)) {
+                    previous = null;
+                    continue;
+                }
+                const x = left + (right - left) * (stamp - since) / (until - since);
+                const y = bottom - (bottom - top) * value / ceiling;
+                coordinates.push((previous !== null && stamp - previous <= maxGap ? "L" : "M") + x.toFixed(2) + " " + y.toFixed(2));
+                if (curve.points.length === 1) frame.append(svg("circle", {cx: x, cy: y, r: 2.5, fill: curve.color}));
+                previous = stamp;
+            }
+            frame.append(svg("path", {d: coordinates.join(" "), stroke: curve.color, "stroke-dasharray": index ? "5 4" : ""}));
+        }
+        container.replaceChildren(frame);
+    }
+
+    function legend(element, curves) {
+        element.replaceChildren(...curves.map((curve, index) => {
+            const label = document.createElement("span");
+            const line = document.createElement("i");
+            line.style.color = curve.color;
+            if (index) line.style.borderTopStyle = "dashed";
+            label.append(line, curve.label);
+            return label;
+        }));
+    }
+
+    function availableChannels(names) {
+        const channels = [...new Set([...configuredChannels, ...names])].sort();
+        [channel, comparison].forEach((select, index) => {
+            const selected = select.value;
+            const next = ["", ...channels];
+            if ([...select.options].map(option => option.value).join("\0") === next.join("\0")) return;
+            select.replaceChildren(new Option(defaults[index], ""), ...channels.map(name => new Option(name, name)));
+            select.value = next.includes(selected) ? selected : "";
+        });
+    }
+
+    function render() {
+        if (!response) return;
+        const old = response.now - response.minutes * 60;
+        const flow = Number(direction.value);
+        const curves = response.series.map((name, index) => {
+            const points = response.traffic.map(([stamp, rates]) => [stamp, rates[index][flow]]);
+            const value = points.at(-1)?.[1];
+            return {points, color: colors[index], label: (name || defaults[0]) + " · " + (value == null ? "—" : numbers.format(value) + " Мбит/с")};
+        });
+        const maximum = Math.max(0, ...curves.flatMap(curve => curve.points.map(point => point[1])));
+        legend(get("traffic-legend"), curves);
+        plot(get("traffic"), curves, Math.max(20, Math.ceil(maximum / 20) * 20), old, response.now, 75);
+        get("estimate").hidden = !response.series.some(Boolean);
+        const last = response.resources.at(-1);
+        const mib = value => numbers.format(value / (1024 ** 2)) + " МиБ";
+        const resources = [
+            {color: colors[2], label: "CPU · " + (last?.[1] == null ? "—" : numbers.format(last[1]) + "%"),
+             points: response.resources.map(([stamp, cpu]) => [stamp, cpu])},
+            {color: colors[3], label: "ОЗУ · " + (last?.[2] == null ? "—" : mib(last[2]) + " / " + mib(last[3])),
+             points: response.resources.map(([stamp, , used, total]) => [stamp, used == null || !total ? null : used * 100 / total])},
+        ];
+        legend(get("resource-legend"), resources);
+        plot(get("resources"), resources, 100, old, response.now, 45);
+        get("connections").textContent = response.connections ? numbers.format(response.connections[0]) : "—";
+        get("connections-detail").textContent = response.connections
+            ? "TCP " + numbers.format(response.connections[1]) + " · UDP " + numbers.format(response.connections[2]) : "";
+    }
+
+    async function update() {
+        clearTimeout(timer);
+        if (document.hidden) return;
+        controller?.abort();
+        const request = new AbortController();
+        controller = request;
+        const query = new URLSearchParams({minutes: period.value});
+        query.append("channel", channel.value);
+        if (comparison.value && comparison.value !== channel.value) query.append("channel", comparison.value);
+        try {
+            const result = await fetch("/api/dashboard?" + query, {cache: "no-store", signal: request.signal});
+            if (!result.ok) throw new Error();
+            const data = await result.json();
+            if (controller !== request) return;
+            response = {...data, minutes: Number(query.get("minutes"))};
+            availableChannels(data.channels);
+            render();
+            status.textContent = !data.connections && data.traffic.length ? "Нет свежих данных от Mihomo."
+                : data.traffic.length ? "" : "Накапливаем данные трафика…";
+        } catch (error) {
+            if (!request.signal.aborted) status.textContent = "Не удалось загрузить данные.";
+        } finally {
+            if (controller === request) timer = setTimeout(update, 15000);
+        }
+    }
+
+    const scenario = get("scenario");
+    const scenarioForm = get("scenario-form");
+    scenario.addEventListener("change", async () => {
+        try {
+            await window.configurationDraft.flush();
+            scenarioForm.requestSubmit();
+        } catch {
+            const original = [...scenario.options].find(option => option.defaultSelected);
+            if (original) scenario.value = original.value;
+        }
+    });
+    [period, channel, comparison].forEach(control => control.addEventListener("change", update));
+    direction.addEventListener("change", render);
+    new ResizeObserver(render).observe(get("traffic"));
+    document.addEventListener("visibilitychange", () => {
+        if (document.hidden) { clearTimeout(timer); controller?.abort(); }
+        else update();
+    });
+    window.addEventListener("pagehide", () => { clearTimeout(timer); controller?.abort(); });
+    update();
+})();

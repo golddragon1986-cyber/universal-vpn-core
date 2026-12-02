@@ -57,6 +57,11 @@ def collect():
         try:
             with urlopen('http://127.0.0.1:9090/connections',timeout=3) as response:data=json.load(response)
             update(data.get('connections') or [])
+            if 'downloadTotal' in data and 'uploadTotal' in data:
+                from dashboard import observe_connections
+                with LOCK:
+                    totals = {name: dict(value) for name, value in TOTALS.items()}
+                observe_connections(data, totals)
             persist()
             STATUS='Обновляется'
         except Exception:STATUS='Нет связи с ядром'
