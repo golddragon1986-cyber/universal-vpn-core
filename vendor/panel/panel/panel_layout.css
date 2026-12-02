@@ -93,12 +93,33 @@ body[data-page="home"] .panel-content { --dashboard-columns: minmax(0, 2.4fr) mi
 .dashboard-controls select { flex: 1 1 125px; min-width: 0; max-width: 100%; }
 .dashboard-output { display: block; font-size: 27px; font-variant-numeric: tabular-nums; }
 .dashboard-caption, .dashboard-status { color: var(--ui-muted); font-size: 12px; }
-.dashboard-subscriptions ul { list-style: none; padding: 0; margin: 8px 0 0; }
-.dashboard-subscriptions li + li { border-top: 1px solid var(--ui-border); margin-top: 8px; padding-top: 8px; }
-.dashboard-subscriptions li > strong { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.dashboard-subscriptions dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 8px; margin: 4px 0 0; font-size: 13px; }
+.dashboard-subscriptions h2 a {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  color: inherit; text-decoration: none;
+}
+.dashboard-subscriptions h2 a::after {
+  content: ""; width: 7px; height: 7px; flex: none; margin-inline-end: 3px;
+  border: solid var(--ui-muted); border-width: 0 2px 2px 0; transform: rotate(-45deg);
+}
+.dashboard-subscriptions h2 a:is(:hover, :focus-visible) { text-decoration: underline; text-underline-offset: 3px; }
+.dashboard-subscriptions ul:not([hidden]) { display: grid; gap: 8px; list-style: none; padding: 0; margin: 10px 0 0; }
+.dashboard-subscriptions li {
+  min-width: 0; padding: 10px; border: 1px solid var(--ui-border); border-radius: 8px;
+  background: var(--ui-surface-alt);
+}
+.dashboard-subscriptions li > strong {
+  display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  font-size: 16px; line-height: 22px; color: var(--ui-text);
+}
+.dashboard-subscriptions dl {
+  display: grid; grid-template-columns: fit-content(45%) minmax(0, 1fr);
+  gap: 4px 8px; margin: 6px 0 0; font-size: 14px; line-height: 20px;
+}
 .dashboard-subscriptions dt { color: var(--ui-muted); }
-.dashboard-subscriptions dd { margin: 0; text-align: end; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.dashboard-subscriptions dd {
+  margin: 0; text-align: end; font-weight: 600; font-variant-numeric: tabular-nums;
+  color: var(--ui-text); overflow-wrap: anywhere;
+}
 .dashboard-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 4px 0; font-size: 12px; }
 .dashboard-legend span { display: inline-flex; align-items: center; gap: 5px; }
 .dashboard-legend i { width: 14px; border-top: 2px solid currentColor; }
