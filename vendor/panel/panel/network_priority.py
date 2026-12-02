@@ -75,7 +75,7 @@ def apply(text):
     import router_routes
     from routing_panel import read_settings
     from vpn_balancers import labels
-    from quick_scenarios import service_rows
+    from quick_scenarios import scenario_owner, service_rows
     from service_network_policy import EXPORT_LIMIT_MESSAGE, ROUTEROS_RULE_LIMIT, export_selected, rule_network_count
     settings=read_settings()
     items=service_rows(read_services()) if settings.get('services_enabled',True) else []
@@ -88,7 +88,8 @@ def apply(text):
         for name in item.get('geo_sets',[]):
             path,behavior,_=provider_file(name)
             if behavior=='ipcidr':files.append((name,path.stat().st_mtime_ns,path.stat().st_size))
-        signature.append((item.get('enabled',True),item.get('target'),item.get('networks',[]),files,item.get('routeros_export')))
+        signature.append((item.get('enabled',True),item.get('target'),item.get('networks',[]),files,
+                          item.get('routeros_export'),scenario_owner(item)))
     key=hashlib.sha256(json.dumps([5, signature],sort_keys=True).encode()).hexdigest()
     ROOT.mkdir(parents=True,exist_ok=True)
     index=ROOT/'index.json'

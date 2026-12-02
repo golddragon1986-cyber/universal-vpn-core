@@ -461,6 +461,8 @@ def merge_geo_inline(entry, previous, incoming):
     entry["geo_inline"] = {key: sorted(values) for key, values in incoming.items()}
 
 def handle_action(data, report=lambda _stage: None, after_commit=None):
+    from quick_scenarios import scenario_owner
+
     action = data.get("action", [""])[0]
     items = read_services()
     original = copy.deepcopy(items)
@@ -471,6 +473,10 @@ def handle_action(data, report=lambda _stage: None, after_commit=None):
             raise ValueError("Правило уже удалено или изменено. Обновите список.")
         data=dict(data)
         data["index"]=[str(matches[0])]
+    index = int(data.get("index", ["-1"])[0])
+    if 0 <= index < len(items) and (owner := scenario_owner(items[index])):
+        items[index]["quick_scenario"] = owner
+        items[index].setdefault("scenario_rule", items[index]["name"].casefold())
 
     extra_message = ""
     created_providers = []
@@ -549,7 +555,7 @@ def handle_action(data, report=lambda _stage: None, after_commit=None):
             if index >= len(items):
                 raise ValueError("Неверный индекс правила")
             entry["enabled"] = bool(items[index].get("enabled", True))
-            for key in ("id", "source_repo", "source_service", "source_sha", "geo_source", "geo_sources", "geo_sets", "geo_count", "geo_inline", "quick_scenario", "routeros_export"):
+            for key in ("id", "source_repo", "source_service", "source_sha", "geo_source", "geo_sources", "geo_sets", "geo_count", "geo_inline", "quick_scenario", "scenario_rule", "routeros_export"):
                 if key in items[index]:
                     entry[key] = items[index][key]
             items[index] = entry
@@ -567,7 +573,8 @@ def handle_action(data, report=lambda _stage: None, after_commit=None):
             raise ValueError("Недопустимая группа маршрутизации")
         if not 1 <= len(name) <= 100:
             raise ValueError("Укажите название правила до 100 символов")
-        entry = next((item for item in items if item["name"].casefold() == name.casefold()), None)
+        entry = next((item for item in items if not scenario_owner(item)
+                      and item["name"].casefold() == name.casefold()), None)
         existing = entry is not None
         if not existing:
             entry = {"name": name, "target": target, "enabled": True, "routeros_export": False}
@@ -642,7 +649,10 @@ def handle_action(data, report=lambda _stage: None, after_commit=None):
                 rules, providers = geo_service_rules(sid, category, file_based=source.get("file_based", False), report=step)
                 created_providers.extend(providers)
                 total_file_rules += rules.get("geo_count", 0)
-                updated_sources.append({**source, "file_based": bool(providers)})
+                reference = {**source, "file_based": bool(providers)}
+                if scenario_owner(entry):
+                    reference["source_file"] = geodata_panel.entries().get(sid, {}).get("file")
+                updated_sources.append(reference)
                 for key in GEO_INLINE_FIELDS:
                     incoming[key].update(rules.get(key, []))
         except Exception as error:
@@ -890,7 +900,7 @@ def apply_services(items, original, extra_message):
     return "\n".join(message for message in messages if message)
 
 def render_services(params, targets=None):
-    from quick_scenarios import service_rows
+    from quick_scenarios import scenario_owner, service_rows
     from routing_panel import read_settings
     from service_network_policy import (
         EXPORT_LIMIT_MESSAGE, ROUTEROS_RULE_LIMIT, can_export, export_selected,
@@ -1109,8 +1119,9 @@ def render_services(params, targets=None):
             source_update = ''.join(('<form method="post"><input type="hidden" name="action" value="service_update_source"><input type="hidden" name="index" value="', f'{i}', '"><input type="hidden" name="service_id" value="', f"{esc(item.get('id') or 'name:' + str(item.get('name', '')))}", _ui('"><button type="submit">Обновить</button></form>')))
         name = esc(item["name"])
         edit_label = esc(_ui("Редактировать правило"))
+        name_title = name + (" · " + esc(_ui("Сценарий")) if scenario_owner(item) else "")
         name_link = (f'<a class="rule-name-link" href="{esc(service_edit_url(item))}" '
-                     f'title="{name}" aria-label="{edit_label} · {name}">{name}</a>')
+                     f'title="{name_title}" aria-label="{edit_label} · {name_title}">{name}</a>')
         rows.append(''.join(('\n<tr data-rule-id="', f"{esc(item.get('id') or 'name:' + item['name'])}", '">\n<td><div class="rule-order"><span>', f'{position}', '</span>', f'{move_buttons}', '</div></td>\n<td>', name_link, '</td>\n<td>', f'{count_label}', '</td>\n<td>', f'{target_form}', '</td>\n<td>', export_button, '</td>\n<td>', f'{status_button}', '</td>\n<td class="actions"><div class="service-row-actions">\n', source_update, _ui('\n<form method="post" onsubmit="return confirm(\'Подтвердить удаление?\')">\n<input type="hidden" name="action" value="service_delete">\n<input type="hidden" name="index" value="'), f'{i}', '"><input type="hidden" name="service_id" value="', f"{esc(item.get('id') or 'name:' + str(item.get('name', '')))}", _ui('">\n<button type="submit" class="danger">Удалить</button></form>\n</div></td></tr>'))))
 
     table_rows = "\n".join(rows) or (

@@ -4,6 +4,7 @@ import importlib.util
 import json
 import re
 import sys
+import tempfile
 import types
 import unittest
 from pathlib import Path
@@ -35,7 +36,7 @@ class WhitelistScenarioTests(unittest.TestCase):
                 self.assertEqual(quick_setup.confirmed_scenario(), expected)
 
     def test_selected_scenario_limits_table_and_keeps_other_rules_when_reordered(self):
-        first = {"id": "first", "name": "blocked-from-ru", "target": "SELECTOR"}
+        first = {"id": "first", "name": "blocked-from-ru", "target": "SELECTOR", "quick_scenario": "blocked"}
         outside = {"id": "outside", "name": "geoip-ru", "target": "TRANSIT", "quick_scenario": "outside-ru"}
         last = {"id": "last", "name": "telegram-ip", "target": "SELECTOR"}
         items = [first, outside, last]
@@ -52,6 +53,60 @@ class WhitelistScenarioTests(unittest.TestCase):
                                                 "order_before": [json.dumps(["first", "last"])],
                                                 "order": [json.dumps(["last", "first"])]})
         self.assertEqual(apply.call_args.args[0], [last, outside, first])
+
+    def test_scoped_rules_keep_manual_entries_in_every_scenario(self):
+        manual = {"name": "blocked-from-ru", "target": "SELECTOR", "routeros_export": False}
+        legacy = {"name": "blocked-from-ru", "target": "SELECTOR", "geo_sets": ["legacy"],
+                  "geo_sources": [{"id": "blocked", "category": "*", "whole_file": True, "file_based": True}]}
+        outside = {"name": "geoip-ru", "quick_scenario": "outside-ru"}
+        whitelist = {"name": "ru-whitelist-domain", "quick_scenario": "whitelist"}
+        items = [manual, outside, legacy, whitelist]
+        for scenario, expected in (("blocked", [manual, legacy]), ("outside-ru", [manual, outside]),
+                                   ("whitelist", [manual, whitelist]), ("all", [manual]), ("custom", [manual])):
+            settings = {"quick_scenario": scenario, "outside_ru_geodata": True}
+            with self.subTest(scenario=scenario):
+                self.assertEqual(quick_scenarios.service_rows(items, settings), expected)
+
+    def test_cached_provider_is_reused_and_same_name_manual_rule_is_kept(self):
+        import geodata_panel
+        import geodata_service_files
+
+        name, provider = "geoip-ru", "GEO-" + "0" * 32 + "-ip"
+        manual = {"name": name, "target": "LOADBALANCE", "networks": ["10.2.3.0/24"]}
+        items = [manual.copy()]
+        with tempfile.TemporaryDirectory() as folder, \
+             patch.object(geodata_panel, "ROOT", Path(folder)), \
+             patch.object(geodata_panel, "entries", return_value={"source": {"file": "data.mrs", "behavior": "ipcidr"}}), \
+             patch.object(geodata_panel, "handle") as download, \
+             patch.object(geodata_service_files, "ROOT", Path(folder)), \
+             patch.object(service_routes_panel, "read_services", return_value=items), \
+             patch.object(service_routes_panel, "write_services") as save, \
+             patch.object(service_routes_panel, "geo_service_rules", return_value=({"geo_count": 11}, [provider])) as compile_rule:
+            (Path(folder) / "data.mrs").write_bytes(b"stored source")
+            geodata_service_files.provider_file(provider)[0].write_bytes(b"stored provider")
+            selected = [(name, "source", "*", "TRANSIT", "ipcidr")]
+            quick_scenarios.prepare_geo_rules(selected, Mock(), preset="outside-ru")
+            items[1]["name"] = "Renamed preset rule"
+            items[1]["enabled"] = False
+            quick_scenarios.prepare_geo_rules(selected, Mock(), preset="outside-ru")
+        download.assert_not_called()
+        compile_rule.assert_called_once()
+        save.assert_called_once()
+        self.assertEqual(items[0], manual)
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[1]["quick_scenario"], "outside-ru")
+        self.assertEqual(items[1]["name"], "Renamed preset rule")
+        self.assertFalse(items[1]["enabled"])
+
+    def test_fallback_follows_domain_and_network_rules_in_every_scenario(self):
+        template = (PACKAGE / "default-config.yaml").read_text(encoding="utf-8")
+        template = template.replace("  # END SERVICE-ROUTES", "  - DOMAIN-SUFFIX,manual.test,TRANSIT\n"
+                                    "  # END SERVICE-ROUTES\n  # BEGIN NETWORK-PRIORITY\n"
+                                    "  - IP-CIDR,10.2.3.0/24,TRANSIT,no-resolve\n  # END NETWORK-PRIORITY")
+        for scenario in ("all", "blocked", "outside-ru", "whitelist"):
+            with self.subTest(scenario=scenario):
+                config = quick_scenarios.compose(template, {"quick_scenario": scenario})
+                self.assertLess(config.index("  # END NETWORK-PRIORITY"), config.index(quick_scenarios.RULES[0] + "\n"))
 
     def test_reads_routeros_dns_and_filters_resolver_loops(self):
         router = Mock()
@@ -72,11 +127,10 @@ class WhitelistScenarioTests(unittest.TestCase):
         geo = types.SimpleNamespace(TOKEN="test", entries=lambda: sources, handle=Mock())
         service = types.SimpleNamespace(read_services=list, write_services=Mock(),
                                         geo_service_rules=lambda *args, **kwargs: ({}, []),
-                                        GEO_INLINE_FIELDS=())
+                                        geo_inline_rules=Mock(return_value={}), merge_geo_inline=Mock())
         settings = {"main_proxy": "LOADBALANCE", "quick_scenario": "blocked", "services_enabled": False}
         with patch.dict(sys.modules, dns_panel=dns, geodata_panel=geo, service_routes_panel=service), \
                 patch.object(dns, "routeros_upstream_dns", return_value=resolver), \
-                patch.object(quick_scenarios, "remove_legacy_ip_rule"), \
                 patch.object(routing_panel, "read_settings", return_value=settings), \
                 patch.object(routing_panel, "write_settings") as save:
             quick_scenarios.stage("whitelist", lambda _message: None)
@@ -84,20 +138,17 @@ class WhitelistScenarioTests(unittest.TestCase):
                              service.write_services.call_args.args[0])
         self.assertEqual(settings["whitelist_node_dns"], resolver)
         self.assertEqual(settings["quick_scenario"], "whitelist")
-        self.assertTrue(settings["services_enabled"])
+        self.assertFalse(settings["services_enabled"])
         save.assert_called_once_with(settings)
         for rule in service.write_services.call_args.args[0]:
             self.assertEqual(rule["target"], "TRANSIT")
             self.assertFalse(rule["routeros_export"])
-        downloads, route_updates = geo.handle.call_args_list[:2], geo.handle.call_args_list[2:]
+        downloads = geo.handle.call_args_list
         self.assertEqual(len(downloads), 2)
-        self.assertEqual(len(route_updates), 2)
-        for name, call, update in zip(sources, downloads, route_updates):
+        for name, call in zip(sources, downloads):
             self.assertEqual(call.args[0]["id"], name)
             self.assertEqual(call.kwargs["vpn_route"], "SELECTOR")
             self.assertEqual(call.kwargs["node_dns"], resolver)
-            self.assertEqual(update.args[0], {"operation": "set_route", "id": name,
-                                              "route": "SELECTOR", "token": geo.TOKEN})
 
     def test_whitelist_config_keeps_vpn_bootstrap_outside_vpn(self):
         snapshot = {"bootstrap": ["192.168.8.1"], "servers": ["192.168.8.1"]}

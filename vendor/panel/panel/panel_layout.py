@@ -113,6 +113,12 @@ NAV_SCRIPT = '''
     const expanded = nav.classList.toggle('panel-nav-open');
     toggle.setAttribute('aria-expanded', String(expanded));
   });
+  const popovers = header.querySelectorAll('.panel-toolbar > details');
+  document.addEventListener('click', event => {
+    for (const popover of popovers) {
+      if (popover.open && !popover.contains(event.target)) popover.open = false;
+    }
+  });
 })();
 </script>
 '''

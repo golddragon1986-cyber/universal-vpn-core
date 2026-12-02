@@ -96,7 +96,8 @@ class TransitTests(unittest.TestCase):
                    'target': 'TRANSIT', 'domains': ['example.org']}
         networks = {'name': 'geoip-ru', 'quick_scenario': 'outside-ru', 'target': 'TRANSIT'}
         with patch.dict(sys.modules, routing_panel=types.SimpleNamespace(read_settings=lambda: settings)):
-            self.assertEqual(scenarios.service_rows([{'name': 'Other'}, domains, networks]), [domains, networks])
+            manual = {'name': 'Other'}
+            self.assertEqual(scenarios.service_rows([manual, domains, networks]), [manual, domains, networks])
         self.assertEqual(network_policy.dns_answer(domains, 'TRANSIT'), 'fake-ip')
         self.assertEqual(network_policy.dns_answer({'target': 'DIRECT'}, 'DIRECT'), 'real-ip')
 

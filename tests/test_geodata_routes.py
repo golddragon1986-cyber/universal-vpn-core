@@ -97,7 +97,7 @@ class GeoDataRoutesTests(unittest.TestCase):
                    for name, url, behavior, _ in quick_scenarios.OUTSIDE_RU_SOURCES}
         service = types.SimpleNamespace(read_services=list, write_services=Mock(),
                                         geo_service_rules=lambda *args, **kwargs: ({}, []),
-                                        GEO_INLINE_FIELDS=())
+                                        geo_inline_rules=Mock(return_value={}), merge_geo_inline=Mock())
         with patch.dict(sys.modules, service_routes_panel=service), \
                 patch.object(geodata_panel, "entries", return_value=sources), \
                 patch.object(geodata_panel, "handle") as handle:

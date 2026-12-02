@@ -35,12 +35,8 @@ def scenario_config(settings, choices):
     selected = settings["main_proxy"]
     if selected not in choices and selected != "DIRECT":
         raise ValueError("Основной маршрут теста отсутствует в активном ядре")
-    if preset == "all":
-        return {}, ["MATCH," + selected]
-    if preset == "outside-ru" and not settings.get("outside_ru_geodata"):
-        return {}, [*outside_ru_suffix_rules("TRANSIT"), "MATCH," + selected]
     providers, rules = {}, []
-    items = service_rows(read_services()) if settings["services_enabled"] else []
+    items = service_rows(read_services(), settings) if settings["services_enabled"] else []
     for row in items:
         if not row.get("enabled", True) or row["target"] == "PASS":
             continue
@@ -76,7 +72,9 @@ def scenario_config(settings, choices):
             if fields.get("type") == "file" and "path" in fields:
                 providers[name] = fields
                 rules.append(f"RULE-SET,{name},{selected}")
-    fallback = selected if preset in VPN_EXCEPTIONS or selected == "TRANSIT" else "DIRECT"
+    if preset == "outside-ru" and not settings.get("outside_ru_geodata"):
+        rules.extend(outside_ru_suffix_rules("TRANSIT"))
+    fallback = selected if preset in VPN_EXCEPTIONS | {"all"} or selected == "TRANSIT" else "DIRECT"
     rules.append("MATCH," + fallback)
     return providers, rules
 

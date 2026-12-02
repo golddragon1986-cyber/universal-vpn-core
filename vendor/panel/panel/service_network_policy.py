@@ -85,16 +85,19 @@ def require_rule_target(item, main_proxy):
 
 
 def requires_container(item):
-    return not item.get("quick_scenario") and rule_network_count(item) > ROUTEROS_RULE_LIMIT
+    from quick_scenarios import VPN_EXCEPTIONS, scenario_owner
+    return scenario_owner(item) not in VPN_EXCEPTIONS and rule_network_count(item) > ROUTEROS_RULE_LIMIT
 
 
 def can_export(item, count):
-    return not item.get("quick_scenario") and item.get("target") not in {"PASS", "DIRECT"} and 0 < count < ROUTEROS_RULE_LIMIT
+    from quick_scenarios import VPN_EXCEPTIONS, scenario_owner
+    return (scenario_owner(item) not in VPN_EXCEPTIONS and item.get("target") not in {"PASS", "DIRECT"}
+            and 0 < count < ROUTEROS_RULE_LIMIT)
 
 
 def export_selected(item, capture_mode, count=None):
     selected = item.get("routeros_export", capture_mode != "main")
-    if selected is not True or item.get("quick_scenario") or item.get("target") in {"PASS", "DIRECT"}:
+    if selected is not True or item.get("target") in {"PASS", "DIRECT"}:
         return False
     return can_export(item, rule_network_count(item) if count is None else count)
 
@@ -110,7 +113,8 @@ def draft_rules():
 
 
 def needs_capture(item):
-    if item.get("quick_scenario") or item.get("target") in {"PASS", "DIRECT"}:
+    from quick_scenarios import VPN_EXCEPTIONS, scenario_owner
+    if scenario_owner(item) in VPN_EXCEPTIONS or item.get("target") in {"PASS", "DIRECT"}:
         return False
     if item.get("routeros_export") is False:
         return rule_network_count(item) > 0
