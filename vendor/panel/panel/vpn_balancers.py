@@ -141,8 +141,6 @@ def change(data):
 
 
 def render():
-    from vpn_subscriptions import navigation
-
     db = manager.read()
     labels_by_member = member_labels(db)
     escape = html.escape
@@ -208,7 +206,7 @@ def render():
                 f'<td colspan="4" class="balancer-expanded">{detail}</td></tr></tbody>')
 
     groups = db.get("balancers", {})
-    return ('<section class="routing-panel proxy-manager balancers">' + navigation("balancers")
+    return ('<section class="routing-panel proxy-manager balancers">'
             + _ui('<div class="balancer-toolbar"><button type="button" data-balancer-open="new">Добавить балансировщик</button></div>'
                   '<div class="proxy-table-wrap"><table class="proxy-manager-table subscription-table" aria-label="Балансировщики">')
             + table_row("", DEFAULT) + "".join(table_row(key, row) for key, row in groups.items())

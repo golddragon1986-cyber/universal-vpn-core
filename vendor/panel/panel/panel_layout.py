@@ -6,6 +6,7 @@ GROUPS = (
     ("", (("home", "/", "Главная"),)),
     ("Конфигурация", (
         ("proxies", "/?tab=vpn", "VPN"),
+        ("balancers", "/?tab=balancers", "Балансировщики"),
         ("services", "/?tab=services", "Правила"),
         ("geodata", "/?tab=geodata", "GeoDAT"),
         ("domains", "/?tab=dns", "DNS"),
@@ -23,6 +24,8 @@ NAV_ICONS = {
     "home": '<rect x="3" y="3" width="7" height="10" rx="1"/><rect x="14" y="3" width="7" height="6" rx="1"/>'
             '<rect x="3" y="17" width="7" height="4" rx="1"/><rect x="14" y="13" width="7" height="8" rx="1"/>',
     "proxies": '<path d="M12 22c5-2 8-5.5 8-10V5l-8-3-8 3v7c0 4.5 3 8 8 10Z"/>',
+    "balancers": '<path d="M12 3v18m-5 0h10M4 7h16M6 7l-4 8h8L6 7Zm12 0-4 8h8l-4-8Z"/>'
+                 '<path d="M2 15a4 3 0 0 0 8 0m4 0a4 3 0 0 0 8 0"/>',
     "services": '<path d="M3 6h9m4 0h5M3 12h3m4 0h11M3 18h12m4 0h2M12 4v4m-6 2v4m9 2v4"/>',
     "geodata": '<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/>',
     "domains": '<rect x="9" y="3" width="6" height="5" rx="1"/><rect x="3" y="16" width="6" height="5" rx="1"/>'

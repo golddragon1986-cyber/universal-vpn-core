@@ -928,7 +928,7 @@ class Handler(BaseHTTPRequestHandler):
             from quick_setup import render
 
             from client_panel import render as render_clients
-            page = render(params.get("view") == ["subscriptions"],
+            page = render(params.get("view", ["subscriptions"]) == ["subscriptions"],
                           dns=self._dns_page({}, wizard=True), clients=render_clients({}, fragment=True))
             self.send_html(decorate_page(page, "quick-setup"))
             return
@@ -1075,22 +1075,29 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"node": name, "delay": -1})
             return
 
-        if params.get("tab", [""])[0] in ("proxies","vpn"):
+        vpn_tab = params.get("tab", [""])[0]
+        if vpn_tab in ("proxies", "vpn", "balancers"):
             try:
-                from proxy_manager import render as render_proxy_manager
-                import vpn_subscriptions
-                view = params.get("view", [""])[0]
-                if view == "balancers":
+                default_view = "connections" if vpn_tab == "proxies" else "subscriptions"
+                view = params.get("view", [default_view])[0]
+                active = "balancers" if vpn_tab == "balancers" or view == "balancers" else "proxies"
+                if active == "balancers":
                     from vpn_balancers import render
                     fragment = render()
+                    title = _ui("Балансировщики")
                 else:
+                    import vpn_subscriptions
+                    from proxy_manager import render as render_proxy_manager
                     fragment = (vpn_subscriptions.render() if view == "subscriptions"
                                 else render_proxy_manager(vpn_subscriptions.navigation(False)))
-                page = '<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>VPN</title><style></style></head><body>' + fragment + '</body></html>'
+                    title = "VPN"
+                page = ('<!doctype html><html lang="ru"><head><meta charset="utf-8">'
+                        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+                        f'<title>{esc(title)}</title><style></style></head><body>{fragment}</body></html>')
                 message = _ui_message(params.get("msg", [""])[0])
                 if message:
                     page = page.replace("<body>", "<body><p role=\"status\">" + esc(message) + "</p>", 1)
-                self.send_html(decorate_page(page, "proxies"))
+                self.send_html(decorate_page(page, active))
             except Exception as e:
                 self.send_html(_ui('<h1>Ошибка раздела прокси</h1><pre>') + esc(_ui_message(e)) + "</pre>", 500)
             return
@@ -1470,20 +1477,20 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if action == 'balancer_change':
                 from vpn_balancers import change
-                self.redirect_message(change(data), tab='vpn', view='balancers')
+                self.redirect_message(change(data), tab='balancers')
                 return
             if action == 'vpn_client':
                 import vpn_clients
-                self.redirect_message(vpn_clients.select(data.get('name',[''])[0],data.get('client',[''])[0],data.get('fingerprint',[None])[0]),tab='vpn')
+                self.redirect_message(vpn_clients.select(data.get('name',[''])[0],data.get('client',[''])[0],data.get('fingerprint',[None])[0]),tab='vpn',view='connections')
                 return
             if action == 'vpn_edit':
                 import vpn_editor
-                self.redirect_message(vpn_editor.update(data.get('name',[''])[0],data),tab='vpn')
+                self.redirect_message(vpn_editor.update(data.get('name',[''])[0],data),tab='vpn',view='connections')
                 return
             if action == 'vpn_import':
                 import proxy_manager
                 names=proxy_manager.import_connections(data.get('source',[''])[0],data.get('vpn_format',['auto'])[0],data.get('vpn_name',['VPN'])[0],data.get('client',['mihomo'])[0])
-                self.redirect_message('VPN-соединения добавлены: '+', '.join(names),tab='vpn')
+                self.redirect_message('VPN-соединения добавлены: '+', '.join(names),tab='vpn',view='connections')
                 return
             if action == "proxy_import":
                 import proxy_manager
