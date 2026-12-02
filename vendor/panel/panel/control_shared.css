@@ -136,16 +136,13 @@ body .unified-main .configured-services th:nth-child(3){width:68px}
 body .unified-main .configured-services th:nth-child(4){width:256px}
 body .unified-main .configured-services th:nth-child(5){width:72px;white-space:nowrap}
 body .unified-main .configured-services th:nth-child(6){width:108px}
-body .unified-main .configured-services th:nth-child(7){width:256px}
+body .unified-main .configured-services th:nth-child(7){width:184px}
 body .unified-main .configured-services .rule-order{white-space:nowrap}
-body .unified-main .configured-services .rule-name-copy{
- display:block;width:100%;min-height:0;padding:2px 0;border:0;border-radius:3px;background:transparent;
- color:var(--ui-text);font-weight:400;text-align:start;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+body .unified-main .configured-services .rule-name-link{
+ display:block;padding-block:2px;color:#9bb4ff;text-decoration:none;
+ white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
 }
-body .unified-main .configured-services .rule-name-copy:hover{text-decoration:underline}
-body .unified-main .configured-services .rule-name-copy[data-copy-state=ok]{color:var(--ui-success)}
-body .unified-main .configured-services .rule-name-copy[data-copy-state=error]{color:var(--ui-danger)}
-.rule-copy-status{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+body .unified-main .configured-services .rule-name-link:is(:hover,:focus-visible){text-decoration:underline}
 body .unified-main .configured-services .rule-routeros-export{box-sizing:border-box;width:100%;min-width:0;padding-inline:4px;font-size:13px;white-space:nowrap}
 body .unified-main .configured-services .rule-routeros-export[aria-pressed=true]{color:var(--ui-green,#65df8d);font-weight:700}
 body .unified-main .configured-services .rule-toggle{box-sizing:border-box;width:100%;min-width:0;max-width:100%;margin:0;padding:0 6px;font-size:13px;white-space:nowrap;font-weight:700}

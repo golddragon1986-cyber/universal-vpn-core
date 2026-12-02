@@ -1603,8 +1603,5 @@ window.uiCatalog = {
   "Накапливаем данные трафика…": "Collecting traffic data…",
   "Нет свежих данных от Mihomo.": "Waiting for fresh data from Mihomo.",
   "Не удалось загрузить данные.": "Could not load data.",
-  "Маршруты RouterOS / Внутренние": "RouterOS / internal routes",
-  "Скопировать название правила": "Copy rule name",
-  "Название скопировано.": "Name copied.",
-  "Не удалось скопировать название.": "Could not copy the name."
+  "Маршруты RouterOS / Внутренние": "RouterOS / internal routes"
 };
