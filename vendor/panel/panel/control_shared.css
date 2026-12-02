@@ -118,7 +118,7 @@ body .unified-main :is(input,textarea,select,button,a):focus-visible{outline:2px
 body .unified-main :is(
  form.search,
  form:has(input[name=catalog_q]),
- form:has(input[name=action]:is([value=add],[value=filter_save],[value=refresh],[value=service_save],[value=service_catalog_import],[value=proxy_import],[value=routing_save]))
+ form:has(input[name=action]:is([value=add],[value=filter_save],[value=refresh],[value=service_save],[value=service_catalog_import],[value=proxy_import],[value=vpn_import],[value=routing_save]))
 ) button[type=submit]:not(.service-toggle):not(.danger),
 body .unified-main .backup-download,body .unified-main #backup-restore,
 body .unified-main .proxy-check-select-toolbar button{

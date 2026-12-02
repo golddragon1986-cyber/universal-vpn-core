@@ -176,11 +176,118 @@ def openvpn(text,name):
 
 
 def form():
-    options=''.join('<option value="json:'+typ+'">'+typ+' · JSON</option>' for typ in TYPES)
-    body=_ui('<details class="proxy-import-spoiler"><summary>Добавить соединение</summary><form method="post" class="proxy-import-form"><input type="hidden" name="action" value="vpn_import"><p><label>Название для WireGuard/AWG <input name="vpn_name" value="VPN" maxlength="55"></label></p><p><label>Тип / формат <select name="vpn_format" id="vpn-format"><option value="auto">Авто: URI, подписка или JSON</option><option value="wireguard">WireGuard .conf</option><option value="awg">AmneziaWG .conf</option><option value="json">Произвольная конфигурация Mihomo JSON</option><optgroup label="Выбрать протокол">OPTIONS</optgroup></select></label></p><p>VLESS, VMess, Shadowsocks, Trojan, SOCKS5/HTTP и Hysteria2 принимают URI. Для любого другого типа вставьте JSON-конфигурацию Mihomo. WireGuard/AWG принимают [Interface]/[Peer]. Выбор протокола подставляет основу JSON; заполните параметры своего сервера. Конфигурация проверяется ядром до применения.</p><div class="proxy-import-box"><textarea name="source" id="vpn-source" rows="10" wrap="off" placeholder=\'URI, HTTPS-подписка, [Interface]… или JSON-конфигурация\' required></textarea><div class="proxy-import-footer"><button type="submit">Добавить и применить</button></div></div></form></details>\n<script>(()=>{const select=document.getElementById(\'vpn-format\'),source=document.getElementById(\'vpn-source\');let previous=\'\';select.addEventListener(\'change\',()=>{if(!select.value.startsWith(\'json:\'))return;if(source.value.trim()&&source.value!==previous)return;const type=select.value.slice(5),node={name:\'VPN\',type,server:\'vpn.example\',port:443};if([\'vmess\',\'vless\'].includes(type))node.uuid=\'ЗАПОЛНИТЕ-UUID\';if(type===\'vmess\'){node.alterId=0;node.cipher=\'auto\';}if([\'ss\',\'ssr\',\'trojan\',\'hysteria\',\'hysteria2\',\'tuic\',\'anytls\',\'ssh\',\'socks5\',\'http\'].includes(type))node.password=\'ЗАПОЛНИТЕ\';if(type===\'ss\')node.cipher=\'aes-128-gcm\';if(type===\'wireguard\'){node.ip=\'10.0.0.2\';node[\'private-key\']=\'ЗАПОЛНИТЕ\';node[\'public-key\']=\'ЗАПОЛНИТЕ\';}if(type===\'openvpn\'){node.proto=\'udp\';node.ca=\'ВСТАВЬТЕ PEM CA\';}previous=JSON.stringify(node,null,2);source.value=previous;});})();</script>')
-    body=body.replace('<option value="awg">AmneziaWG .conf</option>',_ui('<option value="awg">AmneziaWG .conf</option><option value="openvpn">OpenVPN .ovpn (сертификаты inline)</option>'))
-    body=body.replace(_ui('Название для WireGuard/AWG'),_ui('Название для WireGuard/AWG/OpenVPN'))
     import vpn_clients
-    clients=''.join('<option value="'+key+'"'+(' disabled' if not vpn_clients.binary(key) else '')+'>'+label+(_ui(' · не установлен') if not vpn_clients.binary(key) else '')+'</option>' for key,label in vpn_clients.NAMES.items())
-    body=body.replace(_ui('<p><label>Тип / формат'),_ui('<p><label>Клиент VPN <select name="client">')+clients+_ui('</select></label></p><p><label>Тип / формат'))
-    return body.replace('OPTIONS',options)
+
+    formats = "".join(f'<option value="json:{kind}">{kind} · JSON</option>' for kind in TYPES)
+    clients = []
+    for key, label in vpn_clients.NAMES.items():
+        installed = bool(vpn_clients.binary(key))
+        availability = "" if installed else _ui(" · не установлен")
+        disabled = "" if installed else " disabled"
+        clients.append(f'<option value="{key}"{disabled}>{label}{availability}</option>')
+
+    body = _ui('''<details class="proxy-import-spoiler">
+  <summary>Добавить соединение</summary>
+  <form method="post" class="proxy-import-form vpn-import-form">
+    <input type="hidden" name="action" value="vpn_import">
+    <div class="vpn-import-fields">
+      <label for="vpn-import-client">Клиент VPN
+        <select name="client" id="vpn-import-client"><!--VPN_CLIENTS--></select>
+      </label>
+      <label for="vpn-format">Формат
+        <select name="vpn_format" id="vpn-format">
+          <option value="auto">Авто</option>
+          <option value="wireguard">WireGuard .conf</option>
+          <option value="awg">AmneziaWG .conf</option>
+          <option value="openvpn">OpenVPN .ovpn</option>
+          <option value="json">JSON Mihomo</option>
+          <optgroup label="Шаблоны JSON"><!--VPN_FORMATS--></optgroup>
+        </select>
+      </label>
+      <label class="vpn-import-name" for="vpn-import-name">Имя соединения
+        <input id="vpn-import-name" name="vpn_name" value="VPN" maxlength="55">
+      </label>
+    </div>
+    <div class="vpn-import-source-heading">
+      <label for="vpn-source">Данные подключения</label>
+      <span class="hint" id="vpn-import-hint">Вставьте URI, HTTPS-ссылку на список, JSON или конфигурацию WireGuard / AmneziaWG.</span>
+    </div>
+    <div class="proxy-import-box">
+      <textarea name="source" id="vpn-source" rows="7" wrap="off" spellcheck="false"
+                aria-describedby="vpn-import-hint" placeholder="vless://…" required></textarea>
+      <div class="proxy-import-footer"><button type="submit">Добавить и применить</button></div>
+    </div>
+  </form>
+</details>
+<style>
+body .unified-main .vpn-import-form{display:grid;gap:12px;margin:0}
+.vpn-import-fields{
+ display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.8fr);gap:8px 12px;
+}
+.vpn-import-fields:has(.vpn-import-name:not([hidden])){
+ grid-template-columns:minmax(0,1fr) minmax(0,1.8fr) minmax(0,1fr);
+}
+.vpn-import-fields label{display:grid;gap:4px;min-width:0}
+.vpn-import-fields label[hidden]{display:none}
+body .unified-main .vpn-import-fields :is(input,select){
+ width:100%;min-width:0;height:40px;margin:0;
+}
+.vpn-import-source-heading{display:flex;align-items:baseline;gap:2px 12px;flex-wrap:wrap}
+.vpn-import-source-heading label{font-weight:600}
+body .unified-main .vpn-import-form .proxy-import-box textarea{
+ height:132px;min-height:110px;max-height:60vh;resize:vertical;
+}
+.vpn-import-form .proxy-import-box:focus-within{border-color:var(--ui-primary)}
+@media(max-width:600px){
+ .vpn-import-fields,.vpn-import-fields:has(.vpn-import-name:not([hidden])){grid-template-columns:minmax(0,1fr)}
+}
+</style>
+<script>
+(()=>{
+ const source=document.getElementById("vpn-source");
+ const form=source.form;
+ const format=form.elements.vpn_format;
+ const name=form.querySelector(".vpn-import-name");
+ const hint=form.querySelector("#vpn-import-hint");
+ const automaticHint=hint.textContent;
+ const confHint="Вставьте содержимое .conf с секциями [Interface] и [Peer].";
+ const modes={
+  wireguard:[confHint,"[Interface]"],
+  awg:[confHint,"[Interface]"],
+  openvpn:["Вставьте содержимое .ovpn со встроенными сертификатами и ключами.","client"],
+  json:["Вставьте JSON-объект соединения или список proxies.",'{ "type": "…", "server": "…" }'],
+  template:["Заполните параметры сервера в JSON для выбранного протокола.",'{ "server": "…" }'],
+ };
+ let previousTemplate="";
+
+ function updateName(){
+  const value=source.value.trimStart();
+  name.hidden=!["wireguard","awg","openvpn"].includes(format.value)&&
+   !value.startsWith("[Interface]")&&!value.startsWith("https://");
+ }
+
+ function updateFormat(){
+  const type=format.value.startsWith("json:")?format.value.slice(5):"";
+  const [message,placeholder]=modes[type?"template":format.value]||[automaticHint,"vless://…"];
+  hint.textContent=message;
+  source.placeholder=placeholder;
+  if(type&&(!source.value.trim()||source.value===previousTemplate)){
+   const node={name:"VPN",type,server:"vpn.example",port:443};
+   if(["vmess","vless"].includes(type))node.uuid="ЗАПОЛНИТЕ-UUID";
+   if(type==="vmess"){node.alterId=0;node.cipher="auto";}
+   if(["ss","ssr","trojan","hysteria","hysteria2","tuic","anytls","ssh","socks5","http"].includes(type))node.password="ЗАПОЛНИТЕ";
+   if(type==="ss")node.cipher="aes-128-gcm";
+   if(type==="wireguard"){node.ip="10.0.0.2";node["private-key"]="ЗАПОЛНИТЕ";node["public-key"]="ЗАПОЛНИТЕ";}
+   if(type==="openvpn"){node.proto="udp";node.ca="ВСТАВЬТЕ PEM CA";}
+   previousTemplate=JSON.stringify(node,null,2);
+   source.value=previousTemplate;
+  }
+  updateName();
+ }
+
+ format.addEventListener("change",updateFormat);
+ source.addEventListener("input",updateName);
+ updateFormat();
+})();
+</script>''')
+    return body.replace("<!--VPN_CLIENTS-->", "".join(clients)).replace("<!--VPN_FORMATS-->", formats)
