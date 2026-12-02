@@ -15,6 +15,7 @@ STRATEGIES = {
     "fallback": "Резервирование",
 }
 DEFAULT = {"name": "", "strategy": "round-robin", "failure": "REJECT", "members": []}
+FAILURE_LABELS = {"REJECT": "Блокировать", "DIRECT": "Напрямую (DIRECT)", "LOADBALANCE": "⇄ LOADBALANCE"}
 
 
 def labels(db=None):
@@ -46,12 +47,28 @@ def member_labels(db):
     return members
 
 
+def fallback_chain(groups, key, failure):
+    seen = {key}
+    chain = []
+    while failure not in FAILURE_LABELS:
+        if failure in seen:
+            raise ValueError("Цикл резервирования между балансировщиками.")
+        if failure not in groups:
+            raise ValueError("Резервный балансировщик не найден.")
+        chain.append(failure)
+        seen.add(failure)
+        failure = groups[failure].get("failure", "REJECT")
+    return chain, failure
+
+
 def policy_groups(db, channels):
     groups = []
     subscriptions = db.get("subscriptions", {})
     overrides = db.get("balance_overrides", {})
     pools = {}
+    primary = {}
     standalone = {node["proxy"]["name"] for node in db.get("nodes", []) if not node.get("stale")}
+    balancers = db.get("balancers", {})
 
     def group(name, strategy, members):
         options = {"name": name, "type": strategy if strategy in {"fallback", "url-test"} else "load-balance",
@@ -61,7 +78,7 @@ def policy_groups(db, channels):
             options["strategy"] = strategy
         groups.append(options)
 
-    for key, row in db.get("balancers", {}).items():
+    for key, row in balancers.items():
         members = []
         for item in row["members"]:
             kind, _, target = item.partition(":")
@@ -81,14 +98,19 @@ def policy_groups(db, channels):
                 if pools[target]:
                     members.append(pools[target])
         members = list(dict.fromkeys(members))
-        failure = row["failure"]
-        if not members:
+        if members:
+            primary[key] = key + "-POOL"
+            group(primary[key], row["strategy"], members)
+
+    for key, row in balancers.items():
+        chain, failure = fallback_chain(balancers, key, row.get("failure", "REJECT"))
+        candidates = [primary[member] for member in [key, *chain] if member in primary]
+        if not candidates:
             groups.append({"name": key, "type": "select", "proxies": [failure]})
             continue
-        inner = key + "-POOL"
-        group(inner, row["strategy"], members)
-        # Mihomo's fallback picks the first entry when every health check fails.
-        group(key, "fallback", ["REJECT", inner] if failure == "REJECT" else [inner, "DIRECT"])
+        # A failed health check of a nested wrapper would hide its terminal REJECT.
+        # Try the primary pools in order and apply the last balancer's policy once.
+        group(key, "fallback", [failure, *candidates] if failure == "REJECT" else [*candidates, failure])
     return groups
 
 
@@ -106,6 +128,8 @@ def change(data):
         if data.get("operation", [""])[0] == "delete":
             if not key:
                 raise ValueError("Балансировщик не найден.")
+            if any(row.get("failure") == key for row in groups.values()):
+                raise ValueError("Балансировщик выбран как резервный в другой группе.")
             refs, _ = manager.route_transfer([key])
             draft = load()
             if refs or draft.get("files") or draft.get("clients") or draft.get("routes"):
@@ -122,12 +146,13 @@ def change(data):
                     other != key and row["name"].casefold() == name.casefold() for other, row in groups.items()):
                 raise ValueError("Такое название уже используется.")
             known = set(member_labels(db)) | set(groups.get(key, {}).get("members", []))
-            if strategy not in STRATEGIES or failure not in {"REJECT", "DIRECT"} or len(members) > 128 or any(
+            if strategy not in STRATEGIES or len(members) > 128 or any(
                     member not in known for member in members):
                 raise ValueError("Проверьте стратегию и состав балансировщика.")
             if not key and len(groups) >= 32:
                 raise ValueError("Можно создать до 32 балансировщиков.")
             key = key or "BAL-" + uuid.uuid4().hex
+            fallback_chain(groups, key, failure)
             groups[key] = {"name": name, "strategy": strategy, "failure": failure, "members": members}
         if db != old:
             manager.put(manager.DB, db)
@@ -149,12 +174,19 @@ def render():
         return "".join(f'<option value="{escape(key)}"{" selected" if key == current else ""}>{escape(label)}</option>'
                        for key, label in values.items())
 
-    failure_labels = {"REJECT": "Блокировать", "DIRECT": "Напрямую (DIRECT)"}
+    groups = db.get("balancers", {})
     strategies = {key: _ui(label) for key, label in STRATEGIES.items()}
-    failures = {key: _ui(label) for key, label in failure_labels.items()}
+    failures = {**{key: _ui(label) for key, label in FAILURE_LABELS.items()}, **route_labels(db)}
     unavailable = _ui(" (недоступен)")
 
     def editor(key, row):
+        reserves = {}
+        for target, label in failures.items():
+            try:
+                fallback_chain(groups, key, target)
+            except ValueError:
+                continue
+            reserves[target] = label
         members = "".join(
             f'<li><span>{escape(labels_by_member.get(member, member + unavailable))}</span>'
             f'<input type="hidden" name="member" value="{escape(member)}">'
@@ -171,7 +203,7 @@ def render():
                 f'<input name="name" maxlength="64" value="{escape(row["name"])}" required></label>'
                 f'<label>{_ui("Стратегия")}<select name="strategy">{options(strategies, row["strategy"])}</select></label>'
                 f'<label class="balancer-failure">{_ui("Если все узлы недоступны")}<select name="failure">'
-                + options(failures, row["failure"])
+                + options(reserves, row.get("failure", "REJECT"))
                 + f'</select></label></div><h3>{_ui("Участники")}</h3><ol class="balancer-members">{members}</ol>'
                 + _ui('<div class="balancer-add-row"><select data-member aria-label="Участник"><option value="">Выберите соединение или подписку</option>')
                 + options(labels_by_member, "")
@@ -189,7 +221,8 @@ def render():
         name = escape(row["name"])
         count = len(row["members"])
         strategy = escape(strategies[row["strategy"]])
-        failure = escape(failures[row["failure"]])
+        target = row.get("failure", "REJECT")
+        failure = escape(failures.get(target, target + unavailable))
         members = "".join(f'<li>{escape(labels_by_member.get(item, item + unavailable))}</li>'
                           for item in row["members"])
         detail = f'<ol>{members}</ol>' if members else _ui('<span>Участников нет</span>')
@@ -205,7 +238,6 @@ def render():
                 f'</div></div></th></tr><tr id="balancer-members-{group}" hidden>'
                 f'<td colspan="4" class="balancer-expanded">{detail}</td></tr></tbody>')
 
-    groups = db.get("balancers", {})
     return ('<section class="routing-panel proxy-manager balancers">'
             + _ui('<div class="balancer-toolbar"><button type="button" data-balancer-open="new">Добавить балансировщик</button></div>'
                   '<div class="proxy-table-wrap"><table class="proxy-manager-table subscription-table" aria-label="Балансировщики">')
