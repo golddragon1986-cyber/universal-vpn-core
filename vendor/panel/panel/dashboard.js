@@ -235,7 +235,9 @@
         });
     }
     direction.addEventListener("change", render);
-    new ResizeObserver(render).observe(get("traffic"));
+    const chartSizeObserver = new ResizeObserver(render);
+    chartSizeObserver.observe(get("traffic"));
+    chartSizeObserver.observe(get("resources"));
     document.addEventListener("visibilitychange", () => {
         if (document.hidden) { clearTimeout(timer); controller?.abort(); }
         else update();

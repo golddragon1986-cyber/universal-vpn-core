@@ -25,22 +25,24 @@
     <p class="dashboard-status" id="dashboard-status" role="status">Загрузка данных…</p>
   </div>
   <aside class="dashboard-side">
-    <section class="panel dashboard-routing">
-      <form method="post" action="/action" id="dashboard-scenario-form">
-        <input type="hidden" name="action" value="quick_scenario">
-        <label for="dashboard-scenario">Сценарий</label>
-        <select class="route-select" id="dashboard-scenario" name="scenario">
-          <button type="button"><selectedcontent></selectedcontent></button>
-          <!--SCENARIOS-->
-        </select>
-      </form>
-      <!--HOME_ROUTING-->
-    </section>
-    <section class="panel">
-      <h2>Активные соединения</h2>
-      <output class="dashboard-output" id="dashboard-connections">—</output>
-      <small id="dashboard-connections-detail"></small>
-    </section>
+    <div class="dashboard-side-top">
+      <section class="panel dashboard-routing">
+        <form method="post" action="/action" id="dashboard-scenario-form">
+          <input type="hidden" name="action" value="quick_scenario">
+          <label for="dashboard-scenario">Сценарий</label>
+          <select class="route-select" id="dashboard-scenario" name="scenario">
+            <button type="button"><selectedcontent></selectedcontent></button>
+            <!--SCENARIOS-->
+          </select>
+        </form>
+        <!--HOME_ROUTING-->
+      </section>
+      <section class="panel">
+        <h2>Активные соединения</h2>
+        <output class="dashboard-output" id="dashboard-connections">—</output>
+        <small id="dashboard-connections-detail"></small>
+      </section>
+    </div>
     <section class="panel dashboard-subscriptions">
       <h2><a href="/?tab=vpn&amp;view=subscriptions">Подписки</a></h2>
       <p class="dashboard-caption" id="dashboard-subscription-status">Загрузка данных…</p>
