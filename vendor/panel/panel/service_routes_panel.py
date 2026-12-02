@@ -1088,7 +1088,7 @@ def render_services(params, targets=None):
 <input type="hidden" name="export_routeros" value="{value}">
 <button type="submit" class="rule-routeros-export" aria-pressed="{str(bool(on)).lower()}"
  title="{esc(title)}" aria-label="{esc(title)} · {esc(item["name"])}"{flags}>{label}</button></form>'''
-        target_form = ''.join(('<form method="post" class="service-route-form"><input type="hidden" name="action" value="service_set_target">\n<input type="hidden" name="index" value="', f'{i}', '"><input type="hidden" name="service_id" value="', f"{esc(item.get('id') or 'name:' + str(item.get('name', '')))}", _ui('">\n<select name="target" aria-label="Группа правила '), f"{esc(item.get('name', ''))}", '" onchange="this.form.requestSubmit()">', f'{selection}', '</select></form>'))
+        target_form = ''.join(('<form method="post" class="service-route-form"><input type="hidden" name="action" value="service_set_target">\n<input type="hidden" name="index" value="', f'{i}', '"><input type="hidden" name="service_id" value="', f"{esc(item.get('id') or 'name:' + str(item.get('name', '')))}", _ui('">\n<select class="route-select" name="target" aria-label="Группа правила '), f"{esc(item.get('name', ''))}", '" onchange="this.form.requestSubmit()"><button type="button"><selectedcontent></selectedcontent></button>', f'{selection}', '</select></form>'))
         count_label = "—" if item.get("geo_sets") and "geo_count" not in item else f"{total:,}".replace(",", "\u202f")
         enabled = bool(item.get("enabled", True))
         status_label = _ui('Включено') if enabled else _ui('Отключено')

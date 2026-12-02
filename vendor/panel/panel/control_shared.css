@@ -53,6 +53,24 @@ body .unified-main :where(input:not([type=hidden]):not([type=checkbox]):not([typ
  border:1px solid var(--ui-border);border-radius:8px;background:var(--ui-input);color:var(--ui-text);
 }
 body .unified-main :is(input,textarea)::placeholder{color:var(--ui-muted);opacity:1}
+body .unified-main select.route-select {
+ appearance:none;display:block;width:100%;height:40px;min-width:0;max-width:100%;margin:0;padding:0 32px 0 12px;
+ overflow:hidden;white-space:nowrap;text-overflow:ellipsis;
+ background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='m4 6 4 4 4-4' stroke='%23b3bfd3' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+ background-repeat:no-repeat;background-size:16px 16px;background-position:right 10px center;
+}
+.route-select:has(option.current-route:checked),.route-select option.current-route{color:var(--ui-success);font-weight:700}
+@supports (appearance:base-select){
+ body .unified-main select.route-select{appearance:base-select;display:flex;align-items:center}
+ .route-select::picker(select){appearance:base-select;max-width:min(440px,95vw)}
+ .route-select::picker-icon{display:none}
+ body .unified-main .route-select > button{
+  display:block;flex:1 1 0;min-width:0;min-height:0;padding:0;
+  background:transparent;border:0;color:inherit;font:inherit;text-align:start
+ }
+ .route-select selectedcontent{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ .route-select option{white-space:normal;overflow-wrap:anywhere}
+}
 body .unified-main input[type=checkbox],body .unified-main input[type=radio]{
  display:inline-block;width:18px;min-width:18px;height:18px;min-height:18px;padding:0;margin:0;vertical-align:middle;accent-color:var(--ui-primary);
 }

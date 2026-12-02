@@ -161,7 +161,7 @@ def render_routing_panel(view):
         services_enabled = False
         error = '<p class="routing-error">' + html.escape(_ui_message(e)) + '</p>'
 
-    select = '<select id="main_proxy" name="main_proxy"'
+    select = '<select class="route-select" id="main_proxy" name="main_proxy"'
     if view == "home":
         select += '><button type="button"><selectedcontent></selectedcontent></button>'
     else:
@@ -176,8 +176,7 @@ def render_routing_panel(view):
         '<input type="hidden" name="services_enabled" value="' + ('1' if services_enabled else '0') + '">'
     )
     if view == "home":
-        return ('<section class="panel routing-panel panel-routing">' + routing_form
-                + _ui('<label for="main_proxy">Основной маршрут</label>') + select + '</form>' + error + '</section>')
+        return routing_form + _ui('<label for="main_proxy">Основной маршрут</label>') + select + '</form>' + error
 
     if services_enabled:
         service_button = (

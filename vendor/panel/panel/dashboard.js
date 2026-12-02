@@ -135,6 +135,7 @@
         showFullLabel();
     }
     scenario.addEventListener("change", async () => {
+        if (document.documentElement.hasAttribute("data-panel-preview")) return;
         try {
             await window.configurationDraft.flush();
             scenarioForm.requestSubmit();

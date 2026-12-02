@@ -451,7 +451,7 @@ def render(message=""):
         name = escape(item["name"])
         rows.append(f'<tr><td title="{name}&#10;{escape(source)}"><strong>{name}</strong></td>'
                     f'<td title="{escape(kind)}">{type_label}</td><td>{size}</td>'
-                    f'<td>{escape(item.get("updated") or "—")}</td><td>{route_form}</td>'
+                    f'<td class="geodata-timestamp">{escape(item.get("updated") or "—")}</td><td>{route_form}</td>'
                     f'<td class="geodata-actions"><div class="geodata-action-grid">{actions}</div></td></tr>')
     status = f'<p class="msg" role="status">{escape(message)}</p>' if message else ""
     listing = (_ui('<table class="geodata-sources-table"><thead><tr><th>Название</th><th>Тип</th><th>Размер</th><th>Добавлен / обновлён</th><th>Маршрут загрузки</th><th>Управление</th></tr></thead><tbody>') + "".join(rows) + '</tbody></table>') if rows else _ui('<p>Источники ещё не добавлены.</p>')
@@ -476,6 +476,7 @@ def render(message=""):
             'body .unified-main .geodata-sources-table th:nth-child(2){width:66px}'
             'body .unified-main .geodata-sources-table th:nth-child(3){width:82px}'
             'body .unified-main .geodata-sources-table th:nth-child(4){width:152px}'
+            'body .unified-main .geodata-sources-table .geodata-timestamp{font-size:13px;font-variant-numeric:tabular-nums;white-space:normal;text-overflow:clip}'
             'body .unified-main .geodata-sources-table th:nth-child(5){width:166px}'
             'body .unified-main .geodata-sources-table th:last-child{width:264px}'
             'body .unified-main .geodata-route-form{margin:0}'

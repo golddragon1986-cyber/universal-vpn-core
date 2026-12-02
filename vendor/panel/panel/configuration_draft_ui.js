@@ -1,5 +1,6 @@
 (()=>{
 const initial=document.getElementById('configuration-state');
+const readOnly=document.documentElement.hasAttribute('data-panel-preview');
 let state=initial?JSON.parse(initial.textContent):{pending:false,revision:0};
 let chain=Promise.resolve(),timer=null,busy=false,applying=false,scenarioBusy=false,error='',orderBefore=null;
 const edits=new Map();
@@ -8,10 +9,10 @@ const isDraft=action=>['routing_save','dns_save','domain_dns','filter_save','cle
 function controls(){
  const apply=document.getElementById('configuration-apply'),cancel=document.getElementById('configuration-cancel'),message=document.getElementById('configuration-message');
  const bar=document.getElementById('configuration-bar');
- const pending=state.pending||edits.size>0;
+ const pending=!readOnly&&(state.pending||edits.size>0);
  if(apply)apply.disabled=applying||busy||scenarioBusy||!pending;
  if(cancel)cancel.disabled=applying||busy||scenarioBusy||!pending;
- if(bar)bar.hidden=!(pending||busy||applying||scenarioBusy||error);
+ if(bar)bar.hidden=readOnly||!(pending||busy||applying||scenarioBusy||error);
  if(message)message.textContent=error?window.uiText?.(error)||error:applying?'Применение конфигурации…':scenarioBusy?'Подготавливаем сценарий…':busy?'Сохранение черновика…':pending?'Есть неприменённые изменения':'';
 }
 async function post(path,data){
@@ -41,7 +42,7 @@ async function flush(){
  if(edits.size&&error)throw Error(error);
 }
 window.configurationDraft={
- set(key,payload){edits.set(key,new URLSearchParams(payload));error='';controls();clearTimeout(timer);timer=setTimeout(()=>flush().catch(()=>{}),300);},
+ set(key,payload){if(readOnly)return;edits.set(key,new URLSearchParams(payload));error='';controls();clearTimeout(timer);timer=setTimeout(()=>flush().catch(()=>{}),300);},
  flush,
  applyFailed(message){applying=false;error=message||'';controls();},
  preparingScenario(on){scenarioBusy=on;if(on)error='';controls();}
@@ -51,6 +52,7 @@ document.addEventListener('submit',async event=>{
  const data=new URLSearchParams(new FormData(form,event.submitter));
  if(!isDraft(data.get('action')))return;
  event.preventDefault();event.stopImmediatePropagation();
+ if(readOnly)return;
  const geodataImport=data.get('action')==='service_geodata_import';
  const wizardDomain=Boolean(form.closest('#quick-dns'));
  const button=geodataImport||wizardDomain?event.submitter:null;
