@@ -47,4 +47,46 @@ body .unified-main select:not(.chosen-route)[aria-label^="Маршрут"],body 
 let scheduled=false;const schedule=()=>{if(scheduled)return;scheduled=true;queueMicrotask(()=>{scheduled=false;refresh();});};
 new MutationObserver(schedule).observe(document.querySelector('main')||document.body,{childList:true,subtree:true});
 document.addEventListener('change',schedule);document.addEventListener('DOMContentLoaded',refresh);refresh();
+
+document.addEventListener('DOMContentLoaded',()=>{
+ const table=document.querySelector('.configured-services');
+ if(!table)return;
+ const status=document.createElement('span');
+ status.className='rule-copy-status';
+ status.setAttribute('role','status');
+ table.after(status);
+ let feedbackButton,timer;
+ table.addEventListener('click',async event=>{
+  const button=event.target.closest('.rule-name-copy');
+  if(!button)return;
+  const name=button.textContent;
+  let copied=false;
+  try{
+   if(navigator.clipboard){
+    await navigator.clipboard.writeText(name);
+    copied=true;
+   }else{
+    const field=document.createElement('textarea');
+    field.value=name;
+    field.readOnly=true;
+    field.style.cssText='position:fixed;inset:0 auto auto 0;opacity:0;pointer-events:none';
+    const focused=document.activeElement;
+    document.body.append(field);
+    try{
+     field.select();
+     copied=document.execCommand('copy');
+    }finally{
+     field.remove();
+     focused?.focus({preventScroll:true});
+    }
+   }
+  }catch(error){}
+  clearTimeout(timer);
+  if(feedbackButton)delete feedbackButton.dataset.copyState;
+  feedbackButton=button;
+  button.dataset.copyState=copied?'ok':'error';
+  status.textContent=copied?'Название скопировано.':'Не удалось скопировать название.';
+  timer=setTimeout(()=>{delete button.dataset.copyState;status.textContent='';},1600);
+ });
+});
 })();

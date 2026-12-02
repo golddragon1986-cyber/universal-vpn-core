@@ -408,6 +408,7 @@ def render(message=""):
         "updated": datetime.fromtimestamp(index_stat.st_mtime, timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if index_stat else "—",
     }
     rows = []
+    index_disabled = INDEX_DISABLED.exists()
     for sid, item in [("catalog-index", index), *entries().items()]:
         url = item.get("url") or ""
         geodat = item.get("kind") == "geodat" and not is_mrs_url(url)
@@ -415,8 +416,10 @@ def render(message=""):
         behavior = item.get("behavior")
         suffix = {"domain": ":domain", "ipcidr": ":ip"}.get(behavior, "")
         kind = ("GeoDAT" if geodat else "MRS") + suffix
+        type_label = {"domain": "Domain", "ipcidr": "IP"}.get(behavior, "—")
         if sid == "catalog-index":
-            kind = _ui("Индекс · отключён" if INDEX_DISABLED.exists() else "Индекс · включён")
+            type_label = "index"
+            kind = _ui("Индекс · отключён" if index_disabled else "Индекс · включён")
         size = ''.join((f"{item['size'] / 1024:.1f}", _ui(' КиБ'))) if item.get("file") else "—"
         def button(operation, label, attrs=""):
             queued = operation == "refresh"
@@ -436,8 +439,7 @@ def render(message=""):
         if item.get("file") and item.get('url'):
             actions += button("delete_file", _ui('Удалить файл'), _ui('onsubmit="return confirm(\'Удалить локальную копию базы?\')" '))
         if sid == "catalog-index":
-            disabled = INDEX_DISABLED.exists()
-            actions += button("enable" if disabled else "disable", _ui("Включить" if disabled else "Отключить"))
+            actions += button("enable" if index_disabled else "disable", _ui("Включить" if index_disabled else "Отключить"))
         else:
             actions += button("remove", _ui('Удалить'), _ui('onsubmit="return confirm(\'Удалить этот источник?\')" '))
         route_form = "—"
@@ -446,8 +448,9 @@ def render(message=""):
                           f'<input type="hidden" name="operation" value="set_route">'
                           f'<input type="hidden" name="id" value="{escape(sid)}">'
                           f'{route_select(item.get("route", "DIRECT"), item["name"], save=True)}</form>')
-        rows.append(f'<tr><td title="{escape(source)}"><strong>{escape(item["name"])}</strong></td>'
-                    f'<td>{kind}</td><td>{size}</td>'
+        name = escape(item["name"])
+        rows.append(f'<tr><td title="{name}&#10;{escape(source)}"><strong>{name}</strong></td>'
+                    f'<td title="{escape(kind)}">{type_label}</td><td>{size}</td>'
                     f'<td>{escape(item.get("updated") or "—")}</td><td>{route_form}</td>'
                     f'<td class="geodata-actions"><div class="geodata-action-grid">{actions}</div></td></tr>')
     status = f'<p class="msg" role="status">{escape(message)}</p>' if message else ""
@@ -469,19 +472,20 @@ def render(message=""):
             '.geodata-file:focus-within .geodata-file-button{outline:2px solid var(--ui-primary);outline-offset:2px}'
             '.geodata-file-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ui-muted)}'
             'body .unified-main .geodata-sources-table{width:100%;min-width:940px;table-layout:fixed}'
-            'body .unified-main .geodata-sources-table :is(th,td){padding:10px 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}'
-            'body .unified-main .geodata-sources-table th:nth-child(2){width:115px}'
+            'body .unified-main .geodata-sources-table :is(th,td){box-sizing:border-box;padding:10px 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}'
+            'body .unified-main .geodata-sources-table th:nth-child(2){width:66px}'
             'body .unified-main .geodata-sources-table th:nth-child(3){width:82px}'
             'body .unified-main .geodata-sources-table th:nth-child(4){width:152px}'
             'body .unified-main .geodata-sources-table th:nth-child(5){width:166px}'
-            'body .unified-main .geodata-sources-table th:last-child{width:316px}'
+            'body .unified-main .geodata-sources-table th:last-child{width:264px}'
             'body .unified-main .geodata-route-form{margin:0}'
             'body .unified-main :is(.geodata-form,.geodata-route-form) select{width:100%;min-width:0;margin:0}'
-            'body .unified-main .geodata-action-grid{display:grid;grid-template-columns:90px 112px 90px;gap:5px;align-items:center}'
+            'body .unified-main .geodata-action-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr) minmax(0,1fr);gap:3px;align-items:center}'
             'body .unified-main .geodata-action-grid form{display:block;margin:0;min-width:0}'
             'body .unified-main .geodata-action-grid :is(.geodata-action-download,.geodata-action-delete_file){grid-column:2}'
             'body .unified-main .geodata-action-grid :is(.geodata-action-enable,.geodata-action-disable,.geodata-action-remove){grid-column:3}'
-            'body .unified-main .geodata-action-grid button{box-sizing:border-box;width:100%;height:40px;margin:0;padding:8px 5px;white-space:nowrap;text-align:center}'
+            'body .unified-main .geodata-action-grid button{box-sizing:border-box;width:100%;height:40px;margin:0;padding:8px 4px;'
+            'font-size:13px;white-space:nowrap;text-align:center}'
             'body .unified-main .geodata-action-enable button{background:#16803c;border-color:#16803c;color:#fff;font-weight:700}'
             'body .unified-main .geodata-action-disable button{background:#c62828;border-color:#c62828;color:#fff;font-weight:700}'
             '@media(max-width:700px){.geodata-form,.geodata-form:has(select){grid-template-columns:minmax(0,1fr)}}</style>'

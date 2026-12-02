@@ -82,9 +82,11 @@ def metrics(active, total, domain_counts, read_services):
         rules = None
     rows = (("VPN", f"{active}/{total}"), ("Правила", format_count(rules)),
             ("Домены", format_count(domains)), ("Маршруты RouterOS / Внутренние", routes))
-    return '<section class="unified-metrics dashboard-metrics">' + ''.join(
-        f'<div class="unified-metric"><div>{text(label)}</div><strong>{value}</strong></div>' for label, value in rows
-    ) + '</section>'
+    cards = [f'<div class="unified-metric"><div>{text(label)}</div><strong>{value}</strong></div>'
+             for label, value in rows]
+    return ('<section class="unified-metrics dashboard-metrics">'
+            '<div class="dashboard-metrics-summary">' + ''.join(cards[:-1])
+            + '</div>' + cards[-1] + '</section>')
 
 
 DRAFT_BAR = '''

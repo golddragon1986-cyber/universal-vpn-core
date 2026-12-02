@@ -81,7 +81,8 @@ body .panel-draft-bar #configuration-apply { color: #fff; background: var(--ui-p
 .dashboard-routing .panel-routing { padding: 0; border: 0; box-shadow: none; margin: 12px 0 0; }
 body .dashboard-routing .panel-routing .routing-controls { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; }
 body .panel-content .dashboard .panel { min-width: 0; margin: 0; }
-.dashboard { display: grid; grid-template-columns: minmax(0, 2.4fr) minmax(200px, 1fr); gap: 12px; align-items: start; }
+body[data-page="home"] .panel-content { --dashboard-columns: minmax(0, 2.4fr) minmax(200px, 1fr); }
+.dashboard { display: grid; grid-template-columns: var(--dashboard-columns); gap: 12px; align-items: start; }
 .dashboard-charts, .dashboard-side { display: grid; gap: 12px; min-width: 0; }
 .dashboard .panel { padding: 12px; }
 .dashboard .panel h2 { font-size: 16px; margin: 0; }
@@ -117,13 +118,16 @@ body .unified-main .dashboard-routing select {
 .dashboard-chart text { fill: var(--ui-muted); font-size: 11px; }
 .dashboard-chart line { stroke: var(--ui-border); }
 .dashboard-chart path { fill: none; stroke-width: 2; }
-body .panel-content .dashboard-metrics { margin: 0 0 12px; }
+body[data-page="home"] .panel-content .dashboard-metrics { grid-template-columns: var(--dashboard-columns); margin: 0 0 12px; }
+.dashboard-metrics-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 body .panel-content .dashboard-metrics .unified-metric { padding: 9px 12px; box-shadow: none; }
 body .panel-content .dashboard-metrics .unified-metric strong { font-size: 19px; margin-top: 1px; }
 body .panel-content .proxy-table-wrap { overflow-x: auto; }
 @media (max-width: 850px) {
   .dashboard { grid-template-columns: minmax(0, 1fr); }
   .dashboard-side { grid-row: 1; grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); }
+  body[data-page="home"] .panel-content .dashboard-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .dashboard-metrics-summary { display: contents; }
 }
 @media (max-width: 700px) {
   .panel-shell { grid-template: auto auto 1fr / minmax(0, 1fr); grid-template-areas: "top" "nav" "content"; }
@@ -134,7 +138,7 @@ body .panel-content .proxy-table-wrap { overflow-x: auto; }
   .panel-shell > .panel-nav.panel-nav-open { display: block; }
   .panel-nav-toggle { display: inline-flex; }
   body .panel-shell > .panel-content { padding-inline: 9px; }
-  body .panel-content .dashboard-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  body[data-page="home"] .panel-content .dashboard-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .panel-toolbar .unified-health-group, .panel-toolbar .config-queue-contents {
     position: fixed; inset-block-start: calc(var(--panel-header-height) + 6px); inset-inline-end: 10px;
   }
