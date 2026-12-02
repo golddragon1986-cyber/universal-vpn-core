@@ -43,7 +43,7 @@ const box=document.getElementById("config-queue"),title=document.getElementById(
 const queueCount=box.querySelector(".queue-count");
 const ACTIVE_POLL_MS=1500,IDLE_POLL_MS=30000;
 let wasPending=false,requests=0,reloading=false,polling=false;
-let pollTimer,pollAgain=false,queuePending=false;
+let pollTimer,pollAgain=false,queuePending=0;
 const inlineRouteJobs=new Map();
 const maintenanceJobs=new Map();
 const scenarioJobs=new Map();
@@ -60,10 +60,44 @@ function renderComponentLocks(){
 }
 const more=document.getElementById("config-queue-more"),jobs=new Map();
 let cursor=null,latest=0,total=0,lastRender="";
+const reviewedFailuresKey="mihomo-queue-reviewed-failures";
+const reviewedFailures=new Set();
+const failureKey=job=>`${job.id}:${job.finished??job.updated}`;
+let recentFailures=[];
+function readReviewedFailures(){
+ try{
+  const saved=JSON.parse(localStorage.getItem(reviewedFailuresKey)||"[]");
+  if(Array.isArray(saved))for(const key of saved)reviewedFailures.add(key);
+ }catch(e){}
+}
+function reviewFailures(){
+ if(!box.open||document.hidden)return;
+ readReviewedFailures();
+ const unread=recentFailures.filter(key=>!reviewedFailures.has(key));
+ if(!unread.length)return;
+ for(const key of unread)reviewedFailures.add(key);
+ // The status API exposes at most 30 recent jobs.
+ while(reviewedFailures.size>60)reviewedFailures.delete(reviewedFailures.values().next().value);
+ try{localStorage.setItem(reviewedFailuresKey,JSON.stringify([...reviewedFailures]));}catch(e){}
+}
+function renderQueueCount(){
+ const unread=recentFailures.some(key=>!reviewedFailures.has(key));
+ queueCount.hidden=!queuePending&&!unread;
+ queueCount.textContent=queuePending?String(queuePending):unread?"!":"";
+ box.toggleAttribute("data-failed",unread);
+}
+readReviewedFailures();
+window.addEventListener("storage",event=>{
+ if(event.key!==reviewedFailuresKey)return;
+ readReviewedFailures();renderQueueCount();
+});
 const dateFormat=new Intl.DateTimeFormat("ru-RU",{timeZone:"Europe/Moscow",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit"});
 const seconds=new Intl.NumberFormat("ru-RU",{maximumFractionDigits:1,minimumFractionDigits:1});
 try{box.open=sessionStorage.getItem("mihomo-queue-expanded")==="1";}catch(e){}
-box.addEventListener("toggle",()=>{try{sessionStorage.setItem("mihomo-queue-expanded",box.open?"1":"0");}catch(e){}});
+box.addEventListener("toggle",()=>{
+ if(box.open){reviewFailures();renderQueueCount();}
+ try{sessionStorage.setItem("mihomo-queue-expanded",box.open?"1":"0");}catch(e){}
+});
 function mergeRecent(data){
  total=data.total;
  const rows=data.jobs;
@@ -341,7 +375,7 @@ async function poll(){
  try{
   const r=await fetch("/api/actions/status",{cache:"no-store"});if(!r.ok)return;
   const data=await r.json(),pending=data.queued+data.running;
-  queuePending=pending>0;
+  queuePending=pending;
   for(const job of data.jobs){
    const form=scenarioJobs.get(job.id);
    if(!form||job.status!=="failed")continue;
@@ -411,16 +445,15 @@ async function poll(){
   activeComponents=new Set(data.active_components||[]);
   for(const component of acknowledged)submittedComponents.delete(component);
   renderComponentLocks();
-  const failed=data.jobs.filter(j=>j.status==="failed");
-  queueCount.hidden=!pending&&!failed.length;
-  queueCount.textContent=pending?String(pending):"!";
-  box.toggleAttribute("data-failed",Boolean(failed.length));
+  recentFailures=data.jobs.filter(job=>job.status==="failed").map(failureKey);
+  const failureStatus="Некоторые действия завершились с ошибкой.";
   if(pending){box.hidden=false;title.textContent="Применяется: "+data.running+". В очереди: "+data.queued+".";refresh.hidden=true;}
-  else if(wasPending){box.hidden=false;title.textContent=failed.length?"Очередь завершена. Есть ошибки — откройте список действий.":"Все изменения применены.";refresh.hidden=false;
+  else if(wasPending){box.hidden=false;title.textContent=recentFailures.length?failureStatus:"Все изменения применены.";refresh.hidden=false;
    if(!requests&&!inlineRouteJobs.size&&!maintenanceJobs.size){wasPending=false;try{sessionStorage.removeItem("mihomo-actions-pending");}catch(e){}}}
-  else if(failed.length){box.hidden=false;title.textContent="Некоторые действия не выполнены — откройте список.";refresh.hidden=true;}
+  else if(recentFailures.length){box.hidden=false;title.textContent=failureStatus;refresh.hidden=true;}
   else{box.hidden=false;title.textContent="Очередь пуста";refresh.hidden=true;}
   mergeRecent(data);
+  reviewFailures();renderQueueCount();
  }catch(error){if(wasPending){box.hidden=false;title.textContent="Ожидаем связь с панелью. Принятые действия сохранены в очереди.";}}
  finally{
   polling=false;
