@@ -118,9 +118,10 @@
             name.title = name.textContent = subscription.name;
             const values = document.createElement("dl");
             const [expiry, expiryDate] = subscriptionExpiry(subscription.expires, now);
+            const used = subscriptionBytes(subscription.used);
+            const remaining = subscription.unlimited ? "без лимита" : subscriptionBytes(subscription.remaining);
             for (const [label, value, title] of [
-                ["Трафик", subscriptionBytes(subscription.used)],
-                ["Осталось", subscription.unlimited ? "Без лимита трафика" : subscriptionBytes(subscription.remaining)],
+                ["Истрачено / осталось", used + " / " + remaining],
                 ["До окончания", expiry, expiryDate],
             ]) {
                 const term = document.createElement("dt"), detail = document.createElement("dd");

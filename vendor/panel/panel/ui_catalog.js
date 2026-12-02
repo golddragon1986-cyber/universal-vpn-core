@@ -1583,6 +1583,7 @@ window.uiCatalog = {
   "Нет активных VPN": "No active VPN connections",
   "Трафик по каналам": "Traffic by channel",
   "Нет подписок": "No subscriptions",
+  "Истрачено / осталось": "Used / remaining",
   "До окончания": "Time left",
   "Срок истёк": "Expired",
   "Канал": "Channel",

@@ -81,7 +81,9 @@ body .panel-draft-bar #configuration-apply { color: #fff; background: var(--ui-p
 .panel-content #service-editor { scroll-margin-block-start: calc(var(--panel-header-height) + 12px); }
 .dashboard-routing { display: grid; gap: 12px; }
 .dashboard-routing form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin: 0; }
-body .unified-main .dashboard-routing form > label { margin: 0; font-size: 15px; font-weight: 700; }
+body .unified-main :is(.dashboard-routing form > label, .dashboard-subscriptions h2) {
+  margin: 0; color: var(--ui-text); font-size: 15px; font-weight: 700; line-height: 1.5;
+}
 body .panel-content .dashboard .panel { min-width: 0; margin: 0; }
 body[data-page="home"] .panel-content { --dashboard-columns: minmax(0, 2.4fr) minmax(200px, 1fr); }
 .dashboard { display: grid; grid-template-columns: var(--dashboard-columns); gap: 12px; align-items: start; }
@@ -93,15 +95,7 @@ body[data-page="home"] .panel-content { --dashboard-columns: minmax(0, 2.4fr) mi
 .dashboard-controls select { flex: 1 1 125px; min-width: 0; max-width: 100%; }
 .dashboard-output { display: block; font-size: 27px; font-variant-numeric: tabular-nums; }
 .dashboard-caption, .dashboard-status { color: var(--ui-muted); font-size: 12px; }
-.dashboard-subscriptions h2 a {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  color: inherit; text-decoration: none;
-}
-.dashboard-subscriptions h2 a::after {
-  content: ""; width: 7px; height: 7px; flex: none; margin-inline-end: 3px;
-  border: solid var(--ui-muted); border-width: 0 2px 2px 0; transform: rotate(-45deg);
-}
-.dashboard-subscriptions h2 a:is(:hover, :focus-visible) { text-decoration: underline; text-underline-offset: 3px; }
+.dashboard-subscriptions h2 a { color: inherit; text-decoration: none; }
 .dashboard-subscriptions ul:not([hidden]) { display: grid; gap: 8px; list-style: none; padding: 0; margin: 10px 0 0; }
 .dashboard-subscriptions li {
   min-width: 0; padding: 10px; border: 1px solid var(--ui-border); border-radius: 8px;
