@@ -101,6 +101,7 @@ body[data-page="home"] .panel-content { --dashboard-columns: minmax(0, 2.4fr) mi
   min-width: 0; padding: 10px; border: 1px solid var(--ui-border); border-radius: 8px;
   background: var(--ui-surface-alt);
 }
+.dashboard-subscriptions .subscription-off-page { visibility: hidden; }
 .dashboard-subscriptions li > strong {
   display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
   font-size: 16px; line-height: 22px; color: var(--ui-text);

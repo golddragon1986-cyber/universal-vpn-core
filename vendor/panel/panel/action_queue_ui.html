@@ -154,7 +154,12 @@ more.addEventListener("click",async()=>{
 try{wasPending=sessionStorage.getItem("mihomo-actions-pending")==="1";}catch(e){}
 const viewRefreshJobs=new Set();
 const deleteJobs=new Map();
-const quickVpnJobs=new Map();
+const inlineVpnJobs=new Map();
+let subscriptionAddPending=false;
+function renderSubscriptionAddLock(){
+ const button=document.querySelector('.vpn-subscription-add button[type="submit"]');
+ if(button)button.disabled=subscriptionAddPending||button.form.dataset.queueSending==="1"||button.form.dataset.inlineBusy==="1";
+}
 function quickVpnStatus(form,message,error=false){
  const panel=form.closest("#quick-vpn");
  const action=form.elements.namedItem("action")?.value;
@@ -314,15 +319,19 @@ document.addEventListener("submit",async event=>{
   form.closest("dialog")?.close();
   return;
  }
- const component=data.get('action')==='component_change'?data.get('component'):null;
+ const action=data.get("action");
+ const subscriptionAdd=action==="subscription_add";
+ if(subscriptionAdd&&subscriptionAddPending){event.preventDefault();return;}
+ const component=action==='component_change'?data.get('component'):null;
  if(component&&componentBusy(component)){event.preventDefault();return;}
  event.preventDefault();form.dataset.queueSending="1";requests++;
  if(component){sendingComponents.add(component);renderComponentLocks();}
- const button=event.submitter;if(button)button.disabled=true;
- const action=data.get("action");
+ const button=event.submitter||(subscriptionAdd?form.querySelector('button[type="submit"]'):null);
+ if(button)button.disabled=true;
  const scenario=action==="quick_scenario"&&form.id==="dashboard-scenario-form";
  if(scenario){form.inert=true;window.configurationDraft?.preparingScenario(true);}
- const quickWait=form.closest("#quick-vpn") && ["subscription_add","subscription_delete","vpn_edit","subscription_edit","proxy_enable_selected","proxy_balance"].includes(action);
+ const quickWait=Boolean(form.closest("#quick-vpn")) && ["subscription_add","subscription_delete","vpn_edit","subscription_edit","proxy_enable_selected","proxy_balance"].includes(action);
+ const waitForCompletion=quickWait||subscriptionAdd;
  if(quickWait){
   const message=action==="subscription_add"?"Загружаем серверы подписки…":
    action==="subscription_delete"?"Удаляем подписку…":"Применяем изменения…";
@@ -334,9 +343,9 @@ document.addEventListener("submit",async event=>{
   if(scenario)scenarioJobs.set(result.job_id,form);
   if(editorValues.has(form))editorJobs.set(result.job_id,{form,baseline});
   const dialog=form.closest("dialog");
-  if(quickWait){
+  if(waitForCompletion){
    form.dataset.inlineBusy="1";
-   quickVpnJobs.set(result.job_id,{form,button,dialog,action});
+   inlineVpnJobs.set(result.job_id,{form,button,dialog,action,quickWait});
   }else if(dialog?.open)dialog.close();
   if(["subscription_delete","proxy_delete","proxy_delete_selected"].includes(data.get("action")))deleteJobs.set(result.job_id,data);
   if(["subscription_add","subscription_refresh","subscription_info_refresh","subscription_delete","subscription_automation","subscription_edit"].includes(data.get("action")))viewRefreshJobs.add(result.job_id);
@@ -350,12 +359,12 @@ document.addEventListener("submit",async event=>{
   if(["proxy_balance","proxy_enable_selected","proxy_delete","proxy_delete_selected"].includes(data.get("action"))&&!form.closest("#quick-vpn"))vpnHeaderJobs.add(result.job_id);
   if(component)submittedComponents.add(component);
   if(new URLSearchParams(new FormData(form)).toString()===baseline)delete form.dataset.queueDirty;
-  if(!quickWait)optimistic(form,data);
+  if(!waitForCompletion)optimistic(form,data);
   queued();
  }catch(error){box.hidden=false;title.textContent="Действие не принято: "+error.message;if(quickWait)quickVpnStatus(form,error.message,true);if(data.get("action")==="configuration_apply"||scenario)window.configurationDraft?.applyFailed(error.message);
   if(scenario){restoreScenario(form);window.configurationDraft?.preparingScenario(false);}
  }
- finally{delete form.dataset.queueSending;requests--;if(button)button.disabled=form.dataset.inlineBusy==="1";if(data.get("action")==="route_apply"&&!form.dataset.inlineBusy)window.routeDraftBusy?.(false);if(component){sendingComponents.delete(component);renderComponentLocks();}poll();}
+ finally{delete form.dataset.queueSending;requests--;if(button)button.disabled=form.dataset.inlineBusy==="1";if(subscriptionAdd)renderSubscriptionAddLock();if(data.get("action")==="route_apply"&&!form.dataset.inlineBusy)window.routeDraftBusy?.(false);if(component){sendingComponents.delete(component);renderComponentLocks();}poll();}
 });
 function restoreScenario(form){
  form.inert=false;
@@ -382,11 +391,12 @@ async function poll(){
    scenarioJobs.delete(job.id);restoreScenario(form);window.configurationDraft?.preparingScenario(false);
   }
   for(const job of data.jobs){
-   const waiting=quickVpnJobs.get(job.id);
+   const waiting=inlineVpnJobs.get(job.id);
    if(!waiting||!["done","failed"].includes(job.status))continue;
-   quickVpnJobs.delete(job.id);
+   inlineVpnJobs.delete(job.id);
    delete waiting.form.dataset.inlineBusy;
    if(waiting.button)waiting.button.disabled=false;
+   if(!waiting.quickWait)continue;
    if(job.status==="done"){
     if(waiting.action==="subscription_add")expandNewSubscriptions=true;
     if(waiting.dialog?.open)waiting.dialog.close();
@@ -396,6 +406,8 @@ async function poll(){
     quickVpnStatus(waiting.form,job.message||"Действие не выполнено",true);
    }
   }
+  subscriptionAddPending=data.jobs.some(job=>job.label==="Добавление VPN-подписки"&&["queued","running"].includes(job.status));
+  renderSubscriptionAddLock();
   for(const job of data.jobs){
    const editor=editorJobs.get(job.id);
    if(!editor||!["done","failed"].includes(job.status))continue;
@@ -427,7 +439,7 @@ async function poll(){
      offerRouteTransfer(job.message,deletion);
     }
    }
-   if(!requests && !quickVpnJobs.size && data.jobs.some(job=>viewRefreshJobs.has(job.id) && job.status==="done")){
+   if(!requests && !inlineVpnJobs.size && data.jobs.some(job=>viewRefreshJobs.has(job.id) && job.status==="done")){
    reloadView();return;
   }
   for(const job of data.jobs)if(job.status==="failed" && viewRefreshJobs.delete(job.id)){

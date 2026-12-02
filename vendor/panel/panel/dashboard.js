@@ -93,7 +93,7 @@
     }
 
     function subscriptionExpiry(expires, now) {
-        if (expires === 0) return ["Без срока действия", ""];
+        if (expires === 0) return ["∞", "Без срока действия"];
         const date = new Date(expires * 1000);
         if (!Number.isFinite(expires) || !Number.isFinite(date.getTime())) return ["—", ""];
         const title = expiryLabel.format(date);
@@ -123,14 +123,17 @@
             return;
         }
         const start = subscriptionPage * subscriptionsPerPage;
-        const items = subscriptions.slice(start, start + subscriptionsPerPage).map(subscription => {
+        const items = subscriptions.map((subscription, index) => {
             const item = document.createElement("li");
+            // Cards on other pages still size their grid rows at the current width.
+            item.style.gridArea = (index % subscriptionsPerPage + 1) + " / 1";
+            item.classList.toggle("subscription-off-page", index < start || index >= start + subscriptionsPerPage);
             const name = document.createElement("strong");
             name.title = name.textContent = subscription.name;
             const values = document.createElement("dl");
             const [expiry, expiryDate] = subscriptionExpiry(subscription.expires, now);
             const used = subscriptionBytes(subscription.used);
-            const remaining = subscription.unlimited ? "без лимита" : subscriptionBytes(subscription.remaining);
+            const remaining = subscription.unlimited ? "∞" : subscriptionBytes(subscription.remaining);
             for (const [label, value, title] of [
                 ["Трафик", used + " / " + remaining, "Потрачено / осталось"],
                 ["До окончания", expiry, expiryDate],
