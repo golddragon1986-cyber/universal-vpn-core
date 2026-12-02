@@ -21,6 +21,7 @@ from service_routes_panel import render_services, handle_action, route_targets, 
 from routing_panel import render_routing_panel, handle_routing_action, restore_routing_settings
 
 BASE = "/etc/mihomo/rules"
+ASSETS = Path(__file__).resolve().parent
 QUICK_SETUP_PENDING = Path(BASE) / ".quick-setup-pending"
 SOURCE = os.path.join(BASE, "ru-blocked-source.txt")
 SOURCE_NAME = os.path.splitext(os.path.basename(SOURCE))[0]
@@ -629,7 +630,7 @@ setInterval(refreshProxyHealth, 120000);
 """
 
     queue_status = '<span id="config-queue-title" role="status" aria-live="polite">Очередь пуста</span>'
-    queue_html = _ui(Path(BASE, "action_queue_ui.html").read_text(encoding="utf-8")
+    queue_html = _ui((ASSETS / "action_queue_ui.html").read_text(encoding="utf-8")
                      .replace("<!--QUEUE_SUMMARY_STATUS-->", "" if sidebar else queue_status)
                      .replace("<!--QUEUE_PANEL_STATUS-->", queue_status if sidebar else ""))
     if active_tab == "quick-setup":
@@ -694,9 +695,9 @@ setInterval(refreshProxyHealth, 120000);
     if active_tab != "proxies":
         page = re.sub(r"(<table\b[^>]*>.*?</table>)", lambda match: '<div class="ui-table-scroll">' + match.group(0) + '</div>', page, flags=re.S|re.I)
     page = re.sub(r"<body\b([^>]*)>", lambda match: '<body' + match.group(1) + ' data-page="' + html.escape(active_tab, quote=True) + '">', page, count=1, flags=re.I)
-    common_css = Path(BASE, "control_shared.css").read_text(encoding="utf-8")
+    common_css = (ASSETS / "control_shared.css").read_text(encoding="utf-8")
     if sidebar:
-        page = page.replace('</body>', '<style>' + Path(BASE, "panel_layout.css").read_text(encoding="utf-8") + '</style></body>', 1)
+        page = page.replace('</body>', '<style>' + (ASSETS / "panel_layout.css").read_text(encoding="utf-8") + '</style></body>', 1)
     if embedded:
         common_css += """
 body:has(.wizard-embedded),body .unified-main.wizard-embedded{width:100%;min-width:0;margin:0;padding:0}
@@ -812,7 +813,7 @@ class Handler(BaseHTTPRequestHandler):
         body = body.replace('<head>', '<head>' + init, 1) if '<head>' in body else init + body
         from configuration_draft import status as draft_status
         seed=json.dumps(draft_status()).replace("<","\\u003c")
-        script="<script id=configuration-state type=application/json>"+seed+"</script><script>"+_ui(Path(BASE,"configuration_draft_ui.js").read_text(encoding="utf-8"))+"</script>"
+        script="<script id=configuration-state type=application/json>"+seed+"</script><script>"+_ui((ASSETS/"configuration_draft_ui.js").read_text(encoding="utf-8"))+"</script>"
         body=body.replace("</head>",script+"</head>",1) if "</head>" in body else script+body
         data = body.encode("utf-8")
         self.send_response(status)
