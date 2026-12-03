@@ -1302,6 +1302,21 @@ class Handler(BaseHTTPRequestHandler):
             return
         from ui_i18n import select_language
         select_language('ui_language=ru')
+        if self.path.partition("?")[0] == "/api/scenarios/geodata/check":
+            from http.client import HTTPException
+            from scenario_panel import check_source
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 4096:
+                    self.close_connection = True
+                    raise ValueError("Недопустимый размер запроса")
+                data = parse_qs(self.rfile.read(length).decode("utf-8"))
+                self.send_json({"ok": True, "size": check_source(data)})
+            except ValueError as error:
+                self.send_json({"ok": False, "message": str(error)}, 400)
+            except (OSError, RuntimeError, HTTPException, subprocess.SubprocessError):
+                self.send_json({"ok": False, "message": "Источник недоступен по выбранному маршруту."}, 503)
+            return
         if self.path.partition("?")[0] == "/api/components/versions":
             try:
                 self.send_json({"job_id": QUEUE.submit_catalog_check()}, 202)

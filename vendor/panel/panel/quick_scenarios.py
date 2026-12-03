@@ -65,11 +65,38 @@ def sources_for(scenario, sources, items):
     return preset_sources(scenario, sources) | refs
 
 
-def pending_exception_rules(scenario, items):
+def pending_exception_rules(scenario, items, sources, settings):
     prepared = {row.get("scenario_rule", row["name"].casefold()) for row in items
                 if scenario_owner(row) == scenario and not row.get("scenario_custom")}
-    return [(name, EXCEPTION_TARGET) for name, *_ in EXCEPTION_SOURCES.get(scenario, ())
-            if name not in prepared]
+    ids = {source.get("url"): sid for sid, source in sources.items() if source.get("url")}
+    return [
+        {"id": "preset:" + name, "name": name, "target": EXCEPTION_TARGET, "enabled": True,
+         "quick_scenario": scenario, "scenario_rule": name, "routeros_export": False, "scenario_deferred": True,
+         "geo_sources": [{"id": ids.get(url, "preset-source:" + name), "category": category,
+                          "file_based": True, "whole_file": category == "*"}]}
+        for name, url, _, category in EXCEPTION_SOURCES.get(scenario, ())
+        if name not in prepared and name not in profile(settings, scenario).get("removed_rules", ())
+    ]
+
+
+def scenario_sources(scenario, sources):
+    """Include the preset's source definitions before their first registration."""
+    known_urls = {source.get("url") for source in sources.values()}
+    return {
+        **sources,
+        **{"preset-source:" + name: {"name": name, "url": url, "behavior": behavior, "route": "SELECTOR",
+                                     "kind": "mrs" if url.endswith(".mrs") else "geodat"}
+           for name, url, behavior, _ in EXCEPTION_SOURCES.get(scenario, ()) if url not in known_urls},
+    }
+
+
+def source_override(geodata, sid, sources, scenario):
+    overrides = geodata.get("sources", {})
+    if route := overrides.get(sid):
+        return route
+    url = sources.get(sid, {}).get("url")
+    return next((overrides.get("preset-source:" + name) for name, source_url, *_ in EXCEPTION_SOURCES.get(scenario, ())
+                 if source_url == url), None)
 
 
 def download_route(sid, sources, scenario=None):
@@ -81,7 +108,7 @@ def download_route(sid, sources, scenario=None):
     scenario = scenario or settings.get("quick_scenario") or "custom"
     geodata = profile(settings, scenario).get("geodata", {})
     default = "SELECTOR" if scenario in VPN_EXCEPTIONS and sid in preset_sources(scenario, sources) else None
-    override = geodata.get("sources", {}).get(sid) or geodata.get("route")
+    override = source_override(geodata, sid, sources, scenario) or geodata.get("route")
     if override and (scoped or sid in sources_for(scenario, sources, read_services())):
         return override
     return default
@@ -182,17 +209,31 @@ def prepare_geo_rules(selected, report, *, preset, node_dns=None):
     import geodata_panel as geo
     import service_routes_panel as service
     from geodata_service_files import provider_file, remove_providers
+    from routing_panel import read_settings
 
     items = service.read_services()
     owned = {row.get("scenario_rule", row["name"].casefold()): row
              for row in items if scenario_owner(row) == preset and not row.get("scenario_custom")}
     changed = False
     created, obsolete = [], []
+    registered = {"preset-source:" + name: sid for name, sid, *_ in selected}
+    removed = profile(read_settings(), preset).get("removed_rules", ())
     try:
         for name, sid, category, target, behavior in selected:
+            if name in removed:
+                continue
             def step(message):
                 report(f"{name} · {message}")
             item = owned.get(name)
+            if item is not None and item.get("scenario_deferred"):
+                refs = [{**ref, "id": registered.get(ref["id"], ref["id"])} for ref in service.geo_sources(item)]
+                service.append_geo_sources(item, refs, step, created, replace=True, node_dns=node_dns)
+                item.pop("scenario_deferred")
+                item["scenario_geo_configured"] = True
+                changed = True
+                continue
+            if item is not None and item.get("scenario_geo_configured"):
+                continue
             source = geo.entries()[sid]
             local_file = source.get("file")
             if not local_file or not usable_file(geo.ROOT / local_file):

@@ -5,6 +5,7 @@ import io
 import ipaddress
 import itertools
 import os
+import re
 import socket
 import ssl
 import tempfile
@@ -119,6 +120,41 @@ def _https_request(url, method, headers, connect):
     except (OSError, http.client.HTTPException):
         conn.close()
         raise
+
+
+def probe_size(url, connect):
+    """Return the size when advertised, checking headers without downloading the file."""
+    for method in ("HEAD", "GET"):
+        headers = {"User-Agent": "UvpnC/GeoDAT", "Accept-Encoding": "identity"}
+        if method == "GET":
+            headers["Range"] = "bytes=0-0"
+        for _ in range(6):
+            conn, response = _https_request(url, method, headers, connect)
+            try:
+                location = response.getheader("Location")
+                if response.status in (301, 302, 303, 307, 308) and location:
+                    url = urljoin(url, location)
+                    continue
+                if response.status == 206:
+                    content_range = re.fullmatch(r"bytes 0-0/([1-9][0-9]{0,19})", response.getheader("Content-Range", ""))
+                    if content_range:
+                        return int(content_range[1])
+                    return None
+                if response.status == 200:
+                    size = response.getheader("Content-Length", "")
+                    if size.isascii() and size.isdecimal() and len(size) <= 20:
+                        return int(size)
+                    if method == "GET":
+                        return None
+                    break
+                if method == "HEAD" and response.status in (403, 405, 501):
+                    break
+                raise ValueError(f"Источник вернул HTTP {response.status}.")
+            finally:
+                response.close()
+                conn.close()
+        else:
+            raise ValueError("Слишком много перенаправлений.")
 
 
 def _range_metadata(url, connect):

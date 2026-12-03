@@ -65,8 +65,9 @@ document.addEventListener('submit',async event=>{
  if(readOnly)return;
  const ruleSave=['service_save','service_geodata_import'].includes(data.get('action'));
  const ruleEditor=form.closest('.rule-editor-dialog');
+ const scenarioRules=form.closest('#scenario-rule-results');
  const wizardDomain=Boolean(form.closest('#quick-dns'));
- const button=ruleSave||wizardDomain?event.submitter:null;
+ const button=ruleSave||wizardDomain||scenarioRules?event.submitter:null;
  let status;
  if(ruleSave||wizardDomain){
   if(form.dataset.saving==='1')return;
@@ -82,6 +83,11 @@ document.addEventListener('submit',async event=>{
   }
   status.textContent='Сохранение черновика…';
  }
+ if(scenarioRules){
+  if(scenarioRules.getAttribute('aria-busy')==='true')return;
+  scenarioRules.setAttribute('aria-busy','true');
+  if(button)button.disabled=true;
+ }
  error='';
  try{
   await flush();await stage(data);
@@ -90,6 +96,10 @@ document.addEventListener('submit',async event=>{
    document.dispatchEvent(new Event('wizard-domains-staged'));
   }else if(ruleEditor?.dataset.returnUrl)location.replace(ruleEditor.dataset.returnUrl);
   else if(ruleEditor)ruleEditor.close('saved');
+  else if(scenarioRules&&window.refreshScenarioRules){
+   try{await window.refreshScenarioRules(scenarioRules,data.get('action')==='service_delete');}
+   catch{location.reload();}
+  }
   else location.reload();
  }
  catch(e){
@@ -97,6 +107,7 @@ document.addEventListener('submit',async event=>{
   controls();
  }finally{
   if(ruleSave||wizardDomain)delete form.dataset.saving;
+  if(scenarioRules)scenarioRules.removeAttribute('aria-busy');
   if(button)button.disabled=false;
  }
 });

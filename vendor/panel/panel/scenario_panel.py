@@ -1,10 +1,12 @@
 """List and edit the existing presets in the common configuration draft."""
 import json
+import secrets
 from html import escape
 from urllib.parse import urlencode
 
 from quick_scenarios import (
-    VPN_EXCEPTIONS, fallback_target, pending_exception_rules, profile, scenario_id, scenario_owner, service_rows, sources_for,
+    VPN_EXCEPTIONS, fallback_target, pending_exception_rules, profile, scenario_id, scenario_owner, scenario_sources,
+    service_rows, source_override, sources_for,
 )
 from ui_i18n import text
 
@@ -75,6 +77,9 @@ def save(action, data):
         else:
             values["name"] = name
         fallback = data.get("fallback", [""])[0]
+        baseline = fallback_target({**settings, "scenario_profiles": {}}, key)
+        if fallback == baseline and values.get("fallback") != fallback:
+            fallback = ""
         if fallback:
             if fallback not in fallback_routes():
                 raise ValueError("Недопустимая группа маршрутизации")
@@ -82,7 +87,7 @@ def save(action, data):
         else:
             values.pop("fallback", None)
         default = data.get("download_route", [""])[0]
-        sources = entries()
+        sources = scenario_sources(key, entries())
         ids = sources_for(key, sources, read_services())
         overrides = {sid: validate(route[0]) for name, route in data.items()
                      if name.startswith("download_source_") and route[0]
@@ -113,6 +118,43 @@ def fallback_routes():
     return list(dict.fromkeys(["SELECTOR", "DIRECT", "TRANSIT", "REJECT", *available_main_routes(global_info())]))
 
 
+def check_source(form):
+    from configuration_draft import preview
+    from geodata_panel import ROOT, TOKEN, entries, index_source
+    from geodata_search import probe_size
+    from geodata_transport import connection_for, validate
+    from quick_scenarios import preset_sources
+    from routing_panel import resolve_target
+    from service_routes_panel import read_services
+
+    if not secrets.compare_digest(form.get("token", [""])[0], TOKEN):
+        raise ValueError("Обновите вкладку GeoDAT и повторите действие.")
+    key = scenario_id(form.get("scenario", [""])[0])
+    sid = form.get("id", [""])[0]
+    with preview():
+        sources = scenario_sources(key, entries())
+        if sid not in sources_for(key, sources, read_services()):
+            raise ValueError("Источник GeoDAT больше не найден.")
+        source = index_source() if sid == "catalog-index" else sources.get(sid, {})
+        url = source.get("url")
+        if not url:
+            if not source.get("file"):
+                raise ValueError("Источник GeoDAT больше не найден.")
+            return (ROOT / source["file"]).stat().st_size
+        route = form.get("route", [""])[0] or form.get("default_route", [""])[0]
+        route = route or ("SELECTOR" if key in VPN_EXCEPTIONS and sid in preset_sources(key, sources)
+                          else source.get("route", "DIRECT"))
+        validate(route)
+        vpn_required = key in VPN_EXCEPTIONS and route != "DIRECT"
+        route = resolve_target(route)
+    node_dns = None
+    if key == "whitelist" and vpn_required:
+        from dns_panel import routeros_upstream_dns
+        node_dns = routeros_upstream_dns()
+    with connection_for(route, vpn_required=vpn_required, node_dns=node_dns) as connect:
+        return probe_size(url, connect)
+
+
 def render_list(settings, items, sources, label):
     active, selected = selection(settings)
     rows = []
@@ -123,8 +165,8 @@ def render_list(settings, items, sources, label):
             status = text("Выбран в черновике")
         status_class = ' class="scenario-active"' if key == active else ""
         own = sum(scenario_owner(row) == key for row in service_rows(items, settings, scenario=key))
-        own += len(pending_exception_rules(key, items))
-        geodata = sources_for(key, sources, items)
+        own += len(pending_exception_rules(key, items, sources, settings))
+        geodata = sources_for(key, scenario_sources(key, sources), items)
         edit = f'<a class="action-button" href="/?tab=scenarios&amp;edit={key}">{text("Изменить")}</a>'
         activate = ""
         if key != selected:
@@ -139,86 +181,70 @@ def render_list(settings, items, sources, label):
             + ''.join(rows) + '</tbody></table></div>')
 
 
-def render_rules(key, settings, items, label, fallback):
+def render_rules(key, settings, items, sources, label, fallback):
     from service_routes_panel import service_edit_url, service_rule_count
 
+    scoped = [row for row in service_rows(items, settings, scenario=key) if scenario_owner(row) == key]
+    scoped += pending_exception_rules(key, items, sources, settings)
     rows = []
-    scoped = service_rows(items, settings, scenario=key)
-    shared = sum(scenario_owner(row) is None for row in scoped)
     for position, row in enumerate(scoped):
-        id_ = row.get("id") or "name:" + row["name"]
-        owned = scenario_owner(row) == key
-        url = service_edit_url(row)
-        actions = ''
-        if owned:
-            url = url.replace("#service-editor", "&owner_scenario=" + key + "#service-editor")
-            common = field("service_id", id_) + field("owner_scenario", key)
-            for name, arrow, boundary in (("up", "↑", position == shared), ("down", "↓", position + 1 == len(scoped))):
-                disabled = " disabled" if boundary else ""
-                direction = text("Переместить выше" if name == "up" else "Переместить ниже")
-                actions += ('<form method="post">' + common + field("action", "service_move") + field("direction", name)
-                            + f'<button type="submit" aria-label="{escape(direction)}"{disabled}>{arrow}</button></form>')
-            toggle = text("Отключить" if row.get("enabled", True) else "Включить")
-            actions += ('<form method="post">' + common + field("action", "service_toggle")
-                        + f'<button type="submit">{toggle}</button></form>')
-            if row.get("scenario_custom"):
-                actions += ('<form method="post">' + common + field("action", "service_delete")
-                            + f'<button type="submit" class="danger">{text("Удалить")}</button></form>')
-        state = text("Включено" if row.get("enabled", True) else "Отключено")
-        rows.append(f'<tr><td>{position+1}</td><td><a href="{escape(url)}">{escape(row["name"])}</a></td>'
-                    f'<td>{text("Сценарий" if owned else "Общее правило")}</td><td>{service_rule_count(row)}</td>'
-                    f'<td>{escape(label(row.get("target", "SELECTOR")))}</td><td>{state}</td>'
-                    f'<td><div class="scenario-actions">{actions}</div></td></tr>')
-    pending = pending_exception_rules(key, items)
-    for position, (name, target) in enumerate(pending, start=len(scoped) + 1):
-        rows.append(f'<tr><td>{position}</td><td>{escape(name)}</td><td>{text("Сценарий")}</td><td>—</td>'
-                    f'<td>{escape(label(target))}</td><td>{text("Подготовится при выборе сценария")}</td><td></td></tr>')
+        ident = row.get("id") or "name:" + row["name"]
+        common = field("service_id", ident) + field("owner_scenario", key)
+        moves = []
+        for name, arrow, boundary in (("up", "↑", position == 0), ("down", "↓", position + 1 == len(scoped))):
+            direction = text("Переместить выше" if name == "up" else "Переместить ниже")
+            moves.append('<form method="post">' + common + field("action", "service_move") + field("direction", name)
+                         + f'<button type="submit" aria-label="{escape(direction)}"{" disabled" if boundary else ""}>{arrow}</button></form>')
+        enabled = bool(row.get("enabled", True))
+        state = text("Включено" if enabled else "Отключено")
+        state_class = "state-on" if enabled else "state-off"
+        toggle = ('<form method="post">' + common + field("action", "service_toggle")
+                  + f'<button type="submit" class="state-toggle {state_class}" aria-pressed="{str(enabled).lower()}">{state}</button></form>')
+        delete = ('<form method="post">' + common + field("action", "service_delete")
+                  + f'<button type="submit" class="danger">{text("Удалить")}</button></form>')
+        url = service_edit_url(row).replace("#service-editor", "&owner_scenario=" + key + "#service-editor")
+        count = "—" if row.get("scenario_deferred") else service_rule_count(row)
+        rows.append(f'<tr><td><div class="rule-order"><span>{position + 1}</span>{"".join(moves)}</div></td>'
+                    f'<td><a class="rule-name-link" href="{escape(url)}">{escape(row["name"])}</a></td>'
+                    f'<td>{count}</td><td>{escape(label(row.get("target", "SELECTOR")))}</td><td>{toggle}</td><td>{delete}</td></tr>')
     url = escape("/?" + urlencode({"tab": "services", "owner_scenario": key}) + "#service-editor")
     return ('<div id="scenario-rule-results" class="panel">'
             + f'<div class="scenario-toolbar"><h2>{text("Правила")}</h2><a class="action-button" href="{url}">{text("Создать правило")}</a></div>'
-            + text('<table><thead><tr><th>Порядок</th><th>Правило</th><th>Источник</th><th>Записей</th><th>Маршрут</th><th>Состояние</th><th>Действия</th></tr></thead><tbody>')
-            + ''.join(rows)
-            + f'<tr><td>{len(rows)+1}</td><td colspan="3">{text("Маршрут по умолчанию")}</td><td colspan="3">{fallback}</td></tr>'
+            + text('<table><thead><tr><th>Порядок</th><th>Правило</th><th>Записей</th><th>Маршрут</th><th>Состояние</th><th>Действия</th></tr></thead><tbody>')
+            + "".join(rows)
+            + f'<tr><td>{len(rows)+1}</td><td colspan="2">{text("Маршрут по умолчанию")}</td><td colspan="3">{fallback}</td></tr>'
             + '</tbody></table></div>')
 
 
 def render_editor(key, settings, items, sources, label):
     from dns_panel import read_settings as read_dns, route_choices
     from dns_table_ui import render_settings
-    from geodata_catalog import INDEX, index_route
-    from geodata_panel import ROOT, TOKEN
+    from geodata_panel import TOKEN, index_source, source_row, source_table
     from geodata_transport import routes
+
     values = profile(settings, key)
-    fallback = select("fallback", [("", text("По сценарию") + " · " + label(fallback_target(
-        {**settings, "scenario_profiles": {}}, key)))] + [(route, label(route)) for route in fallback_routes()],
-        values.get("fallback", ""), label=text("Маршрут по умолчанию"))
+    selected = fallback_target(settings, key)
+    choices = [(route, label(route)) for route in dict.fromkeys([*fallback_routes(), selected])]
+    fallback = select("fallback", choices, selected, label=text("Маршрут по умолчанию"))
     fallback = fallback.replace("<select ", '<select form="scenario-settings-form" ', 1)
-    rules = render_rules(key, settings, items, label, fallback)
+    rules = render_rules(key, settings, items, sources, label, fallback)
     geodata = values.get("geodata", {})
     available = [(route, label(route)) for route in dict.fromkeys(["DIRECT", "SELECTOR", *routes()])]
     inherited = [("", text("По сценарию") if key in VPN_EXCEPTIONS else text("По настройкам источника"))]
+    sources = scenario_sources(key, sources)
+    ids = sources_for(key, sources, items)
+    if "catalog-index" in ids:
+        sources["catalog-index"] = index_source()
     source_rows = []
-    download_forms = []
-    for sid in sorted(sources_for(key, sources, items), key=lambda sid: sources.get(sid, {}).get("name", sid).casefold()):
-        item = sources.get(sid)
-        if sid == "catalog-index":
-            item = {"name": text("Поисковый индекс MetaCubeX"), "route": index_route(), "url": True,
-                    "file": INDEX.name if INDEX.is_file() else None}
-        if not item:
-            continue
-        ready = bool(item.get("file")) and (sid == "catalog-index" or (ROOT / item["file"]).is_file())
-        action = ""
+    for sid, item in sorted(((sid, sources[sid]) for sid in ids if sid in sources),
+                            key=lambda pair: pair[1]["name"].casefold()):
+        route = "—"
         if item.get("url"):
-            option = select("download_source_" + sid, [("", text("Унаследовать"))] + available,
-                            geodata.get("sources", {}).get(sid, ""), label=item["name"])
-            form_id = "scenario-download-" + escape(sid)
-            download_forms.append(f'<form method="post" id="{form_id}">'
-                                  + field("action", "geodata_source_download") + field("operation", "refresh")
-                                  + field("token", TOKEN) + field("id", sid) + field("scenario", key) + "</form>")
-            action = f'<button type="submit" form="{form_id}">{text("Обновить" if ready else "Скачать")}</button>'
-        else:
-            option = text("Локальный файл")
-        source_rows.append(f'<tr><td>{escape(item["name"])}</td><td>{option}</td><td>{action}</td></tr>')
+            route = select("download_source_" + sid, [("", text("Унаследовать"))] + available,
+                           source_override(geodata, sid, sources, key) or "", label=item["name"])
+        check = (f'<button type="button" data-scenario-source="{escape(sid)}">{text("Проверить")}</button>'
+                 '<span class="scenario-source-status" role="status"></span>')
+        source_rows.append(source_row(item, route, check))
     settings_form = (
         '<form method="post" id="scenario-settings-form" class="panel">'
         + field("action", "scenario_save") + field("scenario", key)
@@ -227,10 +253,10 @@ def render_editor(key, settings, items, sources, label):
         + f'<h2>GeoDAT</h2><label>{text("Маршрут скачивания и обновления")} '
         + select("download_route", inherited + available, geodata.get("route", ""))
         + '</label>'
-        + '<div id="scenario-geodata-sources">'
-        + ('<table><tbody>' + ''.join(source_rows) + '</tbody></table>' if source_rows else
+        + f'<div id="scenario-geodata-sources" data-probe-token="{escape(TOKEN)}">'
+        + (source_table(source_rows) if source_rows else
            f'<p class="hint">{text("У сценария пока нет источников GeoDAT.")}</p>')
-        + '</div></form><div id="scenario-geodata-downloads">' + ''.join(download_forms) + '</div>')
+        + '</div></form>')
     dns = values.get("dns")
     reset = ('<form method="post">' + field("action", "scenario_dns_reset") + field("scenario", key)
              + f'<button type="submit">{text("Использовать общие DNS")}</button></form>') if dns else ""

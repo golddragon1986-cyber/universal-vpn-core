@@ -5,12 +5,14 @@ import tempfile
 import unittest
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 PACKAGE = Path(__file__).resolve().parents[1] / "vendor" / "panel"
 sys.path.insert(0, str(PACKAGE / "panel"))
 import configuration_draft
+import geodata_panel
+import geodata_search
 import network_priority
 import quick_scenarios
 import routing_panel
@@ -24,29 +26,95 @@ spec.loader.exec_module(dns_panel)
 
 
 class ScenarioProfilesTests(unittest.TestCase):
-    def test_inactive_whitelist_shows_both_transit_rules_before_preparation(self):
+    def test_whitelist_shows_edit_links_and_scope_before_preparation(self):
         settings = {"quick_scenario": "outside-ru"}
         shared = {"name": "Shared rule", "target": "SELECTOR"}
         token = LANGUAGE.set("ru")
         try:
-            page = scenario_panel.render_rules("whitelist", settings, [shared], str, "")
-            labels = ("Shared rule", "ru-whitelist-domain", "ru-whitelist-ip", "Маршрут по умолчанию")
+            page = scenario_panel.render_rules("whitelist", settings, [shared], {}, str, "")
+            labels = ("ru-whitelist-domain</a>", "ru-whitelist-ip</a>", "Маршрут по умолчанию")
             positions = [page.index(label) for label in labels]
             self.assertEqual(positions, sorted(positions))
+            self.assertNotIn("Shared rule", page)
+            self.assertNotIn("<th>Источник</th>", page)
             self.assertEqual(page.count("<td>TRANSIT</td>"), 2)
-            self.assertEqual(page.count("Подготовится при выборе сценария"), 2)
+            self.assertEqual(page.count('aria-pressed="true">Включено'), 2)
             self.assertEqual(quick_scenarios.service_rows([shared], settings), [shared])
 
             edited = {"id": "prepared", "name": "Edited domains", "target": "DIRECT", "enabled": False,
                       "quick_scenario": "whitelist", "scenario_rule": "ru-whitelist-domain"}
-            page = scenario_panel.render_rules("whitelist", settings, [shared, edited], str, "")
+            page = scenario_panel.render_rules("whitelist", settings, [shared, edited], {}, str, "")
             self.assertIn('owner_scenario=whitelist#service-editor">Edited domains</a>', page)
             self.assertNotIn("ru-whitelist-domain", page)
-            self.assertEqual(page.count("Подготовится при выборе сценария"), 1)
             self.assertEqual(page.count("<td>TRANSIT</td>"), 1)
-            self.assertIn("<td>DIRECT</td><td>Отключено</td>", page)
+            self.assertIn('aria-pressed="false">Отключено', page)
         finally:
             LANGUAGE.reset(token)
+
+    def test_edit_move_delete_virtual_rules_in_inactive_whitelist(self):
+        settings = {"quick_scenario": "outside-ru", "main_proxy": "LOADBALANCE"}
+        shared = {"id": "shared", "name": "Shared rule", "target": "SELECTOR"}
+        items = [shared]
+        sources = {name: {"name": name, "url": url, "behavior": behavior}
+                   for name, url, behavior, _ in quick_scenarios.WHITELIST_SOURCES}
+        def edit(action, rule, **fields):
+            return service_routes_panel.handle_action({
+                key: [value] for key, value in {"action": action, "owner_scenario": "whitelist",
+                                                "service_id": "preset:" + rule, **fields}.items()
+            })
+        def save_rules(rows, _original, _message):
+            items[:] = rows
+
+        with patch.object(routing_panel, "read_settings", return_value=settings), \
+                patch.object(routing_panel, "write_settings") as save_settings, \
+                patch.object(geodata_panel, "entries", return_value=sources), \
+                patch.object(geodata_panel, "handle") as download, \
+                patch.object(service_routes_panel, "read_services", side_effect=lambda: items.copy()), \
+                patch.object(service_routes_panel, "apply_services", side_effect=save_rules), \
+                patch.object(service_routes_panel, "route_targets", return_value=["TRANSIT", "DIRECT"]):
+            edit("service_move", "ru-whitelist-ip", direction="up")
+            self.assertEqual([row["name"] for row in items], [
+                "Shared rule", "ru-whitelist-ip", "ru-whitelist-domain",
+            ])
+            edit("service_save", "ru-whitelist-ip", name="Edited networks", target="TRANSIT",
+                 geo_files_present="1", geo_file="ru-whitelist-ip")
+            edit("service_toggle", "ru-whitelist-ip")
+            edit("service_delete", "ru-whitelist-domain")
+            self.assertEqual(settings["quick_scenario"], "outside-ru")
+            self.assertEqual(quick_scenarios.service_rows(items, settings), [shared])
+            self.assertEqual(quick_scenarios.pending_exception_rules("whitelist", items, sources, settings), [])
+            edited = items[1]
+            self.assertEqual(edited["name"], "Edited networks")
+            self.assertFalse(edited["enabled"])
+            self.assertEqual(edited["geo_sources"][0]["id"], "ru-whitelist-ip")
+            self.assertTrue(edited["scenario_deferred"])
+            save_settings.assert_called_once_with(settings)
+            download.assert_not_called()
+        with patch.object(routing_panel, "read_settings", return_value=settings), \
+                patch.object(service_routes_panel, "read_services", return_value=items.copy()), \
+                patch.object(service_routes_panel, "write_services") as write, \
+                patch.object(service_routes_panel, "append_geo_sources") as prepare:
+            selected = [(name, name, category, "TRANSIT", behavior)
+                        for name, _, behavior, category in quick_scenarios.WHITELIST_SOURCES]
+            quick_scenarios.prepare_geo_rules(selected, Mock(), preset="whitelist")
+            prepare.assert_called_once()
+            self.assertEqual(prepare.call_args.args[1], edited["geo_sources"])
+            self.assertNotIn("scenario_deferred", write.call_args.args[0][1])
+            self.assertFalse(write.call_args.args[0][1]["enabled"])
+
+    def test_probe_uses_range_when_head_does_not_report_size(self):
+        head = Mock(status=200, getheader=lambda name, default=None: default)
+        chunk = Mock(status=206, getheader=lambda name, default=None:
+                     "bytes 0-0/123456" if name == "Content-Range" else default)
+        connections = [Mock(), Mock()]
+        with patch.object(geodata_search, "_https_request",
+                          side_effect=list(zip(connections, [head, chunk]))) as request:
+            self.assertEqual(geodata_search.probe_size("https://example.test/data.mrs", Mock()), 123456)
+        self.assertEqual(request.call_args_list[1].args[2]["Range"], "bytes=0-0")
+        for conn, reply in zip(connections, [head, chunk]):
+            conn.close.assert_called_once()
+            reply.close.assert_called_once()
+            reply.read.assert_not_called()
 
     def test_editing_an_inactive_scenario_keeps_the_active_configuration(self):
         source = {"blocked": {"name": "blocked-from-ru", "url": "https://example.test/blocked.mrs"}}

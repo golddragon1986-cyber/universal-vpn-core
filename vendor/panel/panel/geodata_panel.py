@@ -336,6 +336,39 @@ def handle(form, progress=None, *, expected_behavior=None, vpn_route=None, node_
         return "Источник обновлён." if old else "Источник добавлен."
 
 
+def index_source():
+    from geodata_catalog import INDEX, INDEX_URL, index_route
+
+    try:
+        stat = INDEX.stat()
+    except FileNotFoundError:
+        stat = None
+    return {
+        "kind": "catalog", "name": _ui("Поисковый индекс MetaCubeX"),
+        "url": INDEX_URL, "route": index_route(),
+        "file": INDEX.name if stat else "", "size": stat.st_size if stat else 0,
+        "updated": datetime.fromtimestamp(stat.st_mtime, timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if stat else "—",
+    }
+
+
+def source_table(rows):
+    return (_ui('<table class="geodata-sources-table"><thead><tr><th>Название</th><th>Тип</th><th>Размер</th>'
+                '<th>Добавлен / обновлён</th><th>Маршрут загрузки</th><th>Управление</th></tr></thead><tbody>')
+            + "".join(rows) + '</tbody></table>')
+
+
+def source_row(item, route, actions, *, kind=None):
+    escape = html.escape
+    name = escape(item["name"])
+    url = escape(item.get("url") or _ui("Локальный файл"))
+    type_label = "index" if item.get("kind") == "catalog" else {"domain": "Domain", "ipcidr": "IP"}.get(item.get("behavior"), "—")
+    size = f"{item['size'] / 1024:.1f}" + _ui(" КиБ") if item.get("file") and item.get("size") is not None else "—"
+    return (f'<tr><td title="{name}&#10;{url}"><strong>{name}</strong></td>'
+            f'<td title="{escape(kind or type_label)}">{type_label}</td><td data-geodata-size>{size}</td>'
+            f'<td class="geodata-timestamp">{escape(item.get("updated") or "—")}</td><td>{route}</td>'
+            f'<td class="geodata-actions">{actions}</td></tr>')
+
+
 def render(message=""):
     escape = html.escape
     token = f'<input type="hidden" name="token" value="{TOKEN}">'
@@ -372,34 +405,17 @@ def render(message=""):
                      f'<input type="hidden" name="operation" value="{op}">{fields}{field}'
                      + (route_select("DIRECT") if op == "register" else "") +
                      f'<button type="submit">{submit}</button></form></details>')
-    from geodata_catalog import INDEX, INDEX_DISABLED, INDEX_URL, index_route
-    try:
-        index_stat = INDEX.stat()
-    except FileNotFoundError:
-        index_stat = None
-    index = {
-        "kind": "catalog",
-        "name": _ui("Поисковый индекс MetaCubeX"),
-        "url": INDEX_URL,
-        "route": index_route(),
-        "file": INDEX.name if index_stat else "",
-        "size": index_stat.st_size if index_stat else 0,
-        "updated": datetime.fromtimestamp(index_stat.st_mtime, timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if index_stat else "—",
-    }
+    from geodata_catalog import INDEX_DISABLED
     rows = []
     index_disabled = INDEX_DISABLED.exists()
-    for sid, item in [("catalog-index", index), *entries().items()]:
+    for sid, item in [("catalog-index", index_source()), *entries().items()]:
         url = item.get("url") or ""
         geodat = item.get("kind") == "geodat" and not is_mrs_url(url)
-        source = url or _ui('Локальный файл')
         behavior = item.get("behavior")
         suffix = {"domain": ":domain", "ipcidr": ":ip"}.get(behavior, "")
         kind = ("GeoDAT" if geodat else "MRS") + suffix
-        type_label = {"domain": "Domain", "ipcidr": "IP"}.get(behavior, "—")
         if sid == "catalog-index":
-            type_label = "index"
             kind = _ui("Индекс · отключён" if index_disabled else "Индекс · включён")
-        size = ''.join((f"{item['size'] / 1024:.1f}", _ui(' КиБ'))) if item.get("file") else "—"
         def button(operation, label, attrs=""):
             queued = operation == "refresh"
             action = "/action" if queued else "/api/geodata"
@@ -427,13 +443,9 @@ def render(message=""):
                           f'<input type="hidden" name="operation" value="set_route">'
                           f'<input type="hidden" name="id" value="{escape(sid)}">'
                           f'{route_select(item.get("route", "DIRECT"), item["name"], save=True)}</form>')
-        name = escape(item["name"])
-        rows.append(f'<tr><td title="{name}&#10;{escape(source)}"><strong>{name}</strong></td>'
-                    f'<td title="{escape(kind)}">{type_label}</td><td>{size}</td>'
-                    f'<td class="geodata-timestamp">{escape(item.get("updated") or "—")}</td><td>{route_form}</td>'
-                    f'<td class="geodata-actions"><div class="geodata-action-grid">{actions}</div></td></tr>')
+        rows.append(source_row(item, route_form, f'<div class="geodata-action-grid">{actions}</div>', kind=kind))
     status = f'<p class="msg" role="status">{escape(message)}</p>' if message else ""
-    listing = (_ui('<table class="geodata-sources-table"><thead><tr><th>Название</th><th>Тип</th><th>Размер</th><th>Добавлен / обновлён</th><th>Маршрут загрузки</th><th>Управление</th></tr></thead><tbody>') + "".join(rows) + '</tbody></table>') if rows else _ui('<p>Источники ещё не добавлены.</p>')
+    listing = source_table(rows)
     return ('<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>GeoDAT</title></head><body>'
             + status + "".join('<div class="panel">' + form + '</div>' for form in forms)
             + _ui('<div class="panel"><h2>Источники GeoDAT</h2>') + listing + '</div>'

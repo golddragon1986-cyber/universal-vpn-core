@@ -113,7 +113,7 @@ document.addEventListener("DOMContentLoaded", () => {
         link.after(note);
     }
 
-    async function refreshResults(results) {
+    async function refreshResults(results, includeSources = true) {
         const url = new URL(location.href);
         if (results.id === "domain-results") url.searchParams.set("load", "1");
         const response = await fetch(url, {cache: "no-store"});
@@ -124,9 +124,8 @@ document.addEventListener("DOMContentLoaded", () => {
         if (results.id !== "scenario-rule-results") {
             results.replaceChildren(...next.childNodes);
         }
-        const fields = results.id === "scenario-rule-results"
-            ? [results, document.getElementById("scenario-geodata-sources"), document.getElementById("scenario-geodata-downloads")]
-            : [];
+        const fields = results.id === "scenario-rule-results" ? [results] : [];
+        if (fields.length && includeSources) fields.push(document.getElementById("scenario-geodata-sources"));
         for (const field of fields) {
             const replacement = page.getElementById(field.id);
             if (!replacement) continue;
@@ -140,6 +139,8 @@ document.addEventListener("DOMContentLoaded", () => {
         const draft = page.getElementById("route-draft-data");
         if (draft && window.routeDraftRefresh) window.routeDraftRefresh(JSON.parse(draft.textContent), false);
     }
+
+    window.refreshScenarioRules = (results, includeSources) => refreshResults(results, includeSources);
 
     document.addEventListener("click", async event => {
         const link = event.target.closest("a[href$='#service-editor']");
@@ -185,3 +186,45 @@ document.addEventListener("DOMContentLoaded", () => {
         }
     }, true);
 })();
+
+document.addEventListener("click", async event => {
+    const button = event.target.closest("button[data-scenario-source]");
+    if (!button || button.disabled) return;
+    const localize = value => window.uiText?.(value) || value;
+    const row = button.closest("tr");
+    const status = row.querySelector(".scenario-source-status");
+    const sizeCell = row.querySelector("[data-geodata-size]");
+    sizeCell.dataset.geodataSize ||= sizeCell.textContent;
+    const form = button.form;
+    const params = new URLSearchParams({
+        token: button.closest("#scenario-geodata-sources").dataset.probeToken,
+        scenario: form.elements.scenario.value,
+        id: button.dataset.scenarioSource,
+        route: row.querySelector("select")?.value || "",
+        default_route: form.elements.download_route.value,
+    });
+    const original = button.textContent;
+    button.disabled = true;
+    button.textContent = localize("Проверяем") + "…";
+    button.removeAttribute("data-probe-result");
+    status.textContent = "";
+    status.removeAttribute("title");
+    try {
+        const response = await fetch("/api/scenarios/geodata/check", {method:"POST", body:params});
+        const result = await response.json();
+        if (!response.ok || !result.ok) throw new Error(result.message || "Источник недоступен по выбранному маршруту.");
+        const size = result.size === null ? localize("Размер неизвестен") :
+            new Intl.NumberFormat(document.documentElement.lang, {maximumFractionDigits: 1}).format(result.size / 1024) + localize(" КиБ");
+        sizeCell.textContent = size;
+        status.textContent = localize("Доступен");
+        button.dataset.probeResult = "ok";
+    } catch (error) {
+        sizeCell.textContent = sizeCell.dataset.geodataSize;
+        status.textContent = localize("Недоступен");
+        status.title = localize(error.message);
+        button.dataset.probeResult = "error";
+    } finally {
+        button.textContent = original;
+        button.disabled = false;
+    }
+});

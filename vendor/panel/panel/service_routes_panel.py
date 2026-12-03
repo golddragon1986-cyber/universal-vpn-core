@@ -46,6 +46,7 @@ def read_services():
     for item in items:
         if not item.get("target"): item["target"] = "SELECTOR"
         if (item.get("quick_scenario") == "outside-ru" and item["name"] == "ru-available-only-inside"
+                and not (item.get("scenario_deferred") or item.get("scenario_geo_configured"))
                 and item["target"] == "DIRECT" and item.get("dns_answer") in {None, "fake-ip"}):
             item["target"] = "TRANSIT"
             item.pop("dns_answer", None)
@@ -479,10 +480,10 @@ def merge_geo_inline(entry, previous, incoming):
     entry["geo_inline"] = {key: sorted(values) for key, values in incoming.items()}
 
 
-def append_geo_sources(entry, sources, report, created, *, replace=False):
+def append_geo_sources(entry, sources, report, created, *, replace=False, node_dns=None):
     """Compile new references and preserve manual entries when rebuilding a rule."""
     import geodata_panel
-    from quick_scenarios import scenario_owner
+    from quick_scenarios import download_route, scenario_owner
 
     owner = scenario_owner(entry)
     scope = {"scenario": owner} if owner else {}
@@ -508,11 +509,13 @@ def append_geo_sources(entry, sources, report, created, *, replace=False):
         def step(message):
             report(f"{name} · {message}")
 
-        if row and category == "*" and row.get("url") and not (
+        if row and (category == "*" or entry.get("scenario_deferred")) and row.get("url") and not (
                 row.get("file") and (geodata_panel.ROOT / row["file"]).is_file()):
             step("Скачивание источника GeoDAT")
+            route = download_route(sid, geodata_panel.entries(), owner) if entry.get("scenario_deferred") else None
             geodata_panel.handle({"operation": "refresh", "id": sid, "token": geodata_panel.TOKEN},
-                                 progress=step, **scope)
+                                 progress=step, vpn_route=route if route != "DIRECT" else None,
+                                 node_dns=node_dns, **scope)
         rules, compiled = geo_service_rules(
             sid, category, file_based=reference.get("file_based", False), report=step, **scope
         )
@@ -562,13 +565,24 @@ def change_geo_selection(entry, data, report, created):
     replaced = len(retained) != len(sources)
     if not replaced and not added:
         return []
+    if entry.get("scenario_deferred"):
+        from geodata_panel import entries
+        from quick_scenarios import scenario_sources
+
+        available = scenario_sources(entry["quick_scenario"], entries())
+        if any(ref["id"] not in available and ref["id"] not in {"meta:geosite", "meta:geoip"} for ref in added):
+            raise ValueError("Источник GeoDAT больше не найден.")
+        entry["geo_sources"] = retained + added
+        return []
     obsolete = list(entry.get("geo_sets", [])) if replaced else []
     append_geo_sources(entry, retained + added if replaced else added, report, created, replace=replaced)
+    if entry.get("scenario_rule"):
+        entry["scenario_geo_configured"] = True
     return obsolete
 
 
 def handle_action(data, report=lambda _stage: None, after_commit=None):
-    from quick_scenarios import scenario_id, scenario_owner, service_rows
+    from quick_scenarios import pending_exception_rules, scenario_id, scenario_owner, service_rows
 
     action = data.get("action", [""])[0]
     owner = data.get("owner_scenario", [""])[0] or None
@@ -577,6 +591,10 @@ def handle_action(data, report=lambda _stage: None, after_commit=None):
     items = read_services()
     original = copy.deepcopy(items)
     service_id=data.get("service_id",[""])[0]
+    if owner and (service_id.startswith("preset:") or action == "service_move"):
+        from geodata_panel import entries
+        from routing_panel import read_settings
+        items.extend(pending_exception_rules(owner, items, entries(), read_settings()))
     if service_id:
         matches=[i for i,item in enumerate(items) if item.get("id")==service_id or ("name:"+str(item.get("name","")))==service_id]
         if len(matches)!=1:
@@ -666,7 +684,9 @@ def handle_action(data, report=lambda _stage: None, after_commit=None):
             if index >= len(items):
                 raise ValueError("Неверный индекс правила")
             entry["enabled"] = bool(items[index].get("enabled", True))
-            for key in ("id", "source_repo", "source_service", "source_sha", "geo_source", "geo_sources", "geo_sets", "geo_count", "geo_inline", "quick_scenario", "scenario_rule", "scenario_custom", "routeros_export"):
+            for key in ("id", "source_repo", "source_service", "source_sha", "geo_source", "geo_sources", "geo_sets",
+                        "geo_count", "geo_inline", "quick_scenario", "scenario_rule", "scenario_custom",
+                        "scenario_deferred", "scenario_geo_configured", "routeros_export"):
                 if key in items[index]:
                     entry[key] = items[index][key]
             items[index] = entry
@@ -904,7 +924,16 @@ def handle_action(data, report=lambda _stage: None, after_commit=None):
             items[index], items[destination] = items[destination], items[index]
             extra_message = f"Правило перемещено на позицию {adjacent + 1}."
         elif action == "service_delete":
-            removed_providers = items.pop(index).get("geo_sets", [])
+            deleted = items.pop(index)
+            removed_providers = deleted.get("geo_sets", [])
+            if owner and not deleted.get("scenario_custom"):
+                from routing_panel import read_settings, write_settings
+                settings = read_settings()
+                profile = settings.setdefault("scenario_profiles", {}).setdefault(owner, {})
+                rules = set(profile.get("removed_rules", ()))
+                rules.add(deleted.get("scenario_rule", deleted["name"].casefold()))
+                profile["removed_rules"] = sorted(rules)
+                write_settings(settings)
         elif action == "service_set_target":
             target = data.get("target", ["SELECTOR"])[0] or "SELECTOR"
             if target not in route_targets():
@@ -934,7 +963,9 @@ def handle_action(data, report=lambda _stage: None, after_commit=None):
             from routing_panel import read_settings
             from service_network_policy import ROUTEROS_RULE_LIMIT, require_rule_target, requires_container, rule_network_count
 
-            if action == "service_save" and not service_rule_count(checked_entry) and not checked_entry.get("geo_sets"):
+            has_pending_sources = checked_entry.get("scenario_deferred") and geo_sources(checked_entry)
+            if (action == "service_save" and not service_rule_count(checked_entry)
+                    and not checked_entry.get("geo_sets") and not has_pending_sources):
                 raise ValueError("Добавьте домен, IPv4-сеть, файл или категорию GeoDAT.")
             if action == "service_geodata_import" and requires_container(checked_entry):
                 checked_entry["target"] = target
@@ -1121,7 +1152,7 @@ def rule_editor_scripts():
 
 
 def render_services(params, targets=None, *, editor_only=False):
-    from quick_scenarios import scenario_id, scenario_owner, service_rows
+    from quick_scenarios import pending_exception_rules, scenario_id, scenario_owner, scenario_sources, service_rows
     from routing_panel import read_settings
     from service_network_policy import (
         EXPORT_LIMIT_MESSAGE, ROUTEROS_RULE_LIMIT, can_export, export_selected,
@@ -1145,7 +1176,9 @@ def render_services(params, targets=None, *, editor_only=False):
     main_proxy = settings["main_proxy"]
     owner = params.get("owner_scenario", [""])[0] or None
     if owner:
+        from geodata_panel import entries
         scenario_id(owner)
+        items.extend(pending_exception_rules(owner, items, entries(), settings))
     scenario_items = service_rows(items, settings, scenario=owner)
     indices = {id(item): i for i, item in enumerate(items)}
     scoped_objects = {id(item) for item in scenario_items}
@@ -1224,8 +1257,11 @@ def render_services(params, targets=None, *, editor_only=False):
     domain_sources = []
     try:
         import geodata_panel
+        available_sources = geodata_panel.entries()
+        if owner:
+            available_sources = scenario_sources(owner, available_sources)
         domain_sources = [
-            (sid, source) for sid, source in geodata_panel.entries().items()
+            (sid, source) for sid, source in available_sources.items()
             if source.get("file") or source.get("url")
         ]
     except (ImportError, OSError, ValueError):
