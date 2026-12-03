@@ -1,8 +1,9 @@
 from collections import deque
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 PANEL = Path(__file__).resolve().parents[1] / 'vendor' / 'panel' / 'panel'
@@ -12,6 +13,39 @@ import manage_ru_blocked
 
 
 class DashboardTests(unittest.TestCase):
+    def test_container_memory_reads_cgroup_usage_and_limit(self):
+        with TemporaryDirectory() as directory:
+            cgroup = Path(directory)
+            (cgroup / 'memory.current').write_text('77594624\n', encoding='ascii')
+            limit = cgroup / 'memory.max'
+            limit.write_text('209715200\n', encoding='ascii')
+            with patch.object(dashboard, 'CGROUP_MEMORY', cgroup):
+                self.assertEqual(dashboard.container_memory(), (77594624, 209715200))
+                limit.write_text('max\n', encoding='ascii')
+                self.assertEqual(dashboard.container_memory(), (77594624, None))
+                (cgroup / 'memory.current').unlink()
+                self.assertEqual(dashboard.container_memory(), (None, None))
+
+    def test_resource_samples_keep_container_memory_when_routeros_is_unavailable(self):
+        router = Mock()
+        router.call.side_effect = [
+            {'cpu-load': '4', 'free-memory': '300', 'total-memory': '1024'},
+            RuntimeError('RouterOS unavailable'),
+        ]
+        with patch.multiple(dashboard, RESOURCES=deque(), SYSTEM_INFO={}), \
+                patch.object(dashboard, 'local_system_info', return_value={}), \
+                patch.object(dashboard, 'container_memory', side_effect=[(70, 200), (75, 200)]), \
+                patch.object(dashboard.time, 'time', side_effect=[1000, 1015]), \
+                patch.object(dashboard.time, 'monotonic', side_effect=[100, 115]), \
+                patch.object(dashboard.time, 'sleep', side_effect=[None, StopIteration]), \
+                patch.object(dashboard.CHANGES, 'publish'), \
+                patch('router_routes.Router', return_value=router), \
+                patch('vpn_components.used_bytes', return_value=0):
+            with self.assertRaises(StopIteration):
+                dashboard.collect_resources()
+            self.assertEqual(list(dashboard.RESOURCES),
+                             [[1000, 4, 724, 1024, 70, 200], [1015, None, None, None, 75, 200]])
+
     def test_dashboard_can_compare_all_traffic_with_a_vpn(self):
         handler = object.__new__(manage_ru_blocked.Handler)
         handler.path = '/api/dashboard?minutes=60&channel=&channel=example'

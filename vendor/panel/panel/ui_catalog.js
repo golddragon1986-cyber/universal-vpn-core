@@ -1682,6 +1682,8 @@ window.uiCatalog = {
   "Трафик по отдельным каналам оценивается по снимкам активных соединений.": "Traffic by channel is estimated from active connection snapshots.",
   "Нагрузка RouterOS": "RouterOS load",
   "ОЗУ": "RAM",
+  "ОЗУ системы": "System RAM",
+  "ОЗУ контейнера": "Container RAM",
   "Загрузка CPU и занятой оперативной памяти": "CPU and memory utilization",
   "Активные соединения": "Active connections",
   "Загрузка данных…": "Loading data…",

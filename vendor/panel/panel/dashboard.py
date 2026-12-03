@@ -21,6 +21,7 @@ CONNECTIONS = None
 CHANNELS = ()
 SYSTEM_INFO = {}
 PERIOD = 15
+CGROUP_MEMORY = Path("/sys/fs/cgroup")
 
 
 def observe_connections(payload, totals):
@@ -84,6 +85,17 @@ def local_system_info():
     }
 
 
+def container_memory():
+    def read_bytes(name):
+        try:
+            value = (CGROUP_MEMORY / name).read_text(encoding="ascii").strip()
+            return int(value) if value.isdecimal() else None
+        except (OSError, ValueError):
+            return None
+
+    return read_bytes("memory.current"), read_bytes("memory.max") or None
+
+
 def collect_resources():
     global SYSTEM_INFO
     from quick_setup import RESOURCE_FIELDS, read_number
@@ -100,22 +112,24 @@ def collect_resources():
                 system["container_size"] = used_bytes(timeout=3)
             except (OSError, RuntimeError, SubprocessError, ValueError):
                 pass
-        point = None
+        cpu = used = total = None
         try:
             resources = Router().call("system/resource")
             if isinstance(resources, list) and len(resources) == 1:
                 resources = resources[0]
             cpu, free, total = (read_number(resources.get(RESOURCE_FIELDS[key]))
                                 for key in ("load", "memory", "memory_total"))
-            point = [time.time(), cpu, max(0, total - free) if free is not None and total else None, total]
+            used = max(0, total - free) if free is not None and total else None
             system.update(model=resources.get("board-name"),
                           architecture=resources.get("architecture-name"),
                           firmware=resources.get("version"))
         except (OSError, ValueError, RuntimeError, TypeError, AttributeError):
             pass
+        container_used, container_limit = container_memory()
+        point = [time.time(), cpu, used, total, container_used, container_limit]
         with LOCK:
             SYSTEM_INFO = {**SYSTEM_INFO, **system}
-            if point is not None:
+            if any(value is not None for value in (cpu, used, container_used)):
                 RESOURCES.append(point)
         CHANGES.publish("dashboard")
         time.sleep(PERIOD)

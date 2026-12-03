@@ -14,6 +14,11 @@
         new Intl.NumberFormat(document.documentElement.lang, {style: "unit", unit, unitDisplay: "short"}),
     ]));
     const colors = ["#88aaff", "#69dbb0", "#ffae79", "#c5a6fd"];
+    const lineStyles = [
+        {border: "solid", dashes: ""},
+        {border: "dashed", dashes: "5 4"},
+        {border: "dotted", dashes: "2 4"},
+    ];
     const svgNS = "http://www.w3.org/2000/svg";
     const subscriptionsPerPage = 2;
     let subscriptionPage = 0;
@@ -54,7 +59,7 @@
                 if (curve.points.length === 1) frame.append(svg("circle", {cx: x, cy: y, r: 2.5, fill: curve.color}));
                 previous = stamp;
             }
-            frame.append(svg("path", {d: coordinates.join(" "), stroke: curve.color, "stroke-dasharray": index ? "5 4" : ""}));
+            frame.append(svg("path", {d: coordinates.join(" "), stroke: curve.color, "stroke-dasharray": lineStyles[index].dashes}));
         }
         container.replaceChildren(frame);
     }
@@ -64,7 +69,7 @@
             const label = document.createElement("span");
             const line = document.createElement("i");
             line.style.color = curve.color;
-            if (index) line.style.borderTopStyle = "dashed";
+            line.style.borderTopStyle = lineStyles[index].border;
             label.append(line, curve.label);
             return label;
         }));
@@ -162,13 +167,17 @@
         legend(get("traffic-legend"), curves);
         plot(get("traffic"), curves, Math.max(20, Math.ceil(maximum / 20) * 20), old, response.now, 75);
         get("estimate").hidden = !response.series.some(Boolean);
-        const last = response.resources.at(-1);
+        const [, cpu, systemUsed, systemTotal, containerUsed, containerLimit] = response.resources.at(-1) || [];
         const mib = value => numbers.format(value / (1024 ** 2)) + " МиБ";
+        const memoryLabel = (used, total) => used == null ? "—" : mib(used) + (total ? " / " + mib(total) : "");
+        const memoryShare = (used, total) => used == null || !total ? null : used * 100 / total;
         const resources = [
-            {color: colors[2], label: "CPU · " + (last?.[1] == null ? "—" : numbers.format(last[1]) + "%"),
+            {color: colors[2], label: "CPU · " + (cpu == null ? "—" : numbers.format(cpu) + "%"),
              points: response.resources.map(([stamp, cpu]) => [stamp, cpu])},
-            {color: colors[3], label: "ОЗУ · " + (last?.[2] == null ? "—" : mib(last[2]) + " / " + mib(last[3])),
-             points: response.resources.map(([stamp, , used, total]) => [stamp, used == null || !total ? null : used * 100 / total])},
+            {color: colors[3], label: "ОЗУ системы · " + memoryLabel(systemUsed, systemTotal),
+             points: response.resources.map(([stamp, , used, total]) => [stamp, memoryShare(used, total)])},
+            {color: colors[1], label: "ОЗУ контейнера · " + memoryLabel(containerUsed, containerLimit),
+             points: response.resources.map(([stamp, , , total, used, limit]) => [stamp, memoryShare(used, limit || total)])},
         ];
         legend(get("resource-legend"), resources);
         plot(get("resources"), resources, 100, old, response.now, 45);
