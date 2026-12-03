@@ -8,6 +8,8 @@ from runtime_actions import ACTIONS as RUNTIME_ACTIONS
 import threading
 import time
 
+CATALOG_CHECK_LABEL = "Проверка версий компонентов"
+
 LABELS = {
  "client_apply":"Сохранение клиентов в черновик",
  "panel_update_install":"Обновление панели из GitHub",
@@ -93,6 +95,42 @@ class ActionQueue:
    job=db.execute("INSERT INTO jobs(label,payload,status,created,updated) VALUES (?,?,'queued',?,?)",(label,json.dumps(payload,ensure_ascii=False),now,now)).lastrowid
   CHANGES.publish("queue")
   self.wake.set();return job
+ def catalog_check(self):
+  with self.db() as db:
+   row=db.execute("SELECT id,status,message FROM jobs WHERE label=? ORDER BY id DESC LIMIT 1",(CATALOG_CHECK_LABEL,)).fetchone()
+  return dict(row) if row else None
+ def submit_catalog_check(self):
+  with self.db() as db:
+   db.execute("BEGIN IMMEDIATE")
+   running=db.execute("SELECT id FROM jobs WHERE label=? AND status='running'",(CATALOG_CHECK_LABEL,)).fetchone()
+   if running:return running["id"]
+   started=time.time()
+   job=db.execute("INSERT INTO jobs(label,payload,status,created,updated,started) VALUES (?,NULL,'running',?,?,?)",
+                  (CATALOG_CHECK_LABEL,started,started,started)).lastrowid
+  def finish(state,message,duration):
+   finished=time.time()
+   with self.db() as db:
+    db.execute("UPDATE jobs SET status=?,message=?,updated=?,finished=?,duration=? WHERE id=?",
+               (state,message,finished,finished,duration,job))
+   CHANGES.publish("queue")
+  def check():
+   clock=time.monotonic()
+   try:
+    from component_versions import catalog
+    data=catalog(refresh=True)
+    state="done"
+    message="Каталоги версий проверены."
+    if data["errors"]:message+=" Есть ошибки каталогов."
+   except Exception as error:
+    state="failed";message=str(error) or "Не удалось проверить версии"
+   finish(state,message,time.monotonic()-clock)
+  CHANGES.publish("queue")
+  try:
+   threading.Thread(target=check,name="component-catalog",daemon=True).start()
+  except RuntimeError:
+   finish("failed","Не удалось начать проверку версий.",0)
+   raise
+  return job
  def cancel_scenario(self,job_id):
   with self.db() as db:
    db.execute("BEGIN IMMEDIATE")
@@ -120,10 +158,10 @@ class ActionQueue:
   return {"jobs":jobs,"total":total}
  def status(self):
   with self.db() as db:
-   counts={r["status"]:r["n"] for r in db.execute("SELECT status,count(*) n FROM jobs GROUP BY status")}
+   counts={r["status"]:r["n"] for r in db.execute("SELECT status,count(*) n FROM jobs WHERE label<>? GROUP BY status",(CATALOG_CHECK_LABEL,))}
    components=self.active_components(db)
   history=self.history(limit=30)
-  return dict(history,queued=counts.get("queued",0),running=counts.get("running",0),active_components=components)
+  return dict(history,queued=counts.get("queued",0),running=counts.get("running",0),active_components=components,catalog_check=self.catalog_check())
  def run(self):
   while not self.stop.is_set():
    with self.db() as db:

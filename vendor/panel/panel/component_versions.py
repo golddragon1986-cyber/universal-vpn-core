@@ -93,13 +93,14 @@ def local_versions(component):
     return []
 
 def catalog(refresh=False):
-    with LOCK:
-        if not refresh and CACHE.is_file():
+    if not refresh:
+        if CACHE.is_file():
             data=json.loads(CACHE.read_text())
             if data.get('architecture')==arch():
                 for key in data['items']:data['items'][key]=local_versions(key)+[x for x in data['items'][key] if not x['id'].startswith(('installed:','prepared:'))]
                 return data
-        if not refresh:return {'architecture':arch(),'checked_at':None,'items':{},'errors':{},'unchecked':True}
+        return {'architecture':arch(),'checked_at':None,'items':{},'errors':{},'unchecked':True}
+    with LOCK:
         data={'architecture':arch(),'checked_at':time.strftime('%Y-%m-%d %H:%M:%S'),'items':{},'errors':{}}
         require_many([('/var/cache/apk',16*1024*1024),(tempfile.gettempdir(),16*1024*1024)],'Обновление каталога приложений')
         try:

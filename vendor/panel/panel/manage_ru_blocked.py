@@ -960,7 +960,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.split('?',1)[0]=='/api/components/versions':
             try:
                 from component_versions import public_catalog
-                self.send_json(public_catalog(params.get('refresh',['0'])[0]=='1'))
+                check = QUEUE.catalog_check()
+                self.send_json({**public_catalog(), "check": check})
             except Exception as error:self.send_json({'message':str(error)},503)
             return
         if params.get('tab',[''])[0]=='clients':
@@ -1289,6 +1290,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         from ui_i18n import select_language
         select_language('ui_language=ru')
+        if self.path.partition("?")[0] == "/api/components/versions":
+            try:
+                self.send_json({"job_id": QUEUE.submit_catalog_check()}, 202)
+            except Exception:
+                self.send_json({"message": "Не удалось начать проверку версий."}, 503)
+            return
         if self.path.split("?",1)[0] in ("/api/configuration/stage", "/api/configuration/discard"):
             from configuration_draft import stage, discard
             try:

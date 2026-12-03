@@ -30,6 +30,44 @@ class PanelEventsTests(unittest.TestCase):
                           for topic, state in observed],
                          [("queue", 1, "queued"), ("queue", 0, "failed")])
 
+    def test_catalog_check_joins_existing_job_and_leaves_mutation_queue_free(self):
+        checking, release, checked, applied = Event(), Event(), Event(), Event()
+
+        def catalog(*, refresh):
+            self.assertTrue(refresh)
+            checking.set()
+            if not release.wait(5):
+                raise TimeoutError("test catalog")
+            return {"errors": {}}
+
+        with tempfile.TemporaryDirectory() as work:
+            queue = action_queue.ActionQueue(
+                Path(work) / "actions.sqlite", lambda payload: applied.set()
+            )
+
+            def observe(topic):
+                job = queue.catalog_check()
+                if topic == "queue" and job and job["status"] in {"done", "failed"}:
+                    checked.set()
+
+            with patch("component_versions.catalog", side_effect=catalog) as refresh, \
+                    patch.object(action_queue.CHANGES, "publish", side_effect=observe):
+                try:
+                    job = queue.submit_catalog_check()
+                    self.assertTrue(checking.wait(5))
+                    self.assertEqual(queue.submit_catalog_check(), job)
+                    self.assertEqual(queue.status()["catalog_check"]["status"], "running")
+                    self.assertEqual(queue.status()["running"], 0)
+                    queue.submit(action_queue.LABELS["dns_flush"], {"body": "action=dns_flush"})
+                    self.assertTrue(applied.wait(5))
+                    self.assertFalse(checked.is_set())
+                finally:
+                    release.set()
+                    self.assertTrue(checked.wait(5))
+                    queue.close()
+                refresh.assert_called_once_with(refresh=True)
+                self.assertEqual(queue.catalog_check()["status"], "done")
+
     def test_dashboard_delta_excludes_points_already_sent(self):
         with patch.multiple(dashboard, TRAFFIC=deque([(80, {"": (2, 1)}), (95, {"": (4, 2)})]),
                             RESOURCES=deque([[85, 10, 100, 200], [90, 12, 150, 200]])), \

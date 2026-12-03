@@ -6,7 +6,7 @@
 <div><p id="panel-local-version" role="status"></p><details><summary>История версий</summary><ol id="panel-version-history"></ol></details><h3 id="panel-update-title">Обновление панели из GitHub</h3><p id="panel-update-status" role="status">Проверка обновлений ещё не выполнена.</p></div>
 <div class="panel-update-actions"><button type="button" id="panel-update-check">Проверить обновление</button><div id="panel-update-install"></div></div>
 </section>
-<div class="component-catalog-toolbar"><button type="button" id="component-check-all">Проверить доступные версии</button><span id="component-catalog-status" role="status">Проверка не устанавливает компоненты.</span></div>
+<div class="component-catalog-toolbar"><button type="button" id="component-check-all" disabled>Проверить доступные версии</button><span id="component-catalog-status" role="status">Проверка не устанавливает компоненты.</span></div>
 <div class="component-table-wrap"><table class="components-table"><thead><tr><th>Компонент</th><th>Текущая версия</th><th>Управление</th></tr></thead><tbody>COMPONENT_ROWS</tbody></table></div>
 <p class="component-help">Проверка загружает только каталоги версий для архитектуры контейнера. Установка или переустановка выполняется отдельной кнопкой и сохраняет настройки.</p>
 <p class="component-help">Для Mihomo, sing-box и Xray доступны стабильные сборки из последних 100 публикаций GitHub. OpenVPN и WireGuard tools используют версии из подключённых репозиториев Alpine.</p>
@@ -29,7 +29,9 @@ body .components-panel .component-update button:not(:disabled):hover{background:
 .component-catalog-toolbar{display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin:20px 0}.component-catalog-toolbar span{font-size:13px}.component-table-wrap{overflow-x:auto;border:1px solid #46516a;border-radius:10px}.components-table{width:100%;border-collapse:collapse;min-width:760px}.components-table th,.components-table td{padding:16px 12px;text-align:left;vertical-align:top;border-bottom:1px solid #46516a}.components-table th{font-size:13px;color:#b9c7e1}.components-table tr:last-child td{border-bottom:0}.component-state{display:block;font-size:12px;color:#94a3b8;margin-top:8px}.component-state.installed{color:#3fcd91}.component-version-form{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.component-version-form select{max-width:300px;min-width:200px;width:100%;padding:9px;border-radius:7px;background:#1e293b;color:inherit;border:1px solid #526078}.component-version-form button{min-height:38px}.component-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.component-controls form{margin:0}.component-controls button{min-height:40px;white-space:nowrap}.component-controls .component-version-form select{width:clamp(155px,18vw,220px);min-width:0}body .components-panel button.component-remove{background:#c62828;border-color:#c62828;color:#fff}body .components-panel button.component-remove:not(:disabled):hover{background:#a91f1f;border-color:#a91f1f}.component-version-note{display:block;max-width:340px;font-size:12px;margin-top:8px;color:#a9b8d0}.component-help{font-size:13px;color:#a9b8d0;line-height:1.55}.components-panel button:disabled{opacity:.45;cursor:not-allowed}.components-panel select:disabled{opacity:.6}@media(prefers-color-scheme:light){.components-table th,.component-help,.component-version-note{color:#475569}.component-version-form select{background:#fff;color:#17243d}.component-state.installed{color:#16803c}}
 </style>
 <script>
-(()=>{const button=document.getElementById('component-check-all'),status=document.getElementById('component-catalog-status');let busy=false;
+(()=>{
+const button=document.getElementById('component-check-all'),status=document.getElementById('component-catalog-status');
+let check, known=false, sending=false, request=0;
 function show(data){
  if(data.unchecked)return;
  for(const row of document.querySelectorAll('[data-system-component]')){
@@ -73,8 +75,49 @@ function show(data){
  const failures=Object.keys(data.errors||{}).length;
  status.textContent='Проверено: '+data.checked_at+' · '+data.architecture+' · Версий: '+total+(failures?' · Есть ошибки каталогов':'');
 }
-async function check(refresh){if(busy)return;busy=true;if(refresh){button.disabled=true;button.textContent='Проверка каталогов…';status.textContent='Получаем версии. Установленные компоненты не изменяются.';}try{const r=await fetch('/api/components/versions?refresh='+(refresh?'1':'0'),{cache:'no-store'}),data=await r.json();if(!r.ok)throw Error(data.message||'Не удалось проверить версии');show(data);}catch(e){status.textContent=e.message;}finally{busy=false;button.disabled=false;button.textContent='Проверить доступные версии';}}
-button.onclick=()=>check(true);check(false);
+function controls(){
+ const running=check?.status==='running';
+ button.disabled=!known||sending||running;
+ button.textContent=sending||running?'Проверка каталогов…':'Проверить доступные версии';
+}
+function accept(next){
+ known=true;
+ if(next&&(!check||next.id>check.id||(next.id===check.id&&check.status==='running'))){
+  check=next;
+ }
+ if(check?.status==='running')status.textContent='Получаем версии. Установленные компоненты не изменяются.';
+ if(check?.status==='failed')status.textContent=window.uiText(check.message);
+ controls();
+}
+async function load(){
+ const id=++request;
+ try{
+  const response=await fetch('/api/components/versions',{cache:'no-store'});
+  const data=await response.json();
+  if(id!==request)return;
+  if(!response.ok)throw Error(data.message||'Не удалось проверить версии');
+  if(!check||data.check?.id>=check.id)show(data);
+  accept(data.check);
+ }catch(error){if(id===request&&check?.status!=='running')status.textContent=error.message;}
+}
+window.addEventListener('component-catalog-status',event=>{
+ const previous=check;
+ accept(event.detail);
+ if(check?.status==='done'&&check!==previous)load();
+});
+button.onclick=async()=>{
+ if(button.disabled)return;
+ sending=true;controls();
+ try{
+  const response=await fetch('/api/components/versions',{method:'POST'});
+  const data=await response.json();
+  if(!response.ok)throw Error(data.message||'Не удалось проверить версии');
+  accept({id:data.job_id,status:'running'});
+  window.dispatchEvent(new Event('component-catalog-requested'));
+ }catch(error){status.textContent=error.message;}
+ finally{sending=false;controls();}
+};
+load();
 })();
 </script>
 <script>

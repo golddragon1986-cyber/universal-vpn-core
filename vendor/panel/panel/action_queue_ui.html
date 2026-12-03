@@ -391,7 +391,9 @@ async function poll(){
    if(pushedStatus){data=pushedStatus;pushedStatus=null;}
   }
   const pending=data.queued+data.running;
-  queuePending=pending;
+  const checking=data.catalog_check?.status==="running";
+  queuePending=pending+Number(checking);
+  window.dispatchEvent(new CustomEvent("component-catalog-status",{detail:data.catalog_check}));
   for(const job of data.jobs){
    const form=scenarioJobs.get(job.id);
    if(!form||job.status!=="failed")continue;
@@ -466,9 +468,10 @@ async function poll(){
   renderComponentLocks();
   recentFailures=data.jobs.filter(job=>job.status==="failed").map(failureKey);
   const failureStatus="Некоторые действия завершились с ошибкой.";
-  if(pending){box.hidden=false;title.textContent="Применяется: "+data.running+". В очереди: "+data.queued+".";refresh.hidden=true;}
+  if(pending){box.hidden=false;title.textContent="Применяется: "+data.running+". В очереди: "+data.queued+"."+(checking?" · Проверка версий компонентов":"");refresh.hidden=true;}
   else if(wasPending){box.hidden=false;title.textContent=recentFailures.length?failureStatus:"Все изменения применены.";refresh.hidden=false;
    if(!requests&&!inlineRouteJobs.size&&!maintenanceJobs.size){wasPending=false;try{sessionStorage.removeItem("mihomo-actions-pending");}catch(e){}}}
+  else if(checking){box.hidden=false;title.textContent="Проверка версий компонентов";refresh.hidden=true;}
   else if(recentFailures.length){box.hidden=false;title.textContent=failureStatus;refresh.hidden=true;}
   else{box.hidden=false;title.textContent="Очередь пуста";refresh.hidden=true;}
   mergeRecent(data);
@@ -485,6 +488,7 @@ async function poll(){
  }
 }
 window.panelEvents?.addEventListener("queue",event=>{pushedStatus=event.detail;poll();});
+window.addEventListener("component-catalog-requested",poll);
 window.panelEvents?.addEventListener("connected",()=>clearTimeout(pollTimer));
 window.panelEvents?.addEventListener("disconnected",()=>{if(!document.hidden)poll();});
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)poll();else clearTimeout(pollTimer);});
