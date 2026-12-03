@@ -5,6 +5,7 @@ BLOCKED = {"blocked-from-ru": "domain", "blocked-for-ru": "domain", "telegram-ip
 VPN_EXCEPTIONS = {"outside-ru", "whitelist"}
 PRESETS = {"all", "blocked", "custom"} | VPN_EXCEPTIONS
 USER_SCENARIO = re.compile(r"scenario-([1-9][0-9]{0,8})")
+FALLBACK_ROUTES = ("SELECTOR", "DIRECT", "TRANSIT", "REJECT")
 OUTSIDE_RU_TRANSIT_SUFFIXES = (
     "ru", "su", "рф", "рус", "москва", "дети", "онлайн", "сайт", "ком", "орг",
 )
@@ -62,8 +63,15 @@ def default_fallback(settings, scenario):
         kind == "custom" and settings.get("main_proxy") == "TRANSIT") else "DIRECT"
 
 
+def fallback_override(settings, scenario=None):
+    target = profile(settings, scenario).get("fallback")
+    if not target:
+        return None
+    return target if target in FALLBACK_ROUTES else "SELECTOR"
+
+
 def fallback_target(settings, scenario):
-    return profile(settings, scenario).get("fallback") or default_fallback(settings, scenario)
+    return fallback_override(settings, scenario) or default_fallback(settings, scenario)
 
 
 def preset_sources(scenario, sources):
@@ -360,7 +368,7 @@ def compose(text, settings):
     elif scenario == "blocked" or scenario in VPN_EXCEPTIONS:
         rules, dns = (["MATCH,DIRECT"], ["MATCH,real-ip"]) if scenario == "blocked" else (
             ["MATCH,SELECTOR"], ["MATCH,fake-ip"])
-    if target := overrides.get("fallback"):
+    if target := fallback_override(settings):
         rules = [line for line in rules if not line.startswith("MATCH,")] + ["MATCH," + target]
     if "dns" in overrides:
         dns = ["MATCH," + ("fake-ip" if overrides["dns"]["fake_ip"] else "real-ip")]

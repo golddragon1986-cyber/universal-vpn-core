@@ -26,6 +26,17 @@ spec.loader.exec_module(dns_panel)
 
 
 class ScenarioProfilesTests(unittest.TestCase):
+    def test_scenario_default_uses_main_route_for_legacy_pinned_vpn(self):
+        template = (PACKAGE / "default-config.yaml").read_text(encoding="utf-8")
+        for pinned in ("LOADBALANCE", "BAL-example", "CHANNEL-example"):
+            settings = {"quick_scenario": "blocked", "main_proxy": "CHANNEL-other",
+                        "scenario_profiles": {"blocked": {"fallback": pinned}}}
+            self.assertEqual(quick_scenarios.fallback_target(settings, "blocked"), "SELECTOR")
+            runtime = quick_scenarios.compose(template, settings)
+            self.assertIn("  - MATCH,SELECTOR\n  # END QUICK SCENARIO", runtime)
+            self.assertNotIn("MATCH," + pinned, runtime)
+        self.assertEqual(scenario_panel.fallback_routes(), ("SELECTOR", "DIRECT", "TRANSIT", "REJECT"))
+
     def test_create_scenarios_in_draft_and_number_empty_names(self):
         active = {"main_proxy": "LOADBALANCE", "quick_scenario": "outside-ru", "services_enabled": True}
         with tempfile.TemporaryDirectory() as work:

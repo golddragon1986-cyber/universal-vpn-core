@@ -7,7 +7,7 @@ from html import escape
 from urllib.parse import urlencode
 
 from quick_scenarios import (
-    USER_SCENARIO, VPN_EXCEPTIONS, default_fallback, fallback_target, pending_exception_rules, profile,
+    FALLBACK_ROUTES, USER_SCENARIO, VPN_EXCEPTIONS, default_fallback, fallback_target, pending_exception_rules, profile,
     scenario_id, scenario_kind, scenario_owner, scenario_sources,
     service_rows, source_key, source_override, source_route, sources_for,
 )
@@ -312,9 +312,7 @@ def select(name, choices, current, *, label=None):
 
 
 def fallback_routes():
-    from routing_panel import available_main_routes, global_info
-
-    return list(dict.fromkeys(["SELECTOR", "DIRECT", "TRANSIT", "REJECT", *available_main_routes(global_info())]))
+    return FALLBACK_ROUTES
 
 
 def member_route(key, sid):
@@ -525,7 +523,7 @@ def render_editor(key, settings, items, sources, label):
 
     values = profile(settings, key)
     selected = fallback_target(settings, key)
-    choices = [(route, label(route)) for route in dict.fromkeys([*fallback_routes(), selected])]
+    choices = [(route, label(route)) for route in fallback_routes()]
     fallback = select("fallback", choices, selected, label=text("Маршрут по умолчанию"))
     fallback = fallback.replace("<select ", '<select form="scenario-settings-form" ', 1)
     rules = render_rules(key, settings, items, sources, label, fallback)
