@@ -37,14 +37,15 @@
       </section>
     </div>
     <section class="panel dashboard-subscriptions">
-      <h2><a href="/?tab=vpn&amp;view=subscriptions">Подписки</a></h2>
+      <header class="dashboard-subscriptions-header">
+        <h2><a href="/?tab=vpn&amp;view=subscriptions">Подписки</a></h2>
+        <div class="dashboard-subscription-pages" id="dashboard-subscription-pages" hidden>
+          <button type="button" id="dashboard-subscription-previous" aria-label="Предыдущая страница" aria-controls="dashboard-subscription-list">‹</button>
+          <button type="button" id="dashboard-subscription-next" aria-label="Следующая страница" aria-controls="dashboard-subscription-list">›</button>
+        </div>
+      </header>
       <p class="dashboard-caption" id="dashboard-subscription-status">Загрузка данных…</p>
       <ul id="dashboard-subscription-list" hidden></ul>
-      <div class="dashboard-subscription-pages" id="dashboard-subscription-pages" hidden>
-        <button type="button" id="dashboard-subscription-previous" aria-label="Предыдущая страница">‹</button>
-        <span id="dashboard-subscription-page" aria-live="polite" aria-atomic="true"></span>
-        <button type="button" id="dashboard-subscription-next" aria-label="Следующая страница">›</button>
-      </div>
     </section>
   </aside>
   <section class="panel dashboard-system" aria-labelledby="dashboard-system-heading">

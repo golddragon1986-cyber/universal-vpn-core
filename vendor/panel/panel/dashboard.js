@@ -112,9 +112,6 @@
         get("subscription-pages").hidden = pageCount <= 1;
         get("subscription-previous").disabled = subscriptionPage === 0;
         get("subscription-next").disabled = subscriptionPage + 1 >= pageCount;
-        const page = get("subscription-page");
-        const pageLabel = pageCount ? `${subscriptionPage + 1} / ${pageCount}` : "";
-        if (page.textContent !== pageLabel) page.textContent = pageLabel;
         if (!subscriptions?.length) {
             list.hidden = true;
             list.replaceChildren();

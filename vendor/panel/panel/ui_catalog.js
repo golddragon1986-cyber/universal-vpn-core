@@ -782,6 +782,7 @@ window.uiCatalog = {
   "Ошибка раздела правил": "Rules section error",
   "Ошибка чтения данных": "Could not read data",
   "Управляется правилом": "Managed by rule",
+  "Управляется": "Managed by",
   "Локальный": "Local",
   "домена": "of the domain",
   "из панели?": "from the panel?",

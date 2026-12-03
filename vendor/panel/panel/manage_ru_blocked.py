@@ -1172,9 +1172,10 @@ class Handler(BaseHTTPRequestHandler):
                     dns_label = "RealIP"
             status_class = "off" if dns_label == "NODOMAIN" else "on" if dns_label == "FakeIP" else ""
             if owner is not None:
-                origin = '<a href="' + esc(service_edit_url(owner)) + '">' + esc(owner["name"]) + '</a>'
-                disabled = False
-                actions = _ui('<span>Управляется правилом</span>')
+                editor_url = esc(service_edit_url(owner))
+                rule_name = esc(owner["name"])
+                origin = f'<a href="{editor_url}">{rule_name}</a>'
+                actions = f'<a href="{editor_url}">{_ui("Управляется")} «{rule_name}»</a>'
                 status_control = f'<span class="{status_class}">{dns_label}</span>'
             elif domain in service_domains:
                 origin = _ui('Основной маршрут')
