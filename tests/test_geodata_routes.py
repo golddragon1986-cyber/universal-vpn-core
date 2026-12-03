@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import re
 import socket
 import sys
 import tempfile
@@ -57,6 +58,7 @@ class GeoDataRoutesTests(unittest.TestCase):
         for source in sources.values():
             self.assertTrue(source["url"].startswith("https://"))
             self.assertNotIn("file", source)
+            self.assertTrue(source["scenario_created"])
         with patch.object(geodata_panel, "entries", return_value=sources), \
                 patch.object(quick_scenarios, "prepare_geo_rules") as prepare:
             quick_scenarios.prepare_blocked(Mock())
@@ -66,6 +68,54 @@ class GeoDataRoutesTests(unittest.TestCase):
         telegram = sources[selected[-1][1]]
         self.assertEqual(telegram["behavior"], "ipcidr")
         self.assertTrue(telegram["url"].endswith("/telegram.mrs"))
+
+    def test_scenario_sources_use_read_only_controls_even_without_rule_references(self):
+        url = quick_scenarios.OUTSIDE_RU_SOURCES[1][1]
+        sources = {
+            "shipped": {"name": "Shipped source", "url": "https://example.test/shipped.mrs"},
+            "preset": {"name": "Preset source", "url": url, "file": "preset.mrs", "route": "DIRECT"},
+            "scenario": {"name": "Scenario source", "url": "https://example.test/scenario.mrs", "scenario_created": True},
+            "manual": {"name": "Manual source", "url": "https://example.test/manual.mrs"},
+        }
+        with tempfile.TemporaryDirectory() as work:
+            seed = Path(work) / "sources.json"
+            seed.write_text('{"shipped": {}}', encoding="utf-8")
+            with patch.object(geodata_panel, "DEFAULT_SOURCES", seed), \
+                    patch.object(geodata_panel, "entries", return_value=sources), \
+                    patch.object(geodata_panel, "source_rule_usage", return_value={}), \
+                    patch.object(geodata_panel, "save_entries") as save, \
+                    patch.object(geodata_panel, "routes", return_value=[]), \
+                    patch("vpn_balancers.route_labels", return_value={}), \
+                    patch("routing_panel.read_settings", return_value={"quick_scenario": "outside-ru"}), \
+                    patch("service_routes_panel.read_services", return_value=[]):
+                page = geodata_panel.render()
+                table_rows = re.findall(r"<tr\b.*?</tr>", page, re.S)
+                for sid in ("shipped", "preset", "scenario"):
+                    row = next(row for row in table_rows if sources[sid]["name"] in row)
+                    self.assertNotIn("geodata-action-remove", row)
+                    self.assertNotIn("geodata-action-delete_file", row)
+                    self.assertNotIn("geodata-route-form", row)
+                    for operation in ("remove", "delete_file", "set_route"):
+                        with self.assertRaises(ValueError) as error:
+                            geodata_panel.handle({"id": sid, "token": geodata_panel.TOKEN, "operation": operation})
+                        self.assertEqual(str(error.exception), geodata_panel._ui("Источник GeoDAT управляется сценарием."))
+                preset = next(row for row in table_rows if "Preset source" in row)
+                route = geodata_panel._ui("Основной маршрут")
+                self.assertIn(f'title="{route}">{route}</span>', preset)
+                manual = next(row for row in table_rows if "Manual source" in row)
+                self.assertIn("geodata-action-remove", manual)
+                self.assertIn("geodata-route-form", manual)
+                save.assert_not_called()
+
+    def test_registering_a_source_in_a_scenario_protects_only_new_sources(self):
+        url = "https://example.test/manual.mrs"
+        sources = {"manual": {"name": "Manual source", "url": url}}
+        with patch.object(geodata_panel, "entries", return_value=sources), \
+                patch.object(geodata_panel, "save_entries"):
+            self.assertEqual(geodata_panel.register_source("Reused", url, reuse=True, scenario_created=True), "manual")
+            self.assertNotIn("scenario_created", sources["manual"])
+            sid = geodata_panel.register_source("New source", "https://example.test/new.mrs", scenario_created=True)
+            self.assertTrue(sources[sid]["scenario_created"])
 
     def test_direct_is_default_and_vpn_only_uses_concrete_main_route(self):
         routing = types.SimpleNamespace(resolve_target=lambda route: "LOADBALANCE" if route == "SELECTOR" else route)

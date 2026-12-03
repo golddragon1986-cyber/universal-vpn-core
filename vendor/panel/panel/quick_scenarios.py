@@ -230,7 +230,7 @@ def prepare_vpn_sources(sources, preset, report, *, node_dns=None):
         source = next(((sid, item) for sid, item in geo.entries().items() if item.get("url") == url), None)
         if source is None:
             geo.handle({"operation": "register", "name": name, "url": url, "token": geo.TOKEN,
-                        "route": "SELECTOR"})
+                        "route": "SELECTOR"}, scenario=preset)
             source = next((sid, item) for sid, item in geo.entries().items() if item.get("url") == url)
         sid, row = source
         if row.get("behavior") not in (None, behavior):

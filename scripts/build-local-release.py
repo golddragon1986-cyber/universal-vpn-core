@@ -86,11 +86,11 @@ def clean_seed():
     with tarfile.open(BASE / 'SEED-STATE.tgz', 'r:gz') as archive:
         catalog = json.load(archive.extractfile(sources_path))
     sources = {
-        key: {field: source[field] for field in ('name', 'kind', 'behavior', 'url')}
+        key: {**{field: source[field] for field in ('name', 'kind', 'behavior', 'url')}, 'scenario_created': True}
         for key, source in catalog.items() if source['url'].startswith('https://')
     }
     telegram_id = sha(b'uvpnc-builtin-telegram-ip')[:32]
-    sources[telegram_id] = TELEGRAM_SOURCE
+    sources[telegram_id] = {**TELEGRAM_SOURCE, 'scenario_created': True}
     return {
         'default-services.json': (PANEL / 'default-services.json').read_bytes(),
         sources_path: json_bytes(sources),

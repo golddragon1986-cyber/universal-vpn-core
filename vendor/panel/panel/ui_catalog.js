@@ -1161,6 +1161,7 @@ window.uiCatalog = {
   "GeoDAT используется в правиле": "GeoDAT is used by rule",
   "Сначала уберите источник из правила.": "First remove the source from the rule.",
   "Источники GeoDAT сценария сохранены в черновик.": "Scenario GeoDAT sources saved to draft.",
+  "Источник GeoDAT управляется сценарием.": "This GeoDAT source is managed by a scenario.",
   "Доступен": "Available",
   "По сценарию": "Scenario default",
   "По настройкам источника": "Use the source setting",

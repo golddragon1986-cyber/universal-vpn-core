@@ -235,7 +235,7 @@ def save_source(action, data):
     if action == "scenario_geodata_add":
         if not sid:
             name, url = (data.get(field, [""])[0].strip() for field in ("name", "url"))
-            sid = register_source(name, url, reuse=True)
+            sid = register_source(name, url, reuse=True, scenario_created=True)
             sources.update(entries())
             names[source_key(kind, sid, sources)] = name
         if sid not in sources:
@@ -264,7 +264,7 @@ def save_source(action, data):
             if sid != "catalog-index" and source.get("url"):
                 url = source_url(data.get("url", [""])[0])
                 if url != source["url"]:
-                    replacement = register_source(name, url, reuse=True)
+                    replacement = register_source(name, url, reuse=True, scenario_created=True)
                     sources.update(entries())
                     excluded.add(identity)
                     included.discard(sid)

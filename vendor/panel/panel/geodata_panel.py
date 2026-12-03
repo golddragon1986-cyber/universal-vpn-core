@@ -27,6 +27,7 @@ from storage_space import require
 
 
 ROOT = Path("/etc/mihomo/rules/geodata")
+DEFAULT_SOURCES = Path("/usr/local/lib/mihomo-panel/default-state/geodata/sources.json")
 TOKEN = secrets.token_urlsafe(32)
 LOCK = threading.Lock()
 MAX_FILE = 2 * 1024 * 1024
@@ -63,6 +64,24 @@ def source_in_use_message(rule):
             + _ui("Сначала уберите источник из правила."))
 
 
+def scenario_source_ids(items):
+    from quick_scenarios import EXCEPTION_SOURCES
+
+    try:
+        shipped = json.loads(DEFAULT_SOURCES.read_bytes())
+    except (OSError, ValueError):
+        shipped = {}
+    if not isinstance(shipped, dict):
+        shipped = {}
+    preset_urls = {url for sources in EXCEPTION_SOURCES.values() for _, url, _, _ in sources}
+    # Older installs seeded Telegram as a local file with a different ID.
+    return {
+        sid for sid, item in items.items()
+        if item.get("scenario_created") or sid in shipped or item.get("url") in preset_urls
+        or (item.get("name") == "telegram-ip" and item.get("behavior") == "ipcidr" and not item.get("url"))
+    }
+
+
 def save_entries(items):
     ROOT.mkdir(mode=0o700, exist_ok=True)
     write(ROOT / "sources.json", json.dumps(items, ensure_ascii=False).encode())
@@ -85,7 +104,7 @@ def source_url(value):
     return url
 
 
-def register_source(name, url, route="DIRECT", *, reuse=False):
+def register_source(name, url, route="DIRECT", *, reuse=False, scenario_created=False):
     name = name.strip()
     if not 1 <= len(name) <= 100:
         raise ValueError("Укажите название источника.")
@@ -100,6 +119,8 @@ def register_source(name, url, route="DIRECT", *, reuse=False):
         sid = secrets.token_hex(16)
         items[sid] = {"name": name, "kind": "mrs" if is_mrs_url(url) else "geodat", "url": url,
                       "route": route, "updated": timestamp()}
+        if scenario_created:
+            items[sid]["scenario_created"] = True
         save_entries(items)
         return sid
 
@@ -266,13 +287,16 @@ def handle(form, progress=None, *, expected_behavior=None, vpn_route=None, node_
         override = download_route("catalog-index", entries(), scenario) if operation == "refresh" else None
         return manage_index(operation, form.get("route", "DIRECT"), download_via=override)
     if operation == "register":
-        register_source(form.get("name", ""), form.get("url", ""), form.get("route", "DIRECT"))
+        register_source(form.get("name", ""), form.get("url", ""), form.get("route", "DIRECT"),
+                        scenario_created=bool(scenario))
         return "Ссылка на источник GeoDAT сохранена."
     removing = operation in {"remove", "delete_file"}
     with (CONFIG_LOCK if removing else nullcontext()), LOCK:
         items = entries()
         sid = form.get("id")
         old = items.get(sid)
+        if (removing or operation == "set_route") and sid in scenario_source_ids(items):
+            raise ValueError(_ui("Источник GeoDAT управляется сценарием."))
         if removing and old is not None:
             if rule := source_rule_usage().get(sid):
                 raise ValueError(source_in_use_message(rule))
@@ -366,6 +390,8 @@ def handle(form, progress=None, *, expected_behavior=None, vpn_route=None, node_
         write(ROOT / filename, data)
         items[sid] = {"name": name, "kind": "mrs", "behavior": behavior, "url": url, "file": filename,
                       "size": len(data), "updated": timestamp(), "route": stored_route}
+        if old and old.get("scenario_created"):
+            items[sid]["scenario_created"] = True
         try:
             save_entries(items)
         except OSError:
@@ -449,10 +475,24 @@ def render(message=""):
                      + (route_select("DIRECT") if op == "register" else "") +
                      f'<button type="submit">{submit}</button></form></details>')
     from geodata_catalog import INDEX_DISABLED
+    from quick_scenarios import source_route, sources_for
+    from routing_panel import read_settings
+    from service_routes_panel import read_services
+
     rows = []
     index_disabled = INDEX_DISABLED.exists()
     used = source_rule_usage()
-    for sid, item in [("catalog-index", index_source()), *entries().items()]:
+    sources = entries()
+    managed_ids = scenario_source_ids(sources)
+    settings = read_settings()
+    active_scenario = settings.get("quick_scenario") or "custom"
+    try:
+        service_rows = read_services()
+    except FileNotFoundError:
+        service_rows = []
+    active_ids = sources_for(active_scenario, sources, service_rows, settings)
+    for sid, item in [("catalog-index", index_source()), *sources.items()]:
+        managed = sid in managed_ids
         url = item.get("url") or ""
         geodat = item.get("kind") == "geodat" and not is_mrs_url(url)
         behavior = item.get("behavior")
@@ -478,21 +518,26 @@ def render(message=""):
                    if url and not item.get("file") else "")
         if url:
             actions += button("refresh", refresh_label)
-        if item.get("file") and item.get('url'):
+        if not managed and item.get("file") and url:
             actions += button("delete_file", _ui('Удалить файл'),
                               _ui('onsubmit="return confirm(\'Удалить локальную копию базы?\')" '), blocked=blocked)
         if sid == "catalog-index":
             actions += button("enable" if index_disabled else "disable", _ui("Включить" if index_disabled else "Отключить"))
-        else:
+        elif not managed:
             actions += button("remove", _ui('Удалить'),
                               _ui('onsubmit="return confirm(\'Удалить этот источник?\')" '), blocked=blocked)
         route_form = "—"
-        if url:
+        if url and managed:
+            selected = source_route(sid, sources, settings, active_scenario) if sid in active_ids else None
+            selected = selected or item.get("route", "DIRECT")
+            label = choices.get(selected, _ui("Недоступно") + " · " + selected)
+            route_form = f'<span title="{escape(label)}">{escape(label)}</span>'
+        elif url:
             route_form = (f'<form class="geodata-route-form" method="post" action="/api/geodata">{token}'
                           f'<input type="hidden" name="operation" value="set_route">'
                           f'<input type="hidden" name="id" value="{escape(sid)}">'
                           f'{route_select(item.get("route", "DIRECT"), item["name"], save=True)}</form>')
-        rows.append(source_row(item, route_form, f'<div class="geodata-action-grid">{actions}</div>', kind=kind))
+        rows.append(source_row(item, route_form, f'<div class="geodata-action-grid">{actions}</div>' if actions else "—", kind=kind))
     status = f'<p class="msg" role="status">{escape(message)}</p>' if message else ""
     listing = source_table(rows)
     return ('<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>GeoDAT</title></head><body>'

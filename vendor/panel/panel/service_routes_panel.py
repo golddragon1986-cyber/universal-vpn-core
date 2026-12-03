@@ -587,7 +587,7 @@ def change_geo_selection(entry, data, report, created):
                 raise ValueError("Добавьте источник GeoDAT в сценарий.")
             if sid.startswith("preset-source:") and not entry.get("scenario_deferred"):
                 source = available[sid]
-                ref["id"] = register_source(source["name"], source["url"], source["route"], reuse=True)
+                ref["id"] = register_source(source["name"], source["url"], source["route"], reuse=True, scenario_created=True)
     if entry.get("scenario_deferred"):
         entry["geo_sources"] = retained + added
         return []
