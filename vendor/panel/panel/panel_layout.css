@@ -87,6 +87,7 @@ body .panel-draft-bar #configuration-apply { color: #fff; background: var(--ui-p
 body .unified-main .scenario-toolbar h2 { margin: 0; }
 .scenario-actions form { margin: 0; }
 .scenario-active { color: var(--ui-success); font-weight: 700; }
+body .unified-main .scenario-list .rule-name-link { color: var(--ui-text); font-size: 16px; }
 #scenario-geodata-sources .geodata-sources-table { width: 100%; min-width: 790px; table-layout: fixed; }
 #scenario-geodata-sources .geodata-sources-table :is(th,td) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #scenario-geodata-sources th:nth-child(2) { width: 70px; }

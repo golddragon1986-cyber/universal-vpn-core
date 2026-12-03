@@ -378,17 +378,12 @@ def render_list(settings, items, label):
         if key == selected and key != active:
             status = escape(text("Выбран в черновике"))
         link = f'<a class="rule-name-link" href="/?tab=scenarios&amp;edit={key}">{name}</a>'
-        activate = ""
-        if key != selected:
-            activate = ('<form method="post" action="/action" data-scenario-picker>'
-                        + field("action", "quick_scenario") + field("scenario", key)
-                        + f'<button type="submit">{text("Выбрать")}</button></form>')
         clone = ('<form method="post">' + field("action", "scenario_clone") + field("scenario", key)
                  + f'<button type="submit">{text("Клонировать")}</button></form>')
         route = fallback_target(settings, key)
         display = "DIRECT" if route == "DIRECT" else label(route)
         rows.append(f'<tr><td>{link}</td><td>{status}</td><td>{escape(display)}</td>'
-                    f'<td><div class="scenario-actions">{activate}{clone}</div></td></tr>')
+                    f'<td><div class="scenario-actions">{clone}</div></td></tr>')
     rows.append(f'<tr><td><a class="rule-name-link" href="/?tab=scenarios&amp;edit=new">{text("Новый сценарий")}</a></td>'
                 '<td></td><td></td><td></td></tr>')
     return (text('<div class="panel scenario-list"><table><thead><tr><th>Сценарий</th><th>Статус</th>'
