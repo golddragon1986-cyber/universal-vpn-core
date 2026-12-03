@@ -1,12 +1,12 @@
-function bindRuleCategorySearch(attachments, editorForm) {
-    const dialog = document.getElementById("rule-index-picker");
-    const search = document.getElementById("rule-index-search");
-    const query = document.getElementById("rule-index-query");
-    const queryStatus = document.getElementById("rule-index-query-status");
-    const status = document.getElementById("rule-index-status");
-    const output = document.getElementById("rule-index-results");
+function bindRuleCategorySearch(attachments, editorForm, get) {
+    const dialog = get("rule-index-picker");
+    const search = get("rule-index-search");
+    const query = get("rule-index-query");
+    const queryStatus = get("rule-index-query-status");
+    const status = get("rule-index-status");
+    const output = get("rule-index-results");
     const searchButton = search.querySelector('button[type="submit"]');
-    const confirm = document.getElementById("rule-index-confirm");
+    const confirm = get("rule-index-confirm");
     const confirmLabel = confirm.textContent;
     let selected, request;
 
@@ -128,7 +128,7 @@ function bindRuleCategorySearch(attachments, editorForm) {
         search.requestSubmit();
     }
 
-    document.getElementById("rule-index-open").addEventListener("click", open);
+    get("rule-index-open").addEventListener("click", open);
     query.addEventListener("input", clearQueryStatus);
     editorForm.addEventListener("reset", clearQueryStatus);
     query.addEventListener("keydown", event => {
@@ -137,7 +137,7 @@ function bindRuleCategorySearch(attachments, editorForm) {
             open();
         }
     });
-    document.getElementById("rule-index-cancel").addEventListener("click", () => dialog.close());
+    get("rule-index-cancel").addEventListener("click", () => dialog.close());
     confirm.addEventListener("click", () => {
         attachments.set(new Map(selected.values()));
         dialog.close();

@@ -88,7 +88,8 @@ document.addEventListener('submit',async event=>{
   if(wizardDomain){
    status.textContent='Сохранено в черновик.';
    document.dispatchEvent(new Event('wizard-domains-staged'));
-  }else if(ruleEditor)location.replace(ruleEditor.dataset.returnUrl);
+  }else if(ruleEditor?.dataset.returnUrl)location.replace(ruleEditor.dataset.returnUrl);
+  else if(ruleEditor)ruleEditor.close('saved');
   else location.reload();
  }
  catch(e){

@@ -1091,6 +1091,8 @@ window.uiCatalog = {
   "Применение правил": "Apply rules",
   "Этап «Применение правил": "Stage “Apply rules",
   "Правило сохранено в черновик.": "Rule saved to draft.",
+  "Не удалось открыть редактор правила.": "Could not open the rule editor.",
+  "Не удалось обновить список.": "Could not refresh the list.",
   "Правило уже удалено. Обновите список.": "The rule has already been deleted. Refresh the list.",
   "Редактировать правило": "Edit rule",
   "Добавить правило": "Add rule",

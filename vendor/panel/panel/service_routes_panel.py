@@ -1089,7 +1089,14 @@ def render_geo_category_picker(current, source_options, available):
     return row, dialog
 
 
-def render_services(params, targets=None):
+def rule_editor_scripts():
+    assets = Path(__file__).parent
+    scripts = (_ui((assets / name).read_text(encoding="utf-8"))
+               for name in ("rule_category_search.js", "rule_editor.js"))
+    return "<script>" + "\n".join(scripts) + "</script>"
+
+
+def render_services(params, targets=None, *, editor_only=False):
     from quick_scenarios import scenario_owner, service_rows
     from routing_panel import read_settings
     from service_network_policy import (
@@ -1115,7 +1122,6 @@ def render_services(params, targets=None):
     scenario_items = service_rows(items, settings)
     scoped_objects = {id(item) for item in scenario_items}
     indexed_items = [(i, item) for i, item in enumerate(items) if id(item) in scoped_objects]
-    capture = capture_mode(check_networks=False)
 
     def target_options(values, selected, vpn_only=False, *, item=None, ip_count=None, compact=False):
         options = []
@@ -1155,6 +1161,8 @@ def render_services(params, targets=None):
     current = {}
     if 0 <= edit_index < len(items) and id(items[edit_index]) in scoped_objects:
         current = items[edit_index]
+    if editor_only and (not service_id or not current):
+        raise ValueError(_ui('Правило недоступно в выбранном сценарии.'))
 
     title = (
         _ui('Редактировать правило')
@@ -1205,8 +1213,6 @@ def render_services(params, targets=None):
     )
     geo_row, geo_dialog = render_geo_file_picker(current, domain_sources)
     index_row, index_dialog = render_geo_category_picker(current, search_options, domain_sources)
-    editor_script = Path(__file__).with_name("rule_editor.js").read_text(encoding="utf-8")
-    index_script = _ui(Path(__file__).with_name("rule_category_search.js").read_text(encoding="utf-8"))
     rule_id = esc(current.get("id") or ("name:" + current["name"] if current else ""))
     return_params = {"tab": "services"}
     for key in ("wizard_embed", "service_domain"):
@@ -1215,7 +1221,7 @@ def render_services(params, targets=None):
     return_url = esc("/?" + urlencode(return_params))
     editor = (
         f'<dialog id="service-editor" class="rule-editor-dialog" aria-labelledby="rule-editor-heading"'
-          f' data-return-url="{return_url}"'
+        + ('' if editor_only else f' data-return-url="{return_url}"')
         + (' data-editing' if current else '') + f'><h2 id="rule-editor-heading">{title}</h2>'
         '<form method="post" id="rule-editor-form">'
         '<input type="hidden" name="action" value="service_save">'
@@ -1237,8 +1243,12 @@ def render_services(params, targets=None):
         + _ui('<p class="hint">Транзит всегда использует FakeIP для доменов.</p>'
               '<div class="rule-editor-actions"><button type="button" id="rule-editor-cancel">Отмена</button>'
               '<button type="submit">Сохранить</button></div></form></dialog>')
-        + geo_dialog + index_dialog + '<script>' + index_script + '\n' + editor_script + '</script>\n'
+        + geo_dialog + index_dialog
     )
+    if editor_only:
+        return editor
+    editor += rule_editor_scripts()
+    capture = capture_mode(check_networks=False)
 
     lookup = params.get("service_domain", [""])[0].strip()
     lookup_error = ""

@@ -196,7 +196,7 @@
         webfig.port = "";
         const firmwareVersion = system.firmware?.split(/\s/)[0];
         const changelog = firmwareVersion
-            ? "https://mikrotik.com/download/changelogs?versionFilter=" + encodeURIComponent(firmwareVersion)
+            ? "https://mikrotik.com/download/changelogs?channelFilter=&versionFilter=" + encodeURIComponent(firmwareVersion)
             : null;
         systemLink("model", system.model, webfig);
         get("architecture").textContent = system.architecture || "—";

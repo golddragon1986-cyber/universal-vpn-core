@@ -1,14 +1,15 @@
-(() => {
-    const editor = document.getElementById("service-editor");
-    const form = document.getElementById("rule-editor-form");
-    const dialog = document.getElementById("rule-geo-picker");
-    const open = document.getElementById("rule-geo-open");
+function bindRuleEditor(root, onClose) {
+    const get = id => root.querySelector("#" + id);
+    const editor = get("service-editor");
+    const form = get("rule-editor-form");
+    const dialog = get("rule-geo-picker");
+    const open = get("rule-geo-open");
     const choices = [...dialog.querySelectorAll('input[type="checkbox"]')];
 
     function bindAttachments(prefix, inputName) {
-        const fields = document.getElementById(prefix + "-fields");
-        const summary = document.getElementById(prefix + "-summary");
-        const opener = document.getElementById(prefix + "-open");
+        const fields = get(prefix + "-fields");
+        const summary = get(prefix + "-summary");
+        const opener = get(prefix + "-open");
         const initial = new Map([...fields.children].map(input => [input.value, input.dataset.label]));
         let selected = new Map(initial);
 
@@ -57,30 +58,32 @@
 
     const files = bindAttachments("rule-geo", "geo_file");
     const categories = bindAttachments("rule-index", "geo_category_ref");
-    bindRuleCategorySearch(categories, form);
+    bindRuleCategorySearch(categories, form, get);
 
     open.addEventListener("click", () => {
         if (form.dataset.saving === "1") return;
         for (const choice of choices) choice.checked = files.current().has(choice.value);
         dialog.showModal();
     });
-    document.getElementById("rule-geo-cancel").addEventListener("click", () => dialog.close());
-    document.getElementById("rule-geo-confirm").addEventListener("click", () => {
+    get("rule-geo-cancel").addEventListener("click", () => dialog.close());
+    get("rule-geo-confirm").addEventListener("click", () => {
         files.set(new Map(choices.filter(choice => choice.checked)
             .map(choice => [choice.value, choice.dataset.label])));
         dialog.close();
     });
 
-    document.addEventListener("DOMContentLoaded", () => {
-        document.getElementById("rule-editor-open").addEventListener("click", () => editor.showModal());
-    });
-    document.getElementById("rule-editor-cancel").addEventListener("click", () => {
+    get("rule-editor-open")?.addEventListener("click", () => editor.showModal());
+    get("rule-editor-cancel").addEventListener("click", () => {
         if (form.dataset.saving !== "1") editor.close();
     });
     editor.addEventListener("cancel", event => {
         if (form.dataset.saving === "1") event.preventDefault();
     });
     editor.addEventListener("close", () => {
+        if (onClose) {
+            onClose(editor.returnValue === "saved");
+            return;
+        }
         if (editor.hasAttribute("data-editing")) {
             location.replace(editor.dataset.returnUrl);
             return;
@@ -91,4 +94,78 @@
         categories.reset();
     });
     if (editor.hasAttribute("data-editing")) editor.showModal();
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+    if (document.getElementById("service-editor")) bindRuleEditor(document);
+});
+
+(() => {
+    const host = document.getElementById("rule-editor-host");
+    if (!host) return;
+    let loading = false;
+    let note;
+
+    function showError(link, message) {
+        note = document.createElement("span");
+        note.setAttribute("role", "alert");
+        note.textContent = " " + message;
+        link.after(note);
+    }
+
+    async function refreshResults(results) {
+        const url = new URL(location.href);
+        if (results.id === "domain-results") url.searchParams.set("load", "1");
+        const response = await fetch(url, {cache: "no-store"});
+        if (!response.ok) throw new Error();
+        const page = new DOMParser().parseFromString(await response.text(), "text/html");
+        const next = page.getElementById(results.id);
+        if (!next) throw new Error();
+        results.replaceChildren(...next.childNodes);
+        const draft = page.getElementById("route-draft-data");
+        if (draft && window.routeDraftRefresh) window.routeDraftRefresh(JSON.parse(draft.textContent), false);
+    }
+
+    document.addEventListener("click", async event => {
+        const link = event.target.closest("a[href$='#service-editor']");
+        if (!link || event.defaultPrevented || event.button !== 0 ||
+            event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        const url = new URL(link.href);
+        if (url.origin !== location.origin || url.pathname !== "/" ||
+            url.searchParams.get("tab") !== "services" || !url.searchParams.get("service_id")) return;
+        event.preventDefault();
+        if (loading || host.firstElementChild) return;
+        note?.remove();
+        loading = true;
+        link.setAttribute("aria-busy", "true");
+        try {
+            await window.configurationDraft?.flush();
+            url.hash = "";
+            url.searchParams.set("fragment", "rule-editor");
+            const response = await fetch(url, {cache: "no-store"});
+            const data = await response.json();
+            if (!response.ok || !data.editor) throw new Error(data.message || "Не удалось открыть редактор правила.");
+            host.innerHTML = data.editor;
+            bindRuleEditor(host, async saved => {
+                host.replaceChildren();
+                link.focus({preventScroll: true});
+                const results = link.closest("#domain-results, #route-results");
+                if (!saved || !results) return;
+                loading = true;
+                try {
+                    await refreshResults(results);
+                } catch {
+                    showError(link, "Правило сохранено в черновик. Не удалось обновить список.");
+                } finally {
+                    loading = false;
+                }
+            });
+        } catch (error) {
+            host.replaceChildren();
+            showError(link, error.message || "Не удалось открыть редактор правила.");
+        } finally {
+            link.removeAttribute("aria-busy");
+            loading = false;
+        }
+    }, true);
 })();
