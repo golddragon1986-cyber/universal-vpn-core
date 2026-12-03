@@ -18,12 +18,13 @@ PANEL = ROOT / 'vendor/panel'
 PREFIX = 'usr/local/lib/mihomo-panel/'
 ROUTER_SCRIPTS = ('01-install.rsc', '02-enable-routing.rsc', '03-disable-routing.rsc', '04-uninstall.rsc')
 PANEL_FILES = {'.py', '.js', '.html', '.css', '.sh'}
-IMAGE_VERSION = '0.6b'
+IMAGE_VERSION = '0.65b'
 TELEGRAM_SOURCE = {
     'name': 'telegram-ip', 'kind': 'mrs', 'behavior': 'ipcidr',
     'url': 'https://raw.githubusercontent.com/runetfreedom/russia-blocked-geoip/release/mrs/telegram.mrs',
 }
-LOCAL_DATA_SUFFIXES = {'.dat', '.mrs', '.mmdb', '.srs', '.sqlite', '.domains'}
+LOCAL_DATA_SUFFIXES = {'.dat', '.mrs', '.mmdb', '.srs', '.sqlite', '.sqlite3', '.domains',
+                       '.log', '.bak', '.backup'}
 
 
 def json_bytes(value):
@@ -164,7 +165,7 @@ def build_image(source, destination, replacements, image_version, created, sourc
             for member in built:
                 if member.isdir():
                     continue
-                assert not member.name.startswith(('etc/mihomo/', PREFIX + 'default-domains/')), member.name
+                assert not member.name.startswith(('etc/mihomo/', 'var/log/', PREFIX + 'default-domains/')), member.name
                 assert Path(member.name).suffix.lower() not in LOCAL_DATA_SUFFIXES, member.name
                 if member.name.startswith(PREFIX + 'default-state/'):
                     assert member.name in replacements, member.name

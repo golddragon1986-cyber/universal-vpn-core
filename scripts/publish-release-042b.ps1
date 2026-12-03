@@ -1,8 +1,15 @@
-param([Parameter(Mandatory=$true)][string]$Version)
+param(
+    [Parameter(Mandatory=$true)][string]$Version,
+    [string]$ArtifactDirectory
+)
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$releaseDir = Join-Path $root (Join-Path 'version' (Join-Path $Version 'universal-vpn'))
+$releaseDir = if ($ArtifactDirectory) {
+    (Resolve-Path -LiteralPath $ArtifactDirectory).Path
+} else {
+    Join-Path $root (Join-Path 'version' (Join-Path $Version 'universal-vpn'))
+}
 $repository = 'golddragon1986-cyber/universal-vpn-core'
 $tag = 'v' + $Version
 $head = (git -C $root rev-parse HEAD).Trim()
