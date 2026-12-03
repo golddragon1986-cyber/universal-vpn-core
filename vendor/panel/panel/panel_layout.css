@@ -124,6 +124,11 @@ body .unified-main.scenario-embedded { width: 100%; max-width: none; margin: 0; 
 #scenario-geodata-sources th:nth-child(5) { width: 174px; }
 #scenario-geodata-sources th:nth-child(6) { width: 202px; }
 #scenario-geodata-sources select { width: 100%; margin: 0; }
+body .unified-main .scenario-geodata-dialog form,
+body .unified-main .scenario-geodata-dialog [data-scenario-new-source]:not([hidden]) { display: grid; gap: 14px; }
+body .unified-main .scenario-geodata-dialog label:not([hidden]) { display: grid; gap: 6px; min-width: 0; }
+body .unified-main .scenario-geodata-dialog label :is(input,select) { width: 100%; margin: 0; font-weight: 400; }
+body .unified-main .scenario-geodata-dialog .rule-editor-actions { margin-top: 2px; }
 .scenario-source-actions { display: grid; grid-template-columns: minmax(0, 1fr) max-content; align-items: center; gap: 5px; }
 .scenario-source-actions form { margin: 0; }
 .scenario-source-actions button { padding-inline: 8px; }

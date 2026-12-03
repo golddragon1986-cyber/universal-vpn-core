@@ -471,7 +471,7 @@ def render_sources(key, settings, items, sources, label):
     choose = select("id", [*library, ("", text("Новый HTTPS-источник"))], library[0][0] if library else "",
                     label=text("Источник GeoDAT"))
     add = (
-        '<dialog id="scenario-geodata-add" class="rule-editor-dialog" aria-labelledby="scenario-geodata-add-heading">'
+        '<dialog id="scenario-geodata-add" class="rule-editor-dialog scenario-geodata-dialog" aria-labelledby="scenario-geodata-add-heading">'
         + f'<h2 id="scenario-geodata-add-heading">{text("Добавить GeoDAT")}</h2><form method="post">'
         + shared_fields + field("action", "scenario_geodata_add")
         + f'<label>{text("Источник GeoDAT")}{choose}</label>'
@@ -480,7 +480,7 @@ def render_sources(key, settings, items, sources, label):
                '<div class="rule-editor-actions"><button type="button" data-close-scenario-dialog>Отмена</button>'
                '<button type="submit">Добавить</button></div></form></dialog>'))
     edit = (
-        '<dialog id="scenario-geodata-edit" class="rule-editor-dialog" aria-labelledby="scenario-geodata-edit-heading">'
+        '<dialog id="scenario-geodata-edit" class="rule-editor-dialog scenario-geodata-dialog" aria-labelledby="scenario-geodata-edit-heading">'
         + f'<h2 id="scenario-geodata-edit-heading">{text("Редактировать GeoDAT")}</h2><form method="post">'
         + shared_fields + field("action", "scenario_geodata_edit") + field("id", "")
         + text('<label>Название<input name="name" required maxlength="100"></label>'

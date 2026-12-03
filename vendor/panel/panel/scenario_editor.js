@@ -75,6 +75,11 @@
         pressedOutside = false;
         if (!dismiss) return;
         const contents = frame.contentDocument;
+        const source = contents?.querySelector(".scenario-geodata-dialog[open]");
+        if (source) {
+            source.close();
+            return;
+        }
         const rule = contents?.querySelector("#service-editor[open]");
         if (!rule) dialog.close();
         else if (!contents.querySelector("dialog[open]:not(#service-editor)")) {

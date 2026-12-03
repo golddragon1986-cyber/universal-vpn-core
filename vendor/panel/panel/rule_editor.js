@@ -1,3 +1,21 @@
+function bindDialogBackdrop(dialog, dismiss) {
+    if (dialog.hasAttribute("data-custom-backdrop")) return;
+    dialog.dataset.customBackdrop = "";
+
+    function outside(event) {
+        const bounds = dialog.getBoundingClientRect();
+        return event.target === dialog && (event.clientX < bounds.left || event.clientX >= bounds.right ||
+            event.clientY < bounds.top || event.clientY >= bounds.bottom);
+    }
+
+    let pressedOutside = false;
+    dialog.addEventListener("pointerdown", event => { pressedOutside = outside(event); });
+    dialog.addEventListener("click", event => {
+        if (pressedOutside && outside(event)) dismiss();
+        pressedOutside = false;
+    });
+}
+
 function bindRuleEditor(root, onClose) {
     const get = id => root.querySelector("#" + id);
     const editor = get("service-editor");
@@ -86,19 +104,7 @@ function bindRuleEditor(root, onClose) {
         if (form.dataset.saving !== "1") editor.close("cancel");
     }
 
-    function outside(event) {
-        const bounds = editor.getBoundingClientRect();
-        return event.target === editor && (event.clientX < bounds.left || event.clientX >= bounds.right ||
-            event.clientY < bounds.top || event.clientY >= bounds.bottom);
-    }
-
-    let pressedOutside = false;
-    editor.dataset.customBackdrop = "";
-    editor.addEventListener("pointerdown", event => { pressedOutside = outside(event); });
-    editor.addEventListener("click", event => {
-        if (pressedOutside && outside(event)) dismiss();
-        pressedOutside = false;
-    });
+    bindDialogBackdrop(editor, dismiss);
 
     get("rule-editor-open")?.addEventListener("click", () => editor.showModal());
     get("rule-editor-cancel").addEventListener("click", dismiss);
@@ -231,24 +237,25 @@ document.addEventListener("click", async event => {
     const add = event.target.closest("[data-add-scenario-source]");
     const edit = event.target.closest("[data-scenario-source-edit]");
     const close = event.target.closest("[data-close-scenario-dialog]");
-    if (add) {
-        const dialog = section.querySelector("#scenario-geodata-add");
-        dialog.querySelector("select").dispatchEvent(new Event("change", {bubbles:true}));
-        dialog.showModal();
-        return;
-    }
-    if (edit) {
+    if (add || edit) {
         event.preventDefault();
-        const dialog = section.querySelector("#scenario-geodata-edit");
-        const source = edit.closest("tr").querySelector("button[data-scenario-source]");
-        const record = JSON.parse(source.dataset.sourceRecord);
-        const fields = dialog.querySelector("form").elements;
-        fields.id.value = source.dataset.scenarioSource;
-        fields.name.value = record.name;
-        fields.url.value = record.url;
-        fields.url.readOnly = !record.editableURL;
-        fields.url.required = record.editableURL;
-        dialog.querySelector("[data-scenario-source-url]").hidden = !record.url;
+        const dialog = section.querySelector(add ? "#scenario-geodata-add" : "#scenario-geodata-edit");
+        if (add) {
+            const form = dialog.querySelector("form");
+            form.reset();
+            form.elements.id.dispatchEvent(new Event("change", {bubbles:true}));
+        } else {
+            const source = edit.closest("tr").querySelector("button[data-scenario-source]");
+            const record = JSON.parse(source.dataset.sourceRecord);
+            const fields = dialog.querySelector("form").elements;
+            fields.id.value = source.dataset.scenarioSource;
+            fields.name.value = record.name;
+            fields.url.value = record.url;
+            fields.url.readOnly = !record.editableURL;
+            fields.url.required = record.editableURL;
+            dialog.querySelector("[data-scenario-source-url]").hidden = !record.url;
+        }
+        bindDialogBackdrop(dialog, () => dialog.close());
         dialog.showModal();
         return;
     }
