@@ -99,9 +99,14 @@ body[data-page="home"] .panel-content { --dashboard-columns: minmax(0, 2.4fr) mi
 .dashboard-caption, .dashboard-status { color: var(--ui-muted); font-size: 12px; }
 .dashboard-status:empty { display: none; }
 .dashboard-system, .dashboard-status { grid-column: 1 / -1; }
+.dashboard .panel.dashboard-system {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; padding-block: 10px;
+}
+.dashboard .panel.dashboard-system h2 { font-size: 18px; line-height: 24px; }
 .dashboard-system dl {
-  display: grid; grid-template-columns: repeat(5, minmax(0,1fr)) minmax(0,1.5fr);
-  gap: 8px 14px; margin: 8px 0 0;
+  flex: 1 1 630px; min-width: 0; margin: 0;
+  display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)) minmax(0, 1.65fr);
+  gap: 8px 12px;
 }
 .dashboard-system dt { color: var(--ui-muted); font-size: 12px; }
 .dashboard-system dd { margin: 2px 0 0; font-weight: 600; overflow-wrap: anywhere; }
