@@ -415,12 +415,13 @@ def recover_pending():
     sync_container(router.routes(),reload=False);clear_intent()
 
 def saved_files():return {p:p.read_bytes() if p.exists() else None for p in container_files()}
-def rollback_files(before):
+def rollback_files(before, *, reload=True):
     import boot_config
-    previous_direct = direct_networks()
+    previous_direct = direct_networks() if reload else None
     for p,raw in before.items():
         if raw is not None:write(p,raw)
         elif p.exists():p.unlink()
+    if not reload:return
     boot_config.apply_module().put_config()
     from routing_panel import read_settings,set_global_proxy
     set_global_proxy(read_settings()['main_proxy'])

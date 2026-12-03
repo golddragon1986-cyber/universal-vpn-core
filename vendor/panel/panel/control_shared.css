@@ -34,6 +34,10 @@ body .unified-main :is(.rule-editor-dialog,.rule-geo-picker,.rule-index-picker):
 body .unified-main .rule-editor-dialog{width:min(720px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto}
 body .unified-main .rule-editor-dialog h2{margin-bottom:10px}
 body .unified-main .rule-editor-dialog form>:is(input:not([type=hidden]),textarea,select){display:block;width:100%;margin:0 0 12px}
+body .unified-main .rule-routing-header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 12px}
+body .unified-main .rule-export-option{display:inline-flex;align-items:center;gap:6px}
+body .unified-main .rule-export-option input{width:auto;margin:0}
+body .unified-main .rule-export-option:has(input:disabled){opacity:.6}
 body .unified-main .rule-editor-actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}
 body .unified-main :is(#rule-editor-open,.rule-editor-actions button[type=submit]){background:var(--ui-primary);border-color:var(--ui-primary);color:white}
 body .unified-main :is(.rule-geo-picker,.rule-index-picker) h3{margin:0 0 12px}
@@ -149,7 +153,8 @@ body .unified-main button,body .unified-main :is(.action-button,.reset-button){
 }
 body .unified-main :is(.action-button,.reset-button){color:var(--ui-text)!important}
 body .unified-main button:not(:disabled):hover,body .unified-main :is(.action-button,.reset-button):hover{filter:brightness(1.08)}
-body .unified-main button:disabled{opacity:.45;cursor:not-allowed}
+body .unified-main button:disabled{opacity:.45}
+body button:disabled{cursor:default!important}
 body .unified-main :is(input,textarea,select,button,a):focus-visible{outline:2px solid #8aa9ff;outline-offset:2px}
 body .unified-main :is(
  form.search,

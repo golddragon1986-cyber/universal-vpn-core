@@ -2,9 +2,19 @@ function bindRuleEditor(root, onClose) {
     const get = id => root.querySelector("#" + id);
     const editor = get("service-editor");
     const form = get("rule-editor-form");
+    const target = get("rule-editor-target");
+    const exportOption = get("rule-routeros-export");
     const dialog = get("rule-geo-picker");
     const open = get("rule-geo-open");
     const choices = [...dialog.querySelectorAll('input[type="checkbox"]')];
+
+    function syncExportOption() {
+        exportOption.disabled = ["DIRECT", "PASS"].includes(target.value);
+        if (exportOption.disabled) exportOption.checked = false;
+    }
+
+    target.addEventListener("change", syncExportOption);
+    syncExportOption();
 
     function bindAttachments(prefix, inputName) {
         const fields = get(prefix + "-fields");
@@ -89,6 +99,7 @@ function bindRuleEditor(root, onClose) {
             return;
         }
         form.reset();
+        syncExportOption();
         form.querySelector("[data-import-status]")?.remove();
         files.reset();
         categories.reset();

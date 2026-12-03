@@ -94,15 +94,24 @@ def requires_container(item):
 
 
 def can_export(item, count):
-    return (not vpn_exception_rule(item) and item.get("target") not in {"PASS", "DIRECT"}
-            and 0 < count < ROUTEROS_RULE_LIMIT)
+    return item.get("target") not in {"PASS", "DIRECT"} and 0 < count < ROUTEROS_RULE_LIMIT
 
 
 def export_selected(item, capture_mode, count=None):
-    selected = item.get("routeros_export", capture_mode != "main")
+    selected = item.get("routeros_export")
+    if "routeros_export" not in item:
+        selected = capture_mode != "main" and not vpn_exception_rule(item)
     if selected is not True or item.get("target") in {"PASS", "DIRECT"}:
         return False
     return can_export(item, rule_network_count(item) if count is None else count)
+
+
+def set_routeros_export(item, value):
+    if value not in {"0", "1"}:
+        raise ValueError("Недопустимое состояние экспорта")
+    if value == "1" and not can_export(item, rule_network_count(item)):
+        raise ValueError(EXPORT_LIMIT_MESSAGE)
+    item["routeros_export"] = value == "1"
 
 
 def draft_rules():

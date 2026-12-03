@@ -102,11 +102,7 @@ def apply(data, report=lambda _stage:None, after_commit=None, job_id=None, *, pr
             foreign=[r for r in routes if r.get('dst-address')==net and r.get('routing-table','main')=='main' and not rr.mutable(r) and r.get('comment')!=rr.SERVICE_ROUTE]
             if foreign:raise ValueError('Сеть '+net+' управляется вне панели')
         if not force and fingerprint(original)==fingerprint([{**value,'net':net} for net,value in desired.items()]):return 'Изменений маршрутов нет'
-        from quick_report import route_plan, require_safe_routes
-        plan = route_plan(router, routes, original, [{**value, 'net': net} for net, value in desired.items()])
-        require_safe_routes(plan['planned'], plan['pending'])
-        if plan['warning']:
-            report(f"Высокая нагрузка RouterOS: {plan['planned']} маршрутов, {plan['pending']} изменений")
+        from quick_report import route_plan, require_route_capacity, require_safe_routes
         before=rr.saved_files();external=external_snapshot(router)
         old_networks=rr.service_networks((rr.ROOT/'default_config_candidate.yaml').read_text())
         import client_policy
@@ -115,6 +111,7 @@ def apply(data, report=lambda _stage:None, after_commit=None, job_id=None, *, pr
         if client_plan:journal['clients']=client_plan
         else:journal['transit_policy']=transit_policy
         write(rr.JOURNAL,json.dumps(journal).encode())
+        router_started = False
         try:
             report('Проверка и сборка нового набора маршрутов')
             predicted=[dict(r) for r in routes if not rr.mutable(r)]
@@ -125,6 +122,13 @@ def apply(data, report=lambda _stage:None, after_commit=None, job_id=None, *, pr
             write(rr.TARGETS,json.dumps(desired,ensure_ascii=False).encode())
             if prepare:prepare()
             rr.sync_container(predicted,reload=False)
+            compiled = (rr.ROOT/'default_config_candidate.yaml').read_text(encoding='utf-8')
+            plan = route_plan(router, routes, original, [{**value, 'net': net} for net, value in desired.items()], compiled=compiled)
+            require_route_capacity(plan['planned'])
+            require_safe_routes(plan['planned'], plan['pending'])
+            if plan['warning']:
+                report(f"Высокая нагрузка RouterOS: {plan['planned']} маршрутов, {plan['pending']} изменений")
+            router_started = True
             if client_plan:
                 import client_batch
                 client_batch.apply(router,client_plan,report)
@@ -144,7 +148,7 @@ def apply(data, report=lambda _stage:None, after_commit=None, job_id=None, *, pr
                 else:
                     router.call('routing/rule','PUT',{'src-address':'172.31.41.2/32','dst-address':net,'action':'lookup-only-in-table','table':router.cfg['bypass_table'],'comment':rr.PREFIX+'return path'})
                     router.call('ip/route','PUT',payload)
-            new_networks=rr.service_networks((rr.ROOT/'default_config_candidate.yaml').read_text())
+            new_networks=rr.service_networks(compiled)
             report('Реконфигурация Mihomo')
             import boot_config
             module=boot_config.apply_module();module.put_config()
@@ -159,13 +163,16 @@ def apply(data, report=lambda _stage:None, after_commit=None, job_id=None, *, pr
             module.save_last_good()
         except Exception as error:
             try:
-                if client_plan:
-                    import client_batch
-                    client_batch.restore(router,client_plan)
-                else:client_policy.restore(router,transit_policy)
-                restore_external(router,external)
-                rr.rollback_files(before)
-                rr.sync_service_routes(old_networks)
+                if router_started:
+                    if client_plan:
+                        import client_batch
+                        client_batch.restore(router,client_plan)
+                    else:
+                        client_policy.restore(router,transit_policy)
+                    restore_external(router,external)
+                rr.rollback_files(before, reload=router_started)
+                if router_started:
+                    rr.sync_service_routes(old_networks)
                 rr.clear_intent()
             except Exception as rollback_error:
                 raise RuntimeError(str(error)+'; откат маршрутов ожидает восстановления: '+str(rollback_error)) from error

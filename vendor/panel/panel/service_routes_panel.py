@@ -959,15 +959,9 @@ def handle_action(data, report=lambda _stage: None, after_commit=None):
             items[index]["target"] = target
             checked_entry = items[index]
         elif action == "service_routeros_export":
-            from service_network_policy import EXPORT_LIMIT_MESSAGE, can_export, rule_network_count
+            from service_network_policy import set_routeros_export
 
-            entry = items[index]
-            state = data.get("export_routeros", [""])[0]
-            if state not in {"0", "1"}:
-                raise ValueError("Недопустимое состояние экспорта")
-            if state == "1" and not can_export(entry, rule_network_count(entry)):
-                raise ValueError(EXPORT_LIMIT_MESSAGE)
-            entry["routeros_export"] = state == "1"
+            set_routeros_export(items[index], data.get("export_routeros", [""])[0])
         else:
             items[index]["enabled"] = not bool(items[index].get("enabled", True))
             if items[index]["enabled"]:
@@ -979,7 +973,9 @@ def handle_action(data, report=lambda _stage: None, after_commit=None):
     try:
         if checked_entry is not None:
             from routing_panel import read_settings
-            from service_network_policy import ROUTEROS_RULE_LIMIT, require_rule_target, requires_container, rule_network_count
+            from service_network_policy import (
+                ROUTEROS_RULE_LIMIT, require_rule_target, requires_container, rule_network_count, set_routeros_export,
+            )
 
             has_pending_sources = checked_entry.get("scenario_deferred") and geo_sources(checked_entry)
             if (action == "service_save" and not service_rule_count(checked_entry)
@@ -988,7 +984,9 @@ def handle_action(data, report=lambda _stage: None, after_commit=None):
             if action == "service_geodata_import" and requires_container(checked_entry):
                 checked_entry["target"] = target
             require_rule_target(checked_entry, read_settings()["main_proxy"])
-            if checked_entry.get("routeros_export") is True and rule_network_count(checked_entry) >= ROUTEROS_RULE_LIMIT:
+            if action == "service_save" and "export_routeros" in data:
+                set_routeros_export(checked_entry, data["export_routeros"][0])
+            elif checked_entry.get("routeros_export") is True and rule_network_count(checked_entry) >= ROUTEROS_RULE_LIMIT:
                 checked_entry["routeros_export"] = False
         if action == "service_refresh_geodata":
             report("Применение правил Mihomo")
@@ -1270,6 +1268,8 @@ def render_services(params, targets=None, *, editor_only=False):
         regex_domains = [regex_domains]
     domains_value = esc("\n".join(list(domains) + list(current.get("networks", [])) + ["full:" + d for d in exact_domains] + ["keyword:" + d for d in keyword_domains] + ["regexp:" + d for d in regex_domains]))
     selected_target = current.get("target") or "SELECTOR"
+    capture = capture_mode(check_networks=False)
+    export_checked = " checked" if export_selected(current, capture, network_total(current)) else ""
 
     options = target_options([selected_target, *targets], selected_target)
     selected_dns_answer = "fake-ip" if selected_target == "TRANSIT" else current.get("dns_answer", "auto")
@@ -1333,7 +1333,11 @@ def render_services(params, targets=None, *, editor_only=False):
         + _ui('<label for="rule-editor-domains">Домены и IPv4-сети. Разделяйте записи точкой с запятой или новой строкой.</label>')
         + '<textarea id="rule-editor-domains" name="domains" placeholder="youtube.com; googlevideo.com&#10;8.8.4.0/24">'
         + domains_value + '</textarea>'
-        + _ui('<label for="rule-editor-target">Группа маршрутизации</label>'
+        + _ui('<div class="rule-routing-header"><label for="rule-editor-target">Маршрутизация</label>'
+              '<label class="rule-export-option" title="Только для IP/Network">')
+        + f'<input type="checkbox" id="rule-routeros-export" name="export_routeros" value="1"{export_checked}>'
+        + _ui('Передать сети в RouterOS</label></div>'
+              '<input type="hidden" name="export_routeros" value="0">'
               '<select id="rule-editor-target" name="target" aria-label="Маршрут правила" required>')
         + options + '</select>'
         + _ui('<label for="service-dns-answer">DNS-ответ для доменов</label>'
@@ -1347,7 +1351,6 @@ def render_services(params, targets=None, *, editor_only=False):
     if editor_only:
         return editor
     editor += rule_editor_scripts()
-    capture = capture_mode(check_networks=False)
 
     lookup = params.get("service_domain", [""])[0].strip()
     lookup_error = ""
@@ -1373,13 +1376,18 @@ def render_services(params, targets=None, *, editor_only=False):
         total = service_rule_count(item)
         name = esc(item["name"])
         count_label = "—" if item.get("geo_sets") and "geo_count" not in item else f"{total:,}".replace(",", "\u202f")
+        target = item.get("target", "SELECTOR")
+        ip_count = network_total(item)
+        exported = export_selected(item, capture, ip_count)
         if managed := scenario_owner(item):
             ident = esc(item.get("id") or "name:" + item["name"])
             link = editor_link(managed, scenario_name(settings, managed))
+            label = route_label(target, item, ip_count)
+            export_status = _ui("Вкл." if exported else "Выкл.") if ip_count else "—"
             rows.append(
                 f'<tr data-rule-id="{ident}" data-rule-scope="scenario">'
                 f'<td><div class="rule-order"><span>{position}</span></div></td><td>{name}</td><td>{count_label}</td>'
-                f'<td colspan="4" class="scenario-managed-rule">{_ui("Управляется")} — {link}</td></tr>'
+                f'<td>{esc(label)}</td><td>{export_status}</td><td colspan="2" class="scenario-managed-rule">{link}</td></tr>'
             )
             continue
         move_buttons = "".join(
@@ -1389,15 +1397,13 @@ def render_services(params, targets=None, *, editor_only=False):
                 ("down", _ui('Переместить ниже'), "↓"),
             )
         )
-        target = item.get("target", "")
-        ip_count = network_total(item)
         selection = target_options([target, *targets], target, not item.get("quick_scenario") and ip_count > ROUTEROS_RULE_LIMIT,
                                    item=item, ip_count=ip_count, compact=True)
         export_button = "—"
         if ip_count and target == "DIRECT" and not item.get("quick_scenario"):
             export_button = _ui('<span title="Сети направляются через RouterOS">RouterOS</span>')
         elif ip_count:
-            on = export_selected(item, capture, ip_count)
+            on = exported
             value = "0" if on else "1"
             label = _ui("Вкл.") if on else _ui("Выкл.")
             title = _ui("Экспорт IPv4-сетей в RouterOS") if can_export(item, ip_count) else _ui(EXPORT_LIMIT_MESSAGE)

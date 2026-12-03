@@ -92,7 +92,7 @@ def apply(text):
             if behavior=='ipcidr':files.append((name,path.stat().st_mtime_ns,path.stat().st_size))
         signature.append((item.get('enabled',True),item.get('target'),item.get('networks',[]),files,
                           item.get('routeros_export'),scenario_owner(item)))
-    key=hashlib.sha256(json.dumps([6, signature],sort_keys=True).encode()).hexdigest()
+    key=hashlib.sha256(json.dumps([7, signature],sort_keys=True).encode()).hexdigest()
     ROOT.mkdir(parents=True,exist_ok=True)
     index=ROOT/'index.json'
     cached=json.loads(index.read_text()) if index.exists() else {}

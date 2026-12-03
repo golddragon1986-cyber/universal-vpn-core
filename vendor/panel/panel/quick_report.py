@@ -2,8 +2,8 @@
 import ipaddress
 
 import router_routes as rr
+from service_network_policy import ROUTEROS_RULE_LIMIT
 
-WARN_ROUTES = 1000
 BLOCK_ROUTES = 10000
 
 
@@ -20,10 +20,10 @@ def service_destinations(*, include_container=False):
             if (network := ipaddress.ip_network(value, strict=False)).version == 4}
 
 
-def route_plan(router, routes, current, desired, *, include_draft_count=False):
+def route_plan(router, routes, current, desired, *, include_draft_count=False, compiled=None):
     existing = {row["net"]: row for row in current if not row.get("override")}
     manual = {row["net"]: row for row in desired if not row.get("override") and row.get("target") != "DIRECT"}
-    service = service_destinations()
+    service = service_destinations() if compiled is None else rr.service_networks(compiled)
     service.update(row["net"] for row in desired if row.get("override") and row.get("enabled", True)
                    and row.get("target") != "DIRECT")
     main = {row["dst-address"] for row in routes if row.get("routing-table", "main") == "main"
@@ -37,6 +37,8 @@ def route_plan(router, routes, current, desired, *, include_draft_count=False):
             pass
     old_service = {row["dst-address"] for row in routes if row.get("comment") == rr.SERVICE_ROUTE and rr.via_container(row)}
     planned = len(manual) + len(eligible)
+    if compiled is not None:
+        planned += len(rr.direct_networks(compiled))
     added = len((manual.keys() | eligible) - (existing.keys() | old_service))
     removed = len((existing.keys() | old_service) - (manual.keys() | eligible))
     updated = sum(any(existing[net].get(key) != manual[net].get(key) for key in ("label", "metric", "enabled"))
@@ -44,8 +46,9 @@ def route_plan(router, routes, current, desired, *, include_draft_count=False):
     updated += len((manual.keys() & old_service) | (existing.keys() & eligible))
     pending = added + removed + updated
     load = max(planned, pending)
+    over_capacity = compiled is not None and planned > ROUTEROS_RULE_LIMIT
     result = dict(planned=planned, pending=pending, added=added, removed=removed, updated=updated,
-                  warning=load > WARN_ROUTES, blocked=load >= BLOCK_ROUTES)
+                  warning=load > ROUTEROS_RULE_LIMIT, blocked=over_capacity or load >= BLOCK_ROUTES)
     if include_draft_count:
         result["draft"] = len({row["net"] for row in desired} | service_destinations(include_container=True))
     return result
@@ -54,6 +57,11 @@ def route_plan(router, routes, current, desired, *, include_draft_count=False):
 def require_safe_routes(planned, pending):
     if max(planned, pending) >= BLOCK_ROUTES:
         raise ValueError(f"Применение остановлено: {planned} маршрутов, {pending} изменений RouterOS. Порог — {BLOCK_ROUTES}.")
+
+
+def require_route_capacity(planned):
+    if planned > ROUTEROS_RULE_LIMIT:
+        raise ValueError(f"В RouterOS запланировано {planned} записей маршрутов. Лимит — {ROUTEROS_RULE_LIMIT}.")
 
 
 def dns_report(router, settings, items):
