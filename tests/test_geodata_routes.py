@@ -86,7 +86,10 @@ class GeoDataRoutesTests(unittest.TestCase):
                     patch.object(geodata_panel, "save_entries") as save, \
                     patch.object(geodata_panel, "routes", return_value=[]), \
                     patch("vpn_balancers.route_labels", return_value={}), \
-                    patch("routing_panel.read_settings", return_value={"quick_scenario": "outside-ru"}), \
+                    patch("routing_panel.read_settings", return_value={
+                        "quick_scenario": "outside-ru",
+                        "scenario_profiles": {"outside-ru": {"geodata": {"included": ["shipped", "scenario"]}}},
+                    }), \
                     patch("service_routes_panel.read_services", return_value=[]):
                 page = geodata_panel.render()
                 table_rows = re.findall(r"<tr\b.*?</tr>", page, re.S)
@@ -106,6 +109,52 @@ class GeoDataRoutesTests(unittest.TestCase):
                 self.assertIn("geodata-action-remove", manual)
                 self.assertIn("geodata-route-form", manual)
                 save.assert_not_called()
+
+    def test_geodata_library_follows_the_applied_scenario_and_rules(self):
+        import configuration_draft
+        import routing_panel
+        import service_routes_panel
+
+        sources = {
+            sid: {"name": sid, "scenario_created": True}
+            for sid in ("applied-rule-source", "draft-rule-source", "inactive-scenario-source")
+        }
+        sources["manual-source"] = {"name": "manual-source"}
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            settings = root / "rules/routing-settings.json"
+            rules = root / "rules/service-routes.json"
+            with patch.object(configuration_draft, "ROOT", root), \
+                    patch.object(routing_panel, "SETTINGS", settings), \
+                    patch.object(service_routes_panel, "DATA", rules), \
+                    patch.object(geodata_panel, "entries", return_value=sources), \
+                    patch.object(geodata_panel, "routes", return_value=[]), \
+                    patch("vpn_balancers.route_labels", return_value={}):
+                configuration_draft.directory().mkdir(parents=True)
+                profiles = {"whitelist": {"geodata": {"included": ["inactive-scenario-source"]}}}
+                settings.write_text(json.dumps({"quick_scenario": "outside-ru", "scenario_profiles": profiles}))
+                rules.write_text(json.dumps([{"name": "applied", "quick_scenario": "outside-ru",
+                                              "geo_sources": [{"id": "applied-rule-source"}]}]))
+                draft_settings = {"quick_scenario": "whitelist", "scenario_profiles": profiles}
+                draft_rules = [{"name": "draft", "quick_scenario": "outside-ru",
+                                "geo_sources": [{"id": "draft-rule-source"}]}]
+                shadows = {settings.name: draft_settings, rules.name: draft_rules}
+                manifest = {"files": {}, "revision": 0}
+                for name, value in shadows.items():
+                    filename = "data-" + name
+                    (configuration_draft.directory() / filename).write_text(json.dumps(value))
+                    manifest["files"][name] = {"file": filename}
+                (configuration_draft.directory() / "manifest.json").write_text(json.dumps(manifest))
+
+                with configuration_draft.preview():
+                    page = geodata_panel.render()
+                    self.assertEqual(routing_panel.read_settings()["quick_scenario"], "whitelist")
+
+        self.assertIn("applied-rule-source", page)
+        self.assertIn("manual-source", page)
+        self.assertIn("catalog-index", page)
+        self.assertNotIn("draft-rule-source", page)
+        self.assertNotIn("inactive-scenario-source", page)
 
     def test_registering_a_source_in_a_scenario_protects_only_new_sources(self):
         url = "https://example.test/manual.mrs"

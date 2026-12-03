@@ -109,6 +109,17 @@ def preview():
         finally: VIEW.reset(token)
 
 
+@contextmanager
+def applied():
+    """Read the applied configuration even while rendering a draft preview."""
+    with LOCK:
+        token = VIEW.set(None)
+        try:
+            yield
+        finally:
+            VIEW.reset(token)
+
+
 def save(manifest):
     from durable_io import write
     manifest.pop('writing', None)

@@ -474,6 +474,7 @@ def render(message=""):
                      f'<input type="hidden" name="operation" value="{op}">{fields}{field}'
                      + (route_select("DIRECT") if op == "register" else "") +
                      f'<button type="submit">{submit}</button></form></details>')
+    from configuration_draft import applied
     from geodata_catalog import INDEX_DISABLED
     from quick_scenarios import source_route, sources_for
     from routing_panel import read_settings
@@ -484,15 +485,18 @@ def render(message=""):
     used = source_rule_usage()
     sources = entries()
     managed_ids = scenario_source_ids(sources)
-    settings = read_settings()
+    with applied():
+        settings = read_settings()
+        try:
+            service_rows = read_services()
+        except FileNotFoundError:
+            service_rows = []
     active_scenario = settings.get("quick_scenario") or "custom"
-    try:
-        service_rows = read_services()
-    except FileNotFoundError:
-        service_rows = []
     active_ids = sources_for(active_scenario, sources, service_rows, settings)
     for sid, item in [("catalog-index", index_source()), *sources.items()]:
         managed = sid in managed_ids
+        if managed and sid not in active_ids:
+            continue
         url = item.get("url") or ""
         geodat = item.get("kind") == "geodat" and not is_mrs_url(url)
         behavior = item.get("behavior")
@@ -528,8 +532,7 @@ def render(message=""):
                               _ui('onsubmit="return confirm(\'Удалить этот источник?\')" '), blocked=blocked)
         route_form = "—"
         if url and managed:
-            selected = source_route(sid, sources, settings, active_scenario) if sid in active_ids else None
-            selected = selected or item.get("route", "DIRECT")
+            selected = source_route(sid, sources, settings, active_scenario) or item.get("route", "DIRECT")
             label = choices.get(selected, _ui("Недоступно") + " · " + selected)
             route_form = f'<span title="{escape(label)}">{escape(label)}</span>'
         elif url:
