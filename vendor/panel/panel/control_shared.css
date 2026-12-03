@@ -14,6 +14,7 @@
  --ui-success:#78d99b;--ui-shadow:0 8px 28px #00000012;color-scheme:dark}
 }
 body{width:100%;min-width:1100px;max-width:none;margin:0;padding:0;box-sizing:border-box;background:var(--ui-bg);color:var(--ui-text);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+body :where(.unified-main,.unified-topbar) a:any-link{color:var(--ui-text)}
 body .unified-main{width:1100px;min-width:1100px;max-width:none;margin:0 auto;padding:0 32px 44px;box-sizing:border-box}
 body .unified-main .unified-metrics{grid-template-columns:repeat(4,minmax(0,1fr))}
 body .unified-main .routing-panel .routing-grid{grid-template-columns:220px 130px minmax(0,1fr)}
@@ -193,7 +194,7 @@ body .unified-main .configured-services th:nth-child(6){width:108px}
 body .unified-main .configured-services th:nth-child(7){width:184px}
 body .unified-main .configured-services .rule-order{white-space:nowrap}
 body .unified-main .configured-services .rule-name-link{
- display:block;padding-block:2px;color:#9bb4ff;text-decoration:none;
+ display:block;padding-block:2px;text-decoration:none;
  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
 }
 body .unified-main .configured-services .rule-name-link:is(:hover,:focus-visible){text-decoration:underline}
@@ -246,10 +247,10 @@ body .unified-main .msg{padding:12px 16px;margin:16px 0;border:1px solid var(--u
 body .unified-metric{background:var(--ui-surface);border-color:var(--ui-border);border-radius:14px}
 body .unified-main .unified-tabs{display:flex;gap:4px;overflow-x:auto;overflow-y:hidden;border-color:var(--ui-border);margin:0 0 18px}
 body .unified-main .unified-tabs a{flex:none;padding:12px 16px;font-size:15px;font-weight:700;white-space:nowrap;color:var(--ui-muted)}
-body .unified-main .unified-tabs a.active{color:#6d94ff}
+body .unified-main .unified-tabs a.active{color:var(--ui-text)}
+body .unified-main .proxy-manager .vpn-open-editor:hover{color:var(--ui-text)}
 body .unified-main .config-queue button{min-height:30px;padding:5px 10px;font-size:12px;line-height:18px}
 body .unified-main .config-queue p{margin:0}
-@media(prefers-color-scheme:light){body .unified-main .unified-tabs a.active{color:var(--ui-primary)}}
 @media(max-width:600px){
  body .unified-main .actions form,body .unified-main form.inline{margin-right:4px}
 }
