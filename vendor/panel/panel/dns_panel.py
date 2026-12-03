@@ -85,11 +85,11 @@ def read_settings(*, shared=False):
 
 def real_ip_default():
     from routing_panel import read_settings as routing_settings, resolve_target
-    from quick_scenarios import VPN_EXCEPTIONS, profile
+    from quick_scenarios import VPN_EXCEPTIONS, profile, scenario_kind
     routing = routing_settings()
     if values := profile(routing).get("dns"):
         return not values["fake_ip"]
-    if routing.get("quick_scenario") in VPN_EXCEPTIONS: return False
+    if scenario_kind(routing) in VPN_EXCEPTIONS: return False
     return not read_settings()["fake_ip"] or resolve_target() == "TRANSIT"
 
 
@@ -278,11 +278,11 @@ def parse_settings(form):
 def apply_settings(text):
     from transit_mode import with_group, with_sniffer, with_fallback
     from routing_panel import read_settings as routing_settings, resolve_target
-    from quick_scenarios import profile
+    from quick_scenarios import profile, scenario_kind
 
     text = with_fallback(with_sniffer(with_group(text)))
     routing = routing_settings()
-    whitelist = routing.get("quick_scenario") == "whitelist"
+    whitelist = scenario_kind(routing) == "whitelist"
     override = profile(routing).get("dns")
     if not SETTINGS.exists() and not whitelist and not override:
         if tunnel_mode():

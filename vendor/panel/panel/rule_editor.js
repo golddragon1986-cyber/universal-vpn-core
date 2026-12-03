@@ -237,10 +237,14 @@ document.addEventListener("click", async event => {
     button.removeAttribute("data-probe-result");
     status.textContent = "";
     status.removeAttribute("title");
+    let tlsFailure = false;
     try {
         const response = await fetch("/api/scenarios/geodata/check", {method:"POST", body:params});
         const result = await response.json();
-        if (!response.ok || !result.ok) throw new Error(result.message || "Источник недоступен по выбранному маршруту.");
+        if (!response.ok || !result.ok) {
+            tlsFailure = result.error === "tls";
+            throw new Error(result.message || "Источник недоступен по выбранному маршруту.");
+        }
         const size = result.size === null ? localize("Размер неизвестен") :
             new Intl.NumberFormat(document.documentElement.lang, {maximumFractionDigits: 1}).format(result.size / 1024) + localize(" КиБ");
         sizeCell.textContent = size;
@@ -248,7 +252,7 @@ document.addEventListener("click", async event => {
         button.dataset.probeResult = "ok";
     } catch (error) {
         sizeCell.textContent = sizeCell.dataset.geodataSize;
-        status.textContent = localize("Недоступен");
+        status.textContent = localize(tlsFailure ? "Недоступен · TLS" : "Недоступен");
         status.title = localize(error.message);
         button.dataset.probeResult = "error";
     } finally {

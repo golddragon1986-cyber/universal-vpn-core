@@ -73,11 +73,12 @@ def assess():
 
 
 def confirmed_scenario():
+    from quick_scenarios import scenario_kind
     from routing_panel import read_settings
 
     settings = read_settings()
     scenario = settings.get("quick_scenario", "")
-    if scenario == "outside-ru" and not settings.get("outside_ru_geodata"):
+    if scenario and scenario_kind(settings, scenario) == "outside-ru" and not settings.get("outside_ru_geodata"):
         return ""
     return scenario
 
@@ -87,6 +88,7 @@ def render(subscriptions=False, *, dns="", clients=""):
     import vpn_subscriptions
     from html import escape
     from routing_panel import available_main_routes, global_info, main_route_options, read_settings
+    from scenario_panel import scenario_name, user_scenarios
     from ui_i18n import language_button, text
 
     try:
@@ -103,8 +105,12 @@ def render(subscriptions=False, *, dns="", clients=""):
 
     try:
         scenario = confirmed_scenario()
+        settings = read_settings()
+        user_options = "".join(f'<option value="{key}">{escape(scenario_name(settings, key))}</option>'
+                               for _, key in user_scenarios(settings))
     except (OSError, ValueError, RuntimeError):
         scenario = ""
+        user_options = ""
     template = text(Path(__file__).with_name('quick_setup.html').read_text(encoding='utf-8'))
     vpn = (vpn_subscriptions.render('quick-setup') if subscriptions else
            proxy_manager.render(vpn_subscriptions.navigation(False, 'quick-setup')))
@@ -113,6 +119,7 @@ def render(subscriptions=False, *, dns="", clients=""):
             .replace('<!--QUICK_LANGUAGE-->', language_button(), 1)
             .replace('<!--QUICK_MAIN_ROUTES-->', options, 1)
             .replace('<!--QUICK_CONFIRMED_SCENARIO-->', escape(scenario, quote=True), 1)
+            .replace('<!--QUICK_USER_SCENARIOS-->', user_options, 1)
             .replace('<!--QUICK_DNS_PANEL-->', dns, 1)
             .replace('<!--QUICK_CLIENTS_PANEL-->', clients, 1)
             .replace('<!--QUICK_VPN_PANEL-->', vpn, 1))

@@ -6,7 +6,7 @@ let chain=Promise.resolve(),timer=null,busy=false,applying=false,scenarioBusy=fa
 const edits=new Map();
 const previewRoutes=new Map();
 let previewApplied=false;
-const isDraft=action=>['routing_save','dns_save','scenario_save','scenario_dns_save','scenario_dns_reset','domain_dns','filter_save','clear_auto_domains','add','enable','disable','delete','route_apply','client_apply'].includes(action)||(
+const isDraft=action=>['routing_save','dns_save','scenario_save','scenario_create','scenario_clone','scenario_dns_save','scenario_dns_reset','domain_dns','filter_save','clear_auto_domains','add','enable','disable','delete','route_apply','client_apply'].includes(action)||(
  action?.startsWith('scenario_geodata_') ||
  action?.startsWith('service_')&&!['service_refresh_geodata','service_update_source'].includes(action));
 function controls(){
@@ -68,10 +68,11 @@ document.addEventListener('submit',async event=>{
  const ruleEditor=form.closest('.rule-editor-dialog');
  const scenarioRules=form.closest('#scenario-rule-results');
  const scenarioSource=form.closest('#scenario-geodata-sources');
+ const scenarioCreation=['scenario_create','scenario_clone'].includes(data.get('action'));
  const wizardDomain=Boolean(form.closest('#quick-dns'));
- const button=ruleSave||wizardDomain||scenarioRules||scenarioSource?event.submitter:null;
+ const button=ruleSave||wizardDomain||scenarioRules||scenarioSource||scenarioCreation?event.submitter:null;
  let status;
- if(ruleSave||wizardDomain||scenarioSource){
+ if(ruleSave||wizardDomain||scenarioSource||scenarioCreation){
   if(form.dataset.saving==='1')return;
   form.dataset.saving='1';
   if(button)button.disabled=true;
@@ -96,7 +97,8 @@ document.addEventListener('submit',async event=>{
   if(wizardDomain){
    status.textContent='Сохранено в черновик.';
    document.dispatchEvent(new Event('wizard-domains-staged'));
-  }else if(ruleEditor?.dataset.returnUrl)location.replace(ruleEditor.dataset.returnUrl);
+  }else if(scenarioCreation&&data.get('action')==='scenario_create')location.href='/?tab=scenarios';
+  else if(ruleEditor?.dataset.returnUrl)location.replace(ruleEditor.dataset.returnUrl);
   else if(ruleEditor)ruleEditor.close('saved');
   else if(scenarioRules&&window.refreshScenarioRules){
    try{await window.refreshScenarioRules(scenarioRules,data.get('action')==='service_delete');}
@@ -108,7 +110,7 @@ document.addEventListener('submit',async event=>{
   if(status)status.textContent=window.uiText?.(e.message)||e.message;
   controls();
  }finally{
-  if(ruleSave||wizardDomain||scenarioSource)delete form.dataset.saving;
+  if(ruleSave||wizardDomain||scenarioSource||scenarioCreation)delete form.dataset.saving;
   if(scenarioRules)scenarioRules.removeAttribute('aria-busy');
   if(button)button.disabled=false;
  }

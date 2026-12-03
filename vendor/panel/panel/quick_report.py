@@ -59,12 +59,12 @@ def require_safe_routes(planned, pending):
 def dns_report(router, settings, items):
     from configuration_draft import state_path
     from dns_panel import real_ip_default, tunnel_mode
-    from quick_scenarios import OUTSIDE_RU_TRANSIT_SUFFIXES, VPN_EXCEPTIONS, service_rows
+    from quick_scenarios import OUTSIDE_RU_TRANSIT_SUFFIXES, VPN_EXCEPTIONS, scenario_kind, service_rows
     from routing_panel import resolve_target
     from service_network_policy import dns_answer
     from service_routes_panel import service_domains_for_listing
 
-    scenario = settings.get("quick_scenario", "custom")
+    scenario = scenario_kind(settings)
     records = set()
     pattern_count = 0
     fake = not tunnel_mode()
@@ -113,6 +113,8 @@ def report(client):
     from configuration_draft import load, preview
     from route_batch import snapshot
     from routing_panel import global_info, read_settings
+    from quick_scenarios import USER_SCENARIO
+    from scenario_panel import scenario_name
     from service_routes_panel import read_services
 
     with preview():
@@ -122,7 +124,9 @@ def report(client):
         manifest = load()
         desired = (manifest.get("routes") or {}).get("rows", current)
         settings = read_settings()
-        return dict(client=client, scenario=settings.get("quick_scenario", "custom"),
+        selected = settings.get("quick_scenario", "custom")
+        return dict(client=client, scenario=selected,
+                    scenario_name=scenario_name(settings, selected) if USER_SCENARIO.fullmatch(selected) else None,
                     main_route=settings["main_proxy"], revision=manifest["revision"],
                     channels=[name for name in global_info().get("all", []) if name.startswith("CHANNEL-")],
                     routes=route_plan(router, routes, current, desired, include_draft_count=True),

@@ -77,7 +77,7 @@ def apply(text):
     import router_routes
     from routing_panel import read_settings
     from vpn_balancers import labels
-    from quick_scenarios import SCENARIO_SERVICE_START, scenario_owner, service_rows
+    from quick_scenarios import SCENARIO_SERVICE_START, scenario_kind, scenario_owner, service_rows
     from service_network_policy import EXPORT_LIMIT_MESSAGE, ROUTEROS_RULE_LIMIT, export_selected, rule_network_count
     settings=read_settings()
     items=service_rows(read_services()) if settings.get('services_enabled',True) else []
@@ -161,7 +161,7 @@ def apply(text):
     # Replace the previous direct/manual block with the unified priority policy.
     text=re.sub(r'(?ms)^  # BEGIN MANUAL-NETWORK-ROUTES\n.*?^  # END MANUAL-NETWORK-ROUTES\n','',text)
     if cached['rules'] or cached['scenario_rules']:
-        scenario = settings.get('quick_scenario')
+        scenario = scenario_kind(settings)
         domains_first = scenario == 'whitelist' or (scenario == 'outside-ru' and settings.get('outside_ru_geodata'))
         if cached['rules']:
             block = RULE_START+cached['rules']+RULE_END

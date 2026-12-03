@@ -14,7 +14,8 @@ VIEW = contextvars.ContextVar('configuration_draft', default=None)
 FILES = {'routing-settings.json', 'dns-settings.json', 'service-routes.json',
          'local-domain-dns.json', 'ru-blocked-local-add.txt', 'ru-blocked-local-remove.txt',
          'ru-blocked-local-delete.txt', 'ru-blocked-source.txt', 'ru-blocked-filters.txt'}
-ACTION_NAMES = {'routing_save', 'dns_save', 'scenario_save', 'scenario_dns_save', 'scenario_dns_reset',
+ACTION_NAMES = {'routing_save', 'dns_save', 'scenario_save', 'scenario_create', 'scenario_clone',
+                'scenario_dns_save', 'scenario_dns_reset',
                 'domain_dns', 'filter_save', 'clear_auto_domains',
                 'add', 'enable', 'disable', 'delete', 'route_apply', 'client_apply'}
 

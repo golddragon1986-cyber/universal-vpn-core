@@ -573,11 +573,12 @@ def change_geo_selection(entry, data, report, created):
     from quick_scenarios import scenario_owner
     if owner := scenario_owner(entry):
         from geodata_panel import entries, register_source
-        from quick_scenarios import scenario_sources, sources_for
+        from quick_scenarios import scenario_kind, scenario_sources, sources_for
         from routing_panel import read_settings
 
-        available = scenario_sources(owner, entries())
-        members = sources_for(owner, available, read_services(), read_settings())
+        settings = read_settings()
+        available = scenario_sources(scenario_kind(settings, owner), entries())
+        members = sources_for(owner, available, read_services(), settings)
         for ref in added:
             sid = ref["id"]
             if sid in {"meta:geosite", "meta:geoip"} and "catalog-index" in members:
@@ -612,7 +613,8 @@ def handle_action(data, report=lambda _stage: None, after_commit=None):
         from routing_panel import read_settings
         items.extend(pending_exception_rules(owner, items, entries(), read_settings()))
     if service_id:
-        matches=[i for i,item in enumerate(items) if item.get("id")==service_id or ("name:"+str(item.get("name","")))==service_id]
+        matches=[i for i,item in enumerate(items) if (owner is None or scenario_owner(item) == owner)
+                 and (item.get("id")==service_id or ("name:"+str(item.get("name","")))==service_id)]
         if len(matches)!=1:
             raise ValueError("Правило уже удалено или изменено. Обновите список.")
         data=dict(data)
@@ -1170,7 +1172,8 @@ def rule_editor_scripts():
 
 def render_services(params, targets=None, *, editor_only=False):
     from quick_scenarios import (
-        pending_exception_rules, profile, scenario_id, scenario_owner, scenario_sources, service_rows, source_key, sources_for,
+        pending_exception_rules, profile, scenario_id, scenario_kind, scenario_owner, scenario_sources,
+        service_rows, source_key, sources_for,
     )
     from routing_panel import read_settings
     from service_network_policy import (
@@ -1280,11 +1283,12 @@ def render_services(params, targets=None, *, editor_only=False):
         import geodata_panel
         available_sources = geodata_panel.entries()
         if scope:
-            available_sources = scenario_sources(scope, available_sources)
+            kind = scenario_kind(settings, scope)
+            available_sources = scenario_sources(kind, available_sources)
             members = sources_for(scope, available_sources, items, settings)
             include_catalog = "catalog-index" in members
             names = profile(settings, scope).get("geodata", {}).get("names", {})
-            available_sources = {sid: {**row, "name": names.get(source_key(scope, sid, available_sources), row.get("name") or sid)}
+            available_sources = {sid: {**row, "name": names.get(source_key(kind, sid, available_sources), row.get("name") or sid)}
                                  for sid, row in available_sources.items() if sid in members}
         domain_sources = [
             (sid, source) for sid, source in available_sources.items()

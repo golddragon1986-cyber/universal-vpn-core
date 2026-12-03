@@ -101,6 +101,9 @@ body .unified-main .scenario-toolbar h2 { margin: 0; }
 .scenario-source-status { flex-basis: 100%; font-size: 13px; }
 .scenario-source-status:empty { display: none; }
 body .unified-main #scenario-settings-form .scenario-toolbar { margin-block-end: 0; }
+body .unified-main #scenario-settings-form .scenario-name-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) max-content; }
+body .unified-main #scenario-settings-form input[name="name"] { width: 100%; min-width: 0; margin: 0; }
+body .unified-main #scenario-settings-form .scenario-new-route { display: block; margin-block-start: 12px; }
 button[data-probe-result="ok"] { border-color: var(--ui-success); color: var(--ui-success); }
 button[data-probe-result="error"] { border-color: var(--ui-danger); color: var(--ui-danger); }
 #scenario-rule-results form { margin: 0; }

@@ -4,6 +4,7 @@ import re
 BLOCKED = {"blocked-from-ru": "domain", "blocked-for-ru": "domain", "telegram-ip": "ipcidr"}
 VPN_EXCEPTIONS = {"outside-ru", "whitelist"}
 PRESETS = {"all", "blocked", "custom"} | VPN_EXCEPTIONS
+USER_SCENARIO = re.compile(r"scenario-([1-9][0-9]{0,8})")
 OUTSIDE_RU_TRANSIT_SUFFIXES = (
     "ru", "su", "рф", "рус", "москва", "дети", "онлайн", "сайт", "ком", "орг",
 )
@@ -31,21 +32,38 @@ DNS = ("    # BEGIN QUICK SCENARIO DNS", "    # END QUICK SCENARIO DNS")
 PROVIDERS = ("  # BEGIN QUICK SCENARIO PROVIDERS", "  # END QUICK SCENARIO PROVIDERS")
 
 
-def scenario_id(value):
-    if value not in PRESETS:
-        raise ValueError("Неизвестный сценарий маршрутизации")
-    return value
+def scenario_id(value, settings=None):
+    if value in PRESETS:
+        return value
+    if USER_SCENARIO.fullmatch(value):
+        if settings is None:
+            from routing_panel import read_settings
+            settings = read_settings()
+        if value in settings.get("scenario_profiles", {}):
+            return value
+    raise ValueError("Неизвестный сценарий маршрутизации")
 
 
 def profile(settings, scenario=None):
     return settings.get("scenario_profiles", {}).get(scenario or settings.get("quick_scenario") or "custom", {})
 
 
+def scenario_kind(settings, scenario=None):
+    key = scenario or settings.get("quick_scenario") or "custom"
+    if key in PRESETS:
+        return key
+    base = profile(settings, key).get("base")
+    return base if isinstance(base, str) and base in PRESETS else "custom"
+
+
+def default_fallback(settings, scenario):
+    kind = scenario_kind(settings, scenario)
+    return "SELECTOR" if kind in VPN_EXCEPTIONS | {"all"} or (
+        kind == "custom" and settings.get("main_proxy") == "TRANSIT") else "DIRECT"
+
+
 def fallback_target(settings, scenario):
-    if target := profile(settings, scenario).get("fallback"):
-        return target
-    return "SELECTOR" if scenario in VPN_EXCEPTIONS | {"all"} or (
-        scenario == "custom" and settings["main_proxy"] == "TRANSIT") else "DIRECT"
+    return profile(settings, scenario).get("fallback") or default_fallback(settings, scenario)
 
 
 def preset_sources(scenario, sources):
@@ -56,9 +74,9 @@ def preset_sources(scenario, sources):
     return {sid for sid, source in sources.items() if source.get("url") in urls}
 
 
-def source_key(scenario, sid, sources):
+def source_key(kind, sid, sources):
     url = sources.get(sid, {}).get("url")
-    return next(("preset-source:" + name for name, source_url, *_ in EXCEPTION_SOURCES.get(scenario, ())
+    return next(("preset-source:" + name for name, source_url, *_ in EXCEPTION_SOURCES.get(kind, ())
                  if source_url == url), sid)
 
 
@@ -70,9 +88,10 @@ def sources_for(scenario, sources, items, settings):
     if refs & {"meta:geosite", "meta:geoip"}:
         refs.add("catalog-index")
     excluded = set(geodata.get("excluded", ()))
-    eligible = preset_sources(scenario, sources) | refs | set(geodata.get("included", ()))
+    kind = scenario_kind(settings, scenario)
+    eligible = preset_sources(kind, sources) | refs | set(geodata.get("included", ()))
     return {sid for sid in eligible if (sid in sources or sid == "catalog-index")
-            and source_key(scenario, sid, sources) not in excluded}
+            and source_key(kind, sid, sources) not in excluded}
 
 
 def pending_exception_rules(scenario, items, sources, settings):
@@ -80,37 +99,40 @@ def pending_exception_rules(scenario, items, sources, settings):
                 if scenario_owner(row) == scenario and not row.get("scenario_custom")}
     ids = {source.get("url"): sid for sid, source in sources.items() if source.get("url")}
     values = profile(settings, scenario)
+    kind = scenario_kind(settings, scenario)
+    identity = "preset:" if scenario == kind else "preset:" + scenario + ":"
     return [
-        {"id": "preset:" + name, "name": name, "target": EXCEPTION_TARGET, "enabled": True,
+        {"id": identity + name, "name": name, "target": EXCEPTION_TARGET, "enabled": True,
          "quick_scenario": scenario, "scenario_rule": name, "routeros_export": False, "scenario_deferred": True,
          "geo_sources": [{"id": ids.get(url, "preset-source:" + name), "category": category,
                           "file_based": True, "whole_file": category == "*"}]}
-        for name, url, _, category in EXCEPTION_SOURCES.get(scenario, ())
+        for name, url, _, category in EXCEPTION_SOURCES.get(kind, ())
         if name not in prepared and name not in values.get("removed_rules", ())
         and "preset-source:" + name not in values.get("geodata", {}).get("excluded", ())
     ]
 
 
-def scenario_sources(scenario, sources):
+def scenario_sources(kind, sources):
     """Include the preset's source definitions before their first registration."""
     known_urls = {source.get("url") for source in sources.values()}
     return {
         **sources,
         **{"preset-source:" + name: {"name": name, "url": url, "behavior": behavior, "route": "SELECTOR",
                                      "kind": "mrs" if url.endswith(".mrs") else "geodat"}
-           for name, url, behavior, _ in EXCEPTION_SOURCES.get(scenario, ()) if url not in known_urls},
+           for name, url, behavior, _ in EXCEPTION_SOURCES.get(kind, ()) if url not in known_urls},
     }
 
 
-def source_override(geodata, sid, sources, scenario):
+def source_override(geodata, sid, sources, kind):
     overrides = geodata.get("sources", {})
-    return overrides.get(source_key(scenario, sid, sources)) or overrides.get(sid)
+    return overrides.get(source_key(kind, sid, sources)) or overrides.get(sid)
 
 
 def source_route(sid, sources, settings, scenario):
     geodata = profile(settings, scenario).get("geodata", {})
-    inherited = "SELECTOR" if scenario in VPN_EXCEPTIONS and sid in preset_sources(scenario, sources) else None
-    return source_override(geodata, sid, sources, scenario) or geodata.get("route") or inherited
+    kind = scenario_kind(settings, scenario)
+    inherited = "SELECTOR" if kind in VPN_EXCEPTIONS and sid in preset_sources(kind, sources) else None
+    return source_override(geodata, sid, sources, kind) or geodata.get("route") or inherited
 
 
 def download_route(sid, sources, scenario=None):
@@ -126,26 +148,27 @@ def download_route(sid, sources, scenario=None):
 
 def stage(scenario, report):
     from routing_panel import read_settings, write_settings
-    scenario_id(scenario)
-    report("Подготовка сценария")
     settings = read_settings()
-    if scenario != "custom" and settings["main_proxy"] in {"DIRECT", "TRANSIT", "REJECT"}:
+    scenario_id(scenario, settings)
+    kind = scenario_kind(settings, scenario)
+    report("Подготовка сценария")
+    if kind != "custom" and settings["main_proxy"] in {"DIRECT", "TRANSIT", "REJECT"}:
         raise ValueError("Выберите VPN или балансировщик как основной маршрут")
-    if scenario == "blocked":
-        prepare_blocked(report)
-    elif scenario == "outside-ru":
-        prepare_outside_ru(report)
+    if kind == "blocked":
+        prepare_blocked(report, scenario=scenario)
+    elif kind == "outside-ru":
+        prepare_outside_ru(report, scenario=scenario)
         settings["outside_ru_geodata"] = True
-    elif scenario == "whitelist":
+    elif kind == "whitelist":
         from dns_panel import routeros_upstream_dns
 
         report("Чтение DNS-серверов RouterOS")
         node_dns = routeros_upstream_dns()
         prepare_vpn_sources(WHITELIST_SOURCES, scenario, report, node_dns=node_dns)
         settings["whitelist_node_dns"] = node_dns
-    if scenario != "outside-ru":
+    if kind != "outside-ru":
         settings.pop("outside_ru_geodata", None)
-    if scenario != "whitelist":
+    if kind != "whitelist":
         settings.pop("whitelist_node_dns", None)
     report("Сохранение сценария в черновик")
     settings["quick_scenario"] = scenario
@@ -171,7 +194,7 @@ def scenario_owner(item):
     return None
 
 
-def prepare_blocked(report):
+def prepare_blocked(report, *, scenario="blocked"):
     import geodata_panel as geo
 
     sources = geo.entries()
@@ -184,11 +207,11 @@ def prepare_blocked(report):
             raise ValueError(f"Нужен один источник GeoDAT «{name}» типа {behavior}")
         sid, _ = matches[0]
         selected.append((name, sid, "*", "SELECTOR", behavior))
-    prepare_geo_rules(selected, report, preset="blocked")
+    prepare_geo_rules(selected, report, preset=scenario)
 
 
-def prepare_outside_ru(report):
-    prepare_vpn_sources(OUTSIDE_RU_SOURCES, "outside-ru", report)
+def prepare_outside_ru(report, *, scenario="outside-ru"):
+    prepare_vpn_sources(OUTSIDE_RU_SOURCES, scenario, report)
 
 
 def prepare_vpn_sources(sources, preset, report, *, node_dns=None):
@@ -227,7 +250,9 @@ def prepare_geo_rules(selected, report, *, preset, node_dns=None):
     changed = False
     created, obsolete = [], []
     registered = {"preset-source:" + name: sid for name, sid, *_ in selected}
-    values = profile(read_settings(), preset)
+    settings = read_settings()
+    values = profile(settings, preset)
+    kind = scenario_kind(settings, preset)
     removed = values.get("removed_rules", ())
     excluded = set(values.get("geodata", {}).get("excluded", ()))
     try:
@@ -246,7 +271,7 @@ def prepare_geo_rules(selected, report, *, preset, node_dns=None):
                 continue
             if item is not None and item.get("scenario_geo_configured"):
                 continue
-            if source_key(preset, sid, geo.entries()) in excluded:
+            if source_key(kind, sid, geo.entries()) in excluded:
                 continue
             source = geo.entries()[sid]
             local_file = source.get("file")
@@ -263,7 +288,7 @@ def prepare_geo_rules(selected, report, *, preset, node_dns=None):
                          "whole_file": category == "*", "source_file": local_file}
             if item is None:
                 item = {"name": name, "target": target, "enabled": True}
-                if preset != "blocked":
+                if kind != "blocked":
                     item["routeros_export"] = False
                 items.append(item)
             providers = item.get("geo_sets", [])
@@ -301,7 +326,7 @@ def service_rows(items, settings=None, *, scenario=None):
         from routing_panel import read_settings
         settings = read_settings()
     selected = scenario or settings.get("quick_scenario")
-    if scenario is None and selected == "outside-ru" and not settings.get("outside_ru_geodata"):
+    if scenario is None and selected and scenario_kind(settings, selected) == "outside-ru" and not settings.get("outside_ru_geodata"):
         selected = None
     shared, owned = [], []
     for row in items:
@@ -323,7 +348,7 @@ def outside_ru_suffix_rules(action):
 def compose(text, settings):
     for begin, end in (RULES, DNS, PROVIDERS):
         text = re.sub(r"(?ms)^" + re.escape(begin) + r"\n.*?^" + re.escape(end) + r"\n", "", text)
-    scenario = settings.get("quick_scenario")
+    scenario = scenario_kind(settings)
     overrides = profile(settings)
     rules, dns = [], []
     if scenario == "all":

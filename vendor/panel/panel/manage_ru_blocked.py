@@ -1311,6 +1311,7 @@ class Handler(BaseHTTPRequestHandler):
         select_language('ui_language=ru')
         if self.path.partition("?")[0] == "/api/scenarios/geodata/check":
             from http.client import HTTPException
+            from ssl import SSLEOFError, SSLError
             from scenario_panel import check_source
             try:
                 length = int(self.headers.get("Content-Length", "0"))
@@ -1321,6 +1322,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"ok": True, "size": check_source(data)})
             except ValueError as error:
                 self.send_json({"ok": False, "message": str(error)}, 400)
+            except SSLEOFError:
+                self.send_json({"ok": False, "error": "tls", "message": "TLS-соединение прервано на выбранном маршруте."}, 503)
+            except SSLError:
+                self.send_json({"ok": False, "error": "tls", "message": "Не удалось установить TLS-соединение."}, 503)
             except (OSError, RuntimeError, HTTPException, subprocess.SubprocessError):
                 self.send_json({"ok": False, "message": "Источник недоступен по выбранному маршруту."}, 503)
             return
@@ -1408,7 +1413,7 @@ class Handler(BaseHTTPRequestHandler):
                 if staged_action(action):
                     result=stage(raw,execute_queued_action)
                     if path=="/api/actions/queue":self.send_json(result)
-                    else:self.redirect_message("Изменения сохранены в черновик", "services" if action.startswith("service_") else "routes" if action.startswith("route_") else "domains")
+                    else:self.redirect_message("Изменения сохранены в черновик", "services" if action.startswith("service_") else "routes" if action.startswith("route_") else "scenarios" if action.startswith("scenario_") else "domains")
                     return
                 target="/action"
             job=QUEUE.submit(LABELS[action],{"path":target,"body":raw})
@@ -1545,7 +1550,7 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as e:
                     self.redirect_message("Ошибка маршрутизации: " + str(e))
                 return
-            if action in {"scenario_save", "scenario_dns_save", "scenario_dns_reset"} or action.startswith("scenario_geodata_"):
+            if action in {"scenario_save", "scenario_create", "scenario_clone", "scenario_dns_save", "scenario_dns_reset"} or action.startswith("scenario_geodata_"):
                 from scenario_panel import save
                 self.redirect_message(save(action, data), tab="scenarios")
                 return

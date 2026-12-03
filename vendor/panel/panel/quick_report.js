@@ -51,7 +51,7 @@
       report = await request("/api/quick-setup/report");
       const {routes, dns} = report;
       summaryRows.replaceChildren();
-      field("Сценарий", scenarios[report.scenario] || report.scenario);
+      field("Сценарий", report.scenario_name || scenarios[report.scenario] || report.scenario);
       field("Основной маршрут", report.main_route);
       field("Маршруты в черновике", number(routes.draft));
       field("Из них для RouterOS", number(routes.planned));

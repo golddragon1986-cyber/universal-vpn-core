@@ -36,6 +36,8 @@ LABELS = {
  "service_delete":"Удаление правила", "service_catalog_import":"Загрузка правил",
  "service_geodata_import":"Создание правила из GeoDAT",
  "quick_scenario":"Подготовка сценария маршрутизации",
+ "scenario_create":"Создание сценария",
+ "scenario_clone":"Клонирование сценария",
  "scenario_save":"Настройки сценария", "scenario_dns_save":"DNS сценария",
  "scenario_dns_reset":"Общие DNS для сценария",
  "service_refresh_geodata":"Обновление правила GeoDAT",

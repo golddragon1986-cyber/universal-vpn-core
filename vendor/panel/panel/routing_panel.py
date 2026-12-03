@@ -64,18 +64,20 @@ def read_settings(current="DIRECT"):
         "main_proxy": str(data.get("main_proxy", current)),
         "services_enabled": bool(data.get("services_enabled", True)),
     }
-    from quick_scenarios import PRESETS
-    if data.get("quick_scenario") in PRESETS:
-        result["quick_scenario"] = data["quick_scenario"]
-    if result.get("quick_scenario") == "outside-ru" and data.get("outside_ru_geodata") is True:
+    from quick_scenarios import PRESETS, USER_SCENARIO, scenario_kind
+    if isinstance(data.get("scenario_profiles"), dict):
+        result["scenario_profiles"] = {key: value for key, value in data["scenario_profiles"].items()
+                                       if (key in PRESETS or USER_SCENARIO.fullmatch(key)) and isinstance(value, dict)}
+    selected = data.get("quick_scenario")
+    if isinstance(selected, str) and (selected in PRESETS or selected in result.get("scenario_profiles", {})):
+        result["quick_scenario"] = selected
+    kind = scenario_kind(result)
+    if kind == "outside-ru" and data.get("outside_ru_geodata") is True:
         result["outside_ru_geodata"] = True
-    if result.get("quick_scenario") == "whitelist" and isinstance(data.get("whitelist_node_dns"), dict):
+    if kind == "whitelist" and isinstance(data.get("whitelist_node_dns"), dict):
         result["whitelist_node_dns"] = data["whitelist_node_dns"]
     if "dns_enhanced_mode_before_direct" in data:
         result["dns_enhanced_mode_before_direct"] = str(data["dns_enhanced_mode_before_direct"])
-    if isinstance(data.get("scenario_profiles"), dict):
-        result["scenario_profiles"] = {key: value for key, value in data["scenario_profiles"].items()
-                                       if key in PRESETS and isinstance(value, dict)}
     return result
 
 

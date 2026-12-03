@@ -26,6 +26,91 @@ spec.loader.exec_module(dns_panel)
 
 
 class ScenarioProfilesTests(unittest.TestCase):
+    def test_create_scenarios_in_draft_and_number_empty_names(self):
+        active = {"main_proxy": "LOADBALANCE", "quick_scenario": "outside-ru", "services_enabled": True}
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            path = root / "rules" / "routing-settings.json"
+            path.parent.mkdir()
+            path.write_text(json.dumps(active), encoding="utf-8")
+            with patch.object(configuration_draft, "ROOT", root), \
+                    patch.object(routing_panel, "BASE", path.parent), \
+                    patch.object(routing_panel, "SETTINGS", path), \
+                    patch("durable_io.write", side_effect=lambda path, data: Path(path).write_bytes(data)), \
+                    patch.object(scenario_panel, "fallback_routes", return_value=["SELECTOR", "DIRECT"]):
+                def execute(payload):
+                    return scenario_panel.save("scenario_create", parse_qs(payload["body"]))
+
+                for name in ("", "Named scenario", ""):
+                    configuration_draft.stage(urlencode({"action": "scenario_create", "name": name, "fallback": "DIRECT"}), execute)
+                self.assertEqual(routing_panel.read_settings(), active)
+                with configuration_draft.preview():
+                    settings = routing_panel.read_settings()
+                    self.assertEqual(settings["quick_scenario"], "outside-ru")
+                    token = LANGUAGE.set("ru")
+                    try:
+                        names = [scenario_panel.scenario_name(settings, key) for _, key in scenario_panel.user_scenarios(settings)]
+                        self.assertEqual(names, ["Новый сценарий", "Named scenario", "Новый сценарий 3"])
+                    finally:
+                        LANGUAGE.reset(token)
+
+    def test_clone_preserves_order_settings_and_separates_provider_files(self):
+        settings = {"quick_scenario": "whitelist", "main_proxy": "LOADBALANCE",
+                    "scenario_profiles": {"whitelist": {"name": "Preset", "fallback": "DIRECT",
+                        "dns": {"fake_ip": False, "servers": []}, "geodata": {"sources": {"sid": "DIRECT"}}}}}
+        provider = "GEO-" + "0" * 32 + "-ip"
+        items = [{"name": "Shared rule"}, {"id": "original-one", "name": "First", "quick_scenario": "whitelist",
+                  "target": "TRANSIT", "geo_sets": [provider]},
+                 {"id": "original-two", "name": "Second", "quick_scenario": "whitelist",
+                  "target": "TRANSIT", "geo_sources": [], "enabled": False}]
+        import geodata_service_files
+        import shutil
+        with tempfile.TemporaryDirectory() as work:
+            from_root = Path(work)
+            with patch.object(geodata_service_files, "ROOT", from_root), \
+                    patch.object(geodata_service_files, "replace", side_effect=shutil.move), \
+                    patch.object(routing_panel, "write_settings"), \
+                    patch.object(service_routes_panel, "read_services", return_value=items), \
+                    patch.object(service_routes_panel, "write_services") as save:
+                original_file = geodata_service_files.provider_file(provider)[0]
+                original_file.write_bytes(b"provider data")
+                scenario_panel.create_scenario("scenario_clone", {"scenario": ["whitelist"]}, settings)
+                cloned = save.call_args.args[0][len(items):]
+                self.assertEqual([row["name"] for row in cloned], ["First", "Second"])
+                self.assertEqual({row["quick_scenario"] for row in cloned}, {"scenario-1"})
+                self.assertNotEqual(cloned[0]["id"], items[1]["id"])
+                self.assertFalse(cloned[1]["enabled"])
+                cloned_provider = cloned[0]["geo_sets"][0]
+                self.assertNotEqual(cloned_provider, provider)
+                original_file.unlink()
+                self.assertEqual(geodata_service_files.provider_file(cloned_provider)[0].read_bytes(), b"provider data")
+        self.assertEqual(settings["quick_scenario"], "whitelist")
+        self.assertEqual(quick_scenarios.scenario_kind(settings, "scenario-1"), "whitelist")
+        self.assertEqual(quick_scenarios.fallback_target(settings, "scenario-1"), "DIRECT")
+        clone = quick_scenarios.profile(settings, "scenario-1")
+        clone["geodata"]["sources"]["sid"] = "SELECTOR"
+        self.assertEqual(quick_scenarios.profile(settings, "whitelist")["geodata"]["sources"]["sid"], "DIRECT")
+
+    def test_selecting_a_whitelist_clone_stages_its_own_scope_and_dns(self):
+        settings = {"quick_scenario": "blocked", "main_proxy": "LOADBALANCE",
+                    "scenario_profiles": {"scenario-1": {"base": "whitelist"}}}
+        dns = {"bootstrap": ["192.168.1.1"], "servers": ["192.168.1.1"]}
+        with patch.object(routing_panel, "read_settings", return_value=settings), \
+                patch.object(routing_panel, "write_settings"), \
+                patch.dict(sys.modules, dns_panel=dns_panel), \
+                patch.object(dns_panel, "routeros_upstream_dns", return_value=dns), \
+                patch.object(quick_scenarios, "prepare_vpn_sources") as prepare:
+            quick_scenarios.stage("scenario-1", Mock())
+        prepare.assert_called_once_with(quick_scenarios.WHITELIST_SOURCES, "scenario-1", unittest.mock.ANY, node_dns=dns)
+        self.assertEqual(settings["quick_scenario"], "scenario-1")
+        self.assertEqual(settings["whitelist_node_dns"], dns)
+        template = (PACKAGE / "default-config.yaml").read_text(encoding="utf-8")
+        runtime = quick_scenarios.compose(template, settings)
+        self.assertIn("  - MATCH,SELECTOR\n  # END QUICK SCENARIO", runtime)
+        self.assertIn("    - MATCH,fake-ip\n", runtime)
+        pending = quick_scenarios.pending_exception_rules("scenario-1", [], {}, settings)
+        self.assertTrue(all(row["id"].startswith("preset:scenario-1:") for row in pending))
+
     def test_whitelist_shows_edit_links_and_scope_before_preparation(self):
         settings = {"quick_scenario": "outside-ru"}
         shared = {"name": "Shared rule", "target": "SELECTOR"}

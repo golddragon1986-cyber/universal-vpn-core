@@ -27,11 +27,11 @@ LOCK = threading.Lock()
 
 def scenario_config(settings, choices):
     from geodata_service_files import provider_file
-    from quick_scenarios import VPN_EXCEPTIONS, fallback_target, outside_ru_suffix_rules, scenario_owner, service_rows
+    from quick_scenarios import VPN_EXCEPTIONS, fallback_target, outside_ru_suffix_rules, scenario_kind, scenario_owner, service_rows
     from service_network_policy import dns_answer
     from service_routes_panel import read_services
 
-    preset = settings.get("quick_scenario")
+    preset = scenario_kind(settings)
     selected = settings["main_proxy"]
     if selected not in choices and selected != "DIRECT":
         raise ValueError("Основной маршрут теста отсутствует в активном ядре")
@@ -75,7 +75,7 @@ def scenario_config(settings, choices):
                 rules.append(f"RULE-SET,{name},{selected}")
     if preset == "outside-ru" and not settings.get("outside_ru_geodata"):
         rules.extend(outside_ru_suffix_rules("TRANSIT"))
-    fallback = fallback_target(settings, preset or "custom")
+    fallback = fallback_target(settings, settings.get("quick_scenario") or "custom")
     rules.append("MATCH," + (selected if fallback == "SELECTOR" else fallback))
     return providers, rules
 

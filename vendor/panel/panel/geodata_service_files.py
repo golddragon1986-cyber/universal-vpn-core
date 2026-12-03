@@ -39,6 +39,25 @@ def provider_file(name):
     return ROOT / f"{name}.{fmt}", behavior, fmt
 
 
+def clone_provider(name):
+    from shutil import copyfile
+    from storage_space import require
+
+    source, _, _ = provider_file(name)
+    clone = "GEO-" + uuid.uuid4().hex + "-" + name.rsplit("-", 1)[1]
+    target, _, _ = provider_file(clone)
+    require(ROOT, source.stat().st_size, "Клонирование набора GeoDAT")
+    try:
+        with tempfile.TemporaryDirectory(prefix=".clone-", dir=ROOT) as folder:
+            candidate = Path(folder) / target.name
+            copyfile(source, candidate)
+            replace(candidate, target)
+    except Exception:
+        target.unlink(missing_ok=True)
+        raise
+    return clone
+
+
 def with_providers(config, blocks=""):
     config = BLOCK.sub("", config)
     if not blocks:
