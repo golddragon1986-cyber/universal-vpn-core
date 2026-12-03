@@ -180,37 +180,74 @@
             ? "TCP " + numbers.format(response.connections[1]) + " · UDP " + numbers.format(response.connections[2]) : "";
     }
 
-    async function update() {
-        clearTimeout(timer);
-        if (document.hidden) return;
-        controller?.abort();
-        const request = new AbortController();
-        controller = request;
+    function filters() {
         const query = new URLSearchParams({minutes: period.value});
         query.append("channel", channel.value);
         if (comparison.value && comparison.value !== channel.value) query.append("channel", comparison.value);
+        return query;
+    }
+
+    function show(data) {
+        response = data;
+        availableChannels(data.channels);
+        renderSubscriptions(data.subscriptions, data.now);
+        render();
+        status.textContent = !data.connections && data.traffic.length ? "Нет свежих данных от Mihomo."
+            : data.traffic.length ? "" : "Накапливаем данные трафика…";
+    }
+
+    async function update() {
+        clearTimeout(timer);
+        if (document.hidden || window.panelEvents?.connected) return;
+        controller?.abort();
+        const request = new AbortController();
+        controller = request;
+        const query = filters();
         try {
             const result = await fetch("/api/dashboard?" + query, {cache: "no-store", signal: request.signal});
             if (!result.ok) throw new Error();
             const data = await result.json();
             if (controller !== request) return;
-            response = {...data, minutes: Number(query.get("minutes"))};
-            availableChannels(data.channels);
-            renderSubscriptions(data.subscriptions, data.now);
-            render();
-            status.textContent = !data.connections && data.traffic.length ? "Нет свежих данных от Mihomo."
-                : data.traffic.length ? "" : "Накапливаем данные трафика…";
+            show({...data, minutes: Number(query.get("minutes"))});
         } catch (error) {
             if (!request.signal.aborted) {
                 status.textContent = "Не удалось загрузить данные.";
                 if (!response) renderSubscriptions(null, 0);
             }
         } finally {
-            if (controller === request) timer = setTimeout(update, 15000);
+            if (controller === request && !window.panelEvents?.connected) timer = setTimeout(update, 15000);
         }
     }
 
-    [period, channel, comparison].forEach(control => control.addEventListener("change", update));
+    function openDashboard() {
+        if (window.panelEvents?.setDashboard) {
+            const connected = window.panelEvents.connected;
+            window.panelEvents.setDashboard(filters());
+            if (!response) {
+                clearTimeout(timer);
+                timer = setTimeout(update, 2000);
+            }
+            else if (!connected) update();
+        } else {
+            update();
+        }
+    }
+
+    window.panelEvents?.addEventListener("dashboard", ({detail: data}) => {
+        clearTimeout(timer);
+        controller?.abort();
+        controller = null;
+        const next = {...data};
+        if (!data.full && response) {
+            const since = data.now - data.minutes * 60;
+            for (const series of ["traffic", "resources"]) {
+                next[series] = [...response[series], ...data[series]].filter(([stamp]) => stamp >= since);
+            }
+        }
+        show(next);
+    });
+    window.panelEvents?.addEventListener("disconnected", update);
+    [period, channel, comparison].forEach(control => control.addEventListener("change", openDashboard));
     for (const [control, step] of [["subscription-previous", -1], ["subscription-next", 1]]) {
         get(control).addEventListener("click", () => {
             subscriptionPage += step;
@@ -226,5 +263,5 @@
         else update();
     });
     window.addEventListener("pagehide", () => { clearTimeout(timer); controller?.abort(); });
-    update();
+    openDashboard();
 })();

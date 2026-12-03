@@ -6,6 +6,7 @@ import threading
 import time
 
 from ui_i18n import text
+from panel_events import CHANGES
 
 
 LOCK = threading.Lock()
@@ -41,6 +42,7 @@ def observe_connections(payload, totals):
                         rates[name] = (incoming, outgoing)
                 TRAFFIC.append((now, rates))
         PREVIOUS = (monotonic, counters)
+    CHANGES.publish("dashboard")
 
 
 def collect_resources():
@@ -56,6 +58,7 @@ def collect_resources():
                                 for key in ("load", "memory", "memory_total"))
             with LOCK:
                 RESOURCES.append([time.time(), cpu, max(0, total - free) if free is not None and total else None, total])
+            CHANGES.publish("dashboard")
         except (OSError, ValueError, RuntimeError, TypeError, AttributeError):
             pass
         time.sleep(PERIOD)
@@ -86,19 +89,20 @@ def subscription_counters():
     return rows
 
 
-def snapshot(minutes, requested):
+def snapshot(minutes, requested, *, after=None):
     now = time.time()
     since = now - minutes * 60
     selected = list(dict.fromkeys(requested)) or [""]
     subscriptions = subscription_counters()
+    after = after or {}
     with LOCK:
         points = [(stamp, [rates.get(name, (0, 0)) for name in selected])
-                  for stamp, rates in TRAFFIC if stamp >= since]
+                  for stamp, rates in TRAFFIC if stamp >= since and stamp > after.get("traffic", 0)]
         return {
             "now": now,
             "series": selected,
             "traffic": points,
-            "resources": [point for point in RESOURCES if point[0] >= since],
+            "resources": [point for point in RESOURCES if point[0] >= since and point[0] > after.get("resources", 0)],
             "connections": CONNECTIONS[1:] if CONNECTIONS and now - CONNECTIONS[0] <= 90 else None,
             "channels": sorted(CHANNELS),
             "subscriptions": subscriptions,

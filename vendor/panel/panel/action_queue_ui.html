@@ -43,7 +43,7 @@ const box=document.getElementById("config-queue"),title=document.getElementById(
 const queueCount=box.querySelector(".queue-count");
 const ACTIVE_POLL_MS=1500,IDLE_POLL_MS=30000;
 let wasPending=false,requests=0,reloading=false,polling=false;
-let pollTimer,pollAgain=false,queuePending=0;
+let pollTimer,pollAgain=false,queuePending=0,pushedStatus=null;
 const inlineRouteJobs=new Map();
 const maintenanceJobs=new Map();
 const scenarioJobs=new Map();
@@ -292,7 +292,7 @@ document.addEventListener("DOMContentLoaded",()=>{
   }
  }catch(e){}
 });
-function reloadView(){if(reloading)return;reloading=true;try{sessionStorage.setItem("mihomo-proxy-tab-navigation","1");sessionStorage.removeItem("mihomo-actions-pending");saveSubscriptionView();}catch(e){}location.reload();}
+function reloadView(){if(reloading)return;reloading=true;try{sessionStorage.removeItem("mihomo-actions-pending");saveSubscriptionView();}catch(e){}location.reload();}
 refresh.addEventListener("click",reloadView);
 for(const kind of ["input","change"])document.addEventListener(kind,e=>{const f=e.target.form;if(f)f.dataset.queueDirty="1";});
 function queued(){wasPending=true;box.hidden=false;title.textContent="Действие добавлено в очередь";queueCount.hidden=false;queueCount.textContent="…";try{sessionStorage.setItem("mihomo-actions-pending","1");}catch(e){}}
@@ -380,10 +380,17 @@ async function poll(){
  if(polling){pollAgain=true;return;}
  clearTimeout(pollTimer);
  polling=true;
+ let retryStatus=false;
  const acknowledged=[...submittedComponents];
  try{
-  const r=await fetch("/api/actions/status",{cache:"no-store"});if(!r.ok)return;
-  const data=await r.json(),pending=data.queued+data.running;
+  let data=pushedStatus;
+  pushedStatus=null;
+  if(!data){
+   const r=await fetch("/api/actions/status",{cache:"no-store"});if(!r.ok)return;
+   data=await r.json();
+   if(pushedStatus){data=pushedStatus;pushedStatus=null;}
+  }
+  const pending=data.queued+data.running;
   queuePending=pending;
   for(const job of data.jobs){
    const form=scenarioJobs.get(job.id);
@@ -424,7 +431,7 @@ async function poll(){
   }
   for(const job of data.jobs){
    const context=inlineRouteJobs.get(job.id);if(!context||!["done","failed"].includes(job.status))continue;
-   try{await window.refreshRouteRows(context,job);}catch(error){document.getElementById("route-inline-status").textContent=error.message;continue;}
+   try{await window.refreshRouteRows(context,job);}catch(error){document.getElementById("route-inline-status").textContent=error.message;retryStatus=true;continue;}
    inlineRouteJobs.delete(job.id);delete context.form.dataset.inlineBusy;context.form.inert=false;
    for(const button of context.form.querySelectorAll('button[type="submit"],button:not([type])'))button.disabled=false;
    if(context.action==="route_apply")window.routeDraftBusy?.(false);
@@ -466,18 +473,22 @@ async function poll(){
   else{box.hidden=false;title.textContent="Очередь пуста";refresh.hidden=true;}
   mergeRecent(data);
   reviewFailures();renderQueueCount();
- }catch(error){if(wasPending){box.hidden=false;title.textContent="Ожидаем связь с панелью. Принятые действия сохранены в очереди.";}}
+ }catch(error){retryStatus=Boolean(inlineRouteJobs.size||vpnHeaderJobs.size);if(wasPending){box.hidden=false;title.textContent="Ожидаем связь с панелью. Принятые действия сохранены в очереди.";}}
  finally{
   polling=false;
-  if(!reloading){
+  if(!reloading&&!document.hidden){
    const active=queuePending||wasPending||requests||inlineRouteJobs.size||maintenanceJobs.size;
-   pollTimer=setTimeout(poll,pollAgain?0:active?ACTIVE_POLL_MS:IDLE_POLL_MS);
+   if(pollAgain||pushedStatus)pollTimer=setTimeout(poll,0);
+   else if(retryStatus||!window.panelEvents?.connected)pollTimer=setTimeout(poll,retryStatus||active?ACTIVE_POLL_MS:IDLE_POLL_MS);
   }
   pollAgain=false;
  }
 }
-document.addEventListener("visibilitychange",()=>{if(!document.hidden)poll();});
-pollTimer=setTimeout(poll,0);
+window.panelEvents?.addEventListener("queue",event=>{pushedStatus=event.detail;poll();});
+window.panelEvents?.addEventListener("connected",()=>clearTimeout(pollTimer));
+window.panelEvents?.addEventListener("disconnected",()=>{if(!document.hidden)poll();});
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)poll();else clearTimeout(pollTimer);});
+pollTimer=setTimeout(()=>{if(!window.panelEvents?.connected)poll();},2000);
 })();
 </script>
 <script>

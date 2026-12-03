@@ -17,6 +17,7 @@ import threading
 from urllib.parse import parse_qs, urlencode, quote, urlsplit
 from urllib.request import urlopen
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from panel_events import VpnHealth, send_stream
 from service_routes_panel import render_services, handle_action, route_targets, read_services, service_rule_count, service_domains_for_listing, service_edit_url, effective_domain_rules
 from routing_panel import render_routing_panel, handle_routing_action, restore_routing_settings
 
@@ -398,6 +399,9 @@ def check_proxy_delay(name):
     return int(delay)
 
 
+VPN_HEALTH = VpnHealth(get_active_proxy_nodes, check_proxy_delay)
+
+
 _DOMAIN_COUNTS_LOCK = threading.Lock()
 _DOMAIN_COUNTS_CACHE = None
 
@@ -552,11 +556,7 @@ def decorate_page(page, active_tab, *, embedded=False):
 
     health_script = """
 <script>
-const proxyHealthStorageKey = "mihomo-proxy-health-v1";
-function readProxyHealthCache() {
-  try { return JSON.parse(localStorage.getItem(proxyHealthStorageKey) || "{}"); }
-  catch (e) { return {}; }
-}
+let proxyHealthResults = {}, healthRequest = false;
 function renderProxyHealth(button, value) {
   const result = button.querySelector(".proxy-health-result");
   button.classList.remove("health-ok", "health-error");
@@ -569,10 +569,9 @@ function renderProxyHealth(button, value) {
   }
 }
 function restoreProxyHealth() {
-  const cache = readProxyHealthCache();
   for (const button of document.querySelectorAll(".proxy-health-btn[data-node]")) {
-    const saved = cache[button.dataset.node];
-    if (saved && Number.isFinite(saved.delay)) renderProxyHealth(button, saved.delay);
+    const delay = proxyHealthResults[button.dataset.node];
+    if (Number.isFinite(delay) && button.dataset.checking !== "1") renderProxyHealth(button, delay);
   }
 }
 async function checkProxyHealth(button) {
@@ -596,36 +595,38 @@ async function checkProxyHealth(button) {
     delay = -1;
   } finally {
     renderProxyHealth(button, delay);
-    try {
-      const cache = readProxyHealthCache();
-      cache[button.dataset.node] = {delay: delay, checkedAt: Date.now()};
-      localStorage.setItem(proxyHealthStorageKey, JSON.stringify(cache));
-    } catch (e) {}
     button.classList.remove("health-checking");
     button.dataset.checking = "0";
   }
 }
-function refreshProxyHealth() {
-  for (const button of document.querySelectorAll(".unified-topbar .proxy-health-btn[data-node]")) {
-    checkProxyHealth(button);
+async function refreshProxyHealth() {
+  if (document.hidden || healthRequest || window.panelEvents?.connected) return;
+  healthRequest = true;
+  try {
+    const response = await fetch("/api/vpn-health", {cache: "no-store"});
+    if (!response.ok) return;
+    const results = await response.json();
+    if (!window.panelEvents?.connected) {
+      proxyHealthResults = results;
+      restoreProxyHealth();
+    }
+  } catch (error) {
+  } finally {
+    healthRequest = false;
   }
 }
-const proxyTabNavigationKey = "mihomo-proxy-tab-navigation";
-let arrivedByTabNavigation = false;
-try {
-  arrivedByTabNavigation = sessionStorage.getItem(proxyTabNavigationKey) === "1";
-  sessionStorage.removeItem(proxyTabNavigationKey);
-} catch (e) {}
-document.addEventListener("click", function(event) {
-  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-  const link = event.target.closest(".unified-tabs a");
-  if (link && (!link.target || link.target === "_self")) {
-    try { sessionStorage.setItem(proxyTabNavigationKey, "1"); } catch (e) {}
-  }
-}, true);
-restoreProxyHealth();
-if (!arrivedByTabNavigation) refreshProxyHealth();
-setInterval(refreshProxyHealth, 120000);
+window.panelEvents?.addEventListener("vpn", event => {
+  proxyHealthResults = event.detail;
+  restoreProxyHealth();
+});
+window.panelEvents?.addEventListener("disconnected", refreshProxyHealth);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) refreshProxyHealth();
+});
+if (document.querySelector(".unified-topbar .unified-health-group")) {
+  setTimeout(refreshProxyHealth, 2000);
+  setInterval(refreshProxyHealth, 30000);
+}
 </script>
 """
 
@@ -813,7 +814,8 @@ class Handler(BaseHTTPRequestHandler):
         body = body.replace('<head>', '<head>' + init, 1) if '<head>' in body else init + body
         from configuration_draft import status as draft_status
         seed=json.dumps(draft_status()).replace("<","\\u003c")
-        script="<script id=configuration-state type=application/json>"+seed+"</script><script>"+_ui((ASSETS/"configuration_draft_ui.js").read_text(encoding="utf-8"))+"</script>"
+        events = (ASSETS / "panel_events.js").read_text(encoding="utf-8")
+        script="<script id=configuration-state type=application/json>"+seed+"</script><script>"+events+"</script><script>"+_ui((ASSETS/"configuration_draft_ui.js").read_text(encoding="utf-8"))+"</script>"
         body=body.replace("</head>",script+"</head>",1) if "</head>" in body else script+body
         data = body.encode("utf-8")
         self.send_response(status)
@@ -865,6 +867,32 @@ class Handler(BaseHTTPRequestHandler):
         select_language('ui_language=ru' if (self.path.startswith('/api/') and not self.path.startswith('/api/subscription-usage')) or 'download=backup' in self.path else self.headers.get('Cookie', ''))
         from configuration_draft import preview, status
         path = self.path.split("?",1)[0]
+        if path == "/api/panel-events":
+            params = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+            readers = {"queue": QUEUE.status, "vpn": VPN_HEALTH.snapshot}
+            if params.get("dashboard") == ["1"]:
+                from dashboard import snapshot
+                minutes = 60 if params.get("minutes") == ["60"] else 15
+                requested = params.get("channel", [""])[:2]
+                cursor = None
+
+                def dashboard_state():
+                    nonlocal cursor
+                    data = snapshot(minutes, requested, after=cursor)
+                    data.update(minutes=minutes, full=cursor is None)
+                    if cursor is None:
+                        cursor = {}
+                    for series in ("traffic", "resources"):
+                        if points := data[series]:
+                            cursor[series] = points[-1][0]
+                    return data
+
+                readers["dashboard"] = dashboard_state
+            send_stream(self, readers)
+            return
+        if path == "/api/vpn-health":
+            self.send_json(VPN_HEALTH.snapshot())
+            return
         if path == "/api/quick-setup/scenario":
             from quick_setup import confirmed_scenario
             try:
@@ -1072,11 +1100,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path.split("?", 1)[0] == "/api/proxy-delay":
             name = params.get("name", [""])[0]
-            try:
-                delay = check_proxy_delay(name)
-                self.send_json({"node": name, "delay": delay})
-            except Exception:
-                self.send_json({"node": name, "delay": -1})
+            self.send_json({"node": name, "delay": VPN_HEALTH.measure(name)})
             return
 
         vpn_tab = params.get("tab", [""])[0]
@@ -1606,6 +1630,7 @@ if __name__ == "__main__":
     vpn_traffic.start()
     import dashboard
     dashboard.start()
+    VPN_HEALTH.start()
     import vpn_clients
     vpn_clients.start()
     from action_queue import ActionQueue

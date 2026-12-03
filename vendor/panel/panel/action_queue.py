@@ -3,6 +3,7 @@ import os
 import sqlite3
 from contextlib import contextmanager
 from urllib.parse import parse_qs
+from panel_events import CHANGES
 from runtime_actions import ACTIONS as RUNTIME_ACTIONS
 import threading
 import time
@@ -90,6 +91,7 @@ class ActionQueue:
    if count>=200:raise ValueError("Очередь заполнена. Дождитесь выполнения нескольких действий.")
    now=time.time()
    job=db.execute("INSERT INTO jobs(label,payload,status,created,updated) VALUES (?,?,'queued',?,?)",(label,json.dumps(payload,ensure_ascii=False),now,now)).lastrowid
+  CHANGES.publish("queue")
   self.wake.set();return job
  def cancel_scenario(self,job_id):
   with self.db() as db:
@@ -102,6 +104,7 @@ class ActionQueue:
                ("Подготовка сценария отменена",now,now,job_id))
    elif row["status"]=="running":
     with self.live_lock:self.cancelled_scenarios.add(job_id)
+  CHANGES.publish("queue")
  def history(self,before=0,limit=50):
   fields="id,label,status,message,created,updated,started,finished,duration,subject,change_text"
   limit=max(1,min(100,int(limit)))
@@ -129,6 +132,7 @@ class ActionQueue:
     started=time.time()
     if row:db.execute("UPDATE jobs SET status='running',started=?,updated=? WHERE id=?",(started,started,row["id"]))
    if not row:self.wake.wait(.5);self.wake.clear();continue
+   CHANGES.publish("queue")
    with self.mutation_lock:self.run_job(row)
  def run_job(self,row):
   clock=time.monotonic();subject=row["label"];change="";after_commit=[]
@@ -152,10 +156,12 @@ class ActionQueue:
     try:subject,change=self.describe(payload)
     except Exception:subject=row["label"];change="Применение настроек"
    with self.db() as db:db.execute("UPDATE jobs SET subject=?,change_text=? WHERE id=?",(subject,change,row["id"]))
+   CHANGES.publish("queue")
    def report(stage):
     with self.live_lock:
      if row["id"] in self.cancelled_scenarios:raise RuntimeError("Подготовка сценария отменена")
      self.live_messages[row["id"]]=(str(stage),time.time())
+    CHANGES.publish("queue")
    if subscription_refresh:
     payload["_progress"]=report
     payload["_before_subscription_apply"]=begin_recovery
@@ -182,6 +188,7 @@ class ActionQueue:
   with self.live_lock:
    self.live_messages.pop(row["id"],None)
    self.cancelled_scenarios.discard(row["id"])
+  CHANGES.publish("queue")
   if recovery_started:
    try:self.recovery.finish(row["id"],state)
    except Exception as journal_error:
