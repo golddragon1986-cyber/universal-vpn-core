@@ -153,7 +153,8 @@ def prepare_geo_rules(selected, report, *, preset, node_dns=None):
                     item["routeros_export"] = False
                 items.append(item)
             providers = item.get("geo_sets", [])
-            if (local_file and providers and item.get("geo_sources") == [reference]
+            sources = item.get("geo_sources", [])
+            if (local_file and providers and reference in sources
                     and all(usable_file(provider_file(provider)[0]) for provider in providers)):
                 step("Локальные наборы GeoDAT готовы")
                 continue
@@ -167,6 +168,10 @@ def prepare_geo_rules(selected, report, *, preset, node_dns=None):
             item.update(quick_scenario=preset, scenario_rule=name, geo_sets=providers,
                         geo_count=rules.get("geo_count", 0),
                         geo_sources=[reference])
+            extras = [ref for ref in sources if ref.get("user_selected")
+                      and (ref["id"], ref["category"]) != (sid, category)]
+            if extras:
+                service.append_geo_sources(item, extras, step, created)
             changed = True
         if changed:
             report("Сохранение правил в черновик")

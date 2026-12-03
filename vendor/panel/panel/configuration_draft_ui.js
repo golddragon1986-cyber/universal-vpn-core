@@ -63,11 +63,11 @@ document.addEventListener('submit',async event=>{
  if(!isDraft(data.get('action')))return;
  event.preventDefault();event.stopImmediatePropagation();
  if(readOnly)return;
- const geodataImport=data.get('action')==='service_geodata_import';
+ const ruleSave=['service_save','service_geodata_import'].includes(data.get('action'));
  const wizardDomain=Boolean(form.closest('#quick-dns'));
- const button=geodataImport||wizardDomain?event.submitter:null;
+ const button=ruleSave||wizardDomain?event.submitter:null;
  let status;
- if(geodataImport||wizardDomain){
+ if(ruleSave||wizardDomain){
   if(form.dataset.saving==='1')return;
   form.dataset.saving='1';
   if(button)button.disabled=true;
@@ -93,7 +93,7 @@ document.addEventListener('submit',async event=>{
   if(status)status.textContent=window.uiText?.(e.message)||e.message;
   controls();
  }finally{
-  if(geodataImport||wizardDomain)delete form.dataset.saving;
+  if(ruleSave||wizardDomain)delete form.dataset.saving;
   if(button)button.disabled=false;
  }
 });
