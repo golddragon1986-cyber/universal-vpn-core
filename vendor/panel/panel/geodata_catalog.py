@@ -245,7 +245,7 @@ def preview(kind, name, offset=0, *, route=None):
 
 
 def download_provider(kind, name, provider, report=lambda _stage: None, *, scenario=None):
-    from geodata_service_files import provider_file
+    from geodata_service_files import provider_file, publish_provider
     from geodata_panel import entries
     from quick_scenarios import download_route
 
@@ -276,7 +276,7 @@ def download_provider(kind, name, provider, report=lambda _stage: None, *, scena
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(data)
-        replace(temporary, path)
+        publish_provider(temporary, path)
     finally:
         Path(temporary).unlink(missing_ok=True)
     return count

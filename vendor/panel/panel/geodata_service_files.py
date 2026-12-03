@@ -1,5 +1,7 @@
-"""Compile large GeoDAT categories into rule-provider files."""
+"""Compile GeoDAT categories and store immutable rule-provider files."""
 
+import errno
+import filecmp
 import os
 import platform
 import re
@@ -7,6 +9,7 @@ import subprocess
 import tempfile
 import uuid
 from pathlib import Path
+from shutil import copyfile
 
 from durable_io import replace
 
@@ -39,18 +42,52 @@ def provider_file(name):
     return ROOT / f"{name}.{fmt}", behavior, fmt
 
 
-def clone_provider(name):
-    from shutil import copyfile
+def link_if_supported(source, target):
+    try:
+        os.link(source, target)
+    except OSError as error:
+        if error.errno not in {errno.EXDEV, errno.ENOSYS, errno.EOPNOTSUPP, errno.EPERM, errno.EACCES, errno.EMLINK}:
+            raise
+        return False
+    return True
+
+
+def link_or_copy(source, target, operation):
     from storage_space import require
 
+    if not link_if_supported(source, target):
+        require(target.parent, source.stat().st_size, operation)
+        copyfile(source, target)
+
+
+def publish_provider(candidate, destination):
+    candidate = Path(candidate)
+    linked = candidate.with_name(candidate.name + ".link")
+    try:
+        suffix = destination.name.rsplit("-", 1)[1]
+        for existing in ROOT.glob(f"GEO-*-{suffix}"):
+            if existing.is_symlink():
+                continue
+            try:
+                if not filecmp.cmp(candidate, existing, shallow=False) or not link_if_supported(existing, linked):
+                    continue
+            except FileNotFoundError:
+                continue
+            replace(linked, destination)
+            return
+        replace(candidate, destination)
+    finally:
+        linked.unlink(missing_ok=True)
+
+
+def clone_provider(name):
     source, _, _ = provider_file(name)
     clone = "GEO-" + uuid.uuid4().hex + "-" + name.rsplit("-", 1)[1]
     target, _, _ = provider_file(clone)
-    require(ROOT, source.stat().st_size, "Клонирование набора GeoDAT")
     try:
         with tempfile.TemporaryDirectory(prefix=".clone-", dir=ROOT) as folder:
             candidate = Path(folder) / target.name
-            copyfile(source, candidate)
+            link_or_copy(source, candidate, "Клонирование набора GeoDAT")
             replace(candidate, target)
     except Exception:
         target.unlink(missing_ok=True)
@@ -118,8 +155,7 @@ def with_reject_dns(config, providers=None, *, template="", policies=None):
 
 
 def compile_category(source_id, category, report=lambda _stage: None, *, inline_limit=0, route=None):
-    from geodata_panel import ROOT as SOURCE_ROOT, entries
-    from storage_space import require
+    from geodata_panel import LOCK as SOURCE_LOCK, ROOT as SOURCE_ROOT, entries
     from geodata_search import SEARCH_LOCK, decode_rule, read_category_records, read_source
 
     source = entries().get(source_id)
@@ -127,7 +163,6 @@ def compile_category(source_id, category, report=lambda _stage: None, *, inline_
         raise ValueError("Источник GeoDAT больше не найден.")
     filename = source.get("file") or ""
     if category == "*" and filename.endswith(".mrs"):
-        import shutil
         behavior = source["behavior"]
         key = {"domain": "domain", "ipcidr": "ip"}[behavior]
         name = f"GEO-{uuid.uuid4().hex}-{key}"
@@ -136,9 +171,12 @@ def compile_category(source_id, category, report=lambda _stage: None, *, inline_
         with tempfile.TemporaryDirectory(prefix=".import-", dir=ROOT) as directory:
             candidate = Path(directory) / "source.mrs"
             decoded = Path(directory) / "records.txt"
-            original = SOURCE_ROOT / filename
-            require(ROOT, original.stat().st_size, "Импорт MRS")
-            shutil.copyfile(original, candidate)
+            # Pin this version while a refresh can replace the source file by name.
+            with SOURCE_LOCK:
+                filename = entries().get(source_id, {}).get("file") or ""
+                if not filename.endswith(".mrs"):
+                    raise ValueError("Локальный файл GeoDAT недоступен.")
+                link_or_copy(SOURCE_ROOT / filename, candidate, "Импорт MRS")
             report("Подключение набора MRS")
             subprocess.run(
                 mrs_command(131072, behavior, "mrs", str(candidate), str(decoded)),
@@ -201,7 +239,7 @@ def compile_category(source_id, category, report=lambda _stage: None, *, inline_
                                             capture_output=True, timeout=180)
                     if result.returncode or not output.stat().st_size:
                         raise ValueError("Mihomo не смог собрать набор GeoDAT в .mrs.")
-                replace(output, destination)
+                publish_provider(output, destination)
                 names.append(name)
             if not names:
                 raise ValueError("В категории нет поддерживаемых правил.")

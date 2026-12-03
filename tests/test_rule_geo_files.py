@@ -1,4 +1,5 @@
 import copy
+import errno
 import json
 import os
 import sys
@@ -14,6 +15,7 @@ sys.path.insert(0, str(PANEL))
 import service_routes_panel as rules
 import configuration_draft
 import geodata_service_files
+import geodata_panel
 import quick_scenarios
 
 
@@ -175,3 +177,113 @@ class RuleGeoDraftTests(unittest.TestCase):
             )
         compile_source.assert_not_called()
         self.assertEqual(len(stored[0]["geo_sources"]), 2)
+
+
+class GeoDataStorageTests(unittest.TestCase):
+    def require_hard_links(self, root):
+        source = root / "probe-source"
+        link = root / "probe-link"
+        source.write_bytes(b"probe")
+        try:
+            if not geodata_service_files.link_if_supported(source, link):
+                self.skipTest("Test filesystem does not allow hard links")
+        finally:
+            link.unlink(missing_ok=True)
+            source.unlink()
+
+    def test_import_of_whole_mrs_shares_storage_and_pins_the_file_version(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            self.require_hard_links(root)
+            directory = root / "geodata"
+            directory.mkdir()
+            source = directory / "source.mrs"
+            source.write_bytes(b"first version")
+            sources = {"source": {"file": source.name, "behavior": "domain"}}
+
+            def decode(command, **kwargs):
+                Path(command[-1]).write_text("example.net\n", encoding="utf-8")
+
+            with patch.object(geodata_panel, "ROOT", directory), \
+                    patch.object(geodata_panel, "entries", return_value=sources), \
+                    patch.object(geodata_service_files, "ROOT", root / "providers"), \
+                    patch.object(geodata_service_files, "replace", side_effect=os.replace), \
+                    patch.object(geodata_service_files.subprocess, "run", side_effect=decode):
+                providers, count, inline = geodata_service_files.compile_category("source", "*")
+                path, _, _ = geodata_service_files.provider_file(providers[0])
+                self.assertEqual((count, inline), (1, None))
+                self.assertTrue(path.samefile(source))
+                clone = geodata_service_files.clone_provider(providers[0])
+                clone_path, _, _ = geodata_service_files.provider_file(clone)
+                self.assertTrue(clone_path.samefile(source))
+                source.unlink()
+                source.write_bytes(b"second version")
+                geodata_service_files.remove_providers(providers)
+                self.assertEqual(clone_path.read_bytes(), b"first version")
+                self.assertEqual(source.read_bytes(), b"second version")
+
+    def test_generated_providers_share_storage_only_for_identical_content(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            self.require_hard_links(root)
+            original = root / ("GEO-" + "0" * 32 + "-domain.mrs")
+            same = root / ("GEO-" + "1" * 32 + "-domain.mrs")
+            different = root / ("GEO-" + "2" * 32 + "-domain.mrs")
+            candidate = root / "build.mrs"
+            original.write_bytes(b"one")
+            with patch.object(geodata_service_files, "ROOT", root), \
+                    patch.object(geodata_service_files, "replace", side_effect=os.replace):
+                candidate.write_bytes(b"one")
+                geodata_service_files.publish_provider(candidate, same)
+                candidate.write_bytes(b"two")
+                geodata_service_files.publish_provider(candidate, different)
+            self.assertTrue(original.samefile(same))
+            self.assertFalse(original.samefile(different))
+            self.assertEqual(different.read_bytes(), b"two")
+
+    def test_falls_back_to_copy_when_the_filesystem_refuses_hard_links(self):
+        with tempfile.TemporaryDirectory() as work:
+            source = Path(work) / "source.mrs"
+            target = Path(work) / "target.mrs"
+            source.write_bytes(b"contents")
+            with patch.object(geodata_service_files.os, "link", side_effect=OSError(errno.EXDEV, "Cross-device link")):
+                geodata_service_files.link_or_copy(source, target, "Test import")
+            self.assertEqual(target.read_bytes(), source.read_bytes())
+            self.assertFalse(source.samefile(target))
+
+    def test_source_removal_is_blocked_by_both_live_and_draft_rules(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            store = root / "rules"
+            geodata = store / "geodata"
+            geodata.mkdir(parents=True)
+            sources = {sid: {"file": f"{sid}.mrs", "url": "https://example.net/list.mrs"}
+                       for sid in ("active", "draft", "unused")}
+            for item in sources.values():
+                (geodata / item["file"]).write_bytes(b"contents")
+            manifest = {
+                "files": {"service-routes.json": {"file": "data-rule"}},
+                "revision": 1,
+            }
+            live_rules = [{"name": "Legacy", "geo_source": {"id": "active", "category": "*"}}]
+            draft_rules = [{"name": "Scenario rule", "quick_scenario": "outside-ru",
+                            "enabled": False, "geo_sources": [{"id": "draft", "category": "*"}]}]
+            (store / "service-routes.json").write_text(json.dumps(live_rules), encoding="utf-8")
+            with patch.object(geodata_panel, "ROOT", geodata), \
+                    patch.object(geodata_panel, "entries", return_value=sources), \
+                    patch.object(geodata_panel, "save_entries") as save, \
+                    patch.object(geodata_panel, "sync_dir"), \
+                    patch.object(configuration_draft, "ROOT", root):
+                draft = configuration_draft.directory()
+                draft.mkdir()
+                (draft / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+                (draft / "data-rule").write_text(json.dumps(draft_rules), encoding="utf-8")
+                for sid, rule in (("active", "Legacy"), ("draft", "Scenario rule")):
+                    for operation in ("delete_file", "remove"):
+                        with self.subTest(sid=sid, operation=operation):
+                            with self.assertRaisesRegex(ValueError, rule):
+                                geodata_panel.handle({"token": geodata_panel.TOKEN, "id": sid, "operation": operation})
+                            self.assertTrue((geodata / f"{sid}.mrs").is_file())
+                save.assert_not_called()
+                geodata_panel.handle({"token": geodata_panel.TOKEN, "id": "unused", "operation": "delete_file"})
+                self.assertFalse((geodata / "unused.mrs").exists())

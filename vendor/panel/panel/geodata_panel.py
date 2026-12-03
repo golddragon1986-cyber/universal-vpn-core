@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, nullcontext
 from datetime import datetime, timezone
 from email import policy
 from email.parser import BytesParser
@@ -37,6 +37,30 @@ BEHAVIORS = {"domain": "Домены", "ipcidr": "IP-сети"}
 def entries():
     index = ROOT / "sources.json"
     return json.loads(index.read_text(encoding="utf-8")) if index.exists() else {}
+
+
+def source_rule_usage():
+    from configuration_draft import ROOT as CONFIG_ROOT, active_bytes, preview, state_path
+    from service_routes_panel import geo_sources
+
+    active = CONFIG_ROOT / "rules/service-routes.json"
+    with preview():
+        versions = [active_bytes(active.name)]
+        draft = state_path(active)
+        if draft != active:
+            versions.append(draft.read_bytes())
+
+    result = {}
+    for data in versions:
+        for rule in json.loads(data or b"[]"):
+            for source in geo_sources(rule):
+                result.setdefault(source["id"], rule["name"])
+    return result
+
+
+def source_in_use_message(rule):
+    return (_ui("GeoDAT используется в правиле") + f' «{rule}». '
+            + _ui("Сначала уберите источник из правила."))
 
 
 def save_entries(items):
@@ -231,6 +255,8 @@ def upload_dat(items, sid, name, source):
 
 
 def handle(form, progress=None, *, expected_behavior=None, vpn_route=None, node_dns=None, scenario=None):
+    from configuration_draft import LOCK as CONFIG_LOCK
+
     if not secrets.compare_digest(form.get("token", ""), TOKEN):
         raise ValueError("Обновите вкладку GeoDAT и повторите действие.")
     operation = form.get("operation")
@@ -242,10 +268,14 @@ def handle(form, progress=None, *, expected_behavior=None, vpn_route=None, node_
     if operation == "register":
         register_source(form.get("name", ""), form.get("url", ""), form.get("route", "DIRECT"))
         return "Ссылка на источник GeoDAT сохранена."
-    with LOCK:
+    removing = operation in {"remove", "delete_file"}
+    with (CONFIG_LOCK if removing else nullcontext()), LOCK:
         items = entries()
         sid = form.get("id")
         old = items.get(sid)
+        if removing and old is not None:
+            if rule := source_rule_usage().get(sid):
+                raise ValueError(source_in_use_message(rule))
         if operation == "set_route":
             if not old or not old.get("url"):
                 raise ValueError("У источника нет адреса для обновления.")
@@ -421,6 +451,7 @@ def render(message=""):
     from geodata_catalog import INDEX_DISABLED
     rows = []
     index_disabled = INDEX_DISABLED.exists()
+    used = source_rule_usage()
     for sid, item in [("catalog-index", index_source()), *entries().items()]:
         url = item.get("url") or ""
         geodat = item.get("kind") == "geodat" and not is_mrs_url(url)
@@ -429,27 +460,32 @@ def render(message=""):
         kind = ("GeoDAT" if geodat else "MRS") + suffix
         if sid == "catalog-index":
             kind = _ui("Индекс · отключён" if index_disabled else "Индекс · включён")
-        def button(operation, label, attrs=""):
+        def button(operation, label, attrs="", *, blocked=None):
             queued = operation == "refresh"
             action = "/action" if queued else "/api/geodata"
             queue_field = '<input type="hidden" name="action" value="geodata_source_download">' if queued else ""
             slot = "download" if queued and not item.get("file") else operation
             button_class = ' class="danger"' if operation in ("delete_file", "remove") else ""
-            return (f'<form class="geodata-action-{slot}" method="post" action="{action}" {attrs}>{token}{queue_field}'
+            title = f' title="{escape(blocked)}"' if blocked else ""
+            disabled = " disabled" if blocked else ""
+            return (f'<form class="geodata-action-{slot}" method="post" action="{action}" {attrs}{title}>{token}{queue_field}'
                     f'<input type="hidden" name="id" value="{escape(sid)}">'
                     f'<input type="hidden" name="operation" value="{operation}">'
-                    f'<button type="submit"{button_class}>{label}</button></form>')
+                    f'<button type="submit"{button_class}{disabled}>{label}</button></form>')
+        blocked = source_in_use_message(used[sid]) if sid in used else None
         refresh_label = _ui('Скачать') if not item.get("file") else _ui('Обновить')
         actions = (f'<button class="geodata-refresh-placeholder" type="button" disabled>{_ui("Обновить")}</button>'
                    if url and not item.get("file") else "")
         if url:
             actions += button("refresh", refresh_label)
         if item.get("file") and item.get('url'):
-            actions += button("delete_file", _ui('Удалить файл'), _ui('onsubmit="return confirm(\'Удалить локальную копию базы?\')" '))
+            actions += button("delete_file", _ui('Удалить файл'),
+                              _ui('onsubmit="return confirm(\'Удалить локальную копию базы?\')" '), blocked=blocked)
         if sid == "catalog-index":
             actions += button("enable" if index_disabled else "disable", _ui("Включить" if index_disabled else "Отключить"))
         else:
-            actions += button("remove", _ui('Удалить'), _ui('onsubmit="return confirm(\'Удалить этот источник?\')" '))
+            actions += button("remove", _ui('Удалить'),
+                              _ui('onsubmit="return confirm(\'Удалить этот источник?\')" '), blocked=blocked)
         route_form = "—"
         if url:
             route_form = (f'<form class="geodata-route-form" method="post" action="/api/geodata">{token}'
