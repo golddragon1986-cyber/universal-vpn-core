@@ -328,7 +328,7 @@ document.addEventListener("submit",async event=>{
  if(component){sendingComponents.add(component);renderComponentLocks();}
  const button=event.submitter||(subscriptionAdd?form.querySelector('button[type="submit"]'):null);
  if(button)button.disabled=true;
- const scenario=action==="quick_scenario"&&form.id==="dashboard-scenario-form";
+ const scenario=action==="quick_scenario"&&form.hasAttribute("data-scenario-picker");
  if(scenario){form.inert=true;window.configurationDraft?.preparingScenario(true);}
  const quickWait=Boolean(form.closest("#quick-vpn")) && ["subscription_add","subscription_delete","vpn_edit","subscription_edit","proxy_enable_selected","proxy_balance"].includes(action);
  const waitForCompletion=quickWait||subscriptionAdd;

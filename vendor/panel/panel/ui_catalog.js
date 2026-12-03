@@ -1391,6 +1391,7 @@ window.uiCatalog = {
   "Настройка DNS": "DNS settings",
   "Сценарии маршрутизации": "Routing scenarios",
   "Сценарий": "Scenario",
+  "Выбранный сценарий сохраняется в черновик. Для его включения нажмите «Применить конфигурацию».": "The selected scenario is saved as a draft. To activate it, click Apply configuration.",
   "Выберите сценарий": "Select a scenario",
   "Всё через VPN": "All traffic through VPN",
   "Всё что заблокировано через VPN": "Blocked traffic through VPN",

@@ -11,6 +11,7 @@ GROUPS = (
         ("geodata", "/?tab=geodata", "GeoDAT"),
         ("domains", "/?tab=dns", "DNS"),
         ("routes", "/?tab=routes", "Маршруты"),
+        ("scenarios", "/?tab=scenarios", "Сценарии"),
         ("clients", "/?tab=clients", "Клиенты"),
     )),
     ("Система", (
@@ -32,6 +33,8 @@ NAV_ICONS = {
                '<rect x="15" y="16" width="6" height="5" rx="1"/><path d="M12 8v4m-6 4v-4h12v4"/>',
     "routes": '<circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="6" r="2.5"/>'
               '<path d="M8.5 18h8a3 3 0 0 0 0-6h-9a3 3 0 0 1 0-6h8"/>',
+    "scenarios": '<rect x="5" y="3" width="14" height="18" rx="2"/>'
+                 '<path d="m8 8 1 1 2-2m2 2h3m-8 6 1 1 2-2m2 2h3"/>',
     "clients": '<circle cx="9" cy="7" r="3.5"/><path d="M3 20v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2m2-16a3.5 3.5 0 0 1 0 7m1 3a4 4 0 0 1 3 4v2"/>',
     "components": '<rect x="5" y="5" width="14" height="14" rx="2"/><rect x="9" y="9" width="6" height="6" rx="1"/>'
                   '<path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/>',

@@ -1,7 +1,6 @@
 """Short-lived dashboard history shared by all open browsers."""
 from collections import Counter, deque
 import html
-import json
 from pathlib import Path
 import threading
 import time
@@ -16,13 +15,6 @@ PREVIOUS = None
 CONNECTIONS = None
 CHANNELS = ()
 PERIOD = 15
-SCENARIOS = (
-    ("all", "Всё через VPN"),
-    ("blocked", "Всё что заблокировано через VPN"),
-    ("outside-ru", "Всё кроме России через VPN"),
-    ("whitelist", "Работа в Белые списки"),
-    ("custom", "Ручная настройка"),
-)
 
 
 def observe_connections(payload, totals):
@@ -114,18 +106,11 @@ def snapshot(minutes, requested):
 
 
 def render(channels):
-    from configuration_draft import active_bytes
-    from routing_panel import read_settings
+    from scenario_panel import render_picker
 
-    active = json.loads(active_bytes("routing-settings.json") or b"{}").get("quick_scenario") or "custom"
-    selected = read_settings().get("quick_scenario") or "custom"
-    options = []
-    for value, label in SCENARIOS:
-        attributes = (' selected' if value == selected else '') + (' class="current-route"' if value == active else '')
-        options.append(f'<option value="{value}"{attributes}>{html.escape(text(label))}</option>')
     template = text(Path(__file__).with_suffix(".html").read_text(encoding="utf-8"))
     script = text(Path(__file__).with_suffix(".js").read_text(encoding="utf-8"))
     channel_options = "".join(f'<option>{html.escape(name)}</option>' for name in sorted(set(channels)))
-    return (template.replace("<!--SCENARIOS-->", "".join(options))
+    return (template.replace("<!--SCENARIO_PICKER-->", render_picker())
             .replace("<!--CHANNELS-->", channel_options)
             .replace("<!--DASHBOARD_SCRIPT-->", "<script>" + script + "</script>"))

@@ -1002,6 +1002,10 @@ class Handler(BaseHTTPRequestHandler):
             import router_routes
             self.send_html(decorate_page(router_routes.render(params),'routes'))
             return
+        if params.get("tab") == ["scenarios"]:
+            from scenario_panel import render
+            self.send_html(decorate_page(render(), "scenarios"))
+            return
         if self.path.split('?',1)[0] == '/api/vpn-traffic':
             import vpn_traffic
             self.send_json(vpn_traffic.snapshot())

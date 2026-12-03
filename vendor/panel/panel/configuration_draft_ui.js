@@ -107,11 +107,23 @@ document.addEventListener('click',async event=>{
 });
 document.addEventListener('DOMContentLoaded',()=>{
  const style=document.createElement('style');style.textContent='[hidden]{display:none!important} #dns-dirty{display:none}';document.head.append(style);
+ const scenario=document.querySelector('[data-scenario-picker] select[name="scenario"]');
  if(readOnly){
-  for(const select of document.querySelectorAll('#dashboard-scenario,#dashboard #main_proxy')){
+  for(const select of [scenario, document.querySelector('#dashboard #main_proxy')].filter(Boolean)){
    previewRoutes.set(select,select.value);
    select.addEventListener('change',()=>{previewApplied=false;controls();});
   }
+ }else if(scenario){
+  scenario.addEventListener('change',async()=>{
+   try{await flush();scenario.form.requestSubmit();}
+   catch{
+    const original=[...scenario.options].find(option=>option.defaultSelected);
+    if(original){
+     scenario.value=original.value;
+     scenario.title=original.label;
+    }
+   }
+  });
  }
  const routing=document.querySelector('form.routing-controls');
  if(routing){

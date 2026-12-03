@@ -210,26 +210,6 @@
         }
     }
 
-    const scenario = get("scenario");
-    const scenarioForm = get("scenario-form");
-    for (const select of [scenario, root.querySelector("#main_proxy")]) {
-        const showFullLabel = () => { select.title = select.selectedOptions[0]?.textContent.trim() || ""; };
-        select.addEventListener("change", showFullLabel);
-        showFullLabel();
-    }
-    scenario.addEventListener("change", async () => {
-        if (document.documentElement.hasAttribute("data-panel-preview")) return;
-        try {
-            await window.configurationDraft.flush();
-            scenarioForm.requestSubmit();
-        } catch {
-            const original = [...scenario.options].find(option => option.defaultSelected);
-            if (original) {
-                scenario.value = original.value;
-                scenario.title = original.textContent.trim();
-            }
-        }
-    });
     [period, channel, comparison].forEach(control => control.addEventListener("change", update));
     for (const [control, step] of [["subscription-previous", -1], ["subscription-next", 1]]) {
         get(control).addEventListener("click", () => {
