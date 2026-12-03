@@ -61,6 +61,25 @@ def source_url(value):
     return url
 
 
+def register_source(name, url, route="DIRECT", *, reuse=False):
+    name = name.strip()
+    if not 1 <= len(name) <= 100:
+        raise ValueError("Укажите название источника.")
+    url = source_url(url)
+    route = validate(route)
+    with LOCK:
+        items = entries()
+        if reuse:
+            for sid, row in items.items():
+                if row.get("url") == url:
+                    return sid
+        sid = secrets.token_hex(16)
+        items[sid] = {"name": name, "kind": "mrs" if is_mrs_url(url) else "geodat", "url": url,
+                      "route": route, "updated": timestamp()}
+        save_entries(items)
+        return sid
+
+
 def download(url, progress=None, *, connect=socket.create_connection):
     context = ssl.create_default_context()
     for _ in range(6):
@@ -220,6 +239,9 @@ def handle(form, progress=None, *, expected_behavior=None, vpn_route=None, node_
         from quick_scenarios import download_route
         override = download_route("catalog-index", entries(), scenario) if operation == "refresh" else None
         return manage_index(operation, form.get("route", "DIRECT"), download_via=override)
+    if operation == "register":
+        register_source(form.get("name", ""), form.get("url", ""), form.get("route", "DIRECT"))
+        return "Ссылка на источник GeoDAT сохранена."
     with LOCK:
         items = entries()
         sid = form.get("id")
@@ -239,16 +261,6 @@ def handle(form, progress=None, *, expected_behavior=None, vpn_route=None, node_
                 (ROOT / old["file"]).unlink(missing_ok=True)
                 sync_dir(ROOT)
             return "Источник удалён."
-        if operation == "register":
-            name = form.get("name", "").strip()
-            if not 1 <= len(name) <= 100:
-                raise ValueError("Укажите название источника.")
-            url = source_url(form.get("url", ""))
-            items[secrets.token_hex(16)] = {"name": name, "kind": "mrs" if is_mrs_url(url) else "geodat", "url": url,
-                                           "route": validate(form.get("route", "DIRECT")),
-                                           "updated": timestamp()}
-            save_entries(items)
-            return "Ссылка на источник GeoDAT сохранена."
         if old and operation == "delete_file" and old.get("url"):
             previous = old.get("file")
             old.pop("file", None)
@@ -357,13 +369,14 @@ def source_table(rows):
             + "".join(rows) + '</tbody></table>')
 
 
-def source_row(item, route, actions, *, kind=None):
+def source_row(item, route, actions, *, kind=None, name_link=None):
     escape = html.escape
     name = escape(item["name"])
     url = escape(item.get("url") or _ui("Локальный файл"))
     type_label = "index" if item.get("kind") == "catalog" else {"domain": "Domain", "ipcidr": "IP"}.get(item.get("behavior"), "—")
     size = f"{item['size'] / 1024:.1f}" + _ui(" КиБ") if item.get("file") and item.get("size") is not None else "—"
-    return (f'<tr><td title="{name}&#10;{url}"><strong>{name}</strong></td>'
+    title = f'<a class="rule-name-link" href="{escape(name_link)}" data-scenario-source-edit>{name}</a>' if name_link else f'<strong>{name}</strong>'
+    return (f'<tr><td title="{name}&#10;{url}">{title}</td>'
             f'<td title="{escape(kind or type_label)}">{type_label}</td><td data-geodata-size>{size}</td>'
             f'<td class="geodata-timestamp">{escape(item.get("updated") or "—")}</td><td>{route}</td>'
             f'<td class="geodata-actions">{actions}</td></tr>')

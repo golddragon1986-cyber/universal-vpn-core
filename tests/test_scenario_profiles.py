@@ -116,6 +116,69 @@ class ScenarioProfilesTests(unittest.TestCase):
             reply.close.assert_called_once()
             reply.read.assert_not_called()
 
+    def test_scenario_source_membership_preserves_library_and_old_routes(self):
+        source_data = {"shared": {"name": "Shared GeoDAT", "url": "https://example.test/one.mrs"},
+                       "other": {"name": "Other source", "url": "https://example.test/two.mrs"}}
+        settings = {"quick_scenario": "all", "main_proxy": "LOADBALANCE",
+                    "scenario_profiles": {"custom": {"geodata": {"route": "SELECTOR", "included": ["shared"]}}}}
+        items = []
+
+        def action(operation, **fields):
+            payload = {name: [str(value)] for name, value in fields.items()}
+            return scenario_panel.save_source("scenario_geodata_" + operation, {
+                **payload, "scenario": ["custom"], "token": [geodata_panel.TOKEN],
+            })
+
+        with patch.object(geodata_panel, "entries", return_value=source_data), \
+                patch.object(routing_panel, "read_settings", return_value=settings), \
+                patch.object(routing_panel, "write_settings"), \
+                patch.object(service_routes_panel, "read_services", return_value=items):
+            with self.assertRaisesRegex(ValueError, "Добавьте источник GeoDAT"):
+                service_routes_panel.change_geo_selection({"quick_scenario": "custom"},
+                    {"geo_files_present": ["1"], "geo_file": ["other"]}, Mock(), [])
+            action("add", id="other")
+            self.assertEqual(quick_scenarios.sources_for("custom", source_data, items, settings), {"shared", "other"})
+            self.assertEqual(quick_scenarios.source_route("shared", source_data, settings, "custom"), "SELECTOR")
+            action("route", id="other", route="DIRECT")
+            action("edit", id="other", name="New label", url=source_data["other"]["url"])
+            values = quick_scenarios.profile(settings, "custom")["geodata"]
+            self.assertNotIn("route", values)
+            self.assertEqual(values["names"]["other"], "New label")
+            items.append({"id": "test", "name": "With source", "quick_scenario": "custom",
+                          "geo_sources": [{"id": "other", "category": "*"}]})
+            with self.assertRaisesRegex(ValueError, "With source"):
+                action("remove", id="other")
+            items.clear()
+            action("remove", id="other")
+            self.assertEqual(quick_scenarios.sources_for("custom", source_data, items, settings), {"shared"})
+            self.assertEqual(source_data["other"]["name"], "Other source")
+            self.assertEqual(settings["quick_scenario"], "all")
+
+    def test_replacing_url_of_builtin_source_updates_unprepared_rule(self):
+        source_data = {name: {"name": name, "url": url, "behavior": behavior}
+                       for name, url, behavior, _ in quick_scenarios.WHITELIST_SOURCES}
+        settings = {"quick_scenario": "all", "main_proxy": "LOADBALANCE"}
+        new_url = "https://example.test/replacement.mrs"
+        def register(name, url, **_):
+            source_data["replacement"] = {"name": name, "url": url}
+            return "replacement"
+        with patch.object(geodata_panel, "entries", return_value=source_data), \
+                patch.object(geodata_panel, "register_source", side_effect=register), \
+                patch.object(routing_panel, "read_settings", return_value=settings), \
+                patch.object(routing_panel, "write_settings"), \
+                patch.object(service_routes_panel, "read_services", return_value=[]), \
+                patch.object(service_routes_panel, "write_services") as write:
+            scenario_panel.save_source("scenario_geodata_edit", {
+                "scenario": ["whitelist"], "token": [geodata_panel.TOKEN], "id": ["ru-whitelist-domain"],
+                "name": ["Replacement"], "url": [new_url],
+            })
+        rules = write.call_args.args[0]
+        self.assertEqual(rules[0]["geo_sources"][0]["id"], "replacement")
+        self.assertEqual(rules[0]["target"], "TRANSIT")
+        self.assertEqual(quick_scenarios.sources_for("whitelist", source_data, rules, settings),
+                         {"replacement", "ru-whitelist-ip"})
+        self.assertEqual(quick_scenarios.source_route("replacement", source_data, settings, "whitelist"), "SELECTOR")
+
     def test_editing_an_inactive_scenario_keeps_the_active_configuration(self):
         source = {"blocked": {"name": "blocked-from-ru", "url": "https://example.test/blocked.mrs"}}
         active = {"main_proxy": "LOADBALANCE", "quick_scenario": "all", "services_enabled": True}
@@ -137,8 +200,8 @@ class ScenarioProfilesTests(unittest.TestCase):
                         return scenario_panel.save(action, parse_qs(payload["body"]))
                     return configuration_draft.stage(urlencode({"action": action, "scenario": "blocked", **fields}), execute)
 
-                stage("scenario_save", {"name": "Custom name", "fallback": "SELECTOR",
-                                        "download_route": "SELECTOR", "download_source_blocked": "DIRECT"})
+                stage("scenario_save", {"name": "Custom name", "fallback": "SELECTOR"})
+                stage("scenario_geodata_route", {"token": geodata_panel.TOKEN, "id": "blocked", "route": "DIRECT"})
                 stage("scenario_dns_save", {"servers": json.dumps([
                     {"id": "test", "name": "Test", "address": "8.8.8.8", "route": "DIRECT", "enabled": True}
                 ])})

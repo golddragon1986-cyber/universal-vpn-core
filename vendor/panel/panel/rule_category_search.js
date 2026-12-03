@@ -8,6 +8,7 @@ function bindRuleCategorySearch(attachments, editorForm, get) {
     const searchButton = search.querySelector('button[type="submit"]');
     const confirm = get("rule-index-confirm");
     const confirmLabel = confirm.textContent;
+    const scenario = editorForm.elements.owner_scenario?.value;
     let selected, request;
 
     function identity(source, name) {
@@ -37,6 +38,7 @@ function bindRuleCategorySearch(attachments, editorForm, get) {
             if (!loaded) records.textContent = "Читаем категорию…";
             try {
                 const args = new URLSearchParams({kind: item.kind, name: item.name, offset: next});
+                if (scenario) args.set("scenario", scenario);
                 if (item.local_source) args.set("source", item.source_id);
                 const endpoint = item.local_source ? "/api/geodata/category?" : "/api/geodata/catalog/category?";
                 const response = await fetch(endpoint + args, {cache: "no-store"});
@@ -152,6 +154,7 @@ function bindRuleCategorySearch(attachments, editorForm, get) {
         request?.abort();
         const current = request = new AbortController();
         const args = new URLSearchParams(new FormData(search));
+        if (scenario) args.set("scenario", scenario);
         if (args.get("source") === "meta") args.delete("source");
         query.value = args.get("q");
         searchButton.disabled = true;

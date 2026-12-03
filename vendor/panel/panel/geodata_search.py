@@ -439,7 +439,7 @@ def scan(stream, query):
     return result
 
 
-def search(query, source_id=None):
+def search(query, source_id=None, *, route=None):
     query = query.strip()
     if not 1 <= len(query) <= 253:
         raise ValueError("Введите название категории, домен, IP или сеть.")
@@ -451,6 +451,8 @@ def search(query, source_id=None):
     results, errors, scanned = [], [], {}
     try:
         for sid, source in sources:
+            if route:
+                source = {**source, "route": route}
             try:
                 key = (("file", source["file"]) if source.get("file") else
                        ("url", source["url"], source.get("route", "DIRECT")))
@@ -509,7 +511,7 @@ def decode_rule(raw):
     raise ValueError("Неверное правило GeoDAT.")
 
 
-def load_category(sid, name, *, offset=0, limit=100, preview=False):
+def load_category(sid, name, *, offset=0, limit=100, preview=False, route=None):
     source = entries().get(sid)
     if not source or source.get("kind") != "geodat":
         raise ValueError("Источник GeoDAT больше не найден.")
@@ -521,16 +523,16 @@ def load_category(sid, name, *, offset=0, limit=100, preview=False):
     if not SEARCH_LOCK.acquire(blocking=False):
         raise ValueError("Дождитесь завершения текущего запроса GeoDAT.")
     try:
-        return read_source(source, collect)
+        return read_source({**source, "route": route} if route else source, collect)
     except (OSError, http.client.HTTPException):
         raise ValueError("Не удалось прочитать источник GeoDAT.") from None
     finally:
         SEARCH_LOCK.release()
 
 
-def preview_category(sid, name, offset):
+def preview_category(sid, name, offset, *, route=None):
     size = 100
-    page = load_category(sid, name, offset=offset, limit=size, preview=True)
+    page = load_category(sid, name, offset=offset, limit=size, preview=True, route=route)
     prefixes = {"domains": "domain:", "exact_domains": "full:", "keyword_domains": "keyword:",
                 "regex_domains": "regexp:"}
     return {"records": [prefixes.get(kind, "") + value for kind, value in page[:size]],

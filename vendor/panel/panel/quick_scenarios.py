@@ -56,26 +56,38 @@ def preset_sources(scenario, sources):
     return {sid for sid, source in sources.items() if source.get("url") in urls}
 
 
-def sources_for(scenario, sources, items):
+def source_key(scenario, sid, sources):
+    url = sources.get(sid, {}).get("url")
+    return next(("preset-source:" + name for name, source_url, *_ in EXCEPTION_SOURCES.get(scenario, ())
+                 if source_url == url), sid)
+
+
+def sources_for(scenario, sources, items, settings):
     from service_routes_panel import geo_sources
 
+    geodata = profile(settings, scenario).get("geodata", {})
     refs = {ref["id"] for row in items if scenario_owner(row) == scenario for ref in geo_sources(row)}
     if refs & {"meta:geosite", "meta:geoip"}:
         refs.add("catalog-index")
-    return preset_sources(scenario, sources) | refs
+    excluded = set(geodata.get("excluded", ()))
+    eligible = preset_sources(scenario, sources) | refs | set(geodata.get("included", ()))
+    return {sid for sid in eligible if (sid in sources or sid == "catalog-index")
+            and source_key(scenario, sid, sources) not in excluded}
 
 
 def pending_exception_rules(scenario, items, sources, settings):
     prepared = {row.get("scenario_rule", row["name"].casefold()) for row in items
                 if scenario_owner(row) == scenario and not row.get("scenario_custom")}
     ids = {source.get("url"): sid for sid, source in sources.items() if source.get("url")}
+    values = profile(settings, scenario)
     return [
         {"id": "preset:" + name, "name": name, "target": EXCEPTION_TARGET, "enabled": True,
          "quick_scenario": scenario, "scenario_rule": name, "routeros_export": False, "scenario_deferred": True,
          "geo_sources": [{"id": ids.get(url, "preset-source:" + name), "category": category,
                           "file_based": True, "whole_file": category == "*"}]}
         for name, url, _, category in EXCEPTION_SOURCES.get(scenario, ())
-        if name not in prepared and name not in profile(settings, scenario).get("removed_rules", ())
+        if name not in prepared and name not in values.get("removed_rules", ())
+        and "preset-source:" + name not in values.get("geodata", {}).get("excluded", ())
     ]
 
 
@@ -92,11 +104,13 @@ def scenario_sources(scenario, sources):
 
 def source_override(geodata, sid, sources, scenario):
     overrides = geodata.get("sources", {})
-    if route := overrides.get(sid):
-        return route
-    url = sources.get(sid, {}).get("url")
-    return next((overrides.get("preset-source:" + name) for name, source_url, *_ in EXCEPTION_SOURCES.get(scenario, ())
-                 if source_url == url), None)
+    return overrides.get(source_key(scenario, sid, sources)) or overrides.get(sid)
+
+
+def source_route(sid, sources, settings, scenario):
+    geodata = profile(settings, scenario).get("geodata", {})
+    inherited = "SELECTOR" if scenario in VPN_EXCEPTIONS and sid in preset_sources(scenario, sources) else None
+    return source_override(geodata, sid, sources, scenario) or geodata.get("route") or inherited
 
 
 def download_route(sid, sources, scenario=None):
@@ -106,12 +120,8 @@ def download_route(sid, sources, scenario=None):
     settings = read_settings()
     scoped = scenario is not None
     scenario = scenario or settings.get("quick_scenario") or "custom"
-    geodata = profile(settings, scenario).get("geodata", {})
-    default = "SELECTOR" if scenario in VPN_EXCEPTIONS and sid in preset_sources(scenario, sources) else None
-    override = source_override(geodata, sid, sources, scenario) or geodata.get("route")
-    if override and (scoped or sid in sources_for(scenario, sources, read_services())):
-        return override
-    return default
+    return (source_route(sid, sources, settings, scenario)
+            if scoped or sid in sources_for(scenario, sources, read_services(), settings) else None)
 
 
 def stage(scenario, report):
@@ -217,7 +227,9 @@ def prepare_geo_rules(selected, report, *, preset, node_dns=None):
     changed = False
     created, obsolete = [], []
     registered = {"preset-source:" + name: sid for name, sid, *_ in selected}
-    removed = profile(read_settings(), preset).get("removed_rules", ())
+    values = profile(read_settings(), preset)
+    removed = values.get("removed_rules", ())
+    excluded = set(values.get("geodata", {}).get("excluded", ()))
     try:
         for name, sid, category, target, behavior in selected:
             if name in removed:
@@ -233,6 +245,8 @@ def prepare_geo_rules(selected, report, *, preset, node_dns=None):
                 changed = True
                 continue
             if item is not None and item.get("scenario_geo_configured"):
+                continue
+            if source_key(preset, sid, geo.entries()) in excluded:
                 continue
             source = geo.entries()[sid]
             local_file = source.get("file")

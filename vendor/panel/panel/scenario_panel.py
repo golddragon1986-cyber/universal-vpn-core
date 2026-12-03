@@ -6,7 +6,7 @@ from urllib.parse import urlencode
 
 from quick_scenarios import (
     VPN_EXCEPTIONS, fallback_target, pending_exception_rules, profile, scenario_id, scenario_owner, scenario_sources,
-    service_rows, source_override, sources_for,
+    service_rows, source_key, source_override, source_route, sources_for,
 )
 from ui_i18n import text
 
@@ -55,10 +55,10 @@ def field(name, value):
 
 def save(action, data):
     from dns_panel import parse_settings
-    from geodata_panel import entries
-    from geodata_transport import validate
     from routing_panel import read_settings, write_settings
-    from service_routes_panel import read_services
+
+    if action.startswith("scenario_geodata_"):
+        return save_source(action, data)
 
     key = scenario_id(data.get("scenario", [""])[0])
     settings = read_settings()
@@ -86,23 +86,135 @@ def save(action, data):
             values["fallback"] = fallback
         else:
             values.pop("fallback", None)
-        default = data.get("download_route", [""])[0]
-        sources = scenario_sources(key, entries())
-        ids = sources_for(key, sources, read_services())
-        overrides = {sid: validate(route[0]) for name, route in data.items()
-                     if name.startswith("download_source_") and route[0]
-                     and (sid := name.removeprefix("download_source_")) in ids
-                     and (sid == "catalog-index" or sources.get(sid, {}).get("url"))}
-        if default or overrides:
-            values["geodata"] = {"route": validate(default) if default else "", "sources": overrides}
-        else:
-            values.pop("geodata", None)
     if not values:
         profiles.pop(key, None)
     if not profiles:
         settings.pop("scenario_profiles", None)
     write_settings(settings)
     return "Настройки сценария сохранены в черновик."
+
+
+def verify_source_token(form):
+    from geodata_panel import TOKEN
+
+    token = form.get("token", [""])[0]
+    if not secrets.compare_digest(token.encode(), TOKEN.encode()):
+        raise ValueError("Обновите вкладку GeoDAT и повторите действие.")
+
+
+def rule_uses_source(rule, sid, key, sources):
+    from service_routes_panel import geo_sources
+
+    identity = source_key(key, sid, sources)
+    return any(source_key(key, "catalog-index" if ref["id"] in {"meta:geosite", "meta:geoip"} else ref["id"], sources)
+               == identity for ref in geo_sources(rule))
+
+
+def save_source(action, data):
+    from geodata_panel import entries, index_source, register_source, source_url
+    from geodata_transport import validate
+    from routing_panel import read_settings, write_settings
+    from service_routes_panel import read_services
+
+    verify_source_token(data)
+    key = scenario_id(data.get("scenario", [""])[0])
+    settings = read_settings()
+    items = read_services()
+    sources = scenario_sources(key, entries())
+    members = sources_for(key, sources, items, settings)
+    sources["catalog-index"] = index_source()
+    geodata = settings.setdefault("scenario_profiles", {}).setdefault(key, {}).setdefault("geodata", {})
+    overrides = geodata.setdefault("sources", {})
+    if legacy := geodata.pop("route", ""):
+        for sid in members:
+            if sources[sid].get("url"):
+                overrides.setdefault(source_key(key, sid, sources), source_override({"sources": overrides}, sid, sources, key) or legacy)
+    included = set(geodata.get("included", ()))
+    excluded = set(geodata.get("excluded", ()))
+    names = geodata.setdefault("names", {})
+    sid = data.get("id", [""])[0]
+    replacement = None
+    route = data.get("route", [""])[0]
+    if route:
+        validate(route)
+    if action == "scenario_geodata_add":
+        if not sid:
+            name, url = (data.get(field, [""])[0].strip() for field in ("name", "url"))
+            sid = register_source(name, url, reuse=True)
+            sources.update(entries())
+            names[source_key(key, sid, sources)] = name
+        if sid not in sources:
+            raise ValueError("Источник GeoDAT больше не найден.")
+        included.add(sid)
+        excluded.discard(source_key(key, sid, sources))
+    elif sid not in members:
+        raise ValueError("Источник GeoDAT больше не найден.")
+    else:
+        identity = source_key(key, sid, sources)
+        source = sources[sid]
+        pending = pending_exception_rules(key, items, sources, settings)
+        used = [row for row in [*items, *pending] if scenario_owner(row) == key and rule_uses_source(row, sid, key, sources)]
+        if action == "scenario_geodata_remove":
+            if used:
+                raise ValueError(f'GeoDAT используется в правиле «{used[0]["name"]}». Сначала уберите источник из правила.')
+            excluded.add(identity)
+            included.discard(sid)
+            overrides.pop(identity, None)
+            overrides.pop(sid, None)
+            names.pop(identity, None)
+        elif action == "scenario_geodata_edit":
+            name = data.get("name", [""])[0].strip()
+            if not 1 <= len(name) <= 100:
+                raise ValueError("Укажите название источника.")
+            if sid != "catalog-index" and source.get("url"):
+                url = source_url(data.get("url", [""])[0])
+                if url != source["url"]:
+                    replacement = register_source(name, url, reuse=True)
+                    sources.update(entries())
+                    excluded.add(identity)
+                    included.discard(sid)
+                    names.pop(identity, None)
+                    if not route:
+                        route = source_route(sid, sources, settings, key) or source.get("route", "DIRECT")
+                    overrides.pop(identity, None)
+                    overrides.pop(sid, None)
+                    included.add(replacement)
+                    excluded.discard(source_key(key, replacement, sources))
+                    sid = replacement
+            names[source_key(key, sid, sources)] = name
+        elif action != "scenario_geodata_route":
+            raise ValueError("Неизвестное действие GeoDAT.")
+    if action != "scenario_geodata_remove" and route and sources[sid].get("url"):
+        overrides[source_key(key, sid, sources)] = route
+    geodata.update(included=sorted(included), excluded=sorted(excluded))
+    write_settings(settings)
+    if replacement and used:
+        replace_source(key, identity, sid, sources, items, pending, used)
+    return "Источники GeoDAT сценария сохранены в черновик."
+
+
+def replace_source(key, old, new, sources, items, pending, used):
+    from geodata_service_files import remove_providers
+    from service_routes_panel import append_geo_sources, geo_sources, write_services
+
+    created, obsolete = [], []
+    try:
+        for row in used:
+            refs = [{**{k: v for k, v in ref.items() if k != "source_file"}, "id": new}
+                    if source_key(key, ref["id"], sources) == old else ref for ref in geo_sources(row)]
+            refs = list({(ref["id"], ref["category"].casefold()): ref for ref in refs}.values())
+            if row.get("scenario_deferred"):
+                row["geo_sources"] = refs
+            else:
+                obsolete.extend(row.get("geo_sets", []))
+                append_geo_sources(row, refs, lambda _message: None, created, replace=True)
+                if row.get("scenario_rule"):
+                    row["scenario_geo_configured"] = True
+        write_services([*items, *pending])
+    except Exception:
+        remove_providers(created)
+        raise
+    remove_providers(set(obsolete) - set(created))
 
 
 def select(name, choices, current, *, label=None):
@@ -118,22 +230,39 @@ def fallback_routes():
     return list(dict.fromkeys(["SELECTOR", "DIRECT", "TRANSIT", "REJECT", *available_main_routes(global_info())]))
 
 
-def check_source(form):
+def member_route(key, sid):
     from configuration_draft import preview
-    from geodata_panel import ROOT, TOKEN, entries, index_source
-    from geodata_search import probe_size
-    from geodata_transport import connection_for, validate
-    from quick_scenarios import preset_sources
-    from routing_panel import resolve_target
+    from geodata_panel import entries
+    from routing_panel import read_settings, resolve_target
     from service_routes_panel import read_services
 
-    if not secrets.compare_digest(form.get("token", [""])[0], TOKEN):
-        raise ValueError("Обновите вкладку GeoDAT и повторите действие.")
+    if not key:
+        return None
+    scenario_id(key)
+    with preview():
+        sources = scenario_sources(key, entries())
+        settings = read_settings()
+        if sid not in sources_for(key, sources, read_services(), settings):
+            raise ValueError("Добавьте источник GeoDAT в сценарий.")
+        route = source_route(sid, sources, settings, key)
+        return resolve_target(route) if route else None
+
+
+def check_source(form):
+    from configuration_draft import preview
+    from geodata_panel import ROOT, entries, index_source
+    from geodata_search import probe_size
+    from geodata_transport import connection_for, validate
+    from routing_panel import read_settings, resolve_target
+    from service_routes_panel import read_services
+
+    verify_source_token(form)
     key = scenario_id(form.get("scenario", [""])[0])
     sid = form.get("id", [""])[0]
     with preview():
         sources = scenario_sources(key, entries())
-        if sid not in sources_for(key, sources, read_services()):
+        settings = read_settings()
+        if sid not in sources_for(key, sources, read_services(), settings):
             raise ValueError("Источник GeoDAT больше не найден.")
         source = index_source() if sid == "catalog-index" else sources.get(sid, {})
         url = source.get("url")
@@ -141,9 +270,7 @@ def check_source(form):
             if not source.get("file"):
                 raise ValueError("Источник GeoDAT больше не найден.")
             return (ROOT / source["file"]).stat().st_size
-        route = form.get("route", [""])[0] or form.get("default_route", [""])[0]
-        route = route or ("SELECTOR" if key in VPN_EXCEPTIONS and sid in preset_sources(key, sources)
-                          else source.get("route", "DIRECT"))
+        route = form.get("route", [""])[0] or source_route(sid, sources, settings, key) or source.get("route", "DIRECT")
         validate(route)
         vpn_required = key in VPN_EXCEPTIONS and route != "DIRECT"
         route = resolve_target(route)
@@ -166,7 +293,7 @@ def render_list(settings, items, sources, label):
         status_class = ' class="scenario-active"' if key == active else ""
         own = sum(scenario_owner(row) == key for row in service_rows(items, settings, scenario=key))
         own += len(pending_exception_rules(key, items, sources, settings))
-        geodata = sources_for(key, scenario_sources(key, sources), items)
+        geodata = sources_for(key, scenario_sources(key, sources), items, settings)
         edit = f'<a class="action-button" href="/?tab=scenarios&amp;edit={key}">{text("Изменить")}</a>'
         activate = ""
         if key != selected:
@@ -216,11 +343,70 @@ def render_rules(key, settings, items, sources, label, fallback):
             + '</tbody></table></div>')
 
 
+def render_sources(key, settings, items, sources, label):
+    from geodata_panel import TOKEN, index_source, source_row, source_table
+    from geodata_transport import routes
+
+    geodata = profile(settings, key).get("geodata", {})
+    sources = scenario_sources(key, sources)
+    ids = sources_for(key, sources, items, settings)
+    sources["catalog-index"] = index_source()
+    available = [(route, label(route)) for route in dict.fromkeys(["DIRECT", "SELECTOR", *routes()])]
+    shared_fields = field("scenario", key) + field("token", TOKEN)
+    rows, route_forms = [], []
+    for sid in sorted(ids, key=lambda sid: sources[sid]["name"].casefold()):
+        item = sources[sid]
+        name = geodata.get("names", {}).get(source_key(key, sid, sources), item["name"])
+        route = "—"
+        selected = source_route(sid, sources, settings, key) or item.get("route", "DIRECT")
+        if item.get("url"):
+            options = available if selected in dict(available) else [*available, (selected, label(selected))]
+            form_id = "scenario-source-route-" + sid
+            route = select("route", options, selected, label=text("Маршрут загрузки") + " · " + name)
+            route = route.replace("<select ", f'<select form="{escape(form_id)}" onchange="this.form.requestSubmit()" ', 1)
+            route_forms.append(f'<form id="{escape(form_id)}" method="post">' + shared_fields
+                               + field("action", "scenario_geodata_route") + field("id", sid) + "</form>")
+        record = {"name": name, "url": item.get("url") or "", "editableURL": bool(item.get("url")) and sid != "catalog-index"}
+        check = (f'<button type="button" data-scenario-source="{escape(sid)}" '
+                 f'data-source-record="{escape(json.dumps(record, ensure_ascii=False))}">{text("Проверить")}</button>')
+        remove = ('<form method="post">' + shared_fields + field("action", "scenario_geodata_remove") + field("id", sid)
+                  + f'<button type="submit" class="danger">{text("Удалить")}</button></form>')
+        actions = ('<div class="scenario-source-actions">' + check + remove
+                   + '<span class="scenario-source-status" role="status"></span></div>')
+        rows.append(source_row({**item, "name": name}, route, actions, name_link="#scenario-geodata-edit"))
+    library = sorted(((sid, item["name"]) for sid, item in sources.items() if not sid.startswith("preset-source:")
+                      and (item.get("url") or item.get("file")) and sid not in ids),
+                     key=lambda item: item[1].casefold())
+    choose = select("id", [*library, ("", text("Новый HTTPS-источник"))], library[0][0] if library else "",
+                    label=text("Источник GeoDAT"))
+    add = (
+        '<dialog id="scenario-geodata-add" class="rule-editor-dialog" aria-labelledby="scenario-geodata-add-heading">'
+        + f'<h2 id="scenario-geodata-add-heading">{text("Добавить GeoDAT")}</h2><form method="post">'
+        + shared_fields + field("action", "scenario_geodata_add")
+        + f'<label>{text("Источник GeoDAT")}{choose}</label>'
+        + text('<div data-scenario-new-source><label>Название<input name="name" maxlength="100"></label>'
+               '<label>HTTPS-адрес<input name="url" type="url" maxlength="4096"></label></div>'
+               '<div class="rule-editor-actions"><button type="button" data-close-scenario-dialog>Отмена</button>'
+               '<button type="submit">Добавить</button></div></form></dialog>'))
+    edit = (
+        '<dialog id="scenario-geodata-edit" class="rule-editor-dialog" aria-labelledby="scenario-geodata-edit-heading">'
+        + f'<h2 id="scenario-geodata-edit-heading">{text("Редактировать GeoDAT")}</h2><form method="post">'
+        + shared_fields + field("action", "scenario_geodata_edit") + field("id", "")
+        + text('<label>Название<input name="name" required maxlength="100"></label>'
+               '<label data-scenario-source-url>HTTPS-адрес<input name="url" type="url" maxlength="4096"></label>'
+               '<div class="rule-editor-actions"><button type="button" data-close-scenario-dialog>Отмена</button>'
+               '<button type="submit">Сохранить</button></div></form></dialog>'))
+    return (
+        f'<section class="panel" id="scenario-geodata-sources" data-probe-token="{escape(TOKEN)}" data-scenario="{escape(key)}">'
+        + f'<div class="scenario-toolbar"><h2>GeoDAT</h2><button type="button" data-add-scenario-source>{text("Добавить GeoDAT")}</button></div>'
+        + (source_table(rows) if rows else f'<p class="hint">{text("У сценария пока нет источников GeoDAT.")}</p>')
+        + "".join(route_forms) + add + edit + '</section>'
+    )
+
+
 def render_editor(key, settings, items, sources, label):
     from dns_panel import read_settings as read_dns, route_choices
     from dns_table_ui import render_settings
-    from geodata_panel import TOKEN, index_source, source_row, source_table
-    from geodata_transport import routes
 
     values = profile(settings, key)
     selected = fallback_target(settings, key)
@@ -228,35 +414,12 @@ def render_editor(key, settings, items, sources, label):
     fallback = select("fallback", choices, selected, label=text("Маршрут по умолчанию"))
     fallback = fallback.replace("<select ", '<select form="scenario-settings-form" ', 1)
     rules = render_rules(key, settings, items, sources, label, fallback)
-    geodata = values.get("geodata", {})
-    available = [(route, label(route)) for route in dict.fromkeys(["DIRECT", "SELECTOR", *routes()])]
-    inherited = [("", text("По сценарию") if key in VPN_EXCEPTIONS else text("По настройкам источника"))]
-    sources = scenario_sources(key, sources)
-    ids = sources_for(key, sources, items)
-    if "catalog-index" in ids:
-        sources["catalog-index"] = index_source()
-    source_rows = []
-    for sid, item in sorted(((sid, sources[sid]) for sid in ids if sid in sources),
-                            key=lambda pair: pair[1]["name"].casefold()):
-        route = "—"
-        if item.get("url"):
-            route = select("download_source_" + sid, [("", text("Унаследовать"))] + available,
-                           source_override(geodata, sid, sources, key) or "", label=item["name"])
-        check = (f'<button type="button" data-scenario-source="{escape(sid)}">{text("Проверить")}</button>'
-                 '<span class="scenario-source-status" role="status"></span>')
-        source_rows.append(source_row(item, route, check))
     settings_form = (
         '<form method="post" id="scenario-settings-form" class="panel">'
         + field("action", "scenario_save") + field("scenario", key)
         + f'<div class="scenario-toolbar"><label>{text("Название сценария")} <input name="name" required maxlength="100" value="{escape(scenario_name(settings, key))}"></label>'
-        + f'<button type="submit">{text("Сохранить")}</button></div>'
-        + f'<h2>GeoDAT</h2><label>{text("Маршрут скачивания и обновления")} '
-        + select("download_route", inherited + available, geodata.get("route", ""))
-        + '</label>'
-        + f'<div id="scenario-geodata-sources" data-probe-token="{escape(TOKEN)}">'
-        + (source_table(source_rows) if source_rows else
-           f'<p class="hint">{text("У сценария пока нет источников GeoDAT.")}</p>')
-        + '</div></form>')
+        + f'<button type="submit">{text("Сохранить")}</button></div></form>')
+    geodata = render_sources(key, settings, items, sources, label)
     dns = values.get("dns")
     reset = ('<form method="post">' + field("action", "scenario_dns_reset") + field("scenario", key)
              + f'<button type="submit">{text("Использовать общие DNS")}</button></form>') if dns else ""
@@ -269,7 +432,7 @@ def render_editor(key, settings, items, sources, label):
             for host, label in (("1.1.1.1", "Cloudflare"), ("8.8.8.8", "Google"))
         ]
     return (f'<a class="reset-button" href="/?tab=scenarios">{text("К списку сценариев")}</a>'
-            + settings_form + rules + render_settings(dns or inherited_dns, route_choices(), scenario=key)
+            + settings_form + geodata + rules + render_settings(dns or inherited_dns, route_choices(), scenario=key)
             + reset)
 
 

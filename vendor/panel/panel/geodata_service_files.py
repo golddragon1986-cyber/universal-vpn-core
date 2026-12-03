@@ -98,7 +98,7 @@ def with_reject_dns(config, providers=None, *, template="", policies=None):
     return config
 
 
-def compile_category(source_id, category, report=lambda _stage: None, *, inline_limit=0):
+def compile_category(source_id, category, report=lambda _stage: None, *, inline_limit=0, route=None):
     from geodata_panel import ROOT as SOURCE_ROOT, entries
     from storage_space import require
     from geodata_search import SEARCH_LOCK, decode_rule, read_category_records, read_source
@@ -163,7 +163,7 @@ def compile_category(source_id, category, report=lambda _stage: None, *, inline_
                             domains.write(("+." if key == "domains" else "") + value + "\n")
                             sizes["domain"] += 1
 
-            read_source(source, collect)
+            read_source({**source, "route": route} if route else source, collect)
             total = sum(sizes.values())
             if total <= inline_limit:
                 return [], total, inline

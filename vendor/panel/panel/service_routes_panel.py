@@ -437,9 +437,14 @@ def geo_service_rules(source, category, *, file_based=False, report, scenario=No
         return {"geo_count": count}, [provider]
     from geodata_service_files import compile_category
 
+    route = None
+    if scenario:
+        from geodata_panel import entries
+        from quick_scenarios import download_route
+        route = download_route(source, entries(), scenario)
     report("Чтение всего файла GeoDAT" if category == "*" else "Чтение категории GeoDAT")
     providers, count, records = compile_category(source, category, report=report,
-                                                  inline_limit=0 if file_based else 20000)
+                                                  inline_limit=0 if file_based else 20000, route=route)
     if providers:
         return {"geo_sets": providers, "geo_count": count}, providers
     rules = {}
@@ -565,13 +570,24 @@ def change_geo_selection(entry, data, report, created):
     replaced = len(retained) != len(sources)
     if not replaced and not added:
         return []
-    if entry.get("scenario_deferred"):
-        from geodata_panel import entries
-        from quick_scenarios import scenario_sources
+    from quick_scenarios import scenario_owner
+    if owner := scenario_owner(entry):
+        from geodata_panel import entries, register_source
+        from quick_scenarios import scenario_sources, sources_for
+        from routing_panel import read_settings
 
-        available = scenario_sources(entry["quick_scenario"], entries())
-        if any(ref["id"] not in available and ref["id"] not in {"meta:geosite", "meta:geoip"} for ref in added):
-            raise ValueError("Источник GeoDAT больше не найден.")
+        available = scenario_sources(owner, entries())
+        members = sources_for(owner, available, read_services(), read_settings())
+        for ref in added:
+            sid = ref["id"]
+            if sid in {"meta:geosite", "meta:geoip"} and "catalog-index" in members:
+                continue
+            if sid not in members:
+                raise ValueError("Добавьте источник GeoDAT в сценарий.")
+            if sid.startswith("preset-source:") and not entry.get("scenario_deferred"):
+                source = available[sid]
+                ref["id"] = register_source(source["name"], source["url"], source["route"], reuse=True)
+    if entry.get("scenario_deferred"):
         entry["geo_sources"] = retained + added
         return []
     obsolete = list(entry.get("geo_sets", [])) if replaced else []
@@ -1120,7 +1136,8 @@ def render_geo_category_picker(current, source_options, available):
     empty = esc(_ui("Категории не выбраны"))
     remove = esc(_ui("Убрать из правила"))
     row = (
-        _ui('<div class="rule-index-row"><label for="rule-index-query">Индекс GeoDAT</label>'
+        ('<div class="rule-index-row"' + (' hidden' if not source_options and not fields else '') + '>')
+        + _ui('<label for="rule-index-query">Индекс GeoDAT</label>'
             '<input type="search" id="rule-index-query" maxlength="253" placeholder="Домен или категория"'
             ' aria-describedby="rule-index-query-status">'
             '<button type="button" id="rule-index-open" aria-haspopup="dialog">Найти</button>'
@@ -1152,7 +1169,9 @@ def rule_editor_scripts():
 
 
 def render_services(params, targets=None, *, editor_only=False):
-    from quick_scenarios import pending_exception_rules, scenario_id, scenario_owner, scenario_sources, service_rows
+    from quick_scenarios import (
+        pending_exception_rules, profile, scenario_id, scenario_owner, scenario_sources, service_rows, source_key, sources_for,
+    )
     from routing_panel import read_settings
     from service_network_policy import (
         EXPORT_LIMIT_MESSAGE, ROUTEROS_RULE_LIMIT, can_export, export_selected,
@@ -1255,11 +1274,18 @@ def render_services(params, targets=None, *, editor_only=False):
         for value, label in (("auto", "Автоматически"), ("fake-ip", "FakeIP"), ("real-ip", "Реальный IP"))
     )
     domain_sources = []
+    scope = owner or (scenario_owner(current) if current else None)
+    include_catalog = scope is None
     try:
         import geodata_panel
         available_sources = geodata_panel.entries()
-        if owner:
-            available_sources = scenario_sources(owner, available_sources)
+        if scope:
+            available_sources = scenario_sources(scope, available_sources)
+            members = sources_for(scope, available_sources, items, settings)
+            include_catalog = "catalog-index" in members
+            names = profile(settings, scope).get("geodata", {}).get("names", {})
+            available_sources = {sid: {**row, "name": names.get(source_key(scope, sid, available_sources), row.get("name") or sid)}
+                                 for sid, row in available_sources.items() if sid in members}
         domain_sources = [
             (sid, source) for sid, source in available_sources.items()
             if source.get("file") or source.get("url")
@@ -1271,12 +1297,11 @@ def render_services(params, targets=None, *, editor_only=False):
     search_options = ''.join(
         f'<option value="{esc(sid)}">{esc(source.get("name") or sid)} · '
         f'{esc(_ui("Локальный файл" if source.get("file") else "Ссылка"))}</option>'
-        for sid, source in domain_sources if source.get("kind") == "geodat"
+        for sid, source in domain_sources if source.get("kind") == "geodat" and not sid.startswith("preset-source:")
     )
     disabled_catalog = " disabled" if catalog_disabled else ""
-    search_options = (
-        f'<option value="meta"{disabled_catalog}>MetaCubeX · {esc(_ui("Индекс"))}</option>' + search_options
-    )
+    if include_catalog:
+        search_options = f'<option value="meta"{disabled_catalog}>MetaCubeX · {esc(_ui("Индекс"))}</option>' + search_options
     geo_row, geo_dialog = render_geo_file_picker(current, domain_sources)
     index_row, index_dialog = render_geo_category_picker(current, search_options, domain_sources)
     rule_id = esc(current.get("id") or ("name:" + current["name"] if current else ""))
@@ -1295,7 +1320,7 @@ def render_services(params, targets=None, *, editor_only=False):
         '<input type="hidden" name="action" value="service_save">'
         f'<input type="hidden" name="index" value="{edit_index if current else -1}">'
         f'<input type="hidden" name="service_id" value="{rule_id}">'
-        + (f'<input type="hidden" name="owner_scenario" value="{esc(owner)}">' if owner else '')
+        + (f'<input type="hidden" name="owner_scenario" value="{esc(scope)}">' if scope else '')
         + _ui('<label for="rule-editor-name">Название правила</label>')
         + f'<input id="rule-editor-name" name="name" maxlength="100" required value="{name_value}"'
           f' placeholder="{esc(_ui("Имя, например YouTube"))}">'

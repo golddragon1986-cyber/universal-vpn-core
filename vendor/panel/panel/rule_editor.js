@@ -188,6 +188,36 @@ document.addEventListener("DOMContentLoaded", () => {
 })();
 
 document.addEventListener("click", async event => {
+    const section = event.target.closest("#scenario-geodata-sources");
+    if (!section) return;
+    const add = event.target.closest("[data-add-scenario-source]");
+    const edit = event.target.closest("[data-scenario-source-edit]");
+    const close = event.target.closest("[data-close-scenario-dialog]");
+    if (add) {
+        const dialog = section.querySelector("#scenario-geodata-add");
+        dialog.querySelector("select").dispatchEvent(new Event("change", {bubbles:true}));
+        dialog.showModal();
+        return;
+    }
+    if (edit) {
+        event.preventDefault();
+        const dialog = section.querySelector("#scenario-geodata-edit");
+        const source = edit.closest("tr").querySelector("button[data-scenario-source]");
+        const record = JSON.parse(source.dataset.sourceRecord);
+        const fields = dialog.querySelector("form").elements;
+        fields.id.value = source.dataset.scenarioSource;
+        fields.name.value = record.name;
+        fields.url.value = record.url;
+        fields.url.readOnly = !record.editableURL;
+        fields.url.required = record.editableURL;
+        dialog.querySelector("[data-scenario-source-url]").hidden = !record.url;
+        dialog.showModal();
+        return;
+    }
+    if (close) {
+        close.closest("dialog").close();
+        return;
+    }
     const button = event.target.closest("button[data-scenario-source]");
     if (!button || button.disabled) return;
     const localize = value => window.uiText?.(value) || value;
@@ -195,13 +225,11 @@ document.addEventListener("click", async event => {
     const status = row.querySelector(".scenario-source-status");
     const sizeCell = row.querySelector("[data-geodata-size]");
     sizeCell.dataset.geodataSize ||= sizeCell.textContent;
-    const form = button.form;
     const params = new URLSearchParams({
-        token: button.closest("#scenario-geodata-sources").dataset.probeToken,
-        scenario: form.elements.scenario.value,
+        token: section.dataset.probeToken,
+        scenario: section.dataset.scenario,
         id: button.dataset.scenarioSource,
         route: row.querySelector("select")?.value || "",
-        default_route: form.elements.download_route.value,
     });
     const original = button.textContent;
     button.disabled = true;
@@ -226,5 +254,15 @@ document.addEventListener("click", async event => {
     } finally {
         button.textContent = original;
         button.disabled = false;
+    }
+});
+
+document.addEventListener("change", event => {
+    if (!event.target.matches('#scenario-geodata-add select[name="id"]')) return;
+    const group = event.target.form.querySelector("[data-scenario-new-source]");
+    group.hidden = Boolean(event.target.value);
+    for (const input of group.querySelectorAll("input")) {
+        input.disabled = group.hidden;
+        input.required = !group.hidden;
     }
 });

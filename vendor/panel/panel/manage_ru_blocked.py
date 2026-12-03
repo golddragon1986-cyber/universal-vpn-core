@@ -921,18 +921,20 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path.split("?", 1)[0] == "/api/geodata/catalog/search":
             from geodata_catalog import search
+            from scenario_panel import member_route
             try:
                 query = params.get("q", [""])[0]
                 source_id = params.get("source", [""])[0]
+                route = member_route(params.get("scenario", [""])[0], source_id or "catalog-index")
                 if source_id:
                     from geodata_search import search as search_source
-                    result = search_source(query, source_id)
+                    result = search_source(query, source_id, route=route)
                     for item in result["results"]:
                         item["local_source"] = True
                         item["kind"] = {"domain": "geosite", "ipcidr": "geoip"}[item["kind"]]
                     self.send_json(result)
                 else:
-                    self.send_json(search(query))
+                    self.send_json(search(query, route=route))
             except ValueError as error:
                 self.send_json({"message": str(error)}, 400)
             except Exception as error:
@@ -940,9 +942,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path.split("?", 1)[0] == "/api/geodata/catalog/category":
             from geodata_catalog import preview
+            from scenario_panel import member_route
             try:
+                route = member_route(params.get("scenario", [""])[0], "catalog-index")
                 self.send_json(preview(params.get("kind", [""])[0], params.get("name", [""])[0],
-                                       int(params.get("offset", ["0"])[0])))
+                                       int(params.get("offset", ["0"])[0]), route=route))
             except ValueError as error:
                 self.send_json({"message": str(error)}, 400)
             except Exception as error:
@@ -950,9 +954,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path.split("?", 1)[0] == "/api/geodata/category":
             from geodata_search import preview_category
+            from scenario_panel import member_route
             try:
-                result = preview_category(params.get("source", [""])[0], params.get("name", [""])[0],
-                                          int(params.get("offset", ["0"])[0]))
+                source_id = params.get("source", [""])[0]
+                route = member_route(params.get("scenario", [""])[0], source_id)
+                result = preview_category(source_id, params.get("name", [""])[0],
+                                          int(params.get("offset", ["0"])[0]), route=route)
                 self.send_json(result)
             except ValueError as error:
                 self.send_json({"message": str(error)}, 400)
@@ -1441,8 +1448,9 @@ class Handler(BaseHTTPRequestHandler):
                 if scope := form.get("scenario"):
                     from configuration_draft import preview
                     from quick_scenarios import scenario_id, sources_for
+                    from routing_panel import read_settings
                     with preview():
-                        if form.get("id") not in sources_for(scenario_id(scope), geodata_panel.entries(), read_services()):
+                        if form.get("id") not in sources_for(scenario_id(scope), geodata_panel.entries(), read_services(), read_settings()):
                             raise ValueError("Источник GeoDAT не используется этим сценарием.")
                         message = geodata_panel.handle(form, report, scenario=scope)
                 else:
@@ -1537,7 +1545,7 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as e:
                     self.redirect_message("Ошибка маршрутизации: " + str(e))
                 return
-            if action in {"scenario_save", "scenario_dns_save", "scenario_dns_reset"}:
+            if action in {"scenario_save", "scenario_dns_save", "scenario_dns_reset"} or action.startswith("scenario_geodata_"):
                 from scenario_panel import save
                 self.redirect_message(save(action, data), tab="scenarios")
                 return

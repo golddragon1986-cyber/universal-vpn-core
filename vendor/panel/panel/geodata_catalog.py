@@ -145,13 +145,13 @@ def _normalize_domain(value):
     return value
 
 
-def _read_list(kind, name):
+def _read_list(kind, name, *, route=None):
     if kind not in ("geosite", "geoip") or not SLUG_RE.fullmatch(name):
         raise ValueError("Некорректная категория каталога.")
-    return _download(RAW_BASE + kind + "/" + urllib.parse.quote(name, safe="") + ".list", MAX_LIST_SIZE)
+    return _download(RAW_BASE + kind + "/" + urllib.parse.quote(name, safe="") + ".list", MAX_LIST_SIZE, route=route)
 
 
-def search(query):
+def search(query, *, route=None):
     if INDEX_DISABLED.exists():
         raise ValueError("Поиск по индексу GeoDAT отключён на вкладке GeoDAT.")
     query = query.strip()
@@ -161,7 +161,7 @@ def search(query):
         query = urllib.parse.urlsplit(query).hostname or ""
     domain = _normalize_domain(query)
     name = query.casefold().removeprefix("geosite:").removeprefix("geoip:")
-    db = sqlite3.connect(f"file:{ensure_index().as_posix()}?mode=ro", uri=True)
+    db = sqlite3.connect(f"file:{ensure_index(route=route).as_posix()}?mode=ro", uri=True)
     db.row_factory = sqlite3.Row
     try:
         results = []
@@ -232,11 +232,11 @@ def _result(kind, name, count, match):
             "count": count, "match": match, "example": match}
 
 
-def preview(kind, name, offset=0):
+def preview(kind, name, offset=0, *, route=None):
     if offset < 0 or offset > 200000:
         raise ValueError("Некорректная позиция просмотра.")
     rows = []
-    for line in _read_list(kind, name).decode("utf-8-sig", "replace").splitlines():
+    for line in _read_list(kind, name, route=route).decode("utf-8-sig", "replace").splitlines():
         value = line.partition("#")[0].strip()
         if value:
             rows.append(value)

@@ -22,7 +22,7 @@ ACTION_NAMES = {'routing_save', 'dns_save', 'scenario_save', 'scenario_dns_save'
 def staged_action(action):
     if action in {'service_refresh_geodata', 'service_update_source'}:
         return False
-    return action in ACTION_NAMES or action.startswith(('service_', 'route_'))
+    return action in ACTION_NAMES or action.startswith(('service_', 'route_', 'scenario_geodata_'))
 
 
 def staging():
