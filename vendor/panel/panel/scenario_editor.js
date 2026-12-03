@@ -20,12 +20,19 @@
     const frame = dialog.querySelector("iframe");
     let opener, saved = false;
 
+    frame.addEventListener("load", () => {
+        if (dialog.open && frame.contentDocument?.URL !== "about:blank") {
+            dialog.removeAttribute("aria-busy");
+        }
+    });
+
     function open(url, link) {
         if (dialog.open || url.origin !== location.origin || url.pathname !== "/" ||
             url.searchParams.get("tab") !== "scenarios") return;
         opener = link;
         url.searchParams.set("scenario_embed", "1");
         dialog.classList.toggle("scenario-editor-new", url.searchParams.get("edit") === "new");
+        dialog.setAttribute("aria-busy", "true");
         dialog.showModal();
         frame.contentWindow.location.replace(url.href);
     }

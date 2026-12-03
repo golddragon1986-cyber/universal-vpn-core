@@ -34,7 +34,7 @@ body .unified-main :is(.rule-editor-dialog,.rule-geo-picker,.rule-index-picker):
 body .unified-main .rule-editor-dialog{width:min(720px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto}
 body .unified-main .rule-editor-dialog h2{margin-bottom:10px}
 body .unified-main .rule-editor-dialog form>:is(input:not([type=hidden]),textarea,select){display:block;width:100%;margin:0 0 12px}
-body .unified-main .rule-routing-header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 12px}
+body .unified-main .rule-routing-header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 12px;margin-block-end:6px}
 body .unified-main .rule-export-option{display:inline-flex;align-items:center;gap:6px}
 body .unified-main .rule-export-option input{width:auto;margin:0}
 body .unified-main .rule-export-option:has(input:disabled){opacity:.6}
@@ -133,7 +133,9 @@ body select.panel-select {
 body .unified-main input[type=checkbox],body .unified-main input[type=radio]{
  display:inline-block;width:18px;min-width:18px;height:18px;min-height:18px;padding:0;margin:0;vertical-align:middle;accent-color:var(--ui-primary);
 }
-body .unified-main form>label{display:block;font-size:14px;font-weight:600;line-height:20px;margin:14px 0 6px}
+body .unified-main form>label,
+body .unified-main .rule-routing-header>label[for]{font-size:14px;font-weight:600;line-height:20px}
+body .unified-main form>label{display:block;margin:14px 0 6px}
 body[data-page=services] .panel form>:is(input:not([type=hidden]):not([type=checkbox]),textarea,select){
  display:block;width:100%;margin:6px 0 16px;
 }
