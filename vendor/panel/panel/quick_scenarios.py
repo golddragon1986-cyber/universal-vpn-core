@@ -23,6 +23,8 @@ WHITELIST_SOURCES = (
      "https://raw.githubusercontent.com/runetfreedom/russia-blocked-geoip/release/mrs/ru-whitelist.mrs",
      "ipcidr", "*"),
 )
+EXCEPTION_SOURCES = {"outside-ru": OUTSIDE_RU_SOURCES, "whitelist": WHITELIST_SOURCES}
+EXCEPTION_TARGET = "TRANSIT"
 RULES = ("  # BEGIN QUICK SCENARIO", "  # END QUICK SCENARIO")
 SCENARIO_SERVICE_START = "  # BEGIN SCENARIO-SERVICE-RULES\n"
 DNS = ("    # BEGIN QUICK SCENARIO DNS", "    # END QUICK SCENARIO DNS")
@@ -49,7 +51,7 @@ def fallback_target(settings, scenario):
 def preset_sources(scenario, sources):
     if scenario == "blocked":
         return {sid for sid, source in sources.items() if source.get("name", "").strip().casefold() in BLOCKED}
-    definitions = {"outside-ru": OUTSIDE_RU_SOURCES, "whitelist": WHITELIST_SOURCES}.get(scenario, ())
+    definitions = EXCEPTION_SOURCES.get(scenario, ())
     urls = {row[1] for row in definitions}
     return {sid for sid, source in sources.items() if source.get("url") in urls}
 
@@ -61,6 +63,13 @@ def sources_for(scenario, sources, items):
     if refs & {"meta:geosite", "meta:geoip"}:
         refs.add("catalog-index")
     return preset_sources(scenario, sources) | refs
+
+
+def pending_exception_rules(scenario, items):
+    prepared = {row.get("scenario_rule", row["name"].casefold()) for row in items
+                if scenario_owner(row) == scenario and not row.get("scenario_custom")}
+    return [(name, EXCEPTION_TARGET) for name, *_ in EXCEPTION_SOURCES.get(scenario, ())
+            if name not in prepared]
 
 
 def download_route(sid, sources, scenario=None):
@@ -158,7 +167,7 @@ def prepare_vpn_sources(sources, preset, report, *, node_dns=None):
         sid, row = source
         if row.get("behavior") not in (None, behavior):
             raise ValueError(f"Источник GeoDAT «{name}» должен иметь тип {behavior}")
-        selected.append((name, sid, category, "TRANSIT", behavior))
+        selected.append((name, sid, category, EXCEPTION_TARGET, behavior))
     prepare_geo_rules(selected, report, preset=preset, node_dns=node_dns)
 
 

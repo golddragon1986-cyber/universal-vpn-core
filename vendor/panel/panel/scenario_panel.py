@@ -3,7 +3,9 @@ import json
 from html import escape
 from urllib.parse import urlencode
 
-from quick_scenarios import VPN_EXCEPTIONS, fallback_target, profile, scenario_id, scenario_owner, service_rows, sources_for
+from quick_scenarios import (
+    VPN_EXCEPTIONS, fallback_target, pending_exception_rules, profile, scenario_id, scenario_owner, service_rows, sources_for,
+)
 from ui_i18n import text
 
 
@@ -121,6 +123,7 @@ def render_list(settings, items, sources, label):
             status = text("Выбран в черновике")
         status_class = ' class="scenario-active"' if key == active else ""
         own = sum(scenario_owner(row) == key for row in service_rows(items, settings, scenario=key))
+        own += len(pending_exception_rules(key, items))
         geodata = sources_for(key, sources, items)
         edit = f'<a class="action-button" href="/?tab=scenarios&amp;edit={key}">{text("Изменить")}</a>'
         activate = ""
@@ -166,12 +169,16 @@ def render_rules(key, settings, items, label, fallback):
                     f'<td>{text("Сценарий" if owned else "Общее правило")}</td><td>{service_rule_count(row)}</td>'
                     f'<td>{escape(label(row.get("target", "SELECTOR")))}</td><td>{state}</td>'
                     f'<td><div class="scenario-actions">{actions}</div></td></tr>')
+    pending = pending_exception_rules(key, items)
+    for position, (name, target) in enumerate(pending, start=len(scoped) + 1):
+        rows.append(f'<tr><td>{position}</td><td>{escape(name)}</td><td>{text("Сценарий")}</td><td>—</td>'
+                    f'<td>{escape(label(target))}</td><td>{text("Подготовится при выборе сценария")}</td><td></td></tr>')
     url = escape("/?" + urlencode({"tab": "services", "owner_scenario": key}) + "#service-editor")
     return ('<div id="scenario-rule-results" class="panel">'
             + f'<div class="scenario-toolbar"><h2>{text("Правила")}</h2><a class="action-button" href="{url}">{text("Создать правило")}</a></div>'
             + text('<table><thead><tr><th>Порядок</th><th>Правило</th><th>Источник</th><th>Записей</th><th>Маршрут</th><th>Состояние</th><th>Действия</th></tr></thead><tbody>')
             + ''.join(rows)
-            + f'<tr><td>{len(scoped)+1}</td><td colspan="3">{text("Маршрут по умолчанию")}</td><td colspan="3">{fallback}</td></tr>'
+            + f'<tr><td>{len(rows)+1}</td><td colspan="3">{text("Маршрут по умолчанию")}</td><td colspan="3">{fallback}</td></tr>'
             + '</tbody></table></div>')
 
 

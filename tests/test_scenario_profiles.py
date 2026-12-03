@@ -16,6 +16,7 @@ import quick_scenarios
 import routing_panel
 import scenario_panel
 import service_routes_panel
+from ui_i18n import LANGUAGE
 
 spec = importlib.util.spec_from_file_location("scenario_dns_test", PACKAGE / "panel" / "dns_panel.py")
 dns_panel = importlib.util.module_from_spec(spec)
@@ -23,6 +24,30 @@ spec.loader.exec_module(dns_panel)
 
 
 class ScenarioProfilesTests(unittest.TestCase):
+    def test_inactive_whitelist_shows_both_transit_rules_before_preparation(self):
+        settings = {"quick_scenario": "outside-ru"}
+        shared = {"name": "Shared rule", "target": "SELECTOR"}
+        token = LANGUAGE.set("ru")
+        try:
+            page = scenario_panel.render_rules("whitelist", settings, [shared], str, "")
+            labels = ("Shared rule", "ru-whitelist-domain", "ru-whitelist-ip", "Маршрут по умолчанию")
+            positions = [page.index(label) for label in labels]
+            self.assertEqual(positions, sorted(positions))
+            self.assertEqual(page.count("<td>TRANSIT</td>"), 2)
+            self.assertEqual(page.count("Подготовится при выборе сценария"), 2)
+            self.assertEqual(quick_scenarios.service_rows([shared], settings), [shared])
+
+            edited = {"id": "prepared", "name": "Edited domains", "target": "DIRECT", "enabled": False,
+                      "quick_scenario": "whitelist", "scenario_rule": "ru-whitelist-domain"}
+            page = scenario_panel.render_rules("whitelist", settings, [shared, edited], str, "")
+            self.assertIn('owner_scenario=whitelist#service-editor">Edited domains</a>', page)
+            self.assertNotIn("ru-whitelist-domain", page)
+            self.assertEqual(page.count("Подготовится при выборе сценария"), 1)
+            self.assertEqual(page.count("<td>TRANSIT</td>"), 1)
+            self.assertIn("<td>DIRECT</td><td>Отключено</td>", page)
+        finally:
+            LANGUAGE.reset(token)
+
     def test_editing_an_inactive_scenario_keeps_the_active_configuration(self):
         source = {"blocked": {"name": "blocked-from-ru", "url": "https://example.test/blocked.mrs"}}
         active = {"main_proxy": "LOADBALANCE", "quick_scenario": "all", "services_enabled": True}

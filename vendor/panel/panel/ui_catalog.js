@@ -1136,6 +1136,7 @@ window.uiCatalog = {
   "Маршрут по умолчанию": "Default route",
   "Собственные правила": "Scenario rules",
   "Общее правило": "Shared rule",
+  "Подготовится при выборе сценария": "Prepared when the scenario is selected",
   "По сценарию": "Scenario default",
   "По настройкам источника": "Use the source setting",
   "Унаследовать": "Inherit",
