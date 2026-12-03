@@ -1,0 +1,80 @@
+(() => {
+    if (document.querySelector(".scenario-embedded")) {
+        const notify = detail => window.parent.postMessage(detail, location.origin);
+        document.querySelector("[data-scenario-dismiss]")?.addEventListener("click", () => {
+            if (window.parent === window) location.replace("/?tab=scenarios");
+            else notify({type: "scenario-editor-close"});
+        });
+        document.addEventListener("keydown", event => {
+            if (event.key !== "Escape" || event.defaultPrevented || document.querySelector("dialog[open]")) return;
+            event.preventDefault();
+            notify({type: "scenario-editor-close"});
+        });
+        document.addEventListener("configuration-draft-changed", event => {
+            notify({type: "scenario-editor-saved", ...event.detail});
+        });
+        return;
+    }
+
+    const dialog = document.getElementById("scenario-editor");
+    const frame = dialog.querySelector("iframe");
+    let opener, saved = false;
+
+    function open(url, link) {
+        if (dialog.open || url.origin !== location.origin || url.pathname !== "/" ||
+            url.searchParams.get("tab") !== "scenarios") return;
+        opener = link;
+        url.searchParams.set("scenario_embed", "1");
+        dialog.classList.toggle("scenario-editor-new", url.searchParams.get("edit") === "new");
+        dialog.showModal();
+        frame.contentWindow.location.replace(url.href);
+    }
+
+    document.addEventListener("click", event => {
+        const link = event.target.closest("a[data-scenario-editor]");
+        if (!link || event.defaultPrevented || event.button !== 0 ||
+            event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        open(new URL(link.href), link);
+    }, true);
+
+    const url = new URL(location.href);
+    const direct = document.body.hasAttribute("data-open-scenario-editor");
+    if (direct) {
+        const link = [...document.querySelectorAll(".scenario-list a[data-scenario-editor]")]
+            .find(item => new URL(item.href).searchParams.get("edit") === url.searchParams.get("edit"));
+        open(new URL(url), link);
+    }
+
+    const outside = event => {
+        const bounds = dialog.getBoundingClientRect();
+        return event.target === dialog && (event.clientX < bounds.left || event.clientX >= bounds.right ||
+            event.clientY < bounds.top || event.clientY >= bounds.bottom);
+    };
+    let pressedOutside = false;
+    dialog.addEventListener("pointerdown", event => { pressedOutside = outside(event); });
+    dialog.addEventListener("click", event => {
+        if (pressedOutside && outside(event)) dialog.close();
+        pressedOutside = false;
+    });
+    window.addEventListener("message", event => {
+        if (!dialog.open || event.source !== frame.contentWindow || event.origin !== location.origin) return;
+        const message = event.data;
+        if (message?.type === "scenario-editor-close") dialog.close();
+        if (message?.type === "scenario-editor-saved") {
+            saved = true;
+            window.configurationDraft.updateStatus(message.status);
+            if (message.action === "scenario_create") dialog.close();
+        }
+    });
+    dialog.addEventListener("close", () => {
+        frame.contentWindow.location.replace("about:blank");
+        if (direct) {
+            url.searchParams.delete("edit");
+            history.replaceState(history.state, "", url);
+        }
+        opener?.focus({preventScroll: true});
+        if (saved && ["dns", "scenarios", "services"].includes(url.searchParams.get("tab"))) location.reload();
+        saved = false;
+    });
+})();

@@ -482,9 +482,9 @@ def cached_domain_counts():
         return cached[1] if cached is not None else ("—", "—")
 
 
-def decorate_page(page, active_tab, *, embedded=False):
+def decorate_page(page, active_tab, *, embedded=False, scenario_embedded=False):
     _ui('Добавляет общую оболочку к существующей странице.')
-    sidebar = active_tab != "quick-setup" and not embedded
+    sidebar = active_tab != "quick-setup" and not (embedded or scenario_embedded)
     active_proxies = get_active_proxy_nodes()
     proxy_buttons = "".join(
         '<button type="button" class="proxy-health-btn" '
@@ -578,6 +578,8 @@ if (document.querySelector(".unified-topbar .unified-health-group")) {
     if active_tab == "quick-setup":
         page = page.replace("<!--QUICK_ACTIVE_VPN-->", str(len(active_proxies)), 1)
         shell = '<main class="unified-main">' + queue_html
+    elif scenario_embedded:
+        shell = '<main class="unified-main scenario-embedded">'
     elif embedded:
         shell = '<main class="unified-main wizard-embedded">' + queue_html
     else:
@@ -642,8 +644,15 @@ if (document.querySelector(".unified-topbar .unified-health-group")) {
         page = re.sub(r"(<table\b[^>]*>.*?</table>)", lambda match: '<div class="ui-table-scroll">' + match.group(0) + '</div>', page, flags=re.S|re.I)
     page = re.sub(r"<body\b([^>]*)>", lambda match: '<body' + match.group(1) + ' data-page="' + html.escape(active_tab, quote=True) + '">', page, count=1, flags=re.I)
     common_css = (ASSETS / "control_shared.css").read_text(encoding="utf-8")
-    if sidebar:
+    if sidebar or scenario_embedded:
         page = page.replace('</body>', '<style>' + (ASSETS / "panel_layout.css").read_text(encoding="utf-8") + '</style></body>', 1)
+        if sidebar:
+            title = html.escape(_ui("Редактор сценария"), quote=True)
+            page = page.replace("</body>", (
+                f'<dialog id="scenario-editor" aria-label="{title}"><iframe title="{title}"></iframe></dialog></body>'
+            ), 1)
+        script = (ASSETS / "scenario_editor.js").read_text(encoding="utf-8")
+        page = page.replace("</body>", "<script>" + script + "</script></body>", 1)
     if embedded:
         common_css += """
 body:has(.wizard-embedded),body .unified-main.wizard-embedded{width:100%;min-width:0;margin:0;padding:0}
@@ -744,7 +753,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         print("%s - %s" % (self.client_address[0], fmt % args))
 
-    def send_html(self, body, status=200):
+    def send_html(self, body, status=200, *, panel_events=True):
         from ui_i18n import bootstrap, LANGUAGE, localize_page_scripts
         body = localize_page_scripts(body)
         try:
@@ -759,7 +768,7 @@ class Handler(BaseHTTPRequestHandler):
         body = body.replace('<head>', '<head>' + init, 1) if '<head>' in body else init + body
         from configuration_draft import status as draft_status
         seed=json.dumps(draft_status()).replace("<","\\u003c")
-        events = (ASSETS / "panel_events.js").read_text(encoding="utf-8")
+        events = (ASSETS / "panel_events.js").read_text(encoding="utf-8") if panel_events else ""
         script="<script id=configuration-state type=application/json>"+seed+"</script><script>"+events+"</script><script>"+_ui((ASSETS/"configuration_draft_ui.js").read_text(encoding="utf-8"))+"</script>"
         body=body.replace("</head>",script+"</head>",1) if "</head>" in body else script+body
         data = body.encode("utf-8")
@@ -985,7 +994,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if params.get("tab") == ["scenarios"]:
             from scenario_panel import render
-            self.send_html(decorate_page(render(params), "scenarios"))
+            embedded = params.get("scenario_embed") == ["1"]
+            page = decorate_page(render(params, embedded=embedded), "scenarios", scenario_embedded=embedded)
+            self.send_html(page, panel_events=not embedded)
             return
         if self.path.split('?',1)[0] == '/api/vpn-traffic':
             import vpn_traffic

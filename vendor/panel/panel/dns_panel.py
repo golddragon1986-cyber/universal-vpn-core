@@ -602,14 +602,14 @@ def render(*, wizard=False):
     from local_dns_zones import render as render_local_zones
     from quick_scenarios import profile
     from routing_panel import read_settings as routing_settings
+    from scenario_panel import editor_link
 
     routing = routing_settings()
     scenario = routing.get("quick_scenario") or "custom"
     override_note = ""
     if not wizard and profile(routing).get("dns"):
-        override_note = (_ui('<p class="hint">Используются DNS выбранного сценария. '
-                             '<a href="/?tab=scenarios&amp;edit=') + scenario
-                         + _ui('">Открыть настройки сценария</a></p>'))
+        override_note = (_ui('<p class="hint">Используются DNS выбранного сценария. ')
+                         + editor_link(scenario, _ui("Открыть настройки сценария")) + '</p>')
     values = read_settings(shared=True)
     try: choices = route_choices()
     except Exception: choices = ['DIRECT', 'LOADBALANCE']

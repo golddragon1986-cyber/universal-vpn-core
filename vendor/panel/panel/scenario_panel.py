@@ -41,6 +41,11 @@ def new_scenario_name(index):
     return text("Новый сценарий") + (f" {index}" if index > 1 else "")
 
 
+def editor_link(key, name):
+    url = escape("/?" + urlencode({"tab": "scenarios", "edit": key}))
+    return f'<a class="rule-name-link" href="{url}" data-scenario-editor aria-haspopup="dialog">{escape(name)}</a>'
+
+
 def user_scenarios(settings):
     return sorted(((int(match[1]), key) for key in settings.get("scenario_profiles", {})
                    if (match := USER_SCENARIO.fullmatch(key))))
@@ -373,18 +378,17 @@ def render_list(settings, items, label):
     active, selected = selection(settings)
     rows = []
     for key in list_keys(settings, items, active, selected):
-        name = escape(scenario_name(settings, key))
         status = f'<span class="scenario-active">{text("Основной")}</span>' if key == active else ""
         if key == selected and key != active:
             status = escape(text("Выбран в черновике"))
-        link = f'<a class="rule-name-link" href="/?tab=scenarios&amp;edit={key}">{name}</a>'
+        link = editor_link(key, scenario_name(settings, key))
         clone = ('<form method="post">' + field("action", "scenario_clone") + field("scenario", key)
                  + f'<button type="submit">{text("Клонировать")}</button></form>')
         route = fallback_target(settings, key)
         display = "DIRECT" if route == "DIRECT" else label(route)
         rows.append(f'<tr><td>{link}</td><td>{status}</td><td>{escape(display)}</td>'
                     f'<td><div class="scenario-actions">{clone}</div></td></tr>')
-    rows.append(f'<tr><td><a class="rule-name-link" href="/?tab=scenarios&amp;edit=new">{text("Новый сценарий")}</a></td>'
+    rows.append(f'<tr><td>{editor_link("new", text("Новый сценарий"))}</td>'
                 '<td></td><td></td><td></td></tr>')
     return (text('<div class="panel scenario-list"><table><thead><tr><th>Сценарий</th><th>Статус</th>'
                  '<th>Маршрут по умолчанию</th><th>Действия</th></tr></thead><tbody>')
@@ -501,8 +505,9 @@ def scenario_header(settings, key, controls=""):
         + f'<input name="name" maxlength="100" aria-label="{text("Название сценария")}"'
           f' placeholder="{escape(placeholder)}" value="{escape(value)}">'
         + '<div class="scenario-actions">'
-        + f'<a class="action-button" href="/?tab=scenarios">{text("Отмена")}</a>'
-        + f'<button type="submit">{text("Сохранить")}</button></div></div>' + controls + '</form>'
+        + f'<button type="button" data-scenario-dismiss>{text("Отмена")}</button>'
+        + f'<button type="submit">{text("Сохранить")}</button></div></div>' + controls
+        + '<p id="scenario-save-message" role="alert" hidden></p></form>'
     )
 
 
@@ -540,7 +545,7 @@ def render_editor(key, settings, items, sources, label):
             + reset)
 
 
-def render(params=None):
+def render(params=None, *, embedded=False):
     from geodata_panel import entries
     from routing_panel import read_settings
     from service_routes_panel import ROUTE_LABELS, read_services
@@ -552,16 +557,20 @@ def render(params=None):
         return labels.get(route, text(ROUTE_LABELS.get(route, route.removeprefix("CHANNEL-"))))
 
     edit = (params or {}).get("edit", [""])[0]
-    if edit == "new":
+    valid_edit = edit == "new" or edit in dict(SCENARIOS) or edit in settings.get("scenario_profiles", {})
+    if embedded and edit == "new":
         content = render_new(settings, label)
-    elif edit in dict(SCENARIOS) or edit in settings.get("scenario_profiles", {}):
+    elif embedded and valid_edit:
         content = render_editor(edit, settings, items, sources, label)
+    elif embedded:
+        content = f'<p role="alert">{text("Сценарий не найден.")}</p>'
     else:
-        content = render_list(settings, items, label)
-    help_text = text("Выбранный сценарий сохраняется в черновик. Для его включения нажмите «Применить конфигурацию».")
+        help_text = text("Выбранный сценарий сохраняется в черновик. Для его включения нажмите «Применить конфигурацию».")
+        content = render_list(settings, items, label) + f'<p class="hint">{escape(help_text)}</p>'
+    open_editor = " data-open-scenario-editor" if valid_edit and not embedded else ""
     return (
         '<!doctype html><html lang="ru"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         '<title>Universal VPN Core</title><style></style></head>'
-        '<body>' + content + f'<p class="hint">{escape(help_text)}</p></body></html>'
+        f'<body{open_editor}>' + content + '</body></html>'
     )

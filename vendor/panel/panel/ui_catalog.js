@@ -786,6 +786,8 @@ window.uiCatalog = {
   "Ошибка чтения данных": "Could not read data",
   "Управляется правилом": "Managed by rule",
   "Управляется": "Managed by",
+  "Редактор сценария": "Scenario editor",
+  "Сценарий не найден.": "Scenario not found.",
   "Локальный": "Local",
   "домена": "of the domain",
   "из панели?": "from the panel?",
