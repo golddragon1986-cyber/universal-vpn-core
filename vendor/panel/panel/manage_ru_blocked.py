@@ -633,7 +633,7 @@ if (document.querySelector(".unified-topbar .unified-health-group")) {
 
     if active_tab == "quick-setup":
         page = page.replace("</main></body>", health_script + "</main></body>", 1)
-    if active_tab in {"routes", "domains"}:
+    if active_tab in {"routes", "domains", "scenarios"}:
         from service_routes_panel import rule_editor_scripts
         rule_editor = '<div id="rule-editor-host"></div>' + rule_editor_scripts()
         page = page.replace("</main>", rule_editor + "</main>", 1)
@@ -978,7 +978,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if params.get("tab") == ["scenarios"]:
             from scenario_panel import render
-            self.send_html(decorate_page(render(), "scenarios"))
+            self.send_html(decorate_page(render(params), "scenarios"))
             return
         if self.path.split('?',1)[0] == '/api/vpn-traffic':
             import vpn_traffic
@@ -1422,7 +1422,16 @@ class Handler(BaseHTTPRequestHandler):
             if action == "geodata_source_download":
                 import geodata_panel
                 form={key:values[0] for key,values in data.items()}
-                message=geodata_panel.handle(form,getattr(self,"action_progress",lambda _stage:None))
+                report = getattr(self, "action_progress", lambda _stage: None)
+                if scope := form.get("scenario"):
+                    from configuration_draft import preview
+                    from quick_scenarios import scenario_id, sources_for
+                    with preview():
+                        if form.get("id") not in sources_for(scenario_id(scope), geodata_panel.entries(), read_services()):
+                            raise ValueError("Источник GeoDAT не используется этим сценарием.")
+                        message = geodata_panel.handle(form, report, scenario=scope)
+                else:
+                    message = geodata_panel.handle(form, report)
                 self.redirect_message(message,tab="geodata")
                 return
             if action in ("dns_flush","core_restart"):
@@ -1512,6 +1521,10 @@ class Handler(BaseHTTPRequestHandler):
                     self.redirect_message(output)
                 except Exception as e:
                     self.redirect_message("Ошибка маршрутизации: " + str(e))
+                return
+            if action in {"scenario_save", "scenario_dns_save", "scenario_dns_reset"}:
+                from scenario_panel import save
+                self.redirect_message(save(action, data), tab="scenarios")
                 return
             if action.startswith("service_"):
                try:

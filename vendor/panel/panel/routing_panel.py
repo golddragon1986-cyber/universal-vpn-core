@@ -73,6 +73,9 @@ def read_settings(current="DIRECT"):
         result["whitelist_node_dns"] = data["whitelist_node_dns"]
     if "dns_enhanced_mode_before_direct" in data:
         result["dns_enhanced_mode_before_direct"] = str(data["dns_enhanced_mode_before_direct"])
+    if isinstance(data.get("scenario_profiles"), dict):
+        result["scenario_profiles"] = {key: value for key, value in data["scenario_profiles"].items()
+                                       if key in PRESETS and isinstance(value, dict)}
     return result
 
 

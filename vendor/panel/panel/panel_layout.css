@@ -82,6 +82,12 @@ body .panel-draft-bar #configuration-apply { color: #fff; background: var(--ui-p
 .scenario-panel { padding: 16px; }
 .scenario-panel [data-scenario-picker] { max-width: 380px; }
 .scenario-panel p { margin: 12px 0 0; color: var(--ui-muted); font-size: 13px; }
+.scenario-toolbar, .scenario-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.scenario-toolbar { justify-content: space-between; margin-block-end: 12px; }
+body .unified-main .scenario-toolbar h2 { margin: 0; }
+.scenario-actions form { margin: 0; }
+.scenario-active { color: var(--ui-success); font-weight: 700; }
+#scenario-geodata-sources { margin-block-start: 10px; }
 body .unified-main :is([data-scenario-picker] > label, .dashboard-routing form > label, .dashboard-subscriptions h2) {
   margin: 0; color: var(--ui-text); font-size: 15px; font-weight: 700; line-height: 1.5;
 }

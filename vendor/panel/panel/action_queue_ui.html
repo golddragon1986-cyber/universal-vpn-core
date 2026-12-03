@@ -369,6 +369,7 @@ document.addEventListener("submit",async event=>{
 function restoreScenario(form){
  form.inert=false;
  const select=form.elements.scenario;
+ if(!select?.options)return;
  const original=[...select.options].find(option=>option.defaultSelected);
  if(original){
   select.value=original.value;

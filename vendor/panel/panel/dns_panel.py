@@ -66,8 +66,14 @@ def settings_from_template(template):
                       "nameserver": list_values(section, "nameserver")})
 
 
-def read_settings():
+def read_settings(*, shared=False):
     from configuration_draft import state_path
+    if not shared:
+        from quick_scenarios import profile
+        from routing_panel import read_settings as routing_settings
+
+        if values := profile(routing_settings()).get("dns"):
+            return normalize(values)
     path = state_path(SETTINGS)
     if path.exists():
         saved = json.loads(path.read_text(encoding="utf-8"))
@@ -79,8 +85,11 @@ def read_settings():
 
 def real_ip_default():
     from routing_panel import read_settings as routing_settings, resolve_target
-    from quick_scenarios import VPN_EXCEPTIONS
-    if routing_settings().get("quick_scenario") in VPN_EXCEPTIONS: return False
+    from quick_scenarios import VPN_EXCEPTIONS, profile
+    routing = routing_settings()
+    if values := profile(routing).get("dns"):
+        return not values["fake_ip"]
+    if routing.get("quick_scenario") in VPN_EXCEPTIONS: return False
     return not read_settings()["fake_ip"] or resolve_target() == "TRANSIT"
 
 
@@ -269,11 +278,13 @@ def parse_settings(form):
 def apply_settings(text):
     from transit_mode import with_group, with_sniffer, with_fallback
     from routing_panel import read_settings as routing_settings, resolve_target
+    from quick_scenarios import profile
 
     text = with_fallback(with_sniffer(with_group(text)))
     routing = routing_settings()
     whitelist = routing.get("quick_scenario") == "whitelist"
-    if not SETTINGS.exists() and not whitelist:
+    override = profile(routing).get("dns")
+    if not SETTINGS.exists() and not whitelist and not override:
         if tunnel_mode():
             text = re.sub(r"(?m)^(  enhanced-mode:)\s*[^\n]+", r"\1 redir-host", text)
         return with_probe_listener(text)
@@ -285,8 +296,9 @@ def apply_settings(text):
                    "nameserver": ["tcp://127.0.0.1:1054"], "direct-nameserver": ["tcp://127.0.0.1:1054"]}
     if whitelist:
         nameservers.update(whitelist_node_nameservers(routing.get("whitelist_node_dns")))
-        nameservers["direct-nameserver"] = nameservers["proxy-server-nameserver"]
-        nameservers["nameserver"] = ["https://1.1.1.1/dns-query#SELECTOR", "https://8.8.8.8/dns-query#SELECTOR"]
+        if not override:
+            nameservers["direct-nameserver"] = nameservers["proxy-server-nameserver"]
+            nameservers["nameserver"] = ["https://1.1.1.1/dns-query#SELECTOR", "https://8.8.8.8/dns-query#SELECTOR"]
     for key, servers in nameservers.items():
         pattern = re.compile(r"(?m)^  " + re.escape(key) + r":[^\n]*\n(?:    - [^\n]*\n)*")
         block = "  " + key + ":\n" + "".join("    - " + json.dumps(value) + "\n" for value in servers)
@@ -588,9 +600,19 @@ def probe(params):
 def render(*, wizard=False):
     from dns_table_ui import render_settings
     from local_dns_zones import render as render_local_zones
-    values = read_settings()
+    from quick_scenarios import profile
+    from routing_panel import read_settings as routing_settings
+
+    routing = routing_settings()
+    scenario = routing.get("quick_scenario") or "custom"
+    override_note = ""
+    if not wizard and profile(routing).get("dns"):
+        override_note = (_ui('<p class="hint">Используются DNS выбранного сценария. '
+                             '<a href="/?tab=scenarios&amp;edit=') + scenario
+                         + _ui('">Открыть настройки сценария</a></p>'))
+    values = read_settings(shared=True)
     try: choices = route_choices()
     except Exception: choices = ['DIRECT', 'LOADBALANCE']
-    return (render_settings(values, choices, wizard=wizard) + render_local_zones() +
+    return (override_note + render_settings(values, choices, wizard=wizard) + render_local_zones() +
         _ui('<div class="panel"><details class="panel-spoiler"><summary>Проверка DNS</summary><form id="dns-probe-form"><input name="domain" aria-label="Домен для проверки DNS" placeholder="Домен, например example.com" required maxlength="253"><button type="submit">Проверить</button><p class="hint">Проверяются DNS контейнера, DNS RouterOS и каждый DNS из таблицы по заданному маршруту, включая отключённые строки. DNS контейнера и RouterOS учитывают свой кеш. Время включает соединение и получение ответа.</p></form><div id="dns-probe-result" role="status"></div></details></div><style>body .unified-main .dns-settings-form{display:grid;grid-template-columns:minmax(0,560px);gap:16px;justify-content:start}body .unified-main .dns-settings-form>p{grid-column:1/-1}body .unified-main .dns-settings-form>label{display:block;margin:0;width:100%}body .unified-main .dns-settings-form textarea{width:100%;box-sizing:border-box;resize:vertical;min-height:70px;margin:6px 0}body .unified-main .dns-routed-field>label:first-child{display:block;margin:0}body .unified-main .dns-routed-toggle{display:flex;align-items:center;gap:8px;margin:4px 0 8px}body .unified-main .dns-routed-toggle input{width:18px;height:18px;margin:0}body .unified-main #dns-probe-form textarea{min-height:70px;margin:6px 0}body .unified-main .dns-settings-form small{display:block;color:var(--ui-muted);font-weight:400}body .unified-main .dns-settings-form>button{justify-self:start}body .unified-main #dns-probe-form{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;margin-top:16px;align-items:center}body .unified-main #dns-probe-form>textarea,body .unified-main #dns-probe-form>p{grid-column:1/-1}body .unified-main #dns-probe-form>input,body .unified-main #dns-probe-form>select,body .unified-main #dns-probe-form>button{height:40px;box-sizing:border-box;margin:0;min-width:0}body .unified-main #dns-probe-form>button{white-space:nowrap}body .unified-main #dns-probe-result{overflow:auto}body .unified-main #dns-probe-result a,body .unified-main #dns-probe-result a:visited{color:#b8d5ff}@media(max-width:650px){body .unified-main .dns-settings-form{grid-template-columns:minmax(0,1fr);width:100%}}</style><script>(()=>{const form=document.getElementById("dns-probe-form"),out=document.getElementById("dns-probe-result");form.addEventListener("submit",async event=>{event.preventDefault();const button=form.querySelector(":scope > button");if(button.disabled)return;button.disabled=true;out.textContent="Проверяем DNS…";try{const response=await fetch("/api/dns/probe?"+new URLSearchParams(new FormData(form)),{cache:"no-store"});const data=await response.json();if(!response.ok)throw new Error(data.message||"Ошибка проверки DNS");out.replaceChildren();const table=document.createElement("table"),head=table.createTHead().insertRow();for(const title of ["DNS","Путь","Время, мс","Ответ","Записи / TTL, сек."]){const th=document.createElement("th");th.textContent=title;head.append(th);}const body=table.createTBody();for(const item of data.results){const row=body.insertRow();let col=0;for(const value of [item.server,item.via,item.ms,item.error||item.status,(item.records||[]).map(r=>r.type+" "+r.value+" / "+r.ttl).join("\\n")||"—"]){const td=row.insertCell();if(col===1&&item.via_url){const link=document.createElement("a");link.href=item.via_url;if(form.closest("#quick-dns")){link.target="_blank";link.rel="noopener";}link.textContent=value;td.append(link);}else td.textContent=value;col++;td.style.whiteSpace="pre-wrap";}}out.append(table);}catch(error){out.textContent=error.message;}finally{button.disabled=false;}});})();</script>')
     )

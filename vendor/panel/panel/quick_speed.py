@@ -27,7 +27,7 @@ LOCK = threading.Lock()
 
 def scenario_config(settings, choices):
     from geodata_service_files import provider_file
-    from quick_scenarios import VPN_EXCEPTIONS, outside_ru_suffix_rules, service_rows
+    from quick_scenarios import VPN_EXCEPTIONS, fallback_target, outside_ru_suffix_rules, scenario_owner, service_rows
     from service_network_policy import dns_answer
     from service_routes_panel import read_services
 
@@ -41,7 +41,8 @@ def scenario_config(settings, choices):
         if not row.get("enabled", True) or row["target"] == "PASS":
             continue
         target = row["target"]
-        if target == "DIRECT" and dns_answer(row, target) != "fake-ip":
+        owned = scenario_owner(row) is not None
+        if not owned and target == "DIRECT" and dns_answer(row, target) != "fake-ip":
             continue
         if target == "SELECTOR":
             target = selected
@@ -51,14 +52,14 @@ def scenario_config(settings, choices):
             target = "CHANNEL-" + target
         for provider in row.get("geo_sets", []):
             path, behavior, fmt = provider_file(provider)
-            if target == "DIRECT" and behavior == "ipcidr":
+            if not owned and target == "DIRECT" and behavior == "ipcidr":
                 continue
             providers[provider] = {"type": "file", "path": str(path), "behavior": behavior, "format": fmt}
             rules.append(f"RULE-SET,{provider},{target}" + (",no-resolve" if behavior == "ipcidr" else ""))
         for field, rule in (("domains", "DOMAIN-SUFFIX"), ("exact_domains", "DOMAIN"),
                             ("keyword_domains", "DOMAIN-KEYWORD"), ("regex_domains", "DOMAIN-REGEX"),
                             ("networks", "IP-CIDR")):
-            if target == "DIRECT" and field == "networks":
+            if not owned and target == "DIRECT" and field == "networks":
                 continue
             for value in row.get(field, []):
                 rules.append(f"{rule},{value},{target}" + (",no-resolve" if field == "networks" else ""))
@@ -74,8 +75,8 @@ def scenario_config(settings, choices):
                 rules.append(f"RULE-SET,{name},{selected}")
     if preset == "outside-ru" and not settings.get("outside_ru_geodata"):
         rules.extend(outside_ru_suffix_rules("TRANSIT"))
-    fallback = selected if preset in VPN_EXCEPTIONS | {"all"} or selected == "TRANSIT" else "DIRECT"
-    rules.append("MATCH," + fallback)
+    fallback = fallback_target(settings, preset or "custom")
+    rules.append("MATCH," + (selected if fallback == "SELECTOR" else fallback))
     return providers, rules
 
 

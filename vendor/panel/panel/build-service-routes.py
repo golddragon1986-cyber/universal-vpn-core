@@ -100,15 +100,20 @@ seen = set()
 geo_providers = []
 dns_policies = []
 
-from quick_scenarios import service_rows
+from quick_scenarios import SCENARIO_SERVICE_START, scenario_owner, service_rows
 from service_network_policy import dns_answer
 from dns_panel import real_ip_default
 use_real_ip_by_default = real_ip_default()
+scenario_started = False
 for service_index, service in enumerate(service_rows(services)):
     if not isinstance(service, dict):
         raise SystemExit("ERROR: invalid service entry")
     if not service.get("enabled", True):
         continue
+    owned = scenario_owner(service) is not None
+    if owned and not scenario_started:
+        rules.append(SCENARIO_SERVICE_START.rstrip("\n"))
+        scenario_started = True
 
     name = str(service.get("name", "")).strip()
     target = str(service.get("target") or "SELECTOR").strip()
@@ -136,7 +141,7 @@ for service_index, service in enumerate(service_rows(services)):
     from routing_panel import resolve_target
     policy_target = resolve_target(actual_target)
     answer = dns_answer(service, policy_target, real_ip_default=use_real_ip_by_default)
-    dns_only = actual_target == "DIRECT" and answer == "real-ip"
+    dns_only = not owned and actual_target == "DIRECT" and answer == "real-ip"
     if policy_target == "TRANSIT":
         policy_target = "DIRECT"
     service_domains = []

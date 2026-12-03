@@ -121,7 +121,22 @@ document.addEventListener("DOMContentLoaded", () => {
         const page = new DOMParser().parseFromString(await response.text(), "text/html");
         const next = page.getElementById(results.id);
         if (!next) throw new Error();
-        results.replaceChildren(...next.childNodes);
+        if (results.id !== "scenario-rule-results") {
+            results.replaceChildren(...next.childNodes);
+        }
+        const fields = results.id === "scenario-rule-results"
+            ? [results, document.getElementById("scenario-geodata-sources"), document.getElementById("scenario-geodata-downloads")]
+            : [];
+        for (const field of fields) {
+            const replacement = page.getElementById(field.id);
+            if (!replacement) continue;
+            const choices = new Map([...field.querySelectorAll("select")].map(select => [select.name, select.value]));
+            field.replaceChildren(...replacement.childNodes);
+            for (const select of field.querySelectorAll("select")) {
+                const value = choices.get(select.name);
+                if ([...select.options].some(option => option.value === value)) select.value = value;
+            }
+        }
         const draft = page.getElementById("route-draft-data");
         if (draft && window.routeDraftRefresh) window.routeDraftRefresh(JSON.parse(draft.textContent), false);
     }
@@ -132,7 +147,8 @@ document.addEventListener("DOMContentLoaded", () => {
             event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
         const url = new URL(link.href);
         if (url.origin !== location.origin || url.pathname !== "/" ||
-            url.searchParams.get("tab") !== "services" || !url.searchParams.get("service_id")) return;
+            url.searchParams.get("tab") !== "services" ||
+            !(url.searchParams.get("service_id") || url.searchParams.get("owner_scenario"))) return;
         event.preventDefault();
         if (loading || host.firstElementChild) return;
         note?.remove();
@@ -149,7 +165,7 @@ document.addEventListener("DOMContentLoaded", () => {
             bindRuleEditor(host, async saved => {
                 host.replaceChildren();
                 link.focus({preventScroll: true});
-                const results = link.closest("#domain-results, #route-results");
+                const results = link.closest("#domain-results, #route-results, #scenario-rule-results");
                 if (!saved || !results) return;
                 loading = true;
                 try {

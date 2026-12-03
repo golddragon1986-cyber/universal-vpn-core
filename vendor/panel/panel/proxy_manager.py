@@ -214,7 +214,7 @@ def route_transfer(names, destination=None):
  clients=client_policy.read()
  rules=read_services()
  routes=read_targets()
- dns=dns_panel.read_settings()
+ dns=dns_panel.read_settings(shared=True)
  sources=[
   ('client-settings.json',clients,'route',[(r,f"Клиент или сеть {r['address']}") for r in clients]),
   ('service-routes.json',rules,'target',[(r,f"Правило «{r.get('name','')}»") for r in rules]),
@@ -222,6 +222,15 @@ def route_transfer(names, destination=None):
   ('dns-settings.json',dns,'route',[(r,f"DNS «{r.get('name') or r['address']}»") for r in dns['servers']]),
   ('routing-settings.json',settings,'main_proxy',[(settings,'Основной маршрут')]),
  ]
+ for scenario,profile in settings.get('scenario_profiles',{}).items():
+  label=f"Сценарий «{profile.get('name') or scenario}»"
+  sources.append(('routing-settings.json',settings,'fallback',[(profile,label)]))
+  sources.append(('routing-settings.json',settings,'route',[
+   (profile.get('geodata',{}),label+' · GeoDAT'),
+   *((row,label+' · DNS') for row in profile.get('dns',{}).get('servers',[])),
+  ]))
+  for source in profile.get('geodata',{}).get('sources',{}):
+   sources.append(('routing-settings.json',settings,source,[(profile['geodata']['sources'],label+' · GeoDAT')]))
  references=[];changes={}
  for filename,data,key,rows in sources:
   for row,label in rows:

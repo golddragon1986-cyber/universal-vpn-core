@@ -211,13 +211,15 @@ def upload_dat(items, sid, name, source):
     return 'Локальная база GeoDAT добавлена.'
 
 
-def handle(form, progress=None, *, expected_behavior=None, vpn_route=None, node_dns=None):
+def handle(form, progress=None, *, expected_behavior=None, vpn_route=None, node_dns=None, scenario=None):
     if not secrets.compare_digest(form.get("token", ""), TOKEN):
         raise ValueError("Обновите вкладку GeoDAT и повторите действие.")
     operation = form.get("operation")
     if form.get("id") == "catalog-index":
         from geodata_catalog import manage_index
-        return manage_index(operation, form.get("route", "DIRECT"))
+        from quick_scenarios import download_route
+        override = download_route("catalog-index", entries(), scenario) if operation == "refresh" else None
+        return manage_index(operation, form.get("route", "DIRECT"), download_via=override)
     with LOCK:
         items = entries()
         sid = form.get("id")
@@ -257,7 +259,8 @@ def handle(form, progress=None, *, expected_behavior=None, vpn_route=None, node_
                 sync_dir(ROOT)
             return "Локальный файл удалён. Ссылка сохранена."
         stored_route = old.get("route", "DIRECT") if old else "DIRECT"
-        route = vpn_route or stored_route
+        from quick_scenarios import download_route
+        route = vpn_route or (download_route(sid, items, scenario) if operation == "refresh" else None) or stored_route
         if (old and old.get("url") and old.get("kind") == "geodat" and operation == "refresh"
                 and (expected_behavior is not None or not is_mrs_url(old["url"]))):
             previous = old.get("file")

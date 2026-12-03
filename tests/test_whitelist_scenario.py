@@ -39,7 +39,8 @@ class WhitelistScenarioTests(unittest.TestCase):
         first = {"id": "first", "name": "blocked-from-ru", "target": "SELECTOR", "quick_scenario": "blocked"}
         outside = {"id": "outside", "name": "geoip-ru", "target": "TRANSIT", "quick_scenario": "outside-ru"}
         last = {"id": "last", "name": "telegram-ip", "target": "SELECTOR"}
-        items = [first, outside, last]
+        extra = {"id": "extra", "name": "Manual", "target": "SELECTOR"}
+        items = [first, outside, last, extra]
         settings = {"quick_scenario": "blocked", "main_proxy": "LOADBALANCE", "services_enabled": True}
         with patch.object(routing_panel, "read_settings", return_value=settings), \
                 patch.object(service_routes_panel, "read_services", return_value=items), \
@@ -47,12 +48,14 @@ class WhitelistScenarioTests(unittest.TestCase):
                 patch("geodata_panel.entries", return_value={}), \
                 patch("vpn_balancers.labels", return_value={}):
             page = service_routes_panel.render_services({}, ["SELECTOR"])
-            self.assertEqual(re.findall(r'data-rule-id="([^"]+)"', page), ["first", "last"])
-            self.assertIn('name="order_before" value="[&quot;first&quot;, &quot;last&quot;]"', page)
-            service_routes_panel.handle_action({"action": ["service_reorder"],
-                                                "order_before": [json.dumps(["first", "last"])],
-                                                "order": [json.dumps(["last", "first"])]})
-        self.assertEqual(apply.call_args.args[0], [last, outside, first])
+            self.assertEqual(re.findall(r'data-rule-id="([^"]+)"', page), ["last", "extra", "first"])
+            baseline = json.dumps(["last", "extra", "first"])
+            with self.assertRaisesRegex(ValueError, "Общие правила"):
+                service_routes_panel.handle_action({"action": ["service_reorder"], "order_before": [baseline],
+                                                    "order": [json.dumps(["first", "last", "extra"])]})
+            service_routes_panel.handle_action({"action": ["service_reorder"], "order_before": [baseline],
+                                                "order": [json.dumps(["extra", "last", "first"])]})
+        self.assertEqual(apply.call_args.args[0], [extra, outside, last, first])
 
     def test_scoped_rules_keep_manual_entries_in_every_scenario(self):
         manual = {"name": "blocked-from-ru", "target": "SELECTOR", "routeros_export": False}

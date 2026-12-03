@@ -40,7 +40,7 @@ def index_route():
         return "DIRECT"
 
 
-def manage_index(operation, route="DIRECT"):
+def manage_index(operation, route="DIRECT", *, download_via=None):
     from durable_io import write
     from geodata_transport import validate
 
@@ -49,7 +49,7 @@ def manage_index(operation, route="DIRECT"):
             write(INDEX_ROUTE, validate(route).encode("utf-8"))
             return "Маршрут загрузки GeoDAT сохранён."
         if operation == "refresh":
-            _ensure_index(force=True)
+            _ensure_index(force=True, route=download_via)
             return "Поисковый индекс GeoDAT обновлён."
         if operation == "delete_file":
             INDEX.unlink(missing_ok=True)
@@ -63,8 +63,8 @@ def manage_index(operation, route="DIRECT"):
         raise ValueError("Неизвестное действие с индексом GeoDAT.")
 
 
-def _download(url, limit, *, timeout=25):
-    route = index_route()
+def _download(url, limit, *, timeout=25, route=None):
+    route = route or index_route()
     if route == "DIRECT":
         request = urllib.request.Request(url, headers={"User-Agent": "UvpnC/GeoDAT-Catalog"})
         with urllib.request.urlopen(request, timeout=timeout) as response:
@@ -80,12 +80,12 @@ def _download(url, limit, *, timeout=25):
     return data
 
 
-def ensure_index(force=False):
+def ensure_index(force=False, *, route=None):
     with INDEX_LOCK:
-        return _ensure_index(force)
+        return _ensure_index(force, route=route)
 
 
-def _ensure_index(force=False):
+def _ensure_index(force=False, *, route=None):
     if INDEX.is_file() and not force and time.time() - INDEX.stat().st_mtime < INDEX_TTL:
         return INDEX
     ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -96,7 +96,7 @@ def _ensure_index(force=False):
     os.close(fd)
     expanded = Path(expanded_name)
     try:
-        compressed.write_bytes(_download(INDEX_URL, MAX_INDEX_GZIP, timeout=90))
+        compressed.write_bytes(_download(INDEX_URL, MAX_INDEX_GZIP, timeout=90, route=route))
         with compressed.open("rb") as handle:
             handle.seek(-4, os.SEEK_END)
             declared_size = int.from_bytes(handle.read(4), "little")
@@ -244,8 +244,10 @@ def preview(kind, name, offset=0):
     return {"records": page, "next": offset + 100 if offset + 100 < len(rows) else None}
 
 
-def download_provider(kind, name, provider, report=lambda _stage: None):
+def download_provider(kind, name, provider, report=lambda _stage: None, *, scenario=None):
     from geodata_service_files import provider_file
+    from geodata_panel import entries
+    from quick_scenarios import download_route
 
     if kind not in ("geosite", "geoip") or not SLUG_RE.fullmatch(name):
         raise ValueError("Некорректная категория каталога.")
@@ -253,7 +255,8 @@ def download_provider(kind, name, provider, report=lambda _stage: None):
     expected = "domain" if kind == "geosite" else "ipcidr"
     if behavior != expected:
         raise ValueError("Тип набора не соответствует категории.")
-    db = sqlite3.connect(f"file:{ensure_index().as_posix()}?mode=ro", uri=True)
+    route = download_route("catalog-index", entries(), scenario) if scenario else None
+    db = sqlite3.connect(f"file:{ensure_index(route=route).as_posix()}?mode=ro", uri=True)
     try:
         row = db.execute("SELECT count FROM categories WHERE kind=? AND name=? COLLATE NOCASE",
                          (kind, name)).fetchone()
@@ -264,7 +267,7 @@ def download_provider(kind, name, provider, report=lambda _stage: None):
     count = int(row[0])
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     report("Загрузка готового набора MRS")
-    data = _download(RAW_BASE + kind + "/" + urllib.parse.quote(name, safe="") + ".mrs", MAX_MRS_SIZE, timeout=60)
+    data = _download(RAW_BASE + kind + "/" + urllib.parse.quote(name, safe="") + ".mrs", MAX_MRS_SIZE, timeout=60, route=route)
     if len(data) < 4 or data[:4] != b"\x28\xb5\x2f\xfd":
         raise ValueError("Источник вернул файл не в формате MRS.")
     if shutil.disk_usage(path.parent).free < len(data) + 1024 * 1024:

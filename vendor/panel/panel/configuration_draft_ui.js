@@ -6,7 +6,7 @@ let chain=Promise.resolve(),timer=null,busy=false,applying=false,scenarioBusy=fa
 const edits=new Map();
 const previewRoutes=new Map();
 let previewApplied=false;
-const isDraft=action=>['routing_save','dns_save','domain_dns','filter_save','clear_auto_domains','add','enable','disable','delete','route_apply','client_apply'].includes(action)||(
+const isDraft=action=>['routing_save','dns_save','scenario_save','scenario_dns_save','scenario_dns_reset','domain_dns','filter_save','clear_auto_domains','add','enable','disable','delete','route_apply','client_apply'].includes(action)||(
  action?.startsWith('service_')&&!['service_refresh_geodata','service_update_source'].includes(action));
 function controls(){
  const apply=document.getElementById('configuration-apply'),cancel=document.getElementById('configuration-cancel'),message=document.getElementById('configuration-message');

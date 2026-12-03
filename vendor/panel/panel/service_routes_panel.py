@@ -423,13 +423,16 @@ def route_targets():
     return ["SELECTOR", *targets]
 
 
-def geo_service_rules(source, category, *, file_based=False, report):
+def geo_service_rules(source, category, *, file_based=False, report, scenario=None):
     if source in ("meta:geosite", "meta:geoip"):
         from geodata_catalog import download_provider
         kind = source.split(":", 1)[1]
         file_kind = "domain" if kind == "geosite" else "ip"
         provider = f"GEO-{uuid.uuid4().hex}-{file_kind}"
-        count = download_provider(kind, category, provider, report=report)
+        if scenario:
+            count = download_provider(kind, category, provider, report=report, scenario=scenario)
+        else:
+            count = download_provider(kind, category, provider, report=report)
         return {"geo_count": count}, [provider]
     from geodata_service_files import compile_category
 
@@ -479,7 +482,10 @@ def merge_geo_inline(entry, previous, incoming):
 def append_geo_sources(entry, sources, report, created, *, replace=False):
     """Compile new references and preserve manual entries when rebuilding a rule."""
     import geodata_panel
+    from quick_scenarios import scenario_owner
 
+    owner = scenario_owner(entry)
+    scope = {"scenario": owner} if owner else {}
     previous = geo_inline_rules(entry)
     incoming = {key: set() if replace else set(previous.get(key, [])) for key in GEO_INLINE_FIELDS}
     references = [] if replace else list(geo_sources(entry))
@@ -505,9 +511,10 @@ def append_geo_sources(entry, sources, report, created, *, replace=False):
         if row and category == "*" and row.get("url") and not (
                 row.get("file") and (geodata_panel.ROOT / row["file"]).is_file()):
             step("Скачивание источника GeoDAT")
-            geodata_panel.handle({"operation": "refresh", "id": sid, "token": geodata_panel.TOKEN}, progress=step)
+            geodata_panel.handle({"operation": "refresh", "id": sid, "token": geodata_panel.TOKEN},
+                                 progress=step, **scope)
         rules, compiled = geo_service_rules(
-            sid, category, file_based=reference.get("file_based", False), report=step
+            sid, category, file_based=reference.get("file_based", False), report=step, **scope
         )
         created.extend(compiled)
         providers.extend(compiled)
@@ -561,9 +568,12 @@ def change_geo_selection(entry, data, report, created):
 
 
 def handle_action(data, report=lambda _stage: None, after_commit=None):
-    from quick_scenarios import scenario_owner
+    from quick_scenarios import scenario_id, scenario_owner, service_rows
 
     action = data.get("action", [""])[0]
+    owner = data.get("owner_scenario", [""])[0] or None
+    if owner:
+        scenario_id(owner)
     items = read_services()
     original = copy.deepcopy(items)
     service_id=data.get("service_id",[""])[0]
@@ -574,9 +584,13 @@ def handle_action(data, report=lambda _stage: None, after_commit=None):
         data=dict(data)
         data["index"]=[str(matches[0])]
     index = int(data.get("index", ["-1"])[0])
-    if 0 <= index < len(items) and (owner := scenario_owner(items[index])):
-        items[index]["quick_scenario"] = owner
-        items[index].setdefault("scenario_rule", items[index]["name"].casefold())
+    if 0 <= index < len(items):
+        current_owner = scenario_owner(items[index])
+        if owner and current_owner != owner:
+            raise ValueError("Правило не принадлежит выбранному сценарию.")
+        if current_owner and not items[index].get("quick_scenario"):
+            items[index]["quick_scenario"] = current_owner
+            items[index]["scenario_rule"] = items[index]["name"].casefold()
 
     extra_message = ""
     created_providers = []
@@ -652,12 +666,14 @@ def handle_action(data, report=lambda _stage: None, after_commit=None):
             if index >= len(items):
                 raise ValueError("Неверный индекс правила")
             entry["enabled"] = bool(items[index].get("enabled", True))
-            for key in ("id", "source_repo", "source_service", "source_sha", "geo_source", "geo_sources", "geo_sets", "geo_count", "geo_inline", "quick_scenario", "scenario_rule", "routeros_export"):
+            for key in ("id", "source_repo", "source_service", "source_sha", "geo_source", "geo_sources", "geo_sets", "geo_count", "geo_inline", "quick_scenario", "scenario_rule", "scenario_custom", "routeros_export"):
                 if key in items[index]:
                     entry[key] = items[index][key]
             items[index] = entry
         else:
             entry["routeros_export"] = False
+            if owner:
+                entry.update(quick_scenario=owner, scenario_custom=True)
             items.append(entry)
         if any(data.get(field) == ["1"] for field in ("geo_files_present", "geo_categories_present")):
             from geodata_service_files import remove_providers
@@ -725,6 +741,8 @@ def handle_action(data, report=lambda _stage: None, after_commit=None):
             raise ValueError("Правило не найдено.")
         entry = items[index]
         from geodata_service_files import remove_providers
+        refresh_owner = scenario_owner(entry)
+        scope = {"scenario": refresh_owner} if refresh_owner else {}
         sources = geo_sources(entry)
         if not sources:
             raise ValueError("У правила нет источников GeoDAT.")
@@ -748,9 +766,10 @@ def handle_action(data, report=lambda _stage: None, after_commit=None):
                     if database.get("url") and sid not in refreshed and (database.get("file") or category == "*"):
                         step("Обновление локальной базы GeoDAT")
                         geodata_panel.handle({"operation": "refresh", "id": sid, "token": geodata_panel.TOKEN},
-                                             progress=step)
+                                             progress=step, **scope)
                         refreshed.add(sid)
-                rules, providers = geo_service_rules(sid, category, file_based=source.get("file_based", False), report=step)
+                rules, providers = geo_service_rules(sid, category, file_based=source.get("file_based", False),
+                                                      report=step, **scope)
                 created_providers.extend(providers)
                 total_file_rules += rules.get("geo_count", 0)
                 reference = {**source, "file_based": bool(providers)}
@@ -844,8 +863,6 @@ def handle_action(data, report=lambda _stage: None, after_commit=None):
         extra_message = "Обновлён из GitHub: " + slug
 
     elif action == "service_reorder":
-        from quick_scenarios import service_rows
-
         scoped = service_rows(items)
         scoped_objects = {id(item) for item in scoped}
         current = [item.get("id") or "name:" + item["name"] for item in scoped]
@@ -862,6 +879,9 @@ def handle_action(data, report=lambda _stage: None, after_commit=None):
         if requested == current:
             return "Порядок правил уже актуален."
         by_id = dict(zip(current, scoped))
+        shared = sum(scenario_owner(item) is None for item in scoped)
+        if any(scenario_owner(by_id[key]) is not None for key in requested[:shared]):
+            raise ValueError("Общие правила должны идти перед правилами сценария.")
         ordered = iter(by_id[key] for key in requested)
         items = [next(ordered) if id(item) in scoped_objects else item for item in items]
         extra_message = "Новый порядок правил применён."
@@ -874,11 +894,15 @@ def handle_action(data, report=lambda _stage: None, after_commit=None):
             direction = data.get("direction", [""])[0]
             if direction not in {"up", "down"}:
                 raise ValueError("Недопустимое направление перемещения")
-            destination = index + (-1 if direction == "up" else 1)
-            if not 0 <= destination < len(items):
+            move_owner = scenario_owner(items[index])
+            positions = [pos for pos, item in enumerate(items) if scenario_owner(item) == move_owner]
+            position = positions.index(index)
+            adjacent = position + (-1 if direction == "up" else 1)
+            if not 0 <= adjacent < len(positions):
                 return "Правило уже находится в крайней позиции."
-            items.insert(destination, items.pop(index))
-            extra_message = f"Правило перемещено на позицию {destination + 1}."
+            destination = positions[adjacent]
+            items[index], items[destination] = items[destination], items[index]
+            extra_message = f"Правило перемещено на позицию {adjacent + 1}."
         elif action == "service_delete":
             removed_providers = items.pop(index).get("geo_sets", [])
         elif action == "service_set_target":
@@ -1097,7 +1121,7 @@ def rule_editor_scripts():
 
 
 def render_services(params, targets=None, *, editor_only=False):
-    from quick_scenarios import scenario_owner, service_rows
+    from quick_scenarios import scenario_id, scenario_owner, service_rows
     from routing_panel import read_settings
     from service_network_policy import (
         EXPORT_LIMIT_MESSAGE, ROUTEROS_RULE_LIMIT, can_export, export_selected,
@@ -1119,9 +1143,13 @@ def render_services(params, targets=None, *, editor_only=False):
         targets = route_targets()
     settings = read_settings()
     main_proxy = settings["main_proxy"]
-    scenario_items = service_rows(items, settings)
+    owner = params.get("owner_scenario", [""])[0] or None
+    if owner:
+        scenario_id(owner)
+    scenario_items = service_rows(items, settings, scenario=owner)
+    indices = {id(item): i for i, item in enumerate(items)}
     scoped_objects = {id(item) for item in scenario_items}
-    indexed_items = [(i, item) for i, item in enumerate(items) if id(item) in scoped_objects]
+    indexed_items = [(indices[id(item)], item) for item in scenario_items]
 
     def target_options(values, selected, vpn_only=False, *, item=None, ip_count=None, compact=False):
         options = []
@@ -1161,7 +1189,9 @@ def render_services(params, targets=None, *, editor_only=False):
     current = {}
     if 0 <= edit_index < len(items) and id(items[edit_index]) in scoped_objects:
         current = items[edit_index]
-    if editor_only and (not service_id or not current):
+    if owner and current and scenario_owner(current) != owner:
+        raise ValueError("Правило не принадлежит выбранному сценарию.")
+    if editor_only and not (current or owner and not service_id):
         raise ValueError(_ui('Правило недоступно в выбранном сценарии.'))
 
     title = (
@@ -1215,6 +1245,8 @@ def render_services(params, targets=None, *, editor_only=False):
     index_row, index_dialog = render_geo_category_picker(current, search_options, domain_sources)
     rule_id = esc(current.get("id") or ("name:" + current["name"] if current else ""))
     return_params = {"tab": "services"}
+    if owner:
+        return_params = {"tab": "scenarios", "edit": owner}
     for key in ("wizard_embed", "service_domain"):
         if value := params.get(key, [""])[0]:
             return_params[key] = value
@@ -1222,11 +1254,12 @@ def render_services(params, targets=None, *, editor_only=False):
     editor = (
         f'<dialog id="service-editor" class="rule-editor-dialog" aria-labelledby="rule-editor-heading"'
         + ('' if editor_only else f' data-return-url="{return_url}"')
-        + (' data-editing' if current else '') + f'><h2 id="rule-editor-heading">{title}</h2>'
+        + (' data-editing' if current or owner else '') + f'><h2 id="rule-editor-heading">{title}</h2>'
         '<form method="post" id="rule-editor-form">'
         '<input type="hidden" name="action" value="service_save">'
         f'<input type="hidden" name="index" value="{edit_index if current else -1}">'
         f'<input type="hidden" name="service_id" value="{rule_id}">'
+        + (f'<input type="hidden" name="owner_scenario" value="{esc(owner)}">' if owner else '')
         + _ui('<label for="rule-editor-name">Название правила</label>')
         + f'<input id="rule-editor-name" name="name" maxlength="100" required value="{name_value}"'
           f' placeholder="{esc(_ui("Имя, например YouTube"))}">'
@@ -1321,11 +1354,11 @@ def render_services(params, targets=None, *, editor_only=False):
         name_title = name + (" · " + esc(_ui("Сценарий")) if scenario_owner(item) else "")
         name_link = (f'<a class="rule-name-link" href="{esc(service_edit_url(item))}" '
                      f'title="{name_title}" aria-label="{edit_label} · {name_title}">{name}</a>')
-        rows.append(''.join(('\n<tr data-rule-id="', f"{esc(item.get('id') or 'name:' + item['name'])}", '">\n<td><div class="rule-order"><span>', f'{position}', '</span>', f'{move_buttons}', '</div></td>\n<td>', name_link, '</td>\n<td>', f'{count_label}', '</td>\n<td>', f'{target_form}', '</td>\n<td>', export_button, '</td>\n<td>', f'{status_button}', '</td>\n<td class="actions"><div class="service-row-actions">\n', source_update, _ui('\n<form method="post" onsubmit="return confirm(\'Подтвердить удаление?\')">\n<input type="hidden" name="action" value="service_delete">\n<input type="hidden" name="index" value="'), f'{i}', '"><input type="hidden" name="service_id" value="', f"{esc(item.get('id') or 'name:' + str(item.get('name', '')))}", _ui('">\n<button type="submit" class="danger">Удалить</button></form>\n</div></td></tr>'))))
+        rows.append(''.join(('\n<tr data-rule-id="', f"{esc(item.get('id') or 'name:' + item['name'])}", '" data-rule-scope="', 'scenario' if scenario_owner(item) else 'shared', '">\n<td><div class="rule-order"><span>', f'{position}', '</span>', f'{move_buttons}', '</div></td>\n<td>', name_link, '</td>\n<td>', f'{count_label}', '</td>\n<td>', f'{target_form}', '</td>\n<td>', export_button, '</td>\n<td>', f'{status_button}', '</td>\n<td class="actions"><div class="service-row-actions">\n', source_update, _ui('\n<form method="post" onsubmit="return confirm(\'Подтвердить удаление?\')">\n<input type="hidden" name="action" value="service_delete">\n<input type="hidden" name="index" value="'), f'{i}', '"><input type="hidden" name="service_id" value="', f"{esc(item.get('id') or 'name:' + str(item.get('name', '')))}", _ui('">\n<button type="submit" class="danger">Удалить</button></form>\n</div></td></tr>'))))
 
     table_rows = "\n".join(rows) or (
         _ui('<tr><td colspan="7">Совпадений нет.</td></tr>') if lookup and not lookup_error else "" if lookup else
         _ui('<tr><td colspan="7">Нет правил. Добавьте первое правило.</td></tr>')
     )
 
-    return ''.join((_ui('<!doctype html>\n<html lang="ru"><meta charset="utf-8">\n<meta name="viewport" content="width=device-width,initial-scale=1">\n<title>Mihomo Control — Правила</title>\n<style>\nbody{font:15px system-ui,sans-serif;max-width:1200px;margin:28px auto;padding:0 16px;background:#f5f7fa;color:#182230}\nh1,h2{margin-top:0} .panel{background:white;border:1px solid #dce2ea;border-radius:12px;padding:18px;margin:16px 0}\ninput,textarea,select,button{font:inherit;padding:9px;border:1px solid #b9c4d2;border-radius:7px;box-sizing:border-box}\ninput,textarea,select{width:100%;margin:5px 0 14px} textarea{min-height:110px}\nbutton{cursor:pointer;background:#e8eef7} .danger{color:#9b1c1c}\n.catalog-service-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:6px;margin:12px 0}\n.catalog-service{display:flex;align-items:center;gap:9px;padding:8px;border:1px solid #e1e6ed;border-radius:7px;cursor:pointer}\n.catalog-service input{width:auto;margin:0;flex:none}.catalog-service span{display:flex;flex-direction:column;min-width:0}\n.catalog-service small{color:#657184;overflow-wrap:anywhere}.catalog-import-form select{max-width:420px}\n.catalog-error{color:#a52222}\ntable{width:100%;border-collapse:collapse} th,td{padding:10px;border-bottom:1px solid #e1e6ed;text-align:left;vertical-align:middle}\n.reset-button,.action-button{display:inline-block;font:inherit;padding:9px 12px;\nborder:1px solid #aab4c4;border-radius:8px;background:#eef1f6;color:#182033 !important;\ntext-decoration:none;line-height:1.2;vertical-align:middle}\n.reset-button:hover,.action-button:hover{background:#e0e7f1}\n.actions{vertical-align:middle}\n.actions form{display:inline-block;vertical-align:middle;margin:4px}\n.actions a{margin:4px}\n.actions form{display:inline-block;margin:4px} .hint{color:#4d5a6b} a{color:#185abc}\n\n@media(prefers-color-scheme:dark){\n.reset-button,.action-button{background:#252d3b;color:#edf1fa !important;border-color:#465168}\n.reset-button:hover,.action-button:hover{background:#303b4d}\n}\n</style>'), editor, _ui('<div class="panel"><div class="configured-services-header"><h2>Правила</h2>\n<div class="rules-toolbar">\n<button type="button" id="rule-editor-open" aria-haspopup="dialog">Создать правило</button>\n<form method="get" class="service-domain-search">\n<input type="hidden" name="tab" value="services">\n<input type="search" name="service_domain" maxlength="253" aria-label="Домен, часть домена или IP в настроенных правилах" value="'), f'{esc(lookup)}', _ui('" placeholder="Домен или IP" required>\n<button type="submit">Найти правило</button>\n'), f"""{(_ui('<a class="reset-button" href="/?tab=services">Сбросить поиск</a>') if lookup else '')}""", '\n</form>\n', _ui('<form method="post" id="rule-order-form">\n<input type="hidden" name="action" value="service_reorder">\n<input type="hidden" name="order_before" value="'), f"{esc(json.dumps([item.get('id') or 'name:' + item['name'] for item in scenario_items]))}", _ui('">\n<input type="hidden" name="order">\n<button type="submit" hidden id="rule-order-apply" disabled>Применить</button>\n<button type="button" hidden id="rule-order-cancel" disabled>Отмена</button>\n</form>\n</div></div>\n'), f'{lookup_error}', _ui('\n<p class="hint">Правила проверяются сверху вниз. Первое совпавшее включённое правило выбирает действие. PASS продолжает проверку. Новое правило добавляется в конец.</p>\n<table class="configured-services"><thead><tr><th>Порядок</th><th>Правило</th><th>Записей</th><th>Группа</th><th>RouterOS</th><th>Состояние</th><th>Действия</th></tr></thead>\n<tbody>'), f'{table_rows}', '</tbody></table></div>\n<style>\nbody .unified-main .configured-services-header{display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;gap:12px;margin-bottom:12px}\nbody .unified-main .configured-services-header h2{margin:0}\nbody .unified-main .rules-toolbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap}\nbody .unified-main #rule-order-form{display:flex;align-items:center;gap:8px;margin:0}\nbody .unified-main #rule-order-form:not(:has(button:not([hidden]))){display:none}\nbody .unified-main #rule-order-apply{background:var(--ui-primary);border-color:var(--ui-primary);color:white}\nbody .unified-main .service-domain-search{display:flex;align-items:center;gap:8px;max-width:100%;margin:0}\nbody[data-page=services] .unified-main .panel form.service-domain-search > input[type=search]{flex:1 1 270px;width:270px;min-width:0;height:40px;margin:0}\nbody .unified-main .service-domain-search :is(button,.reset-button){flex:none;min-width:max-content;height:40px;white-space:nowrap}\nbody .unified-main .configured-services :is(th,td){padding:10px 12px}\nbody .unified-main .configured-services :is(th,td):nth-child(3){text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}\nbody .unified-main .rule-order{display:flex;align-items:center;gap:4px;font-variant-numeric:tabular-nums}\nbody .unified-main .rule-order button{padding:9px 6px;min-width:28px}\nbody .unified-main .rule-order span{min-width:16px}\nbody .unified-main .configured-services form{margin:0}\nbody[data-page=services] .unified-main .panel .configured-services .service-route-form > select{width:100%;min-width:210px;max-width:290px;height:40px;margin:0}\nbody .unified-main .configured-services .service-row-actions{display:flex;align-items:center;gap:8px;white-space:nowrap}\nbody .unified-main .configured-services .service-row-actions :is(form,.action-button){margin:0}\nbody .unified-main .configured-services .service-row-actions :is(button,.action-button){height:40px;white-space:nowrap}\n@media(max-width:520px){body .unified-main .service-domain-search:has(.reset-button){flex-wrap:wrap}}\n</style>\n<script>\n(()=>{\n const form=document.getElementById("rule-order-form");\n const body=document.querySelector(".configured-services tbody");\n const baseline=JSON.parse(form.elements.order_before.value);\n const originalRows=[...body.querySelectorAll("tr[data-rule-id]")];\n const visibleSlots=originalRows.map(row=>baseline.indexOf(row.dataset.ruleId));\n const cancel=document.getElementById("rule-order-cancel"),apply=document.getElementById("rule-order-apply");\n function update(){\n  const rows=[...body.querySelectorAll("tr[data-rule-id]")],order=[...baseline];\n  rows.forEach((row,index)=>{\n   order[visibleSlots[index]]=row.dataset.ruleId;\n   row.querySelector(".rule-order span").textContent=String(visibleSlots[index]+1);\n   row.querySelector(\'[data-rule-move="up"]\').disabled=index===0;\n   row.querySelector(\'[data-rule-move="down"]\').disabled=index===rows.length-1;\n  });\n  form.elements.order.value=JSON.stringify(order);\n  const changed=order.some((key,index)=>key!==baseline[index]);\n  cancel.disabled=apply.disabled=!changed;\n  if(changed)form.dataset.queueDirty="1";else delete form.dataset.queueDirty;\n }\n body.addEventListener("click",event=>{\n  const button=event.target.closest("[data-rule-move]");\n  if(!button)return;\n  const row=button.closest("tr");\n  if(button.dataset.ruleMove==="up"){if(row.previousElementSibling)body.insertBefore(row,row.previousElementSibling);}\n  else if(row.nextElementSibling)body.insertBefore(row.nextElementSibling,row);\n  update();\n  window.configurationDraft?.set("order",new URLSearchParams(new FormData(form)));\n });\n cancel.addEventListener("click",()=>{originalRows.forEach(row=>body.append(row));update();});\n update();\n})();\n</script>\n</html>'))
+    return ''.join((_ui('<!doctype html>\n<html lang="ru"><meta charset="utf-8">\n<meta name="viewport" content="width=device-width,initial-scale=1">\n<title>Mihomo Control — Правила</title>\n<style>\nbody{font:15px system-ui,sans-serif;max-width:1200px;margin:28px auto;padding:0 16px;background:#f5f7fa;color:#182230}\nh1,h2{margin-top:0} .panel{background:white;border:1px solid #dce2ea;border-radius:12px;padding:18px;margin:16px 0}\ninput,textarea,select,button{font:inherit;padding:9px;border:1px solid #b9c4d2;border-radius:7px;box-sizing:border-box}\ninput,textarea,select{width:100%;margin:5px 0 14px} textarea{min-height:110px}\nbutton{cursor:pointer;background:#e8eef7} .danger{color:#9b1c1c}\n.catalog-service-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:6px;margin:12px 0}\n.catalog-service{display:flex;align-items:center;gap:9px;padding:8px;border:1px solid #e1e6ed;border-radius:7px;cursor:pointer}\n.catalog-service input{width:auto;margin:0;flex:none}.catalog-service span{display:flex;flex-direction:column;min-width:0}\n.catalog-service small{color:#657184;overflow-wrap:anywhere}.catalog-import-form select{max-width:420px}\n.catalog-error{color:#a52222}\ntable{width:100%;border-collapse:collapse} th,td{padding:10px;border-bottom:1px solid #e1e6ed;text-align:left;vertical-align:middle}\n.reset-button,.action-button{display:inline-block;font:inherit;padding:9px 12px;\nborder:1px solid #aab4c4;border-radius:8px;background:#eef1f6;color:#182033 !important;\ntext-decoration:none;line-height:1.2;vertical-align:middle}\n.reset-button:hover,.action-button:hover{background:#e0e7f1}\n.actions{vertical-align:middle}\n.actions form{display:inline-block;vertical-align:middle;margin:4px}\n.actions a{margin:4px}\n.actions form{display:inline-block;margin:4px} .hint{color:#4d5a6b} a{color:#185abc}\n\n@media(prefers-color-scheme:dark){\n.reset-button,.action-button{background:#252d3b;color:#edf1fa !important;border-color:#465168}\n.reset-button:hover,.action-button:hover{background:#303b4d}\n}\n</style>'), editor, _ui('<div class="panel"><div class="configured-services-header"><h2>Правила</h2>\n<div class="rules-toolbar">\n<button type="button" id="rule-editor-open" aria-haspopup="dialog">Создать правило</button>\n<form method="get" class="service-domain-search">\n<input type="hidden" name="tab" value="services">\n<input type="search" name="service_domain" maxlength="253" aria-label="Домен, часть домена или IP в настроенных правилах" value="'), f'{esc(lookup)}', _ui('" placeholder="Домен или IP" required>\n<button type="submit">Найти правило</button>\n'), f"""{(_ui('<a class="reset-button" href="/?tab=services">Сбросить поиск</a>') if lookup else '')}""", '\n</form>\n', _ui('<form method="post" id="rule-order-form">\n<input type="hidden" name="action" value="service_reorder">\n<input type="hidden" name="order_before" value="'), f"{esc(json.dumps([item.get('id') or 'name:' + item['name'] for item in scenario_items]))}", _ui('">\n<input type="hidden" name="order">\n<button type="submit" hidden id="rule-order-apply" disabled>Применить</button>\n<button type="button" hidden id="rule-order-cancel" disabled>Отмена</button>\n</form>\n</div></div>\n'), f'{lookup_error}', _ui('\n<p class="hint">Правила проверяются сверху вниз. Первое совпавшее включённое правило выбирает действие. PASS продолжает проверку. Новое правило добавляется в конец.</p>\n<table class="configured-services"><thead><tr><th>Порядок</th><th>Правило</th><th>Записей</th><th>Группа</th><th>RouterOS</th><th>Состояние</th><th>Действия</th></tr></thead>\n<tbody>'), f'{table_rows}', '</tbody></table></div>\n<style>\nbody .unified-main .configured-services-header{display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;gap:12px;margin-bottom:12px}\nbody .unified-main .configured-services-header h2{margin:0}\nbody .unified-main .rules-toolbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap}\nbody .unified-main #rule-order-form{display:flex;align-items:center;gap:8px;margin:0}\nbody .unified-main #rule-order-form:not(:has(button:not([hidden]))){display:none}\nbody .unified-main #rule-order-apply{background:var(--ui-primary);border-color:var(--ui-primary);color:white}\nbody .unified-main .service-domain-search{display:flex;align-items:center;gap:8px;max-width:100%;margin:0}\nbody[data-page=services] .unified-main .panel form.service-domain-search > input[type=search]{flex:1 1 270px;width:270px;min-width:0;height:40px;margin:0}\nbody .unified-main .service-domain-search :is(button,.reset-button){flex:none;min-width:max-content;height:40px;white-space:nowrap}\nbody .unified-main .configured-services :is(th,td){padding:10px 12px}\nbody .unified-main .configured-services :is(th,td):nth-child(3){text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}\nbody .unified-main .rule-order{display:flex;align-items:center;gap:4px;font-variant-numeric:tabular-nums}\nbody .unified-main .rule-order button{padding:9px 6px;min-width:28px}\nbody .unified-main .rule-order span{min-width:16px}\nbody .unified-main .configured-services form{margin:0}\nbody[data-page=services] .unified-main .panel .configured-services .service-route-form > select{width:100%;min-width:210px;max-width:290px;height:40px;margin:0}\nbody .unified-main .configured-services .service-row-actions{display:flex;align-items:center;gap:8px;white-space:nowrap}\nbody .unified-main .configured-services .service-row-actions :is(form,.action-button){margin:0}\nbody .unified-main .configured-services .service-row-actions :is(button,.action-button){height:40px;white-space:nowrap}\n@media(max-width:520px){body .unified-main .service-domain-search:has(.reset-button){flex-wrap:wrap}}\n</style>\n<script>\n(()=>{\n const form=document.getElementById("rule-order-form");\n const body=document.querySelector(".configured-services tbody");\n const baseline=JSON.parse(form.elements.order_before.value);\n const originalRows=[...body.querySelectorAll("tr[data-rule-id]")];\n const visibleSlots=originalRows.map(row=>baseline.indexOf(row.dataset.ruleId));\n const cancel=document.getElementById("rule-order-cancel"),apply=document.getElementById("rule-order-apply");\n function update(){\n  const rows=[...body.querySelectorAll("tr[data-rule-id]")],order=[...baseline];\n  rows.forEach((row,index)=>{\n   order[visibleSlots[index]]=row.dataset.ruleId;\n   row.querySelector(".rule-order span").textContent=String(visibleSlots[index]+1);\n   row.querySelector(\'[data-rule-move="up"]\').disabled=rows[index-1]?.dataset.ruleScope!==row.dataset.ruleScope;\n   row.querySelector(\'[data-rule-move="down"]\').disabled=rows[index+1]?.dataset.ruleScope!==row.dataset.ruleScope;\n  });\n  form.elements.order.value=JSON.stringify(order);\n  const changed=order.some((key,index)=>key!==baseline[index]);\n  cancel.disabled=apply.disabled=!changed;\n  if(changed)form.dataset.queueDirty="1";else delete form.dataset.queueDirty;\n }\n body.addEventListener("click",event=>{\n  const button=event.target.closest("[data-rule-move]");\n  if(!button||button.disabled)return;\n  const row=button.closest("tr");\n  if(button.dataset.ruleMove==="up"){if(row.previousElementSibling)body.insertBefore(row,row.previousElementSibling);}\n  else if(row.nextElementSibling)body.insertBefore(row.nextElementSibling,row);\n  update();\n  window.configurationDraft?.set("order",new URLSearchParams(new FormData(form)));\n });\n cancel.addEventListener("click",()=>{originalRows.forEach(row=>body.append(row));update();});\n update();\n})();\n</script>\n</html>'))

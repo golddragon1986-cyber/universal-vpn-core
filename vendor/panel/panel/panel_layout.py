@@ -7,11 +7,11 @@ GROUPS = (
     ("Конфигурация", (
         ("proxies", "/?tab=vpn", "VPN"),
         ("balancers", "/?tab=balancers", "Балансировщики"),
+        ("scenarios", "/?tab=scenarios", "Сценарии"),
         ("geodata", "/?tab=geodata", "GeoDAT"),
         ("services", "/?tab=services", "Правила"),
         ("domains", "/?tab=dns", "DNS"),
         ("routes", "/?tab=routes", "Маршруты"),
-        ("scenarios", "/?tab=scenarios", "Сценарии"),
         ("clients", "/?tab=clients", "Клиенты"),
     )),
     ("Система", (

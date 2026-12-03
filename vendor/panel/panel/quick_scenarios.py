@@ -24,14 +24,63 @@ WHITELIST_SOURCES = (
      "ipcidr", "*"),
 )
 RULES = ("  # BEGIN QUICK SCENARIO", "  # END QUICK SCENARIO")
+SCENARIO_SERVICE_START = "  # BEGIN SCENARIO-SERVICE-RULES\n"
 DNS = ("    # BEGIN QUICK SCENARIO DNS", "    # END QUICK SCENARIO DNS")
 PROVIDERS = ("  # BEGIN QUICK SCENARIO PROVIDERS", "  # END QUICK SCENARIO PROVIDERS")
 
 
+def scenario_id(value):
+    if value not in PRESETS:
+        raise ValueError("Неизвестный сценарий маршрутизации")
+    return value
+
+
+def profile(settings, scenario=None):
+    return settings.get("scenario_profiles", {}).get(scenario or settings.get("quick_scenario") or "custom", {})
+
+
+def fallback_target(settings, scenario):
+    if target := profile(settings, scenario).get("fallback"):
+        return target
+    return "SELECTOR" if scenario in VPN_EXCEPTIONS | {"all"} or (
+        scenario == "custom" and settings["main_proxy"] == "TRANSIT") else "DIRECT"
+
+
+def preset_sources(scenario, sources):
+    if scenario == "blocked":
+        return {sid for sid, source in sources.items() if source.get("name", "").strip().casefold() in BLOCKED}
+    definitions = {"outside-ru": OUTSIDE_RU_SOURCES, "whitelist": WHITELIST_SOURCES}.get(scenario, ())
+    urls = {row[1] for row in definitions}
+    return {sid for sid, source in sources.items() if source.get("url") in urls}
+
+
+def sources_for(scenario, sources, items):
+    from service_routes_panel import geo_sources
+
+    refs = {ref["id"] for row in items if scenario_owner(row) == scenario for ref in geo_sources(row)}
+    if refs & {"meta:geosite", "meta:geoip"}:
+        refs.add("catalog-index")
+    return preset_sources(scenario, sources) | refs
+
+
+def download_route(sid, sources, scenario=None):
+    from routing_panel import read_settings
+    from service_routes_panel import read_services
+
+    settings = read_settings()
+    scoped = scenario is not None
+    scenario = scenario or settings.get("quick_scenario") or "custom"
+    geodata = profile(settings, scenario).get("geodata", {})
+    default = "SELECTOR" if scenario in VPN_EXCEPTIONS and sid in preset_sources(scenario, sources) else None
+    override = geodata.get("sources", {}).get(sid) or geodata.get("route")
+    if override and (scoped or sid in sources_for(scenario, sources, read_services())):
+        return override
+    return default
+
+
 def stage(scenario, report):
     from routing_panel import read_settings, write_settings
-    if scenario not in PRESETS:
-        raise ValueError("Неизвестный сценарий маршрутизации")
+    scenario_id(scenario)
     report("Подготовка сценария")
     settings = read_settings()
     if scenario != "custom" and settings["main_proxy"] in {"DIRECT", "TRANSIT", "REJECT"}:
@@ -127,7 +176,7 @@ def prepare_geo_rules(selected, report, *, preset, node_dns=None):
 
     items = service.read_services()
     owned = {row.get("scenario_rule", row["name"].casefold()): row
-             for row in items if scenario_owner(row) == preset}
+             for row in items if scenario_owner(row) == preset and not row.get("scenario_custom")}
     changed = False
     created, obsolete = [], []
     try:
@@ -139,8 +188,9 @@ def prepare_geo_rules(selected, report, *, preset, node_dns=None):
             local_file = source.get("file")
             if not local_file or not usable_file(geo.ROOT / local_file):
                 step("Скачивание GeoDAT")
+                route = download_route(sid, geo.entries(), preset)
                 geo.handle({"operation": "refresh", "id": sid, "token": geo.TOKEN}, progress=step,
-                           vpn_route="SELECTOR" if preset in VPN_EXCEPTIONS else None, node_dns=node_dns)
+                           vpn_route=route if route != "DIRECT" else None, scenario=preset, node_dns=node_dns)
                 source = geo.entries()[sid]
                 local_file = source.get("file")
             if source.get("behavior") != behavior:
@@ -182,15 +232,21 @@ def prepare_geo_rules(selected, report, *, preset, node_dns=None):
     remove_providers(set(obsolete) - set(created))
 
 
-def service_rows(items, settings=None):
+def service_rows(items, settings=None, *, scenario=None):
     if settings is None:
         from routing_panel import read_settings
         settings = read_settings()
-    scenario = settings.get("quick_scenario")
-    if scenario == "outside-ru" and not settings.get("outside_ru_geodata"):
-        scenario = None
-    return [row for row in items if (owner := scenario_owner(row)) is None or (
-        owner == scenario and row.get("scenario_rule", row["name"].casefold()) != "blocked-from-ru-ip")]
+    selected = scenario or settings.get("quick_scenario")
+    if scenario is None and selected == "outside-ru" and not settings.get("outside_ru_geodata"):
+        selected = None
+    shared, owned = [], []
+    for row in items:
+        owner = scenario_owner(row)
+        if owner is None:
+            shared.append(row)
+        elif owner == selected and (row.get("scenario_custom") or row.get("scenario_rule", row["name"].casefold()) != "blocked-from-ru-ip"):
+            owned.append(row)
+    return shared + owned
 
 
 def outside_ru_suffix_rules(action):
@@ -204,6 +260,8 @@ def compose(text, settings):
     for begin, end in (RULES, DNS, PROVIDERS):
         text = re.sub(r"(?ms)^" + re.escape(begin) + r"\n.*?^" + re.escape(end) + r"\n", "", text)
     scenario = settings.get("quick_scenario")
+    overrides = profile(settings)
+    rules, dns = [], []
     if scenario == "all":
         rules = ["MATCH,SELECTOR"]
         dns = []
@@ -213,10 +271,13 @@ def compose(text, settings):
     elif scenario == "blocked" or scenario in VPN_EXCEPTIONS:
         rules, dns = (["MATCH,DIRECT"], ["MATCH,real-ip"]) if scenario == "blocked" else (
             ["MATCH,SELECTOR"], ["MATCH,fake-ip"])
-    else:
-        return text
+    if target := overrides.get("fallback"):
+        rules = [line for line in rules if not line.startswith("MATCH,")] + ["MATCH," + target]
+    if "dns" in overrides:
+        dns = ["MATCH," + ("fake-ip" if overrides["dns"]["fake_ip"] else "real-ip")]
     for anchors, block, lines, indent in (
-        (("  # END SERVICE-ROUTES\n", "  # END NETWORK-PRIORITY\n"), RULES, rules, "  "),
+        (("  # END SERVICE-ROUTES\n", "  # END NETWORK-PRIORITY\n",
+          "  # END SCENARIO-NETWORK-PRIORITY\n"), RULES, rules, "  "),
         (("    # END SERVICE-FAKE-IP\n",), DNS, dns, "    "),
     ):
         if not lines:
