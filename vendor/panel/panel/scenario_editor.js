@@ -70,8 +70,15 @@
     let pressedOutside = false;
     dialog.addEventListener("pointerdown", event => { pressedOutside = outside(event); });
     dialog.addEventListener("click", event => {
-        if (pressedOutside && outside(event)) dialog.close();
+        const dismiss = pressedOutside && outside(event);
         pressedOutside = false;
+        if (!dismiss) return;
+        const contents = frame.contentDocument;
+        const rule = contents?.querySelector("#service-editor[open]");
+        if (!rule) dialog.close();
+        else if (!contents.querySelector("dialog[open]:not(#service-editor)")) {
+            rule.querySelector("#rule-editor-cancel").click();
+        }
     });
     window.addEventListener("message", event => {
         if (!dialog.open || event.source !== frame.contentWindow || event.origin !== location.origin) return;

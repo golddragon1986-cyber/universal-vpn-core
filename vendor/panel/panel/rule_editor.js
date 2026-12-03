@@ -82,10 +82,25 @@ function bindRuleEditor(root, onClose) {
         dialog.close();
     });
 
-    get("rule-editor-open")?.addEventListener("click", () => editor.showModal());
-    get("rule-editor-cancel").addEventListener("click", () => {
-        if (form.dataset.saving !== "1") editor.close();
+    function dismiss() {
+        if (form.dataset.saving !== "1") editor.close("cancel");
+    }
+
+    function outside(event) {
+        const bounds = editor.getBoundingClientRect();
+        return event.target === editor && (event.clientX < bounds.left || event.clientX >= bounds.right ||
+            event.clientY < bounds.top || event.clientY >= bounds.bottom);
+    }
+
+    let pressedOutside = false;
+    editor.addEventListener("pointerdown", event => { pressedOutside = outside(event); });
+    editor.addEventListener("click", event => {
+        if (pressedOutside && outside(event)) dismiss();
+        pressedOutside = false;
     });
+
+    get("rule-editor-open")?.addEventListener("click", () => editor.showModal());
+    get("rule-editor-cancel").addEventListener("click", dismiss);
     editor.addEventListener("cancel", event => {
         if (form.dataset.saving === "1") event.preventDefault();
     });
