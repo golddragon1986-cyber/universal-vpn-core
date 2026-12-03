@@ -89,6 +89,7 @@ body .unified-main .scenario-toolbar h2 { margin: 0; }
 .scenario-active { color: var(--ui-success); font-weight: 700; }
 body .unified-main .scenario-list table { table-layout: fixed; min-width: 700px; }
 body .unified-main .scenario-list :is(th,td) { box-sizing: border-box; padding: 12px 16px; }
+body .unified-main .scenario-list tbody td { padding-block: 9px; }
 body .unified-main .scenario-list th { color: var(--ui-muted); font-weight: 650; }
 .scenario-list th:nth-child(2) { width: 18%; }
 .scenario-list th:nth-child(3) { width: 24%; }
