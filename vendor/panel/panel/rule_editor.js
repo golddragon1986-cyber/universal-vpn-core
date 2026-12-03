@@ -162,6 +162,7 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     window.refreshScenarioRules = (results, includeSources) => refreshResults(results, includeSources);
+    window.refreshRouteResults = () => refreshResults(document.getElementById("route-results"));
 
     document.addEventListener("click", async event => {
         const link = event.target.closest("a[href$='#service-editor']");

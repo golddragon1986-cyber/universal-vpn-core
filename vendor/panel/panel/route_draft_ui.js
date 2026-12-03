@@ -19,7 +19,7 @@ function update(){
  for(const tr of document.querySelectorAll('tr[data-manual-net]')){
   const old=oldMap.get(tr.dataset.manualNet),row=newMap.get(tr.dataset.manualNet),isDirty=!old||!row||signature([row])!==signature([old]);
   tr.classList.toggle('route-pending',isDirty);tr.inert=busy;
-  const toggle=tr.cells[4].querySelector('button');if(toggle&&row){toggle.dataset.togglePending=isDirty?'1':'0';window.paintToggle?.(toggle,row.enabled,isDirty);}else tr.cells[4].textContent=!row?'Будет удалён':(row.enabled?'Активен':'Отключён');
+  const state=tr.querySelector('[data-route-state]'),toggle=state.querySelector('button');if(toggle&&row){toggle.dataset.togglePending=isDirty?'1':'0';window.paintToggle?.(toggle,row.enabled,isDirty);}else state.textContent=!row?'Будет удалён':(row.enabled?'Активен':'Отключён');
  }
  const found=document.querySelector('#route-results>p');
  if(found){if(!found.dataset.routeBaseCount)found.dataset.routeBaseCount=String(Number(found.textContent.match(/\d+/)?.[0]||0));const eligible=r=>visible(r)&&(!working.view.status||working.view.status==='all'||(working.view.status==='enabled')===!!r.enabled);found.textContent='Найдено: '+(Number(found.dataset.routeBaseCount)-working.rows.filter(eligible).length+draft.filter(eligible).length);}
@@ -34,11 +34,13 @@ function makeRow(net,row,old){
  const removed=!row,value=row||old,dirty=!old||removed||signature([value])!==signature([old]);
  const tr=document.createElement('tr');tr.dataset.manualNet=net;tr.classList.toggle('route-pending',dirty);tr.classList.toggle('route-removed',removed);
  tr.insertCell().textContent=net;
+ tr.insertCell().textContent='—';
  const label=document.createElement('input');label.dataset.routeField='label';label.value=value.label;label.maxLength=80;label.disabled=removed;label.setAttribute('aria-label','Название маршрута '+net);label.addEventListener('input',()=>{row.label=label.value;tr.classList.add('route-pending');changed();});tr.insertCell().append(label);
  const select=document.createElement('select');select.setAttribute('aria-label','Маршрут сети '+net);if(old)select.dataset.activeRoute=old.target;select.disabled=removed;
  for(const route of [...new Set([...working.routes,value.target])]){const option=document.createElement('option');option.value=route;option.textContent=route==='SELECTOR'?'Основной маршрут':route==='DIRECT'?'Через RouterOS (DIRECT)':route==='TRANSIT'?'Транзит через контейнер (TRANSIT)':(working.route_labels[route]||route.replace(/^CHANNEL-/,''));if(!working.routes.includes(route))option.textContent+=' (недоступен)';option.selected=route===value.target;select.append(option);}select.addEventListener('change',()=>{row.target=select.value;draw();changed();});tr.insertCell().append(select);
- const metric=document.createElement('input');metric.dataset.routeField='metric';metric.type='number';metric.min='1';metric.max='254';metric.value=value.metric;metric.disabled=removed;metric.setAttribute('aria-label','Метрика сети '+net);metric.addEventListener('input',()=>{row.metric=metric.value;tr.classList.add('route-pending');changed();});metric.addEventListener('change',()=>draw());tr.insertCell().append(metric);
- const state=tr.insertCell();if(removed)state.textContent='Будет удалён';else{const toggle=button(value.enabled?'Включено':'Отключено',()=>{row.enabled=!row.enabled;draw();changed();});toggle.dataset.toggleOn=value.enabled?'1':'0';toggle.dataset.togglePending=dirty?'1':'0';window.paintToggle?.(toggle,value.enabled,dirty);state.append(toggle);}
+ const metric=document.createElement('input');metric.dataset.routeField='metric';metric.type='number';metric.min='1';metric.max='254';metric.value=value.metric;metric.disabled=removed;metric.setAttribute('aria-label','Метрика сети '+net);metric.addEventListener('input',()=>{row.metric=metric.value;tr.classList.add('route-pending');changed();});metric.addEventListener('change',()=>draw());
+ const metricCell=tr.insertCell();metricCell.dataset.routeMetric='';metricCell.append(metric);
+ const state=tr.insertCell();state.dataset.routeState='';if(removed)state.textContent='Будет удалён';else{const toggle=button(value.enabled?'Включено':'Отключено',()=>{row.enabled=!row.enabled;draw();changed();});toggle.dataset.toggleOn=value.enabled?'1':'0';toggle.dataset.togglePending=dirty?'1':'0';window.paintToggle?.(toggle,value.enabled,dirty);state.append(toggle);}
  const actions=document.createElement('div');actions.className='route-row-actions';
  if(removed)actions.append(button('Вернуть',()=>{draft.push(clone(old));draw();changed();}));
  else{const remove=button('Удалить',()=>{draft=draft.filter(r=>r.net!==net);draw();changed();});remove.className='danger';actions.append(remove);}
@@ -51,12 +53,13 @@ function draw(){
  for(const row of draft)if(!old.has(row.net)&&visible(row))shown.add(row.net);
  for(const row of body.querySelectorAll('tr[data-manual-net]'))row.remove();
  for(const net of shown){if(current.has(net)||old.has(net))body.append(makeRow(net,current.get(net),old.get(net)));}
- for(const row of [...body.rows])if(row.cells.length===1&&row.cells[0].colSpan===6&&body.rows.length>1)row.remove();
- if(!body.rows.length){const row=body.insertRow();const cell=row.insertCell();cell.colSpan=6;cell.textContent='Нет маршрутов по заданному запросу';}
+ const columns=body.closest('table').tHead.rows[0].cells.length;
+ for(const row of [...body.rows])if(row.cells.length===1&&row.cells[0].colSpan===columns&&body.rows.length>1)row.remove();
+ if(!body.rows.length){const row=body.insertRow();const cell=row.insertCell();cell.colSpan=columns;cell.textContent='Нет маршрутов по заданному запросу';}
  const rows=[...body.rows];rows.sort((a,b)=>{
   const an=a.cells[0]?.textContent,bn=b.cells[0]?.textContent;
   if(!an?.includes('/')||!bn?.includes('/'))return 0;
-  const metric=row=>row.querySelector('input[data-route-field=metric]')?.value??row.cells[3]?.textContent;
+  const metric=row=>row.querySelector('input[data-route-field=metric]')?.value??row.querySelector('[data-route-metric]')?.textContent;
   const am=Number(metric(a))||100,bm=Number(metric(b))||100;
   return am-bm||Number(bn.split('/')[1])-Number(an.split('/')[1])||ipNumber(an.split('/')[0])-ipNumber(bn.split('/')[0]);
  });for(const row of rows)body.append(row);update();

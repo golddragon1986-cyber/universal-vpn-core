@@ -41,8 +41,11 @@ def new_scenario_name(index):
     return text("Новый сценарий") + (f" {index}" if index > 1 else "")
 
 
-def editor_link(key, name):
-    url = escape("/?" + urlencode({"tab": "scenarios", "edit": key}))
+def editor_link(key, name, *, service_id=None):
+    params = {"tab": "scenarios", "edit": key}
+    if service_id is not None:
+        params["service_id"] = service_id
+    url = escape("/?" + urlencode(params))
     return f'<a class="rule-name-link" href="{url}" data-scenario-editor aria-haspopup="dialog">{escape(name)}</a>'
 
 

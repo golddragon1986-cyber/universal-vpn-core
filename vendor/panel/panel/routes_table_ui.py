@@ -50,6 +50,21 @@ def route_label(route):
     return _ui(ROUTE_LABELS[route]) if route in ROUTE_LABELS else route.removeprefix('CHANNEL-')
 
 
+def scenario_link(settings, owner):
+    from scenario_panel import editor_link, scenario_name
+
+    return editor_link(owner, scenario_name(settings, owner)) if owner else '—'
+
+
+def rule_link(item, label, owner):
+    from scenario_panel import editor_link
+    from service_routes_panel import service_edit_url
+
+    if owner:
+        return editor_link(owner, label, service_id=item.get('id') or 'name:' + item['name'])
+    return f'<a href="{escape(service_edit_url(item))}" aria-haspopup="dialog">{escape(label)}</a>'
+
+
 def route_query(query):
     try:
         return ipaddress.ip_network(query, strict=False)
@@ -115,9 +130,11 @@ def container_networks(items, exported, query, errors):
 def render_container(params):
     import router_routes as rr
     from quick_report import service_destinations
+    from quick_scenarios import scenario_owner
+    from routing_panel import read_settings
     from service_network_policy import draft_rules, has_networks
-    from service_routes_panel import service_edit_url
 
+    settings = read_settings()
     rules = {}
     errors = []
     for item in draft_rules():
@@ -149,15 +166,17 @@ def render_container(params):
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
             errors.append(str(exc))
         for net, item in matches[:PAGE_SIZE]:
-            rule = '<a href="' + escape(service_edit_url(item)) + '">' + escape(item['name']) + '</a>'
+            owner = scenario_owner(item)
+            scenario = scenario_link(settings, owner)
+            rule = rule_link(item, item['name'], owner)
             target = escape(route_label(item.get('target') or 'SELECTOR'))
-            rows.append(f'<tr><td>{net}</td><td>{rule}</td><td>{target}</td></tr>')
+            rows.append(f'<tr><td>{net}</td><td>{scenario}</td><td>{rule}</td><td>{target}</td></tr>')
     alert = ''.join('<p role="alert">' + escape(_ui_message(error)) + '</p>' for error in dict.fromkeys(errors))
     empty = _ui('Нет маршрутов по заданному запросу') if rules else _ui('Нет включённых правил с IP-сетями.')
     content = (
         _ui('<div class="routes-scroll"><table class="routes-table"><thead><tr>'
-            '<th>Сеть</th><th>Правило</th><th>Маршрут</th></tr></thead><tbody>')
-        + (''.join(rows) or f'<tr><td colspan="3">{empty}</td></tr>') + '</tbody></table></div>'
+            '<th>Сеть</th><th>Сценарий</th><th>Правило</th><th>Маршрут</th></tr></thead><tbody>')
+        + (''.join(rows) or f'<tr><td colspan="4">{empty}</td></tr>') + '</tbody></table></div>'
     )
     pagination = route_pagination(page, has_next=len(matches) > PAGE_SIZE, route_view='container', rule=selected, q=query)
     return (
@@ -206,9 +225,11 @@ def render_table(params):
 def render_routeros(params):
     import router_routes as rr
     from client_policy import TAG as CLIENT_TAG
+    from quick_scenarios import scenario_owner
+    from routing_panel import read_settings
     from service_network_policy import draft_rules, export_selected
-    from service_routes_panel import service_edit_url
     from transit_mode import capture_mode
+    settings=read_settings()
     e=lambda x:html.escape(str(x),quote=True)
     query=params.get('q',[''])[0].strip().lower()
     source_filter=params.get('source',['all'])[0]
@@ -283,9 +304,12 @@ def render_routeros(params):
     for record in found[(page-1)*PAGE_SIZE:page*PAGE_SIZE]:
         net=record['net'];route=record['router'];owner=record['owner'];name=e(record['name'])
         action='';control='—'
+        scenario='—'
         if owner:
-            url=e(service_edit_url(owner));name='<a href="'+url+'">'+e(owner['name'])+'</a>'
-            control='<a href="'+url+'">'+e(route_label(owner['target']))+'</a>'
+            key=scenario_owner(owner)
+            scenario=scenario_link(settings, key)
+            name=rule_link(owner, owner['name'], key)
+            control=rule_link(owner, route_label(owner['target']), key)
             action=_ui('Управляется правилом')
         elif record.get('manual') or (route and rr.mutable(route)):
             value=record.get('manual') or {'target':fallback,'metric':100}
@@ -308,7 +332,8 @@ def render_routeros(params):
         if record.get('direct') or (record.get('manual') or {}).get('target') == 'DIRECT':
             status = _ui('Политика DIRECT') if record['enabled'] else _ui('Отключён')
         row_attr=(' data-manual-net="'+e(net)+'"') if record.get('manual') or (route and rr.mutable(route)) else ''
-        rows.append('<tr'+row_attr+'><td>'+e(net)+'</td><td>'+name+'</td><td>'+control+'</td><td>'+metric+'</td><td>'+status+'</td><td>'+action+'</td></tr>')
+        rows.append(f'<tr{row_attr}><td>{e(net)}</td><td>{scenario}</td><td>{name}</td><td>{control}</td>'
+                    f'<td data-route-metric>{metric}</td><td data-route-state>{status}</td><td>{action}</td></tr>')
     def pick(name,values,current):
         return '<select name="'+name+'">'+''.join('<option value="'+value+'"'+(' selected' if value==current else '')+'>'+label+'</option>' for value,label in values)+'</select>'
     filters=pick('source',[('all',_ui('Все источники')),('local',_ui('Локальные')),('service',_ui('Правила')),('protected',_ui('Защищённые'))],source_filter)+pick('status',[('all',_ui('Все статусы')),('enabled',_ui('Включённые')),('disabled',_ui('Отключённые'))],status_filter)
@@ -317,4 +342,4 @@ def render_routeros(params):
     from route_draft_ui import render as render_draft
     draft_toolbar,draft_script=render_draft(data['routes'],choices,params)
     refresh_script = _ui("<script>window.refreshRouteRows=async function(context,job){\nconst status=document.getElementById('route-inline-status');\nif(job.status==='done'||context.action==='route_apply'){\n const response=await fetch(location.href,{cache:'no-store'});if(!response.ok)throw Error('Не удалось обновить таблицу маршрутов');\n const doc=new DOMParser().parseFromString(await response.text(),'text/html'),fresh=doc.getElementById('route-results');\n if(!fresh)throw Error('Таблица маршрутов не найдена');\n document.getElementById('route-results').replaceWith(document.importNode(fresh,true));\n if(context.action==='route_apply'){window.routeDraftRefresh(JSON.parse(doc.getElementById('route-draft-data').textContent),job.status==='done');if(job.status!=='done')window.routeDraftError('Ошибка: '+job.message);}\n if(context.action==='route_add'&&context.form.isConnected&&new URLSearchParams(new FormData(context.form)).toString()===context.baseline){context.form.elements.destination.value='';context.form.elements.label.value='';delete context.form.dataset.queueDirty;}\n status.textContent=job.status!=='done'?'Ошибка: '+job.message:context.action==='route_apply'?'Изменения применены.':context.action==='route_add'?'Маршрут добавлен.':context.action==='route_delete'?'Маршрут удалён.':'Маршрут изменён.';\n}else status.textContent='Ошибка: '+(job.message||'Маршрут не применён');\n};</script>")
-    return _ui('<section class="routing-panel"><h2>Маршруты RouterOS</h2><p>')+e(state)+'</p><p role="alert">'+e(_ui_message(error))+_ui('</p><details><summary>Добавить маршрут</summary><form method="post" class="route-add-form"><input type="hidden" name="action" value="route_add"><input type="hidden" name="route_token" value="')+e(rr.TOKEN)+_ui('"><input name="destination" required placeholder="IPv4-сеть/маска" aria-label="IPv4-сеть"><input name="label" maxlength="80" placeholder="Название" aria-label="Название маршрута"><input type="number" name="metric" value="100" min="1" max="254" aria-label="Метрика нового маршрута"><select name="target" aria-label="Маршрут новой сети">')+options(fallback)+'</select><button'+disabled+_ui('>Добавить</button></form><p id="route-inline-status" role="status"></p></details>')+draft_toolbar+route_search(query, filters)+_ui('<div id="route-results"><p>Найдено: ')+str(count)+_ui('</p><div class="routes-scroll"><table class="routes-table"><thead><tr><th>Сеть</th><th>Источник / название</th><th>Маршрут</th><th>Метрика</th><th>Состояние</th><th>Действия</th></tr></thead><tbody>')+(''.join(rows) or _ui('<tr><td colspan="6">Нет маршрутов по заданному запросу</td></tr>'))+_ui('</tbody></table></div>')+pagination+_ui('</div><p class="hint">Метрика правил — 100. Меньшая метрика имеет приоритет, при равенстве — более узкая сеть. Сети правил редактируются в соответствующем правиле. Локальные и служебные сети, VPN-серверы и DNS защищены. Маршрут Fake IP удалить нельзя.</p></section>')+refresh_script+draft_script
+    return _ui('<section class="routing-panel"><h2>Маршруты RouterOS</h2><p>')+e(state)+'</p><p role="alert">'+e(_ui_message(error))+_ui('</p><details><summary>Добавить маршрут</summary><form method="post" class="route-add-form"><input type="hidden" name="action" value="route_add"><input type="hidden" name="route_token" value="')+e(rr.TOKEN)+_ui('"><input name="destination" required placeholder="IPv4-сеть/маска" aria-label="IPv4-сеть"><input name="label" maxlength="80" placeholder="Название" aria-label="Название маршрута"><input type="number" name="metric" value="100" min="1" max="254" aria-label="Метрика нового маршрута"><select name="target" aria-label="Маршрут новой сети">')+options(fallback)+'</select><button'+disabled+_ui('>Добавить</button></form><p id="route-inline-status" role="status"></p></details>')+draft_toolbar+route_search(query, filters)+_ui('<div id="route-results"><p>Найдено: ')+str(count)+_ui('</p><div class="routes-scroll"><table class="routes-table"><thead><tr><th>Сеть</th><th>Сценарий</th><th>Источник / название</th><th>Маршрут</th><th>Метрика</th><th>Состояние</th><th>Действия</th></tr></thead><tbody>')+(''.join(rows) or _ui('<tr><td colspan="7">Нет маршрутов по заданному запросу</td></tr>'))+_ui('</tbody></table></div>')+pagination+_ui('</div><p class="hint">Метрика правил — 100. Меньшая метрика имеет приоритет, при равенстве — более узкая сеть. Сети правил редактируются в соответствующем правиле. Локальные и служебные сети, VPN-серверы и DNS защищены. Маршрут Fake IP удалить нельзя.</p></section>')+refresh_script+draft_script

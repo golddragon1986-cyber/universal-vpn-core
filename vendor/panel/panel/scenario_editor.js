@@ -13,6 +13,15 @@
         document.addEventListener("configuration-draft-changed", event => {
             notify({type: "scenario-editor-saved", ...event.detail});
         });
+        const url = new URL(location.href);
+        const serviceId = url.searchParams.get("service_id");
+        if (serviceId) {
+            const link = [...document.querySelectorAll("#scenario-rule-results a[href$='#service-editor']")]
+                .find(item => new URL(item.href).searchParams.get("service_id") === serviceId);
+            url.searchParams.delete("service_id");
+            history.replaceState(history.state, "", url);
+            link?.click();
+        }
         return;
     }
 
@@ -78,10 +87,15 @@
         frame.contentWindow.location.replace("about:blank");
         if (direct) {
             url.searchParams.delete("edit");
+            url.searchParams.delete("service_id");
             history.replaceState(history.state, "", url);
         }
         opener?.focus({preventScroll: true});
-        if (saved && ["dns", "scenarios", "services"].includes(url.searchParams.get("tab"))) location.reload();
+        if (saved) {
+            const tab = url.searchParams.get("tab");
+            if (tab === "routes") window.refreshRouteResults().catch(() => location.reload());
+            else if (["dns", "scenarios", "services"].includes(tab)) location.reload();
+        }
         saved = false;
     });
 })();
