@@ -1133,7 +1133,7 @@ window.uiCatalog = {
   "Прошивка RouterOS": "RouterOS firmware",
   "Выбран в черновике": "Selected in draft",
   "Действующий": "Active",
-  "Весь остальной трафик": "All other traffic",
+  "Маршрут по умолчанию": "Default route",
   "Собственные правила": "Scenario rules",
   "Общее правило": "Shared rule",
   "По сценарию": "Scenario default",

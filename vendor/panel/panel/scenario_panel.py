@@ -132,7 +132,7 @@ def render_list(settings, items, sources, label):
                     f'<td>{escape(label(fallback_target(settings, key)))}</td>'
                     f'<td>{own}</td><td>{len(geodata)}</td><td><div class="scenario-actions">{edit}{activate}</div></td></tr>')
     return (text('<div class="panel scenario-list"><table><thead><tr><th>Сценарий</th><th>Статус</th>'
-                 '<th>Весь остальной трафик</th><th>Собственные правила</th><th>GeoDAT</th><th>Действия</th></tr></thead><tbody>')
+                 '<th>Маршрут по умолчанию</th><th>Собственные правила</th><th>GeoDAT</th><th>Действия</th></tr></thead><tbody>')
             + ''.join(rows) + '</tbody></table></div>')
 
 
@@ -171,7 +171,7 @@ def render_rules(key, settings, items, label, fallback):
             + f'<div class="scenario-toolbar"><h2>{text("Правила")}</h2><a class="action-button" href="{url}">{text("Создать правило")}</a></div>'
             + text('<table><thead><tr><th>Порядок</th><th>Правило</th><th>Источник</th><th>Записей</th><th>Маршрут</th><th>Состояние</th><th>Действия</th></tr></thead><tbody>')
             + ''.join(rows)
-            + f'<tr><td>{len(scoped)+1}</td><td colspan="3">{text("Весь остальной трафик")}</td><td colspan="3">{fallback}</td></tr>'
+            + f'<tr><td>{len(scoped)+1}</td><td colspan="3">{text("Маршрут по умолчанию")}</td><td colspan="3">{fallback}</td></tr>'
             + '</tbody></table></div>')
 
 
@@ -184,7 +184,7 @@ def render_editor(key, settings, items, sources, label):
     values = profile(settings, key)
     fallback = select("fallback", [("", text("По сценарию") + " · " + label(fallback_target(
         {**settings, "scenario_profiles": {}}, key)))] + [(route, label(route)) for route in fallback_routes()],
-        values.get("fallback", ""), label=text("Весь остальной трафик"))
+        values.get("fallback", ""), label=text("Маршрут по умолчанию"))
     fallback = fallback.replace("<select ", '<select form="scenario-settings-form" ', 1)
     rules = render_rules(key, settings, items, label, fallback)
     geodata = values.get("geodata", {})
