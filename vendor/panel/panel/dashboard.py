@@ -2,9 +2,12 @@
 from collections import Counter, deque
 import html
 from pathlib import Path
+import re
 from shutil import disk_usage
+from subprocess import SubprocessError
 import threading
 import time
+from urllib.parse import quote
 
 from ui_i18n import text
 from panel_events import CHANGES
@@ -49,27 +52,35 @@ def observe_connections(payload, totals):
 
 def local_system_info():
     from boot_config import api
-    from panel_updater import IMAGE_VERSION_FILE, current_version
+    from component_versions import REPOS
+    from panel_updater import IMAGE_VERSION_FILE, REPOSITORY, installed_release
 
     try:
         core = api("/version").get("version")
     except (OSError, ValueError, AttributeError):
         core = None
-    panel = current_version(fallback=None)
-    if panel is None:
+    release = installed_release()
+    panel = release.get("version")
+    panel_tag = release.get("tag")
+    if not panel:
         try:
             panel = IMAGE_VERSION_FILE.read_text(encoding="utf-8").strip() or None
         except (OSError, ValueError):
             pass
+        if panel and re.fullmatch(r"\d+\.\d+[a-z]?(?:\.\d{6}\.\d{4})?", panel):
+            panel_tag = "v" + panel
     try:
-        storage = disk_usage("/etc/mihomo")
+        storage_free = disk_usage("/etc/mihomo").free
     except OSError:
-        storage = None
+        storage_free = None
     return {
         "core": core,
+        "core_url": ("https://github.com/" + REPOS["mihomo"] + "/releases/tag/" + core
+                     if isinstance(core, str) and re.fullmatch(r"v\d+\.\d+\.\d+", core) else None),
         "panel": panel,
-        "storage_used": storage.used if storage else None,
-        "storage_free": storage.free if storage else None,
+        "panel_url": ("https://github.com/" + REPOSITORY + "/releases/tag/" + quote(panel_tag, safe="")
+                      if isinstance(panel_tag, str) and panel_tag else None),
+        "storage_free": storage_free,
     }
 
 
@@ -77,9 +88,18 @@ def collect_resources():
     global SYSTEM_INFO
     from quick_setup import RESOURCE_FIELDS, read_number
     from router_routes import Router
+    from vpn_components import used_bytes
 
+    size_due = 0
     while True:
         system = local_system_info()
+        now = time.monotonic()
+        if now >= size_due:
+            size_due = now + 300
+            try:
+                system["container_size"] = used_bytes(timeout=3)
+            except (OSError, RuntimeError, SubprocessError, ValueError):
+                pass
         point = None
         try:
             resources = Router().call("system/resource")

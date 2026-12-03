@@ -98,14 +98,14 @@ body[data-page="home"] .panel-content { --dashboard-columns: minmax(0, 2.4fr) mi
 .dashboard-output { display: block; font-size: 27px; font-variant-numeric: tabular-nums; }
 .dashboard-caption, .dashboard-status { color: var(--ui-muted); font-size: 12px; }
 .dashboard-status:empty { display: none; }
-.dashboard-system { grid-column: 1 / -1; }
+.dashboard-system, .dashboard-status { grid-column: 1 / -1; }
 .dashboard-system dl {
   display: grid; grid-template-columns: repeat(5, minmax(0,1fr)) minmax(0,1.5fr);
   gap: 8px 14px; margin: 8px 0 0;
 }
-.dashboard-system :is(dt, small) { color: var(--ui-muted); font-size: 12px; }
+.dashboard-system dt { color: var(--ui-muted); font-size: 12px; }
 .dashboard-system dd { margin: 2px 0 0; font-weight: 600; overflow-wrap: anywhere; }
-.dashboard-system small { display: block; font-weight: 400; }
+.dashboard-system a { color: inherit; text-decoration: none; }
 .dashboard-subscriptions-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .dashboard-subscriptions h2 a { color: inherit; text-decoration: none; }
 .dashboard-subscriptions ul:not([hidden]) { display: grid; gap: 8px; list-style: none; padding: 0; margin: 10px 0 0; }
@@ -149,7 +149,7 @@ body .panel-content .proxy-table-wrap { overflow-x: auto; }
 @supports (grid-template-rows: subgrid) {
   @media (min-width: 851px) {
     .dashboard-charts, .dashboard-side { grid-template-rows: subgrid; align-self: stretch; }
-    .dashboard-charts { grid-column: 1; grid-row: 1 / span 3; }
+    .dashboard-charts { grid-column: 1; grid-row: 1 / span 2; }
     .dashboard-side { grid-column: 2; grid-row: 1 / span 2; }
     .dashboard-side-top { display: grid; grid-template-rows: auto 1fr; gap: inherit; }
     .dashboard-charts > .panel { display: flex; flex-direction: column; }

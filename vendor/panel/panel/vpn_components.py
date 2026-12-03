@@ -60,8 +60,8 @@ def run(args, timeout=180):
     return result.stdout.strip()
 
 
-def used_bytes():
-    result=run(['du','-sk','/bin','/sbin','/lib','/usr','/mihomo','/etc','/var','/root'])
+def used_bytes(*, timeout=180):
+    result=run(['du','-sk','/bin','/sbin','/lib','/usr','/mihomo','/etc','/var','/root'],timeout=timeout)
     return sum(int(line.split()[0]) for line in result.splitlines())*1024
 
 

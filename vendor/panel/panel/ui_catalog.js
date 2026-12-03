@@ -1128,7 +1128,7 @@ window.uiCatalog = {
   "Прошивка RouterOS": "RouterOS firmware",
   "Ядро Mihomo": "Mihomo core",
   "Версия панели": "Panel version",
-  "Занято / свободно": "Used / free",
+  "Объём контейнера / свободно на носителе": "Container size / free on storage",
   "Домен, часть домена или IP в настроенных правилах": "Domain, part of a domain, or IP in configured rules",
   "Домен или IP": "Domain or IP",
   "Найти правило": "Find rule",

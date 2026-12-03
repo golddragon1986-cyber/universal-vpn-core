@@ -184,13 +184,26 @@
         return query;
     }
 
+    function systemLink(name, value, url) {
+        const link = get(name).firstElementChild;
+        link.textContent = value || "—";
+        if (value && url) link.href = url;
+        else link.removeAttribute("href");
+    }
+
     function renderSystem(system = {}) {
-        get("model").textContent = system.model || "—";
+        const webfig = new URL("/webfig/", location.origin);
+        webfig.port = "";
+        const firmwareVersion = system.firmware?.split(/\s/)[0];
+        const changelog = firmwareVersion
+            ? "https://mikrotik.com/download/changelogs?versionFilter=" + encodeURIComponent(firmwareVersion)
+            : null;
+        systemLink("model", system.model, webfig);
         get("architecture").textContent = system.architecture || "—";
-        get("firmware").textContent = system.firmware || "—";
-        get("core").textContent = system.core || "—";
-        get("panel-version").textContent = system.panel || "—";
-        get("storage").textContent = formatBytes(system.storage_used) + " / " + formatBytes(system.storage_free);
+        systemLink("firmware", system.firmware, changelog);
+        systemLink("core", system.core, system.core_url);
+        systemLink("panel-version", system.panel, system.panel_url);
+        get("storage").textContent = formatBytes(system.container_size) + " / " + formatBytes(system.storage_free);
     }
 
     function show(data) {
