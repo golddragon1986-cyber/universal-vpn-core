@@ -96,8 +96,17 @@ function bindRuleEditor(root, onClose) {
     if (editor.hasAttribute("data-editing")) editor.showModal();
 }
 
+function disableLocalSourceChecks(root) {
+    for (const button of root.querySelectorAll("button[data-scenario-source]")) {
+        if (JSON.parse(button.dataset.sourceRecord).url) continue;
+        button.disabled = true;
+        button.title = window.uiText?.("Локальный файл") || "Локальный файл";
+    }
+}
+
 document.addEventListener("DOMContentLoaded", () => {
     if (document.getElementById("service-editor")) bindRuleEditor(document);
+    disableLocalSourceChecks(document);
 });
 
 (() => {
@@ -131,6 +140,7 @@ document.addEventListener("DOMContentLoaded", () => {
             if (!replacement) continue;
             const choices = new Map([...field.querySelectorAll("select")].map(select => [select.name, select.value]));
             field.replaceChildren(...replacement.childNodes);
+            if (field.id === "scenario-geodata-sources") disableLocalSourceChecks(field);
             for (const select of field.querySelectorAll("select")) {
                 const value = choices.get(select.name);
                 if ([...select.options].some(option => option.value === value)) select.value = value;
