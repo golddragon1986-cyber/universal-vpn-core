@@ -61,7 +61,7 @@ body .panel-nav a {
   font-size: 14px; border: 0; border-radius: 7px;
 }
 .panel-nav a svg { width: 16px; height: 16px; flex: none; }
-body .panel-nav a.active { background: var(--ui-surface-alt); }
+body .panel-shell > .panel-nav a.active { color: var(--ui-text); background: var(--ui-surface-alt); }
 body .panel-nav a:hover { background: var(--ui-button-hover); }
 .panel-nav-toggle { display: none; }
 body .panel-shell > .panel-content {
