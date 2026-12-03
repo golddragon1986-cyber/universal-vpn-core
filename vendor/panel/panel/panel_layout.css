@@ -95,17 +95,16 @@ body .unified-main .scenario-toolbar h2 { margin: 0; }
 #scenario-geodata-sources th:nth-child(5) { width: 174px; }
 #scenario-geodata-sources th:nth-child(6) { width: 202px; }
 #scenario-geodata-sources select { width: 100%; margin: 0; }
-.scenario-source-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.scenario-source-actions { display: grid; grid-template-columns: minmax(0, 1fr) max-content; align-items: center; gap: 5px; }
 .scenario-source-actions form { margin: 0; }
 .scenario-source-actions button { padding-inline: 8px; }
-.scenario-source-status { flex-basis: 100%; font-size: 13px; }
-.scenario-source-status:empty { display: none; }
+.scenario-source-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 body .unified-main #scenario-settings-form .scenario-toolbar { margin-block-end: 0; }
 body .unified-main #scenario-settings-form .scenario-name-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) max-content; }
 body .unified-main #scenario-settings-form input[name="name"] { width: 100%; min-width: 0; margin: 0; }
 body .unified-main #scenario-settings-form .scenario-new-route { display: block; margin-block-start: 12px; }
-button[data-probe-result="ok"] { border-color: var(--ui-success); color: var(--ui-success); }
-button[data-probe-result="error"] { border-color: var(--ui-danger); color: var(--ui-danger); }
+body .unified-main .scenario-source-actions button[data-probe-result="ok"] { background: #16803c; border-color: #16803c; color: #fff; }
+body .unified-main .scenario-source-actions button[data-probe-result="error"] { background: var(--ui-danger-bg); border-color: var(--ui-danger-border); color: var(--ui-danger); }
 #scenario-rule-results form { margin: 0; }
 #scenario-rule-results .rule-order { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
 #scenario-rule-results .rule-order span { min-width: 16px; }

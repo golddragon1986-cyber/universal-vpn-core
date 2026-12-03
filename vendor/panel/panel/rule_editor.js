@@ -231,12 +231,11 @@ document.addEventListener("click", async event => {
         id: button.dataset.scenarioSource,
         route: row.querySelector("select")?.value || "",
     });
-    const original = button.textContent;
     button.disabled = true;
     button.textContent = localize("Проверяем") + "…";
     button.removeAttribute("data-probe-result");
+    button.removeAttribute("title");
     status.textContent = "";
-    status.removeAttribute("title");
     let tlsFailure = false;
     try {
         const response = await fetch("/api/scenarios/geodata/check", {method:"POST", body:params});
@@ -248,15 +247,16 @@ document.addEventListener("click", async event => {
         const size = result.size === null ? localize("Размер неизвестен") :
             new Intl.NumberFormat(document.documentElement.lang, {maximumFractionDigits: 1}).format(result.size / 1024) + localize(" КиБ");
         sizeCell.textContent = size;
-        status.textContent = localize("Доступен");
+        button.textContent = localize("Доступен");
+        status.textContent = button.textContent;
         button.dataset.probeResult = "ok";
     } catch (error) {
         sizeCell.textContent = sizeCell.dataset.geodataSize;
-        status.textContent = localize(tlsFailure ? "Недоступен · TLS" : "Недоступен");
-        status.title = localize(error.message);
+        button.textContent = localize(tlsFailure ? "Сбой TLS" : "Недоступен");
+        button.title = localize(error.message);
+        status.textContent = button.title;
         button.dataset.probeResult = "error";
     } finally {
-        button.textContent = original;
         button.disabled = false;
     }
 });
