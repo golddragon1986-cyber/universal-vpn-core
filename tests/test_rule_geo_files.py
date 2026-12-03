@@ -41,11 +41,14 @@ class RuleGeoFilesTests(unittest.TestCase):
         self.enterContext(patch("geodata_panel.entries", return_value=self.sources))
         self.remove = self.enterContext(patch("geodata_service_files.remove_providers"))
 
-    def save_rule(self, index=-1, *, files=None, entries=""):
+    def save_rule(self, index=-1, *, files=None, entries="", categories=None):
         data = {"action": ["service_save"], "name": ["Sample"], "target": ["SELECTOR"],
                 "index": [str(index)], "domains": [entries], "geo_files_present": ["1"]}
         if files is not None:
             data["geo_file"] = files
+        if categories is not None:
+            data["geo_categories_present"] = ["1"]
+            data["geo_category_ref"] = [json.dumps(pair) for pair in categories]
         return rules.handle_action(data)
 
     def test_saves_manual_entries_and_two_files_in_one_rule(self):
@@ -77,13 +80,34 @@ class RuleGeoFilesTests(unittest.TestCase):
         self.save_rule(0, files=["one", "two"])
         self.assertEqual(self.trace, [])
         self.assertEqual(self.saved, baseline)
-        with self.assertRaisesRegex(ValueError, "файл GeoDAT"):
+        with self.assertRaisesRegex(ValueError, "категорию GeoDAT"):
             self.save_rule(0)
         self.assertEqual(self.saved, baseline)
 
     def test_failing_second_file_cleans_compiled_files_without_saving(self):
         with self.assertRaisesRegex(ValueError, "больше не найден"):
             self.save_rule(files=["one", "removed"])
+        self.remove.assert_called_with(["file-one"])
+        self.assertEqual(self.saved, [])
+
+    def test_saves_categories_with_files_and_keeps_geoip_separate_from_geosite(self):
+        chosen = [("meta:geosite", "telegram"), ("meta:geoip", "telegram")]
+        self.save_rule(files=["one"], entries="example.test", categories=chosen + chosen)
+        entry, = self.saved
+        self.assertEqual(entry["domains"], ["example.test"])
+        self.assertEqual([(ref["id"], ref["category"]) for ref in entry["geo_sources"]],
+                         [("one", "*"), *chosen])
+        self.assertEqual(self.trace, [("one", "*"), *chosen])
+        self.trace.clear()
+        self.save_rule(0, files=["one"], entries="example.test", categories=chosen)
+        self.assertEqual(self.trace, [])
+        self.save_rule(0, files=["one"], entries="example.test", categories=chosen[:1])
+        self.assertEqual([(ref["id"], ref["category"]) for ref in self.saved[0]["geo_sources"]],
+                         [("one", "*"), chosen[0]])
+
+    def test_invalid_category_cleans_earlier_providers_without_saving(self):
+        with self.assertRaisesRegex(ValueError, "Выберите категорию"):
+            self.save_rule(files=["one"], categories=[("two", "invalid")])
         self.remove.assert_called_with(["file-one"])
         self.assertEqual(self.saved, [])
 

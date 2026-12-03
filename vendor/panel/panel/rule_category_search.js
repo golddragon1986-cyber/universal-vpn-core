@@ -1,0 +1,166 @@
+function bindRuleCategorySearch(attachments, editorForm) {
+    const dialog = document.getElementById("rule-index-picker");
+    const search = document.getElementById("rule-index-search");
+    const query = document.getElementById("rule-index-query");
+    const status = document.getElementById("rule-index-status");
+    const output = document.getElementById("rule-index-results");
+    const searchButton = search.querySelector('button[type="submit"]');
+    const confirm = document.getElementById("rule-index-confirm");
+    const confirmLabel = confirm.textContent;
+    let selected, request;
+
+    function identity(source, name) {
+        return JSON.stringify([source, name.toLowerCase()]);
+    }
+
+    function showSelection() {
+        confirm.textContent = confirmLabel + " (" + selected.size + ")";
+    }
+
+    function makePreview(item) {
+        const details = document.createElement("details");
+        const heading = document.createElement("summary");
+        const records = document.createElement("pre");
+        const more = document.createElement("button");
+        heading.textContent = "Записи";
+        records.className = "geodata-category-preview";
+        more.type = "button";
+        more.textContent = "Показать ещё";
+        more.hidden = true;
+        details.append(heading, records, more);
+        let next = 0, loaded = false;
+
+        async function load() {
+            if (more.disabled || next === null) return;
+            more.disabled = true;
+            if (!loaded) records.textContent = "Читаем категорию…";
+            try {
+                const args = new URLSearchParams({kind: item.kind, name: item.name, offset: next});
+                if (item.local_source) args.set("source", item.source_id);
+                const endpoint = item.local_source ? "/api/geodata/category?" : "/api/geodata/catalog/category?";
+                const response = await fetch(endpoint + args, {cache: "no-store"});
+                const data = await response.json();
+                if (!response.ok) throw new Error(data.message);
+                if (!loaded) records.textContent = "";
+                records.textContent += data.records.length ? data.records.join("\n") + "\n" : "";
+                if (!records.textContent) records.textContent = "Категория пуста.";
+                loaded = true;
+                next = data.next;
+                more.hidden = next === null;
+                more.textContent = "Показать ещё";
+            } catch (error) {
+                if (!loaded) records.textContent = error.message;
+                more.textContent = "Повторить";
+                more.hidden = false;
+            } finally {
+                more.disabled = false;
+            }
+        }
+
+        details.addEventListener("toggle", () => {
+            if (details.open && !loaded) load();
+        });
+        more.addEventListener("click", load);
+        return details;
+    }
+
+    function renderResults(results) {
+        output.replaceChildren();
+        status.textContent = "Найдено категорий: " + results.length;
+        for (const item of results) {
+            const row = document.createElement("div");
+            row.className = "rule-index-result";
+            const label = document.createElement("label");
+            label.className = "rule-geo-choice";
+            const checkbox = document.createElement("input");
+            const name = document.createElement("span");
+            const detail = document.createElement("small");
+            const kind = item.kind === "geoip" ? "GeoIP" : "GeoSite";
+            const key = identity(item.source_id, item.name);
+            checkbox.type = "checkbox";
+            checkbox.checked = selected.has(key);
+            name.textContent = item.name + " · " + kind;
+            detail.textContent = [item.source, Number(item.count).toLocaleString(document.documentElement.lang),
+                item.match || item.example].filter(Boolean).join(" · ");
+            name.append(detail);
+            label.append(checkbox, name);
+            checkbox.addEventListener("change", () => {
+                if (checkbox.checked) {
+                    const value = JSON.stringify([item.source_id, item.name]);
+                    const source = item.local_source ? item.source : kind;
+                    selected.set(key, [value, item.name + " · " + source]);
+                } else {
+                    selected.delete(key);
+                }
+                showSelection();
+            });
+            row.append(label, makePreview(item));
+            output.append(row);
+        }
+    }
+
+    function open() {
+        if (editorForm.dataset.saving === "1" || dialog.open) return;
+        selected = new Map([...attachments.current()].map(([value, label]) => {
+            const [source, name] = JSON.parse(value);
+            return [identity(source, name), [value, label]];
+        }));
+        search.elements.q.value = query.value.trim();
+        output.replaceChildren();
+        status.textContent = "";
+        showSelection();
+        dialog.showModal();
+        search.elements.q.focus();
+        if (search.elements.q.value) search.requestSubmit();
+    }
+
+    document.getElementById("rule-index-open").addEventListener("click", open);
+    query.addEventListener("keydown", event => {
+        if (event.key === "Enter" && !event.isComposing) {
+            event.preventDefault();
+            open();
+        }
+    });
+    document.getElementById("rule-index-cancel").addEventListener("click", () => dialog.close());
+    confirm.addEventListener("click", () => {
+        attachments.set(new Map(selected.values()));
+        dialog.close();
+    });
+    dialog.addEventListener("close", () => {
+        if (dialog.open) return;
+        request?.abort();
+        searchButton.disabled = false;
+    });
+    search.addEventListener("submit", async event => {
+        event.preventDefault();
+        request?.abort();
+        const current = request = new AbortController();
+        const args = new URLSearchParams(new FormData(search));
+        if (args.get("source") === "meta") args.delete("source");
+        query.value = args.get("q");
+        searchButton.disabled = true;
+        output.replaceChildren();
+        status.textContent = "Ищем в онлайн-каталоге GeoDAT…";
+        try {
+            const response = await fetch("/api/geodata/catalog/search?" + args, {
+                cache: "no-store", signal: current.signal,
+            });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.message);
+            if (request !== current || current.signal.aborted) return;
+            renderResults(data.results);
+            for (const error of data.errors) {
+                const note = document.createElement("p");
+                note.className = "catalog-error";
+                note.textContent = error;
+                output.prepend(note);
+            }
+        } catch (error) {
+            if (request === current && !current.signal.aborted) {
+                status.textContent = error.message || "Не удалось завершить поиск.";
+            }
+        } finally {
+            if (request === current) searchButton.disabled = false;
+        }
+    });
+}

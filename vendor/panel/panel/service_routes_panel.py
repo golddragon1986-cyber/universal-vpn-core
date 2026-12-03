@@ -488,10 +488,15 @@ def append_geo_sources(entry, sources, report, created, *, replace=False):
     for reference in sources:
         sid, category = reference["id"], reference["category"]
         row = None
-        if not sid.startswith("meta:"):
+        if sid.startswith("meta:"):
+            if sid not in {"meta:geosite", "meta:geoip"} or category == "*":
+                raise ValueError("Некорректная категория GeoDAT.")
+        else:
             row = geodata_panel.entries().get(sid)
             if not row or not (row.get("file") or row.get("url")):
                 raise ValueError("Источник GeoDAT больше не найден.")
+            if category != "*" and row.get("kind") != "geodat":
+                raise ValueError("Выберите категорию из источника GeoDAT.")
         name = (row.get("name") or sid) if row else category
 
         def step(message):
@@ -519,19 +524,39 @@ def append_geo_sources(entry, sources, report, created, *, replace=False):
         entry.update(geo_sets=providers, geo_count=count)
 
 
-def change_geo_files(entry, selected, report, created):
+def change_geo_selection(entry, data, report, created):
+    def key(ref):
+        return ref["id"], ref["category"].casefold()
+
     sources = geo_sources(entry)
-    existing = {ref["id"] for ref in sources if ref["category"] == "*"}
-    wanted = set(selected)
-    added = [{"id": sid, "category": "*", "whole_file": True, "file_based": True, "user_selected": True}
-             for sid in dict.fromkeys(selected) if sid not in existing]
-    removed = existing - wanted
-    if not removed and not added:
+    choices = {}
+    if data.get("geo_files_present") == ["1"]:
+        choices[True] = [(sid, "*") for sid in data.get("geo_file", [])]
+    if data.get("geo_categories_present") == ["1"]:
+        chosen = []
+        for raw in data.get("geo_category_ref", []):
+            try:
+                pair = json.loads(raw)
+            except ValueError:
+                pair = None
+            if (not isinstance(pair, list) or len(pair) != 2 or not all(isinstance(s, str) and s for s in pair)
+                    or pair[1] == "*" or len(pair[1]) > 256):
+                raise ValueError("Некорректная категория GeoDAT.")
+            chosen.append(tuple(pair))
+        choices[False] = chosen
+    requested = {
+        (sid, category.casefold()): {"id": sid, "category": category, "whole_file": whole,
+                                     "file_based": True, "user_selected": True}
+        for whole, rows in choices.items() for sid, category in rows
+    }
+    existing = {key(ref) for ref in sources}
+    retained = [ref for ref in sources if (ref["category"] == "*") not in choices or key(ref) in requested]
+    added = [ref for identity, ref in requested.items() if identity not in existing]
+    replaced = len(retained) != len(sources)
+    if not replaced and not added:
         return []
-    obsolete = list(entry.get("geo_sets", [])) if removed else []
-    if removed:
-        added = [ref for ref in sources if ref["category"] != "*" or ref["id"] in wanted] + added
-    append_geo_sources(entry, added, report, created, replace=bool(removed))
+    obsolete = list(entry.get("geo_sets", [])) if replaced else []
+    append_geo_sources(entry, retained + added if replaced else added, report, created, replace=replaced)
     return obsolete
 
 
@@ -634,10 +659,10 @@ def handle_action(data, report=lambda _stage: None, after_commit=None):
         else:
             entry["routeros_export"] = False
             items.append(entry)
-        if data.get("geo_files_present") == ["1"]:
+        if any(data.get(field) == ["1"] for field in ("geo_files_present", "geo_categories_present")):
             from geodata_service_files import remove_providers
             try:
-                removed_providers = change_geo_files(entry, data.get("geo_file", []), report, created_providers)
+                removed_providers = change_geo_selection(entry, data, report, created_providers)
             except Exception:
                 remove_providers(created_providers)
                 raise
@@ -886,7 +911,7 @@ def handle_action(data, report=lambda _stage: None, after_commit=None):
             from service_network_policy import ROUTEROS_RULE_LIMIT, require_rule_target, requires_container, rule_network_count
 
             if action == "service_save" and not service_rule_count(checked_entry) and not checked_entry.get("geo_sets"):
-                raise ValueError("Добавьте домен, IPv4-сеть или файл GeoDAT.")
+                raise ValueError("Добавьте домен, IPv4-сеть, файл или категорию GeoDAT.")
             if action == "service_geodata_import" and requires_container(checked_entry):
                 checked_entry["target"] = target
             require_rule_target(checked_entry, read_settings()["main_proxy"])
@@ -1000,12 +1025,11 @@ def render_geo_file_picker(current, available):
             f'<input type="checkbox" value="{esc(sid)}" data-label="{name}"{checked}>'
             f'<span>{name}<small>{esc(kind)}</small></span></label>'
         )
-    categories = [ref["category"] for ref in refs if ref["category"] != "*"]
-    badges = ''.join(f'<span>{esc(category)}</span>' for category in categories)
     empty = _ui("Файлы не выбраны")
     remove = _ui("Убрать из правила")
     fields = ''.join(
-        f'<input type="hidden" name="geo_file" value="{esc(sid)}">' for sid in sources if sid in selected
+        f'<input type="hidden" name="geo_file" value="{esc(sid)}" data-label="{esc(sources[sid].get("name") or sid)}">'
+        for sid in sources if sid in selected
     )
     row = (
         '<div class="rule-geo-row"><strong>GeoDAT</strong>'
@@ -1014,7 +1038,6 @@ def render_geo_file_picker(current, available):
         + _ui('<button type="button" id="rule-geo-open" aria-haspopup="dialog">Выбрать</button></div>')
         + '<input type="hidden" name="geo_files_present" value="1">'
         + '<div id="rule-geo-fields">' + fields + '</div>'
-        + ('<div class="rule-geo-categories">' + badges + '</div>' if badges else '')
     )
     items = ''.join(choices) or _ui('<p>На вкладке GeoDAT добавьте файл .dat или .mrs либо ссылку на него.</p>')
     dialog = (
@@ -1023,6 +1046,43 @@ def render_geo_file_picker(current, available):
         + '<div class="rule-geo-options">' + items + '</div>'
         + _ui('<div class="rule-geo-actions"><button type="button" id="rule-geo-cancel">Отмена</button>'
               '<button type="button" id="rule-geo-confirm">Подтвердить выбор</button></div></dialog>')
+    )
+    return row, dialog
+
+
+def render_geo_category_picker(current, source_options, available):
+    sources = dict(available)
+    type_labels = {"meta:geosite": "GeoSite", "meta:geoip": "GeoIP"}
+    fields = []
+    for ref in geo_sources(current):
+        sid, category = ref["id"], ref["category"]
+        if category == "*":
+            continue
+        source_label = type_labels.get(sid) or sources.get(sid, {}).get("name") or sid
+        value = esc(json.dumps([sid, category], ensure_ascii=False))
+        label = esc(f"{category} · {source_label}")
+        fields.append(f'<input type="hidden" name="geo_category_ref" value="{value}" data-label="{label}">')
+    empty = esc(_ui("Категории не выбраны"))
+    remove = esc(_ui("Убрать из правила"))
+    row = (
+        _ui('<div class="rule-index-row"><label for="rule-index-query">Индекс GeoDAT</label>'
+            '<input type="search" id="rule-index-query" maxlength="253" placeholder="Домен или категория">'
+            '<button type="button" id="rule-index-open" aria-haspopup="dialog">Найти</button>')
+        + f'<div id="rule-index-summary" aria-live="polite" data-empty="{empty}" data-remove="{remove}"></div></div>'
+        + '<input type="hidden" name="geo_categories_present" value="1">'
+        + '<div id="rule-index-fields">' + ''.join(fields) + '</div>'
+    )
+    dialog = (
+        _ui('<dialog class="rule-index-picker" id="rule-index-picker" aria-labelledby="rule-index-heading">'
+            '<h3 id="rule-index-heading">Поиск категорий GeoDAT</h3>'
+            '<form id="rule-index-search">'
+            '<select name="source" aria-label="Источник GeoDAT" required>')
+        + source_options + '</select>'
+        + _ui('<input type="search" name="q" maxlength="253" aria-label="Домен или категория"'
+              ' placeholder="Домен или категория" required><button type="submit">Найти</button></form>'
+              '<p id="rule-index-status" role="status"></p><div id="rule-index-results"></div>'
+              '<div class="rule-geo-actions"><button type="button" id="rule-index-cancel">Отмена</button>'
+              '<button type="button" id="rule-index-confirm">Подтвердить выбор</button></div></dialog>')
     )
     return row, dialog
 
@@ -1121,9 +1181,6 @@ def render_services(params, targets=None):
         f'<option value="{value}"{" selected" if value == selected_dns_answer else ""}>{esc(_ui(label))}</option>'
         for value, label in (("auto", "Автоматически"), ("fake-ip", "FakeIP"), ("real-ip", "Реальный IP"))
     )
-    import_options = target_options(targets, "SELECTOR")
-    vpn_hint = _ui('<p class="hint" data-geodata-vpn-hint hidden>Для крупного или ещё не загруженного набора доступны VPN и балансировщики.</p>')
-
     domain_sources = []
     try:
         import geodata_panel
@@ -1142,10 +1199,12 @@ def render_services(params, targets=None):
     )
     disabled_catalog = " disabled" if catalog_disabled else ""
     search_options = (
-        f'<option value=""{disabled_catalog}>MetaCubeX · {esc(_ui("Индекс"))}</option>' + search_options
+        f'<option value="meta"{disabled_catalog}>MetaCubeX · {esc(_ui("Индекс"))}</option>' + search_options
     )
     geo_row, geo_dialog = render_geo_file_picker(current, domain_sources)
+    index_row, index_dialog = render_geo_category_picker(current, search_options, domain_sources)
     editor_script = Path(__file__).with_name("rule_editor.js").read_text(encoding="utf-8")
+    index_script = _ui(Path(__file__).with_name("rule_category_search.js").read_text(encoding="utf-8"))
     rule_id = esc(current.get("id") or ("name:" + current["name"] if current else ""))
     return_params = {"tab": "services"}
     for key in ("wizard_embed", "service_domain"):
@@ -1165,7 +1224,7 @@ def render_services(params, targets=None):
         + _ui('<label for="rule-editor-name">Название правила</label>')
         + f'<input id="rule-editor-name" name="name" maxlength="100" required value="{name_value}"'
           f' placeholder="{esc(_ui("Имя, например YouTube"))}">'
-        + geo_row
+        + geo_row + index_row
         + _ui('<label for="rule-editor-domains">Домены и IPv4-сети. Разделяйте записи точкой с запятой или новой строкой.</label>')
         + '<textarea id="rule-editor-domains" name="domains" placeholder="youtube.com; googlevideo.com&#10;8.8.4.0/24">'
         + domains_value + '</textarea>'
@@ -1178,7 +1237,7 @@ def render_services(params, targets=None):
         + _ui('<p class="hint">Транзит всегда использует FakeIP для доменов.</p>'
               '<div class="rule-editor-actions"><button type="button" id="rule-editor-cancel">Отмена</button>'
               '<button type="submit">Сохранить</button></div></form></dialog>')
-        + geo_dialog + '<script>' + editor_script + '</script>\n'
+        + geo_dialog + index_dialog + '<script>' + index_script + '\n' + editor_script + '</script>\n'
     )
 
     lookup = params.get("service_domain", [""])[0].strip()
@@ -1259,4 +1318,4 @@ def render_services(params, targets=None):
         _ui('<tr><td colspan="7">Нет правил. Добавьте первое правило.</td></tr>')
     )
 
-    return ''.join((_ui('<!doctype html>\n<html lang="ru"><meta charset="utf-8">\n<meta name="viewport" content="width=device-width,initial-scale=1">\n<title>Mihomo Control — Правила</title>\n<style>\nbody{font:15px system-ui,sans-serif;max-width:1200px;margin:28px auto;padding:0 16px;background:#f5f7fa;color:#182230}\nh1,h2{margin-top:0} .panel{background:white;border:1px solid #dce2ea;border-radius:12px;padding:18px;margin:16px 0}\ninput,textarea,select,button{font:inherit;padding:9px;border:1px solid #b9c4d2;border-radius:7px;box-sizing:border-box}\ninput,textarea,select{width:100%;margin:5px 0 14px} textarea{min-height:110px}\nbutton{cursor:pointer;background:#e8eef7} .danger{color:#9b1c1c}\n.catalog-service-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:6px;margin:12px 0}\n.catalog-service{display:flex;align-items:center;gap:9px;padding:8px;border:1px solid #e1e6ed;border-radius:7px;cursor:pointer}\n.catalog-service input{width:auto;margin:0;flex:none}.catalog-service span{display:flex;flex-direction:column;min-width:0}\n.catalog-service small{color:#657184;overflow-wrap:anywhere}.catalog-import-form select{max-width:420px}\n.catalog-error{color:#a52222}\ntable{width:100%;border-collapse:collapse} th,td{padding:10px;border-bottom:1px solid #e1e6ed;text-align:left;vertical-align:middle}\n.reset-button,.action-button{display:inline-block;font:inherit;padding:9px 12px;\nborder:1px solid #aab4c4;border-radius:8px;background:#eef1f6;color:#182033 !important;\ntext-decoration:none;line-height:1.2;vertical-align:middle}\n.reset-button:hover,.action-button:hover{background:#e0e7f1}\n.actions{vertical-align:middle}\n.actions form{display:inline-block;vertical-align:middle;margin:4px}\n.actions a{margin:4px}\n.actions form{display:inline-block;margin:4px} .hint{color:#4d5a6b} a{color:#185abc}\n\n@media(prefers-color-scheme:dark){\n.reset-button,.action-button{background:#252d3b;color:#edf1fa !important;border-color:#465168}\n.reset-button:hover,.action-button:hover{background:#303b4d}\n}\n</style>'), editor, _ui('<div class="panel"><details class="panel-spoiler"><summary>Поиск по источникам GeoDAT</summary>\n<form class="geodata-search-form" method="get">\n<select name="source" aria-label="Источник GeoDAT">'), search_options, _ui('</select>\n<input name="q" type="search" maxlength="253" aria-label="Название категории или домен" placeholder="Категория или домен, например googlevideo.com" required>\n<button type="submit">Найти</button></form>\n<p class="hint" id="geodata-search-status" role="status"></p>\n<div id="geodata-search-results" style="overflow:auto"></div>\n<template id="geodata-service-form" data-routeros-limit="'), str(ROUTEROS_RULE_LIMIT), _ui('">\n<form method="post" action="/action" class="geodata-search-form">\n<input type="hidden" name="action" value="service_geodata_import">\n<input type="hidden" name="geo_id"><input type="hidden" name="geo_category"><input type="hidden" name="geo_kind">\n<input name="name" placeholder="Название правила" aria-label="Название правила" maxlength="100" required>\n<select name="target" aria-label="Маршрут" required>'), import_options, '</select>', vpn_hint, _ui('\n<button type="submit">Создать правило</button></form>\n</template>\n</details></div>\n<style>.geodata-search-form{display:flex;gap:10px;align-items:center;margin-top:12px}\nbody .unified-main .geodata-search-form input{width:min(100%,420px);min-width:0;margin:0}\nbody .unified-main .geodata-search-form button{margin:0}\n.geodata-category-preview{white-space:pre-wrap;overflow-wrap:anywhere;max-height:260px;overflow:auto}\nbody .unified-main #geodata-search-results form{flex-wrap:wrap}\nbody .unified-main #geodata-search-results select{width:auto;max-width:100%;margin:0}</style>\n<script>\nconst geoRuleTemplate=document.getElementById("geodata-service-form");\nfunction restrictGeoRoutes(form, vpnOnly, ipOnly){\n const select=form.elements.target;\n for(const option of select.options){\n  option.disabled=option.hidden=(vpnOnly&&option.dataset.vpn!=="1")||(!ipOnly&&option.value==="TRANSIT");\n }\n if(!select.selectedOptions.length||select.selectedOptions[0].disabled){\n  select.value=[...select.options].find(option=>!option.disabled)?.value??"";\n }\n form.querySelector("[data-geodata-vpn-hint]").hidden=!vpnOnly;\n const button=form.querySelector("button[type=submit]");\n if(form.dataset.saving!=="1")button.disabled=!select.value;\n}\nfunction geodataCategory(item){\n const details=document.createElement("details"), title=document.createElement("summary");\n const preview=document.createElement("pre"), more=document.createElement("button");\n const form=geoRuleTemplate.content.firstElementChild.cloneNode(true);\n restrictGeoRoutes(form,item.kind==="geoip"&&Number(item.count)>Number(geoRuleTemplate.dataset.routerosLimit),item.kind==="geoip");\n title.textContent=item.name;details.append(title);\n preview.className="geodata-category-preview";preview.setAttribute("aria-live","polite");\n more.type="button";more.textContent="Показать ещё";more.hidden=true;\n form.elements.geo_id.value=item.source_id;\n form.elements.geo_category.value=item.name;form.elements.geo_kind.value=item.kind;\n form.elements.name.value=item.name.slice(0,100);\n details.append(preview,more,form);\n let next=0, loaded=false;\n async function load(){\n  if(more.disabled || next===null)return;\n  more.disabled=true;\n  if(!loaded)preview.textContent="Читаем категорию…";\n  try{\n   const args=new URLSearchParams({kind:item.kind,name:item.name,offset:next});\n   if(item.local_source)args.set("source",item.source_id);\n   const endpoint=item.local_source?"/api/geodata/category?":"/api/geodata/catalog/category?";\n   const response=await fetch(endpoint+args,{cache:"no-store"});\n   const data=await response.json();\n   if(!response.ok)throw new Error(data.message);\n   if(!loaded)preview.textContent="";\n   preview.textContent+=data.records.join(String.fromCharCode(10))+(data.records.length?String.fromCharCode(10):"");\n   if(!preview.textContent)preview.textContent="Категория пуста.";\n   loaded=true;next=data.next;more.hidden=next===null;\n   more.textContent="Показать ещё";\n  }catch(error){\n   if(!loaded)preview.textContent=error.message;\n   more.textContent="Повторить";more.hidden=false;\n  }finally{more.disabled=false;}\n }\n details.addEventListener("toggle",()=>{if(details.open&&!loaded)load();});\n more.addEventListener("click",load);\n return details;\n}\nconst geoSearchForm=document.querySelector("form.geodata-search-form");\nconst geoSearchStatus=document.getElementById("geodata-search-status");\nconst geoSearchOutput=document.getElementById("geodata-search-results");\nconst geoSearchStorageKey="uvpnc-online-geodat-search";\nconst geoSearchDetails=geoSearchForm.closest("details");\nconst geoSearchOpenKey=geoSearchStorageKey+"-open";\ngeoSearchDetails.addEventListener("toggle",()=>{\n try{sessionStorage.setItem(geoSearchOpenKey,geoSearchDetails.open?"1":"0");}catch(error){}\n});\nfunction renderGeodataSearch(data){\n  const status=geoSearchStatus,out=geoSearchOutput;\n  out.replaceChildren();\n  status.textContent="Найдено категорий: "+data.results.length;\n  for(const error of data.errors){\n   const line=document.createElement("p");\n   line.className="catalog-error";line.textContent=error;out.append(line);\n  }\n  if(!data.results.length)return;\n  const table=document.createElement("table"), headings=table.createTHead().insertRow();\n  for(const label of ["Категория","Источник","Записей","Совпадение"]){\n   const th=document.createElement("th");th.textContent=label;headings.append(th);\n  }\n  const body=table.createTBody();\n  for(const item of data.results){\n   const row=body.insertRow();\n   row.insertCell().append(geodataCategory(item));\n   row.insertCell().textContent=item.source+(item.kind==="geoip"?" · GeoIP":" · GeoSite");\n   row.insertCell().textContent=Number(item.count).toLocaleString(document.documentElement.lang);\n   row.insertCell().textContent=item.example||"Название категории";\n  }\n  out.append(table);\n}\ntry{\n const saved=JSON.parse(sessionStorage.getItem(geoSearchStorageKey));\n if(saved&&typeof saved.query==="string"&&Array.isArray(saved.data?.results)&&Array.isArray(saved.data?.errors)){\n  const source=saved.source||"";\n  const option=[...geoSearchForm.elements.source.options].find(item=>item.value===source&&!item.disabled);\n  if(option){geoSearchForm.elements.source.value=source;\n  geoSearchForm.elements.q.value=saved.query;\n  renderGeodataSearch(saved.data);\n  geoSearchDetails.open=sessionStorage.getItem(geoSearchOpenKey)!=="0";\n  }\n }\n}catch(error){}\ngeoSearchForm.addEventListener("submit", async event=>{\n event.preventDefault();\n const form=event.currentTarget,button=form.querySelector(":scope > button"),status=geoSearchStatus;\n if(button.disabled)return;\n button.disabled=true;\n geoSearchOutput.replaceChildren();\n try{sessionStorage.removeItem(geoSearchStorageKey);}catch(error){}\n status.textContent="Ищем в онлайн-каталоге GeoDAT…";\n try{\n  const query=new URLSearchParams(new FormData(form));\n  const response=await fetch("/api/geodata/catalog/search?"+query,{cache:"no-store"});\n  const data=await response.json();\n  if(!response.ok)throw new Error(data.message);\n  renderGeodataSearch(data);\n  try{sessionStorage.setItem(geoSearchStorageKey,JSON.stringify({query:query.get("q"),source:query.get("source"),data}));}catch(error){}\n }catch(error){status.textContent=error.message||"Не удалось завершить поиск.";}\n finally{button.disabled=false;}\n});\n</script>\n<div class="panel"><div class="configured-services-header"><h2>Настроенные правила</h2>\n<div class="rules-toolbar">\n<form method="post" id="rule-order-form">\n<input type="hidden" name="action" value="service_reorder">\n<input type="hidden" name="order_before" value="'), f"{esc(json.dumps([item.get('id') or 'name:' + item['name'] for item in scenario_items]))}", _ui('">\n<input type="hidden" name="order">\n<button type="submit" hidden id="rule-order-apply" disabled>Применить</button>\n<button type="button" hidden id="rule-order-cancel" disabled>Отмена</button>\n</form>\n<form method="get" class="service-domain-search">\n<input type="hidden" name="tab" value="services">\n<input type="search" name="service_domain" maxlength="253" aria-label="Домен, часть домена или IP в настроенных правилах" value="'), f'{esc(lookup)}', _ui('" placeholder="Домен или IP" required>\n<button type="submit">Найти правило</button>\n'), f"""{(_ui('<a class="reset-button" href="/?tab=services">Сбросить поиск</a>') if lookup else '')}""", '\n</form></div></div>\n', f'{lookup_error}', _ui('\n<p class="hint">Правила проверяются сверху вниз. Первое совпавшее включённое правило выбирает действие. PASS продолжает проверку. Новое правило добавляется в конец.</p>\n<table class="configured-services"><thead><tr><th>Порядок</th><th>Правило</th><th>Записей</th><th>Группа</th><th>RouterOS</th><th>Состояние</th><th>Действия</th></tr></thead>\n<tbody>'), f'{table_rows}', '</tbody></table></div>\n<style>\nbody .unified-main .configured-services-header{display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;gap:12px;margin-bottom:12px}\nbody .unified-main .configured-services-header h2{margin:0}\nbody .unified-main .rules-toolbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap}\nbody .unified-main #rule-order-form{display:flex;align-items:center;gap:8px;margin:0}\nbody .unified-main #rule-order-apply{background:var(--ui-primary);border-color:var(--ui-primary);color:white}\nbody .unified-main .service-domain-search{display:flex;align-items:center;gap:8px;max-width:100%;margin:0}\nbody[data-page=services] .unified-main .panel form.service-domain-search > input[type=search]{flex:1 1 270px;width:270px;min-width:0;height:40px;margin:0}\nbody .unified-main .service-domain-search :is(button,.reset-button){flex:none;min-width:max-content;height:40px;white-space:nowrap}\nbody .unified-main .configured-services :is(th,td){padding:10px 12px}\nbody .unified-main .configured-services :is(th,td):nth-child(3){text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}\nbody .unified-main .rule-order{display:flex;align-items:center;gap:4px;font-variant-numeric:tabular-nums}\nbody .unified-main .rule-order button{padding:9px 6px;min-width:28px}\nbody .unified-main .rule-order span{min-width:16px}\nbody .unified-main .configured-services form{margin:0}\nbody[data-page=services] .unified-main .panel .configured-services .service-route-form > select{width:100%;min-width:210px;max-width:290px;height:40px;margin:0}\nbody .unified-main .configured-services .service-row-actions{display:flex;align-items:center;gap:8px;white-space:nowrap}\nbody .unified-main .configured-services .service-row-actions :is(form,.action-button){margin:0}\nbody .unified-main .configured-services .service-row-actions :is(button,.action-button){height:40px;white-space:nowrap}\n@media(max-width:520px){body .unified-main .service-domain-search:has(.reset-button){flex-wrap:wrap}}\n</style>\n<script>\n(()=>{\n const form=document.getElementById("rule-order-form");\n const body=document.querySelector(".configured-services tbody");\n const baseline=JSON.parse(form.elements.order_before.value);\n const originalRows=[...body.querySelectorAll("tr[data-rule-id]")];\n const visibleSlots=originalRows.map(row=>baseline.indexOf(row.dataset.ruleId));\n const cancel=document.getElementById("rule-order-cancel"),apply=document.getElementById("rule-order-apply");\n function update(){\n  const rows=[...body.querySelectorAll("tr[data-rule-id]")],order=[...baseline];\n  rows.forEach((row,index)=>{\n   order[visibleSlots[index]]=row.dataset.ruleId;\n   row.querySelector(".rule-order span").textContent=String(visibleSlots[index]+1);\n   row.querySelector(\'[data-rule-move="up"]\').disabled=index===0;\n   row.querySelector(\'[data-rule-move="down"]\').disabled=index===rows.length-1;\n  });\n  form.elements.order.value=JSON.stringify(order);\n  const changed=order.some((key,index)=>key!==baseline[index]);\n  cancel.disabled=apply.disabled=!changed;\n  if(changed)form.dataset.queueDirty="1";else delete form.dataset.queueDirty;\n }\n body.addEventListener("click",event=>{\n  const button=event.target.closest("[data-rule-move]");\n  if(!button)return;\n  const row=button.closest("tr");\n  if(button.dataset.ruleMove==="up"){if(row.previousElementSibling)body.insertBefore(row,row.previousElementSibling);}\n  else if(row.nextElementSibling)body.insertBefore(row.nextElementSibling,row);\n  update();\n  window.configurationDraft?.set("order",new URLSearchParams(new FormData(form)));\n });\n cancel.addEventListener("click",()=>{originalRows.forEach(row=>body.append(row));update();});\n update();\n})();\n</script>\n</html>'))
+    return ''.join((_ui('<!doctype html>\n<html lang="ru"><meta charset="utf-8">\n<meta name="viewport" content="width=device-width,initial-scale=1">\n<title>Mihomo Control — Правила</title>\n<style>\nbody{font:15px system-ui,sans-serif;max-width:1200px;margin:28px auto;padding:0 16px;background:#f5f7fa;color:#182230}\nh1,h2{margin-top:0} .panel{background:white;border:1px solid #dce2ea;border-radius:12px;padding:18px;margin:16px 0}\ninput,textarea,select,button{font:inherit;padding:9px;border:1px solid #b9c4d2;border-radius:7px;box-sizing:border-box}\ninput,textarea,select{width:100%;margin:5px 0 14px} textarea{min-height:110px}\nbutton{cursor:pointer;background:#e8eef7} .danger{color:#9b1c1c}\n.catalog-service-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:6px;margin:12px 0}\n.catalog-service{display:flex;align-items:center;gap:9px;padding:8px;border:1px solid #e1e6ed;border-radius:7px;cursor:pointer}\n.catalog-service input{width:auto;margin:0;flex:none}.catalog-service span{display:flex;flex-direction:column;min-width:0}\n.catalog-service small{color:#657184;overflow-wrap:anywhere}.catalog-import-form select{max-width:420px}\n.catalog-error{color:#a52222}\ntable{width:100%;border-collapse:collapse} th,td{padding:10px;border-bottom:1px solid #e1e6ed;text-align:left;vertical-align:middle}\n.reset-button,.action-button{display:inline-block;font:inherit;padding:9px 12px;\nborder:1px solid #aab4c4;border-radius:8px;background:#eef1f6;color:#182033 !important;\ntext-decoration:none;line-height:1.2;vertical-align:middle}\n.reset-button:hover,.action-button:hover{background:#e0e7f1}\n.actions{vertical-align:middle}\n.actions form{display:inline-block;vertical-align:middle;margin:4px}\n.actions a{margin:4px}\n.actions form{display:inline-block;margin:4px} .hint{color:#4d5a6b} a{color:#185abc}\n\n@media(prefers-color-scheme:dark){\n.reset-button,.action-button{background:#252d3b;color:#edf1fa !important;border-color:#465168}\n.reset-button:hover,.action-button:hover{background:#303b4d}\n}\n</style>'), editor, _ui('<div class="panel"><div class="configured-services-header"><h2>Настроенные правила</h2>\n<div class="rules-toolbar">\n<form method="post" id="rule-order-form">\n<input type="hidden" name="action" value="service_reorder">\n<input type="hidden" name="order_before" value="'), f"{esc(json.dumps([item.get('id') or 'name:' + item['name'] for item in scenario_items]))}", _ui('">\n<input type="hidden" name="order">\n<button type="submit" hidden id="rule-order-apply" disabled>Применить</button>\n<button type="button" hidden id="rule-order-cancel" disabled>Отмена</button>\n</form>\n<form method="get" class="service-domain-search">\n<input type="hidden" name="tab" value="services">\n<input type="search" name="service_domain" maxlength="253" aria-label="Домен, часть домена или IP в настроенных правилах" value="'), f'{esc(lookup)}', _ui('" placeholder="Домен или IP" required>\n<button type="submit">Найти правило</button>\n'), f"""{(_ui('<a class="reset-button" href="/?tab=services">Сбросить поиск</a>') if lookup else '')}""", '\n</form></div></div>\n', f'{lookup_error}', _ui('\n<p class="hint">Правила проверяются сверху вниз. Первое совпавшее включённое правило выбирает действие. PASS продолжает проверку. Новое правило добавляется в конец.</p>\n<table class="configured-services"><thead><tr><th>Порядок</th><th>Правило</th><th>Записей</th><th>Группа</th><th>RouterOS</th><th>Состояние</th><th>Действия</th></tr></thead>\n<tbody>'), f'{table_rows}', '</tbody></table></div>\n<style>\nbody .unified-main .configured-services-header{display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;gap:12px;margin-bottom:12px}\nbody .unified-main .configured-services-header h2{margin:0}\nbody .unified-main .rules-toolbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap}\nbody .unified-main #rule-order-form{display:flex;align-items:center;gap:8px;margin:0}\nbody .unified-main #rule-order-apply{background:var(--ui-primary);border-color:var(--ui-primary);color:white}\nbody .unified-main .service-domain-search{display:flex;align-items:center;gap:8px;max-width:100%;margin:0}\nbody[data-page=services] .unified-main .panel form.service-domain-search > input[type=search]{flex:1 1 270px;width:270px;min-width:0;height:40px;margin:0}\nbody .unified-main .service-domain-search :is(button,.reset-button){flex:none;min-width:max-content;height:40px;white-space:nowrap}\nbody .unified-main .configured-services :is(th,td){padding:10px 12px}\nbody .unified-main .configured-services :is(th,td):nth-child(3){text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}\nbody .unified-main .rule-order{display:flex;align-items:center;gap:4px;font-variant-numeric:tabular-nums}\nbody .unified-main .rule-order button{padding:9px 6px;min-width:28px}\nbody .unified-main .rule-order span{min-width:16px}\nbody .unified-main .configured-services form{margin:0}\nbody[data-page=services] .unified-main .panel .configured-services .service-route-form > select{width:100%;min-width:210px;max-width:290px;height:40px;margin:0}\nbody .unified-main .configured-services .service-row-actions{display:flex;align-items:center;gap:8px;white-space:nowrap}\nbody .unified-main .configured-services .service-row-actions :is(form,.action-button){margin:0}\nbody .unified-main .configured-services .service-row-actions :is(button,.action-button){height:40px;white-space:nowrap}\n@media(max-width:520px){body .unified-main .service-domain-search:has(.reset-button){flex-wrap:wrap}}\n</style>\n<script>\n(()=>{\n const form=document.getElementById("rule-order-form");\n const body=document.querySelector(".configured-services tbody");\n const baseline=JSON.parse(form.elements.order_before.value);\n const originalRows=[...body.querySelectorAll("tr[data-rule-id]")];\n const visibleSlots=originalRows.map(row=>baseline.indexOf(row.dataset.ruleId));\n const cancel=document.getElementById("rule-order-cancel"),apply=document.getElementById("rule-order-apply");\n function update(){\n  const rows=[...body.querySelectorAll("tr[data-rule-id]")],order=[...baseline];\n  rows.forEach((row,index)=>{\n   order[visibleSlots[index]]=row.dataset.ruleId;\n   row.querySelector(".rule-order span").textContent=String(visibleSlots[index]+1);\n   row.querySelector(\'[data-rule-move="up"]\').disabled=index===0;\n   row.querySelector(\'[data-rule-move="down"]\').disabled=index===rows.length-1;\n  });\n  form.elements.order.value=JSON.stringify(order);\n  const changed=order.some((key,index)=>key!==baseline[index]);\n  cancel.disabled=apply.disabled=!changed;\n  if(changed)form.dataset.queueDirty="1";else delete form.dataset.queueDirty;\n }\n body.addEventListener("click",event=>{\n  const button=event.target.closest("[data-rule-move]");\n  if(!button)return;\n  const row=button.closest("tr");\n  if(button.dataset.ruleMove==="up"){if(row.previousElementSibling)body.insertBefore(row,row.previousElementSibling);}\n  else if(row.nextElementSibling)body.insertBefore(row.nextElementSibling,row);\n  update();\n  window.configurationDraft?.set("order",new URLSearchParams(new FormData(form)));\n });\n cancel.addEventListener("click",()=>{originalRows.forEach(row=>body.append(row));update();});\n update();\n})();\n</script>\n</html>'))

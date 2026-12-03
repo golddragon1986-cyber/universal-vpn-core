@@ -23,28 +23,46 @@ body .unified-main .routing-panel>.config-queue:not([open]){height:32px;min-heig
 body .unified-main .routing-panel form.routing-controls{margin:0;row-gap:4px}
 body .unified-main .routing-panel #configuration-message:empty{display:none}
 body .unified-main .rule-geo-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;border:1px solid var(--ui-border);border-radius:8px;padding:8px 10px;margin-bottom:12px}
-body .unified-main #rule-geo-summary{display:flex;align-items:center;flex-wrap:wrap;gap:5px;flex:1;min-width:80px;color:var(--ui-muted)}
-body .unified-main :is(.rule-geo-chip,.rule-geo-categories span){padding:3px 7px;border-radius:5px;background:var(--ui-surface-alt);overflow-wrap:anywhere}
+body .unified-main :is(#rule-geo-summary,#rule-index-summary){display:flex;align-items:center;flex-wrap:wrap;gap:5px;flex:1;min-width:80px;color:var(--ui-muted)}
+body .unified-main .rule-geo-chip{padding:3px 7px;border-radius:5px;background:var(--ui-surface-alt);overflow-wrap:anywhere}
 body .unified-main .rule-geo-chip{display:inline-flex;align-items:center;gap:3px;max-width:100%;padding-block:1px;padding-inline-end:2px}
 body .unified-main button.rule-geo-remove{display:grid;place-items:center;flex:none;width:24px;height:24px;min-height:0;padding:0;border:0;border-radius:4px;background:transparent;color:var(--ui-muted);font:500 17px/1 system-ui,sans-serif}
 body .unified-main button.rule-geo-remove:hover{background:var(--ui-button-hover);color:var(--ui-text)}
-body .unified-main .rule-geo-categories{margin:-4px 0 12px;color:var(--ui-muted);font-size:13px}
-body .unified-main :is(.rule-editor-dialog,.rule-geo-picker){box-sizing:border-box;width:min(510px,calc(100vw - 24px));max-height:85dvh;padding:18px;border:1px solid var(--ui-border);border-radius:12px;background:var(--ui-surface);color:var(--ui-text)}
-body .unified-main :is(.rule-editor-dialog,.rule-geo-picker)::backdrop{background:#0009}
+body .unified-main :is(.rule-editor-dialog,.rule-geo-picker,.rule-index-picker){box-sizing:border-box;width:min(510px,calc(100vw - 24px));max-height:85dvh;padding:18px;border:0;outline:none;border-radius:12px;background:var(--ui-surface);color:var(--ui-text);box-shadow:0 12px 35px #0006}
+body .unified-main :is(.rule-editor-dialog,.rule-geo-picker,.rule-index-picker)::backdrop{background:#0009}
 body .unified-main .rule-editor-dialog{width:min(720px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto}
 body .unified-main .rule-editor-dialog h2{margin-bottom:10px}
 body .unified-main .rule-editor-launch{margin:0 0 16px}
 body .unified-main .rule-editor-dialog form>:is(input:not([type=hidden]),textarea,select){display:block;width:100%;margin:0 0 12px}
 body .unified-main .rule-editor-actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}
 body .unified-main :is(#rule-editor-open,.rule-editor-actions button[type=submit]){background:var(--ui-primary);border-color:var(--ui-primary);color:white}
-body .unified-main .rule-geo-picker h3{margin:0 0 12px}
+body .unified-main :is(.rule-geo-picker,.rule-index-picker) h3{margin:0 0 12px}
 body .unified-main .rule-geo-options{display:grid;gap:5px;max-height:54dvh;overflow:auto}
 body .unified-main .rule-geo-choice{display:flex;align-items:center;gap:10px;margin:0;padding:7px 9px;border:1px solid var(--ui-border);border-radius:7px;cursor:pointer}
 body .unified-main .rule-geo-choice input[type=checkbox]{width:auto;margin:0;flex:none}
 body .unified-main .rule-geo-choice span{min-width:0;overflow-wrap:anywhere}
 body .unified-main .rule-geo-choice small{display:block;color:var(--ui-muted)}
 body .unified-main .rule-geo-actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:12px}
-body .unified-main #rule-geo-confirm{background:var(--ui-primary);border-color:var(--ui-primary);color:white}
+body .unified-main :is(#rule-geo-confirm,#rule-index-confirm){background:var(--ui-primary);border-color:var(--ui-primary);color:white}
+body .unified-main .rule-index-row{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:8px 10px;border:1px solid var(--ui-border);border-radius:8px;padding:8px 10px;margin-bottom:12px}
+body .unified-main .rule-index-row label{font-weight:700}
+body .unified-main #rule-index-summary{grid-column:1/-1}
+body .unified-main #rule-index-query{width:100%;min-width:0;margin:0}
+body .unified-main .rule-index-picker{width:min(650px,calc(100vw - 24px));overflow:auto}
+body .unified-main #rule-index-search{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr) auto;gap:6px;align-items:center}
+body .unified-main #rule-index-search :is(input,select){width:100%;min-width:0;margin:0}
+body .unified-main #rule-index-status:empty{display:none}
+body .unified-main #rule-index-results{display:grid;gap:6px;max-height:46dvh;overflow:auto}
+body .unified-main .rule-index-result{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 12px;align-items:center;padding:4px 8px;border:1px solid var(--ui-border);border-radius:8px}
+body .unified-main .rule-index-result .rule-geo-choice{border:0;padding:2px 0}
+body .unified-main .rule-index-result details{display:contents}
+body .unified-main .rule-index-result summary{cursor:pointer;color:var(--ui-muted)}
+body .unified-main .rule-index-result :is(pre,button){grid-column:1/-1}
+body .unified-main .geodata-category-preview{margin:0;padding:8px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:180px;overflow:auto;background:var(--ui-surface-alt);border-radius:6px}
+@media(max-width:480px){
+ body .unified-main .rule-index-row label,body .unified-main #rule-index-search select{grid-column:1/-1}
+ body .unified-main .rule-index-row,body .unified-main #rule-index-search{grid-template-columns:minmax(0,1fr) auto}
+}
 body .unified-main>.panel,body .unified-main>.routing-panel,body .unified-main #quick-dns>.panel,body .unified-main #quick-clients>.routing-panel{
  width:100%;max-width:none;box-sizing:border-box;padding:20px;margin:16px 0;
  border:1px solid var(--ui-border);border-radius:14px;background:var(--ui-surface);color:var(--ui-text);box-shadow:var(--ui-shadow);
