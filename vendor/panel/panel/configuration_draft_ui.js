@@ -64,6 +64,7 @@ document.addEventListener('submit',async event=>{
  event.preventDefault();event.stopImmediatePropagation();
  if(readOnly)return;
  const ruleSave=['service_save','service_geodata_import'].includes(data.get('action'));
+ const ruleEditor=form.closest('.rule-editor-dialog');
  const wizardDomain=Boolean(form.closest('#quick-dns'));
  const button=ruleSave||wizardDomain?event.submitter:null;
  let status;
@@ -87,7 +88,8 @@ document.addEventListener('submit',async event=>{
   if(wizardDomain){
    status.textContent='Сохранено в черновик.';
    document.dispatchEvent(new Event('wizard-domains-staged'));
-  }else location.reload();
+  }else if(ruleEditor)location.replace(ruleEditor.dataset.returnUrl);
+  else location.reload();
  }
  catch(e){
   if(status)status.textContent=window.uiText?.(e.message)||e.message;

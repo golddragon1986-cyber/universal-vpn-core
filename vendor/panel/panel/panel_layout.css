@@ -77,7 +77,6 @@ body .panel-shell > .panel-content {
 body .panel-draft-bar #configuration-apply { color: #fff; background: var(--ui-primary); border-color: var(--ui-primary); }
 #configuration-message { min-width: 0; overflow-wrap: anywhere; font-size: 13px; color: var(--ui-muted); }
 .rules-toolbar .routing-controls { margin: 0; }
-.panel-content #service-editor { scroll-margin-block-start: calc(var(--panel-header-height) + 12px); }
 .dashboard-routing { display: grid; gap: 12px; }
 [data-scenario-picker], .dashboard-routing form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin: 0; }
 .scenario-panel { padding: 16px; }

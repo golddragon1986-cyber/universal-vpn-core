@@ -1393,6 +1393,7 @@ window.uiCatalog = {
   "Сценарий": "Scenario",
   "Файлы GeoDAT": "GeoDAT files",
   "Файлы не выбраны": "No files selected",
+  "Убрать из правила": "Remove from rule",
   "Подтвердить выбор": "Confirm selection",
   "Источник недоступен": "Source unavailable",
   "Добавьте домен, IPv4-сеть или файл GeoDAT.": "Add a domain, an IPv4 network, or a GeoDAT file.",

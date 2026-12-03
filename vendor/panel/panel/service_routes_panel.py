@@ -15,7 +15,7 @@ import time
 import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
-from urllib.parse import parse_qs, quote
+from urllib.parse import parse_qs, quote, urlencode
 
 BASE = "/etc/mihomo/rules"
 DATA = os.path.join(BASE, "service-routes.json")
@@ -986,12 +986,9 @@ def render_geo_file_picker(current, available):
     sources = dict(available)
     for sid in selected:
         sources.setdefault(sid, {})
-    summary = []
     choices = []
     for sid, source in sources.items():
         name = esc(source.get("name") or sid)
-        if sid in selected:
-            summary.append(f'<span>{name}</span>')
         checked = ' checked' if sid in selected else ''
         if not source:
             kind = _ui('Источник недоступен')
@@ -1006,13 +1003,14 @@ def render_geo_file_picker(current, available):
     categories = [ref["category"] for ref in refs if ref["category"] != "*"]
     badges = ''.join(f'<span>{esc(category)}</span>' for category in categories)
     empty = _ui("Файлы не выбраны")
+    remove = _ui("Убрать из правила")
     fields = ''.join(
         f'<input type="hidden" name="geo_file" value="{esc(sid)}">' for sid in sources if sid in selected
     )
     row = (
         '<div class="rule-geo-row"><strong>GeoDAT</strong>'
-        f'<div id="rule-geo-summary" aria-live="polite" data-empty="{esc(empty)}">'
-        + (''.join(summary) if summary else esc(empty)) + '</div>'
+        f'<div id="rule-geo-summary" aria-live="polite" data-empty="{esc(empty)}" data-remove="{esc(remove)}">'
+        + esc(empty) + '</div>'
         + _ui('<button type="button" id="rule-geo-open" aria-haspopup="dialog">Выбрать</button></div>')
         + '<input type="hidden" name="geo_files_present" value="1">'
         + '<div id="rule-geo-fields">' + fields + '</div>'
@@ -1149,9 +1147,17 @@ def render_services(params, targets=None):
     geo_row, geo_dialog = render_geo_file_picker(current, domain_sources)
     editor_script = Path(__file__).with_name("rule_editor.js").read_text(encoding="utf-8")
     rule_id = esc(current.get("id") or ("name:" + current["name"] if current else ""))
+    return_params = {"tab": "services"}
+    for key in ("wizard_embed", "service_domain"):
+        if value := params.get(key, [""])[0]:
+            return_params[key] = value
+    return_url = esc("/?" + urlencode(return_params))
     editor = (
-        '<div class="panel"><details id="service-editor" class="panel-spoiler"'
-        + (' open' if current else '') + f'><summary>{title}</summary>'
+        _ui('<div class="rule-editor-launch"><button type="button" id="rule-editor-open"'
+            ' aria-haspopup="dialog">Создать правило</button></div>')
+        + f'<dialog id="service-editor" class="rule-editor-dialog" aria-labelledby="rule-editor-heading"'
+          f' data-return-url="{return_url}"'
+        + (' data-editing' if current else '') + f'><h2 id="rule-editor-heading">{title}</h2>'
         '<form method="post" id="rule-editor-form">'
         '<input type="hidden" name="action" value="service_save">'
         f'<input type="hidden" name="index" value="{edit_index if current else -1}">'
@@ -1159,9 +1165,10 @@ def render_services(params, targets=None):
         + _ui('<label for="rule-editor-name">Название правила</label>')
         + f'<input id="rule-editor-name" name="name" maxlength="100" required value="{name_value}"'
           f' placeholder="{esc(_ui("Имя, например YouTube"))}">'
+        + geo_row
         + _ui('<label for="rule-editor-domains">Домены и IPv4-сети. Разделяйте записи точкой с запятой или новой строкой.</label>')
         + '<textarea id="rule-editor-domains" name="domains" placeholder="youtube.com; googlevideo.com&#10;8.8.4.0/24">'
-        + domains_value + '</textarea>' + geo_row
+        + domains_value + '</textarea>'
         + _ui('<label for="rule-editor-target">Группа маршрутизации</label>'
               '<select id="rule-editor-target" name="target" aria-label="Маршрут правила" required>')
         + options + '</select>'
@@ -1169,9 +1176,9 @@ def render_services(params, targets=None):
               '<select id="service-dns-answer" name="dns_answer">')
         + dns_options + '</select>'
         + _ui('<p class="hint">Транзит всегда использует FakeIP для доменов.</p>'
-              '<button type="submit">Сохранить</button> '
-              '<a class="reset-button" href="/?tab=services">Сбросить</a></form>')
-        + geo_dialog + '</details></div><script>' + editor_script + '</script>\n'
+              '<div class="rule-editor-actions"><button type="button" id="rule-editor-cancel">Отмена</button>'
+              '<button type="submit">Сохранить</button></div></form></dialog>')
+        + geo_dialog + '<script>' + editor_script + '</script>\n'
     )
 
     lookup = params.get("service_domain", [""])[0].strip()
