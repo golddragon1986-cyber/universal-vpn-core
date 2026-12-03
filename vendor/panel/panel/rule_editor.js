@@ -93,6 +93,7 @@ function bindRuleEditor(root, onClose) {
     }
 
     let pressedOutside = false;
+    editor.dataset.customBackdrop = "";
     editor.addEventListener("pointerdown", event => { pressedOutside = outside(event); });
     editor.addEventListener("click", event => {
         if (pressedOutside && outside(event)) dismiss();

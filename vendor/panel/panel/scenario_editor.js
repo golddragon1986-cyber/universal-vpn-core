@@ -68,6 +68,7 @@
             event.clientY < bounds.top || event.clientY >= bounds.bottom);
     };
     let pressedOutside = false;
+    dialog.dataset.customBackdrop = "";
     dialog.addEventListener("pointerdown", event => { pressedOutside = outside(event); });
     dialog.addEventListener("click", event => {
         const dismiss = pressedOutside && outside(event);
