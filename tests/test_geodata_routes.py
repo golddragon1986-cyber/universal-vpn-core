@@ -95,6 +95,7 @@ class GeoDataRoutesTests(unittest.TestCase):
                 table_rows = re.findall(r"<tr\b.*?</tr>", page, re.S)
                 for sid in ("shipped", "preset", "scenario"):
                     row = next(row for row in table_rows if sources[sid]["name"] in row)
+                    self.assertIn('href="/?tab=scenarios&amp;edit=outside-ru" data-scenario-editor', row)
                     self.assertNotIn("geodata-action-remove", row)
                     self.assertNotIn("geodata-action-delete_file", row)
                     self.assertNotIn("geodata-route-form", row)
@@ -108,6 +109,7 @@ class GeoDataRoutesTests(unittest.TestCase):
                 manual = next(row for row in table_rows if "Manual source" in row)
                 self.assertIn("geodata-action-remove", manual)
                 self.assertIn("geodata-route-form", manual)
+                self.assertNotIn("data-scenario-editor", manual)
                 save.assert_not_called()
 
     def test_geodata_library_follows_the_applied_scenario_and_rules(self):
@@ -131,7 +133,8 @@ class GeoDataRoutesTests(unittest.TestCase):
                     patch.object(geodata_panel, "routes", return_value=[]), \
                     patch("vpn_balancers.route_labels", return_value={}):
                 configuration_draft.directory().mkdir(parents=True)
-                profiles = {"whitelist": {"geodata": {"included": ["inactive-scenario-source"]}}}
+                profiles = {"outside-ru": {"name": "Applied & active"},
+                            "whitelist": {"geodata": {"included": ["inactive-scenario-source"]}}}
                 settings.write_text(json.dumps({"quick_scenario": "outside-ru", "scenario_profiles": profiles}))
                 rules.write_text(json.dumps([{"name": "applied", "quick_scenario": "outside-ru",
                                               "geo_sources": [{"id": "applied-rule-source"}]}]))
@@ -151,6 +154,8 @@ class GeoDataRoutesTests(unittest.TestCase):
                     self.assertEqual(routing_panel.read_settings()["quick_scenario"], "whitelist")
 
         self.assertIn("applied-rule-source", page)
+        self.assertIn('aria-haspopup="dialog">Applied &amp; active</a>', page)
+        self.assertNotIn('edit=whitelist"', page)
         self.assertIn("manual-source", page)
         self.assertIn("catalog-index", page)
         self.assertNotIn("draft-rule-source", page)

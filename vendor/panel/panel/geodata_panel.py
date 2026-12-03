@@ -478,6 +478,7 @@ def render(message=""):
     from geodata_catalog import INDEX_DISABLED
     from quick_scenarios import source_route, sources_for
     from routing_panel import read_settings
+    from scenario_panel import editor_link, scenario_name
     from service_routes_panel import read_services
 
     rows = []
@@ -493,6 +494,7 @@ def render(message=""):
             service_rows = []
     active_scenario = settings.get("quick_scenario") or "custom"
     active_ids = sources_for(active_scenario, sources, service_rows, settings)
+    scenario_link = editor_link(active_scenario, scenario_name(settings, active_scenario))
     for sid, item in [("catalog-index", index_source()), *sources.items()]:
         managed = sid in managed_ids
         if managed and sid not in active_ids:
@@ -508,7 +510,7 @@ def render(message=""):
             queued = operation == "refresh"
             action = "/action" if queued else "/api/geodata"
             queue_field = '<input type="hidden" name="action" value="geodata_source_download">' if queued else ""
-            slot = "download" if queued and not item.get("file") else operation
+            slot = "download" if queued and not item.get("file") and not managed else operation
             button_class = ' class="danger"' if operation in ("delete_file", "remove") else ""
             title = f' title="{escape(blocked)}"' if blocked else ""
             disabled = " disabled" if blocked else ""
@@ -519,7 +521,7 @@ def render(message=""):
         blocked = source_in_use_message(used[sid]) if sid in used else None
         refresh_label = _ui('Скачать') if not item.get("file") else _ui('Обновить')
         actions = (f'<button class="geodata-refresh-placeholder" type="button" disabled>{_ui("Обновить")}</button>'
-                   if url and not item.get("file") else "")
+                   if url and not item.get("file") and not managed else "")
         if url:
             actions += button("refresh", refresh_label)
         if not managed and item.get("file") and url:
@@ -527,7 +529,9 @@ def render(message=""):
                               _ui('onsubmit="return confirm(\'Удалить локальную копию базы?\')" '), blocked=blocked)
         if sid == "catalog-index":
             actions += button("enable" if index_disabled else "disable", _ui("Включить" if index_disabled else "Отключить"))
-        elif not managed:
+        elif managed:
+            actions += f'<span class="geodata-scenario-link">{scenario_link}</span>'
+        else:
             actions += button("remove", _ui('Удалить'),
                               _ui('onsubmit="return confirm(\'Удалить этот источник?\')" '), blocked=blocked)
         route_form = "—"
@@ -573,6 +577,9 @@ def render(message=""):
             'body .unified-main .geodata-action-grid form{display:block;margin:0;min-width:0}'
             'body .unified-main .geodata-action-grid :is(.geodata-action-download,.geodata-action-delete_file){grid-column:2}'
             'body .unified-main .geodata-action-grid :is(.geodata-action-enable,.geodata-action-disable,.geodata-action-remove){grid-column:3}'
+            'body .unified-main .geodata-scenario-link{grid-column:2 / -1;padding-inline-start:6px;'
+            'white-space:normal;overflow-wrap:anywhere}'
+            'body .unified-main .geodata-scenario-link:only-child{grid-column:1 / -1;padding-inline-start:0}'
             'body .unified-main .geodata-action-grid button{box-sizing:border-box;width:100%;height:40px;margin:0;padding:8px 4px;'
             'font-size:13px;white-space:nowrap;text-align:center}'
             'body .unified-main .geodata-action-enable button{background:#16803c;border-color:#16803c;color:#fff;font-weight:700}'
