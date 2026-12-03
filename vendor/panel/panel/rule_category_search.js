@@ -2,6 +2,7 @@ function bindRuleCategorySearch(attachments, editorForm) {
     const dialog = document.getElementById("rule-index-picker");
     const search = document.getElementById("rule-index-search");
     const query = document.getElementById("rule-index-query");
+    const queryStatus = document.getElementById("rule-index-query-status");
     const status = document.getElementById("rule-index-status");
     const output = document.getElementById("rule-index-results");
     const searchButton = search.querySelector('button[type="submit"]');
@@ -99,22 +100,37 @@ function bindRuleCategorySearch(attachments, editorForm) {
         }
     }
 
+    function clearQueryStatus() {
+        queryStatus.hidden = true;
+        query.removeAttribute("aria-invalid");
+    }
+
     function open() {
         if (editorForm.dataset.saving === "1" || dialog.open) return;
+        const value = query.value.trim();
+        if (!value) {
+            queryStatus.hidden = false;
+            query.setAttribute("aria-invalid", "true");
+            query.focus();
+            return;
+        }
+        clearQueryStatus();
         selected = new Map([...attachments.current()].map(([value, label]) => {
             const [source, name] = JSON.parse(value);
             return [identity(source, name), [value, label]];
         }));
-        search.elements.q.value = query.value.trim();
+        search.elements.q.value = value;
         output.replaceChildren();
         status.textContent = "";
         showSelection();
         dialog.showModal();
         search.elements.q.focus();
-        if (search.elements.q.value) search.requestSubmit();
+        search.requestSubmit();
     }
 
     document.getElementById("rule-index-open").addEventListener("click", open);
+    query.addEventListener("input", clearQueryStatus);
+    editorForm.addEventListener("reset", clearQueryStatus);
     query.addEventListener("keydown", event => {
         if (event.key === "Enter" && !event.isComposing) {
             event.preventDefault();

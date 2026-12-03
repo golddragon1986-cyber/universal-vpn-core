@@ -2,6 +2,7 @@
 from collections import Counter, deque
 import html
 from pathlib import Path
+from shutil import disk_usage
 import threading
 import time
 
@@ -15,6 +16,7 @@ RESOURCES = deque(maxlen=241)
 PREVIOUS = None
 CONNECTIONS = None
 CHANNELS = ()
+SYSTEM_INFO = {}
 PERIOD = 15
 
 
@@ -45,22 +47,57 @@ def observe_connections(payload, totals):
     CHANGES.publish("dashboard")
 
 
+def local_system_info():
+    from boot_config import api
+    from panel_updater import IMAGE_VERSION_FILE, current_version
+
+    try:
+        core = api("/version").get("version")
+    except (OSError, ValueError, AttributeError):
+        core = None
+    panel = current_version(fallback=None)
+    if panel is None:
+        try:
+            panel = IMAGE_VERSION_FILE.read_text(encoding="utf-8").strip() or None
+        except (OSError, ValueError):
+            pass
+    try:
+        storage = disk_usage("/etc/mihomo")
+    except OSError:
+        storage = None
+    return {
+        "core": core,
+        "panel": panel,
+        "storage_used": storage.used if storage else None,
+        "storage_free": storage.free if storage else None,
+    }
+
+
 def collect_resources():
+    global SYSTEM_INFO
     from quick_setup import RESOURCE_FIELDS, read_number
     from router_routes import Router
 
     while True:
+        system = local_system_info()
+        point = None
         try:
             resources = Router().call("system/resource")
             if isinstance(resources, list) and len(resources) == 1:
                 resources = resources[0]
             cpu, free, total = (read_number(resources.get(RESOURCE_FIELDS[key]))
                                 for key in ("load", "memory", "memory_total"))
-            with LOCK:
-                RESOURCES.append([time.time(), cpu, max(0, total - free) if free is not None and total else None, total])
-            CHANGES.publish("dashboard")
+            point = [time.time(), cpu, max(0, total - free) if free is not None and total else None, total]
+            system.update(model=resources.get("board-name"),
+                          architecture=resources.get("architecture-name"),
+                          firmware=resources.get("version"))
         except (OSError, ValueError, RuntimeError, TypeError, AttributeError):
             pass
+        with LOCK:
+            SYSTEM_INFO = {**SYSTEM_INFO, **system}
+            if point is not None:
+                RESOURCES.append(point)
+        CHANGES.publish("dashboard")
         time.sleep(PERIOD)
 
 
@@ -106,6 +143,7 @@ def snapshot(minutes, requested, *, after=None):
             "connections": CONNECTIONS[1:] if CONNECTIONS and now - CONNECTIONS[0] <= 90 else None,
             "channels": sorted(CHANNELS),
             "subscriptions": subscriptions,
+            "system": SYSTEM_INFO,
         }
 
 

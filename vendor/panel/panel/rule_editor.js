@@ -71,8 +71,9 @@
         dialog.close();
     });
 
-    const launch = document.getElementById("rule-editor-open");
-    launch.addEventListener("click", () => editor.showModal());
+    document.addEventListener("DOMContentLoaded", () => {
+        document.getElementById("rule-editor-open").addEventListener("click", () => editor.showModal());
+    });
     document.getElementById("rule-editor-cancel").addEventListener("click", () => {
         if (form.dataset.saving !== "1") editor.close();
     });

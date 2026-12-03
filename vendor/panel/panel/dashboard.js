@@ -81,7 +81,7 @@
         });
     }
 
-    function subscriptionBytes(value) {
+    function formatBytes(value) {
         if (!Number.isFinite(value)) return "—";
         const units = ["Б", "КиБ", "МиБ", "ГиБ", "ТиБ", "ПиБ"];
         let unit = 0;
@@ -132,8 +132,8 @@
             name.title = name.textContent = subscription.name;
             const values = document.createElement("dl");
             const [expiry, expiryDate] = subscriptionExpiry(subscription.expires, now);
-            const used = subscriptionBytes(subscription.used);
-            const remaining = subscription.unlimited ? "∞" : subscriptionBytes(subscription.remaining);
+            const used = formatBytes(subscription.used);
+            const remaining = subscription.unlimited ? "∞" : formatBytes(subscription.remaining);
             for (const [label, value, title] of [
                 ["Трафик", used + " / " + remaining, "Потрачено / осталось"],
                 ["До окончания", expiry, expiryDate],
@@ -187,10 +187,20 @@
         return query;
     }
 
+    function renderSystem(system = {}) {
+        get("model").textContent = system.model || "—";
+        get("architecture").textContent = system.architecture || "—";
+        get("firmware").textContent = system.firmware || "—";
+        get("core").textContent = system.core || "—";
+        get("panel-version").textContent = system.panel || "—";
+        get("storage").textContent = formatBytes(system.storage_used) + " / " + formatBytes(system.storage_free);
+    }
+
     function show(data) {
         response = data;
         availableChannels(data.channels);
         renderSubscriptions(data.subscriptions, data.now);
+        renderSystem(data.system);
         render();
         status.textContent = !data.connections && data.traffic.length ? "Нет свежих данных от Mihomo."
             : data.traffic.length ? "" : "Накапливаем данные трафика…";

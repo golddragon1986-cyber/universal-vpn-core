@@ -62,7 +62,7 @@ def _version(value):
     return tuple(int(part) for part in value.split('.'))
 
 
-def current_version():
+def current_version(*, fallback='сборка из образа'):
     try:
         data = json.loads(VERSION_FILE.read_bytes())
         value = data.get('version', '') if isinstance(data, dict) else ''
@@ -70,7 +70,7 @@ def current_version():
             return str(value)
     except (OSError, ValueError, TypeError):
         pass
-    return 'сборка из образа'
+    return fallback
 
 
 def local_versions():

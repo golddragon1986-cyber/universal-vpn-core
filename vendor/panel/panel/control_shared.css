@@ -32,7 +32,6 @@ body .unified-main :is(.rule-editor-dialog,.rule-geo-picker,.rule-index-picker){
 body .unified-main :is(.rule-editor-dialog,.rule-geo-picker,.rule-index-picker)::backdrop{background:#0009}
 body .unified-main .rule-editor-dialog{width:min(720px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto}
 body .unified-main .rule-editor-dialog h2{margin-bottom:10px}
-body .unified-main .rule-editor-launch{margin:0 0 16px}
 body .unified-main .rule-editor-dialog form>:is(input:not([type=hidden]),textarea,select){display:block;width:100%;margin:0 0 12px}
 body .unified-main .rule-editor-actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}
 body .unified-main :is(#rule-editor-open,.rule-editor-actions button[type=submit]){background:var(--ui-primary);border-color:var(--ui-primary);color:white}
@@ -48,6 +47,7 @@ body .unified-main .rule-index-row{display:grid;grid-template-columns:auto minma
 body .unified-main .rule-index-row label{font-weight:700}
 body .unified-main #rule-index-summary{grid-column:1/-1}
 body .unified-main #rule-index-query{width:100%;min-width:0;margin:0}
+body .unified-main #rule-index-query-status{grid-column:1/-1;margin:0;color:var(--ui-danger);font-size:13px}
 body .unified-main .rule-index-picker{width:min(650px,calc(100vw - 24px));overflow:auto}
 body .unified-main #rule-index-search{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr) auto;gap:6px;align-items:center}
 body .unified-main #rule-index-search :is(input,select){width:100%;min-width:0;margin:0}
