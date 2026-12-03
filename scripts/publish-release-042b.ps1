@@ -12,6 +12,7 @@ $releaseDir = if ($ArtifactDirectory) {
 }
 $repository = 'golddragon1986-cyber/universal-vpn-core'
 $tag = 'v' + $Version
+$title = "Universal VPN Core $Version"
 $head = (git -C $root rev-parse HEAD).Trim()
 $credential = @("protocol=https`nhost=github.com`n`n" | git credential fill)
 $passwordLine = @($credential | Where-Object { $_ -like 'password=*' })
@@ -27,7 +28,7 @@ try {
 }
 if ($null -eq $release) {
     $description = [IO.File]::ReadAllText((Join-Path $releaseDir 'CHANGELOG.md'))
-    $body = @{ tag_name = $tag; target_commitish = $head; name = $Version; body = $description; draft = $true; prerelease = $false } | ConvertTo-Json -Depth 5
+    $body = @{ tag_name = $tag; target_commitish = $head; name = $title; body = $description; draft = $true; prerelease = $false } | ConvertTo-Json -Depth 5
     $release = Invoke-RestMethod -Method Post -Uri "$api/releases" -Headers $headers -ContentType 'application/json' -Body $body
     Write-Output "Created draft $tag"
 } elseif (-not $release.draft) {
@@ -53,6 +54,7 @@ foreach ($file in $assets) {
     $remote = @($checked.assets | Where-Object { $_.name -eq $file.Name })
     if ($remote.Count -ne 1 -or [int64]$remote[0].size -ne $file.Length) { throw "Final asset check failed: $($file.Name)" }
 }
-$published = Invoke-RestMethod -Method Patch -Uri "$api/releases/$($release.id)" -Headers $headers -ContentType 'application/json' -Body '{"draft":false}'
-if ($published.draft -or $published.tag_name -ne $tag) { throw 'Release publication was not confirmed' }
+$body = @{ draft = $false; name = $title } | ConvertTo-Json -Compress
+$published = Invoke-RestMethod -Method Patch -Uri "$api/releases/$($release.id)" -Headers $headers -ContentType 'application/json' -Body $body
+if ($published.draft -or $published.tag_name -ne $tag -or $published.name -ne $title) { throw 'Release publication was not confirmed' }
 Write-Output "Published $($published.html_url) with $($assets.Count) assets"
