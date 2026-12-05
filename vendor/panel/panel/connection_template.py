@@ -1,4 +1,4 @@
-"""A reusable HTTP 204 check and its runner for the Templates page."""
+"""A reusable HTTP connection check and its runner for the Templates page."""
 
 from dataclasses import asdict, dataclass
 from http.client import HTTPException
@@ -50,7 +50,7 @@ def run_cycle(parameters, probe, stopped):
         if stopped():
             return None
         try:
-            delay = probe(parameters.channel, url=parameters.address, expected=204, channel_only=True)
+            delay = probe(parameters.channel, url=parameters.address, expected="200/204", channel_only=True)
         except (OSError, ValueError, HTTPException):
             continue
         if type(delay) is int and delay > 0:

@@ -32,7 +32,7 @@
                 <label>Интервал, с <input name="interval" type="number" min="1" step="1" required></label>
                 <label>Повторов после сбоя <input name="retries" type="number" min="0" step="1" required></label>
             </div>
-            <p class="hint">Шаблон возвращает время до HTTP 204 в миллисекундах или −1, если все попытки завершились неудачей. Интервал отсчитывается после завершения цикла.</p>
+            <p class="hint">Ответ HTTP 200 или 204 даёт время в миллисекундах. Если все попытки завершились неудачей, результат — −1. Интервал отсчитывается после завершения цикла.</p>
             <div class="connection-template-footer">
                 <button class="action-button" type="submit">Запустить проверку</button>
                 <button class="action-button" type="button" data-stop disabled>Остановить</button>

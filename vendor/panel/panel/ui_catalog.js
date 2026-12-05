@@ -1702,7 +1702,7 @@ window.uiCatalog = {
   "Выберите канал": "Select a channel",
   "Интервал, с": "Interval, s",
   "Повторов после сбоя": "Retries after failure",
-  "Шаблон возвращает время до HTTP 204 в миллисекундах или −1, если все попытки завершились неудачей. Интервал отсчитывается после завершения цикла.": "The template returns the time to HTTP 204 in milliseconds or −1 if all attempts fail. The interval starts after the cycle ends.",
+  "Ответ HTTP 200 или 204 даёт время в миллисекундах. Если все попытки завершились неудачей, результат — −1. Интервал отсчитывается после завершения цикла.": "An HTTP 200 or 204 response returns the time in milliseconds. If all attempts fail, the result is −1. The interval starts after the cycle ends.",
   "Запустить проверку": "Start check",
   "Остановить": "Stop",
   "Останавливается…": "Stopping…",

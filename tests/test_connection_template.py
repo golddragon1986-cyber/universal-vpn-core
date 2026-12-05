@@ -16,7 +16,7 @@ class ConnectionTemplateTest(unittest.TestCase):
     def test_finishes_on_first_success(self):
         probe = Mock(side_effect=[TimeoutError(), 28, AssertionError("unexpected retry")])
         self.assertEqual(run_cycle(self.settings, probe, lambda: False), 28)
-        expected = call("vpn-a", url=self.settings.address, expected=204, channel_only=True)
+        expected = call("vpn-a", url=self.settings.address, expected="200/204", channel_only=True)
         self.assertEqual(probe.call_args_list, [expected, expected])
 
     def test_returns_minus_one_after_initial_attempt_and_retries(self):
@@ -54,6 +54,6 @@ class ConnectionTemplateTest(unittest.TestCase):
             settings = Parameters(self.settings.address, "vpn-a", 60, 0)
             with self.subTest(alive=alive), patch("manage_ru_blocked.urlopen", side_effect=responses) as http:
                 self.assertEqual(run_cycle(settings, check_proxy_delay, lambda: False), expected)
-                self.assertIn("expected=204", http.call_args_list[0].args[0])
+                self.assertIn("expected=200%2F204", http.call_args_list[0].args[0])
                 self.assertIn("%23uvpnc-connection-check", http.call_args_list[0].args[0])
                 self.assertTrue(http.call_args_list[1].args[0].endswith("/proxies/CHANNEL-vpn-a"))
