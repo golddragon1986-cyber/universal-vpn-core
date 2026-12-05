@@ -28,6 +28,7 @@ EXTRA = {"rules/panel-managed-template.yaml", "rules/ru-blocked-domain.txt", "ru
 EXTRA.add('rules/transparent-tcp.json')
 EXTRA.add('rules/local-domain-dns.json')
 EXTRA.add('rules/dns-settings.json')
+EXTRA.add('rules/connection-template.json')
 EXTRA.add('rules/client-settings.json')
 EXTRA.add('rules/vpn-traffic-totals.json')
 EXTRA.add('rules/geodata/sources.json')

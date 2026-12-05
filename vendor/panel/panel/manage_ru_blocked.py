@@ -1,6 +1,7 @@
 from ui_i18n import text as _ui, message as _ui_message
 from durable_io import replace as durable_replace, sync_dir
 from pathlib import Path
+from dataclasses import asdict
 from configuration_draft import state_path
 from quick_scenarios import service_rows
 #!/usr/bin/env python3
@@ -378,7 +379,7 @@ def get_active_proxy_nodes():
         return []
 
 
-def check_proxy_delay(name, *, url=DELAY_TEST_URL, expected=None, channel_only=False):
+def check_proxy_delay(name, *, url=DELAY_TEST_URL, timeout_ms=5000, expected=None, channel_only=False):
     if channel_only or name in get_proxy_nodes():
         proxy_path = "/proxies/" + quote("CHANNEL-" + name, safe="")
         probe_path = proxy_path + "/delay?"
@@ -392,10 +393,10 @@ def check_proxy_delay(name, *, url=DELAY_TEST_URL, expected=None, channel_only=F
         # Mihomo keys probe history by the full URL. A fragment keeps this
         # sample apart from regular health checks without changing the request.
         url += "#uvpnc-connection-check"
-    parameters = {"url": url, "timeout": 5000}
+    parameters = {"url": url, "timeout": timeout_ms}
     if expected is not None:
         parameters["expected"] = expected
-    with urlopen(MIHOMO_API + probe_path + urlencode(parameters), timeout=7) as response:
+    with urlopen(MIHOMO_API + probe_path + urlencode(parameters), timeout=timeout_ms / 1000 + 2) as response:
         result = json.loads(response.read().decode("utf-8"))
 
     delay = result.get("delay") if isinstance(result, dict) else None
@@ -760,7 +761,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_request(self, code="-", size="-"):
         if (str(code) == "200" and self.command == "GET"
-                and self.path.partition("?")[0] in {"/api/actions/status", "/api/connection-template"}):
+                and self.path.partition("?")[0] == "/api/actions/status"):
             return
         super().log_request(code, size)
 
@@ -863,8 +864,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(VPN_HEALTH.snapshot())
             return
         if path == "/api/connection-template":
-            from connection_template import CHECK
-            self.send_json(CHECK.snapshot())
+            from connection_template import read_options
+            try:
+                self.send_json(asdict(read_options()))
+            except (OSError, ValueError):
+                self.send_json({"message": "Не удалось прочитать параметры шаблона."}, 503)
             return
         if path == "/api/quick-setup/scenario":
             from quick_setup import confirmed_scenario
@@ -1009,8 +1013,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         task_tab = params.get("tab", [""])[0]
         if task_tab in {"templates", "jobs"}:
-            from connection_template import render
-            self.send_html(decorate_page(render(get_proxy_nodes(), DELAY_TEST_URL), "templates"))
+            from connection_template import SAVED_MESSAGE, render
+            message = params.get("msg", [""])[0]
+            self.send_html(decorate_page(render(message, error=message != SAVED_MESSAGE), "templates"))
             return
         if task_tab == "scheduler":
             page = _ui('<!doctype html><html lang="ru"><head><meta charset="utf-8">'
@@ -1352,24 +1357,21 @@ class Handler(BaseHTTPRequestHandler):
         from ui_i18n import select_language
         select_language('ui_language=ru')
         if self.path.partition("?")[0] == "/api/connection-template":
-            from connection_template import CHECK, Parameters
+            from connection_template import SAVED_MESSAGE, save_options
             try:
                 length = int(self.headers.get("Content-Length", "0"))
-                if self.headers.get_content_type() != "application/json" or not 0 < length <= 4096:
+                if self.headers.get_content_type() != "application/x-www-form-urlencoded" or not 0 < length <= 4096:
                     self.close_connection = True
-                    raise ValueError("Некорректный запрос проверки соединения.")
-                request = json.loads(self.rfile.read(length))
-                if not isinstance(request, dict) or request.get("action") not in ("start", "stop"):
-                    raise ValueError("Некорректный запрос проверки соединения.")
-                state = (CHECK.stop() if request["action"] == "stop" else
-                         CHECK.start(Parameters.parse(request, get_proxy_nodes()), check_proxy_delay))
-                self.send_json(state)
-            except (UnicodeError, json.JSONDecodeError):
-                self.send_json({"message": "Некорректный запрос проверки соединения."}, 400)
+                    self.send_json({"message": "Некорректные параметры шаблона."}, 400)
+                    return
+                form = parse_qs(self.rfile.read(length).decode("utf-8"), max_num_fields=2)
+                save_options({key: values[0] for key, values in form.items()})
+                message = SAVED_MESSAGE
             except ValueError as error:
-                self.send_json({"message": str(error)}, 400)
-            except RuntimeError as error:
-                self.send_json({"message": str(error)}, 409)
+                message = str(error)
+            except OSError:
+                message = "Не удалось сохранить параметры шаблона."
+            self.redirect_message(message, "templates")
             return
         if self.path.partition("?")[0] == "/api/scenarios/geodata/check":
             from http.client import HTTPException

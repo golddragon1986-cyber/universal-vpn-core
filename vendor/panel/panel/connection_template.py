@@ -1,124 +1,113 @@
-"""A reusable HTTP connection check and its runner for the Templates page."""
+"""One connection check for a task, with operator-configurable defaults."""
 
 from dataclasses import asdict, dataclass
-from http.client import HTTPException
 from html import escape
+from http.client import HTTPException
 import json
 from pathlib import Path
-from threading import TIMEOUT_MAX, Event, Lock, Thread
+from threading import Lock
 from urllib.parse import urlsplit
+from weakref import WeakValueDictionary
+
+from durable_io import write
+
+
+SETTINGS = Path('/etc/mihomo/rules/connection-template.json')
+SAVED_MESSAGE = 'Параметры шаблона сохранены.'
+# Mihomo parses the delay endpoint's timeout as signed 16-bit milliseconds.
+MAX_TIMEOUT_SECONDS = 32
+_PROBE_LOCKS = WeakValueDictionary()
+_LOCKS_GUARD = Lock()
 
 
 @dataclass(frozen=True)
-class Parameters:
-    address: str
-    channel: str
-    interval: int = 60
+class Options:
+    timeout_seconds: int = 5
     retries: int = 4
 
     @classmethod
-    def parse(cls, values, channels):
-        address = values.get("address", "")
-        if not isinstance(address, str):
-            raise ValueError("Укажите HTTP- или HTTPS-адрес для проверки.")
-        address = address.strip()
-        try:
-            url = urlsplit(address)
-            if (url.scheme not in {"http", "https"} or not url.hostname
-                    or url.username is not None or url.fragment
-                    or any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in address)
-                    or (url.port is not None and not 1 <= url.port <= 65535)):
-                raise ValueError
-        except ValueError:
-            raise ValueError("Укажите HTTP- или HTTPS-адрес для проверки.") from None
-
-        channel = values.get("channel")
-        if not isinstance(channel, str) or channel not in channels:
-            raise ValueError("Выберите доступный канал VPN.")
-        interval = values.get("interval")
-        retries = values.get("retries")
-        if type(interval) is not int or not 1 <= interval < TIMEOUT_MAX:
-            raise ValueError("Интервал должен быть положительным целым числом секунд.")
-        if type(retries) is not int or retries < 0:
-            raise ValueError("Количество повторов должно быть целым числом от нуля.")
-        return cls(address, channel, interval, retries)
+    def parse(cls, values):
+        timeout = _unsigned_int(values.get('timeout_seconds'))
+        retries = _unsigned_int(values.get('retries'))
+        if timeout is None or not 1 <= timeout <= MAX_TIMEOUT_SECONDS:
+            raise ValueError(f'Укажите таймаут попытки от 1 до {MAX_TIMEOUT_SECONDS} секунд.')
+        if retries is None or retries < 0:
+            raise ValueError('Количество повторов должно быть целым числом от нуля.')
+        return cls(timeout, retries)
 
 
-def run_cycle(parameters, probe, stopped):
-    """Return the first positive delay, or -1 after the initial attempt and all retries."""
-    for _ in range(parameters.retries + 1):
-        if stopped():
-            return None
-        try:
-            delay = probe(parameters.channel, url=parameters.address, expected="200/204", channel_only=True)
-        except (OSError, ValueError, HTTPException):
-            continue
-        if type(delay) is int and delay > 0:
-            return delay
-    return -1
+def _unsigned_int(value):
+    if isinstance(value, str) and value.isascii() and value.isdecimal():
+        return int(value)
+    return value if type(value) is int else None
 
 
-class ConnectionCheck:
-    def __init__(self):
-        self.lock = Lock()
-        self.parameters = None
-        self.result = None
-        self.cancel = None
-
-    def snapshot(self):
-        with self.lock:
-            return {
-                "running": self.cancel is not None,
-                "stopping": self.cancel is not None and self.cancel.is_set(),
-                "parameters": asdict(self.parameters) if self.parameters else None,
-                "result": self.result,
-            }
-
-    def start(self, parameters, probe):
-        with self.lock:
-            if self.cancel is not None:
-                raise RuntimeError("Проверка уже запущена.")
-            cancel = Event()
-            worker = Thread(target=self._run, args=(parameters, probe, cancel),
-                            name="connection-template", daemon=True)
-            worker.start()
-            self.cancel = cancel
-            self.parameters = parameters
-            self.result = None
-        return self.snapshot()
-
-    def stop(self):
-        with self.lock:
-            if self.cancel is not None:
-                self.cancel.set()
-        return self.snapshot()
-
-    def _run(self, parameters, probe, cancel):
-        try:
-            while not cancel.is_set():
-                result = run_cycle(parameters, probe, cancel.is_set)
-                with self.lock:
-                    if cancel.is_set():
-                        break
-                    self.result = result
-                if cancel.wait(parameters.interval):
-                    break
-        finally:
-            with self.lock:
-                self.cancel = None
+def read_options():
+    try:
+        values = json.loads(SETTINGS.read_bytes())
+    except FileNotFoundError:
+        return Options()
+    if not isinstance(values, dict):
+        raise ValueError('Некорректные параметры шаблона.')
+    return Options.parse(values)
 
 
-CHECK = ConnectionCheck()
+def save_options(values):
+    options = Options.parse(values)
+    write(SETTINGS, json.dumps(asdict(options)).encode() + b'\n')
 
 
-def render(channels, default_address):
-    from ui_i18n import asset
+def _is_http_address(address):
+    if not isinstance(address, str) or any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in address):
+        return False
+    try:
+        url = urlsplit(address)
+        return (url.scheme in {'http', 'https'} and bool(url.hostname) and url.username is None
+                and '#' not in address and (url.port is None or 1 <= url.port <= 65535))
+    except ValueError:
+        return False
 
-    state = CHECK.snapshot()
-    defaults = asdict(Parameters(default_address, ""))
-    options = "".join(f'<option value="{escape(name, quote=True)}">{escape(name)}</option>'
-                      for name in sorted(set(channels), key=str.casefold))
-    data = json.dumps({"state": state, "defaults": defaults}).replace("<", "\\u003c")
+
+def run(address, channel, *, probe):
+    """Use task inputs once and return the first success or the final failure."""
+    failure = {'success': False, 'time_ms': -1}
+    if not _is_http_address(address) or not isinstance(channel, str) or not channel.strip():
+        return failure
+    try:
+        options = read_options()
+    except (OSError, ValueError):
+        return failure
+
+    # Mihomo records the last result for each channel and URL. Keep another
+    # invocation from replacing that entry while its outcome is being read.
+    with _LOCKS_GUARD:
+        guard = _PROBE_LOCKS.setdefault((channel, address), Lock())
+    with guard:
+        for _ in range(options.retries + 1):
+            try:
+                delay = probe(channel, url=address, timeout_ms=options.timeout_seconds * 1000,
+                              expected='200/204', channel_only=True)
+            except (OSError, ValueError, HTTPException):
+                continue
+            if type(delay) is int and delay > 0:
+                return {'success': True, 'time_ms': delay}
+    return failure
+
+
+def render(message='', *, error=False):
+    from ui_i18n import asset, text
+
+    try:
+        options = read_options()
+    except (OSError, ValueError):
+        options = Options()
+        message, error = 'Не удалось прочитать параметры шаблона.', True
+    feedback = ''
+    if message:
+        role = 'alert' if error else 'status'
+        feedback = f'<p class="hint" role="{role}">{escape(text(message))}</p>'
     return (asset(Path(__file__).with_suffix('.html'))
-            .replace("<!-- CONNECTION_TEMPLATE_CHANNELS -->", options)
-            .replace("<!-- CONNECTION_TEMPLATE_STATE -->", data))
+            .replace('{{timeout_seconds}}', str(options.timeout_seconds))
+            .replace('{{max_timeout_seconds}}', str(MAX_TIMEOUT_SECONDS))
+            .replace('{{retries}}', str(options.retries))
+            .replace('<!-- CONNECTION_TEMPLATE_FEEDBACK -->', feedback))
