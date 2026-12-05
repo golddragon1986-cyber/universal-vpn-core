@@ -186,6 +186,7 @@ class ActionQueue:
    transactional=action not in RUNTIME_ACTIONS and action!="geodata_source_download"
    subscription_refresh=(action=="subscription_refresh"
                          or payload.get("subscription_automation",{}).get("operation")=="refresh")
+   task_scenario=action=="task_switch_scenario" and payload.get("task_switch_scenario") is True
    def begin_recovery():
     nonlocal recovery_started
     if not self.recovery or recovery_started:return
@@ -193,7 +194,7 @@ class ActionQueue:
     start=time.monotonic()
     self.recovery.begin(row["id"],payload)
     recovery_times.append(f"снимок для отката {time.monotonic()-start:.2f} с")
-   if transactional and not subscription_refresh:begin_recovery()
+   if transactional and not (subscription_refresh or task_scenario):begin_recovery()
    if self.describe:
     try:subject,change=self.describe(payload)
     except Exception:subject=row["label"];change="Применение настроек"
@@ -207,7 +208,9 @@ class ActionQueue:
    if subscription_refresh:
     payload["_progress"]=report
     payload["_before_subscription_apply"]=begin_recovery
-   if parse_qs(payload.get("body","")).get("action",[""])[0] in {"quick_scenario","service_refresh_geodata","service_update_source","geodata_source_download","route_apply","configuration_apply","panel_update_install",*RUNTIME_ACTIONS}:
+   if task_scenario:
+    payload["_before_task_scenario_apply"]=begin_recovery
+   if action in {"quick_scenario","task_switch_scenario","service_refresh_geodata","service_update_source","geodata_source_download","route_apply","configuration_apply","panel_update_install",*RUNTIME_ACTIONS}:
     payload["_job_id"]=row["id"]
     payload["_progress"]=report
     payload["_after_commit"]=after_commit.append

@@ -1,7 +1,6 @@
 from ui_i18n import text as _ui, message as _ui_message
 from durable_io import replace as durable_replace, sync_dir
 from pathlib import Path
-from dataclasses import asdict
 from configuration_draft import state_path
 from quick_scenarios import service_rows
 #!/usr/bin/env python3
@@ -715,6 +714,11 @@ QUEUE = None
 def execute_queued_action(payload):
     data=parse_qs(payload.get("body",""))
     action=data.get("action",[""])[0]
+    if action == "task_switch_scenario" and payload.get("task_switch_scenario") is True:
+        from task_templates import apply_scenario
+        return apply_scenario(data["scenario"][0], payload["_progress"],
+                              job_id=payload["_job_id"], before_apply=payload["_before_task_scenario_apply"],
+                              after_commit=payload["_after_commit"])
     if action == "quick_scenario":
         from configuration_draft import stage
         from quick_scenarios import stage as prepare
@@ -863,13 +867,6 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/vpn-health":
             self.send_json(VPN_HEALTH.snapshot())
             return
-        if path == "/api/connection-template":
-            from connection_template import read_options
-            try:
-                self.send_json(asdict(read_options()))
-            except (OSError, ValueError):
-                self.send_json({"message": "Не удалось прочитать параметры шаблона."}, 503)
-            return
         if path == "/api/quick-setup/scenario":
             from quick_setup import confirmed_scenario
             try:
@@ -1013,9 +1010,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         task_tab = params.get("tab", [""])[0]
         if task_tab in {"templates", "jobs"}:
-            from connection_template import SAVED_MESSAGE, render
-            message = params.get("msg", [""])[0]
-            self.send_html(decorate_page(render(message, error=message != SAVED_MESSAGE), "templates"))
+            from ui_i18n import asset
+            self.send_html(decorate_page(asset(ASSETS / "task_templates.html"), "templates"))
             return
         if task_tab == "scheduler":
             page = _ui('<!doctype html><html lang="ru"><head><meta charset="utf-8">'
@@ -1356,23 +1352,6 @@ class Handler(BaseHTTPRequestHandler):
             return
         from ui_i18n import select_language
         select_language('ui_language=ru')
-        if self.path.partition("?")[0] == "/api/connection-template":
-            from connection_template import SAVED_MESSAGE, save_options
-            try:
-                length = int(self.headers.get("Content-Length", "0"))
-                if self.headers.get_content_type() != "application/x-www-form-urlencoded" or not 0 < length <= 4096:
-                    self.close_connection = True
-                    self.send_json({"message": "Некорректные параметры шаблона."}, 400)
-                    return
-                form = parse_qs(self.rfile.read(length).decode("utf-8"), max_num_fields=2)
-                save_options({key: values[0] for key, values in form.items()})
-                message = SAVED_MESSAGE
-            except ValueError as error:
-                message = str(error)
-            except OSError:
-                message = "Не удалось сохранить параметры шаблона."
-            self.redirect_message(message, "templates")
-            return
         if self.path.partition("?")[0] == "/api/scenarios/geodata/check":
             from http.client import HTTPException
             from ssl import SSLEOFError, SSLError

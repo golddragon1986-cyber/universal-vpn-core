@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Шаблоны</title>
+    <style>
+        .task-template > summary { cursor: pointer; font-weight: 700; }
+        .task-template-data { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 12px; margin: 14px 0 0; }
+        .task-template-data dt { font-weight: 700; }
+        .task-template-data dd { margin: 6px 0 0; }
+        .task-template > p { margin: 12px 0 0; }
+    </style>
+</head>
+<body>
+    <h2>Шаблоны</h2>
+    <details class="panel task-template">
+        <summary>Проверка соединения</summary>
+        <dl class="task-template-data">
+            <div>
+                <dt>Входные переменные задачи</dt>
+                <dd><code>address</code> — адрес для проверки</dd>
+                <dd><code>channel</code> — канал VPN</dd>
+            </div>
+            <div>
+                <dt>Константы задачи</dt>
+                <dd><code>timeout_seconds</code> — таймаут попытки в секундах</dd>
+                <dd><code>retries</code> — число повторов после первого сбоя</dd>
+            </div>
+            <div>
+                <dt>Выходные переменные шаблона</dt>
+                <dd><code>success</code> — признак успеха (<code>true</code> / <code>false</code>)</dd>
+                <dd><code>time_ms</code> — время в мс или <code>−1</code> при неудаче</dd>
+            </div>
+        </dl>
+        <p class="hint">HTTP 200 и 204 считаются успехом. При сбое повторы идут сразу друг за другом. Интервал между вызовами задаётся в Планировщике.</p>
+    </details>
+    <details class="panel task-template">
+        <summary>Смена активного канала</summary>
+        <p class="hint">Назначает канал основным маршрутом.</p>
+        <dl class="task-template-data">
+            <div>
+                <dt>Входные переменные задачи</dt>
+                <dd><code>channel</code> — канал VPN</dd>
+            </div>
+            <div>
+                <dt>Выходные переменные шаблона</dt>
+                <dd><code>success</code> — признак успеха (<code>true</code> / <code>false</code>)</dd>
+            </div>
+        </dl>
+    </details>
+    <details class="panel task-template">
+        <summary>Смена активного сценария</summary>
+        <p class="hint">Готовит и применяет сценарий маршрутизации через очередь панели.</p>
+        <dl class="task-template-data">
+            <div>
+                <dt>Входные переменные задачи</dt>
+                <dd><code>scenario</code> — идентификатор сценария</dd>
+            </div>
+            <div>
+                <dt>Выходные переменные шаблона</dt>
+                <dd><code>job_id</code> — номер операции в очереди</dd>
+            </div>
+        </dl>
+    </details>
+</body>
+</html>

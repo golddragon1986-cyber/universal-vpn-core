@@ -46,9 +46,14 @@ def load():
             manifest = {'files':{}, 'revision':manifest['revision']}
             save(manifest)
         elif row and row[0] == 'failed':
-            manifest.pop('applying_job',None)
-            from durable_io import write
-            write(path,json.dumps(manifest,ensure_ascii=False).encode())
+            if manifest.get('discard_on_failure'):
+                clean_providers(manifest.get('created_providers', []), provider_refs(ROOT/'rules/service-routes.json'))
+                manifest = {'files': {}, 'revision': manifest['revision']}
+                save(manifest)
+            else:
+                manifest.pop('applying_job', None)
+                from durable_io import write
+                write(path, json.dumps(manifest, ensure_ascii=False).encode())
     return manifest
 
 
@@ -239,7 +244,7 @@ def discard():
         return {'ok': True, **status()}
 
 
-def apply(report=lambda _: None, after_commit=None, job_id=None, revision=None):
+def apply(report=lambda _: None, after_commit=None, job_id=None, revision=None, *, discard_on_failure=False):
     from durable_io import write
     import route_batch
     import router_routes as rr
@@ -265,6 +270,8 @@ def apply(report=lambda _: None, after_commit=None, job_id=None, revision=None):
             normalized_dns = parse_settings({'servers':[json.dumps(dns['servers'])], 'fake_ip':['1' if dns['fake_ip'] else '0']})
         if job_id is not None:
             manifest['applying_job'] = job_id
+            if discard_on_failure:
+                manifest['discard_on_failure'] = True
             write(directory()/'manifest.json',json.dumps(manifest,ensure_ascii=False).encode())
         report('Установка настроек из общего черновика')
         for name,entry in manifest['files'].items(): write(ROOT/'rules'/name, (directory()/entry.get('file',name)).read_bytes())
