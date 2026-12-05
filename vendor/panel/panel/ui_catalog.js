@@ -1692,6 +1692,11 @@ window.uiCatalog = {
   "Нет свежих данных от Mihomo.": "Waiting for fresh data from Mihomo.",
   "Не удалось загрузить данные.": "Could not load data.",
   "Маршруты RouterOS / Внутренние": "RouterOS / internal routes",
+  "Проверка DNS": "DNS check",
+  "Планировщик": "Scheduler",
+  "Задания": "Jobs",
+  "В расписании пока нет заданий.": "The schedule is empty.",
+  "Пока нет добавленных заданий.": "No jobs have been added.",
   "Есть неприменённые изменения в предпросмотре.": "There are unapplied changes in this preview.",
   "Применено только в предпросмотре.": "Applied to the preview only.",
   "Применить в предпросмотре": "Apply in preview"

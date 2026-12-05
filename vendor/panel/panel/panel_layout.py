@@ -13,6 +13,8 @@ GROUPS = (
         ("domains", "/?tab=dns", "DNS"),
         ("routes", "/?tab=routes", "Маршруты"),
         ("clients", "/?tab=clients", "Клиенты"),
+        ("scheduler", "/?tab=scheduler", "Планировщик"),
+        ("jobs", "/?tab=jobs", "Задания"),
     )),
     ("Система", (
         ("components", "/?tab=components", "Компоненты"),
@@ -36,6 +38,8 @@ NAV_ICONS = {
     "scenarios": '<rect x="5" y="3" width="14" height="18" rx="2"/>'
                  '<path d="m8 8 1 1 2-2m2 2h3m-8 6 1 1 2-2m2 2h3"/>',
     "clients": '<circle cx="9" cy="7" r="3.5"/><path d="M3 20v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2m2-16a3.5 3.5 0 0 1 0 7m1 3a4 4 0 0 1 3 4v2"/>',
+    "scheduler": '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    "jobs": '<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 8h6m-6 4h6m-6 4h6"/>',
     "components": '<rect x="5" y="5" width="14" height="14" rx="2"/><rect x="9" y="9" width="6" height="6" rx="1"/>'
                   '<path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/>',
     "logs": '<path d="M5 8H2V5a2 2 0 0 1 4 0v12h12V5a2 2 0 0 0-2-2H4m2 14a4 4 0 0 0 4 4h8a4 4 0 0 0 4-4v-1h-4M9 8h6m-6 4h6"/>',
