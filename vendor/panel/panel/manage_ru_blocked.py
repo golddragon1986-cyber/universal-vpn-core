@@ -378,24 +378,37 @@ def get_active_proxy_nodes():
         return []
 
 
-def check_proxy_delay(name):
-    if name in get_proxy_nodes():
-        prefix="/proxies/"+quote("CHANNEL-"+name,safe="")+"/delay?"
+def check_proxy_delay(name, *, url=DELAY_TEST_URL, expected=None, channel_only=False):
+    if channel_only or name in get_proxy_nodes():
+        proxy_path = "/proxies/" + quote("CHANNEL-" + name, safe="")
+        probe_path = proxy_path + "/delay?"
     else:
         import proxy_manager
         if name not in {item['proxy']['name'] for item in proxy_manager.read()['nodes']}:
             raise ValueError("Unknown VPN connection")
-        prefix="/providers/proxies/USER-MANAGED/"+quote(name,safe="")+"/healthcheck?"
-    path = prefix + urlencode({
-        "url": DELAY_TEST_URL,
-        "timeout": 5000,
-    })
-    with urlopen(MIHOMO_API + path, timeout=7) as response:
+        proxy_path = "/providers/proxies/USER-MANAGED/" + quote(name, safe="")
+        probe_path = proxy_path + "/healthcheck?"
+    if expected is not None:
+        # Mihomo keys probe history by the full URL. A fragment keeps this
+        # sample apart from regular health checks without changing the request.
+        url += "#uvpnc-connection-check"
+    parameters = {"url": url, "timeout": 5000}
+    if expected is not None:
+        parameters["expected"] = expected
+    with urlopen(MIHOMO_API + probe_path + urlencode(parameters), timeout=7) as response:
         result = json.loads(response.read().decode("utf-8"))
 
-    delay = result.get("delay")
+    delay = result.get("delay") if isinstance(result, dict) else None
     if not isinstance(delay, (int, float)) or isinstance(delay, bool) or delay <= 0:
         raise ValueError("Invalid delay response")
+    if expected is not None:
+        with urlopen(MIHOMO_API + proxy_path, timeout=3) as response:
+            proxy = json.load(response)
+        sample = proxy.get("extra", {}).get(url, {})
+        history = sample.get("history") or []
+        # The /delay response can be positive even when the status failed.
+        if sample.get("alive") is not True or not history or history[-1].get("delay") != delay:
+            raise ValueError("Unexpected HTTP status")
     return int(delay)
 
 
@@ -747,7 +760,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_request(self, code="-", size="-"):
         if (str(code) == "200" and self.command == "GET"
-                and self.path.partition("?")[0] == "/api/actions/status"):
+                and self.path.partition("?")[0] in {"/api/actions/status", "/api/connection-template"}):
             return
         super().log_request(code, size)
 
@@ -848,6 +861,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/vpn-health":
             self.send_json(VPN_HEALTH.snapshot())
+            return
+        if path == "/api/connection-template":
+            from connection_template import CHECK
+            self.send_json(CHECK.snapshot())
             return
         if path == "/api/quick-setup/scenario":
             from quick_setup import confirmed_scenario
@@ -991,14 +1008,16 @@ class Handler(BaseHTTPRequestHandler):
             self.send_html(decorate_page(client_panel.render(params), "clients"))
             return
         task_tab = params.get("tab", [""])[0]
-        if task_tab in {"scheduler", "jobs"}:
-            title, message = (("Планировщик", "В расписании пока нет заданий.") if task_tab == "scheduler"
-                              else ("Задания", "Пока нет добавленных заданий."))
+        if task_tab in {"templates", "jobs"}:
+            from connection_template import render
+            self.send_html(decorate_page(render(get_proxy_nodes(), DELAY_TEST_URL), "templates"))
+            return
+        if task_tab == "scheduler":
             page = _ui('<!doctype html><html lang="ru"><head><meta charset="utf-8">'
                        '<meta name="viewport" content="width=device-width, initial-scale=1">'
-                       f'<title>{title}</title></head><body><section class="panel">'
-                       f'<h2>{title}</h2><p class="hint">{message}</p></section></body></html>')
-            self.send_html(decorate_page(page, task_tab))
+                       '<title>Планировщик</title></head><body><section class="panel">'
+                       '<h2>Планировщик</h2><p class="hint">В расписании пока нет заданий.</p></section></body></html>')
+            self.send_html(decorate_page(page, "scheduler"))
             return
         if params.get('tab',[''])[0]=='routes':
             import router_routes
@@ -1332,6 +1351,26 @@ class Handler(BaseHTTPRequestHandler):
             return
         from ui_i18n import select_language
         select_language('ui_language=ru')
+        if self.path.partition("?")[0] == "/api/connection-template":
+            from connection_template import CHECK, Parameters
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if self.headers.get_content_type() != "application/json" or not 0 < length <= 4096:
+                    self.close_connection = True
+                    raise ValueError("Некорректный запрос проверки соединения.")
+                request = json.loads(self.rfile.read(length))
+                if not isinstance(request, dict) or request.get("action") not in ("start", "stop"):
+                    raise ValueError("Некорректный запрос проверки соединения.")
+                state = (CHECK.stop() if request["action"] == "stop" else
+                         CHECK.start(Parameters.parse(request, get_proxy_nodes()), check_proxy_delay))
+                self.send_json(state)
+            except (UnicodeError, json.JSONDecodeError):
+                self.send_json({"message": "Некорректный запрос проверки соединения."}, 400)
+            except ValueError as error:
+                self.send_json({"message": str(error)}, 400)
+            except RuntimeError as error:
+                self.send_json({"message": str(error)}, 409)
+            return
         if self.path.partition("?")[0] == "/api/scenarios/geodata/check":
             from http.client import HTTPException
             from ssl import SSLEOFError, SSLError

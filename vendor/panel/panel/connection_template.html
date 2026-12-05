@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Шаблоны</title>
+    <style>
+        .connection-template h3 { margin: 0 0 16px; }
+        .connection-template-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+        .connection-template-fields label { display: grid; gap: 6px; min-width: 0; }
+        .connection-template-fields label:nth-child(-n+2) { grid-column: 1 / -1; }
+        .connection-template input, .connection-template select { box-sizing: border-box; width: 100%; }
+        .connection-template-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 16px; }
+        .connection-template-footer output { margin-left: auto; font-weight: 700; }
+        .connection-template-status { margin-top: 12px; }
+        @media (max-width: 480px) { .connection-template-fields { grid-template-columns: minmax(0, 1fr); } }
+    </style>
+</head>
+<body>
+    <section class="panel connection-template" aria-labelledby="connection-template-title">
+        <h2>Шаблоны</h2>
+        <h3 id="connection-template-title">Проверка соединения</h3>
+        <form id="connection-template" method="post" action="/api/connection-template">
+            <div class="connection-template-fields">
+                <label>Адрес для проверки <input name="address" type="url" required></label>
+                <label>Канал VPN
+                    <select class="panel-select" name="channel" required>
+                        <option value="" disabled selected>Выберите канал</option>
+                        <!-- CONNECTION_TEMPLATE_CHANNELS -->
+                    </select>
+                </label>
+                <label>Интервал, с <input name="interval" type="number" min="1" step="1" required></label>
+                <label>Повторов после сбоя <input name="retries" type="number" min="0" step="1" required></label>
+            </div>
+            <p class="hint">Шаблон возвращает время до HTTP 204 в миллисекундах или −1, если все попытки завершились неудачей. Интервал отсчитывается после завершения цикла.</p>
+            <div class="connection-template-footer">
+                <button class="action-button" type="submit">Запустить проверку</button>
+                <button class="action-button" type="button" data-stop disabled>Остановить</button>
+                <output aria-live="polite" data-result>—</output>
+            </div>
+            <div class="connection-template-status hint" role="status" data-status></div>
+            <div role="alert" data-error></div>
+        </form>
+    </section>
+    <script type="application/json" id="connection-template-state"><!-- CONNECTION_TEMPLATE_STATE --></script>
+    <script>
+    (() => {
+        const form = document.getElementById('connection-template');
+        const initial = JSON.parse(document.getElementById('connection-template-state').textContent);
+        const start = form.querySelector('button[type="submit"]');
+        const stop = form.querySelector('[data-stop]');
+        const result = form.querySelector('[data-result]');
+        const status = form.querySelector('[data-status]');
+        const errorOutput = form.querySelector('[data-error]');
+        let state = initial.state;
+        let saving = false;
+        let refreshing = false;
+        let revision = 0;
+
+        function setFields(parameters) {
+            for (const [field, value] of Object.entries(parameters)) form.elements[field].value = value;
+        }
+
+        function render(next) {
+            if (next.running && !state.running) setFields(next.parameters);
+            state = next;
+            for (const input of form.querySelectorAll('input, select')) input.disabled = state.running || saving;
+            start.disabled = state.running || saving || form.elements.channel.options.length < 2;
+            stop.disabled = saving || !state.running || state.stopping;
+            const value = state.result == null ? '—' : state.result < 0 ? '-1' : state.result + ' ms';
+            if (result.value !== value) result.value = value;
+            const message = state.stopping ? 'Останавливается…'
+                : state.running ? 'Проверка запущена на роутере' : 'Проверка остановлена';
+            if (status.textContent !== message) status.textContent = message;
+        }
+
+        async function action(payload) {
+            revision++;
+            saving = true;
+            render(state);
+            errorOutput.textContent = '';
+            try {
+                const response = await fetch(form.action, {
+                    method: 'POST', headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify(payload), signal: AbortSignal.timeout(10000),
+                });
+                const body = await response.json();
+                if (!response.ok) throw new Error(window.uiText(body.message));
+                render(body);
+            } catch (error) {
+                errorOutput.textContent = error.message || 'Не удалось изменить состояние проверки.';
+            } finally {
+                saving = false;
+                render(state);
+            }
+        }
+
+        form.addEventListener('submit', event => {
+            event.preventDefault();
+            const values = new FormData(form);
+            action({action: 'start', address: values.get('address'), channel: values.get('channel'),
+                interval: Number(values.get('interval')), retries: Number(values.get('retries'))});
+        });
+        stop.addEventListener('click', () => action({action: 'stop'}));
+        setFields(state.parameters || initial.defaults);
+        render(state);
+        setInterval(async () => {
+            if (document.hidden || saving || refreshing) return;
+            refreshing = true;
+            const requestedRevision = revision;
+            try {
+                const response = await fetch(form.action, {cache: 'no-store', signal: AbortSignal.timeout(5000)});
+                if (!response.ok) return;
+                const next = await response.json();
+                if (revision === requestedRevision) render(next);
+            } catch (_) {
+                // Preserve the last result during a temporary loss of the panel connection.
+            } finally {
+                refreshing = false;
+            }
+        }, 2000);
+    })();
+    </script>
+</body>
+</html>
