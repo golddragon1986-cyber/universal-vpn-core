@@ -867,6 +867,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/vpn-health":
             self.send_json(VPN_HEALTH.snapshot())
             return
+        if path == "/api/scheduler":
+            from scheduler import SCHEDULER
+            try:
+                self.send_json(SCHEDULER.snapshot())
+            except (OSError, ValueError):
+                self.send_json({'message': 'Не удалось прочитать расписание.'}, 503)
+            return
         if path == "/api/quick-setup/scenario":
             from quick_setup import confirmed_scenario
             try:
@@ -1014,11 +1021,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_html(decorate_page(asset(ASSETS / "task_templates.html"), "templates"))
             return
         if task_tab == "scheduler":
-            page = _ui('<!doctype html><html lang="ru"><head><meta charset="utf-8">'
-                       '<meta name="viewport" content="width=device-width, initial-scale=1">'
-                       '<title>Планировщик</title></head><body><section class="panel">'
-                       '<h2>Планировщик</h2><p class="hint">В расписании пока нет заданий.</p></section></body></html>')
-            self.send_html(decorate_page(page, "scheduler"))
+            from scheduler import render
+            self.send_html(decorate_page(render(get_proxy_nodes()), "scheduler"))
             return
         if params.get('tab',[''])[0]=='routes':
             import router_routes
@@ -1352,6 +1356,23 @@ class Handler(BaseHTTPRequestHandler):
             return
         from ui_i18n import select_language
         select_language('ui_language=ru')
+        if self.path.partition("?")[0] == "/api/scheduler":
+            from scheduler import SCHEDULER
+            try:
+                length = int(self.headers.get('Content-Length', '0'))
+                if self.headers.get_content_type() != 'application/json' or not 1 <= length <= 256 * 1024:
+                    self.close_connection = True
+                    raise ValueError('Некорректная операция планировщика.')
+                request = json.loads(self.rfile.read(length))
+                if not isinstance(request, dict):
+                    raise ValueError('Некорректная операция планировщика.')
+                task = SCHEDULER.change(request)
+                self.send_json({'id': task, 'snapshot': SCHEDULER.snapshot()})
+            except (ValueError, UnicodeError) as error:
+                self.send_json({'message': str(error)}, 400)
+            except OSError:
+                self.send_json({'message': 'Не удалось сохранить задачу.'}, 503)
+            return
         if self.path.partition("?")[0] == "/api/scenarios/geodata/check":
             from http.client import HTTPException
             from ssl import SSLEOFError, SSLError
@@ -1689,6 +1710,8 @@ if __name__ == "__main__":
     from action_log import describe
     from action_recovery import Recovery
     QUEUE=ActionQueue(os.path.join(BASE,"configuration-jobs.sqlite3"),execute_queued_action,describe=describe,recovery=Recovery())
+    from scheduler import SCHEDULER
+    SCHEDULER.start(QUEUE, check_proxy_delay)
     from subscription_automation import watch, watch_info
     threading.Thread(target=watch,args=(QUEUE,),name="subscription-automation",daemon=True).start()
     threading.Thread(target=watch_info,args=(QUEUE.stop,QUEUE.mutation_lock),name="subscription-metadata",daemon=True).start()

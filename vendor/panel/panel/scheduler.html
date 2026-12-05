@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Планировщик</title>
+    <style>
+        #scheduler-page header, #scheduler-editor footer { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; justify-content: space-between; }
+        #scheduler-page header h2, #scheduler-editor h3 { margin: 0; }
+        #scheduler-list, #scheduler-steps { display: grid; gap: 12px; margin: 14px 0; }
+        .scheduler-task, .scheduler-step { border: 1px solid var(--ui-border); border-radius: 8px; background: var(--ui-surface-alt); padding: 12px; min-width: 0; }
+        .scheduler-task, .scheduler-step > header { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; justify-content: space-between; }
+        .scheduler-task output { flex-basis: 100%; }
+        .scheduler-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+        .scheduler-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); gap: 8px; margin: 10px 0; }
+        .scheduler-fields label, .scheduler-step > label { display: grid; gap: 4px; min-width: 0; }
+        .scheduler-fields :is(input, select), .scheduler-step > label > select { width: 100%; box-sizing: border-box; }
+        .scheduler-condition { margin-bottom: 8px; padding: 8px; border-left: 2px solid var(--ui-border); }
+        #scheduler-editor [hidden], #scheduler-editor[hidden] { display: none; }
+        #scheduler-editor footer { justify-content: flex-start; }
+        #scheduler-error { color: var(--ui-danger); }
+    </style>
+</head>
+<body>
+    <section class="panel" id="scheduler-page">
+        <header><h2>Планировщик</h2><button class="action-button" id="scheduler-add" type="button">Создать задачу</button></header>
+        <p id="scheduler-error" role="alert"></p>
+        <div id="scheduler-list"></div>
+        <form id="scheduler-editor" hidden>
+            <h3>Составная задача</h3>
+            <div class="scheduler-fields">
+                <label>Название задачи <input name="name" required></label>
+                <label>Интервал, с <input name="interval" type="number" min="1" step="1" required></label>
+            </div>
+            <label><input name="enabled" type="checkbox"> Включить расписание</label>
+            <p class="hint">Выполнение начинается с первого шага. Подходит первое совпавшее условие. Если ни одно не подошло, выполняется переход «Иначе».</p>
+            <div id="scheduler-steps"></div>
+            <footer>
+                <button class="action-button" id="scheduler-add-step" type="button">Добавить шаг</button>
+                <button class="action-button" type="submit">Сохранить</button>
+                <button class="action-button" id="scheduler-cancel" type="button">Отмена</button>
+            </footer>
+        </form>
+    </section>
+    <script type="application/json" id="scheduler-data"><!-- SCHEDULER_DATA --></script>
+    <script><!-- SCHEDULER_SCRIPT --></script>
+</body>
+</html>

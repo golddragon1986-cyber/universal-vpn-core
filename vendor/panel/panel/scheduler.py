@@ -1,0 +1,280 @@
+"""Periodic tasks with transitions driven by each template's outputs."""
+
+from contextlib import closing
+from graphlib import CycleError, TopologicalSorter
+import json
+from operator import eq, ge, gt, le, lt, ne
+from pathlib import Path
+from threading import Event, Lock, Thread
+import time
+from uuid import uuid4
+
+from connection_template import MAX_TIMEOUT_SECONDS, _is_http_address
+from durable_io import write
+
+
+FILE = Path('/etc/mihomo/rules/scheduler-tasks.json')
+OPERATORS = {'eq': eq, 'ne': ne, 'lt': lt, 'le': le, 'gt': gt, 'ge': ge}
+TEMPLATES = {
+    'check': {
+        'name': 'Проверка соединения',
+        'inputs': {
+            'address': {'type': 'url', 'label': 'Адрес для проверки'},
+            'channel': {'type': 'channel', 'label': 'Канал VPN'},
+            'timeout_seconds': {'type': 'integer', 'label': 'Таймаут попытки, с', 'min': 1,
+                                'max': MAX_TIMEOUT_SECONDS, 'default': 5},
+            'retries': {'type': 'integer', 'label': 'Повторов после сбоя', 'min': 0, 'default': 4},
+        },
+        'outputs': {'success': 'boolean', 'time_ms': 'integer'},
+    },
+    'channel': {
+        'name': 'Смена активного канала',
+        'inputs': {'channel': {'type': 'channel', 'label': 'Канал VPN'}},
+        'outputs': {'success': 'boolean'},
+    },
+    'scenario': {
+        'name': 'Смена активного сценария',
+        'inputs': {'scenario': {'type': 'scenario', 'label': 'Сценарий'}},
+        'outputs': {'success': 'boolean', 'job_id': 'integer'},
+    },
+}
+
+
+def input_value(value, field):
+    kind = field['type']
+    if kind == 'integer':
+        if type(value) is int and value >= field['min'] and ('max' not in field or value <= field['max']):
+            return value
+    elif kind == 'url':
+        if _is_http_address(value):
+            return value
+    elif isinstance(value, str) and value.strip():
+        return value
+    raise ValueError('Укажите допустимое значение каждого входа шага.')
+
+
+def validate(raw):
+    if not isinstance(raw, dict):
+        raise ValueError('Некорректная задача.')
+    name = raw.get('name')
+    interval = raw.get('interval')
+    enabled = raw.get('enabled')
+    steps = raw.get('steps')
+    if not isinstance(name, str) or not name.strip() or type(enabled) is not bool:
+        raise ValueError('Укажите название задачи.')
+    if type(interval) is not int or not 1 <= interval < 2**53:
+        raise ValueError('Интервал должен быть положительным целым числом секунд.')
+    if not isinstance(steps, list) or not steps:
+        raise ValueError('Добавьте хотя бы один шаг.')
+
+    clean = {}
+    for step in steps:
+        if not isinstance(step, dict):
+            raise ValueError('Некорректный шаг.')
+        key = step.get('id')
+        template = step.get('template')
+        if not isinstance(key, str) or not key or key in clean or not isinstance(template, str) or template not in TEMPLATES:
+            raise ValueError('Выберите шаблон для каждого шага.')
+        spec = TEMPLATES[template]
+        inputs = step.get('inputs')
+        if not isinstance(inputs, dict):
+            raise ValueError('Заполните входы шага.')
+        inputs = {field: input_value(inputs.get(field), rules) for field, rules in spec['inputs'].items()}
+        conditions = step.get('conditions', [])
+        if not isinstance(conditions, list):
+            raise ValueError('Некорректные условия перехода.')
+        branches = []
+        for condition in conditions:
+            if not isinstance(condition, dict):
+                raise ValueError('Некорректное условие перехода.')
+            output, op, value = (condition.get(k) for k in ('output', 'op', 'value'))
+            kind = spec['outputs'].get(output) if isinstance(output, str) else None
+            if (not isinstance(op, str) or op not in OPERATORS or
+                    not ((kind == 'integer' and type(value) is int) or
+                         (kind == 'boolean' and type(value) is bool and op in {'eq', 'ne'}))):
+                raise ValueError('Выберите выход шага и подходящее условие.')
+            branches.append({'output': output, 'op': op, 'value': value, 'next': condition.get('next', '')})
+        clean[key] = {'id': key, 'template': template, 'inputs': inputs, 'conditions': branches,
+                      'next': step.get('next', '')}
+
+    graph = {}
+    for key, step in clean.items():
+        destinations = [step['next'], *(rule['next'] for rule in step['conditions'])]
+        if any(not isinstance(dest, str) or (dest and dest not in clean) for dest in destinations):
+            raise ValueError('Переход ведёт к отсутствующему шагу.')
+        graph[key] = [dest for dest in destinations if dest]
+    try:
+        TopologicalSorter(graph).prepare()
+    except CycleError:
+        raise ValueError('Переходы образуют цикл. Повтор задачи задаётся её интервалом.') from None
+    return {'name': name.strip(), 'interval': interval, 'enabled': enabled, 'steps': list(clean.values())}
+
+
+def run(task, execute):
+    steps = {step['id']: step for step in task['steps']}
+    key = task['steps'][0]['id']
+    trace = []
+    while key:
+        step = steps[key]
+        error = ''
+        try:
+            result = execute(step['template'], step['inputs'])
+        except Exception as exc:
+            result = {'success': False}
+            if step['template'] == 'check':
+                result['time_ms'] = -1
+            error = str(exc) or type(exc).__name__
+        target = step['next']
+        for condition in step['conditions']:
+            value = result.get(condition['output'])
+            compare = condition['value']
+            if type(value) is type(compare) and OPERATORS[condition['op']](value, compare):
+                target = condition['next']
+                break
+        trace.append({'step': key, 'output': result, 'next': target, 'error': error})
+        key = target
+    return trace
+
+
+class Scheduler:
+    def __init__(self):
+        self.lock = Lock()
+        self.wake = Event()
+        self.due = {}
+        self.manual = set()
+        self.latest = {}
+        self.running = None
+
+    def read(self):
+        try:
+            data = json.loads(FILE.read_bytes())
+        except FileNotFoundError:
+            return {}
+        if not isinstance(data, dict):
+            raise ValueError('Некорректное расписание.')
+        return {key: {**validate(task), 'revision': task.get('revision', 0)} for key, task in data.items()}
+
+    def change(self, request):
+        action, key = request.get('action'), request.get('id')
+        if not isinstance(action, str):
+            raise ValueError('Некорректная операция планировщика.')
+        with self.lock:
+            tasks = self.read()
+            if key is not None and (not isinstance(key, str) or key not in tasks):
+                raise ValueError('Задача не найдена.')
+            if key and action in {'save', 'delete'} and request.get('revision') != tasks[key]['revision']:
+                raise ValueError('Задача уже изменена. Откройте её заново.')
+            if action == 'save':
+                task = validate(request.get('task'))
+                task['revision'] = tasks[key]['revision'] + 1 if key else 1
+                key = key or uuid4().hex
+                tasks[key] = task
+                write(FILE, json.dumps(tasks, ensure_ascii=False).encode())
+                self.due.pop(key, None)
+            elif action == 'delete' and key:
+                if key == self.running:
+                    raise ValueError('Дождитесь завершения задачи.')
+                del tasks[key]
+                write(FILE, json.dumps(tasks, ensure_ascii=False).encode())
+                self.due.pop(key, None)
+                self.manual.discard(key)
+                self.latest.pop(key, None)
+            elif action == 'run' and key:
+                if key == self.running:
+                    raise ValueError('Задача уже выполняется.')
+                self.manual.add(key)
+            else:
+                raise ValueError('Некорректная операция планировщика.')
+        self.wake.set()
+        return key
+
+    def snapshot(self):
+        with self.lock:
+            return {'tasks': self.read(), 'running': self.running, 'manual': sorted(self.manual),
+                    'latest': dict(self.latest)}
+
+    def start(self, queue, probe):
+        Thread(target=self._loop, args=(queue, probe), name='task-scheduler', daemon=True).start()
+
+    def _loop(self, queue, probe):
+        def execute(template, inputs):
+            return execute_template(template, inputs, queue, probe)
+
+        while not queue.stop.is_set():
+            chosen = None
+            try:
+                with self.lock:
+                    tasks = self.read()
+                    now = time.monotonic()
+                    for key, task in tasks.items():
+                        if task['enabled']:
+                            self.due.setdefault(key, now + task['interval'])
+                        else:
+                            self.due.pop(key, None)
+                        if chosen is None and (key in self.manual or self.due.get(key, now + 1) <= now):
+                            chosen = key, task
+                    if chosen:
+                        self.running = chosen[0]
+                        self.manual.discard(self.running)
+                if chosen is None:
+                    self.wake.wait(1)
+                    self.wake.clear()
+                    continue
+                key, task = chosen
+                trace = run(task, execute)
+                with self.lock:
+                    self.latest[key] = {'finished': time.time(), 'steps': trace}
+                    current = self.read().get(key, task)
+                    if current['enabled']:
+                        self.due[key] = time.monotonic() + current['interval']
+                    else:
+                        self.due.pop(key, None)
+            except Exception as error:
+                print('Task scheduler:', type(error).__name__, flush=True)
+                queue.stop.wait(1)
+            finally:
+                if chosen:
+                    with self.lock:
+                        self.running = None
+
+
+def execute_template(template, inputs, queue, probe):
+    if template == 'check':
+        from connection_template import run as check
+        return check(**inputs, probe=probe)
+    if template == 'channel':
+        from task_templates import change_channel
+        with queue.mutation_lock:
+            return change_channel(inputs['channel'])
+    from task_templates import change_scenario
+    job = change_scenario(inputs['scenario'], queue=queue)['job_id']
+    while not queue.stop.is_set():
+        with closing(queue.db()) as db:
+            row = db.execute('SELECT status FROM jobs WHERE id=?', (job,)).fetchone()
+        if row is None:
+            break
+        if row['status'] in {'done', 'failed', 'cancelled'}:
+            return {'success': row['status'] == 'done', 'job_id': job}
+        queue.stop.wait(0.25)
+    return {'success': False, 'job_id': job}
+
+
+SCHEDULER = Scheduler()
+
+
+def render(channels):
+    from configuration_draft import applied
+    from routing_panel import read_settings
+    from scenario_panel import list_keys, scenario_name, selection
+    from service_routes_panel import read_services
+    from ui_i18n import asset
+
+    with applied():
+        settings = read_settings()
+        scenarios = [(key, scenario_name(settings, key))
+                     for key in list_keys(settings, read_services(), *selection(settings))]
+    data = json.dumps({'templates': TEMPLATES, 'channels': [(name, name) for name in sorted(set(channels))],
+                       'scenarios': scenarios, 'snapshot': SCHEDULER.snapshot()}).replace('<', '\\u003c')
+    return (asset(Path(__file__).with_suffix('.html'))
+            .replace('<!-- SCHEDULER_SCRIPT -->', Path(__file__).with_suffix('.js').read_text(encoding='utf-8'))
+            .replace('<!-- SCHEDULER_DATA -->', data))

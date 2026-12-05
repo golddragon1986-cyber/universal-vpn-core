@@ -1,0 +1,238 @@
+(() => {
+    const data = JSON.parse(document.getElementById('scheduler-data').textContent);
+    const translate = text => window.uiText ? window.uiText(text) : text;
+    const editor = document.getElementById('scheduler-editor');
+    const list = document.getElementById('scheduler-list');
+    const steps = document.getElementById('scheduler-steps');
+    const alert = document.getElementById('scheduler-error');
+    const endpoint = '/api/scheduler';
+    let snapshot = data.snapshot;
+    let draft;
+    let taskId;
+    let stateVersion = 0;
+    let loading = false;
+    let saving = false;
+
+    function element(tag, text = '', className = '') {
+        const node = document.createElement(tag);
+        node.className = className;
+        node.textContent = text;
+        return node;
+    }
+
+    function button(label, handler) {
+        const node = element('button', translate(label), 'action-button');
+        node.type = 'button';
+        node.addEventListener('click', handler);
+        return node;
+    }
+
+    function label(title, field) {
+        const node = element('label', translate(title));
+        node.append(field);
+        return node;
+    }
+
+    function select(options, current, onChange) {
+        const node = element('select', '', 'panel-select');
+        const selected = String(current ?? '');
+        for (const [value, name] of options) node.add(new Option(name, value));
+        if (selected && !options.some(([value]) => value === selected)) node.add(new Option(selected, selected));
+        node.value = selected;
+        node.addEventListener('change', () => onChange(node.value));
+        return node;
+    }
+
+    function field(spec, value, onInput) {
+        if (spec.type === 'channel' || spec.type === 'scenario') {
+            const choices = spec.type === 'channel' ? data.channels : data.scenarios;
+            const node = select([['', translate('Выберите значение')], ...choices], value, onInput);
+            node.required = true;
+            return node;
+        }
+        const node = element('input');
+        node.required = true;
+        node.type = spec.type === 'integer' ? 'number' : 'url';
+        if (spec.min != null) node.min = spec.min;
+        if (spec.max != null) node.max = spec.max;
+        node.value = value ?? '';
+        node.addEventListener('input', () => onInput(spec.type === 'integer' ? node.valueAsNumber : node.value));
+        return node;
+    }
+
+    function emptyStep(template) {
+        const inputs = Object.fromEntries(Object.entries(data.templates[template].inputs)
+            .map(([name, spec]) => [name, spec.default ?? '']));
+        return {id: '', template, inputs, conditions: [], next: ''};
+    }
+
+    function showEditor(id) {
+        taskId = id;
+        draft = id ? structuredClone(snapshot.tasks[id])
+            : {name: '', interval: 60, enabled: false, steps: [{...emptyStep('check'), id: 's1'}]};
+        editor.elements.name.value = draft.name;
+        editor.elements.interval.value = draft.interval;
+        editor.elements.enabled.checked = draft.enabled;
+        editor.hidden = false;
+        alert.textContent = '';
+        renderSteps();
+        editor.elements.name.focus();
+    }
+
+    function stepLabel(step, index) {
+        return `${index + 1}. ${translate(data.templates[step.template].name)}`;
+    }
+
+    function destination(step, value, onChange) {
+        const options = [['', translate('Завершить задачу')], ...draft.steps.map((item, index) =>
+            [item.id, stepLabel(item, index)]).filter(([id]) => id !== step.id)];
+        return select(options, value, onChange);
+    }
+
+    function renderCondition(step, condition, spec) {
+        const row = element('div', '', 'scheduler-condition scheduler-fields');
+        const boolean = spec.outputs[condition.output] === 'boolean';
+        const ops = [['eq', '='], ['ne', '≠'], ['lt', '<'], ['le', '≤'], ['gt', '>'], ['ge', '≥']];
+        const value = boolean
+            ? select([['true', translate('Да')], ['false', translate('Нет')]], condition.value, v => { condition.value = v === 'true'; })
+            : field({type: 'integer'}, condition.value, v => { condition.value = v; });
+        row.append(
+            label('Если', select(Object.keys(spec.outputs).map(name => [name, name]), condition.output, v => {
+                condition.output = v;
+                condition.op = 'eq';
+                condition.value = spec.outputs[v] === 'boolean' ? true : 0;
+                renderSteps();
+            })),
+            label('Сравнение', select(boolean ? ops.slice(0, 2) : ops, condition.op, v => { condition.op = v; })),
+            label('Значение', value),
+            label('Перейти к', destination(step, condition.next, v => { condition.next = v; })),
+            button('Удалить условие', () => {
+                step.conditions = step.conditions.filter(item => item !== condition);
+                renderSteps();
+            }),
+        );
+        return row;
+    }
+
+    function renderSteps() {
+        steps.replaceChildren();
+        for (const [index, step] of draft.steps.entries()) {
+            const spec = data.templates[step.template];
+            const card = element('section', '', 'scheduler-step');
+            const head = element('header');
+            const drop = button('Удалить шаг', () => {
+                draft.steps = draft.steps.filter(item => item !== step);
+                for (const item of draft.steps) {
+                    if (item.next === step.id) item.next = '';
+                    for (const condition of item.conditions) if (condition.next === step.id) condition.next = '';
+                }
+                renderSteps();
+            });
+            drop.disabled = draft.steps.length === 1;
+            head.append(element('strong', stepLabel(step, index)), drop);
+            const fields = element('div', '', 'scheduler-fields');
+            fields.append(label('Шаблон', select(Object.entries(data.templates).map(([id, value]) => [id, translate(value.name)]), step.template, id => {
+                Object.assign(step, {...emptyStep(id), id: step.id, next: step.next});
+                renderSteps();
+            })));
+            for (const [name, param] of Object.entries(spec.inputs)) {
+                fields.append(label(param.label, field(param, step.inputs[name], value => { step.inputs[name] = value; })));
+            }
+            card.append(head, fields);
+            for (const condition of step.conditions) card.append(renderCondition(step, condition, spec));
+            card.append(label('Иначе', destination(step, step.next, value => { step.next = value; })));
+            card.append(button('Добавить условие', () => {
+                const output = Object.keys(spec.outputs)[0];
+                step.conditions.push({output, op: 'eq', value: spec.outputs[output] === 'boolean' ? true : 0, next: ''});
+                renderSteps();
+            }));
+            steps.append(card);
+        }
+    }
+
+    function renderList() {
+        list.replaceChildren();
+        const tasks = Object.entries(snapshot.tasks);
+        if (!tasks.length) list.append(element('p', translate('В расписании пока нет заданий.'), 'hint'));
+        for (const [id, task] of tasks) {
+            const row = element('article', '', 'scheduler-task');
+            const status = snapshot.running === id ? 'Выполняется'
+                : snapshot.manual.includes(id) ? 'В очереди' : task.enabled ? 'Включено' : 'Отключено';
+            row.append(element('strong', task.name), element('span', `${translate(status)} · ${task.interval} ${translate('сек.')}`, 'hint'));
+            const actions = element('div', '', 'scheduler-actions');
+            const run = button('Запустить', () => request({action: 'run', id}));
+            run.disabled = snapshot.running === id || snapshot.manual.includes(id);
+            const remove = button('Удалить', () => {
+                if (window.confirm(translate('Удалить задачу?'))) request({action: 'delete', id, revision: task.revision});
+            });
+            remove.disabled = snapshot.running === id;
+            actions.append(button('Редактировать', () => showEditor(id)), run, remove);
+            row.append(actions);
+            const last = snapshot.latest[id];
+            if (last) {
+                const trace = last.steps.map(step => `${step.step} ${JSON.stringify(step.output)}${step.error ? ` (${step.error})` : ''}`).join(' → ');
+                row.append(element('output', trace, 'hint'));
+            }
+            list.append(row);
+        }
+    }
+
+    async function request(payload) {
+        if (saving) return;
+        stateVersion++;
+        saving = true;
+        alert.textContent = '';
+        try {
+            const response = await fetch(endpoint, {method: 'POST', headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify(payload)});
+            const body = await response.json();
+            if (!response.ok) throw new Error(translate(body.message));
+            snapshot = body.snapshot;
+            if (payload.action === 'save') editor.hidden = true;
+            renderList();
+        } catch (error) {
+            alert.textContent = error.message || translate('Не удалось сохранить задачу.');
+        } finally {
+            saving = false;
+        }
+    }
+
+    document.getElementById('scheduler-add').addEventListener('click', () => showEditor(null));
+    document.getElementById('scheduler-cancel').addEventListener('click', () => { editor.hidden = true; });
+    document.getElementById('scheduler-add-step').addEventListener('click', () => {
+        let index = 1;
+        while (draft.steps.some(item => item.id === `s${index}`)) index++;
+        const step = {...emptyStep('check'), id: `s${index}`};
+        const previous = draft.steps.at(-1);
+        if (previous && !previous.next) previous.next = step.id;
+        draft.steps.push(step);
+        renderSteps();
+    });
+    editor.addEventListener('submit', event => {
+        event.preventDefault();
+        draft.name = editor.elements.name.value;
+        draft.interval = editor.elements.interval.valueAsNumber;
+        draft.enabled = editor.elements.enabled.checked;
+        request({action: 'save', id: taskId, revision: draft.revision, task: draft});
+    });
+    renderList();
+    setInterval(async () => {
+        if (document.hidden || loading || saving) return;
+        loading = true;
+        const version = stateVersion;
+        try {
+            const response = await fetch(endpoint, {cache: 'no-store', signal: AbortSignal.timeout(6000)});
+            if (response.ok) {
+                const next = await response.json();
+                if (version === stateVersion && JSON.stringify(next) !== JSON.stringify(snapshot)) {
+                    snapshot = next;
+                    renderList();
+                }
+            }
+        } catch (_) {
+            // Keep the editor contents during a temporary loss of the panel.
+        } finally {
+            loading = false;
+        }
+    }, 2500);
+})();
