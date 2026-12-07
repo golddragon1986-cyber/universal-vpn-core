@@ -40,6 +40,7 @@
       grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 10px;
     }
     #quick-failover .quick-failover-fields label { display: grid; gap: 4px; min-width: 0; }
+    #quick-failover .quick-failover-name { grid-column: 1 / -1; }
     #quick-setup #quick-failover .quick-failover-fields label > :is(input, select) {
       box-sizing: border-box; width: 100%; min-width: 0; height: 40px; margin: 0;
     }
@@ -207,6 +208,9 @@
       </label>
       <fieldset id="quick-failover-settings" disabled>
         <div class="quick-failover-fields">
+          <label class="quick-failover-name">Название автопереключения
+            <input name="name" maxlength="120" type="text" value="<!--QUICK_FAILOVER_NAME-->" placeholder="Автопереключение">
+          </label>
           <label>Резервный сценарий
             <select name="reserve_scenario" required>
               <option value="" selected disabled>Выберите сценарий</option>
@@ -594,7 +598,8 @@
     const message = failoverError();
     if (message) throw new Error(message);
     return {
-      enabled: true, primary_scenario: confirmedScenario, primary_route: confirmedRoute,
+      enabled: true, name: failoverFields.name.value.trim() || "Автопереключение",
+      primary_scenario: confirmedScenario, primary_route: confirmedRoute,
       reserve_scenario: reserve_scenario.value, reserve_route: reserve_route.value,
       address: address.value, control_address: control_address.value, interval: interval.valueAsNumber,
       timeout_seconds: timeout_seconds.valueAsNumber, retries: retries.valueAsNumber

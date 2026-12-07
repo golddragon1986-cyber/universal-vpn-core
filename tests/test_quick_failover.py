@@ -1,3 +1,6 @@
+from contextlib import closing, contextmanager
+import json
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -12,7 +15,9 @@ sys.path.insert(0, str(PANEL))
 import quick_failover
 import scheduler
 import configuration_draft
+import routing_panel
 import scenario_panel
+import service_routes_panel
 from ui_i18n import text
 
 
@@ -30,6 +35,30 @@ ROUTES = [PRIMARY, RESERVE, "DIRECT"]
 
 
 class QuickFailoverTests(unittest.TestCase):
+    @contextmanager
+    def stored_panel(self, settings=SETTINGS, services=()):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            rules = root / "rules"
+            rules.mkdir()
+            settings_path = rules / configuration_draft.SCENARIO_SETTINGS
+            settings_path.write_text(json.dumps(settings), encoding="utf-8")
+            service_path = rules / configuration_draft.SCENARIO_RULES
+            service_path.write_text(json.dumps(services), encoding="utf-8")
+            instance = scheduler.Scheduler()
+            with patch.object(configuration_draft, "ROOT", root), \
+                    patch.object(routing_panel, "BASE", rules), \
+                    patch.object(routing_panel, "SETTINGS", settings_path), \
+                    patch.object(routing_panel, "available_main_routes", return_value=ROUTES), \
+                    patch.object(routing_panel, "global_info", return_value={"now": PRIMARY}), \
+                    patch.object(service_routes_panel, "BASE", rules), \
+                    patch.object(service_routes_panel, "DATA", service_path), \
+                    patch.object(scheduler, "FILE", rules / "scheduler-tasks.json"), \
+                    patch.object(scheduler, "SCHEDULER", instance), \
+                    patch.object(scheduler, "write", Path.write_bytes), \
+                    patch("durable_io.write", Path.write_bytes):
+                yield instance, rules
+
     def run_task(self, scenario, results=(), change_ok=True):
         hits = []
         health = iter(results)
@@ -74,41 +103,93 @@ class QuickFailoverTests(unittest.TestCase):
                 quick_failover.build_task(SETTINGS, ROUTES, {**OPTIONS, **change})
 
     def test_apply_registers_only_after_success_and_updates_one_existing_task(self):
-        def complete(*args, finalize=None):
-            finalize()
-            return "Применено."
+        with self.stored_panel() as (fixture, rules), \
+                patch("quick_scenarios.prepare_blocked"), patch("configuration_draft.apply") as apply, \
+                closing(sqlite3.connect(rules / "configuration-jobs.sqlite3")) as database:
+            database.execute("CREATE TABLE jobs (id INTEGER PRIMARY KEY, status TEXT)")
+            database.commit()
 
-        fixture = scheduler.Scheduler()
-        with tempfile.TemporaryDirectory() as directory, \
-                patch.object(scheduler, "FILE", Path(directory) / "tasks.json"), \
-                patch.object(scheduler, "write", side_effect=Path.write_bytes), \
-                patch.object(scheduler, "SCHEDULER", fixture), \
-                patch("routing_panel.read_settings", return_value=SETTINGS), \
-                patch("routing_panel.available_main_routes", return_value=ROUTES), \
-                patch("routing_panel.global_info", return_value={"now": PRIMARY}), \
-                patch("configuration_draft.load", return_value={"files": {}, "revision": 0}), \
-                patch("configuration_draft.apply") as apply:
+            def finish_job(job_id, status):
+                database.execute("INSERT OR REPLACE INTO jobs VALUES (?, ?)", (job_id, status))
+                database.commit()
+
+            def complete(_report, _after_commit, job_id, revision, *, finalize=None):
+                manifest = configuration_draft.load()
+                self.assertEqual(manifest["revision"], revision)
+                for name, entry in manifest["files"].items():
+                    shadow = configuration_draft.directory() / entry["file"]
+                    (rules / name).write_bytes(shadow.read_bytes())
+                finalize()
+                finish_job(job_id, "done")
+                configuration_draft.load()
+                return "Применено."
+
             fixture.initialize_vpn_health(EXTERNAL)
             apply.side_effect = ValueError("Конфигурация отклонена")
             with self.assertRaisesRegex(ValueError, "Конфигурация отклонена"):
                 quick_failover.apply_configuration(OPTIONS, lambda _: None, None, 1, 0)
             self.assertEqual(set(fixture.read()), {scheduler.VPN_HEALTH_TASK_ID})
+            finish_job(1, "failed")
+            self.assertFalse(configuration_draft.status()["pending"])
+            self.assertNotIn("scenario_profiles", routing_panel.read_settings())
 
             apply.side_effect = complete
-            for interval in (120, 60, 60):
-                quick_failover.apply_configuration({**OPTIONS, "interval": interval}, lambda _: None, None, 2, 0)
+            for job_id, interval in enumerate((120, 60, 60), 2):
+                current = routing_panel.read_settings()["quick_scenario"]
+                revision = configuration_draft.status()["revision"]
+                options = {**OPTIONS, "primary_scenario": current, "interval": interval}
+                quick_failover.apply_configuration(options, lambda _: None, None, job_id, revision)
             tasks = fixture.read()
             key = scheduler.QUICK_SETUP_FAILOVER_TASK_ID
             self.assertEqual(set(tasks), {key, scheduler.VPN_HEALTH_TASK_ID})
             self.assertEqual(tasks[key]["interval"], 60)
             self.assertEqual(tasks[key]["revision"], 2)
-            self.assertEqual(fixture.snapshot()["scenario_pair"],
-                             {"primary": "blocked", "reserve": "whitelist", "enabled": True})
+            pair = quick_failover.scenario_pair(tasks[key], task_id=key)
+            self.assertTrue(pair.owned)
+            self.assertEqual(tasks[key]["failover_sources"], {"primary": "blocked", "reserve": "whitelist"})
+            current = routing_panel.read_settings()
+            self.assertEqual(current["quick_scenario"], pair.primary)
+            self.assertEqual(set(current["scenario_profiles"]), {pair.primary, pair.reserve})
 
             apply.side_effect = None
             apply.return_value = "Применено."
-            quick_failover.apply_configuration({"enabled": False}, lambda _: None, None, 3, 0)
+            quick_failover.apply_configuration({"enabled": False}, lambda _: None, None, 5,
+                                               configuration_draft.status()["revision"])
             self.assertEqual(fixture.read(), tasks)
+
+    def test_named_groups_get_independent_copies_and_preserve_pending_draft(self):
+        source = {"name": "Office original", "fallback": "DIRECT"}
+        settings = {**SETTINGS, "scenario_profiles": {"blocked": source}}
+        rule = {"id": "source-rule", "name": "Office rule", "quick_scenario": "blocked",
+                "target": "DIRECT", "domains": ["example.test"], "scenario_custom": True}
+        with self.stored_panel(settings, [rule]) as (fixture, _):
+            configuration_draft.stage("action=routing_save", lambda _: routing_panel.write_settings(
+                {**routing_panel.read_settings(), "main_proxy": RESERVE}))
+            for name in ("Office switching", "Lab switching"):
+                quick_failover.save_group("", {**OPTIONS, "name": name})
+
+            groups = fixture.snapshot()["scenario_pairs"]
+            self.assertEqual({pair["name"] for pair in groups}, {"Office switching", "Lab switching"})
+            self.assertEqual(len(fixture.read()), 2)
+            self.assertTrue(all(pair["owned"] for pair in groups))
+            primary_copies = {pair["primary"] for pair in groups}
+            copies = primary_copies | {pair["reserve"] for pair in groups}
+            self.assertEqual(len(copies), 4)
+            active = routing_panel.read_settings()
+            self.assertEqual(active["quick_scenario"], "blocked")
+            self.assertEqual(active["main_proxy"], PRIMARY)
+            self.assertEqual(active["scenario_profiles"]["blocked"], source)
+            self.assertEqual(set(active["scenario_profiles"]), {"blocked", *copies})
+            for key in primary_copies:
+                self.assertEqual(active["scenario_profiles"][key], {**source, "base": "blocked"})
+            saved_rules = service_routes_panel.read_services(normalize=False)
+            self.assertEqual(saved_rules[0], rule)
+            self.assertEqual({item["quick_scenario"] for item in saved_rules[1:]}, primary_copies)
+            self.assertEqual(len({item["id"] for item in saved_rules}), 3)
+            self.assertTrue(configuration_draft.status()["pending"])
+            with configuration_draft.preview():
+                self.assertEqual(routing_panel.read_settings()["main_proxy"], RESERVE)
+                self.assertEqual(set(routing_panel.read_settings()["scenario_profiles"]), {"blocked", *copies})
 
     def test_apply_requires_current_revision_even_without_other_configuration_changes(self):
         finalize = Mock()
@@ -129,7 +210,7 @@ class QuickFailoverTests(unittest.TestCase):
             scheduler.execute_template("channel", {"route": RESERVE}, queue, None)
             change.assert_called_once_with(RESERVE)
 
-    def test_scenario_list_and_picker_share_the_saved_pair_and_keep_scenario_ids(self):
+    def test_scenario_list_keeps_legacy_scenarios_as_ordinary_choices(self):
         task = quick_failover.build_task(SETTINGS, ROUTES, OPTIONS)
         key = scheduler.QUICK_SETUP_FAILOVER_TASK_ID
         with patch.object(scheduler.SCHEDULER, "read", return_value={key: task}), \
@@ -139,30 +220,39 @@ class QuickFailoverTests(unittest.TestCase):
             page = scenario_panel.render_list(SETTINGS, [], str)
             picker = scenario_panel.render_picker()
 
-        self.assertIn(f'href="/?tab=scheduler&amp;edit={key}"', page)
-        grouped = page.split('scope="rowgroup">', 1)[1].split('</tbody>', 1)[0]
-        self.assertLess(grouped.index('edit=blocked'), grouped.index('edit=whitelist'))
-        self.assertIn(text("Основной сценарий"), grouped)
-        self.assertIn(text("Резервный сценарий"), grouped)
-        self.assertIn(f'class="scenario-active">{text("Активен")}', grouped)
-        options = picker.split(f'<optgroup label="{text("Автопереключение")}">', 1)[1].split('</optgroup>', 1)[0]
-        self.assertIn('value="blocked" selected', options)
-        self.assertIn('value="whitelist" class="current-route"', options)
+        self.assertIn(f'href="/?tab=scenarios&amp;edit=failover-{key}"', page)
+        self.assertNotIn('href="/?tab=scheduler', page)
+        grouped = page.split(f'id="scenario-pair-{key}"', 1)[1].split('</tbody>', 1)[0]
+        self.assertIn("создать копии сценариев", grouped)
+        self.assertNotIn('edit=blocked', grouped)
+        self.assertNotIn('edit=whitelist', grouped)
+        self.assertEqual(page.count('edit=blocked'), 1)
+        self.assertEqual(page.count('edit=whitelist'), 1)
+        self.assertNotIn('<optgroup', picker)
+        self.assertIn('value="blocked" selected', picker)
+        self.assertIn('value="whitelist" class="current-route"', picker)
         self.assertNotIn(f'value="{key}"', picker)
 
-    def test_pair_disappears_when_task_or_counterpart_is_missing_and_labels_disabled_tasks(self):
+    def test_scenario_picker_labels_owned_copies_and_preserves_their_ids(self):
+        pair = SimpleNamespace(primary="scenario-7", reserve="scenario-8", owned=True, name="Office & lab")
+        choices = [("blocked", "Original"), ("scenario-7", "Primary copy"), ("scenario-8", "Reserve copy")]
+        options = scenario_panel.render_scenario_options(choices, (pair,), active="scenario-8", selected="scenario-7")
+        ordinary, group = options.split('<optgroup label="Office &amp; lab">', 1)
+        self.assertIn('value="blocked"', ordinary)
+        self.assertNotIn('value="scenario-7"', ordinary)
+        self.assertIn('value="scenario-7" selected', group)
+        self.assertIn('value="scenario-8" class="current-route"', group)
+        self.assertNotIn('<optgroup', scenario_panel.render_scenario_options(choices[:2], (pair,)))
+
+    def test_pairs_omit_missing_or_incomplete_tasks_and_include_disabled_tasks(self):
         task = quick_failover.build_task(SETTINGS, ROUTES, OPTIONS)
         key = scheduler.QUICK_SETUP_FAILOVER_TASK_ID
-        choices = [("blocked", "Main"), ("whitelist", "Backup")]
         with patch.object(scheduler.SCHEDULER, "read", return_value={key: {**task, "enabled": False}}):
-            pair = quick_failover.configured_scenario_pair()
+            pair, = quick_failover.configured_scenario_pairs()
         self.assertFalse(pair.enabled)
-        self.assertIn(f'<optgroup label="{text("Автопереключение отключено")}">',
-                      scenario_panel.render_scenario_options(choices, pair))
-        self.assertNotIn('<optgroup', scenario_panel.render_scenario_options(choices[:1], pair))
 
         with patch.object(scheduler.SCHEDULER, "read", return_value={}):
-            self.assertIsNone(quick_failover.configured_scenario_pair())
+            self.assertFalse(quick_failover.configured_scenario_pairs())
         task["steps"][0]["conditions"].pop()
         with patch.object(scheduler.SCHEDULER, "read", return_value={key: task}):
-            self.assertIsNone(quick_failover.configured_scenario_pair())
+            self.assertFalse(quick_failover.configured_scenario_pairs())

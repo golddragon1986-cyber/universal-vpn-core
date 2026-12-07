@@ -1557,6 +1557,24 @@ class Handler(BaseHTTPRequestHandler):
             if action in ("dns_flush","core_restart"):
                 from runtime_actions import execute
                 self.redirect_message(execute(action,getattr(self,"action_progress",lambda _:None)));return
+            if action == "scenario_failover_save":
+                from quick_failover import save_group
+
+                options = {name: data.get(name, [""])[0] for name in (
+                    "name", "primary_scenario", "reserve_scenario", "primary_route",
+                    "reserve_route", "address", "control_address")}
+                try:
+                    flags = {"0": False, "1": True}
+                    options["enabled"] = flags[data.get("enabled", [""])[0]]
+                    for name in ("interval", "timeout_seconds", "retries"):
+                        options[name] = int(data.get(name, [""])[0])
+                    submitted_revision = data.get("revision", [""])[0]
+                    revision = int(submitted_revision) if submitted_revision else None
+                except (ValueError, KeyError) as error:
+                    raise ValueError("Укажите допустимые параметры автопереключения.") from error
+                self.redirect_message(save_group(data.get("task_id", [""])[0], options,
+                                                 expected_revision=revision), "scenarios")
+                return
             if action == "configuration_apply":
                 report = getattr(self, "action_progress", lambda _: None)
                 after_commit = getattr(self, "after_commit", None)
@@ -1743,15 +1761,20 @@ if __name__ == "__main__":
     import vpn_clients
     vpn_clients.start()
     from action_queue import ActionQueue
+    from configuration_draft import load as load_configuration_draft
     from service_routes_panel import write_services
+    load_configuration_draft()
     write_services(read_services())
     from action_log import describe
     from action_recovery import Recovery
-    QUEUE=ActionQueue(os.path.join(BASE,"configuration-jobs.sqlite3"),execute_queued_action,describe=describe,recovery=Recovery())
+    QUEUE=ActionQueue(os.path.join(BASE,"configuration-jobs.sqlite3"),execute_queued_action,
+                      start=False,describe=describe,recovery=Recovery())
+    load_configuration_draft()
     try:
         SCHEDULER.initialize_vpn_health(DELAY_TEST_URL)
     except (OSError, ValueError) as error:
         print("Could not initialize the VPN monitoring task:", error, flush=True)
+    QUEUE.start()
     SCHEDULER.start(QUEUE, check_proxy_delay, get_proxy_nodes)
     from subscription_automation import watch, watch_info
     threading.Thread(target=watch,args=(QUEUE,),name="subscription-automation",daemon=True).start()

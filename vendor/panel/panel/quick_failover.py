@@ -1,6 +1,7 @@
-"""Build the quick setup wizard's periodic switching task."""
+"""Configure named scenario pairs and their periodic switching tasks."""
 
 from typing import NamedTuple
+from uuid import uuid4
 
 from connection_template import DIRECT_CONNECTION
 
@@ -15,26 +16,23 @@ class ScenarioPair(NamedTuple):
     primary: str
     reserve: str
     enabled: bool
-
-    @property
-    def label(self):
-        from ui_i18n import text
-
-        return text("Автопереключение" if self.enabled else "Автопереключение отключено")
+    task_id: str = ""
+    name: str = ""
+    owned: bool = False
 
 
-def configured_scenario_pair():
-    from scheduler import QUICK_SETUP_FAILOVER_TASK_ID, SCHEDULER
+def configured_scenario_pairs():
+    from scheduler import SCHEDULER, is_failover_task_id
 
     try:
         with SCHEDULER.lock:
-            task = SCHEDULER.read().get(QUICK_SETUP_FAILOVER_TASK_ID)
+            return tuple(pair for task_id, task in SCHEDULER.read().items()
+                         if is_failover_task_id(task_id) and (pair := scenario_pair(task, task_id=task_id)))
     except (OSError, ValueError):
-        return None
-    return scenario_pair(task)
+        return ()
 
 
-def scenario_pair(task):
+def scenario_pair(task, *, task_id=""):
     if not task:
         return None
 
@@ -48,26 +46,51 @@ def scenario_pair(task):
                   if condition["output"] == "scenario" and condition["op"] == "eq" and "reference" not in condition}
     if (primary and reserve and primary != reserve
             and {(primary, FAILOVER_START), (reserve, RECOVERY_START)} <= directions):
-        return ScenarioPair(primary, reserve, task["enabled"])
+        return ScenarioPair(primary, reserve, task["enabled"], task_id, task["name"],
+                            bool(task.get("failover_sources")))
     return None
 
 
-def build_task(settings, routes, options):
+def group_options(task_id):
+    from scheduler import SCHEDULER, is_failover_task_id
+
+    if not is_failover_task_id(task_id):
+        return None
+    with SCHEDULER.lock:
+        task = SCHEDULER.read().get(task_id)
+    if not (pair := scenario_pair(task, task_id=task_id)):
+        return None
+    steps = {step["id"]: step["inputs"] for step in task["steps"]}
+    required = {FAILOVER_START, "local-control", "primary-route", "reserve-route"}
+    if not required <= steps.keys():
+        return None
+    probe = steps[FAILOVER_START]
+    return {
+        "name": pair.name, "enabled": pair.enabled, "revision": task["revision"], "interval": task["interval"],
+        "owned": pair.owned,
+        "primary_scenario": pair.primary, "reserve_scenario": pair.reserve,
+        "primary_route": steps["primary-route"]["route"], "reserve_route": steps["reserve-route"]["route"],
+        "address": probe["address"], "control_address": steps["local-control"]["address"],
+        "timeout_seconds": probe["timeout_seconds"], "retries": probe["retries"],
+    }
+
+
+def build_task(settings, routes, options, *, wizard=True):
     from quick_scenarios import scenario_id
     from scheduler import validate
 
     if not isinstance(options, dict) or type(options.get("enabled")) is not bool:
         raise ValueError("Некорректные настройки автопереключения.")
-    if not options["enabled"]:
+    if wizard and not options["enabled"]:
         return None
 
     primary = options.get("primary_scenario")
     reserve = options.get("reserve_scenario")
     primary_route = options.get("primary_route")
     reserve_route = options.get("reserve_route")
-    if primary != (settings.get("quick_scenario") or "custom") or primary_route != settings["main_proxy"]:
+    if wizard and (primary != (settings.get("quick_scenario") or "custom") or primary_route != settings["main_proxy"]):
         raise ValueError("Основной сценарий или маршрут изменился. Вернитесь к шагу «Сценарии».")
-    if not isinstance(reserve, str) or reserve == primary:
+    if not isinstance(primary, str) or not isinstance(reserve, str) or reserve == primary:
         raise ValueError("Выберите другой сценарий для резерва.")
     scenario_id(primary, settings)
     scenario_id(reserve, settings)
@@ -98,9 +121,12 @@ def build_task(settings, routes, options):
 
     address = options.get("address")
     control = options.get("control_address")
+    name = options.get("name", "")
+    if not isinstance(name, str) or len(name.strip()) > 100 or (not wizard and not name.strip()):
+        raise ValueError("Укажите название автопереключения до 100 символов.")
     return validate({
-        "name": "Автопереключение сценария и канала",
-        "enabled": True,
+        "name": name.strip() or "Автопереключение",
+        "enabled": options["enabled"],
         "interval": options.get("interval"),
         "owner_scenario": primary,
         "steps": [
@@ -120,23 +146,96 @@ def build_task(settings, routes, options):
     })
 
 
-def apply_configuration(options, report, after_commit, job_id, revision):
-    from configuration_draft import apply, preview
+def copy_scenarios(settings, options, previous):
+    from scenario_panel import clone_scenario, scenario_name
+
+    existing = scenario_pair(previous)
+    previous_sources = previous.get("failover_sources", {}) if existing and existing.owned else {}
+    copies = {}
+    sources = {}
+    for role in ("primary", "reserve"):
+        key = f"{role}_scenario"
+        source = options[key]
+        old_copy = getattr(existing, role, None)
+        if role in previous_sources and source in (old_copy, previous_sources[role]):
+            copies[key] = old_copy
+            sources[role] = previous_sources[role]
+        else:
+            copies[key] = clone_scenario(settings, source, name=scenario_name(settings, source)[:100])
+            sources[role] = source
+    return copies, sources
+
+
+def save_group(task_id, options, *, expected_revision=None):
+    from configuration_draft import LOCK, save_failover_group
     from routing_panel import available_main_routes, global_info, read_settings
-    from scheduler import SCHEDULER
+    from scheduler import FAILOVER_TASK_PREFIX, SCHEDULER, is_failover_task_id
+
+    new = not task_id
+    if new:
+        task_id = FAILOVER_TASK_PREFIX + uuid4().hex
+        expected_revision = 0
+    if not is_failover_task_id(task_id):
+        raise ValueError("Неизвестная группа автопереключения.")
+
+    with LOCK, SCHEDULER.pause_failover(task_id), SCHEDULER.lock:
+        previous = SCHEDULER.read().get(task_id)
+        pair = scenario_pair(previous, task_id=task_id)
+        if not new and not pair:
+            raise ValueError("Группа автопереключения уже удалена.")
+        if pair:
+            options = {**options, "primary_scenario": pair.primary, "reserve_scenario": pair.reserve}
+
+        def create():
+            info = global_info()
+            settings = read_settings(info.get("now", "DIRECT"))
+            routes = available_main_routes(info)
+            build_task(settings, routes, options, wizard=False)
+            copies, sources = copy_scenarios(settings, options, previous)
+            task = build_task(settings, routes, {**options, **copies}, wizard=False)
+            task["failover_sources"] = sources
+            raw = SCHEDULER.prepare_failover(task_id, task, expected_revision=expected_revision, settings=settings)
+            if pair and pair.owned:
+                return "", "", raw
+            return copies["primary_scenario"], copies["reserve_scenario"], raw
+
+        save_failover_group(create)
+        SCHEDULER.finish_failover(task_id)
+    return "Автопереключение сохранено."
+
+
+def apply_configuration(options, report, after_commit, job_id, revision):
+    from configuration_draft import apply, stage_failover_apply
+    from quick_scenarios import stage as select_scenario
+    from routing_panel import available_main_routes, global_info, read_settings
+    from scheduler import QUICK_SETUP_FAILOVER_TASK_ID, SCHEDULER
 
     if isinstance(options, dict) and options.get("enabled") is False:
         return apply(report, after_commit, job_id, revision)
 
-    with preview():
+    task_id = QUICK_SETUP_FAILOVER_TASK_ID
+
+    def create():
         info = global_info()
-        task = build_task(read_settings(info.get("now", "DIRECT")), available_main_routes(info), options)
+        settings = read_settings(info.get("now", "DIRECT"))
+        routes = available_main_routes(info)
+        build_task(settings, routes, options)
+        with SCHEDULER.lock:
+            previous = SCHEDULER.read().get(task_id)
+        copies, sources = copy_scenarios(settings, options, previous)
+        if (primary := copies["primary_scenario"]) != settings.get("quick_scenario"):
+            select_scenario(primary, report)
+        task = build_task(settings, routes, {**options, **copies, "name": options.get("name") or "Автопереключение"},
+                          wizard=False)
+        task["failover_sources"] = sources
+        return task
 
     def save_task():
         # The queue's recovery journal already covers the scheduler file.
         report("Сохраняем задачу автопереключения…")
-        SCHEDULER.set_quick_setup_failover(task)
+        SCHEDULER.set_failover(task_id, task)
 
-    with SCHEDULER.pause_quick_setup_failover():
-        message = apply(report, after_commit, job_id, revision, finalize=save_task)
+    with SCHEDULER.pause_failover(task_id):
+        task, staged_revision = stage_failover_apply(create, revision, job_id)
+        message = apply(report, after_commit, job_id, staged_revision, finalize=save_task)
     return message.rstrip(".") + ". Автопереключение настроено в Планировщике."

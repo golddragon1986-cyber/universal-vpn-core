@@ -6,7 +6,7 @@ import uuid
 from html import escape
 from urllib.parse import urlencode
 
-from quick_failover import configured_scenario_pair
+from quick_failover import configured_scenario_pairs
 from quick_scenarios import (
     FALLBACK_ROUTES, USER_SCENARIO, VPN_EXCEPTIONS, default_fallback, fallback_target, pending_exception_rules, profile,
     scenario_id, scenario_kind, scenario_owner, scenario_sources,
@@ -43,12 +43,13 @@ def new_scenario_name(index):
     return text("Новый сценарий") + (f" {index}" if index > 1 else "")
 
 
-def editor_link(key, name, *, service_id=None):
+def editor_link(key, name, *, service_id=None, button=False):
     params = {"tab": "scenarios", "edit": key}
     if service_id is not None:
         params["service_id"] = service_id
     url = escape("/?" + urlencode(params))
-    return f'<a class="rule-name-link" href="{url}" data-scenario-editor aria-haspopup="dialog">{escape(name)}</a>'
+    style = "scenario-new-button" if button else "rule-name-link"
+    return f'<a class="{style}" href="{url}" data-scenario-editor aria-haspopup="dialog">{escape(name)}</a>'
 
 
 def user_scenarios(settings):
@@ -62,37 +63,28 @@ def list_keys(settings, items, active, selected):
     return [key for key, _ in SCENARIOS if key != "custom" or legacy] + [key for _, key in user_scenarios(settings)]
 
 
-def group_scenarios(keys, pair):
-    keys = list(keys)
-    if pair is None or pair.primary not in keys or pair.reserve not in keys:
-        yield None, keys
-        return
-    members = (pair.primary, pair.reserve)
-    start = min(keys.index(key) for key in members)
-    if start:
-        yield None, keys[:start]
-    yield pair, members
-    remaining = [key for key in keys[start:] if key not in members]
-    if remaining:
-        yield None, remaining
+def owned_scenarios(pairs):
+    return {key for pair in pairs if pair.owned for key in (pair.primary, pair.reserve)}
 
 
-def render_scenario_options(choices, pair, *, active=None, selected=None):
+def render_scenario_options(choices, pairs=(), *, active=None, selected=None):
     labels = dict(choices)
-    options = []
-    for group, keys in group_scenarios(labels, pair):
+
+    def option(key, group=None):
+        name = labels[key]
+        attributes = (' selected' if key == selected else '') + (' class="current-route"' if key == active else '')
         if group:
-            options.append(f'<optgroup label="{escape(group.label, quote=True)}">')
-        for key in keys:
-            name = labels[key]
-            attributes = (' selected' if key == selected else '') + (' class="current-route"' if key == active else '')
-            if group:
-                attributes += f' data-scenario-name="{escape(name, quote=True)}"'
-                role = text("Основной" if key == group.primary else "Резервный")
-                name = f"{name} · {role}"
-            options.append(f'<option value="{escape(key, quote=True)}"{attributes}>{escape(name)}</option>')
-        if group:
-            options.append('</optgroup>')
+            attributes += f' data-scenario-name="{escape(name, quote=True)}"'
+            role = text("Основной" if key == group.primary else "Резервный")
+            name = f"{name} · {role}"
+        return f'<option value="{escape(key, quote=True)}"{attributes}>{escape(name)}</option>'
+
+    groups = [pair for pair in pairs if pair.owned and pair.primary in labels and pair.reserve in labels]
+    grouped = owned_scenarios(groups)
+    options = [option(key) for key in labels if key not in grouped]
+    for group in groups:
+        options.append(f'<optgroup label="{escape(group.name, quote=True)}">'
+                       + option(group.primary, group) + option(group.reserve, group) + '</optgroup>')
     return "".join(options)
 
 
@@ -104,7 +96,7 @@ def render_picker():
     active, selected = selection(settings)
     keys = list_keys(settings, read_services(), active, selected)
     options = render_scenario_options(((key, scenario_name(settings, key)) for key in keys),
-                                      configured_scenario_pair(), active=active, selected=selected)
+                                      configured_scenario_pairs(), active=active, selected=selected)
     return (
         '<form method="post" action="/action" data-scenario-picker>'
         '<input type="hidden" name="action" value="quick_scenario">'
@@ -230,24 +222,33 @@ def create_scenario(action, data, settings):
     if action == "scenario_create":
         create_profile(data, settings)
         return SCENARIO_CREATED
+    clone_scenario(settings, data.get("scenario", [""])[0])
+    return "Копия сценария сохранена в черновик."
 
+
+def clone_scenario(settings, original, *, name=None):
     from routing_panel import write_settings
     from service_routes_panel import read_services, write_services
     from geodata_service_files import clone_provider, remove_providers
 
+    original = scenario_id(original, settings)
     key = next_scenario_key(settings)
     profiles = settings.setdefault("scenario_profiles", {})
-    original = scenario_id(data.get("scenario", [""])[0], settings)
     values = deepcopy(profile(settings, original))
     values["base"] = scenario_kind(settings, original)
-    existing = {scenario_name(settings, other).casefold() for other in [*dict(SCENARIOS), *profiles]}
-    base = text("Копия") + " · " + scenario_name(settings, original)
-    name = base[:100]
-    count = 1
-    while name.casefold() in existing:
-        count += 1
-        suffix = f" {count}"
-        name = base[:100-len(suffix)] + suffix
+    if name is None:
+        existing = {scenario_name(settings, other).casefold() for other in [*dict(SCENARIOS), *profiles]}
+        base = text("Копия") + " · " + scenario_name(settings, original)
+        name = base[:100]
+        count = 1
+        while name.casefold() in existing:
+            count += 1
+            suffix = f" {count}"
+            name = base[:100-len(suffix)] + suffix
+    else:
+        name = name.strip() if isinstance(name, str) else ""
+        if not name or len(name) > 100:
+            raise ValueError("Укажите название сценария до 100 символов.")
     values["name"] = name
     items = read_services()
     copies = [deepcopy(row) for row in service_rows(items, settings, scenario=original) if scenario_owner(row) == original]
@@ -269,7 +270,7 @@ def create_scenario(action, data, settings):
     except Exception:
         remove_providers(providers.values())
         raise
-    return "Копия сценария сохранена в черновик."
+    return key
 
 
 def verify_source_token(form):
@@ -461,9 +462,10 @@ def check_source(form):
         return probe_size(url, connect)
 
 
-def render_list(settings, items, label):
+def render_list(settings, items, label, pairs=None):
     active, selected = selection(settings)
-    pair = configured_scenario_pair()
+    pairs = configured_scenario_pairs() if pairs is None else pairs
+    available = list_keys(settings, items, active, selected)
 
     def row(key, group):
         active_label = text("Активен" if group else "Основной")
@@ -481,20 +483,33 @@ def render_list(settings, items, label):
         return (f'<tr><td>{link}</td><td>{status}</td><td>{escape(display)}</td>'
                 f'<td><div class="scenario-actions">{clone}</div></td></tr>')
 
-    sections = []
-    for group, keys in group_scenarios(list_keys(settings, items, active, selected), pair):
-        body = '<tbody>'
-        heading = ""
-        if group:
-            from scheduler import QUICK_SETUP_FAILOVER_TASK_ID
-
-            body = '<tbody class="scenario-pair">'
-            url = escape("/?" + urlencode({"tab": "scheduler", "edit": QUICK_SETUP_FAILOVER_TASK_ID}), quote=True)
-            heading = ('<tr><th class="scenario-pair-heading" colspan="4" scope="rowgroup">'
-                       f'<a href="{url}">{escape(group.label)}</a></th></tr>')
-        sections.append(body + heading + "".join(row(key, group) for key in keys) + '</tbody>')
-    sections.append(f'<tbody><tr><td>{editor_link("new", text("Новый сценарий"))}</td>'
-                    '<td></td><td></td><td></td></tr></tbody>')
+    grouped = owned_scenarios(pairs)
+    sections = ['<tbody>' + "".join(row(key, None) for key in available if key not in grouped) + '</tbody>']
+    for pair in pairs:
+        members = (pair.primary, pair.reserve)
+        edit_key = 'failover-' + pair.task_id
+        rows_id = escape('scenario-pair-' + pair.task_id, quote=True)
+        expanded = pair.owned and (active in members or selected in members)
+        status = escape(text("Включено" if pair.enabled else "Отключено"))
+        if pair.owned:
+            content = "".join(row(key, pair) for key in members if key in available)
+        else:
+            content = '<tr><td colspan="4" class="scenario-pair-note">' + escape(text(
+                "Откройте редактирование и сохраните группу, чтобы создать копии сценариев.")) + '</td></tr>'
+        sections.append(
+            '<tbody><tr><th class="scenario-pair-heading" colspan="4" scope="rowgroup">'
+            '<div class="scenario-pair-bar">'
+            f'<button type="button" class="scenario-pair-toggle" data-scenario-pair-toggle aria-controls="{rows_id}"'
+            f' aria-expanded="{str(expanded).lower()}">{escape(pair.name)}</button>'
+            f'<span>{status}</span>{editor_link(edit_key, text("Редактировать"))}'
+            '</div></th></tr></tbody>'
+            f'<tbody id="{rows_id}" class="scenario-pair"{"" if expanded else " hidden"}>'
+            + content + '</tbody>'
+        )
+    sections.append('<tbody><tr><td colspan="4"><div class="scenario-new-actions">'
+                    + editor_link("new", text("Новый сценарий"))
+                    + editor_link("failover-new", text("Новое автопереключение"), button=True)
+                    + '</div></td></tr></tbody>')
     return (text('<div class="panel scenario-list"><table><thead><tr><th>Сценарий</th><th>Статус</th>'
                  '<th>Маршрут по умолчанию</th><th>Действия</th></tr></thead>')
             + "".join(sections) + '</table></div>')
@@ -688,6 +703,7 @@ def render_tasks(key):
 def render(params=None, *, embedded=False):
     from geodata_panel import entries
     from routing_panel import read_settings
+    from scenario_failover_ui import render_editor as render_failover_editor
     from service_routes_panel import ROUTE_LABELS, read_services
     from vpn_balancers import route_labels
 
@@ -697,15 +713,20 @@ def render(params=None, *, embedded=False):
         return labels.get(route, text(ROUTE_LABELS.get(route, route.removeprefix("CHANNEL-"))))
 
     edit = (params or {}).get("edit", [""])[0]
+    pairs = configured_scenario_pairs()
+    failover_id = edit.removeprefix("failover-") if edit.startswith("failover-") else None
+    valid_failover = edit == "failover-new" or any(pair.task_id == failover_id for pair in pairs)
     valid_edit = edit == "new" or edit in dict(SCENARIOS) or edit in settings.get("scenario_profiles", {})
-    if embedded and valid_edit:
+    if embedded and valid_failover:
+        content = render_failover_editor(settings, items, pairs, None if edit == "failover-new" else failover_id)
+    elif embedded and valid_edit:
         content = render_editor(edit, settings, items, sources, label)
     elif embedded:
         content = f'<p role="alert">{text("Сценарий не найден.")}</p>'
     else:
         help_text = text("Выбранный сценарий сохраняется в черновик. Для его включения нажмите «Применить конфигурацию».")
-        content = render_list(settings, items, label) + f'<p class="hint">{escape(help_text)}</p>'
-    open_editor = " data-open-scenario-editor" if valid_edit and not embedded else ""
+        content = render_list(settings, items, label, pairs) + f'<p class="hint">{escape(help_text)}</p>'
+    open_editor = " data-open-scenario-editor" if (valid_edit or valid_failover) and not embedded else ""
     return (
         '<!doctype html><html lang="ru"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'

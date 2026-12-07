@@ -60,7 +60,14 @@ def load():
             manifest = {'files':{}, 'revision':manifest['revision']}
             save(manifest)
         elif row and row[0] == 'failed':
-            if manifest.get('discard_on_failure'):
+            if previous := manifest.get('rollback_draft'):
+                draft = previous['files'].get(SCENARIO_RULES)
+                protected = provider_refs(directory() / draft.get('file', SCENARIO_RULES)) if draft else ()
+                clean_providers(set(manifest.get('created_providers', [])) - set(previous.get('created_providers', [])),
+                                protected)
+                manifest = {**previous, 'revision': manifest['revision']}
+                save(manifest)
+            elif manifest.get('discard_on_failure'):
                 clean_providers(manifest.get('created_providers', []), provider_refs(ROOT/'rules/service-routes.json'))
                 manifest = {'files': {}, 'revision': manifest['revision']}
                 save(manifest)
@@ -160,6 +167,8 @@ def clean_shadows(manifest):
         return
     keep = {entry.get('file', name) for name, entry in manifest['files'].items()}
     keep.update(manifest.get('scenario_commit', {}).values())
+    keep.update(entry.get('file', name)
+                for name, entry in manifest.get('rollback_draft', {}).get('files', {}).items())
     for path in root.iterdir():
         if path.name not in keep and (path.name.startswith('data-') or path.name in FILES):
             path.unlink(missing_ok=True)
@@ -218,12 +227,16 @@ def finish_scenario_commit(manifest):
 
 
 def prepare_inactive_scenario_commit(manifest, key, *, deleting=False):
-    """Move only one inactive user scenario out of the shared draft."""
+    return prepare_inactive_scenarios_commit(manifest, (key,), deleting=deleting)
+
+
+def prepare_inactive_scenarios_commit(manifest, keys, *, deleting=False):
+    """Move only the indicated inactive user scenarios out of the shared draft."""
     from quick_scenarios import USER_SCENARIO, scenario_owner
     from routing_panel import normalize_settings
 
-    identifier = USER_SCENARIO.fullmatch(key)
-    if not identifier:
+    identifiers = {key: USER_SCENARIO.fullmatch(key) for key in keys}
+    if not identifiers or not all(identifiers.values()):
         return False
     files = manifest['files']
     names = (SCENARIO_SETTINGS, SCENARIO_RULES) if SCENARIO_RULES in files else (SCENARIO_SETTINGS,)
@@ -231,37 +244,38 @@ def prepare_inactive_scenario_commit(manifest, key, *, deleting=False):
     staged = {name: (directory() / files[name].get('file', name)).read_bytes() if name in files else raw
               for name, raw in active.items()}
     current, edited = (json.loads(raw or b'{}') for raw in (active[SCENARIO_SETTINGS], staged[SCENARIO_SETTINGS]))
-    if key in (current.get('quick_scenario'), edited.get('quick_scenario')):
+    if any(key in identifiers for key in (current.get('quick_scenario'), edited.get('quick_scenario'))):
         return False
     edited_profiles = edited.get('scenario_profiles')
-    profile = edited_profiles.get(key) if isinstance(edited_profiles, dict) else None
-    if profile is None and not deleting:
+    if not deleting and (not isinstance(edited_profiles, dict) or
+                         any(edited_profiles.get(key) is None for key in identifiers)):
         return False
     updates = {}
     active_profiles = current.get('scenario_profiles')
     active_profiles = active_profiles if isinstance(active_profiles, dict) else {}
-    if deleting:
-        saved_number = normalize_settings(current).get('scenario_id_high_water', 0)
-        if key in active_profiles or saved_number < int(identifier[1]):
-            active_profiles.pop(key, None)
-            if not active_profiles:
-                current.pop('scenario_profiles', None)
-            current['scenario_id_high_water'] = max(saved_number, int(identifier[1]))
+    for key, identifier in identifiers.items():
+        if deleting:
+            saved_number = normalize_settings(current).get('scenario_id_high_water', 0)
+            if key in active_profiles or saved_number < int(identifier[1]):
+                active_profiles.pop(key, None)
+                if not active_profiles:
+                    current.pop('scenario_profiles', None)
+                current['scenario_id_high_water'] = max(saved_number, int(identifier[1]))
+                updates[SCENARIO_SETTINGS] = current
+        elif active_profiles.get(key) != edited_profiles[key]:
+            active_profiles[key] = edited_profiles[key]
+            current['scenario_profiles'] = active_profiles
             updates[SCENARIO_SETTINGS] = current
-    elif active_profiles.get(key) != profile:
-        active_profiles[key] = profile
-        current['scenario_profiles'] = active_profiles
-        updates[SCENARIO_SETTINGS] = current
 
     old_rules, draft_rules = (json.loads(raw or b'[]') for raw in (active.get(SCENARIO_RULES), staged.get(SCENARIO_RULES)))
-    old_owned = [row for row in old_rules if scenario_owner(row) == key]
-    new_owned = [row for row in draft_rules if scenario_owner(row) == key]
+    old_owned = [row for row in old_rules if scenario_owner(row) in identifiers]
+    new_owned = [row for row in draft_rules if scenario_owner(row) in identifiers]
     if old_owned != new_owned:
-        others = [row for row in old_rules if scenario_owner(row) != key]
-        if others == [row for row in draft_rules if scenario_owner(row) != key]:
+        others = [row for row in old_rules if scenario_owner(row) not in identifiers]
+        if others == [row for row in draft_rules if scenario_owner(row) not in identifiers]:
             updates[SCENARIO_RULES] = draft_rules
         else:
-            position = next((index for index, row in enumerate(old_rules) if scenario_owner(row) == key), len(others))
+            position = next((index for index, row in enumerate(old_rules) if scenario_owner(row) in identifiers), len(others))
             updates[SCENARIO_RULES] = others[:position] + new_owned + others[position:]
     if not updates:
         return False
@@ -281,6 +295,66 @@ def prepare_inactive_scenario_commit(manifest, key, *, deleting=False):
             files[name]['baseline'] = digest(raw)
     manifest['scenario_commit'] = writes
     return True
+
+
+def prepare_failover_changes(previous, create, prepare_commit=None):
+    manifest = {**previous, 'files': {name: dict(entry) for name, entry in previous['files'].items()}, 'writing': True}
+    rules = ROOT / 'rules' / SCENARIO_RULES
+    entry = previous['files'].get(SCENARIO_RULES)
+    protected = provider_refs(directory() / entry.get('file', SCENARIO_RULES) if entry else rules)
+    token = VIEW.set(manifest)
+    names = protected
+    try:
+        result = create()
+        names = provider_refs(state_path(rules))
+        if prepare_commit:
+            prepare_commit(manifest, result)
+        created = set(manifest.get('created_providers', [])) | (names - provider_refs(rules))
+        manifest['created_providers'] = sorted(created & names)
+    except Exception:
+        try:
+            names = names | provider_refs(state_path(rules))
+        finally:
+            VIEW.reset(token)
+        clean_providers(names - protected, protected)
+        clean_shadows(previous)
+        raise
+    else:
+        VIEW.reset(token)
+    return manifest, result
+
+
+def save_failover_group(create):
+    """Save inactive scenario copies and the scheduler file in one recoverable commit."""
+    def prepare_commit(manifest, result):
+        primary, reserve, scheduler_raw = result
+        if primary or reserve:
+            if primary == reserve or not prepare_inactive_scenarios_commit(manifest, (primary, reserve)):
+                raise ValueError('Не удалось сохранить копии сценариев автопереключения.')
+        manifest.setdefault('scenario_commit', {})['scheduler-tasks.json'] = write_shadow(scheduler_raw)
+
+    with LOCK:
+        previous = load()
+        if previous.get('applying_job'):
+            raise ValueError('Дождитесь завершения применения конфигурации')
+        manifest, (primary, reserve, _) = prepare_failover_changes(previous, create, prepare_commit)
+        save(manifest)
+        finish_scenario_commit(manifest)
+        return primary, reserve
+
+
+def stage_failover_apply(create, revision, job_id):
+    """Stage wizard copies, retaining the original draft until the queue commits."""
+    with LOCK:
+        previous = load()
+        if previous.get('applying_job'):
+            raise ValueError('Дождитесь завершения применения конфигурации')
+        if revision is not None and int(revision) != previous['revision']:
+            raise ValueError('Черновик изменился. Повторите применение.')
+        manifest, task = prepare_failover_changes(previous, create)
+        manifest.update(applying_job=job_id, rollback_draft=previous)
+        save(manifest)
+        return task, manifest['revision']
 
 
 def stage(raw, execute, *, scenario=False):

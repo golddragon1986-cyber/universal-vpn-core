@@ -95,10 +95,26 @@ body .unified-main .scenario-list th { color: var(--ui-muted); font-weight: 650;
 .scenario-list th:nth-child(3) { width: 24%; }
 .scenario-list :is(th,td):last-child { width: 146px; text-align: right; }
 body .unified-main .scenario-list .scenario-pair-heading {
-  width: auto; padding-block: 8px; text-align: left; background: var(--ui-surface-alt);
+  width: auto; padding-block: 8px; text-align: left; background: var(--ui-surface-alt); border-inline-start: 2px solid var(--ui-primary);
 }
 body .unified-main .scenario-list .scenario-pair tr > :first-child { border-inline-start: 2px solid var(--ui-primary); }
-.scenario-pair-heading a { color: inherit; }
+.scenario-list .scenario-pair[hidden] { display: none; }
+.scenario-pair-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+body .unified-main .scenario-pair-bar .scenario-pair-toggle {
+  display: inline-flex; align-items: center; gap: 8px; margin-inline-end: auto; padding: 3px 4px;
+  border: 0; background: transparent; color: var(--ui-text); text-align: start; font-weight: 650;
+}
+.scenario-pair-toggle::before { content: "▸"; }
+.scenario-pair-toggle[aria-expanded="true"]::before { content: "▾"; }
+body .unified-main .scenario-list .scenario-pair-bar .rule-name-link { font-size: 13px; }
+.scenario-new-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; text-align: start; }
+body .unified-main .scenario-list .scenario-new-button {
+  display: inline-flex; align-items: center; padding: 8px 12px; min-height: 36px;
+  border: 1px solid var(--ui-border); border-radius: 8px; background: var(--ui-surface-alt);
+  color: var(--ui-text); text-decoration: none; font-weight: 650;
+}
+body .unified-main .scenario-list .scenario-new-button:is(:hover,:focus-visible) { border-color: var(--ui-primary); }
+.scenario-list .scenario-pair .scenario-pair-note { text-align: start; color: var(--ui-muted); }
 .scenario-pair-role { display: block; margin-top: 2px; color: var(--ui-muted); }
 .scenario-list .scenario-actions { justify-content: flex-end; }
 .scenario-list tbody tr:hover { background: var(--ui-surface-alt); }
@@ -146,6 +162,23 @@ body .unified-main :is(#scenario-save-message, #scenario-delete-form [data-impor
   white-space: pre-line; overflow-wrap: anywhere; color: var(--ui-danger);
 }
 #scenario-delete-form [data-import-status]:empty { display: none; }
+.scenario-failover-fields, .scenario-failover-numbers { display: grid; gap: 12px; }
+.scenario-failover-fields {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  border: 0; padding: 0; margin: 0; min-width: 0;
+}
+.scenario-failover-numbers {
+  grid-column: 1 / -1;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+}
+.scenario-failover-fields :is(label,.scenario-failover-copy) { display: grid; gap: 4px; min-width: 0; }
+.scenario-failover-fields .scenario-failover-enabled { display: flex; align-items: center; gap: 8px; }
+.scenario-failover-fields .scenario-failover-copy { overflow-wrap: anywhere; }
+body .unified-main .scenario-failover-fields :is(input:not([type="checkbox"]),select) {
+  width: 100%; min-width: 0; box-sizing: border-box;
+}
+#scenario-failover-form .scenario-actions { justify-content: flex-end; margin-top: 12px; }
+#scenario-failover-form [data-failover-save-status]:empty { display: none; }
 .scenario-task-list { margin: 0; padding: 0; list-style: none; }
 .scenario-task-list li {
   display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;

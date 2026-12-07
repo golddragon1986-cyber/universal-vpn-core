@@ -73,6 +73,14 @@
     }
 
     document.addEventListener("click", event => {
+        const toggle = event.target.closest("button[data-scenario-pair-toggle]");
+        if (toggle) {
+            const rows = document.getElementById(toggle.getAttribute("aria-controls"));
+            const expanded = toggle.getAttribute("aria-expanded") !== "true";
+            rows.hidden = !expanded;
+            toggle.setAttribute("aria-expanded", String(expanded));
+            return;
+        }
         const link = event.target.closest("a[data-scenario-editor]");
         if (!link || event.defaultPrevented || event.button !== 0 ||
             event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
@@ -123,8 +131,8 @@
         if (message?.type === "scenario-editor-close") dialog.close();
         if (message?.type === "scenario-editor-saved") {
             saved = true;
-            window.configurationDraft.updateStatus(message.status);
-            if (message.action === "scenario_delete") dialog.close();
+            if (message.status) window.configurationDraft.updateStatus(message.status);
+            if (["scenario_delete", "scenario_failover_save"].includes(message.action)) dialog.close();
         }
     });
     dialog.addEventListener("close", () => {

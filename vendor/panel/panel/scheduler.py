@@ -6,6 +6,7 @@ from http.client import HTTPException
 import json
 from operator import eq, ge, gt, le, lt, ne
 from pathlib import Path
+import re
 from threading import Event, Lock, Thread
 import time
 from uuid import uuid4
@@ -21,6 +22,7 @@ FILE = Path('/etc/mihomo/rules/scheduler-tasks.json')
 VPN_HEALTH_TASK_ID = 'vpn-health'
 VPN_HEALTH_TASK_NAME = 'Проверка активных соединений VPN'
 QUICK_SETUP_FAILOVER_TASK_ID = 'quick-setup-failover'
+FAILOVER_TASK_PREFIX = 'scenario-failover-'
 OPERATORS = {'eq': eq, 'ne': ne, 'lt': lt, 'le': le, 'gt': gt, 'ge': ge}
 PUBLISHED_OUTPUTS = {'success': 'boolean', 'time_ms': 'integer'}
 TEMPLATES = {
@@ -227,19 +229,37 @@ def references_scenario(task, scenario):
     return task.get('owner_scenario') == scenario or scenario in scenario_targets(task)
 
 
-def require_available_scenarios(task):
+def require_available_scenarios(task, settings=None):
     from quick_scenarios import scenario_id
     from routing_panel import read_settings
 
     targets = scenario_targets(task)
     if not targets:
         return
-    settings = read_settings()
+    if settings is None:
+        settings = read_settings()
     for key in sorted(targets):
         try:
             scenario_id(key, settings)
         except ValueError:
             raise ValueError(f'Сценарий задачи не найден. Выберите другой сценарий. ({key})') from None
+
+
+def is_failover_task_id(key):
+    return isinstance(key, str) and (key == QUICK_SETUP_FAILOVER_TASK_ID or
+                                     re.fullmatch(FAILOVER_TASK_PREFIX + r'[0-9a-f]{32}', key) is not None)
+
+
+def failover_sources(task):
+    sources = task.get('failover_sources')
+    if isinstance(sources, dict) and all(isinstance(sources.get(role), str) and sources[role].strip()
+                                         for role in ('primary', 'reserve')):
+        return {role: sources[role] for role in ('primary', 'reserve')}
+    return None
+
+
+def encode_tasks(tasks):
+    return json.dumps({'version': 1, 'tasks': tasks}, ensure_ascii=False).encode()
 
 
 class Scheduler:
@@ -253,7 +273,7 @@ class Scheduler:
         self.running = None
         self.running_task = None
         self.vpn_health_defaults = None
-        self.quick_setup_failover_pauses = 0
+        self.failover_pauses = {}
 
     def _load(self):
         try:
@@ -267,6 +287,9 @@ class Scheduler:
         if not isinstance(data, dict):
             raise ValueError('Некорректное расписание.')
         tasks = {key: {**validate(task), 'revision': task.get('revision', 0)} for key, task in data.items()}
+        for key, raw in data.items():
+            if is_failover_task_id(key) and (sources := failover_sources(raw)):
+                tasks[key]['failover_sources'] = sources
         if self.vpn_health_defaults is not None:
             saved = tasks.get(VPN_HEALTH_TASK_ID)
             defaults = self.vpn_health_defaults
@@ -279,7 +302,7 @@ class Scheduler:
         return self._load()[0]
 
     def _write(self, tasks):
-        write(FILE, json.dumps({'version': 1, 'tasks': tasks}, ensure_ascii=False).encode())
+        write(FILE, encode_tasks(tasks))
 
     def initialize_vpn_health(self, address):
         with self.lock:
@@ -300,45 +323,75 @@ class Scheduler:
         with self.lock:
             return {name: result['time_ms'] for name, result in self.published.get(VPN_HEALTH_TASK_ID, {}).items()}
 
-    @contextmanager
     def pause_quick_setup_failover(self):
+        return self.pause_failover(QUICK_SETUP_FAILOVER_TASK_ID)
+
+    @contextmanager
+    def pause_failover(self, task_id):
+        if not is_failover_task_id(task_id):
+            raise ValueError('Некорректный идентификатор автопереключения.')
         with self.lock:
-            if self.running == QUICK_SETUP_FAILOVER_TASK_ID:
+            if self.running == task_id:
                 raise ValueError('Дождитесь завершения задачи автопереключения.')
-            self.quick_setup_failover_pauses += 1
+            self.failover_pauses[task_id] = self.failover_pauses.get(task_id, 0) + 1
         try:
             yield
         finally:
             with self.lock:
-                self.quick_setup_failover_pauses -= 1
+                remaining = self.failover_pauses[task_id] - 1
+                if remaining:
+                    self.failover_pauses[task_id] = remaining
+                else:
+                    del self.failover_pauses[task_id]
             self.wake.set()
 
     def set_quick_setup_failover(self, task):
-        from configuration_draft import applied
-        from quick_scenarios import scenario_id
+        if task is not None:
+            self.set_failover(QUICK_SETUP_FAILOVER_TASK_ID, task)
 
-        if task is None:
-            return
-        task = validate(task)
-        owner = task.get('owner_scenario')
-        if not task['enabled'] or not owner:
-            raise ValueError('Укажите активную задачу и сценарий.')
-        key = QUICK_SETUP_FAILOVER_TASK_ID
+    def set_failover(self, task_id, raw, *, expected_revision=None):
+        from configuration_draft import applied
+
         with applied(), self.lock:
-            if self.running == key:
-                raise ValueError('Дождитесь завершения задачи автопереключения.')
-            scenario_id(owner)
-            require_available_scenarios(task)
-            tasks = self.read()
-            previous = tasks.get(key, {})
-            revision = previous.get('revision', 0)
-            if previous == {**task, 'revision': revision}:
-                return
-            tasks[key] = {**task, 'revision': revision + 1}
-            self._write(tasks)
-            self.due.pop(key, None)
-            self.latest.pop(key, None)
-            self.published.pop(key, None)
+            tasks, changed = self._prepare_failover(task_id, raw, expected_revision=expected_revision)
+            if changed:
+                self._write(tasks)
+                self.finish_failover(task_id)
+
+    def prepare_failover(self, task_id, raw, *, expected_revision=None, settings=None):
+        """Return the scheduler file for a joint scenario and task commit while holding self.lock."""
+        tasks, _ = self._prepare_failover(task_id, raw, expected_revision=expected_revision, settings=settings)
+        return encode_tasks(tasks)
+
+    def _prepare_failover(self, task_id, raw, *, expected_revision, settings=None):
+        from quick_failover import scenario_pair
+
+        if not is_failover_task_id(task_id):
+            raise ValueError('Некорректный идентификатор автопереключения.')
+        if self.running == task_id:
+            raise ValueError('Дождитесь завершения задачи автопереключения.')
+        task = validate(raw)
+        if sources := failover_sources(raw):
+            task['failover_sources'] = sources
+        pair = scenario_pair(task, task_id=task_id)
+        if not pair or task.get('owner_scenario') != pair.primary:
+            raise ValueError('Укажите основной и резервный сценарии автопереключения.')
+        require_available_scenarios(task, settings)
+        tasks = self.read()
+        previous = tasks.get(task_id, {})
+        revision = previous.get('revision', 0)
+        if expected_revision is not None and revision != expected_revision:
+            raise ValueError('Задача уже изменена. Откройте её заново.')
+        if previous == {**task, 'revision': revision}:
+            return tasks, False
+        tasks[task_id] = {**task, 'revision': revision + 1}
+        return tasks, True
+
+    def finish_failover(self, task_id):
+        """Forget results computed for the previous definition while holding self.lock."""
+        self.due.pop(task_id, None)
+        self.latest.pop(task_id, None)
+        self.published.pop(task_id, None)
         self.wake.set()
 
     def owned_scenario_tasks(self, scenario):
@@ -380,6 +433,10 @@ class Scheduler:
                     task.pop('owner_scenario', None)
                     if owner := tasks[key].get('owner_scenario'):
                         task['owner_scenario'] = owner
+                    if sources := tasks[key].get('failover_sources'):
+                        if task['steps'] != tasks[key]['steps']:
+                            raise ValueError('Шаги автопереключения меняются в разделе «Сценарии».')
+                        task['failover_sources'] = sources
                 elif owner := task.get('owner_scenario'):
                     scenario_id(owner)
                 if key == VPN_HEALTH_TASK_ID and task != fixed_vpn_health(task):
@@ -423,9 +480,12 @@ class Scheduler:
 
         with self.lock:
             tasks = self.read()
-            pair = scenario_pair(tasks.get(QUICK_SETUP_FAILOVER_TASK_ID))
+            pairs = {key: pair._asdict() for key, task in tasks.items() if is_failover_task_id(key)
+                     if (pair := scenario_pair(task, task_id=key))}
+            legacy = pairs.get(QUICK_SETUP_FAILOVER_TASK_ID)
             return {'tasks': tasks, 'running': self.running, 'manual': sorted(self.manual),
-                    'scenario_pair': pair._asdict() if pair else None,
+                    'scenario_pair': {key: legacy[key] for key in ('primary', 'reserve', 'enabled')} if legacy else None,
+                    'scenario_pairs': list(pairs.values()),
                     'latest': {key: self.latest[key] for key in tasks if key in self.latest},
                     'published': {key: self.published[key] for key in tasks if key in self.published}}
 
@@ -434,7 +494,7 @@ class Scheduler:
 
     def _loop(self, queue, probe, get_channels=None):
         def execute(template, inputs):
-            if key == QUICK_SETUP_FAILOVER_TASK_ID and template == 'channel':
+            if is_failover_task_id(key) and template == 'channel':
                 return execute_template(template, inputs, queue, probe, get_channels, require_clean_draft=True)
             return execute_template(template, inputs, queue, probe, get_channels)
 
@@ -450,8 +510,8 @@ class Scheduler:
                         else:
                             self.due.pop(key, None)
                         if chosen is None and (key in self.manual or self.due.get(key, now + 1) <= now):
-                            if key == QUICK_SETUP_FAILOVER_TASK_ID and (
-                                    self.quick_setup_failover_pauses or queue.mutation_lock.locked()):
+                            if is_failover_task_id(key) and (
+                                    key in self.failover_pauses or queue.mutation_lock.locked()):
                                 continue
                             chosen = key, task
                     if chosen:

@@ -38,6 +38,7 @@ LABELS = {
  "quick_scenario":"Подготовка сценария маршрутизации",
  "scenario_create":"Создание сценария",
  "scenario_clone":"Клонирование сценария",
+ "scenario_failover_save":"Сохранение автопереключения",
  "scenario_delete":"Удаление сценария",
  "scenario_save":"Настройки сценария", "scenario_dns_save":"DNS сценария",
  "scenario_dns_reset":"Общие DNS для сценария",
@@ -184,7 +185,8 @@ class ActionQueue:
   try:
    payload=json.loads(row["payload"])
    action=parse_qs(payload.get("body","")).get("action",[""])[0]
-   transactional=action not in RUNTIME_ACTIONS and action!="geodata_source_download"
+   # Scenario failover saves already journal their own joint file commit.
+   transactional=action not in RUNTIME_ACTIONS and action not in {"geodata_source_download","scenario_failover_save"}
    subscription_refresh=(action=="subscription_refresh"
                          or payload.get("subscription_automation",{}).get("operation")=="refresh")
    task_scenario=action=="task_switch_scenario" and payload.get("task_switch_scenario") is True

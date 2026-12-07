@@ -53,18 +53,21 @@
         return node;
     }
 
-    function groupScenarioOptions(select, pair) {
+    function groupScenarioOptions(select, pairs) {
         const selected = select.value;
-        const options = [...select.options];
-        const primary = options.find(option => option.value === pair.primary);
-        const reserve = options.find(option => option.value === pair.reserve);
-        if (!primary || !reserve) return;
-        const group = document.createElement('optgroup');
-        group.label = translate(pair.enabled ? 'Автопереключение' : 'Автопереключение отключено');
-        select.insertBefore(group, options.find(option => option === primary || option === reserve));
-        primary.textContent += ' · ' + translate('Основной');
-        reserve.textContent += ' · ' + translate('Резервный');
-        group.append(primary, reserve);
+        const options = new Map([...select.options].map((option, index) => [option.value, {option, index}]));
+        for (const pair of pairs) {
+            if (!pair.owned) continue;
+            const primary = options.get(pair.primary);
+            const reserve = options.get(pair.reserve);
+            if (!primary || !reserve || primary.option.parentNode !== select || reserve.option.parentNode !== select) continue;
+            const group = document.createElement('optgroup');
+            group.label = pair.enabled ? pair.name : pair.name + ' · ' + translate('Отключено');
+            select.insertBefore(group, primary.index < reserve.index ? primary.option : reserve.option);
+            primary.option.textContent += ' · ' + translate('Основной');
+            reserve.option.textContent += ' · ' + translate('Резервный');
+            group.append(primary.option, reserve.option);
+        }
         select.value = selected;
     }
 
@@ -75,7 +78,7 @@
         if (spec.type === 'route' || spec.type === 'scenario') {
             const choices = spec.type === 'route' ? data.main_routes : data.scenarios;
             const node = select([['', translate('Выберите значение')], ...choices], value, onInput);
-            if (spec.type === 'scenario' && snapshot.scenario_pair) groupScenarioOptions(node, snapshot.scenario_pair);
+            if (spec.type === 'scenario') groupScenarioOptions(node, snapshot.scenario_pairs ?? []);
             node.required = true;
             return node;
         }
@@ -310,6 +313,12 @@
     }
 
     function showEditor(id, scenario = null) {
+        if (snapshot.scenario_pairs?.some(pair => pair.task_id === id)) {
+            const url = '/?tab=scenarios&edit=' + encodeURIComponent('failover-' + id);
+            if (new URLSearchParams(location.search).get('edit') === id) location.replace(url);
+            else location.assign(url);
+            return;
+        }
         taskId = id;
         const fixed = id === data.vpn_health_task_id;
         if (id) {

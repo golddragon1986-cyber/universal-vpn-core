@@ -89,7 +89,8 @@ def render(view="subscriptions", *, dns="", clients=""):
     import vpn_subscriptions
     from html import escape
     from routing_panel import available_main_routes, global_info, main_route_options, read_settings
-    from scenario_panel import SCENARIOS, configured_scenario_pair, render_scenario_options, scenario_name, user_scenarios
+    from scenario_panel import SCENARIOS, configured_scenario_pairs, render_scenario_options, scenario_name, user_scenarios
+    from scheduler import QUICK_SETUP_FAILOVER_TASK_ID
     from ui_i18n import language_button, text
 
     try:
@@ -114,10 +115,11 @@ def render(view="subscriptions", *, dns="", clients=""):
     except (OSError, ValueError, RuntimeError):
         scenario = ""
         user_options = []
-    pair = configured_scenario_pair()
+    pairs = configured_scenario_pairs()
+    failover_name = next((pair.name for pair in pairs if pair.task_id == QUICK_SETUP_FAILOVER_TASK_ID), "")
     presets = [(key, text(label)) for key, label in SCENARIOS if key != "custom"]
-    scenario_options = render_scenario_options([*presets, ("custom", text("Настроить")), *user_options], pair)
-    reserve_scenarios = render_scenario_options([*presets, *user_options], pair)
+    scenario_options = render_scenario_options([*presets, ("custom", text("Настроить")), *user_options], pairs)
+    reserve_scenarios = render_scenario_options([*presets, *user_options], pairs)
     template = text(Path(__file__).with_name('quick_setup.html').read_text(encoding='utf-8'))
     vpn_sections = (
         ("subscriptions", "Подписки", vpn_subscriptions.render(wizard=True)),
@@ -138,6 +140,7 @@ def render(view="subscriptions", *, dns="", clients=""):
             .replace('<!--QUICK_SAVED_ROUTE-->', escape(saved_route, quote=True), 1)
             .replace('<!--QUICK_CONFIRMED_SCENARIO-->', escape(scenario, quote=True), 1)
             .replace('<!--QUICK_SCENARIO_OPTIONS-->', scenario_options, 1)
+            .replace('<!--QUICK_FAILOVER_NAME-->', escape(failover_name, quote=True), 1)
             .replace('<!--QUICK_RESERVE_SCENARIOS-->', reserve_scenarios, 1)
             .replace('<!--QUICK_RESERVE_ROUTES-->', reserve_routes, 1)
             .replace('<!--QUICK_DNS_PANEL-->', dns, 1)
