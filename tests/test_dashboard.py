@@ -1,4 +1,5 @@
 from collections import deque
+from contextlib import nullcontext
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -10,6 +11,7 @@ PANEL = Path(__file__).resolve().parents[1] / 'vendor' / 'panel' / 'panel'
 sys.path.insert(0, str(PANEL))
 import dashboard
 import manage_ru_blocked
+from quick_failover import ScenarioPair
 
 
 class DashboardTests(unittest.TestCase):
@@ -58,6 +60,20 @@ class DashboardTests(unittest.TestCase):
 
         snapshot.assert_called_once_with(60, ['', 'example'])
         self.assertEqual(payloads, [{}])
+
+    def test_dashboard_routing_keeps_active_and_draft_separate_and_resolves_owned_pair(self):
+        selected = {'main_proxy': 'CHANNEL-main', 'quick_scenario': 'scenario-1',
+                    'scenario_profiles': {'scenario-1': {}, 'scenario-2': {}}}
+        active = {'main_proxy': 'CHANNEL-backup', 'quick_scenario': 'scenario-2'}
+        pair = ScenarioPair('scenario-1', 'scenario-2', True, 'group-id', 'Group', True)
+        with patch('configuration_draft.preview', return_value=nullcontext()), \
+                patch('configuration_draft.applied', return_value=nullcontext()), \
+                patch('routing_panel.read_settings', side_effect=[selected, active]), \
+                patch('quick_failover.configured_scenario_pairs', return_value=(pair,)):
+            self.assertEqual(dashboard.routing_status(), {
+                'route': {'active': 'CHANNEL-backup', 'selected': 'CHANNEL-main'},
+                'scenario': {'active': 'failover:group-id', 'selected': 'failover:group-id'},
+            })
 
     def test_dashboard_uses_counter_deltas_and_ignores_a_core_reset(self):
         connections = [{'metadata': {'network': 'tcp'}}, {'metadata': {'network': 'udp'}}]

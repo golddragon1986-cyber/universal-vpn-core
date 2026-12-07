@@ -160,11 +160,41 @@ def subscription_counters():
     return rows
 
 
+def routing_status():
+    from configuration_draft import applied, preview
+    from quick_failover import FAILOVER_CHOICE_PREFIX, configured_scenario_pairs
+    from routing_panel import read_settings
+
+    try:
+        with preview():
+            selected = read_settings(current="")
+            with applied():
+                active = read_settings(current="")
+            profiles = selected.get("scenario_profiles", {})
+            groups = {
+                member: FAILOVER_CHOICE_PREFIX + pair.task_id
+                for pair in configured_scenario_pairs()
+                if pair.owned and pair.primary in profiles and pair.reserve in profiles
+                for member in (pair.primary, pair.reserve)
+            }
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+    active_scenario = active.get("quick_scenario") or "custom"
+    selected_scenario = selected.get("quick_scenario") or "custom"
+    return {
+        "route": {"active": active["main_proxy"], "selected": selected["main_proxy"]},
+        "scenario": {"active": groups.get(active_scenario, active_scenario),
+                     "selected": groups.get(selected_scenario, selected_scenario)},
+    }
+
+
 def snapshot(minutes, requested, *, after=None):
     now = time.time()
     since = now - minutes * 60
     selected = list(dict.fromkeys(requested)) or [""]
     subscriptions = subscription_counters()
+    routing = routing_status()
     after = after or {}
     with LOCK:
         points = [(stamp, [rates.get(name, (0, 0)) for name in selected])
@@ -177,6 +207,7 @@ def snapshot(minutes, requested, *, after=None):
             "connections": CONNECTIONS[1:] if CONNECTIONS and now - CONNECTIONS[0] <= 90 else None,
             "channels": sorted(CHANNELS),
             "subscriptions": subscriptions,
+            "routing": routing,
             "system": SYSTEM_INFO,
         }
 

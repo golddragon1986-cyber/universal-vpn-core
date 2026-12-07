@@ -83,10 +83,10 @@ class QuickFailoverTests(unittest.TestCase):
         self.assertEqual(self.run_task("blocked", [True]), [direct])
         self.assertEqual(self.run_task("blocked", [False, False]), [direct, control])
         self.assertEqual(self.run_task("blocked", [False, True, False]), [direct, control, reserve])
-        expected = [direct, control, reserve, ("channel", {"route": RESERVE})]
+        expected = [direct, control, reserve, ("failover_transition", {
+            "route": RESERVE, "scenario": "whitelist", "source_scenario": "blocked"})]
         self.assertEqual(self.run_task("blocked", [False, True, True], change_ok=False), expected)
-        self.assertEqual(self.run_task("blocked", [False, True, True]),
-                         [*expected, ("scenario", {"scenario": "whitelist"})])
+        self.assertEqual(self.run_task("blocked", [False, True, True]), expected)
 
     def test_reserve_scenario_waits_for_direct_and_primary_recovery(self):
         direct = ("check", EXTERNAL, ["DIRECT"])
@@ -95,7 +95,58 @@ class QuickFailoverTests(unittest.TestCase):
         self.assertEqual(self.run_task("whitelist", [False]), [direct])
         self.assertEqual(self.run_task("whitelist", [True, False]), [direct, primary])
         self.assertEqual(self.run_task("whitelist", [True, True]),
-                         [direct, primary, ("channel", {"route": PRIMARY}), ("scenario", {"scenario": "blocked"})])
+                         [direct, primary, ("failover_transition", {
+                             "route": PRIMARY, "scenario": "blocked", "source_scenario": "whitelist"})])
+
+    def test_scheduler_converts_the_original_generated_pair_without_changing_user_tasks(self):
+        task = quick_failover.build_task(SETTINGS, ROUTES, OPTIONS)
+        legacy = {**task, "steps": []}
+        for step in task["steps"]:
+            if step["template"] == "failover_transition":
+                route_id = step["id"].replace("-scenario", "-route")
+                legacy["steps"].append({
+                    "id": route_id, "template": "channel", "inputs": {"route": step["inputs"]["route"]},
+                    "conditions": [{"output": "success", "op": "eq", "value": True, "next": step["id"]}],
+                    "next": "",
+                })
+                legacy["steps"].append({**step, "template": "scenario",
+                                        "inputs": {"scenario": step["inputs"]["scenario"]}})
+            else:
+                branches = [{**rule, "next": rule["next"].replace("-scenario", "-route")}
+                            for rule in step["conditions"]]
+                legacy["steps"].append({**step, "conditions": branches})
+        group = scheduler.QUICK_SETUP_FAILOVER_TASK_ID
+        with self.stored_panel() as (fixture, _):
+            fixture._write({group: legacy, "regular": legacy})
+            saved = fixture.read()
+            options = quick_failover.group_options(group)
+        self.assertEqual(saved[group]["steps"], task["steps"])
+        self.assertEqual(saved["regular"]["steps"], legacy["steps"])
+        self.assertEqual((options["primary_route"], options["reserve_route"]), (PRIMARY, RESERVE))
+
+    def test_paired_transition_stages_both_changes_and_keeps_old_settings_on_failure(self):
+        from task_templates import apply_scenario
+
+        with self.stored_panel():
+            def reject(_report, _after, _job, revision, *, discard_on_failure, finalize):
+                self.assertTrue(discard_on_failure)
+                self.assertEqual(configuration_draft.status()["revision"], revision)
+                with configuration_draft.preview():
+                    staged = routing_panel.read_settings()
+                self.assertEqual((staged["quick_scenario"], staged["main_proxy"]), ("all", RESERVE))
+                active = routing_panel.read_settings()
+                self.assertEqual((active["quick_scenario"], active["main_proxy"]), ("blocked", PRIMARY))
+                raise RuntimeError("reload failed")
+
+            before_apply = Mock()
+            with (patch.object(configuration_draft, "apply", side_effect=reject),
+                  patch.object(routing_panel, "set_global_proxy") as live_route,
+                  self.assertRaisesRegex(RuntimeError, "reload failed")):
+                apply_scenario("all", Mock(), job_id=1, before_apply=before_apply, after_commit=Mock(),
+                               route=RESERVE, source_scenario="blocked")
+            before_apply.assert_called_once_with()
+            live_route.assert_not_called()
+            self.assertFalse(configuration_draft.status()["pending"])
 
     def test_rejects_stale_configuration_and_unknown_reserve(self):
         for change in ({"primary_route": RESERVE}, {"reserve_route": "CHANNEL-missing"},
@@ -250,6 +301,28 @@ class QuickFailoverTests(unittest.TestCase):
             with configuration_draft.preview():
                 draft = routing_panel.read_settings()
                 self.assertEqual((draft["quick_scenario"], draft["main_proxy"]), (pair.reserve, RESERVE))
+
+    def test_select_group_repairs_the_chosen_members_route_only_when_enabled(self):
+        from manage_ru_blocked import execute_queued_action
+
+        with self.stored_panel() as (fixture, rules):
+            quick_failover.save_group("", {**OPTIONS, "name": "Office", "reserve_scenario": "custom"})
+            pair, = quick_failover.configured_scenario_pairs()
+            applied = {**routing_panel.read_settings(), "quick_scenario": pair.reserve, "main_proxy": PRIMARY}
+            (rules / configuration_draft.SCENARIO_SETTINGS).write_text(json.dumps(applied), encoding="utf-8")
+            value = quick_failover.FAILOVER_CHOICE_PREFIX + pair.task_id
+            payload = {"body": urlencode({"action": "quick_scenario", "scenario": value})}
+            execute_queued_action(payload)
+            self.assertEqual(routing_panel.read_settings()["main_proxy"], PRIMARY)
+            with configuration_draft.preview():
+                draft = routing_panel.read_settings()
+                self.assertEqual((draft["quick_scenario"], draft["main_proxy"]), (pair.reserve, RESERVE))
+
+            configuration_draft.discard()
+            task = fixture.read()[pair.task_id]
+            fixture.change({"action": "set_enabled", "id": pair.task_id, "enabled": False, "revision": task["revision"]})
+            execute_queued_action(payload)
+            self.assertFalse(configuration_draft.status()["pending"])
 
     def test_apply_requires_current_revision_even_without_other_configuration_changes(self):
         finalize = Mock()

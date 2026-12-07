@@ -23,6 +23,11 @@
     const subscriptionsPerPage = 2;
     let subscriptionPage = 0;
     let response, controller, timer;
+    const routingSelects = [
+        ["scenario", root.querySelector("#scenario-choice")],
+        ["route", root.querySelector("#main_proxy")],
+    ].filter(([, select]) => select);
+    const committedSelection = new Map(routingSelects.map(([, select]) => [select, select.value]));
 
     function svg(tag, attributes = {}, value) {
         const element = document.createElementNS(svgNS, tag);
@@ -215,8 +220,32 @@
         get("storage").textContent = formatBytes(system.container_size) + " / " + formatBytes(system.storage_free);
     }
 
+    function renderRouting(routing) {
+        if (!routing || document.documentElement.hasAttribute("data-panel-preview")) return;
+        for (const [kind, select] of routingSelects) {
+            const state = routing[kind];
+            if (!state || select.form?.inert || select.contains(document.activeElement)) continue;
+            const options = Array.from(select.options);
+            if (state.active) {
+                if (kind === "route" && window.activeRouteStates) window.activeRouteStates.mainRoute = state.active;
+                for (const option of options) option.classList.toggle("current-route", option.value === state.active);
+            }
+            const selected = options.find(option => option.value === state.selected);
+            // A different local value can be awaiting submission or a draft acknowledgment.
+            const committed = committedSelection.get(select);
+            if (selected && state.selected !== committed && (select.value === committed || select.value === state.selected)) {
+                for (const option of options) option.defaultSelected = option === selected;
+                select.value = state.selected;
+                select.title = selected.label;
+                committedSelection.set(select, state.selected);
+            }
+            if (kind === "route" && state.active) select.classList.toggle("chosen-route", select.value === state.active);
+        }
+    }
+
     function show(data) {
         response = data;
+        renderRouting(data.routing);
         availableChannels(data.channels);
         renderSubscriptions(data.subscriptions, data.now);
         renderSystem(data.system);
@@ -276,6 +305,9 @@
         show(next);
     });
     window.panelEvents?.addEventListener("disconnected", update);
+    root.querySelector(".dashboard-routing")?.addEventListener("focusout", () => {
+        queueMicrotask(() => renderRouting(response?.routing));
+    });
     [period, channel, comparison].forEach(control => control.addEventListener("change", openDashboard));
     for (const [control, step] of [["subscription-previous", -1], ["subscription-next", 1]]) {
         get(control).addEventListener("click", () => {

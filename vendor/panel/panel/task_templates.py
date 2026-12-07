@@ -23,8 +23,17 @@ def change_main_route(target):
     return {'success': True}
 
 
-def change_scenario(scenario, *, queue):
-    """Queue a scenario change if it is still needed."""
+def scenario_matches(settings, scenario, route):
+    if (settings.get('quick_scenario') or 'custom') != scenario:
+        return False
+    if route is None:
+        return True
+    from routing_panel import global_info
+    return settings['main_proxy'] == route and global_info().get('now') == route
+
+
+def change_scenario(scenario, *, queue, route=None, source_scenario=None):
+    """Queue a scenario change, optionally coupled to a main route change."""
     from configuration_draft import applied
     from quick_scenarios import scenario_id
     from routing_panel import read_settings
@@ -34,31 +43,50 @@ def change_scenario(scenario, *, queue):
     with applied():
         settings = read_settings()
         scenario_id(scenario, settings)
-        if (settings.get('quick_scenario') or 'custom') == scenario:
+        if scenario_matches(settings, scenario, route):
             return {'success': True}
         body = urlencode({'action': 'task_switch_scenario', 'scenario': scenario})
-        job = queue.submit('Смена активного сценария', {'path': '/action', 'body': body, 'task_switch_scenario': True})
+        payload = {'path': '/action', 'body': body, 'task_switch_scenario': True}
+        label = 'Смена активного сценария'
+        if route is not None:
+            payload['failover_transition'] = {'route': route, 'source_scenario': source_scenario}
+            label = 'Смена сценария и маршрута'
+        job = queue.submit(label, payload)
     return {'job_id': job}
 
 
-def apply_scenario(scenario, report, *, job_id, before_apply, after_commit):
+def apply_scenario(scenario, report, *, job_id, before_apply, after_commit, route=None, source_scenario=None):
     """Run within the action queue's recovery transaction."""
     import configuration_draft as draft
     from quick_scenarios import scenario_id, stage as prepare
-    from routing_panel import read_settings
+    from routing_panel import handle_routing_action, read_settings
 
     with draft.applied():
         settings = read_settings()
         scenario_id(scenario, settings)
-        if (settings.get('quick_scenario') or 'custom') == scenario:
+        if scenario_matches(settings, scenario, route):
             return 'Сценарий уже активен.'
+        if route is not None and (settings.get('quick_scenario') or 'custom') != source_scenario:
+            raise ValueError('Автопереключение пропущено: активный сценарий уже изменился.')
         if draft.status()['pending']:
             raise ValueError('Смена сценария прервана из-за черновика конфигурации.')
+
+        def prepare_selection(_):
+            if route is not None:
+                report('Сохранение маршрута в черновик')
+                handle_routing_action({'main_proxy': [route]})
+            return prepare(scenario, report)
+
+        def verify_selection():
+            if not scenario_matches(read_settings(), scenario, route):
+                raise RuntimeError('Панель не подтвердила смену сценария и маршрута.')
+
         before_apply()
         body = urlencode({'action': 'quick_scenario', 'scenario': scenario})
-        staged = draft.stage(body, lambda _: prepare(scenario, report), scenario=True)
+        staged = draft.stage(body, prepare_selection, scenario=True)
+        options = {'finalize': verify_selection} if route is not None else {}
         try:
-            return draft.apply(report, after_commit, job_id, staged['revision'], discard_on_failure=True)
+            return draft.apply(report, after_commit, job_id, staged['revision'], discard_on_failure=True, **options)
         except Exception:
             if not draft.load().get('applying_job'):
                 draft.discard()

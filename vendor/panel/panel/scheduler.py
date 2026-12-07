@@ -1,5 +1,6 @@
 """Periodic tasks with transitions driven by each template's outputs."""
 
+from collections import Counter
 from contextlib import contextmanager
 from graphlib import CycleError, TopologicalSorter
 from http.client import HTTPException
@@ -53,6 +54,16 @@ TEMPLATES = {
     'scenario': {
         'name': 'Смена активного сценария',
         'inputs': {'scenario': {'type': 'scenario', 'label': 'Сценарий'}},
+        'outputs': {'success': 'boolean', 'job_id': 'integer'},
+    },
+    'failover_transition': {
+        'name': 'Смена сценария и маршрута',
+        'managed': True,
+        'inputs': {
+            'route': {'type': 'route', 'label': 'Основной маршрут'},
+            'scenario': {'type': 'scenario', 'label': 'Сценарий'},
+            'source_scenario': {'type': 'scenario', 'label': 'Исходный сценарий'},
+        },
         'outputs': {'success': 'boolean', 'job_id': 'integer'},
     },
     'active_scenario': {
@@ -143,9 +154,12 @@ def validate(raw):
             reference = condition.get('reference')
             outputs = spec['outputs']
             if reference is not None:
+                reference_keys = ('task', 'channel')
+                if isinstance(reference, dict) and 'step' in reference:
+                    reference_keys += ('step',)
                 if not isinstance(reference, dict) or not all(isinstance(reference.get(key), str)
                                                               and reference[key].strip()
-                                                              for key in ('task', 'channel')):
+                                                              for key in reference_keys):
                     raise ValueError('Выберите задачу и соединение для условия.')
                 outputs = PUBLISHED_OUTPUTS
             kind = outputs.get(output) if isinstance(output, str) else None
@@ -157,7 +171,7 @@ def validate(raw):
                 raise ValueError('Выберите выход шага и подходящее условие.')
             branch = {'output': output, 'op': op, 'value': value, 'next': condition.get('next', '')}
             if reference is not None:
-                branch['reference'] = {'task': reference['task'], 'channel': reference['channel']}
+                branch['reference'] = {key: reference[key] for key in reference_keys}
             branches.append(branch)
         clean[key] = {'id': key, 'template': template, 'inputs': inputs, 'conditions': branches,
                       'next': step.get('next', '')}
@@ -178,8 +192,9 @@ def validate(raw):
     return task
 
 
-def run(task, execute, published=None):
+def run(task, execute, published=None, *, published_steps=None):
     published = published or {}
+    published_steps = published_steps or {}
     steps = {step['id']: step for step in task['steps']}
     key = task['steps'][0]['id']
     trace = []
@@ -197,7 +212,12 @@ def run(task, execute, published=None):
         for condition in step['conditions']:
             source = result
             if reference := condition.get('reference'):
-                source = published.get(reference['task'], {}).get(reference['channel'], {})
+                task_id = reference['task']
+                if source_step := reference.get('step'):
+                    source = published_steps.get(task_id, {}).get(source_step, {})
+                else:
+                    source = published.get(task_id, {})
+                source = source.get(reference['channel'], {})
             value = source.get(condition['output'])
             compare = condition['value']
             if type(value) is type(compare) and OPERATORS[condition['op']](value, compare):
@@ -222,7 +242,8 @@ def fixed_vpn_health(task, default_step=None):
 
 
 def scenario_targets(task):
-    return {step['inputs']['scenario'] for step in task['steps'] if step['template'] == 'scenario'}
+    return {step['inputs']['scenario'] for step in task['steps']
+            if step['template'] in {'scenario', 'failover_transition'}}
 
 
 def references_scenario(task, scenario):
@@ -270,12 +291,15 @@ class Scheduler:
         self.manual = set()
         self.latest = {}
         self.published = {}
+        self.published_steps = {}
         self.running = None
         self.running_task = None
         self.vpn_health_defaults = None
         self.failover_pauses = {}
 
     def _load(self):
+        from quick_failover import migrate_legacy_task
+
         try:
             data = json.loads(FILE.read_bytes())
         except FileNotFoundError:
@@ -288,8 +312,11 @@ class Scheduler:
             raise ValueError('Некорректное расписание.')
         tasks = {key: {**validate(task), 'revision': task.get('revision', 0)} for key, task in data.items()}
         for key, raw in data.items():
-            if is_failover_task_id(key) and (sources := failover_sources(raw)):
+            if not is_failover_task_id(key):
+                continue
+            if sources := failover_sources(raw):
                 tasks[key]['failover_sources'] = sources
+            tasks[key] = migrate_legacy_task(tasks[key])
         if self.vpn_health_defaults is not None:
             saved = tasks.get(VPN_HEALTH_TASK_ID)
             defaults = self.vpn_health_defaults
@@ -323,9 +350,6 @@ class Scheduler:
         with self.lock:
             return {name: result['time_ms'] for name, result in self.published.get(VPN_HEALTH_TASK_ID, {}).items()}
 
-    def pause_quick_setup_failover(self):
-        return self.pause_failover(QUICK_SETUP_FAILOVER_TASK_ID)
-
     @contextmanager
     def pause_failover(self, task_id):
         if not is_failover_task_id(task_id):
@@ -344,10 +368,6 @@ class Scheduler:
                 else:
                     del self.failover_pauses[task_id]
             self.wake.set()
-
-    def set_quick_setup_failover(self, task):
-        if task is not None:
-            self.set_failover(QUICK_SETUP_FAILOVER_TASK_ID, task)
 
     def set_failover(self, task_id, raw, *, expected_revision=None):
         from configuration_draft import applied
@@ -390,9 +410,13 @@ class Scheduler:
     def finish_failover(self, task_id):
         """Forget results computed for the previous definition while holding self.lock."""
         self.due.pop(task_id, None)
+        self._forget_results(task_id)
+        self.wake.set()
+
+    def _forget_results(self, task_id):
         self.latest.pop(task_id, None)
         self.published.pop(task_id, None)
-        self.wake.set()
+        self.published_steps.pop(task_id, None)
 
     def owned_scenario_tasks(self, scenario):
         with self.lock:
@@ -448,6 +472,7 @@ class Scheduler:
                 tasks[key] = task
                 self._write(tasks)
                 self.due.pop(key, None)
+                self._forget_results(key)
             elif action == 'set_enabled' and key and type(request.get('enabled')) is bool:
                 task = tasks[key]
                 if task['enabled'] != request['enabled']:
@@ -463,8 +488,7 @@ class Scheduler:
                 self._write(tasks)
                 self.due.pop(key, None)
                 self.manual.discard(key)
-                self.latest.pop(key, None)
-                self.published.pop(key, None)
+                self._forget_results(key)
             elif action == 'run' and key:
                 if key == self.running:
                     raise ValueError('Задача уже выполняется.')
@@ -480,14 +504,13 @@ class Scheduler:
 
         with self.lock:
             tasks = self.read()
-            pairs = {key: pair._asdict() for key, task in tasks.items() if is_failover_task_id(key)
-                     if (pair := scenario_pair(task, task_id=key))}
-            legacy = pairs.get(QUICK_SETUP_FAILOVER_TASK_ID)
+            pairs = [pair._asdict() for key, task in tasks.items() if is_failover_task_id(key)
+                     if (pair := scenario_pair(task, task_id=key))]
             return {'tasks': tasks, 'running': self.running, 'manual': sorted(self.manual),
-                    'scenario_pair': {key: legacy[key] for key in ('primary', 'reserve', 'enabled')} if legacy else None,
-                    'scenario_pairs': list(pairs.values()),
+                    'scenario_pairs': pairs,
                     'latest': {key: self.latest[key] for key in tasks if key in self.latest},
-                    'published': {key: self.published[key] for key in tasks if key in self.published}}
+                    'published': {key: self.published[key] for key in tasks if key in self.published},
+                    'published_steps': {key: self.published_steps[key] for key in tasks if key in self.published_steps}}
 
     def start(self, queue, probe, get_channels):
         Thread(target=self._loop, args=(queue, probe, get_channels), name='task-scheduler', daemon=True).start()
@@ -518,20 +541,24 @@ class Scheduler:
                         self.running, self.running_task = chosen
                         self.manual.discard(self.running)
                         published = {key: self.published[key] for key in tasks if key in self.published}
+                        published_steps = {key: self.published_steps[key] for key in tasks if key in self.published_steps}
                 if chosen is None:
                     self.wake.wait(1)
                     self.wake.clear()
                     continue
                 key, task = chosen
-                trace = run(task, execute, published)
-                channels = {}
-                for step in trace:
-                    channels.update(step['output'].get('results', {}))
+                trace = run(task, execute, published, published_steps=published_steps)
+                by_step = {step['step']: results for step in trace
+                           if (results := step['output'].get('results')) is not None}
+                counts = Counter(channel for results in by_step.values() for channel in results)
+                channels = {channel: value for results in by_step.values() for channel, value in results.items()
+                            if counts[channel] == 1}
                 with self.lock:
                     current = self.read().get(key)
-                    if current is not None:
+                    if current == task:
                         self.latest[key] = {'finished': time.time(), 'steps': trace}
                         self.published[key] = channels
+                        self.published_steps[key] = by_step
                     if current and current['enabled']:
                         self.due[key] = time.monotonic() + current['interval']
                     else:
@@ -587,7 +614,9 @@ def execute_template(template, inputs, queue, probe, get_channels=None, *, requi
                 raise ValueError('Смена маршрута прервана из-за черновика конфигурации.')
             return change_main_route(inputs['route'])
     from task_templates import change_scenario
-    result = change_scenario(inputs['scenario'], queue=queue)
+    options = ({'route': inputs['route'], 'source_scenario': inputs['source_scenario']}
+               if template == 'failover_transition' else {})
+    result = change_scenario(inputs['scenario'], queue=queue, **options)
     if 'job_id' not in result:
         return result
     job = result['job_id']

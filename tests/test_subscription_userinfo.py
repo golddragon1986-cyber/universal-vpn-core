@@ -52,6 +52,19 @@ class SubscriptionUserinfoTests(unittest.TestCase):
         self.assertEqual(body, "vless://example")
         self.assertEqual(usage, {"upload": 2, "download": 3, "total": 10})
 
+    def test_subscription_dns_error_is_distinct_from_an_invalid_endpoint(self):
+        with patch.object(subscriptions.socket, "getaddrinfo", side_effect=OSError("unavailable")) as resolve:
+            with self.assertRaisesRegex(ValueError, "публичный HTTPS"):
+                subscriptions.subscription_target("http://example.com/")
+            resolve.assert_not_called()
+            with self.assertRaisesRegex(ValueError, "по DNS"):
+                subscriptions.subscription_target("https://example.com/")
+        with patch.object(subscriptions.socket, "getaddrinfo", return_value=[
+            (None, None, None, None, ("192.168.1.1", 443)),
+        ]):
+            with self.assertRaisesRegex(ValueError, "публичный HTTPS"):
+                subscriptions.subscription_target("https://example.com/")
+
     def test_info_refresh_updates_only_subscription_metadata(self):
         db = {"nodes": [{"proxy": {"name": "vpn"}}],
               "subscriptions": {"id": {"name": "sample", "url": "https://example.com/token",

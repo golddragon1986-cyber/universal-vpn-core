@@ -5,6 +5,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 from connection_template import MAX_TIMEOUT_SECONDS
+from quick_failover import FAILOVER_DEFAULTS, FAILOVER_NAME_LIMIT, group_options
 from ui_i18n import asset, text
 
 
@@ -12,19 +13,7 @@ def render_editor(settings, items, pairs, task_id=None):
     from routing_panel import available_main_routes, global_info, main_route_choices
     from scenario_panel import field, list_keys, owned_scenarios, scenario_name, selection
 
-    if task_id:
-        from quick_failover import group_options
-
-        values = group_options(task_id)
-    else:
-        values = {
-            "enabled": True,
-            "address": "https://www.gstatic.com/generate_204",
-            "control_address": "https://dzen.ru/",
-            "interval": 120,
-            "timeout_seconds": 5,
-            "retries": 4,
-        }
+    values = group_options(task_id) if task_id else {"enabled": True, **FAILOVER_DEFAULTS}
     if values is None:
         return f'<p role="alert">{text("Автопереключение не найдено.")}</p>'
 
@@ -73,8 +62,8 @@ def render_editor(settings, items, pairs, task_id=None):
     revision = field("revision", values["revision"]) if task_id and "revision" in values else ""
     task_link = ""
     if task_id:
-        url = escape("/?" + urlencode({"tab": "scheduler", "view_task": task_id}), quote=True)
-        task_link = f'<a class="action-button" href="{url}" target="_blank" rel="noopener">{text("Шаги задачи")}</a>'
+        url = escape("/?" + urlencode({"tab": "scheduler", "edit": task_id}), quote=True)
+        task_link = f'<a class="action-button" href="{url}" target="_blank" rel="noopener">{text("Редактировать в Планировщике")}</a>'
     hint = ""
     if not values.get("owned"):
         hint = '<p class="hint">' + escape(text(
@@ -86,7 +75,7 @@ def render_editor(settings, items, pairs, task_id=None):
         + f'<div class="scenario-toolbar"><h2>{title}</h2>{task_link}</div>'
         + '<fieldset class="scenario-failover-fields">'
         + '<div class="scenario-failover-settings">'
-        + input_field("name", "Название автопереключения", attributes=' maxlength="100"')
+        + input_field("name", "Название автопереключения", attributes=f' maxlength="{FAILOVER_NAME_LIMIT}"')
         + f'<label class="scenario-failover-enabled"><input type="checkbox" name="enabled" value="1"{checked}>'
         + f'{text("Включено")}</label>'
         + '</div><div class="scenario-failover-pair">'

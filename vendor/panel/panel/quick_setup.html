@@ -209,7 +209,7 @@
       <fieldset id="quick-failover-settings" disabled>
         <div class="quick-failover-fields">
           <label class="quick-failover-name">Название автопереключения
-            <input name="name" maxlength="120" type="text" value="<!--QUICK_FAILOVER_NAME-->" placeholder="Автопереключение">
+            <input name="name" maxlength="<!--QUICK_FAILOVER_MAX_NAME-->" type="text" value="<!--QUICK_FAILOVER_NAME-->" placeholder="Автопереключение">
           </label>
           <label>Резервный сценарий
             <select name="reserve_scenario" required>
@@ -224,21 +224,21 @@
             </select>
           </label>
           <label>Внешний адрес
-            <input name="address" type="url" required value="https://www.gstatic.com/generate_204">
+            <input name="address" type="url" required value="<!--QUICK_FAILOVER_ADDRESS-->">
           </label>
           <label>Контрольный адрес через DIRECT
-            <input name="control_address" type="url" required value="https://dzen.ru/">
+            <input name="control_address" type="url" required value="<!--QUICK_FAILOVER_CONTROL_ADDRESS-->">
           </label>
         </div>
         <div class="quick-failover-fields quick-failover-numbers">
           <label>Интервал проверки, с
-            <input name="interval" type="number" required min="1" step="1" value="120">
+            <input name="interval" type="number" required min="1" step="1" value="<!--QUICK_FAILOVER_INTERVAL-->">
           </label>
           <label>Таймаут попытки, с
-            <input name="timeout_seconds" type="number" required min="1" max="32" step="1" value="5">
+            <input name="timeout_seconds" type="number" required min="1" max="<!--QUICK_FAILOVER_MAX_TIMEOUT-->" step="1" value="<!--QUICK_FAILOVER_TIMEOUT_SECONDS-->">
           </label>
           <label>Повторов после сбоя
-            <input name="retries" type="number" required min="0" step="1" value="4">
+            <input name="retries" type="number" required min="0" step="1" value="<!--QUICK_FAILOVER_RETRIES-->">
           </label>
         </div>
         <p id="quick-failover-status" role="status"></p>

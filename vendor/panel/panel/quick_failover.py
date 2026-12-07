@@ -11,6 +11,14 @@ RESERVE_SCENARIO_STEP = "reserve-scenario"
 FAILOVER_START = "direct-outage"
 RECOVERY_START = "direct-recovery"
 FAILOVER_CHOICE_PREFIX = "failover:"
+FAILOVER_NAME_LIMIT = 100
+FAILOVER_DEFAULTS = {
+    "address": "https://www.gstatic.com/generate_204",
+    "control_address": "https://dzen.ru/",
+    "interval": 120,
+    "timeout_seconds": 5,
+    "retries": 4,
+}
 
 
 class ScenarioPair(NamedTuple):
@@ -40,7 +48,8 @@ def scenario_pair(task, *, task_id=""):
     steps = task["steps"]
     if steps[0]["template"] != "active_scenario":
         return None
-    targets = {step["id"]: step["inputs"]["scenario"] for step in steps if step["template"] == "scenario"}
+    targets = {step["id"]: step["inputs"]["scenario"] for step in steps
+               if step["template"] in {"scenario", "failover_transition"}}
     primary = targets.get(PRIMARY_SCENARIO_STEP)
     reserve = targets.get(RESERVE_SCENARIO_STEP)
     directions = {(condition["value"], condition["next"]) for condition in steps[0]["conditions"]
@@ -50,6 +59,50 @@ def scenario_pair(task, *, task_id=""):
         return ScenarioPair(primary, reserve, task["enabled"], task_id, task["name"],
                             bool(task.get("failover_sources")))
     return None
+
+
+def transition_routes(task):
+    routes = {step["id"]: step["inputs"]["route"] for step in task["steps"]
+              if step["template"] in {"channel", "failover_transition"}}
+    return {
+        "primary": routes.get(PRIMARY_SCENARIO_STEP) or routes.get("primary-route"),
+        "reserve": routes.get(RESERVE_SCENARIO_STEP) or routes.get("reserve-route"),
+    }
+
+
+def migrate_legacy_task(task):
+    """Replace the original generated route/scenario edges with paired transitions."""
+    pair = scenario_pair(task)
+    if not pair:
+        return task
+    steps = {step["id"]: step for step in task["steps"]}
+    incoming = {}
+    for step in task["steps"]:
+        for rule in [step, *step["conditions"]]:
+            incoming.setdefault(rule["next"], []).append(step["id"])
+    destinations, replacements = {}, {}
+    for role, step_id, source in (
+            ("primary", PRIMARY_SCENARIO_STEP, pair.reserve), ("reserve", RESERVE_SCENARIO_STEP, pair.primary)):
+        route_id = f"{role}-route"
+        route = steps.get(route_id)
+        target = steps[step_id]
+        if (not route or route["template"] != "channel" or route["next"]
+                or route["conditions"] != [{"output": "success", "op": "eq", "value": True, "next": step_id}]
+                or incoming.get(route_id) != [f"{role}-health"] or incoming.get(step_id) != [route_id]
+                or target["template"] != "scenario" or target["conditions"] or target["next"]):
+            return task
+        destinations[route_id] = step_id
+        replacements[step_id] = {**target, "template": "failover_transition", "inputs": {
+            "route": route["inputs"]["route"], "scenario": target["inputs"]["scenario"], "source_scenario": source}}
+
+    def redirect(rule):
+        return {**rule, "next": destinations.get(rule["next"], rule["next"])}
+
+    return {**task, "steps": [
+        {**redirect(replacements.get(step["id"], step)),
+         "conditions": [redirect(condition) for condition in step["conditions"]]}
+        for step in task["steps"] if step["id"] not in destinations
+    ]}
 
 
 def group_options(task_id):
@@ -62,15 +115,15 @@ def group_options(task_id):
     if not (pair := scenario_pair(task, task_id=task_id)):
         return None
     steps = {step["id"]: step["inputs"] for step in task["steps"]}
-    required = {FAILOVER_START, "local-control", "primary-route", "reserve-route"}
-    if not required <= steps.keys():
+    routes = transition_routes(task)
+    if not {FAILOVER_START, "local-control"} <= steps.keys() or not all(routes.values()):
         return None
     probe = steps[FAILOVER_START]
     return {
         "name": pair.name, "enabled": pair.enabled, "revision": task["revision"], "interval": task["interval"],
         "owned": pair.owned,
         "primary_scenario": pair.primary, "reserve_scenario": pair.reserve,
-        "primary_route": steps["primary-route"]["route"], "reserve_route": steps["reserve-route"]["route"],
+        "primary_route": routes["primary"], "reserve_route": routes["reserve"],
         "address": probe["address"], "control_address": steps["local-control"]["address"],
         "timeout_seconds": probe["timeout_seconds"], "retries": probe["retries"],
     }
@@ -96,7 +149,10 @@ def stage_group_selection(task_id, report):
     for scenario in members:
         scenario_id(scenario, settings)
 
-    if settings.get("quick_scenario") in members:
+    selected = settings.get("quick_scenario")
+    if selected in members:
+        if options["enabled"] and settings["main_proxy"] != members[selected]:
+            return handle_routing_action({"main_proxy": [members[selected]]})
         return "Группа автопереключения уже выбрана."
     if not options["enabled"]:
         raise ValueError("Группа автопереключения отключена.")
@@ -127,10 +183,9 @@ def build_task(settings, routes, options, *, wizard=True, previous=None):
         raise ValueError("Выберите другой сценарий для резерва.")
     scenario_id(primary, settings)
     scenario_id(reserve, settings)
-    saved_routes = {step["id"]: step["inputs"]["route"] for step in previous["steps"]
-                    if step["template"] == "channel"} if scenario_pair(previous) else {}
+    saved_routes = transition_routes(previous) if scenario_pair(previous) else {}
     for role, route in (("primary", primary_route), ("reserve", reserve_route)):
-        if (not isinstance(route, str) or (route not in routes and route != saved_routes.get(f"{role}-route"))
+        if (not isinstance(route, str) or (route not in routes and route != saved_routes.get(role))
                 or not (route == "LOADBALANCE" or route.startswith(("CHANNEL-", "BAL-")))):
             raise ValueError("Выберите доступное VPN-соединение или балансировщик для основного и резервного маршрутов.")
 
@@ -157,7 +212,7 @@ def build_task(settings, routes, options, *, wizard=True, previous=None):
     address = options.get("address")
     control = options.get("control_address")
     name = options.get("name", "")
-    if not isinstance(name, str) or len(name.strip()) > 100 or (not wizard and not name.strip()):
+    if not isinstance(name, str) or len(name.strip()) > FAILOVER_NAME_LIMIT or (not wizard and not name.strip()):
         raise ValueError("Укажите название автопереключения до 100 символов.")
     return validate({
         "name": name.strip() or "Автопереключение",
@@ -170,13 +225,13 @@ def build_task(settings, routes, options, *, wizard=True, previous=None):
                  transition("scenario", reserve, RECOVERY_START)),
             check(FAILOVER_START, address, DIRECT_CONNECTION, False, "local-control"),
             check("local-control", control, DIRECT_CONNECTION, True, "reserve-health"),
-            check("reserve-health", address, reserve_route, True, "reserve-route"),
-            step("reserve-route", "channel", {"route": reserve_route}, transition("success", True, RESERVE_SCENARIO_STEP)),
-            step(RESERVE_SCENARIO_STEP, "scenario", {"scenario": reserve}),
+            check("reserve-health", address, reserve_route, True, RESERVE_SCENARIO_STEP),
+            step(RESERVE_SCENARIO_STEP, "failover_transition",
+                 {"route": reserve_route, "scenario": reserve, "source_scenario": primary}),
             check(RECOVERY_START, address, DIRECT_CONNECTION, True, "primary-health"),
-            check("primary-health", address, primary_route, True, "primary-route"),
-            step("primary-route", "channel", {"route": primary_route}, transition("success", True, PRIMARY_SCENARIO_STEP)),
-            step(PRIMARY_SCENARIO_STEP, "scenario", {"scenario": primary}),
+            check("primary-health", address, primary_route, True, PRIMARY_SCENARIO_STEP),
+            step(PRIMARY_SCENARIO_STEP, "failover_transition",
+                 {"route": primary_route, "scenario": primary, "source_scenario": reserve}),
         ],
     })
 

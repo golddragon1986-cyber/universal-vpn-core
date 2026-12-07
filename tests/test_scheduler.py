@@ -261,6 +261,22 @@ class SchedulerTaskTest(unittest.TestCase):
         published = {'other-task': {'VPN 1.2': {'success': False, 'time_ms': -1}}}
         self.assertEqual([row['step'] for row in run(validate(task), execute, published)], ['probe', 'reserve'])
         self.assertEqual([row['step'] for row in run(validate(task), execute, {})], ['probe'])
+        grouped = {'other-task': {
+            'external': {'VPN 1.2': {'success': False, 'time_ms': -1}},
+            'control': {'VPN 1.2': {'success': True, 'time_ms': 20}},
+        }}
+        condition['reference'] = {**reference, 'step': 'external'}
+        self.assertEqual([row['step'] for row in run(validate(task), execute, published_steps=grouped)],
+                         ['probe', 'reserve'])
+        condition['reference']['step'] = 'control'
+        self.assertEqual([row['step'] for row in run(validate(task), execute, published, published_steps=grouped)],
+                         ['probe'])
+        condition['reference']['step'] = 'missing'
+        self.assertEqual([row['step'] for row in run(validate(task), execute, published, published_steps=grouped)],
+                         ['probe'])
+        condition['reference']['step'] = ''
+        with self.assertRaises(ValueError):
+            validate(task)
         condition['reference'] = {'task': 'other-task', 'channel': ''}
         with self.assertRaises(ValueError):
             validate(task)
@@ -288,11 +304,12 @@ class SchedulerTaskTest(unittest.TestCase):
             results = (intermediate, old, intermediate, fresh)[calls - 1]
             return {'success': True, 'results': results}
 
-        def wait_for_result(expected):
+        def wait_for_result(expected, expected_steps):
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline:
                 state = scheduler.snapshot()
-                if state['published'].get(key) == expected and state['running'] is None:
+                if (state['published'].get(key) == expected and
+                        state['published_steps'].get(key) == expected_steps and state['running'] is None):
                     return
                 time.sleep(0.01)
             self.fail(f'Unexpected publication: {scheduler.snapshot()}')
@@ -306,19 +323,68 @@ class SchedulerTaskTest(unittest.TestCase):
                 worker.start()
                 try:
                     scheduler.change({'action': 'run', 'id': key})
-                    wait_for_result(old)
+                    initial_steps = {'probe': intermediate, 'reserve': old}
+                    wait_for_result({'old': old['old']}, initial_steps)
                     scheduler.change({'action': 'run', 'id': key})
                     self.assertTrue(entered.wait(5))
-                    self.assertEqual(scheduler.snapshot()['published'][key], old)
+                    snapshot = scheduler.snapshot()
+                    self.assertEqual(snapshot['published'][key], {'old': old['old']})
+                    self.assertEqual(snapshot['published_steps'][key], initial_steps)
                     release.set()
-                    wait_for_result(fresh)
+                    wait_for_result({}, {'probe': intermediate, 'reserve': fresh})
                     scheduler.change({'action': 'delete', 'id': key, 'revision': 1})
-                    self.assertEqual(scheduler.snapshot()['published'], {})
+                    snapshot = scheduler.snapshot()
+                    self.assertEqual(snapshot['published'], {})
+                    self.assertEqual(snapshot['published_steps'], {})
                 finally:
                     release.set()
                     queue.stop.set()
                     scheduler.wake.set()
                     worker.join(5)
+
+    def test_edit_clears_previous_results_and_prevents_publication_from_running_revision(self):
+        scheduler = Scheduler()
+        task = example()
+        queue = SimpleNamespace(stop=Event())
+        entered = Event()
+        release = Event()
+        results = {'vpn-a': {'success': True, 'time_ms': 10}}
+
+        def execute(template, inputs, queue, probe, get_channels):
+            entered.set()
+            if not release.wait(5):
+                raise TimeoutError('Test did not release running step')
+            return {'success': True, 'results': results}
+
+        with tempfile.TemporaryDirectory() as directory:
+            file = Path(directory) / 'tasks.json'
+            with patch('scheduler.FILE', file), patch('scheduler.write', Path.write_bytes), \
+                    patch('scheduler.execute_template', side_effect=execute):
+                key = scheduler.change({'action': 'save', 'task': task})
+                scheduler.latest[key] = {'finished': 1, 'steps': []}
+                scheduler.published[key] = results
+                scheduler.published_steps[key] = {'probe': results}
+                scheduler.change({'action': 'run', 'id': key})
+                worker = Thread(target=scheduler._loop, args=(queue, None))
+                worker.start()
+                try:
+                    self.assertTrue(entered.wait(5))
+                    task['steps'][0]['inputs']['address'] = 'https://other.example.net/'
+                    scheduler.change({'action': 'save', 'id': key, 'revision': 1, 'task': task})
+                    snapshot = scheduler.snapshot()
+                    self.assertEqual(snapshot['running'], key)
+                    for field in ('latest', 'published', 'published_steps'):
+                        self.assertNotIn(key, snapshot[field])
+                finally:
+                    queue.stop.set()
+                    release.set()
+                    scheduler.wake.set()
+                    worker.join(5)
+                self.assertFalse(worker.is_alive())
+                snapshot = scheduler.snapshot()
+                self.assertIsNone(snapshot['running'])
+                for field in ('latest', 'published', 'published_steps'):
+                    self.assertNotIn(key, snapshot[field])
 
     def test_failed_step_can_take_the_failure_branch(self):
         task = validate(example())

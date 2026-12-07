@@ -745,7 +745,7 @@ def execute_queued_action(payload):
         from task_templates import apply_scenario
         return apply_scenario(data["scenario"][0], payload["_progress"],
                               job_id=payload["_job_id"], before_apply=payload["_before_task_scenario_apply"],
-                              after_commit=payload["_after_commit"])
+                              after_commit=payload["_after_commit"], **payload.get("failover_transition", {}))
     if action == "quick_scenario":
         from configuration_draft import stage
         from quick_failover import FAILOVER_CHOICE_PREFIX, stage_group_selection

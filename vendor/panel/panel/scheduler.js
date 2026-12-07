@@ -11,8 +11,7 @@
     const addStep = document.getElementById('scheduler-add-step');
     const saveTask = document.getElementById('scheduler-save');
     const closeTask = document.getElementById('scheduler-cancel');
-    const editButtons = new Map();
-    const viewButtons = new Map();
+    const taskRows = new Map();
     const list = document.getElementById('scheduler-list');
     const steps = document.getElementById('scheduler-steps');
     const alert = document.getElementById('scheduler-error');
@@ -23,7 +22,8 @@
     let snapshot = data.snapshot;
     let draft;
     let taskId;
-    let readOnly = false;
+    let viewOnly = false;
+    let readOnlySteps = false;
     let stateVersion = 0;
     let loading = false;
     let saving = false;
@@ -44,7 +44,7 @@
     }
 
     function label(title, field) {
-        const node = readOnly
+        const node = readOnlySteps
             ? element('div', translate(title), 'scheduler-view-field')
             : element('label', translate(title));
         node.append(field);
@@ -57,7 +57,7 @@
 
     function select(options, current, onChange) {
         const selected = String(current ?? '');
-        if (readOnly) return shownValue(options.find(([value]) => value === selected)?.[1] ?? selected);
+        if (readOnlySteps) return shownValue(options.find(([value]) => value === selected)?.[1] ?? selected);
         const node = element('select', '', 'panel-select');
         for (const [value, name] of options) node.add(new Option(name, value));
         if (selected && !options.some(([value]) => value === selected)) node.add(new Option(selected, selected));
@@ -91,12 +91,12 @@
         if (spec.type === 'route' || spec.type === 'scenario') {
             const choices = spec.type === 'route' ? data.main_routes : data.scenarios;
             const node = select([['', translate('Выберите значение')], ...choices], value, onInput);
-            if (readOnly) return node;
+            if (readOnlySteps) return node;
             if (spec.type === 'scenario') groupScenarioOptions(node, snapshot.scenario_pairs ?? []);
             node.required = true;
             return node;
         }
-        if (readOnly) return shownValue(value);
+        if (readOnlySteps) return shownValue(value);
         const node = element('input');
         node.required = true;
         node.type = spec.type === 'integer' ? 'number' : 'url';
@@ -332,8 +332,8 @@
     }
 
     function showEditor(id, scenario = null, requestedView = false) {
-        const view = requestedView || isFailoverTask(id);
-        readOnly = view;
+        viewOnly = requestedView;
+        readOnlySteps = viewOnly || isFailoverTask(id);
         taskId = id;
         const fixed = id === data.vpn_health_task_id;
         if (id) {
@@ -350,17 +350,17 @@
         editor.elements.name.readOnly = fixed;
         editor.elements.interval.value = draft.interval;
         editor.elements.enabled.checked = draft.enabled;
-        settings.hidden = view;
-        taskInfo.hidden = !view;
-        addStep.hidden = fixed || view;
-        saveTask.hidden = view;
-        closeTask.textContent = translate(view ? 'Закрыть' : 'Отмена');
+        settings.hidden = viewOnly;
+        taskInfo.hidden = !viewOnly;
+        addStep.hidden = fixed || readOnlySteps;
+        saveTask.hidden = viewOnly;
+        closeTask.textContent = translate(viewOnly ? 'Закрыть' : 'Отмена');
         taskInfo.replaceChildren();
-        if (view) taskInfo.append(
+        if (viewOnly) taskInfo.append(
             label('Интервал, с', shownValue(draft.interval)),
             label('Расписание', shownValue(translate(draft.enabled ? 'Включено' : 'Отключено'))),
         );
-        editorTitle.textContent = view
+        editorTitle.textContent = viewOnly
             ? translate('Шаги задачи') + ' · ' + draft.name
             : translate(id ? 'Редактировать задачу' : 'Создать задачу');
         editorAlert.textContent = '';
@@ -368,7 +368,7 @@
         renderSteps(draft.steps[0].id);
         dialog.showModal();
         dialog.scrollTop = 0;
-        (view ? editorTitle : fixed ? editor.elements.interval : editor.elements.name).focus();
+        (viewOnly ? editorTitle : fixed ? editor.elements.interval : editor.elements.name).focus();
     }
 
     function stepLabel(step, index) {
@@ -387,6 +387,9 @@
             return mainRouteLabels.get(step.inputs.route) ?? step.inputs.route?.replace(/^CHANNEL-/, '');
         case 'scenario':
             return scenarioLabels.get(step.inputs.scenario) ?? step.inputs.scenario;
+        case 'failover_transition':
+            return (scenarioLabels.get(step.inputs.scenario) ?? step.inputs.scenario)
+                + ' · ' + (mainRouteLabels.get(step.inputs.route) ?? step.inputs.route?.replace(/^CHANNEL-/, ''));
         }
     }
 
@@ -434,16 +437,27 @@
             const task = select([['', translate('Выберите задачу')], ...tasks], reference.task, v => {
                 reference.task = v;
                 reference.channel = '';
+                delete reference.step;
+                renderSteps();
+            });
+            const sourceSteps = (snapshot.tasks[reference.task]?.steps ?? []).flatMap((step, index) =>
+                step.template === 'check' ? [[step.id, stepLabel(step, index) + ' · ' + step.id]] : []);
+            const step = select([['', translate('Без указания шага')], ...sourceSteps], reference.step, v => {
+                if (v) reference.step = v;
+                else delete reference.step;
                 renderSteps();
             });
             const channels = new Map([...data.connections, ...balanceLabels]);
-            for (const name of Object.keys(snapshot.published?.[reference.task] ?? {})) {
+            const savedOutputs = reference.step
+                ? snapshot.published_steps?.[reference.task]?.[reference.step]
+                : snapshot.published?.[reference.task];
+            for (const name of Object.keys(savedOutputs ?? {})) {
                 if (!channels.has(name)) channels.set(name, name);
             }
             const channel = select([['', translate('Выберите источник результата')], ...channels], reference.channel,
                 v => { reference.channel = v; });
-            if (!readOnly) task.required = channel.required = true;
-            row.append(label('Задача-источник', task), label('Соединение или балансировщик', channel));
+            if (!readOnlySteps) task.required = channel.required = true;
+            row.append(label('Задача-источник', task), label('Шаг-источник', step), label('Соединение или балансировщик', channel));
         }
         row.append(
             label('Если', select(Object.keys(outputs).map(name => [name, name]), condition.output, v => setOutput(v, outputs))),
@@ -451,7 +465,7 @@
             label('Значение', value),
             label('Перейти к', destination(step, condition.next, v => { condition.next = v; })),
         );
-        if (!readOnly) row.append(
+        if (!readOnlySteps) row.append(
             button('Удалить условие', () => {
                 step.conditions = step.conditions.filter(item => item !== condition);
                 renderSteps();
@@ -493,11 +507,12 @@
             const fields = element('div', '', 'scheduler-fields');
             fields.classList.toggle('scheduler-check-fields', step.template === 'check');
             const pickers = element('div', '', 'scheduler-fields scheduler-pickers');
-            const template = select(Object.entries(data.templates).map(([id, value]) => [id, translate(value.name)]), step.template, id => {
+            const templates = Object.entries(data.templates).filter(([id, value]) => !value.managed || id === step.template);
+            const template = select(templates.map(([id, value]) => [id, translate(value.name)]), step.template, id => {
                 Object.assign(step, {...emptyStep(id), id: step.id, next: step.next});
                 renderSteps();
             });
-            if (!readOnly) template.disabled = fixed;
+            if (!readOnlySteps) template.disabled = fixed;
             fields.append(label('Шаблон', template));
             for (const [name, param] of Object.entries(spec.inputs)) {
                 if (param.type === 'choices' || param.type === 'boolean') continue;
@@ -507,14 +522,14 @@
                 };
                 const group = name === 'connection_status' ? pickers : fields;
                 const input = field(param, step.inputs[name], onChange);
-                if (!readOnly) input.disabled = fixed && name === 'connection_status';
+                if (!readOnlySteps) input.disabled = fixed && name === 'connection_status';
                 const control = label(param.label, input);
                 if (name === 'address') control.classList.add('scheduler-check-address');
                 group.append(control);
             }
             card.append(head, fields);
             if (step.template === 'check') {
-                if (readOnly) {
+                if (readOnlySteps) {
                     pickers.prepend(connectionSummary(step.inputs));
                 } else if (fixed) {
                     const scope = element('input');
@@ -529,9 +544,9 @@
             }
             for (const condition of step.conditions) card.append(renderCondition(step, condition, spec));
             const otherwise = destination(step, step.next, value => { step.next = value; });
-            if (!readOnly) otherwise.disabled = fixed;
+            if (!readOnlySteps) otherwise.disabled = fixed;
             card.append(label('Иначе', otherwise));
-            if (!fixed && !readOnly) {
+            if (!fixed && !readOnlySteps) {
                 const drop = button('Удалить шаг', () => {
                     draft.steps = draft.steps.filter(item => item !== step);
                     for (const item of draft.steps) {
@@ -574,6 +589,7 @@
                 continue;
             }
             const details = element('details');
+            details.dataset.result = step.step;
             details.append(element('summary', title));
             const outcomes = element('ul', '', 'scheduler-outcomes');
             for (const [name, result] of Object.entries(results)) {
@@ -588,60 +604,107 @@
         return trace;
     }
 
+    function renderVariables(outputs) {
+        const variables = element('ul', '', 'scheduler-outcomes');
+        for (const [channel, output] of Object.entries(outputs)) {
+            const item = element('li');
+            const target = element('span', balanceLabels.get(channel) ?? channel);
+            if (balanceLabels.has(channel)) target.title = channel;
+            item.append(target, element('code', 'success = ' + output.success + ' · time_ms = ' + output.time_ms));
+            variables.append(item);
+        }
+        return variables;
+    }
+
+    function syncChildren(parent, children) {
+        const keep = new Set(children);
+        for (const node of Array.from(parent.children)) if (!keep.has(node)) node.remove();
+        children.forEach((node, index) => {
+            if (parent.children[index] !== node) parent.insertBefore(node, parent.children[index] ?? null);
+        });
+    }
+
+    function updateTrace(trace, last) {
+        const next = last ? renderTrace(last) : null;
+        const existing = new Map(Array.from(trace.querySelectorAll('details[data-result]'),
+            details => [details.dataset.result, details]));
+        const children = Array.from(next?.children ?? [], node => {
+            const saved = existing.get(node.dataset.result);
+            if (!saved) return node;
+            saved.firstElementChild.textContent = node.firstElementChild.textContent;
+            saved.lastElementChild.replaceWith(node.lastElementChild);
+            return saved;
+        });
+        syncChildren(trace, children);
+        trace.hidden = !children.length;
+    }
+
+    function createTaskRow(id) {
+        const row = element('article', '', 'scheduler-task');
+        const title = element('strong'), status = element('span', '', 'hint');
+        const actions = element('div', '', 'scheduler-actions');
+        const run = button('Запустить', () => request({action: 'run', id}));
+        const edit = button('Редактировать', () => showEditor(id));
+        const remove = button('Удалить', () => {
+            if (window.confirm(translate('Удалить задачу?')))
+                request({action: 'delete', id, revision: snapshot.tasks[id].revision});
+        });
+        const toggle = button('', () => {
+            const task = snapshot.tasks[id];
+            request({action: 'set_enabled', id, revision: task.revision, enabled: !task.enabled});
+        });
+        actions.append(toggle, edit, run);
+        if (id !== data.vpn_health_task_id) actions.append(remove);
+        const trace = element('div', '', 'scheduler-trace');
+        trace.hidden = true;
+        const published = element('details', '', 'scheduler-trace');
+        const variables = element('div');
+        published.append(element('summary', translate('Опубликованные переменные')),
+            element('div', translate('ID задачи') + ' ' + id, 'hint'), variables);
+        row.append(title, status, actions, trace, published);
+        return {row, title, status, run, remove, edit, toggle, trace, published, variables};
+    }
+
     function renderList() {
-        list.replaceChildren();
-        editButtons.clear();
-        viewButtons.clear();
+        const focused = document.activeElement;
         const tasks = Object.entries(snapshot.tasks);
-        if (!tasks.length) list.append(element('p', translate('В расписании пока нет заданий.'), 'hint'));
-        for (const [id, task] of tasks) {
-            const row = element('article', '', 'scheduler-task');
+        for (const id of taskRows.keys()) if (!Object.hasOwn(snapshot.tasks, id)) taskRows.delete(id);
+        const children = tasks.map(([id, task]) => {
+            if (!taskRows.has(id)) taskRows.set(id, createTaskRow(id));
+            const card = taskRows.get(id);
             const status = snapshot.running === id ? 'Выполняется'
                 : snapshot.manual.includes(id) ? 'В очереди' : task.enabled ? 'Включено' : 'Отключено';
-            row.append(element('strong', task.name), element('span', `${translate(status)} · ${task.interval} ${translate('сек.')}`, 'hint'));
-            const actions = element('div', '', 'scheduler-actions');
-            const run = button('Запустить', () => request({action: 'run', id}));
-            run.disabled = snapshot.running === id || snapshot.manual.includes(id);
-            const remove = button('Удалить', () => {
-                if (window.confirm(translate('Удалить задачу?'))) request({action: 'delete', id, revision: task.revision});
-            });
-            remove.disabled = snapshot.running === id;
-            const toggle = button(task.enabled ? 'Отключить' : 'Включить',
-                () => request({action: 'set_enabled', id, revision: task.revision, enabled: !task.enabled}));
-            actions.append(toggle);
-            if (isFailoverTask(id)) {
-                const view = button('Шаги задачи', () => showEditor(id));
-                viewButtons.set(id, view);
-                actions.append(view);
-            } else {
-                const edit = button('Редактировать', () => showEditor(id));
-                editButtons.set(id, edit);
-                actions.append(edit);
-            }
-            actions.append(run);
-            if (id !== data.vpn_health_task_id) actions.append(remove);
-            row.append(actions);
+            card.title.textContent = task.name;
+            card.status.textContent = `${translate(status)} · ${task.interval} ${translate('сек.')}`;
+            card.run.disabled = snapshot.running === id || snapshot.manual.includes(id);
+            card.remove.disabled = snapshot.running === id;
+            card.toggle.textContent = translate(task.enabled ? 'Отключить' : 'Включить');
             const last = snapshot.latest[id];
-            if (last) row.append(renderTrace(last));
-            const published = Object.entries(snapshot.published?.[id] ?? {});
-            if (published.length) {
-                const details = element('details', '', 'scheduler-trace');
-                details.append(element('summary', translate('Опубликованные переменные')),
-                    element('div', translate('ID задачи') + ' ' + id, 'hint'));
-                const variables = element('ul', '', 'scheduler-outcomes');
-                for (const [channel, output] of published) {
-                    const item = element('li');
-                    const target = element('span', balanceLabels.get(channel) ?? channel);
-                    if (balanceLabels.has(channel)) target.title = channel;
-                    item.append(target,
-                        element('code', 'success = ' + output.success + ' · time_ms = ' + output.time_ms));
-                    variables.append(item);
-                }
-                details.append(variables);
-                row.append(details);
+            const traceVersion = JSON.stringify(last);
+            if (traceVersion !== card.traceVersion) {
+                updateTrace(card.trace, last);
+                card.traceVersion = traceVersion;
             }
-            list.append(row);
-        }
+            const perStep = snapshot.published_steps?.[id] ?? {};
+            const published = snapshot.published?.[id] ?? {};
+            const version = JSON.stringify([task.revision, perStep, published]);
+            if (version !== card.publishedVersion) {
+                const outcomes = [];
+                for (const [index, step] of task.steps.entries()) {
+                    if (!perStep[step.id] || !Object.keys(perStep[step.id]).length) continue;
+                    outcomes.push(element('div', stepLabel(step, index) + ' · ' + step.id, 'hint'),
+                        renderVariables(perStep[step.id]));
+                }
+                if (!outcomes.length && Object.keys(published).length) outcomes.push(renderVariables(published));
+                card.published.hidden = !outcomes.length;
+                card.variables.replaceChildren(...outcomes);
+                card.publishedVersion = version;
+            }
+            return card.row;
+        });
+        if (!children.length) children.push(element('p', translate('В расписании пока нет заданий.'), 'hint'));
+        syncChildren(list, children);
+        if (list.contains(focused) && document.activeElement !== focused) focused.focus({preventScroll: true});
     }
 
     async function request(payload) {
@@ -678,8 +741,8 @@
             for (const key of editorKeys) url.searchParams.delete(key);
             history.replaceState(history.state, '', url);
         }
-        ((readOnly && viewButtons.get(taskId)) || editButtons.get(taskId) || addTask).focus();
-        readOnly = false;
+        (taskRows.get(taskId)?.edit ?? addTask).focus();
+        viewOnly = readOnlySteps = false;
     });
     dialog.addEventListener('cancel', event => {
         if (saving) event.preventDefault();
@@ -708,7 +771,7 @@
         }
     });
     addStep.addEventListener('click', () => {
-        if (readOnly) return;
+        if (readOnlySteps) return;
         let index = 1;
         while (draft.steps.some(item => item.id === `s${index}`)) index++;
         const step = {...emptyStep('check'), id: `s${index}`};
@@ -724,7 +787,7 @@
     }, true);
     editor.addEventListener('submit', event => {
         event.preventDefault();
-        if (readOnly) return;
+        if (viewOnly) return;
         draft.name = editor.elements.name.value;
         draft.interval = editor.elements.interval.valueAsNumber;
         draft.enabled = editor.elements.enabled.checked;

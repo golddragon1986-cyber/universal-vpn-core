@@ -88,6 +88,8 @@ def render(view="subscriptions", *, dns="", clients=""):
     import vpn_balancers
     import vpn_subscriptions
     from html import escape
+    from connection_template import MAX_TIMEOUT_SECONDS
+    from quick_failover import FAILOVER_DEFAULTS, FAILOVER_NAME_LIMIT
     from routing_panel import available_main_routes, global_info, main_route_options, read_settings
     from scenario_panel import SCENARIOS, configured_scenario_pairs, render_scenario_options, scenario_name, user_scenarios
     from scheduler import QUICK_SETUP_FAILOVER_TASK_ID
@@ -121,6 +123,9 @@ def render(view="subscriptions", *, dns="", clients=""):
     scenario_options = render_scenario_options([*presets, ("custom", text("Настроить")), *user_options], pairs)
     reserve_scenarios = render_scenario_options([*presets, *user_options], pairs)
     template = text(Path(__file__).with_name('quick_setup.html').read_text(encoding='utf-8'))
+    defaults = {**FAILOVER_DEFAULTS, "max_timeout": MAX_TIMEOUT_SECONDS, "max_name": FAILOVER_NAME_LIMIT}
+    for key, value in defaults.items():
+        template = template.replace(f'<!--QUICK_FAILOVER_{key.upper()}-->', escape(str(value), quote=True), 1)
     vpn_sections = (
         ("subscriptions", "Подписки", vpn_subscriptions.render(wizard=True)),
         ("connections", "Соединения", proxy_manager.render(shared_assets=False)),

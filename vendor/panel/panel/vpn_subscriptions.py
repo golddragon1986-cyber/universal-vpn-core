@@ -67,6 +67,7 @@ def fetch(url, profile):
 
 
 def subscription_target(url):
+    invalid_url = "Нужен публичный HTTPS-адрес подписки с допустимым портом."
     try:
         target = urlsplit(url)
         port = 443 if target.port is None else target.port
@@ -74,11 +75,14 @@ def subscription_target(url):
                 or not 1 <= port <= 65535 or target.fragment or len(url) > 4096
                 or any(ord(char) <= 32 or ord(char) == 127 for char in url)):
             raise ValueError
+    except ValueError:
+        raise ValueError(invalid_url) from None
+    try:
         addresses = socket.getaddrinfo(target.hostname, port, type=socket.SOCK_STREAM)
-        if not addresses or any(not ipaddress.ip_address(a[4][0]).is_global for a in addresses):
-            raise ValueError
-    except (ValueError, OSError):
-        raise ValueError("Нужен публичный HTTPS-адрес подписки с допустимым портом.") from None
+    except OSError:
+        raise ValueError("Не удалось разрешить имя сервера подписки по DNS.") from None
+    if not addresses or any(not ipaddress.ip_address(a[4][0]).is_global for a in addresses):
+        raise ValueError(invalid_url)
     return target, port, addresses
 
 
