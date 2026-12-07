@@ -458,7 +458,10 @@ def execute_template(template, inputs, queue, probe, get_channels=None):
         with queue.mutation_lock:
             return change_main_route(inputs['route'])
     from task_templates import change_scenario
-    job = change_scenario(inputs['scenario'], queue=queue)['job_id']
+    result = change_scenario(inputs['scenario'], queue=queue)
+    if 'job_id' not in result:
+        return result
+    job = result['job_id']
     while not queue.stop.is_set():
         with queue.db() as db:
             row = db.execute('SELECT status FROM jobs WHERE id=?', (job,)).fetchone()

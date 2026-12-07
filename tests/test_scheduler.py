@@ -201,11 +201,29 @@ class SchedulerTaskTest(unittest.TestCase):
                         with queue.db() as db:
                             db.execute("UPDATE jobs SET status=? WHERE status='queued'", (terminal_status,))
 
-                    with patch.object(queue.stop, 'wait', side_effect=complete_job) as wait:
+                    with (patch('routing_panel.read_settings', return_value={'quick_scenario': 'all'}),
+                          patch.object(queue.stop, 'wait', side_effect=complete_job) as wait):
                         result = execute_template('scenario', {'scenario': 'outside-ru'}, queue, None)
                     wait.assert_called_once_with(0.25)
                     self.assertIs(result['success'], terminal_status == 'done')
                     self.assertEqual(queue.history(limit=1)['jobs'][0]['id'], result['job_id'])
+
+    def test_already_active_scenario_succeeds_without_a_queue_job(self):
+        from configuration_draft import VIEW
+
+        def settings():
+            return {'quick_scenario': 'all' if VIEW.get() is not None else 'outside-ru'}
+
+        queue = Mock()
+        token = VIEW.set({'files': {}})
+        try:
+            with patch('routing_panel.read_settings', side_effect=settings):
+                result = execute_template('scenario', {'scenario': 'outside-ru'}, queue, None)
+            self.assertEqual(result, {'success': True})
+            queue.submit.assert_not_called()
+            queue.db.assert_not_called()
+        finally:
+            VIEW.reset(token)
 
     def test_reads_published_results_by_task_and_exact_connection_name(self):
         task = example()

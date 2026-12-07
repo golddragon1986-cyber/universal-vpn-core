@@ -14,25 +14,30 @@ def change_main_route(target):
 
     try:
         with LOCK:
-            current = global_info().get('now', 'DIRECT')
-            if target != current or read_settings(current)['main_proxy'] != target:
-                handle_routing_action({'main_proxy': [target]})
+            current = global_info().get('now')
+            if target == current and read_settings(current)['main_proxy'] == target:
+                return {'success': True}
+            handle_routing_action({'main_proxy': [target]})
     except (OSError, ValueError, RuntimeError, HTTPException):
         return {'success': False}
     return {'success': True}
 
 
 def change_scenario(scenario, *, queue):
-    """Queue one operation that prepares and applies the requested scenario."""
+    """Queue a scenario change if it is still needed."""
     from configuration_draft import applied
     from quick_scenarios import scenario_id
+    from routing_panel import read_settings
 
     if not isinstance(scenario, str):
         raise ValueError('Неизвестный сценарий маршрутизации')
     with applied():
-        scenario_id(scenario)
-    body = urlencode({'action': 'task_switch_scenario', 'scenario': scenario})
-    job = queue.submit('Смена активного сценария', {'path': '/action', 'body': body, 'task_switch_scenario': True})
+        settings = read_settings()
+        scenario_id(scenario, settings)
+        if (settings.get('quick_scenario') or 'custom') == scenario:
+            return {'success': True}
+        body = urlencode({'action': 'task_switch_scenario', 'scenario': scenario})
+        job = queue.submit('Смена активного сценария', {'path': '/action', 'body': body, 'task_switch_scenario': True})
     return {'job_id': job}
 
 

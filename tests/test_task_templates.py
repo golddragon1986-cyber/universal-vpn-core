@@ -20,11 +20,20 @@ class TaskTemplatesTest(unittest.TestCase):
                 apply.assert_called_once_with({'main_proxy': [route]})
 
     def test_same_channel_needs_no_reload(self):
+        for route in ['CHANNEL-current', 'DIRECT', 'LOADBALANCE', 'BAL-test']:
+            with (self.subTest(route=route),
+                  patch('routing_panel.global_info', return_value={'now': route}),
+                  patch('routing_panel.read_settings', return_value={'main_proxy': route}),
+                  patch('routing_panel.handle_routing_action') as apply):
+                self.assertEqual(change_main_route(route), {'success': True})
+                apply.assert_not_called()
+
+    def test_same_live_route_repairs_a_different_saved_route(self):
         with (patch('routing_panel.global_info', return_value={'now': 'CHANNEL-current'}),
-              patch('routing_panel.read_settings', return_value={'main_proxy': 'CHANNEL-current'}),
+              patch('routing_panel.read_settings', return_value={'main_proxy': 'DIRECT'}),
               patch('routing_panel.handle_routing_action') as apply):
             self.assertEqual(change_main_route('CHANNEL-current'), {'success': True})
-        apply.assert_not_called()
+            apply.assert_called_once_with({'main_proxy': ['CHANNEL-current']})
 
     def test_channel_failure_is_reported_to_task(self):
         with (patch('routing_panel.global_info', return_value={'now': 'CHANNEL-old'}),
@@ -36,7 +45,8 @@ class TaskTemplatesTest(unittest.TestCase):
 
         queue = Mock()
         queue.submit.return_value = 81
-        self.assertEqual(change_scenario('outside-ru', queue=queue), {'job_id': 81})
+        with patch('routing_panel.read_settings', return_value={'quick_scenario': 'all'}):
+            self.assertEqual(change_scenario('outside-ru', queue=queue), {'job_id': 81})
         payload = queue.submit.call_args.args[1]
         self.assertEqual(parse_qs(payload['body'])['scenario'], ['outside-ru'])
         report, before_apply, after_commit = Mock(), Mock(), Mock()

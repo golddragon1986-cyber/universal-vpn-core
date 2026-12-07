@@ -50,6 +50,7 @@
     <details class="panel task-template">
         <summary>Смена активного канала</summary>
         <p class="hint">Переключает основной маршрут на выбранное соединение, балансировщик, LOADBALANCE или DIRECT.</p>
+        <p class="hint">Если выбранный маршрут уже активен и сохранён как основной, шаг завершается успешно без переключения.</p>
         <dl class="task-template-data">
             <div>
                 <dt>Входные переменные задачи</dt>
@@ -64,6 +65,7 @@
     <details class="panel task-template">
         <summary>Смена активного сценария</summary>
         <p class="hint">Готовит и применяет сценарий маршрутизации через очередь панели.</p>
+        <p class="hint">Если выбранный сценарий уже активен, шаг завершается успешно без постановки в очередь.</p>
         <dl class="task-template-data">
             <div>
                 <dt>Входные переменные задачи</dt>
@@ -71,7 +73,8 @@
             </div>
             <div>
                 <dt>Выходные переменные шаблона</dt>
-                <dd><code>job_id</code> — номер операции в очереди</dd>
+                <dd><code>success</code> — признак успеха (<code>true</code> / <code>false</code>)</dd>
+                <dd><code>job_id</code> — номер операции, если она была поставлена в очередь</dd>
             </div>
         </dl>
     </details>
