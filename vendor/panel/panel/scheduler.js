@@ -384,7 +384,12 @@
     }
 
     function stepLabel(step, index) {
-        return `${index + 1}. ${translate(data.templates[step.template].name)}`;
+        const spec = data.templates[step.template];
+        const action = step.template === 'subscription_state' && typeof step.inputs.enabled === 'boolean'
+            ? spec.inputs.enabled.options[step.inputs.enabled]
+            : '';
+        const title = action ? [translate(action), stepParameter(step)].filter(Boolean).join(' ') : translate(spec.name);
+        return `${index + 1}. ${title}`;
     }
 
     function stepParameter(step) {
@@ -416,7 +421,9 @@
     function destination(step, value, onChange) {
         const options = [['', translate('Завершить задачу')], ...draft.steps.map((item, index) =>
             [item.id, stepLabel(item, index)]).filter(([id]) => id !== step.id)];
-        return select(options, value, onChange);
+        const control = select(options, value, onChange);
+        control.classList.add('scheduler-destination');
+        return control;
     }
 
     function defaultConditionValue(type) {
@@ -515,14 +522,17 @@
             const card = element('details', '', 'scheduler-step');
             card.dataset.stepId = step.id;
             card.open = expanded.has(step.id);
-            const head = element('summary', stepLabel(step, index));
+            const head = element('summary');
+            const title = document.createTextNode('');
             const parameter = element('span', '', 'scheduler-step-parameter');
-            function updateParameter() {
-                const value = stepParameter(step);
+            function updateHeading() {
+                title.data = stepLabel(step, index);
+                const hasAction = step.template === 'subscription_state' && typeof step.inputs.enabled === 'boolean';
+                const value = hasAction ? '' : stepParameter(step);
                 parameter.textContent = value ? ' · ' + value : '';
             }
-            updateParameter();
-            head.append(parameter);
+            updateHeading();
+            head.append(title, parameter);
             const fields = element('div', '', 'scheduler-fields');
             fields.classList.toggle('scheduler-check-fields', step.template === 'check');
             const pickers = element('div', '', 'scheduler-fields scheduler-pickers');
@@ -538,7 +548,12 @@
                 if (param.type === 'choices' || name === 'all_connections') continue;
                 const onChange = value => {
                     step.inputs[name] = value;
-                    updateParameter();
+                    updateHeading();
+                    if (step.template === 'subscription_state') {
+                        for (const option of steps.querySelectorAll('.scheduler-destination option')) {
+                            if (option.value === step.id) option.textContent = title.data;
+                        }
+                    }
                 };
                 const group = name === 'connection_status' ? pickers : fields;
                 const input = field(param, step.inputs[name], onChange);
