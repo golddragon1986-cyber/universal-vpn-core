@@ -60,6 +60,49 @@
         return node;
     }
 
+    function picker(spec, value, onChange) {
+        const selected = new Set(value);
+        const choices = new Map(data[spec.source]);
+        for (const id of selected) if (!choices.has(id)) choices.set(id, id);
+        const title = translate(spec.label);
+        const panel = element('details', '', 'scheduler-picker');
+        const summary = element('summary');
+        const updateSummary = () => { summary.textContent = title + (selected.size ? ' (' + selected.size + ')' : ''); };
+        updateSummary();
+        panel.append(summary);
+        if (!choices.size) {
+            panel.append(element('p', translate('Список пуст.'), 'hint'));
+            return panel;
+        }
+        const filter = element('input');
+        filter.type = 'search';
+        filter.placeholder = translate('Фильтр по названию');
+        filter.setAttribute('aria-label', filter.placeholder + ' · ' + title);
+        const options = element('div', '', 'scheduler-options');
+        for (const [id, name] of choices) {
+            const box = element('input');
+            box.type = 'checkbox';
+            box.checked = selected.has(id);
+            box.addEventListener('change', () => {
+                if (box.checked) selected.add(id);
+                else selected.delete(id);
+                onChange([...selected]);
+                updateSummary();
+            });
+            const option = element('label');
+            option.append(box, element('span', name));
+            options.append(option);
+        }
+        filter.addEventListener('input', () => {
+            const term = filter.value.trim().toLocaleLowerCase();
+            for (const option of options.children) {
+                option.hidden = !option.textContent.toLocaleLowerCase().includes(term);
+            }
+        });
+        panel.append(filter, options);
+        return panel;
+    }
+
     function emptyStep(template) {
         const inputs = Object.fromEntries(Object.entries(data.templates[template].inputs)
             .map(([name, spec]) => [name, spec.default ?? '']));
@@ -131,14 +174,18 @@
             drop.disabled = draft.steps.length === 1;
             head.append(element('strong', stepLabel(step, index)), drop);
             const fields = element('div', '', 'scheduler-fields');
+            const pickers = element('div', '', 'scheduler-fields');
             fields.append(label('Шаблон', select(Object.entries(data.templates).map(([id, value]) => [id, translate(value.name)]), step.template, id => {
                 Object.assign(step, {...emptyStep(id), id: step.id, next: step.next});
                 renderSteps();
             })));
             for (const [name, param] of Object.entries(spec.inputs)) {
-                fields.append(label(param.label, field(param, step.inputs[name], value => { step.inputs[name] = value; })));
+                const onChange = value => { step.inputs[name] = value; };
+                if (param.type === 'choices') pickers.append(picker(param, step.inputs[name], onChange));
+                else fields.append(label(param.label, field(param, step.inputs[name], onChange)));
             }
             card.append(head, fields);
+            if (pickers.childElementCount) card.append(pickers);
             for (const condition of step.conditions) card.append(renderCondition(step, condition, spec));
             card.append(label('Иначе', destination(step, step.next, value => { step.next = value; })));
             card.append(button('Добавить условие', () => {
@@ -148,6 +195,41 @@
             }));
             steps.append(card);
         }
+    }
+
+    function renderTrace(last) {
+        const trace = element('div', '', 'scheduler-trace');
+        for (const step of last.steps) {
+            const {results, ...output} = step.output;
+            if (!results) {
+                trace.append(element('div', step.step + ' · ' + JSON.stringify(output) + (step.error ? ' (' + step.error + ')' : ''), 'hint'));
+                continue;
+            }
+            const counts = [
+                translate('Доступно') + ' ' + output.successful_count,
+                translate('Недоступно') + ' ' + output.failed_count,
+            ];
+            if (output.empty_subscriptions_count) {
+                counts.push(translate('Подписок без соединений') + ' ' + output.empty_subscriptions_count);
+            }
+            const title = [step.step, ...counts].join(' · ');
+            if (!Object.keys(results).length) {
+                trace.append(element('div', title, 'hint'));
+                continue;
+            }
+            const details = element('details');
+            details.append(element('summary', title));
+            const outcomes = element('ul', '', 'scheduler-outcomes');
+            for (const [name, result] of Object.entries(results)) {
+                const status = result.success ? result.time_ms + ' ' + translate('мс') : translate('Недоступно');
+                const row = element('li');
+                row.append(element('span', name), element('span', status));
+                outcomes.append(row);
+            }
+            details.append(outcomes);
+            trace.append(details);
+        }
+        return trace;
     }
 
     function renderList() {
@@ -169,10 +251,7 @@
             actions.append(button('Редактировать', () => showEditor(id)), run, remove);
             row.append(actions);
             const last = snapshot.latest[id];
-            if (last) {
-                const trace = last.steps.map(step => `${step.step} ${JSON.stringify(step.output)}${step.error ? ` (${step.error})` : ''}`).join(' → ');
-                row.append(element('output', trace, 'hint'));
-            }
+            if (last) row.append(renderTrace(last));
             list.append(row);
         }
     }

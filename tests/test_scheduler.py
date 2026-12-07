@@ -8,7 +8,7 @@ from unittest.mock import Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'vendor/panel/panel'))
 
-from scheduler import Scheduler, run, validate
+from scheduler import Scheduler, execute_template, run, validate
 
 
 def example():
@@ -23,6 +23,39 @@ def example():
 
 
 class SchedulerTaskTest(unittest.TestCase):
+    def test_preserves_saved_single_check_and_validates_group_inputs(self):
+        task = example()
+        inputs = validate(task)['steps'][0]['inputs']
+        self.assertEqual(inputs['channels'], ['vpn-a'])
+        self.assertEqual(inputs['subscriptions'], [])
+        self.assertEqual(inputs['max_parallel'], 3)
+        del task['steps'][0]['inputs']['channel']
+        for invalid in [{}, {'channels': 'vpn-a'}, {'subscriptions': [5]},
+                        {'channels': ['vpn-a'], 'max_parallel': 0},
+                        {'channels': ['vpn-a'], 'max_parallel': 31}]:
+            candidate = deepcopy(task)
+            candidate['steps'][0]['inputs'].update(invalid)
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                validate(candidate)
+
+    def test_branch_uses_group_counts_and_current_subscription_members(self):
+        task = example()
+        check = task['steps'][0]
+        check['inputs'].update(channels=[], subscriptions=['sub'], max_parallel=1)
+        check['conditions'] = [{'output': 'successful_count', 'op': 'ge', 'value': 2, 'next': 'reserve'}]
+        task = validate(task)
+        probe = Mock(return_value=10)
+        db = {'nodes': [{'subscription': 'sub', 'proxy': {'name': name}} for name in ['a', 'b']]}
+        execute = lambda template, inputs: (execute_template(template, inputs, None, probe)
+                                            if template == 'check' else {'success': True})
+        with patch('proxy_manager.read', return_value=db):
+            self.assertEqual([row['step'] for row in run(task, execute)], ['probe', 'reserve'])
+            db['nodes'].pop()
+            self.assertEqual([row['step'] for row in run(task, execute)], ['probe'])
+            db['nodes'].clear()
+            result = run(task, execute)[0]['output']
+        self.assertEqual((result['success'], result['time_ms'], result['empty_subscriptions_count']), (False, -1, 1))
+
     def test_uses_the_first_matching_branch_and_passes_step_inputs(self):
         task = validate(example())
         execute = Mock(side_effect=[{'success': False, 'time_ms': 120}, {'success': True}])

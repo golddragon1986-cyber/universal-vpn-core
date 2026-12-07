@@ -3,11 +3,12 @@ import json
 import sys
 import unittest
 from pathlib import Path
+from threading import Barrier, Lock
 from unittest.mock import Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vendor/panel/panel"))
 
-from connection_template import run
+from connection_template import run, run_group
 
 
 class ConnectionTemplateTest(unittest.TestCase):
@@ -64,3 +65,46 @@ class ConnectionTemplateTest(unittest.TestCase):
                 self.assertIn("timeout=3000", http.call_args_list[0].args[0])
                 self.assertIn("%23uvpnc-connection-check", http.call_args_list[0].args[0])
                 self.assertTrue(http.call_args_list[1].args[0].endswith("/proxies/CHANNEL-vpn-a"))
+
+    def test_checks_a_managed_connection_outside_the_load_balancer(self):
+        from manage_ru_blocked import check_proxy_delay
+
+        url = self.address + "#uvpnc-connection-check"
+        proxy = {"extra": {url: {"alive": True, "history": [{"delay": 28}]}}}
+        responses = [io.BytesIO(json.dumps(value).encode()) for value in ({"delay": 28}, proxy)]
+        db = {"nodes": [{"proxy": {"name": self.channel}, "balance": False}]}
+        with patch("manage_ru_blocked.get_proxy_nodes", return_value=[]), patch("proxy_manager.read", return_value=db), \
+                patch("manage_ru_blocked.urlopen", side_effect=responses) as http:
+            result = run_group(self.address, [self.channel], [], timeout_seconds=3, retries=0,
+                               max_parallel=1, db=db, probe=check_proxy_delay)
+        self.assertEqual(result["results"], {self.channel: {"success": True, "time_ms": 28}})
+        self.assertIn("/providers/proxies/USER-MANAGED/vpn-a/healthcheck?", http.call_args_list[0].args[0])
+
+    def test_resolves_subscription_members_deduplicates_and_limits_concurrency(self):
+        names = ["vpn-a", "vpn-b", "vpn-c"]
+        nodes = [{"subscription": "sub", "proxy": {"name": name}, "balance": False} for name in names]
+        nodes.append({"subscription": "sub", "proxy": {"name": "removed"}, "stale": True})
+        started = Barrier(2, timeout=5)
+        lock = Lock()
+        calls = []
+
+        def probe(name, *, channel_only, **kwargs):
+            self.assertFalse(channel_only)
+            with lock:
+                calls.append(name)
+                attempt = calls.count(name)
+            if attempt == 1 and name in names[:2]:
+                started.wait()
+                with lock:
+                    self.assertNotIn("vpn-c", calls)
+                started.wait()
+            return {"vpn-a": 45, "vpn-b": 15, "vpn-c": -1}[name]
+
+        result = run_group(self.address, ["vpn-a", "vpn-a"], ["sub", "missing"], timeout_seconds=3,
+                           retries=1, max_parallel=2, db={"nodes": nodes}, probe=probe)
+        self.assertCountEqual(calls, ["vpn-a", "vpn-b", "vpn-c", "vpn-c"])
+        self.assertEqual(result, {"success": True, "time_ms": 15, "successful_count": 2, "failed_count": 1,
+                                  "empty_subscriptions_count": 1, "results": {
+                                      "vpn-a": {"success": True, "time_ms": 45},
+                                      "vpn-b": {"success": True, "time_ms": 15},
+                                      "vpn-c": {"success": False, "time_ms": -1}}})

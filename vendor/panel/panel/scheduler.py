@@ -9,7 +9,7 @@ from threading import Event, Lock, Thread
 import time
 from uuid import uuid4
 
-from connection_template import MAX_TIMEOUT_SECONDS, _is_http_address
+from connection_template import DEFAULT_PARALLEL, MAX_PARALLEL, MAX_TIMEOUT_SECONDS, _is_http_address
 from durable_io import write
 
 
@@ -20,12 +20,16 @@ TEMPLATES = {
         'name': 'Проверка соединения',
         'inputs': {
             'address': {'type': 'url', 'label': 'Адрес для проверки'},
-            'channel': {'type': 'channel', 'label': 'Канал VPN'},
+            'channels': {'type': 'choices', 'source': 'connections', 'label': 'Соединения', 'default': []},
+            'subscriptions': {'type': 'choices', 'source': 'subscriptions', 'label': 'Подписки', 'default': []},
             'timeout_seconds': {'type': 'integer', 'label': 'Таймаут попытки, с', 'min': 1,
                                 'max': MAX_TIMEOUT_SECONDS, 'default': 5},
             'retries': {'type': 'integer', 'label': 'Повторов после сбоя', 'min': 0, 'default': 4},
+            'max_parallel': {'type': 'integer', 'label': 'Макс. одновременных проверок',
+                             'min': 1, 'max': MAX_PARALLEL, 'default': DEFAULT_PARALLEL},
         },
-        'outputs': {'success': 'boolean', 'time_ms': 'integer'},
+        'outputs': {'success': 'boolean', 'time_ms': 'integer', 'successful_count': 'integer',
+                    'failed_count': 'integer', 'empty_subscriptions_count': 'integer'},
     },
     'channel': {
         'name': 'Смена активного канала',
@@ -48,6 +52,9 @@ def input_value(value, field):
     elif kind == 'url':
         if _is_http_address(value):
             return value
+    elif kind == 'choices':
+        if isinstance(value, list) and all(isinstance(item, str) and item.strip() for item in value):
+            return list(dict.fromkeys(value))
     elif isinstance(value, str) and value.strip():
         return value
     raise ValueError('Укажите допустимое значение каждого входа шага.')
@@ -79,7 +86,14 @@ def validate(raw):
         inputs = step.get('inputs')
         if not isinstance(inputs, dict):
             raise ValueError('Заполните входы шага.')
+        if template == 'check':
+            inputs = dict(inputs)
+            inputs.setdefault('channels', [inputs['channel']] if 'channel' in inputs else [])
+            inputs.setdefault('subscriptions', [])
+            inputs.setdefault('max_parallel', DEFAULT_PARALLEL)
         inputs = {field: input_value(inputs.get(field), rules) for field, rules in spec['inputs'].items()}
+        if template == 'check' and not (inputs['channels'] or inputs['subscriptions']):
+            raise ValueError('Выберите хотя бы одно соединение или подписку.')
         conditions = step.get('conditions', [])
         if not isinstance(conditions, list):
             raise ValueError('Некорректные условия перехода.')
@@ -240,8 +254,9 @@ class Scheduler:
 
 def execute_template(template, inputs, queue, probe):
     if template == 'check':
-        from connection_template import run as check
-        return check(**inputs, probe=probe)
+        from connection_template import run_group
+        from proxy_manager import read
+        return run_group(**inputs, db=read(), probe=probe)
     if template == 'channel':
         from task_templates import change_channel
         with queue.mutation_lock:
@@ -264,6 +279,7 @@ SCHEDULER = Scheduler()
 
 def render(channels):
     from configuration_draft import applied
+    from proxy_manager import read
     from routing_panel import read_settings
     from scenario_panel import list_keys, scenario_name, selection
     from service_routes_panel import read_services
@@ -273,7 +289,12 @@ def render(channels):
         settings = read_settings()
         scenarios = [(key, scenario_name(settings, key))
                      for key in list_keys(settings, read_services(), *selection(settings))]
+    db = read()
+    connections = set(channels) | {node['proxy']['name'] for node in db['nodes']}
+    subscriptions = [(sid, sub.get('name') or sid) for sid, sub in db.get('subscriptions', {}).items()]
     data = json.dumps({'templates': TEMPLATES, 'channels': [(name, name) for name in sorted(set(channels))],
+                       'connections': [(name, name) for name in sorted(connections, key=str.casefold)],
+                       'subscriptions': sorted(subscriptions, key=lambda item: item[1].casefold()),
                        'scenarios': scenarios, 'snapshot': SCHEDULER.snapshot()}).replace('<', '\\u003c')
     return (asset(Path(__file__).with_suffix('.html'))
             .replace('<!-- SCHEDULER_SCRIPT -->', Path(__file__).with_suffix('.js').read_text(encoding='utf-8'))
