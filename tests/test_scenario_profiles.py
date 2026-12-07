@@ -75,8 +75,12 @@ class ScenarioProfilesTests(unittest.TestCase):
                     }})
 
                 def delete(key):
-                    return configuration_draft.stage(urlencode({"action": "scenario_delete", "scenario": key}),
-                                                     execute_queued_action)
+                    return configuration_draft.stage(
+                        urlencode({"action": "scenario_delete", "scenario": key, "confirm_scenario": key}),
+                        execute_queued_action)
+
+                with self.assertRaisesRegex(RuntimeError, "Подтвердите удаление"):
+                    configuration_draft.stage("action=scenario_delete&scenario=scenario-2", execute_queued_action)
 
                 enabled = task("Scheduled", True)
                 queued = task("Queued once", False)
@@ -84,6 +88,15 @@ class ScenarioProfilesTests(unittest.TestCase):
                 instance.change({"action": "run", "id": queued})
                 instance.running, instance.running_task = "executing", {
                     "name": "Executing", "steps": [{"template": "scenario", "inputs": {"scenario": "scenario-2"}}]}
+                marker = LANGUAGE.set("ru")
+                try:
+                    section = scenario_panel.render_tasks("scenario-2")
+                finally:
+                    LANGUAGE.reset(marker)
+                self.assertIn(f'tab=scheduler&amp;edit={enabled}', section)
+                self.assertIn("Disabled only", section)
+                self.assertIn("Отключено", section)
+                self.assertIn("Выполняется", section)
                 with self.assertRaises(RuntimeError) as refusal:
                     delete("scenario-2")
                 for name in ("Scheduled", "Queued once", "Executing"):

@@ -281,13 +281,19 @@ class Scheduler:
         with self.lock:
             return {name: result['time_ms'] for name, result in self.published.get(VPN_HEALTH_TASK_ID, {}).items()}
 
-    def active_scenario_tasks(self, scenario):
+    def scenario_tasks(self, scenario):
         with self.lock:
-            references = {key: task['name'] for key, task in self.read().items()
-                          if (task['enabled'] or key in self.manual) and scenario in scenario_targets(task)}
+            references = {}
+            for key, task in self.read().items():
+                if scenario in scenario_targets(task):
+                    status = 'В очереди' if key in self.manual else 'Включено' if task['enabled'] else 'Отключено'
+                    references[key] = (key, task['name'], status)
             if self.running_task and scenario in scenario_targets(self.running_task):
-                references[self.running] = self.running_task['name']
-            return sorted(references.values(), key=str.casefold)
+                references[self.running] = (self.running, self.running_task['name'], 'Выполняется')
+            return sorted(references.values(), key=lambda row: row[1].casefold())
+
+    def active_scenario_tasks(self, scenario):
+        return [name for _, name, status in self.scenario_tasks(scenario) if status != 'Отключено']
 
     def change(self, request):
         from configuration_draft import applied

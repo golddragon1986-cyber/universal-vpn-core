@@ -549,6 +549,11 @@
     document.getElementById('scheduler-cancel').addEventListener('click', dismissEditor);
     dialog.addEventListener('close', () => {
         closePicker();
+        const url = new URL(location.href);
+        if (url.searchParams.has('edit')) {
+            url.searchParams.delete('edit');
+            history.replaceState(history.state, '', url);
+        }
         (editButtons.get(taskId) ?? addTask).focus();
     });
     dialog.addEventListener('cancel', event => {
@@ -594,6 +599,8 @@
         request({action: 'save', id: taskId, revision: draft.revision, task: draft});
     });
     renderList();
+    const edit = new URLSearchParams(location.search).get('edit');
+    if (edit && Object.hasOwn(snapshot.tasks, edit)) showEditor(edit);
     setInterval(async () => {
         if (document.hidden || loading || saving) return;
         loading = true;

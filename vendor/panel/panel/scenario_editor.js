@@ -1,6 +1,20 @@
 (() => {
     if (document.querySelector(".scenario-embedded")) {
         const notify = detail => window.parent.postMessage(detail, location.origin);
+        const deletion = document.getElementById("scenario-delete-dialog");
+        if (deletion) {
+            const form = deletion.querySelector("form");
+            const dismiss = () => {
+                if (form.dataset.saving !== "1") deletion.close();
+            };
+            const open = document.querySelector("[data-scenario-delete-open]");
+            open.addEventListener("click", () => deletion.showModal());
+            deletion.querySelector("[data-scenario-delete-cancel]").addEventListener("click", dismiss);
+            deletion.addEventListener("cancel", event => {
+                if (form.dataset.saving === "1") event.preventDefault();
+            });
+            bindDialogBackdrop(deletion, dismiss);
+        }
         document.querySelector("[data-scenario-dismiss]")?.addEventListener("click", () => {
             if (window.parent === window) location.replace("/?tab=scenarios");
             else notify({type: "scenario-editor-close"});
@@ -87,6 +101,11 @@
         pressedOutside = false;
         if (!dismiss) return;
         const contents = frame.contentDocument;
+        const deletion = contents?.querySelector("#scenario-delete-dialog[open]");
+        if (deletion) {
+            deletion.querySelector("[data-scenario-delete-cancel]").click();
+            return;
+        }
         const source = contents?.querySelector(".scenario-geodata-dialog[open]");
         if (source) {
             source.close();

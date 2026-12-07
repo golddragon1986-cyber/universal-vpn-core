@@ -96,6 +96,8 @@ def save(action, data):
         return create_scenario(action, data, settings)
     key = scenario_id(data.get("scenario", [""])[0], settings)
     if action == "scenario_delete":
+        if data.get("confirm_scenario") != [key]:
+            raise ValueError("Подтвердите удаление сценария.")
         return delete_scenario(key, settings)
     profiles = settings.setdefault("scenario_profiles", {})
     values = profiles.setdefault(key, {})
@@ -554,12 +556,18 @@ def scenario_header(settings, key):
     delete_form = ""
     if not creating:
         allowed = bool(USER_SCENARIO.fullmatch(key))
-        target = ' form="scenario-delete-form"' if allowed else ' disabled'
-        delete_button = f'<button type="submit" class="danger"{target}>{text("Удалить")}</button>'
+        target = ' data-scenario-delete-open' if allowed else ' disabled'
+        delete_button = f'<button type="button" class="danger"{target}>{text("Удалить")}</button>'
         if allowed:
-            confirm = escape(text("Удалить этот сценарий и его правила?"), quote=True)
-            delete_form = (f'<form method="post" id="scenario-delete-form" data-confirm="{confirm}" hidden>'
-                           + field("action", "scenario_delete") + field("scenario", key) + "</form>")
+            delete_form = (
+                '<dialog id="scenario-delete-dialog" class="rule-editor-dialog" aria-labelledby="scenario-delete-heading">'
+                f'<h2 id="scenario-delete-heading">{text("Удалить этот сценарий и его правила?")}</h2>'
+                '<form method="post" id="scenario-delete-form">'
+                + field("action", "scenario_delete") + field("scenario", key) + field("confirm_scenario", key)
+                + '<p data-import-status role="alert"></p><div class="rule-editor-actions">'
+                + f'<button type="button" data-scenario-delete-cancel autofocus>{text("Отмена")}</button>'
+                + f'<button type="submit" class="danger">{text("Удалить")}</button></div></form></dialog>'
+            )
     actions = ('<div class="scenario-actions">' + delete_button +
                f'<button type="button" data-scenario-dismiss>{text("Отмена")}</button>'
                f'<button type="submit">{text("Сохранить")}</button></div>')
@@ -596,7 +604,21 @@ def render_editor(key, settings, items, sources, label):
             for host, label in (("1.1.1.1", "Cloudflare"), ("8.8.8.8", "Google"))
         ]
     return (settings_form + geodata + rules + render_settings(dns or inherited_dns, route_choices(), scenario=key)
-            + reset)
+            + reset + render_tasks(key))
+
+
+def render_tasks(key):
+    from scheduler import SCHEDULER
+
+    tasks = [] if key == "new" else SCHEDULER.scenario_tasks(key)
+    rows = []
+    for task_id, name, status in tasks:
+        url = escape("/?" + urlencode({"tab": "scheduler", "edit": task_id}), quote=True)
+        rows.append(f'<li><a href="{url}" target="_blank" rel="noopener">{escape(name)}</a>'
+                    f'<span>{text(status)}</span></li>')
+    content = ('<ul class="scenario-task-list">' + "".join(rows) + '</ul>' if rows else
+               f'<p class="hint">{text("Нет связанных задач.")}</p>')
+    return f'<section class="panel" id="scenario-tasks"><h2>{text("Задачи")}</h2>{content}</section>'
 
 
 def render(params=None, *, embedded=False):

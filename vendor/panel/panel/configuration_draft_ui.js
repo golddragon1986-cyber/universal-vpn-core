@@ -75,7 +75,6 @@ document.addEventListener('submit',async event=>{
  if(readOnly)return;
  if(creatingScenario)return;
  if(form.dataset.saving==='1')return;
- if(form.dataset.confirm&&!window.confirm(form.dataset.confirm))return;
  const newScenario=document.querySelector('#scenario-settings-form input[name="action"][value="scenario_create"]')?.form;
  const createsScenario=newScenario&&(form===newScenario||data.get('scenario')==='new'||data.get('owner_scenario')==='new');
  const ruleSave=['service_save','service_geodata_import'].includes(data.get('action'));
