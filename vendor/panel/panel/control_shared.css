@@ -336,6 +336,7 @@ body .proxy-manager .proxy-manager-table .vpn-provider-profiles td{
 }
 .vpn-profile-row+.vpn-profile-row{border-top:1px solid var(--ui-border)}
 .vpn-profile-flag{font-family:"Noto Color Emoji","Apple Color Emoji","Segoe UI Emoji",sans-serif;font-size:16px;text-align:center}
+.vpn-profile-flag img{display:block;width:100%;height:auto;margin:auto;border-radius:2px}
 .vpn-profile-name,.vpn-profile-meta{display:block;min-width:0;overflow-wrap:anywhere}
 .vpn-profile-name{font-size:14px;color:var(--ui-text)}
 body .proxy-manager .proxy-manager-table .vpn-profile-name .vpn-open-editor{padding:0;overflow-wrap:anywhere;line-height:inherit}

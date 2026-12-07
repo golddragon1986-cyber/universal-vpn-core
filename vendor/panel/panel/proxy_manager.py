@@ -393,6 +393,8 @@ def _render_provider_profiles(profiles, connection_names):
   name=profile['name']
   flag=re.match(r'^([\U0001F1E6-\U0001F1FF]{2})\s*(?=\S)',name)
   icon=flag[1] if flag else ''
+  code=''.join(chr(ord(letter)-0x1F1E6+ord('A')) for letter in icon)
+  flag_attr=f' data-vpn-flag="{code}"' if code else ''
   label=html.escape(name[flag.end():] if flag else name)
   members=[member for member in profile['members'] if member in connection_names]
   if len(members)==1:
@@ -402,7 +404,7 @@ def _render_provider_profiles(profiles, connection_names):
   data=html.escape(json.dumps(members,ensure_ascii=False),quote=True)
   health=f'<span class="vpn-profile-health" title="{html.escape(_ui("Задержка"),quote=True)}">—</span>' if members else ''
   rows.append(f'<li class="vpn-profile-row" data-vpn-profile-members="{data}">'
-              f'<span class="vpn-profile-flag">{icon}</span>'
+              f'<span class="vpn-profile-flag"{flag_attr}>{icon}</span>'
               f'<div><strong class="vpn-profile-name">{label}</strong>'
               f'<small class="vpn-profile-meta">{metadata}</small></div>{health}</li>')
  if not rows:return ''

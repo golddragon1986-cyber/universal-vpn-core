@@ -66,13 +66,24 @@ document.addEventListener('DOMContentLoaded',()=>{
   FI:'<svg xmlns="http://www.w3.org/2000/svg" width="24" height="18" viewBox="0 0 24 18"><path fill="#fff" d="M0 0h24v18H0z"/><path fill="#003580" d="M7 0h4v18H7zM0 7h24v4H0z"/></svg>',
   SE:'<svg xmlns="http://www.w3.org/2000/svg" width="24" height="18" viewBox="0 0 24 18"><path fill="#006aa7" d="M0 0h24v18H0z"/><path fill="#fecc00" d="M7 0h3v18H7zM0 7h24v3H0z"/></svg>'
  };
+ function paintFlag(cell,code){
+  const icon=document.createElement('img');
+  icon.src=localFlags[code]?'data:image/svg+xml,'+encodeURIComponent(localFlags[code]):'https://flagcdn.com/24x18/'+code.toLowerCase()+'.png';
+  icon.alt=code;icon.width=24;icon.height=18;icon.referrerPolicy='no-referrer';
+  icon.onerror=()=>cell.replaceChildren(code);
+  cell.replaceChildren(icon);
+ }
+ for(const cell of document.querySelectorAll('[data-vpn-flag]')){
+  const code=cell.dataset.vpnFlag;
+  if(/^[A-Z]{2}$/.test(code))paintFlag(cell,code);
+ }
  let tries=0;
  async function countries(){
   try{const response=await fetch('/api/vpn-countries',{cache:'no-store'});if(!response.ok)return;
    const data=await response.json();let missing=0;
    for(const cell of cells){const code=data.countries?.[cell.dataset.vpnHost];
     if(/^[A-Z]{2}$/.test(code||'')){
-     if(cell.dataset.vpnCode!==code){const icon=document.createElement('img');icon.src=localFlags[code]?'data:image/svg+xml,'+encodeURIComponent(localFlags[code]):'https://flagcdn.com/24x18/'+code.toLowerCase()+'.png';icon.alt=code;icon.width=24;icon.height=18;icon.onerror=()=>cell.replaceChildren(code);cell.replaceChildren(icon);cell.dataset.vpnCode=code;}
+     if(cell.dataset.vpnCode!==code){paintFlag(cell,code);cell.dataset.vpnCode=code;}
      cell.title=code;
     }
     else missing++;}
