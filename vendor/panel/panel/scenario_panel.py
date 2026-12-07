@@ -608,8 +608,19 @@ def render_editor(key, settings, items, sources, label):
 
 
 def render_tasks(key):
+    from configuration_draft import applied
     from scheduler import SCHEDULER
 
+    create_label = text("Создать задачу")
+    create = f'<button type="button" disabled>{create_label}</button>'
+    with applied():
+        try:
+            scenario_id(key)
+        except ValueError:
+            pass
+        else:
+            url = escape("/?" + urlencode({"tab": "scheduler", "create_scenario": key}), quote=True)
+            create = f'<a class="action-button" href="{url}" target="_blank" rel="noopener">{create_label}</a>'
     tasks = [] if key == "new" else SCHEDULER.scenario_tasks(key)
     rows = []
     for task_id, name, status in tasks:
@@ -618,7 +629,8 @@ def render_tasks(key):
                     f'<span>{text(status)}</span></li>')
     content = ('<ul class="scenario-task-list">' + "".join(rows) + '</ul>' if rows else
                f'<p class="hint">{text("Нет связанных задач.")}</p>')
-    return f'<section class="panel" id="scenario-tasks"><h2>{text("Задачи")}</h2>{content}</section>'
+    return ('<section class="panel" id="scenario-tasks">'
+            f'<div class="scenario-toolbar"><h2>{text("Задачи")}</h2>{create}</div>{content}</section>')
 
 
 def render(params=None, *, embedded=False):

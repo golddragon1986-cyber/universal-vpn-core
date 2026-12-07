@@ -291,11 +291,16 @@
         return {id: '', template, inputs, conditions: [], next: ''};
     }
 
-    function showEditor(id) {
+    function showEditor(id, scenario = null) {
         taskId = id;
         const fixed = id === data.vpn_health_task_id;
-        draft = id ? structuredClone(snapshot.tasks[id])
-            : {name: '', interval: 60, enabled: false, steps: [{...emptyStep('check'), id: 's1'}]};
+        if (id) {
+            draft = structuredClone(snapshot.tasks[id]);
+        } else {
+            const first = {...emptyStep(scenario ? 'scenario' : 'check'), id: 's1'};
+            if (scenario) first.inputs.scenario = scenario;
+            draft = {name: '', interval: 60, enabled: false, steps: [first]};
+        }
         editor.elements.name.value = draft.name;
         editor.elements.name.readOnly = fixed;
         editor.elements.interval.value = draft.interval;
@@ -550,8 +555,9 @@
     dialog.addEventListener('close', () => {
         closePicker();
         const url = new URL(location.href);
-        if (url.searchParams.has('edit')) {
+        if (url.searchParams.has('edit') || url.searchParams.has('create_scenario')) {
             url.searchParams.delete('edit');
+            url.searchParams.delete('create_scenario');
             history.replaceState(history.state, '', url);
         }
         (editButtons.get(taskId) ?? addTask).focus();
@@ -599,8 +605,15 @@
         request({action: 'save', id: taskId, revision: draft.revision, task: draft});
     });
     renderList();
-    const edit = new URLSearchParams(location.search).get('edit');
-    if (edit && Object.hasOwn(snapshot.tasks, edit)) showEditor(edit);
+    const params = new URLSearchParams(location.search);
+    const edit = params.get('edit');
+    const scenario = params.get('create_scenario');
+    if (edit && Object.hasOwn(snapshot.tasks, edit)) {
+        showEditor(edit);
+    } else if (scenario) {
+        if (data.scenarios.some(([key]) => key === scenario)) showEditor(null, scenario);
+        else alert.textContent = translate('Сценарий не найден.');
+    }
     setInterval(async () => {
         if (document.hidden || loading || saving) return;
         loading = true;

@@ -94,6 +94,7 @@ class ScenarioProfilesTests(unittest.TestCase):
                 finally:
                     LANGUAGE.reset(marker)
                 self.assertIn(f'tab=scheduler&amp;edit={enabled}', section)
+                self.assertIn('tab=scheduler&amp;create_scenario=scenario-2', section)
                 self.assertIn("Disabled only", section)
                 self.assertIn("Отключено", section)
                 self.assertIn("Выполняется", section)
@@ -188,6 +189,7 @@ class ScenarioProfilesTests(unittest.TestCase):
             for marker in ('value="scenario_create"', 'name="fallback"', 'id="scenario-geodata-sources"',
                            'id="scenario-rule-results"', 'id="dns-table-form"', 'owner_scenario=new'):
                 self.assertIn(marker, page)
+            self.assertNotIn('create_scenario=', page)
             rule = service_routes_panel.render_services({"owner_scenario": ["new"]}, ["SELECTOR", "DIRECT"],
                                                         editor_only=True)
             self.assertIn('name="owner_scenario" value="new"', rule)
