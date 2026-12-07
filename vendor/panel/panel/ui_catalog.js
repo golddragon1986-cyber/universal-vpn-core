@@ -1716,6 +1716,7 @@ window.uiCatalog = {
   "Выберите соединение, подписку или все соединения.": "Select a connection, a subscription, or all connections.",
   "Все соединения": "All connections",
   "Соединения и подписки": "Connections and subscriptions",
+  "Убрать из выбора": "Remove from selection",
   "Выбранная подписка включает и соединения, которые появятся после её обновления. Состав подписки проверяется при каждом запуске.": "Selecting a subscription includes connections added in future updates. Subscription membership is resolved on each run.",
   "Состояние соединений": "Connection status",
   "все соединения на момент запуска": "all connections at run time",

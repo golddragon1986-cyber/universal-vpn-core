@@ -12,6 +12,7 @@
     let stateVersion = 0;
     let loading = false;
     let saving = false;
+    let openPicker;
 
     function element(tag, text = '', className = '') {
         const node = document.createElement(tag);
@@ -72,7 +73,16 @@
         return {box, row};
     }
 
-    function connectionTree(inputs) {
+    function closePicker(restoreFocus = false) {
+        if (!openPicker) return;
+        const {menu, trigger} = openPicker;
+        openPicker = null;
+        menu.hidden = true;
+        trigger.setAttribute('aria-expanded', 'false');
+        if (restoreFocus) trigger.focus();
+    }
+
+    function connectionTree(inputs, index) {
         const selectedChannels = new Set(inputs.channels);
         const selectedSubscriptions = new Set(inputs.subscriptions);
         const subscriptions = new Map((data.subscription_groups ?? []).map(([id, name, members]) => [id, {name, members}]));
@@ -84,8 +94,44 @@
         for (const name of selectedChannels) channels.add(name);
         const title = translate('Соединения и подписки');
         const allTitle = translate('Все соединения');
-        const panel = element('details', '', 'scheduler-picker');
-        const summary = element('summary');
+        const panel = element('div', '', 'scheduler-picker');
+        const heading = element('label', title);
+        const anchor = element('div', '', 'scheduler-picker-anchor');
+        const control = element('div', '', 'scheduler-picker-control');
+        const chips = element('div', '', 'scheduler-picker-chips');
+        const placeholder = element('span', translate('Выберите соединение или подписку'), 'scheduler-picker-placeholder');
+        const trigger = element('button', '', 'scheduler-picker-trigger');
+        trigger.type = 'button';
+        trigger.id = 'scheduler-connections-toggle-' + index;
+        heading.htmlFor = trigger.id;
+        const menu = element('div', '', 'scheduler-picker-menu');
+        menu.id = 'scheduler-connections-menu-' + index;
+        menu.hidden = true;
+        trigger.setAttribute('aria-expanded', 'false');
+        trigger.setAttribute('aria-controls', menu.id);
+        trigger.addEventListener('click', () => {
+            if (openPicker?.panel === panel) {
+                closePicker();
+                return;
+            }
+            closePicker();
+            openPicker = {panel, menu, trigger};
+            trigger.setAttribute('aria-expanded', 'true');
+            menu.hidden = false;
+            menu.style.maxHeight = '';
+            const bounds = control.getBoundingClientRect();
+            const below = window.innerHeight - bounds.bottom;
+            const above = below < menu.offsetHeight + 8 && bounds.top > below;
+            menu.classList.toggle('scheduler-picker-menu-above', above);
+            menu.style.maxHeight = Math.min(352, Math.max(0, (above ? bounds.top : below) - 8)) + 'px';
+            filter.focus({preventScroll: true});
+        });
+        control.addEventListener('click', event => {
+            if (!event.target.closest('button')) trigger.click();
+        });
+        control.append(chips, trigger);
+        anchor.append(control, menu);
+        panel.append(heading, anchor);
         const all = checkbox(allTitle, checked => {
             inputs.all_connections = checked;
             syncSelection();
@@ -95,13 +141,22 @@
         const channelRows = [];
         const subscriptionRows = [];
 
+        function setChannel(name, checked) {
+            if (checked) selectedChannels.add(name);
+            else selectedChannels.delete(name);
+            inputs.channels = [...selectedChannels];
+            syncSelection();
+        }
+
+        function setSubscription(id, checked) {
+            if (checked) selectedSubscriptions.add(id);
+            else selectedSubscriptions.delete(id);
+            inputs.subscriptions = [...selectedSubscriptions];
+            syncSelection();
+        }
+
         function channelRow(name, subscription) {
-            const control = checkbox(name, checked => {
-                if (checked) selectedChannels.add(name);
-                else selectedChannels.delete(name);
-                inputs.channels = [...selectedChannels];
-                syncSelection();
-            });
+            const control = checkbox(name, checked => setChannel(name, checked));
             channelRows.push({...control, name, subscription});
             return control.row;
         }
@@ -112,12 +167,7 @@
         for (const [id, {name, members}] of subscriptions) {
             const group = element('details', '', 'scheduler-subscription');
             const heading = element('summary');
-            const control = checkbox(name, checked => {
-                if (checked) selectedSubscriptions.add(id);
-                else selectedSubscriptions.delete(id);
-                inputs.subscriptions = [...selectedSubscriptions];
-                syncSelection();
-            });
+            const control = checkbox(name, checked => setSubscription(id, checked));
             heading.append(control.row);
             group.append(heading);
             const children = members.map(member => channelRow(member, id));
@@ -130,9 +180,32 @@
         }
         if (!options.childElementCount) options.append(element('p', translate('Список пуст.'), 'hint'));
 
+        function chip(name, remove) {
+            const tag = element('span', '', 'scheduler-picker-chip');
+            const close = element('button', '×', 'scheduler-chip-remove');
+            close.type = 'button';
+            close.setAttribute('aria-label', translate('Убрать из выбора') + ' ' + name);
+            close.addEventListener('click', () => {
+                remove();
+                trigger.focus();
+            });
+            tag.append(element('span', name), close);
+            return tag;
+        }
+
         function syncSelection() {
             all.box.checked = inputs.all_connections;
-            summary.textContent = all.box.checked ? allTitle : title;
+            const tags = [];
+            if (all.box.checked) {
+                tags.push(chip(allTitle, () => {
+                    inputs.all_connections = false;
+                    syncSelection();
+                }));
+            } else {
+                for (const id of selectedSubscriptions) {
+                    tags.push(chip(subscriptions.get(id).name, () => setSubscription(id, false)));
+                }
+            }
             for (const {id, box, members} of subscriptionRows) {
                 box.disabled = all.box.checked;
                 box.checked = box.disabled || selectedSubscriptions.has(id);
@@ -141,7 +214,9 @@
             for (const {name, subscription, box} of channelRows) {
                 box.disabled = all.box.checked || selectedSubscriptions.has(subscription);
                 box.checked = box.disabled || selectedChannels.has(name);
+                if (!box.disabled && box.checked) tags.push(chip(name, () => setChannel(name, false)));
             }
+            chips.replaceChildren(...(tags.length ? tags : [placeholder]));
         }
         syncSelection();
 
@@ -149,6 +224,9 @@
         filter.type = 'search';
         filter.placeholder = translate('Фильтр по названию');
         filter.setAttribute('aria-label', filter.placeholder + ' · ' + title);
+        filter.addEventListener('keydown', event => {
+            if (event.key === 'Enter') event.preventDefault();
+        });
         filter.addEventListener('input', () => {
             const term = filter.value.trim().toLocaleLowerCase();
             const matches = name => name.toLocaleLowerCase().includes(term);
@@ -167,7 +245,7 @@
                 row.hidden = !matches(name) && !matchingSubscriptions.has(subscription);
             }
         });
-        panel.append(summary, all.row, filter, options);
+        menu.append(all.row, filter, options);
         return panel;
     }
 
@@ -255,6 +333,7 @@
     }
 
     function renderSteps() {
+        closePicker();
         steps.replaceChildren();
         for (const [index, step] of draft.steps.entries()) {
             const spec = data.templates[step.template];
@@ -284,7 +363,7 @@
             }
             card.append(head, fields);
             if (step.template === 'check') {
-                pickers.prepend(connectionTree(step.inputs));
+                pickers.prepend(connectionTree(step.inputs, index));
                 card.append(pickers);
             }
             for (const condition of step.conditions) card.append(renderCondition(step, condition, spec));
@@ -383,7 +462,10 @@
             const body = await response.json();
             if (!response.ok) throw new Error(translate(body.message));
             snapshot = body.snapshot;
-            if (payload.action === 'save') editor.hidden = true;
+            if (payload.action === 'save') {
+                closePicker();
+                editor.hidden = true;
+            }
             renderList();
         } catch (error) {
             alert.textContent = error.message || translate('Не удалось сохранить задачу.');
@@ -393,7 +475,21 @@
     }
 
     document.getElementById('scheduler-add').addEventListener('click', () => showEditor(null));
-    document.getElementById('scheduler-cancel').addEventListener('click', () => { editor.hidden = true; });
+    document.getElementById('scheduler-cancel').addEventListener('click', () => {
+        closePicker();
+        editor.hidden = true;
+    });
+    function dismissPicker(event) {
+        if (openPicker && !openPicker.panel.contains(event.target)) closePicker();
+    }
+    document.addEventListener('pointerdown', dismissPicker);
+    document.addEventListener('focusin', dismissPicker);
+    editor.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && openPicker) {
+            event.preventDefault();
+            closePicker(true);
+        }
+    });
     document.getElementById('scheduler-add-step').addEventListener('click', () => {
         let index = 1;
         while (draft.steps.some(item => item.id === `s${index}`)) index++;

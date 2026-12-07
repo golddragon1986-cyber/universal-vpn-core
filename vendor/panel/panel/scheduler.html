@@ -22,10 +22,42 @@
         .scheduler-fields label, .scheduler-step > label { display: grid; gap: 4px; min-width: 0; }
         .scheduler-step > label { margin-block-end: 8px; }
         .scheduler-fields :is(input, select), .scheduler-step > label > select { width: 100%; box-sizing: border-box; }
-        .scheduler-picker { min-width: 0; padding: 8px 10px; border: 1px solid var(--ui-border); border-radius: 8px; }
+        .scheduler-picker { display: grid; gap: 4px; min-width: 0; }
+        .scheduler-picker-anchor { position: relative; min-width: 0; }
+        .scheduler-picker-control {
+            display: flex; align-items: center; gap: 4px; box-sizing: border-box; min-height: 40px;
+            padding: 4px 5px 4px 8px; border: 1px solid var(--ui-border); border-radius: 8px;
+            background: var(--ui-input); cursor: pointer;
+        }
+        .scheduler-picker-control:has(.scheduler-picker-trigger:focus-visible) { outline: 2px solid #8aa9ff; outline-offset: 2px; }
+        .scheduler-picker-chips { display: flex; flex: 1; align-items: center; flex-wrap: wrap; gap: 4px; min-width: 0; }
+        .scheduler-picker-placeholder { padding-inline-start: 3px; color: var(--ui-muted); }
+        .scheduler-picker-chip {
+            display: inline-flex; align-items: center; gap: 2px; max-width: 100%; padding-inline: 8px 2px;
+            border-radius: 5px; background: var(--ui-button); overflow-wrap: anywhere;
+        }
+        #scheduler-page :is(.scheduler-picker-trigger, .scheduler-chip-remove) {
+            flex: none; min-height: 0; margin: 0; padding: 0; border: 0; border-radius: 5px;
+            background: transparent; color: var(--ui-muted);
+        }
+        #scheduler-page .scheduler-picker-trigger { align-self: stretch; width: 26px; }
+        #scheduler-page .scheduler-picker-trigger:focus-visible { outline: none; }
+        .scheduler-picker-trigger::after {
+            content: ""; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0;
+            transform: translateY(-2px) rotate(45deg);
+        }
+        .scheduler-picker-trigger[aria-expanded="true"]::after { transform: translateY(2px) rotate(225deg); }
+        #scheduler-page .scheduler-chip-remove { width: 24px; height: 24px; font-size: 17px; line-height: 1; }
+        #scheduler-page .scheduler-chip-remove:hover { background: var(--ui-button-hover); color: var(--ui-text); }
+        .scheduler-picker-menu {
+            position: absolute; z-index: 4; inset-inline: 0; inset-block-start: calc(100% + 4px);
+            max-height: 352px; box-sizing: border-box; overflow: auto; padding: 8px 10px;
+            border: 1px solid var(--ui-border); border-radius: 8px; background: var(--ui-surface); box-shadow: 0 8px 24px #0004;
+        }
+        .scheduler-picker-menu-above { inset-block: auto calc(100% + 4px); }
         #scheduler-page summary { cursor: pointer; }
         .scheduler-picker input[type="search"] { margin-top: 8px; }
-        .scheduler-options { max-height: 16rem; overflow: auto; margin-top: 8px; }
+        .scheduler-options { margin-top: 8px; }
         .scheduler-options label, .scheduler-picker .scheduler-select-all { display: flex; align-items: flex-start; padding: 4px 0; overflow-wrap: anywhere; }
         .scheduler-subscription > summary { padding-inline-start: 2px; }
         .scheduler-subscription > summary > label { display: inline-flex; vertical-align: middle; max-width: calc(100% - 1.25em); }
