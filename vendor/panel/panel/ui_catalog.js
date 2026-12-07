@@ -1697,6 +1697,7 @@ window.uiCatalog = {
   "Планировщик": "Scheduler",
   "В расписании пока нет заданий.": "The schedule is empty.",
   "Создать задачу": "New task",
+  "Редактировать задачу": "Edit task",
   "Составная задача": "Multi-step task",
   "Название задачи": "Task name",
   "Интервал, с": "Interval, s",

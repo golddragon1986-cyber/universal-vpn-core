@@ -213,3 +213,23 @@ class SchedulerTaskTest(unittest.TestCase):
                 scheduler.change({'action': 'delete', 'id': key, 'revision': 1})
                 self.assertEqual(scheduler.snapshot()['tasks'], {})
                 self.assertEqual(scheduler.snapshot()['manual'], [])
+
+    def test_toggles_the_schedule_without_replacing_definition_or_results(self):
+        scheduler = Scheduler()
+        with tempfile.TemporaryDirectory() as directory:
+            file = Path(directory) / 'tasks.json'
+            with patch('scheduler.FILE', file), patch('scheduler.write', Path.write_bytes):
+                key = scheduler.change({'action': 'save', 'task': {**example(), 'enabled': True}})
+                definition = scheduler.snapshot()['tasks'][key]
+                scheduler.due[key] = time.monotonic() + 10
+                scheduler.published[key] = {'vpn-a': {'time_ms': 10}}
+                request = {'action': 'set_enabled', 'id': key, 'revision': 1, 'enabled': False}
+                scheduler.change(request)
+                state = scheduler.snapshot()
+                self.assertEqual(state['tasks'][key], {**definition, 'revision': 2, 'enabled': False})
+                self.assertEqual(state['published'][key], {'vpn-a': {'time_ms': 10}})
+                self.assertNotIn(key, scheduler.due)
+                with self.assertRaises(ValueError):
+                    scheduler.change({**request, 'enabled': True})
+                scheduler.change({**request, 'revision': 2, 'enabled': True})
+                self.assertTrue(Scheduler().read()[key]['enabled'])

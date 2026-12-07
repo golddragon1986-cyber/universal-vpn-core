@@ -241,7 +241,7 @@ class Scheduler:
             tasks = self.read()
             if key is not None and (not isinstance(key, str) or key not in tasks):
                 raise ValueError('Задача не найдена.')
-            if key and action in {'save', 'delete'} and request.get('revision') != tasks[key]['revision']:
+            if key and action in {'save', 'delete', 'set_enabled'} and request.get('revision') != tasks[key]['revision']:
                 raise ValueError('Задача уже изменена. Откройте её заново.')
             if action == 'save':
                 task = validate(request.get('task'))
@@ -250,6 +250,12 @@ class Scheduler:
                 tasks[key] = task
                 self._write(tasks)
                 self.due.pop(key, None)
+            elif action == 'set_enabled' and key and type(request.get('enabled')) is bool:
+                task = tasks[key]
+                if task['enabled'] != request['enabled']:
+                    tasks[key] = {**task, 'enabled': request['enabled'], 'revision': task['revision'] + 1}
+                    self._write(tasks)
+                    self.due.pop(key, None)
             elif action == 'delete' and key:
                 if key == self.running:
                     raise ValueError('Дождитесь завершения задачи.')

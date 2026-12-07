@@ -7,6 +7,12 @@
     <style>
         #scheduler-page header, #scheduler-editor footer { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; justify-content: space-between; }
         #scheduler-page header h2, #scheduler-editor h3 { margin: 0; }
+        #scheduler-dialog {
+            box-sizing: border-box; width: min(1040px, calc(100vw - 32px)); max-height: calc(100dvh - 32px);
+            margin: auto; overflow: auto; padding: 18px; border: 1px solid var(--ui-border); border-radius: 12px;
+            background: var(--ui-surface); color: var(--ui-text); box-shadow: 0 12px 35px #0006;
+        }
+        #scheduler-dialog::backdrop { background: #0009; }
         #scheduler-list, #scheduler-steps { display: grid; gap: 12px; margin: 14px 0; }
         .scheduler-task, .scheduler-step { border: 1px solid var(--ui-border); border-radius: 8px; background: var(--ui-surface-alt); padding: 12px; min-width: 0; }
         .scheduler-task, .scheduler-step > header { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; justify-content: space-between; }
@@ -65,9 +71,10 @@
         .scheduler-subscription-members p { margin: 4px 0 8px; }
         .scheduler-picker input[type="checkbox"] { width: auto; flex: none; }
         .scheduler-condition { margin-bottom: 8px; padding: 8px; border-left: 2px solid var(--ui-border); }
-        #scheduler-editor [hidden], #scheduler-editor[hidden] { display: none; }
+        #scheduler-editor [hidden] { display: none; }
         #scheduler-editor footer { justify-content: flex-start; }
-        #scheduler-error { color: var(--ui-danger); }
+        #scheduler-error, #scheduler-editor-error { color: var(--ui-danger); }
+        #scheduler-editor-error:empty { display: none; }
     </style>
 </head>
 <body>
@@ -75,21 +82,24 @@
         <header><h2>Планировщик</h2><button class="action-button" id="scheduler-add" type="button">Создать задачу</button></header>
         <p id="scheduler-error" role="alert"></p>
         <div id="scheduler-list"></div>
-        <form id="scheduler-editor" hidden>
-            <h3>Составная задача</h3>
-            <div class="scheduler-fields">
-                <label>Название задачи <input name="name" required></label>
-                <label>Интервал, с <input name="interval" type="number" min="1" step="1" required></label>
-            </div>
-            <label><input name="enabled" type="checkbox"> Включить расписание</label>
-            <p class="hint">Выполнение начинается с первого шага. Подходит первое совпавшее условие. Если ни одно не подошло, выполняется переход «Иначе».</p>
-            <div id="scheduler-steps"></div>
-            <footer>
-                <button class="action-button" id="scheduler-add-step" type="button">Добавить шаг</button>
-                <button class="action-button" type="submit">Сохранить</button>
-                <button class="action-button" id="scheduler-cancel" type="button">Отмена</button>
-            </footer>
-        </form>
+        <dialog id="scheduler-dialog" aria-labelledby="scheduler-editor-title">
+            <form id="scheduler-editor">
+                <h3 id="scheduler-editor-title">Создать задачу</h3>
+                <p id="scheduler-editor-error" role="alert"></p>
+                <div class="scheduler-fields">
+                    <label>Название задачи <input name="name" required></label>
+                    <label>Интервал, с <input name="interval" type="number" min="1" step="1" required></label>
+                </div>
+                <label><input name="enabled" type="checkbox"> Включить расписание</label>
+                <p class="hint">Выполнение начинается с первого шага. Подходит первое совпавшее условие. Если ни одно не подошло, выполняется переход «Иначе».</p>
+                <div id="scheduler-steps"></div>
+                <footer>
+                    <button class="action-button" id="scheduler-add-step" type="button">Добавить шаг</button>
+                    <button class="action-button" type="submit">Сохранить</button>
+                    <button class="action-button" id="scheduler-cancel" type="button">Отмена</button>
+                </footer>
+            </form>
+        </dialog>
     </section>
     <script type="application/json" id="scheduler-data"><!-- SCHEDULER_DATA --></script>
     <script><!-- SCHEDULER_SCRIPT --></script>

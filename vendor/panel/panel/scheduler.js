@@ -2,6 +2,11 @@
     const data = JSON.parse(document.getElementById('scheduler-data').textContent);
     const translate = text => window.uiText ? window.uiText(text) : text;
     const editor = document.getElementById('scheduler-editor');
+    const dialog = document.getElementById('scheduler-dialog');
+    const editorTitle = document.getElementById('scheduler-editor-title');
+    const editorAlert = document.getElementById('scheduler-editor-error');
+    const addTask = document.getElementById('scheduler-add');
+    const editButtons = new Map();
     const list = document.getElementById('scheduler-list');
     const steps = document.getElementById('scheduler-steps');
     const alert = document.getElementById('scheduler-error');
@@ -120,10 +125,12 @@
             menu.hidden = false;
             menu.style.maxHeight = '';
             const bounds = control.getBoundingClientRect();
-            const below = window.innerHeight - bounds.bottom;
-            const above = below < menu.offsetHeight + 8 && bounds.top > below;
-            menu.classList.toggle('scheduler-picker-menu-above', above);
-            menu.style.maxHeight = Math.min(352, Math.max(0, (above ? bounds.top : below) - 8)) + 'px';
+            const viewport = dialog.getBoundingClientRect();
+            const below = viewport.bottom - bounds.bottom;
+            const above = bounds.top - viewport.top;
+            const openAbove = below < menu.offsetHeight + 8 && above > below;
+            menu.classList.toggle('scheduler-picker-menu-above', openAbove);
+            menu.style.maxHeight = Math.min(352, Math.max(0, (openAbove ? above : below) - 8)) + 'px';
             filter.focus({preventScroll: true});
         });
         control.addEventListener('click', event => {
@@ -262,9 +269,11 @@
         editor.elements.name.value = draft.name;
         editor.elements.interval.value = draft.interval;
         editor.elements.enabled.checked = draft.enabled;
-        editor.hidden = false;
-        alert.textContent = '';
+        editorTitle.textContent = translate(id ? 'Редактировать задачу' : 'Создать задачу');
+        editorAlert.textContent = '';
         renderSteps();
+        dialog.showModal();
+        dialog.scrollTop = 0;
         editor.elements.name.focus();
     }
 
@@ -414,6 +423,7 @@
 
     function renderList() {
         list.replaceChildren();
+        editButtons.clear();
         const tasks = Object.entries(snapshot.tasks);
         if (!tasks.length) list.append(element('p', translate('В расписании пока нет заданий.'), 'hint'));
         for (const [id, task] of tasks) {
@@ -428,7 +438,11 @@
                 if (window.confirm(translate('Удалить задачу?'))) request({action: 'delete', id, revision: task.revision});
             });
             remove.disabled = snapshot.running === id;
-            actions.append(button('Редактировать', () => showEditor(id)), run, remove);
+            const toggle = button(task.enabled ? 'Отключить' : 'Включить',
+                () => request({action: 'set_enabled', id, revision: task.revision, enabled: !task.enabled}));
+            const edit = button('Редактировать', () => showEditor(id));
+            editButtons.set(id, edit);
+            actions.append(toggle, edit, run, remove);
             row.append(actions);
             const last = snapshot.latest[id];
             if (last) row.append(renderTrace(last));
@@ -455,29 +469,46 @@
         if (saving) return;
         stateVersion++;
         saving = true;
-        alert.textContent = '';
+        const message = payload.action === 'save' ? editorAlert : alert;
+        message.textContent = '';
         try {
             const response = await fetch(endpoint, {method: 'POST', headers: {'Content-Type': 'application/json'},
                 body: JSON.stringify(payload)});
             const body = await response.json();
             if (!response.ok) throw new Error(translate(body.message));
             snapshot = body.snapshot;
-            if (payload.action === 'save') {
-                closePicker();
-                editor.hidden = true;
-            }
             renderList();
+            if (payload.action === 'save') dialog.close();
         } catch (error) {
-            alert.textContent = error.message || translate('Не удалось сохранить задачу.');
+            message.textContent = error.message || translate('Не удалось сохранить задачу.');
         } finally {
             saving = false;
         }
     }
 
-    document.getElementById('scheduler-add').addEventListener('click', () => showEditor(null));
-    document.getElementById('scheduler-cancel').addEventListener('click', () => {
+    addTask.addEventListener('click', () => showEditor(null));
+    function dismissEditor() {
+        if (!saving) dialog.close();
+    }
+    document.getElementById('scheduler-cancel').addEventListener('click', dismissEditor);
+    dialog.addEventListener('close', () => {
         closePicker();
-        editor.hidden = true;
+        (editButtons.get(taskId) ?? addTask).focus();
+    });
+    dialog.addEventListener('cancel', event => {
+        if (saving) event.preventDefault();
+    });
+    function onBackdrop(event) {
+        if (event.target !== dialog) return false;
+        const bounds = dialog.getBoundingClientRect();
+        return event.clientX < bounds.left || event.clientX >= bounds.right ||
+            event.clientY < bounds.top || event.clientY >= bounds.bottom;
+    }
+    let pressedOutside = false;
+    dialog.addEventListener('pointerdown', event => { pressedOutside = onBackdrop(event); });
+    dialog.addEventListener('click', event => {
+        if (pressedOutside && onBackdrop(event)) dismissEditor();
+        pressedOutside = false;
     });
     function dismissPicker(event) {
         if (openPicker && !openPicker.panel.contains(event.target)) closePicker();
