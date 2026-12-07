@@ -298,8 +298,11 @@
             draft = structuredClone(snapshot.tasks[id]);
         } else {
             const first = {...emptyStep(scenario ? 'scenario' : 'check'), id: 's1'};
-            if (scenario) first.inputs.scenario = scenario;
             draft = {name: '', interval: 60, enabled: false, steps: [first]};
+            if (scenario) {
+                draft.owner_scenario = scenario;
+                first.inputs.scenario = scenario;
+            }
         }
         editor.elements.name.value = draft.name;
         editor.elements.name.readOnly = fixed;

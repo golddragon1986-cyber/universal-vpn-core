@@ -68,11 +68,14 @@ class ScenarioProfilesTests(unittest.TestCase):
                 provider.parent.mkdir(parents=True, exist_ok=True)
                 provider.write_bytes(b"provider")
 
-                def task(name, enabled):
-                    return instance.change({"action": "save", "task": {
+                def task(name, enabled, *, target="scenario-2", owner=None):
+                    definition = {
                         "name": name, "enabled": enabled, "interval": 120,
-                        "steps": [{"id": "switch", "template": "scenario", "inputs": {"scenario": "scenario-2"}}],
-                    }})
+                        "steps": [{"id": "switch", "template": "scenario", "inputs": {"scenario": target}}],
+                    }
+                    if owner:
+                        definition["owner_scenario"] = owner
+                    return instance.change({"action": "save", "task": definition})
 
                 def delete(key):
                     return configuration_draft.stage(
@@ -85,22 +88,29 @@ class ScenarioProfilesTests(unittest.TestCase):
                 enabled = task("Scheduled", True)
                 queued = task("Queued once", False)
                 task("Disabled only", False)
+                owned = task("Created from scenario", True, target="blocked", owner="scenario-2")
+                edited = instance.read()[owned]
+                edited.pop("owner_scenario")
+                instance.change({"action": "save", "id": owned, "revision": 1, "task": edited})
+                self.assertEqual(instance.read()[owned]["owner_scenario"], "scenario-2")
                 instance.change({"action": "run", "id": queued})
                 instance.running, instance.running_task = "executing", {
                     "name": "Executing", "steps": [{"template": "scenario", "inputs": {"scenario": "scenario-2"}}]}
                 marker = LANGUAGE.set("ru")
                 try:
                     section = scenario_panel.render_tasks("scenario-2")
+                    target_section = scenario_panel.render_tasks("blocked")
                 finally:
                     LANGUAGE.reset(marker)
-                self.assertIn(f'tab=scheduler&amp;edit={enabled}', section)
+                self.assertIn(f'tab=scheduler&amp;edit={owned}', section)
                 self.assertIn('tab=scheduler&amp;create_scenario=scenario-2', section)
-                self.assertIn("Disabled only", section)
-                self.assertIn("Отключено", section)
-                self.assertIn("Выполняется", section)
+                for external in ("Scheduled", "Disabled only", "Queued once", "Executing"):
+                    self.assertNotIn(external, section)
+                self.assertIn("Включено", section)
+                self.assertNotIn("Created from scenario", target_section)
                 with self.assertRaises(RuntimeError) as refusal:
                     delete("scenario-2")
-                for name in ("Scheduled", "Queued once", "Executing"):
+                for name in ("Scheduled", "Queued once", "Executing", "Created from scenario"):
                     self.assertIn("• «" + name + "»", str(refusal.exception))
                 self.assertNotIn("Disabled only", str(refusal.exception))
                 self.assertFalse(configuration_draft.status()["pending"])
@@ -111,6 +121,7 @@ class ScenarioProfilesTests(unittest.TestCase):
                     delete("scenario-1")
 
                 instance.change({"action": "set_enabled", "id": enabled, "revision": 1, "enabled": False})
+                instance.change({"action": "set_enabled", "id": owned, "revision": 2, "enabled": False})
                 instance.manual.clear()
                 instance.running, instance.running_task = None, None
                 configuration_draft.stage("action=routing_save", lambda _: routing_panel.write_settings(

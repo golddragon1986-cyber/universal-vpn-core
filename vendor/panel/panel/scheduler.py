@@ -84,12 +84,15 @@ def validate(raw):
     interval = raw.get('interval')
     enabled = raw.get('enabled')
     steps = raw.get('steps')
+    owner = raw.get('owner_scenario')
     if not isinstance(name, str) or not name.strip() or type(enabled) is not bool:
         raise ValueError('Укажите название задачи.')
     if type(interval) is not int or not 1 <= interval < 2**53:
         raise ValueError('Интервал должен быть положительным целым числом секунд.')
     if not isinstance(steps, list) or not steps:
         raise ValueError('Добавьте хотя бы один шаг.')
+    if owner is not None and (not isinstance(owner, str) or not owner.strip()):
+        raise ValueError('Неизвестный сценарий маршрутизации')
 
     clean = {}
     for step in steps:
@@ -159,7 +162,10 @@ def validate(raw):
         TopologicalSorter(graph).prepare()
     except CycleError:
         raise ValueError('Переходы образуют цикл. Повтор задачи задаётся её интервалом.') from None
-    return {'name': name.strip(), 'interval': interval, 'enabled': enabled, 'steps': list(clean.values())}
+    task = {'name': name.strip(), 'interval': interval, 'enabled': enabled, 'steps': list(clean.values())}
+    if owner is not None:
+        task['owner_scenario'] = owner
+    return task
 
 
 def run(task, execute, published=None):
@@ -207,6 +213,10 @@ def fixed_vpn_health(task, default_step=None):
 
 def scenario_targets(task):
     return {step['inputs']['scenario'] for step in task['steps'] if step['template'] == 'scenario'}
+
+
+def references_scenario(task, scenario):
+    return task.get('owner_scenario') == scenario or scenario in scenario_targets(task)
 
 
 def require_available_scenarios(task):
@@ -281,22 +291,27 @@ class Scheduler:
         with self.lock:
             return {name: result['time_ms'] for name, result in self.published.get(VPN_HEALTH_TASK_ID, {}).items()}
 
-    def scenario_tasks(self, scenario):
+    def owned_scenario_tasks(self, scenario):
         with self.lock:
-            references = {}
+            rows = []
             for key, task in self.read().items():
-                if scenario in scenario_targets(task):
-                    status = 'В очереди' if key in self.manual else 'Включено' if task['enabled'] else 'Отключено'
-                    references[key] = (key, task['name'], status)
-            if self.running_task and scenario in scenario_targets(self.running_task):
-                references[self.running] = (self.running, self.running_task['name'], 'Выполняется')
-            return sorted(references.values(), key=lambda row: row[1].casefold())
+                if task.get('owner_scenario') == scenario:
+                    status = ('Выполняется' if key == self.running else 'В очереди' if key in self.manual
+                              else 'Включено' if task['enabled'] else 'Отключено')
+                    rows.append((key, task['name'], status))
+            return sorted(rows, key=lambda row: row[1].casefold())
 
     def active_scenario_tasks(self, scenario):
-        return [name for _, name, status in self.scenario_tasks(scenario) if status != 'Отключено']
+        with self.lock:
+            references = {key: task['name'] for key, task in self.read().items()
+                          if (task['enabled'] or key in self.manual) and references_scenario(task, scenario)}
+            if self.running_task and references_scenario(self.running_task, scenario):
+                references[self.running] = self.running_task['name']
+            return sorted(references.values(), key=str.casefold)
 
     def change(self, request):
         from configuration_draft import applied
+        from quick_scenarios import scenario_id
 
         action, key = request.get('action'), request.get('id')
         if not isinstance(action, str):
@@ -311,6 +326,12 @@ class Scheduler:
                 raise ValueError('Задача уже изменена. Откройте её заново.')
             if action == 'save':
                 task = validate(request.get('task'))
+                if key:
+                    task.pop('owner_scenario', None)
+                    if owner := tasks[key].get('owner_scenario'):
+                        task['owner_scenario'] = owner
+                elif owner := task.get('owner_scenario'):
+                    scenario_id(owner)
                 if key == VPN_HEALTH_TASK_ID and task != fixed_vpn_health(task):
                     raise ValueError('Название, состав и условия встроенной задачи проверки VPN фиксированы.')
                 if task['enabled'] or key in self.manual:

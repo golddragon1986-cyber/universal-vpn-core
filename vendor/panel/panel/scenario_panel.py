@@ -621,7 +621,7 @@ def render_tasks(key):
         else:
             url = escape("/?" + urlencode({"tab": "scheduler", "create_scenario": key}), quote=True)
             create = f'<a class="action-button" href="{url}" target="_blank" rel="noopener">{create_label}</a>'
-    tasks = [] if key == "new" else SCHEDULER.scenario_tasks(key)
+    tasks = [] if key == "new" else SCHEDULER.owned_scenario_tasks(key)
     rows = []
     for task_id, name, status in tasks:
         url = escape("/?" + urlencode({"tab": "scheduler", "edit": task_id}), quote=True)
