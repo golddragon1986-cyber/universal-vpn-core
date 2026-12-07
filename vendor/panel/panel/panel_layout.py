@@ -69,9 +69,10 @@ def toolbar(proxy_buttons, count, queue_html):
         '<strong class="unified-brand-title">Universal VPN Core</strong></a>'
         '<div class="panel-toolbar">'
         + text('<button type="button" class="panel-nav-toggle" aria-expanded="false" aria-controls="panel-nav">Разделы</button>')
-        + '<details class="panel-vpn-health"><summary>VPN <span>'
-        + str(count) + '</span></summary><div class="unified-health-group">'
-        + (proxy_buttons or text('<span>Нет активных VPN</span>'))
+        + '<details class="panel-vpn-health"><summary>VPN <span id="panel-vpn-health-count">'
+        + str(count) + '</span></summary><div class="unified-health-group" id="panel-vpn-health-results">'
+        + '<span class="health-empty"' + (' hidden' if proxy_buttons else '') + '>'
+        + text('Нет результатов проверки') + '</span>' + proxy_buttons
         + '</div></details>' + queue_html + language_button() + '</div></header>'
     )
 

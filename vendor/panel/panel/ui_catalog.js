@@ -1662,6 +1662,7 @@ window.uiCatalog = {
   "Система": "System",
   "Очередь": "Queue",
   "Нет активных VPN": "No active VPN connections",
+  "Нет результатов проверки": "No check results yet",
   "Трафик по каналам": "Traffic by channel",
   "Нет подписок": "No subscriptions",
   "Потрачено / осталось": "Used / remaining",

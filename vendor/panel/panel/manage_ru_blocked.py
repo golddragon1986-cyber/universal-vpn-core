@@ -18,7 +18,8 @@ import threading
 from urllib.parse import parse_qs, urlencode, quote, urlsplit
 from urllib.request import urlopen
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from panel_events import VpnHealth, send_stream
+from panel_events import VpnProbe, send_stream
+from scheduler import SCHEDULER
 from service_routes_panel import render_services, handle_action, route_targets, read_services, service_rule_count, service_domains_for_listing, service_edit_url, effective_domain_rules
 from routing_panel import render_routing_panel, handle_routing_action, restore_routing_settings
 
@@ -414,7 +415,7 @@ def check_proxy_delay(name, *, url=DELAY_TEST_URL, timeout_ms=5000, expected=Non
     return int(delay)
 
 
-VPN_HEALTH = VpnHealth(get_active_proxy_nodes, check_proxy_delay)
+VPN_PROBE = VpnProbe(check_proxy_delay)
 
 
 _DOMAIN_COUNTS_LOCK = threading.Lock()
@@ -500,14 +501,15 @@ def cached_domain_counts():
 def decorate_page(page, active_tab, *, embedded=False, scenario_embedded=False):
     _ui('Добавляет общую оболочку к существующей странице.')
     sidebar = active_tab != "quick-setup" and not (embedded or scenario_embedded)
-    active_proxies = get_active_proxy_nodes()
+    active_proxies = get_active_proxy_nodes() if active_tab in {"home", "quick-setup"} else []
+    health = SCHEDULER.vpn_health() if sidebar else {}
     proxy_buttons = "".join(
-        '<button type="button" class="proxy-health-btn" '
+        '<button type="button" class="proxy-health-btn ' + ('health-ok' if delay > 0 else 'health-error') + '" '
         'data-node="' + html.escape(name, quote=True) + '" '
         'onclick="checkProxyHealth(this)">'
         + html.escape(name)
-        + '<span class="proxy-health-result">—</span></button>'
-        for name in active_proxies
+        + '<span class="proxy-health-result">' + (str(delay) + ' ms' if delay > 0 else '−1') + '</span></button>'
+        for name, delay in health.items()
     )
 
     health_script = """
@@ -525,6 +527,28 @@ function renderProxyHealth(button, value) {
   }
 }
 function restoreProxyHealth() {
+  const toolbar = document.getElementById("panel-vpn-health-results");
+  if (toolbar) {
+    const buttons = new Map(Array.from(toolbar.querySelectorAll("button[data-node]"),
+      button => [button.dataset.node, button]));
+    let active = 0;
+    for (const name of Object.keys(proxyHealthResults)) {
+      if (name !== "DIRECT") active += 1;
+      if (buttons.delete(name)) continue;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "proxy-health-btn";
+      button.dataset.node = name;
+      const result = document.createElement("span");
+      result.className = "proxy-health-result";
+      button.append(document.createTextNode(name), result);
+      button.addEventListener("click", () => checkProxyHealth(button));
+      toolbar.append(button);
+    }
+    for (const button of buttons.values()) button.remove();
+    toolbar.querySelector(".health-empty").hidden = Object.keys(proxyHealthResults).length > 0;
+    document.getElementById("panel-vpn-health-count").textContent = String(active);
+  }
   for (const button of document.querySelectorAll(".proxy-health-btn[data-node]")) {
     const delay = proxyHealthResults[button.dataset.node];
     if (Number.isFinite(delay) && button.dataset.checking !== "1") renderProxyHealth(button, delay);
@@ -621,7 +645,8 @@ if (document.querySelector(".unified-topbar .unified-health-group")) {
                            '<input type="hidden" name="action" value="core_restart">'
                            '<button type="submit" form="core-restart-form">Перезапустить ядро</button>'
                            '</form></div>')
-        shell = ('<div class="panel-shell">' + toolbar(proxy_buttons, len(active_proxies), queue_html)
+        vpn_count = sum(name != DIRECT_CONNECTION for name in health)
+        shell = ('<div class="panel-shell">' + toolbar(proxy_buttons, vpn_count, queue_html)
                  + navigation(active_tab) + health_script + NAV_SCRIPT
                  + '<main class="unified-main panel-content">' + _ui(DRAFT_BAR) + routing)
     # Общие стили макета поверх прежних стилей страниц.
@@ -845,7 +870,7 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?",1)[0]
         if path == "/api/panel-events":
             params = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
-            readers = {"queue": QUEUE.status, "vpn": VPN_HEALTH.snapshot}
+            readers = {"queue": QUEUE.status, "vpn": SCHEDULER.vpn_health}
             if params.get("dashboard") == ["1"]:
                 from dashboard import snapshot
                 minutes = 60 if params.get("minutes") == ["60"] else 15
@@ -867,10 +892,9 @@ class Handler(BaseHTTPRequestHandler):
             send_stream(self, readers)
             return
         if path == "/api/vpn-health":
-            self.send_json(VPN_HEALTH.snapshot())
+            self.send_json(SCHEDULER.vpn_health())
             return
         if path == "/api/scheduler":
-            from scheduler import SCHEDULER
             try:
                 self.send_json(SCHEDULER.snapshot())
             except (OSError, ValueError):
@@ -1102,7 +1126,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path.split("?", 1)[0] == "/api/proxy-delay":
             name = params.get("name", [""])[0]
-            self.send_json({"node": name, "delay": VPN_HEALTH.measure(name)})
+            self.send_json({"node": name, "delay": VPN_PROBE.measure(name)})
             return
 
         vpn_tab = params.get("tab", [""])[0]
@@ -1359,7 +1383,6 @@ class Handler(BaseHTTPRequestHandler):
         from ui_i18n import select_language
         select_language('ui_language=ru')
         if self.path.partition("?")[0] == "/api/scheduler":
-            from scheduler import SCHEDULER
             try:
                 length = int(self.headers.get('Content-Length', '0'))
                 if self.headers.get_content_type() != 'application/json' or not 1 <= length <= 256 * 1024:
@@ -1703,7 +1726,6 @@ if __name__ == "__main__":
     vpn_traffic.start()
     import dashboard
     dashboard.start()
-    VPN_HEALTH.start()
     import vpn_clients
     vpn_clients.start()
     from action_queue import ActionQueue
@@ -1712,7 +1734,10 @@ if __name__ == "__main__":
     from action_log import describe
     from action_recovery import Recovery
     QUEUE=ActionQueue(os.path.join(BASE,"configuration-jobs.sqlite3"),execute_queued_action,describe=describe,recovery=Recovery())
-    from scheduler import SCHEDULER
+    try:
+        SCHEDULER.initialize_vpn_health(DELAY_TEST_URL)
+    except (OSError, ValueError) as error:
+        print("Could not initialize the VPN monitoring task:", error, flush=True)
     SCHEDULER.start(QUEUE, check_proxy_delay, get_proxy_nodes)
     from subscription_automation import watch, watch_info
     threading.Thread(target=watch,args=(QUEUE,),name="subscription-automation",daemon=True).start()

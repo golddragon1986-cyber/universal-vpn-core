@@ -13,9 +13,11 @@ from connection_template import (
     CONNECTION_STATUSES, DEFAULT_PARALLEL, DIRECT_CONNECTION, MAX_PARALLEL, MAX_TIMEOUT_SECONDS, _is_http_address,
 )
 from durable_io import write
+from panel_events import CHANGES
 
 
 FILE = Path('/etc/mihomo/rules/scheduler-tasks.json')
+VPN_HEALTH_TASK_ID = 'vpn-health'
 OPERATORS = {'eq': eq, 'ne': ne, 'lt': lt, 'le': le, 'gt': gt, 'ge': ge}
 PUBLISHED_OUTPUTS = {'success': 'boolean', 'time_ms': 'integer'}
 TEMPLATES = {
@@ -189,14 +191,47 @@ class Scheduler:
         self.published = {}
         self.running = None
 
-    def read(self):
+    def _load(self):
         try:
             data = json.loads(FILE.read_bytes())
         except FileNotFoundError:
-            return {}
+            return {}, False
         if not isinstance(data, dict):
             raise ValueError('Некорректное расписание.')
-        return {key: {**validate(task), 'revision': task.get('revision', 0)} for key, task in data.items()}
+        initialized = data.get('version') == 1
+        data = data.get('tasks') if initialized else data
+        if not isinstance(data, dict):
+            raise ValueError('Некорректное расписание.')
+        tasks = {key: {**validate(task), 'revision': task.get('revision', 0)} for key, task in data.items()}
+        return tasks, initialized
+
+    def read(self):
+        return self._load()[0]
+
+    def _write(self, tasks):
+        write(FILE, json.dumps({'version': 1, 'tasks': tasks}, ensure_ascii=False).encode())
+
+    def initialize_vpn_health(self, address):
+        with self.lock:
+            tasks, initialized = self._load()
+            if not initialized:
+                tasks.setdefault(VPN_HEALTH_TASK_ID, {**validate({
+                    'name': 'Проверка активных соединений VPN',
+                    'enabled': True,
+                    'interval': 120,
+                    'steps': [{
+                        'id': 'check', 'template': 'check',
+                        'inputs': {'address': address, 'all_connections': True, 'connection_status': 'active',
+                                   'timeout_seconds': 5, 'retries': 0, 'max_parallel': DEFAULT_PARALLEL},
+                    }],
+                }), 'revision': 1})
+                self._write(tasks)
+            if tasks.get(VPN_HEALTH_TASK_ID, {}).get('enabled'):
+                self.manual.add(VPN_HEALTH_TASK_ID)
+
+    def vpn_health(self):
+        with self.lock:
+            return {name: result['time_ms'] for name, result in self.published.get(VPN_HEALTH_TASK_ID, {}).items()}
 
     def change(self, request):
         action, key = request.get('action'), request.get('id')
@@ -213,13 +248,13 @@ class Scheduler:
                 task['revision'] = tasks[key]['revision'] + 1 if key else 1
                 key = key or uuid4().hex
                 tasks[key] = task
-                write(FILE, json.dumps(tasks, ensure_ascii=False).encode())
+                self._write(tasks)
                 self.due.pop(key, None)
             elif action == 'delete' and key:
                 if key == self.running:
                     raise ValueError('Дождитесь завершения задачи.')
                 del tasks[key]
-                write(FILE, json.dumps(tasks, ensure_ascii=False).encode())
+                self._write(tasks)
                 self.due.pop(key, None)
                 self.manual.discard(key)
                 self.latest.pop(key, None)
@@ -231,6 +266,8 @@ class Scheduler:
             else:
                 raise ValueError('Некорректная операция планировщика.')
         self.wake.set()
+        if action == 'delete' and key == VPN_HEALTH_TASK_ID:
+            CHANGES.publish('vpn')
         return key
 
     def snapshot(self):
@@ -283,6 +320,8 @@ class Scheduler:
                     else:
                         self.due.pop(key, None)
                     self.running = None
+                if key == VPN_HEALTH_TASK_ID:
+                    CHANGES.publish('vpn')
             except Exception as error:
                 print('Task scheduler:', type(error).__name__, flush=True)
                 queue.stop.wait(1)

@@ -90,9 +90,9 @@ class PanelEventsTests(unittest.TestCase):
                 raise TimeoutError("test probe")
             return 25
 
-        health = panel_events.VpnHealth(lambda: ["test"], delay)
-        with ThreadPoolExecutor(max_workers=2) as probes, ThreadPoolExecutor(max_workers=1) as callers:
-            refresh = callers.submit(health.refresh, probes)
+        health = panel_events.VpnProbe(delay)
+        with ThreadPoolExecutor(max_workers=2) as probes:
+            first = probes.submit(health.measure, "test")
             try:
                 self.assertTrue(measuring.wait(5))
                 with health.lock:
@@ -108,8 +108,7 @@ class PanelEventsTests(unittest.TestCase):
                     self.assertTrue(joined.wait(5))
                     release.set()
                     self.assertEqual(manual.result(timeout=5), 25)
-                refresh.result(timeout=5)
+                self.assertEqual(first.result(timeout=5), 25)
             finally:
                 release.set()
         self.assertEqual(calls, ["test"])
-        self.assertEqual(health.snapshot(), {"test": 25})

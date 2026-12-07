@@ -11,7 +11,7 @@ from unittest.mock import Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'vendor/panel/panel'))
 
-from scheduler import Scheduler, execute_template, run, validate
+from scheduler import Scheduler, VPN_HEALTH_TASK_ID, execute_template, run, validate
 
 
 def example():
@@ -26,6 +26,32 @@ def example():
 
 
 class SchedulerTaskTest(unittest.TestCase):
+    def test_creates_vpn_monitor_once_and_preserves_existing_tasks(self):
+        scheduler = Scheduler()
+        with tempfile.TemporaryDirectory() as directory:
+            file = Path(directory) / 'tasks.json'
+            file.write_text(json.dumps({'existing': example()}), encoding='utf-8')
+            with patch('scheduler.FILE', file), patch('scheduler.write', Path.write_bytes):
+                scheduler.initialize_vpn_health('https://example.net/')
+                snapshot = scheduler.snapshot()
+                self.assertIn('existing', snapshot['tasks'])
+                self.assertIn(VPN_HEALTH_TASK_ID, snapshot['manual'])
+                task = snapshot['tasks'][VPN_HEALTH_TASK_ID]
+                self.assertEqual(task['interval'], 120)
+                self.assertEqual(task['steps'][0]['inputs']['connection_status'], 'active')
+                self.assertTrue(task['steps'][0]['inputs']['all_connections'])
+
+                scheduler.published['existing'] = {'unrelated': {'time_ms': 100}}
+                scheduler.published[VPN_HEALTH_TASK_ID] = {'DIRECT': {'time_ms': 20}, 'vpn-a': {'time_ms': -1}}
+                self.assertEqual(scheduler.vpn_health(), {'DIRECT': 20, 'vpn-a': -1})
+
+                scheduler.change({'action': 'delete', 'id': VPN_HEALTH_TASK_ID, 'revision': task['revision']})
+                self.assertEqual(scheduler.vpn_health(), {})
+                restarted = Scheduler()
+                restarted.initialize_vpn_health('https://example.net/')
+                self.assertEqual(set(restarted.read()), {'existing'})
+                self.assertEqual(restarted.snapshot()['manual'], [])
+
     def test_preserves_saved_single_check_and_validates_group_inputs(self):
         task = example()
         inputs = validate(task)['steps'][0]['inputs']
@@ -179,7 +205,7 @@ class SchedulerTaskTest(unittest.TestCase):
             file = Path(directory) / 'tasks.json'
             with patch('scheduler.FILE', file), patch('scheduler.write', Path.write_bytes):
                 key = scheduler.change({'action': 'save', 'task': example()})
-                self.assertEqual(json.loads(file.read_bytes())[key]['revision'], 1)
+                self.assertEqual(json.loads(file.read_bytes())['tasks'][key]['revision'], 1)
                 scheduler.change({'action': 'run', 'id': key})
                 self.assertEqual(scheduler.snapshot()['manual'], [key])
                 with self.assertRaises(ValueError):

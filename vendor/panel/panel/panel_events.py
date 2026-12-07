@@ -1,5 +1,5 @@
 """Coalesced panel updates for connected browsers."""
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future
 import json
 import select
 import socket
@@ -74,20 +74,12 @@ def send_stream(handler, readers):
         STREAMS.release()
 
 
-class VpnHealth:
-    """Share periodic probes and join an in-flight manual check of the same node."""
-    def __init__(self, active_nodes, check_delay, interval=120):
-        self.active_nodes = active_nodes
+class VpnProbe:
+    """Join concurrent manual probes of the same connection."""
+    def __init__(self, check_delay):
         self.check_delay = check_delay
-        self.interval = interval
         self.lock = threading.Lock()
-        self.active = set()
-        self.results = {}
         self.inflight = {}
-
-    def snapshot(self):
-        with self.lock:
-            return self.results.copy()
 
     def measure(self, name):
         with self.lock:
@@ -101,31 +93,6 @@ class VpnHealth:
         except Exception:
             delay = -1
         with self.lock:
-            active = name in self.active
-            if active:
-                self.results[name] = delay
             pending.set_result(delay)
             del self.inflight[name]
-        if active:
-            CHANGES.publish("vpn")
         return delay
-
-    def refresh(self, pool):
-        names = self.active_nodes()
-        with self.lock:
-            self.active = set(names)
-            current = self.results
-            self.results = {name: delay for name, delay in current.items() if name in self.active}
-            removed = len(current) != len(self.results)
-        if removed:
-            CHANGES.publish("vpn")
-        list(pool.map(self.measure, names))
-
-    def start(self):
-        def run():
-            with ThreadPoolExecutor(max_workers=3, thread_name_prefix="vpn-check") as pool:
-                while True:
-                    started = time.monotonic()
-                    self.refresh(pool)
-                    time.sleep(max(1, started + self.interval - time.monotonic()))
-        threading.Thread(target=run, daemon=True, name="vpn-health").start()
