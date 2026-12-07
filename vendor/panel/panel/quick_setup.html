@@ -102,8 +102,8 @@
     <button type="button" data-step="quick-resources" aria-controls="quick-resources" aria-current="step" disabled>RouterOS</button>
     <button type="button" data-step="quick-vpn" aria-controls="quick-vpn" disabled>VPN</button>
     <button type="button" data-step="quick-balance" aria-controls="quick-balance" disabled>Основной маршрут</button>
-    <button type="button" data-step="quick-dns" aria-controls="quick-dns" disabled>DNS</button>
     <button type="button" data-step="quick-rules" aria-controls="quick-rules" disabled>Сценарии</button>
+    <button type="button" data-step="quick-dns" aria-controls="quick-dns" disabled>DNS</button>
     <button type="button" data-step="quick-clients" aria-controls="quick-clients" disabled>Клиенты</button>
     <button type="button" data-step="quick-apply" aria-controls="quick-apply" disabled>Проверка и применение</button>
   </nav>
@@ -131,19 +131,14 @@
     <p id="quick-vpn-local" hidden>Добавление и проверка VPN доступны при открытии мастера через панель.</p>
   </section>
   <section class="panel quick-card" id="quick-balance" hidden>
-    <header class="quick-step-header"><h2 id="quick-main-route-heading">Основной маршрут</h2><button type="button" class="quick-next" id="quick-route-next" disabled>Далее</button></header>
-    <form id="quick-main-route">
+    <header class="quick-step-header"><h2 id="quick-main-route-heading">Основной маршрут</h2><button type="submit" form="quick-main-route" class="quick-next" id="quick-route-next" disabled>Далее</button></header>
+    <form id="quick-main-route" data-saved-route="<!--QUICK_SAVED_ROUTE-->">
       <input type="hidden" name="action" value="routing_save">
       <div class="quick-controls quick-route-fields">
         <select id="quick-main-proxy" name="main_proxy" aria-labelledby="quick-main-route-heading" required><!--QUICK_MAIN_ROUTES--></select>
-        <button type="submit">Выбрать</button>
       </div>
       <p role="status"></p>
     </form>
-  </section>
-  <section id="quick-dns" aria-label="DNS" hidden>
-    <header class="quick-step-header"><h2>Настройка DNS</h2><button type="submit" form="dns-table-form" class="quick-next" id="quick-dns-next">Далее</button></header>
-    <!--QUICK_DNS_PANEL-->
   </section>
   <section class="panel quick-card" id="quick-rules" hidden>
     <header class="quick-step-header"><h2>Сценарии маршрутизации</h2><button type="button" class="quick-next" id="quick-scenario-next" disabled>Далее</button></header>
@@ -171,6 +166,10 @@
       <iframe class="quick-embedded-frame" title="Правила" data-manual-frame="services" hidden></iframe>
     </div>
     <p id="quick-scenario-status" role="status" hidden></p>
+  </section>
+  <section id="quick-dns" aria-label="DNS" hidden>
+    <header class="quick-step-header"><h2>Настройка DNS</h2><button type="submit" form="dns-table-form" class="quick-next" id="quick-dns-next">Далее</button></header>
+    <!--QUICK_DNS_PANEL-->
   </section>
   <section id="quick-clients" hidden>
     <header class="quick-step-header">
@@ -223,13 +222,13 @@
   const panels = steps.map(step => document.getElementById(step.dataset.step));
   const routeForm = wizard.querySelector("#quick-main-route");
   const routeSelect = routeForm.elements.main_proxy;
-  const routeButton = routeForm.querySelector('button[type="submit"]');
-  routeButton.disabled = !routeSelect.value;
-  let selectedRoute = routeSelect.value;
-  let confirmedRoute = '';
-  const routeConfirmed = () => Boolean(confirmedRoute) && routeSelect.value === confirmedRoute;
   const routeNext = wizard.querySelector("#quick-route-next");
-  routeNext.addEventListener("click", () => { if (routeConfirmed()) openStep(3); });
+  const routeStatus = routeForm.querySelector('[role="status"]');
+  const dnsPanel = wizard.querySelector('#quick-dns');
+  let savedRoute = routeForm.dataset.savedRoute;
+  let confirmedRoute = '';
+  let routeSaving = false;
+  const routeConfirmed = () => Boolean(confirmedRoute) && routeSelect.value === confirmedRoute;
   let dnsConfirmed = false;
   let dnsDirty = false;
   let confirmedClients = null;
@@ -262,11 +261,11 @@
         complete = vpnEnabled && !vpnNext.disabled;
       }
       else if (index === 2) {
-        complete = routeConfirmed();
-        routeNext.disabled = !complete;
+        complete = routeConfirmed() && !routeSaving;
+        routeNext.disabled = routeSaving || !routeSelect.value;
       }
-      else if (index === 3) complete = dnsConfirmed && !dnsDirty;
-      else if (index === 4) complete = scenarioConfirmed() && !scenarioBusy && !replacing;
+      else if (index === 3) complete = scenarioConfirmed() && !scenarioBusy && !replacing;
+      else if (index === 4) complete = dnsConfirmed && !dnsDirty;
       else complete = clientsConfirmed() && !clientsSaving;
       step.classList.toggle('quick-complete', available && complete);
       available = available && complete;
@@ -307,40 +306,45 @@
     if (index === 6 && !step.disabled) confirmClients();
     else openStep(index);
   }));
-  routeSelect.addEventListener("change", updateSteps);
+  routeSelect.addEventListener("change", () => {
+    routeStatus.textContent = "";
+    updateSteps();
+  });
   routeForm.addEventListener("submit", async event => {
     event.preventDefault();
-    if (routeButton.disabled || !routeSelect.value) return;
-    const status = routeForm.querySelector('[role="status"]');
+    const route = routeSelect.value;
+    if (routeSaving || !route) return;
     const data = new URLSearchParams(new FormData(routeForm));
-    routeButton.disabled = routeSelect.disabled = true;
+    routeSaving = routeSelect.disabled = true;
+    updateSteps();
     try {
-      if (routeSelect.value !== selectedRoute) {
-        status.textContent = "Сохраняем маршрут…";
+      if (route !== savedRoute) {
+        routeStatus.textContent = "Сохраняем маршрут…";
         const response = await fetch("/api/configuration/stage", {method: "POST", body: data});
         const result = await response.json();
         if (!response.ok || !result.ok) throw new Error(result.message || "Не удалось сохранить маршрут");
-        selectedRoute = routeSelect.value;
       }
-      status.textContent = "Маршрут выбран.";
-      for (const option of routeSelect.options) option.classList.toggle("current-route", option.value === selectedRoute);
-      confirmedRoute = selectedRoute;
-      updateSteps();
-      saveProgress();
+      savedRoute = confirmedRoute = route;
+      for (const option of routeSelect.options) option.classList.toggle("current-route", option.value === savedRoute);
+      routeStatus.textContent = "";
     } catch (error) {
-      status.textContent = error.message;
+      routeStatus.textContent = error.message;
+      return;
     } finally {
-      routeButton.disabled = routeSelect.disabled = false;
+      routeSaving = routeSelect.disabled = false;
+      updateSteps();
     }
+    if (panels[current].contains(routeForm)) openStep(3);
+    else saveProgress();
   });
-  panels[3].addEventListener("wizard-dns-changed", event => {
+  dnsPanel.addEventListener("wizard-dns-changed", event => {
     dnsDirty = event.detail.changed;
     updateSteps();
   });
-  panels[3].addEventListener("wizard-dns-confirmed", () => {
+  dnsPanel.addEventListener("wizard-dns-confirmed", () => {
     dnsConfirmed = true;
     updateSteps();
-    openStep(4);
+    openStep(5);
   });
   const scenarioForm = wizard.querySelector("#quick-scenario");
   const scenario = scenarioForm.elements.scenario;
@@ -487,7 +491,7 @@
     scenarioTask = prepareScenario();
   });
   scenarioNext.addEventListener("click", () => {
-    if (!scenarioNext.disabled) openStep(5);
+    if (!scenarioNext.disabled) openStep(4);
   });
   updateScenario();
   function readClientSelection() {
@@ -612,7 +616,9 @@
       const legacyMode = saved?.mode || sessionStorage.getItem('uvpnc-quick-setup-mode');
       resourcesConfirmed = saved?.resourcesConfirmed ?? ['full', 'light', 'manual'].includes(legacyMode);
       if (resourcesConfirmed) {
-        confirmedRoute = saved?.route === selectedRoute ? selectedRoute : '';
+        if (saved?.route && saved.route === savedRoute && [...routeSelect.options].some(option => option.value === savedRoute)) {
+          routeSelect.value = confirmedRoute = savedRoute;
+        }
         dnsConfirmed = saved?.dnsConfirmed === true;
         if (scenarioOptions.includes(saved?.scenario)) {
           scenario.value = saved.scenario;

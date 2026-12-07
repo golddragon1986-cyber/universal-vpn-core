@@ -95,11 +95,11 @@ def render(view="subscriptions", *, dns="", clients=""):
     try:
         info = global_info()
         choices = available_main_routes(info)
-        selected = read_settings(info.get('now', 'DIRECT'))['main_proxy']
-        if selected not in choices:
-            selected = 'DIRECT' if 'DIRECT' in choices else None
-        options = ''.join(main_route_options(choices, selected))
+        saved_route = read_settings(info.get('now', 'DIRECT'))['main_proxy']
+        selected = next((route for route in ('LOADBALANCE', saved_route, 'DIRECT') if route in choices), None)
+        options = ''.join(main_route_options(choices, selected, saved_route))
     except (OSError, ValueError, RuntimeError):
+        saved_route = ''
         options = ''
     if not options:
         options = '<option value="" selected disabled>' + escape(text('Маршруты недоступны')) + '</option>'
@@ -129,6 +129,7 @@ def render(view="subscriptions", *, dns="", clients=""):
     return (template.replace('<!--QUICK_REPORT_SCRIPT-->', '<script>' + text(report_script) + '</script>', 1)
             .replace('<!--QUICK_LANGUAGE-->', language_button(), 1)
             .replace('<!--QUICK_MAIN_ROUTES-->', options, 1)
+            .replace('<!--QUICK_SAVED_ROUTE-->', escape(saved_route, quote=True), 1)
             .replace('<!--QUICK_CONFIRMED_SCENARIO-->', escape(scenario, quote=True), 1)
             .replace('<!--QUICK_USER_SCENARIOS-->', user_options, 1)
             .replace('<!--QUICK_DNS_PANEL-->', dns, 1)
