@@ -19,20 +19,41 @@
     #quick-scenario-custom { margin-top: 16px; }
     #quick-setup .quick-embedded-frame { display: block; width: 100%; min-height: 160px; border: 0; margin-top: 12px; }
     #quick-scenario-custom [aria-pressed=true] { color: var(--ui-success); border-color: var(--ui-success); }
-    #quick-failover { border-top: 1px solid var(--ui-border, #343d4c); margin-top: 16px; padding-top: 12px; }
-    #quick-failover > summary { cursor: pointer; font-weight: 700; }
+    #quick-setup #quick-rules { border: 1px solid var(--ui-border); }
+    #quick-setup #quick-rules > .quick-step-header { margin-bottom: 6px; }
+    #quick-setup #quick-scenario-summary {
+      display: block; padding: 0; margin: 0; min-height: auto; text-align: left;
+      color: var(--ui-success); border: 0; background: transparent;
+    }
+    #quick-setup #quick-scenario-summary:hover { text-decoration: underline; }
+    #quick-setup #quick-scenario-summary[aria-expanded=true] { margin-bottom: 10px; }
+    #quick-failover, #quick-failover-preview {
+      border-top: 1px solid var(--ui-border); margin-top: 12px; padding-top: 10px;
+    }
+    #quick-failover[open] > summary, #quick-failover-preview[open] > summary { margin-bottom: 10px; }
     #quick-failover .quick-failover-toggle { display: flex; align-items: center; gap: 8px; margin: 12px 0; }
     #quick-failover fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
-    #quick-failover .quick-failover-primary, #quick-failover .quick-failover-fields {
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px;
+    #quick-failover .quick-failover-fields {
+      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px;
     }
-    #quick-failover .quick-failover-primary { margin: 0 0 12px; }
-    #quick-failover .quick-failover-primary dt { color: var(--ui-muted, #b3bfd3); }
-    #quick-failover .quick-failover-primary dd { margin: 4px 0 0; overflow-wrap: anywhere; }
+    #quick-failover .quick-failover-numbers {
+      grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 10px;
+      max-width: 720px;
+    }
     #quick-failover .quick-failover-fields label { display: grid; gap: 4px; min-width: 0; }
     #quick-setup #quick-failover .quick-failover-fields :is(input, select) { box-sizing: border-box; width: 100%; }
-    #quick-failover .quick-failover-advanced { margin-top: 12px; }
-    #quick-failover .quick-failover-advanced .quick-failover-fields { margin-top: 8px; }
+    #quick-failover-preview .quick-controls { gap: 7px; }
+    #quick-setup #quick-failover-preview button[aria-pressed=true] {
+      color: #fff; background: var(--ui-primary); border-color: var(--ui-primary);
+    }
+    #quick-failover-preview ol { margin: 10px 0; padding-left: 26px; }
+    #quick-failover-preview li + li { margin-top: 4px; }
+    #quick-failover-preview output {
+      display: block; padding-top: 8px; border-top: 1px solid var(--ui-border); color: var(--ui-success);
+    }
+    @media (max-width: 520px) {
+      #quick-failover .quick-failover-fields { grid-template-columns: 1fr; }
+    }
     #quick-failover-status:empty { display: none; }
     #quick-setup .quick-step-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 16px; min-height: 40px; }
     #quick-setup .quick-step-header h2 { margin: 0; font-size: 20px; }
@@ -157,6 +178,7 @@
   </section>
   <section class="panel quick-card" id="quick-rules" hidden>
     <header class="quick-step-header"><h2>Сценарии маршрутизации</h2><button type="button" class="quick-next" id="quick-scenario-next" disabled>Далее</button></header>
+    <button type="button" id="quick-scenario-summary" aria-controls="quick-scenario" aria-expanded="false" title="Изменить сценарий" hidden></button>
     <form id="quick-scenario" data-confirmed-scenario="<!--QUICK_CONFIRMED_SCENARIO-->">
       <label for="quick-scenario-select">Сценарий</label>
       <div class="quick-controls quick-route-fields">
@@ -181,17 +203,13 @@
       <iframe class="quick-embedded-frame" title="Правила" data-manual-frame="services" hidden></iframe>
     </div>
     <p id="quick-scenario-status" role="status" hidden></p>
-    <details id="quick-failover" class="panel-spoiler">
+    <details id="quick-failover" class="panel-spoiler" open>
       <summary>Автопереключение</summary>
       <label class="quick-failover-toggle">
         <input id="quick-failover-enabled" type="checkbox">
         Включить переключение и автовозврат
       </label>
-      <fieldset id="quick-failover-settings" disabled hidden>
-        <dl class="quick-failover-primary">
-          <div><dt>Основной сценарий</dt><dd id="quick-failover-primary-scenario">—</dd></div>
-          <div><dt>Основной маршрут</dt><dd id="quick-failover-primary-route">—</dd></div>
-        </dl>
+      <fieldset id="quick-failover-settings" disabled>
         <div class="quick-failover-fields">
           <label>Резервный сценарий
             <select name="reserve_scenario" required>
@@ -211,24 +229,47 @@
           <label>Контрольный адрес через DIRECT
             <input name="control_address" type="url" required value="https://dzen.ru/">
           </label>
+        </div>
+        <div class="quick-failover-fields quick-failover-numbers">
           <label>Интервал проверки, с
             <input name="interval" type="number" required min="1" step="1" value="120">
           </label>
+          <label>Таймаут попытки, с
+            <input name="timeout_seconds" type="number" required min="1" max="32" step="1" value="5">
+          </label>
+          <label>Повторов после сбоя
+            <input name="retries" type="number" required min="0" step="1" value="4">
+          </label>
         </div>
-        <details class="quick-failover-advanced">
-          <summary>Параметры проверки</summary>
-          <div class="quick-failover-fields">
-            <label>Таймаут попытки, с
-              <input name="timeout_seconds" type="number" required min="1" max="32" step="1" value="5">
-            </label>
-            <label>Повторов после сбоя
-              <input name="retries" type="number" required min="0" step="1" value="4">
-            </label>
-          </div>
-        </details>
-        <p class="hint">Задача запустится после применения конфигурации.</p>
         <p id="quick-failover-status" role="status"></p>
       </fieldset>
+      <p class="hint">Задача запустится после применения конфигурации.</p>
+      <details id="quick-failover-preview" class="panel-spoiler" open>
+        <summary>Как сработают переходы</summary>
+        <div class="quick-controls" role="group" aria-label="Примеры запуска задачи">
+          <button type="button" data-outcome="fallback" aria-pressed="true">Перейти на резерв</button>
+          <button type="button" data-outcome="wait" aria-pressed="false">Остаться на резерве</button>
+          <button type="button" data-outcome="restore" aria-pressed="false">Вернуться на основной</button>
+        </div>
+        <ol data-example="fallback">
+          <li>Внешний адрес через DIRECT недоступен.</li>
+          <li>Контрольный адрес через DIRECT отвечает.</li>
+          <li>Внешний адрес доступен через резервный канал.</li>
+          <li>Применить резервный канал, затем резервный сценарий.</li>
+        </ol>
+        <ol data-example="wait" hidden>
+          <li>Активен резервный сценарий.</li>
+          <li>Внешний адрес через DIRECT или основной канал пока недоступен.</li>
+          <li>Дождаться следующего запуска по расписанию.</li>
+        </ol>
+        <ol data-example="restore" hidden>
+          <li>Активен резервный сценарий.</li>
+          <li>Внешний адрес через DIRECT снова доступен.</li>
+          <li>Внешний адрес доступен через основной канал.</li>
+          <li>Применить основной канал, затем основной сценарий.</li>
+        </ol>
+        <output id="quick-failover-result" aria-live="polite"></output>
+      </details>
     </details>
   </section>
   <section id="quick-dns" aria-label="DNS" hidden>
@@ -315,6 +356,7 @@
   let resourceRequest = false;
 
   function updateSteps() {
+    updateScenarioSummary();
     const failoverReady = updateFailover();
     const scenarioReady = scenarioConfirmed() && !scenarioBusy && !replacing && failoverReady;
     scenarioNext.disabled = !scenarioReady;
@@ -345,9 +387,10 @@
         resourcesConfirmed, step: steps[current].dataset.step,
         vpnView, openVpnSections: vpnSections.filter(section => section.open).map(section => section.dataset.vpnSection),
         route: confirmedRoute || null, dnsConfirmed,
-        scenario: scenario.value, scenarioJob, scenarioJobChoice,
+        scenario: scenario.value, scenarioJob, scenarioJobChoice, scenarioEditorOpen,
         failover: {
           open: failover.open, enabled: failoverEnabled.checked,
+          previewOpen: failoverPreview.open, outcome: failoverOutcome,
           fields: Object.fromEntries(Object.entries(failoverFields).map(([name, field]) => [name, field.value]))
         },
         confirmedClients
@@ -426,6 +469,7 @@
   const scenarioConfirmed = () => Boolean(confirmedScenario) && scenario.value === confirmedScenario;
   const scenarioChoose = scenarioForm.querySelector('button[type="submit"]');
   const scenarioNext = wizard.querySelector("#quick-scenario-next");
+  const scenarioSummary = wizard.querySelector("#quick-scenario-summary");
   const scenarioCustom = wizard.querySelector("#quick-scenario-custom");
   const scenarioStatus = wizard.querySelector("#quick-scenario-status");
   const manualButtons = [...scenarioCustom.querySelectorAll("[data-manual-tab]")];
@@ -460,14 +504,57 @@
   let scenarioJobChoice = null;
   let scenarioTask = null;
   let replacing = false;
+  let scenarioEditorOpen = false;
   const failover = wizard.querySelector("#quick-failover");
   const failoverEnabled = wizard.querySelector("#quick-failover-enabled");
   const failoverSettings = wizard.querySelector("#quick-failover-settings");
   const failoverStatus = wizard.querySelector("#quick-failover-status");
-  const failoverPrimaryScenario = wizard.querySelector("#quick-failover-primary-scenario");
-  const failoverPrimaryRoute = wizard.querySelector("#quick-failover-primary-route");
+  const failoverPreview = wizard.querySelector("#quick-failover-preview");
+  const outcomeButtons = [...failoverPreview.querySelectorAll("[data-outcome]")];
+  const exampleLists = [...failoverPreview.querySelectorAll("[data-example]")];
+  const failoverResult = wizard.querySelector("#quick-failover-result");
+  let failoverOutcome = "fallback";
   const failoverFields = Object.fromEntries([...failoverSettings.querySelectorAll("[name]")].map(field => [field.name, field]));
   const {reserve_scenario, reserve_route, address, control_address, interval, timeout_seconds, retries} = failoverFields;
+
+  function pairLabel(scenarioField, routeField) {
+    const scenarioName = scenarioField.selectedOptions[0]?.textContent.trim() || "";
+    const routeName = routeField.selectedOptions[0]?.textContent.trim() || "";
+    return [scenarioName, routeName].filter(Boolean).join(" · ");
+  }
+
+  function updateScenarioSummary() {
+    const ready = scenarioConfirmed() && routeConfirmed();
+    scenarioSummary.hidden = !ready;
+    scenarioForm.hidden = ready && !scenarioEditorOpen && !scenarioBusy && !replacing;
+    scenarioSummary.setAttribute("aria-expanded", String(!scenarioForm.hidden));
+    if (ready) scenarioSummary.textContent = pairLabel(scenario, routeSelect);
+  }
+
+  scenarioSummary.addEventListener("click", () => {
+    if (scenarioBusy || replacing) return;
+    scenarioEditorOpen = scenarioForm.hidden;
+    updateScenarioSummary();
+    if (scenarioEditorOpen) scenario.focus();
+    saveProgress();
+  });
+
+  function updateFailoverPreview() {
+    for (const button of outcomeButtons) button.setAttribute("aria-pressed", String(button.dataset.outcome === failoverOutcome));
+    for (const list of exampleLists) list.hidden = list.dataset.example !== failoverOutcome;
+    const result = failoverOutcome === "restore"
+      ? (scenarioConfirmed() && routeConfirmed() ? pairLabel(scenario, routeSelect) : "Подтвердите основной сценарий и маршрут.")
+      : (reserve_scenario.value && reserve_scenario.value !== confirmedScenario && reserve_route.value
+        ? pairLabel(reserve_scenario, reserve_route) : "Выберите резервный сценарий и канал.");
+    if (failoverResult.textContent !== result) failoverResult.textContent = result;
+  }
+
+  for (const button of outcomeButtons) button.addEventListener("click", () => {
+    failoverOutcome = button.dataset.outcome;
+    updateFailoverPreview();
+    saveProgress();
+  });
+  failoverPreview.addEventListener("toggle", saveProgress);
 
   function validFailoverAddress(value) {
     if (!/^https?:\/\//i.test(value) || /[\s\u0000-\u0020\u007f#]/.test(value)) return false;
@@ -495,15 +582,12 @@
   }
 
   function updateFailover() {
-    failoverSettings.hidden = !failoverEnabled.checked;
     failoverSettings.disabled = !failoverEnabled.checked || routeSaving || scenarioBusy || replacing;
-    if (!failoverEnabled.checked) return true;
-    failoverPrimaryRoute.textContent = routeConfirmed() ? routeSelect.selectedOptions[0].textContent : "—";
-    failoverPrimaryScenario.textContent = scenarioConfirmed() ? scenario.selectedOptions[0].textContent : "—";
     for (const option of reserve_scenario.options) {
       if (option.value) option.disabled = option.value === confirmedScenario;
     }
-    const message = failoverError();
+    updateFailoverPreview();
+    const message = failoverEnabled.checked ? failoverError() : "";
     failoverStatus.textContent = message;
     return !message;
   }
@@ -576,6 +660,7 @@
           if (confirmedScenario !== scenarioJobChoice) {
             throw new Error("Сценарий не сохранён. Нажмите «Выбрать» ещё раз.");
           }
+          scenarioEditorOpen = false;
           if (scenarioConfirmed() && confirmedScenario === "custom") {
             const rules = manualFrames.find(frame => frame.dataset.manualFrame === "services");
             if (rules.hasAttribute("src")) rules.contentWindow.location.reload();
@@ -748,7 +833,12 @@
       const legacyMode = saved?.mode || sessionStorage.getItem('uvpnc-quick-setup-mode');
       resourcesConfirmed = saved?.resourcesConfirmed ?? ['full', 'light', 'manual'].includes(legacyMode);
       if (resourcesConfirmed) {
-        failover.open = saved?.failover?.open === true;
+        scenarioEditorOpen = saved?.scenarioEditorOpen === true;
+        failover.open = saved?.failover?.open !== false;
+        failoverPreview.open = saved?.failover?.previewOpen !== false;
+        if (outcomeButtons.some(button => button.dataset.outcome === saved?.failover?.outcome)) {
+          failoverOutcome = saved.failover.outcome;
+        }
         failoverEnabled.checked = saved?.failover?.enabled === true;
         for (const [name, field] of Object.entries(failoverFields)) {
           const value = saved?.failover?.fields?.[name];
