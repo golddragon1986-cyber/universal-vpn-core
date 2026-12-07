@@ -1391,7 +1391,8 @@ class Handler(BaseHTTPRequestHandler):
                 request = json.loads(self.rfile.read(length))
                 if not isinstance(request, dict):
                     raise ValueError('Некорректная операция планировщика.')
-                task = SCHEDULER.change(request)
+                with QUEUE.mutation_lock:
+                    task = SCHEDULER.change(request)
                 self.send_json({'id': task, 'snapshot': SCHEDULER.snapshot()})
             except (ValueError, UnicodeError) as error:
                 self.send_json({'message': str(error)}, 400)
@@ -1557,8 +1558,18 @@ class Handler(BaseHTTPRequestHandler):
                 from runtime_actions import execute
                 self.redirect_message(execute(action,getattr(self,"action_progress",lambda _:None)));return
             if action == "configuration_apply":
-                from configuration_draft import apply
-                self.redirect_message(apply(getattr(self,"action_progress",lambda _:None),getattr(self,"after_commit",None),getattr(self,"action_job_id",None),data.get("revision",[None])[0]));return
+                report = getattr(self, "action_progress", lambda _: None)
+                after_commit = getattr(self, "after_commit", None)
+                job_id = getattr(self, "action_job_id", None)
+                revision = data.get("revision", [None])[0]
+                if "quick_failover" in data:
+                    from quick_failover import apply_configuration
+                    message = apply_configuration(json.loads(data["quick_failover"][0]), report, after_commit, job_id, revision)
+                else:
+                    from configuration_draft import apply
+                    message = apply(report, after_commit, job_id, revision)
+                self.redirect_message(message)
+                return
             if action.startswith('route_'):
                 import router_routes
                 if action=='route_apply':

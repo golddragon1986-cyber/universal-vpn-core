@@ -382,14 +382,17 @@ def discard():
         return {'ok': True, **status()}
 
 
-def apply(report=lambda _: None, after_commit=None, job_id=None, revision=None, *, discard_on_failure=False):
+def apply(report=lambda _: None, after_commit=None, job_id=None, revision=None, *, discard_on_failure=False, finalize=None):
     from durable_io import write
     import route_batch
     import router_routes as rr
     with LOCK, rr.LOCK:
         manifest = load()
         if revision is not None and int(revision) != manifest['revision']: raise ValueError('Черновик изменился. Повторите применение.')
-        if not status()['pending']: return 'Изменений конфигурации нет'
+        if not status()['pending']:
+            if finalize:
+                finalize()
+            return 'Изменений конфигурации нет'
         for name, entry in manifest['files'].items():
             if digest(active_bytes(name)) != entry['baseline']: raise ValueError('Действующая конфигурация изменилась: '+name+'. Отмените черновик и повторите изменения.')
         routes = manifest.get('routes')
@@ -435,5 +438,6 @@ def apply(report=lambda _: None, after_commit=None, job_id=None, revision=None, 
                     if load()['revision'] == manifest['revision']: discard()
             if after_commit: after_commit(finish)
             else: finish()
-        route_batch.apply(data, report, committed, job_id, prepare=prepare, force=True, client_plan=client_plan)
+        route_batch.apply(data, report, committed, job_id, prepare=prepare, force=True, client_plan=client_plan,
+                          finalize=finalize)
         return 'Конфигурация применена: DNS, основной маршрут, домены, правила, IP-маршруты и клиенты.'

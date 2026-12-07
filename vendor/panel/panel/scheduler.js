@@ -345,19 +345,25 @@
         return select(options, value, onChange);
     }
 
+    function defaultConditionValue(type) {
+        if (type === 'boolean') return true;
+        if (type === 'scenario') return '';
+        return 0;
+    }
+
     function renderCondition(step, condition, spec) {
         const row = element('div', '', 'scheduler-condition scheduler-fields');
         const reference = condition.reference;
         const outputs = reference ? data.published_outputs : spec.outputs;
-        const boolean = outputs[condition.output] === 'boolean';
+        const type = outputs[condition.output];
         const ops = [['eq', '='], ['ne', '≠'], ['lt', '<'], ['le', '≤'], ['gt', '>'], ['ge', '≥']];
-        const value = boolean
+        const value = type === 'boolean'
             ? select([['true', translate('Да')], ['false', translate('Нет')]], condition.value, v => { condition.value = v === 'true'; })
-            : field({type: 'integer'}, condition.value, v => { condition.value = v; });
+            : field({type}, condition.value, v => { condition.value = v; });
         function setOutput(name, types) {
             condition.output = name;
             condition.op = 'eq';
-            condition.value = types[name] === 'boolean' ? true : 0;
+            condition.value = defaultConditionValue(types[name]);
             renderSteps();
         }
         row.append(label('Источник значения', select([
@@ -390,7 +396,7 @@
         }
         row.append(
             label('Если', select(Object.keys(outputs).map(name => [name, name]), condition.output, v => setOutput(v, outputs))),
-            label('Сравнение', select(boolean ? ops.slice(0, 2) : ops, condition.op, v => { condition.op = v; })),
+            label('Сравнение', select(type === 'integer' ? ops : ops.slice(0, 2), condition.op, v => { condition.op = v; })),
             label('Значение', value),
             label('Перейти к', destination(step, condition.next, v => { condition.next = v; })),
             button('Удалить условие', () => {
@@ -473,7 +479,7 @@
                 const actions = element('div', '', 'scheduler-step-actions');
                 actions.append(button('Добавить условие', () => {
                     const output = Object.keys(spec.outputs)[0];
-                    step.conditions.push({output, op: 'eq', value: spec.outputs[output] === 'boolean' ? true : 0, next: ''});
+                    step.conditions.push({output, op: 'eq', value: defaultConditionValue(spec.outputs[output]), next: ''});
                     renderSteps();
                 }), drop);
                 card.append(actions);

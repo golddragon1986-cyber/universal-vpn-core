@@ -225,6 +225,33 @@ class SchedulerTaskTest(unittest.TestCase):
         finally:
             VIEW.reset(token)
 
+    def test_reads_applied_scenario_and_branches_on_its_identifier(self):
+        from configuration_draft import VIEW
+
+        task = example()
+        task['steps'][0] = {'id': 'probe', 'template': 'active_scenario', 'inputs': {}, 'conditions': [
+            {'output': 'scenario', 'op': 'eq', 'value': 'blocked', 'next': 'reserve'},
+            {'output': 'scenario', 'op': 'ne', 'value': 'all', 'next': 'slow'},
+        ]}
+        definition = validate(task)
+        for scenario, target in [('blocked', 'reserve'), ('all', None), (None, 'slow')]:
+            with self.subTest(scenario=scenario):
+                def settings():
+                    return {'quick_scenario': 'whitelist' if VIEW.get() is not None else scenario}
+
+                token = VIEW.set({'files': {}})
+                try:
+                    with patch('routing_panel.read_settings', side_effect=settings):
+                        result = execute_template('active_scenario', {}, None, None)
+                    self.assertIsNotNone(VIEW.get())
+                finally:
+                    VIEW.reset(token)
+                self.assertEqual(result, {'scenario': scenario or 'custom'})
+                self.assertEqual(run(definition, Mock(return_value=result))[0]['next'], target or '')
+        task['steps'][0]['conditions'][0]['op'] = 'gt'
+        with self.assertRaises(ValueError):
+            validate(task)
+
     def test_reads_published_results_by_task_and_exact_connection_name(self):
         task = example()
         reference = {'task': 'other-task', 'channel': 'VPN 1.2'}

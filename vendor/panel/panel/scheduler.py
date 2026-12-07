@@ -1,5 +1,6 @@
 """Periodic tasks with transitions driven by each template's outputs."""
 
+from contextlib import contextmanager
 from graphlib import CycleError, TopologicalSorter
 from http.client import HTTPException
 import json
@@ -19,6 +20,7 @@ from panel_events import CHANGES
 FILE = Path('/etc/mihomo/rules/scheduler-tasks.json')
 VPN_HEALTH_TASK_ID = 'vpn-health'
 VPN_HEALTH_TASK_NAME = 'Проверка активных соединений VPN'
+QUICK_SETUP_FAILOVER_TASK_ID = 'quick-setup-failover'
 OPERATORS = {'eq': eq, 'ne': ne, 'lt': lt, 'le': le, 'gt': gt, 'ge': ge}
 PUBLISHED_OUTPUTS = {'success': 'boolean', 'time_ms': 'integer'}
 TEMPLATES = {
@@ -50,6 +52,11 @@ TEMPLATES = {
         'name': 'Смена активного сценария',
         'inputs': {'scenario': {'type': 'scenario', 'label': 'Сценарий'}},
         'outputs': {'success': 'boolean', 'job_id': 'integer'},
+    },
+    'active_scenario': {
+        'name': 'Прочитать активный сценарий',
+        'inputs': {},
+        'outputs': {'scenario': 'scenario'},
     },
 }
 
@@ -140,9 +147,11 @@ def validate(raw):
                     raise ValueError('Выберите задачу и соединение для условия.')
                 outputs = PUBLISHED_OUTPUTS
             kind = outputs.get(output) if isinstance(output, str) else None
+            numeric_value = kind == 'integer' and type(value) is int
+            equality_value = ((kind == 'boolean' and type(value) is bool) or
+                              (kind == 'scenario' and isinstance(value, str) and bool(value.strip())))
             if (not isinstance(op, str) or op not in OPERATORS or
-                    not ((kind == 'integer' and type(value) is int) or
-                         (kind == 'boolean' and type(value) is bool and op in {'eq', 'ne'}))):
+                    not (numeric_value or (equality_value and op in {'eq', 'ne'}))):
                 raise ValueError('Выберите выход шага и подходящее условие.')
             branch = {'output': output, 'op': op, 'value': value, 'next': condition.get('next', '')}
             if reference is not None:
@@ -244,6 +253,7 @@ class Scheduler:
         self.running = None
         self.running_task = None
         self.vpn_health_defaults = None
+        self.quick_setup_failover_pauses = 0
 
     def _load(self):
         try:
@@ -289,6 +299,47 @@ class Scheduler:
     def vpn_health(self):
         with self.lock:
             return {name: result['time_ms'] for name, result in self.published.get(VPN_HEALTH_TASK_ID, {}).items()}
+
+    @contextmanager
+    def pause_quick_setup_failover(self):
+        with self.lock:
+            if self.running == QUICK_SETUP_FAILOVER_TASK_ID:
+                raise ValueError('Дождитесь завершения задачи автопереключения.')
+            self.quick_setup_failover_pauses += 1
+        try:
+            yield
+        finally:
+            with self.lock:
+                self.quick_setup_failover_pauses -= 1
+            self.wake.set()
+
+    def set_quick_setup_failover(self, task):
+        from configuration_draft import applied
+        from quick_scenarios import scenario_id
+
+        if task is None:
+            return
+        task = validate(task)
+        owner = task.get('owner_scenario')
+        if not task['enabled'] or not owner:
+            raise ValueError('Укажите активную задачу и сценарий.')
+        key = QUICK_SETUP_FAILOVER_TASK_ID
+        with applied(), self.lock:
+            if self.running == key:
+                raise ValueError('Дождитесь завершения задачи автопереключения.')
+            scenario_id(owner)
+            require_available_scenarios(task)
+            tasks = self.read()
+            previous = tasks.get(key, {})
+            revision = previous.get('revision', 0)
+            if previous == {**task, 'revision': revision}:
+                return
+            tasks[key] = {**task, 'revision': revision + 1}
+            self._write(tasks)
+            self.due.pop(key, None)
+            self.latest.pop(key, None)
+            self.published.pop(key, None)
+        self.wake.set()
 
     def owned_scenario_tasks(self, scenario):
         with self.lock:
@@ -379,6 +430,8 @@ class Scheduler:
 
     def _loop(self, queue, probe, get_channels=None):
         def execute(template, inputs):
+            if key == QUICK_SETUP_FAILOVER_TASK_ID and template == 'channel':
+                return execute_template(template, inputs, queue, probe, get_channels, require_clean_draft=True)
             return execute_template(template, inputs, queue, probe, get_channels)
 
         while not queue.stop.is_set():
@@ -393,6 +446,9 @@ class Scheduler:
                         else:
                             self.due.pop(key, None)
                         if chosen is None and (key in self.manual or self.due.get(key, now + 1) <= now):
+                            if key == QUICK_SETUP_FAILOVER_TASK_ID and (
+                                    self.quick_setup_failover_pauses or queue.mutation_lock.locked()):
+                                continue
                             chosen = key, task
                     if chosen:
                         self.running, self.running_task = chosen
@@ -430,7 +486,13 @@ class Scheduler:
                         self.running_task = None
 
 
-def execute_template(template, inputs, queue, probe, get_channels=None):
+def execute_template(template, inputs, queue, probe, get_channels=None, *, require_clean_draft=False):
+    if template == 'active_scenario':
+        from configuration_draft import applied
+        from routing_panel import read_settings
+
+        with applied():
+            return {'scenario': read_settings().get('quick_scenario') or 'custom'}
     if template == 'check':
         from configuration_draft import applied
         from connection_template import run_group
@@ -454,8 +516,11 @@ def execute_template(template, inputs, queue, probe, get_channels=None):
                 balancers = {route: connection_members(route, proxies) if route in known else [] for route in routes}
         return run_group(**params, db=db, probe=probe, runtime_channels=runtime_channels, balancers=balancers)
     if template == 'channel':
+        from configuration_draft import LOCK, status
         from task_templates import change_main_route
-        with queue.mutation_lock:
+        with queue.mutation_lock, LOCK:
+            if require_clean_draft and status()['pending']:
+                raise ValueError('Смена маршрута прервана из-за черновика конфигурации.')
             return change_main_route(inputs['route'])
     from task_templates import change_scenario
     result = change_scenario(inputs['scenario'], queue=queue)

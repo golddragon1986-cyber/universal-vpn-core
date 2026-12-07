@@ -53,6 +53,8 @@
       summaryRows.replaceChildren();
       field("Сценарий", report.scenario_name || scenarios[report.scenario] || report.scenario);
       field("Основной маршрут", report.main_route);
+      if (window.quickSetupFailover().enabled)
+        field("Автопереключение", "Будет настроено после применения");
       field("Маршруты в черновике", number(routes.draft));
       field("Из них для RouterOS", number(routes.planned));
       field("Ожидают применения на RouterOS", number(routes.pending),
@@ -152,7 +154,8 @@
     status.textContent = "Применяем конфигурацию…";
     try {
       const data = await request("/api/actions/queue", new URLSearchParams({
-        action: "configuration_apply", revision: report.revision
+        action: "configuration_apply", revision: report.revision,
+        quick_failover: JSON.stringify(window.quickSetupFailover())
       }));
       for (;;) {
         await new Promise(resolve => setTimeout(resolve, 1200));

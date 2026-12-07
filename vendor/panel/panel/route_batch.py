@@ -67,7 +67,8 @@ def recover(journal):
     rr.clear_intent()
 
 
-def apply(data, report=lambda _stage:None, after_commit=None, job_id=None, *, prepare=None, force=False, client_plan=None):
+def apply(data, report=lambda _stage:None, after_commit=None, job_id=None, *, prepare=None, force=False, client_plan=None,
+          finalize=None):
     rr.check_token(data.get('route_token',[''])[0])
     with rr.LOCK:
         router=rr.Router();routes=router.routes();original=snapshot(routes)
@@ -161,6 +162,8 @@ def apply(data, report=lambda _stage:None, after_commit=None, job_id=None, *, pr
             if not client_plan and not capture_desired:client_policy.sync_transit(router)
             if fingerprint(snapshot(router.routes()))!=fingerprint([{**row,'net':net} for net,row in desired.items()]):raise RuntimeError('RouterOS не подтвердил итоговые маршруты')
             module.save_last_good()
+            if finalize:
+                finalize()
         except Exception as error:
             try:
                 if router_started:
