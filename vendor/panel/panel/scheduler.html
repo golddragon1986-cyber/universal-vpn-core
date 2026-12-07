@@ -17,6 +17,7 @@
         .scheduler-outcomes li > code:last-child { flex: 0 1 auto; text-align: right; }
         .scheduler-actions { display: flex; flex-wrap: wrap; gap: 6px; }
         .scheduler-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); gap: 8px; margin: 10px 0; }
+        .scheduler-pickers { align-items: start; }
         .scheduler-fields label, .scheduler-step > label { display: grid; gap: 4px; min-width: 0; }
         .scheduler-step > label { margin-block-end: 8px; }
         .scheduler-fields :is(input, select), .scheduler-step > label > select { width: 100%; box-sizing: border-box; }
@@ -24,8 +25,8 @@
         #scheduler-page summary { cursor: pointer; }
         .scheduler-picker input[type="search"] { margin-top: 8px; }
         .scheduler-options { max-height: 12rem; overflow: auto; margin-top: 4px; }
-        .scheduler-options label { display: flex; align-items: flex-start; padding: 4px 0; overflow-wrap: anywhere; }
-        .scheduler-options input[type="checkbox"] { width: auto; flex: none; }
+        .scheduler-options label, .scheduler-picker .scheduler-select-all { display: flex; align-items: flex-start; padding: 4px 0; overflow-wrap: anywhere; }
+        .scheduler-picker input[type="checkbox"] { width: auto; flex: none; }
         .scheduler-condition { margin-bottom: 8px; padding: 8px; border-left: 2px solid var(--ui-border); }
         #scheduler-editor [hidden], #scheduler-editor[hidden] { display: none; }
         #scheduler-editor footer { justify-content: flex-start; }

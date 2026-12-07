@@ -1711,7 +1711,7 @@ if __name__ == "__main__":
     from action_recovery import Recovery
     QUEUE=ActionQueue(os.path.join(BASE,"configuration-jobs.sqlite3"),execute_queued_action,describe=describe,recovery=Recovery())
     from scheduler import SCHEDULER
-    SCHEDULER.start(QUEUE, check_proxy_delay)
+    SCHEDULER.start(QUEUE, check_proxy_delay, get_proxy_nodes)
     from subscription_automation import watch, watch_info
     threading.Thread(target=watch,args=(QUEUE,),name="subscription-automation",daemon=True).start()
     threading.Thread(target=watch_info,args=(QUEUE.stop,QUEUE.mutation_lock),name="subscription-metadata",daemon=True).start()

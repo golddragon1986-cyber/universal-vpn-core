@@ -44,6 +44,9 @@
     }
 
     function field(spec, value, onInput) {
+        if (spec.type === 'option') {
+            return select(Object.entries(spec.options).map(([id, name]) => [id, translate(name)]), value, onInput);
+        }
         if (spec.type === 'channel' || spec.type === 'scenario') {
             const choices = spec.type === 'channel' ? data.channels : data.scenarios;
             const node = select([['', translate('Выберите значение')], ...choices], value, onInput);
@@ -60,18 +63,38 @@
         return node;
     }
 
-    function picker(spec, value, onChange) {
+    function picker(spec, value, onChange, connectionInputs) {
         const selected = new Set(value);
         const choices = new Map(data[spec.source]);
         for (const id of selected) if (!choices.has(id)) choices.set(id, id);
         const title = translate(spec.label);
         const panel = element('details', '', 'scheduler-picker');
         const summary = element('summary');
-        const updateSummary = () => { summary.textContent = title + (selected.size ? ' (' + selected.size + ')' : ''); };
+        const allTitle = translate('Все соединения');
+        const updateSummary = () => {
+            summary.textContent = connectionInputs?.all_connections
+                ? allTitle : title + (selected.size ? ' (' + selected.size + ')' : '');
+        };
         updateSummary();
         panel.append(summary);
+        const explicit = element('div');
+        if (connectionInputs) {
+            const all = element('input');
+            all.type = 'checkbox';
+            all.checked = connectionInputs.all_connections;
+            explicit.hidden = all.checked;
+            all.addEventListener('change', () => {
+                connectionInputs.all_connections = all.checked;
+                explicit.hidden = all.checked;
+                updateSummary();
+            });
+            const option = element('label', '', 'scheduler-select-all');
+            option.append(all, element('span', allTitle));
+            panel.append(option);
+        }
+        panel.append(explicit);
         if (!choices.size) {
-            panel.append(element('p', translate('Список пуст.'), 'hint'));
+            explicit.append(element('p', translate('Список пуст.'), 'hint'));
             return panel;
         }
         const filter = element('input');
@@ -99,7 +122,7 @@
                 option.hidden = !option.textContent.toLocaleLowerCase().includes(term);
             }
         });
-        panel.append(filter, options);
+        explicit.append(filter, options);
         return panel;
     }
 
@@ -203,15 +226,20 @@
             drop.disabled = draft.steps.length === 1;
             head.append(element('strong', stepLabel(step, index)), drop);
             const fields = element('div', '', 'scheduler-fields');
-            const pickers = element('div', '', 'scheduler-fields');
+            const pickers = element('div', '', 'scheduler-fields scheduler-pickers');
             fields.append(label('Шаблон', select(Object.entries(data.templates).map(([id, value]) => [id, translate(value.name)]), step.template, id => {
                 Object.assign(step, {...emptyStep(id), id: step.id, next: step.next});
                 renderSteps();
             })));
             for (const [name, param] of Object.entries(spec.inputs)) {
+                if (name === 'all_connections') continue;
                 const onChange = value => { step.inputs[name] = value; };
-                if (param.type === 'choices') pickers.append(picker(param, step.inputs[name], onChange));
-                else fields.append(label(param.label, field(param, step.inputs[name], onChange)));
+                if (param.type === 'choices') {
+                    pickers.append(picker(param, step.inputs[name], onChange, name === 'channels' ? step.inputs : null));
+                } else {
+                    const group = name === 'connection_status' ? pickers : fields;
+                    group.append(label(param.label, field(param, step.inputs[name], onChange)));
+                }
             }
             card.append(head, fields);
             if (pickers.childElementCount) card.append(pickers);

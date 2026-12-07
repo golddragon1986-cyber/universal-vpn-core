@@ -9,7 +9,7 @@ from threading import Event, Lock, Thread
 import time
 from uuid import uuid4
 
-from connection_template import DEFAULT_PARALLEL, MAX_PARALLEL, MAX_TIMEOUT_SECONDS, _is_http_address
+from connection_template import CONNECTION_STATUSES, DEFAULT_PARALLEL, MAX_PARALLEL, MAX_TIMEOUT_SECONDS, _is_http_address
 from durable_io import write
 
 
@@ -22,6 +22,9 @@ TEMPLATES = {
         'inputs': {
             'address': {'type': 'url', 'label': 'Адрес для проверки'},
             'channels': {'type': 'choices', 'source': 'connections', 'label': 'Соединения', 'default': []},
+            'all_connections': {'type': 'boolean', 'label': 'Все соединения', 'default': False},
+            'connection_status': {'type': 'option', 'label': 'Состояние соединений',
+                                  'options': CONNECTION_STATUSES, 'default': 'all'},
             'subscriptions': {'type': 'choices', 'source': 'subscriptions', 'label': 'Подписки', 'default': []},
             'timeout_seconds': {'type': 'integer', 'label': 'Таймаут попытки, с', 'min': 1,
                                 'max': MAX_TIMEOUT_SECONDS, 'default': 5},
@@ -56,6 +59,12 @@ def input_value(value, field):
     elif kind == 'choices':
         if isinstance(value, list) and all(isinstance(item, str) and item.strip() for item in value):
             return list(dict.fromkeys(value))
+    elif kind == 'boolean':
+        if type(value) is bool:
+            return value
+    elif kind == 'option':
+        if isinstance(value, str) and value in field['options']:
+            return value
     elif isinstance(value, str) and value.strip():
         return value
     raise ValueError('Укажите допустимое значение каждого входа шага.')
@@ -92,9 +101,11 @@ def validate(raw):
             inputs.setdefault('channels', [inputs['channel']] if 'channel' in inputs else [])
             inputs.setdefault('subscriptions', [])
             inputs.setdefault('max_parallel', DEFAULT_PARALLEL)
+            inputs.setdefault('all_connections', False)
+            inputs.setdefault('connection_status', 'all')
         inputs = {field: input_value(inputs.get(field), rules) for field, rules in spec['inputs'].items()}
-        if template == 'check' and not (inputs['channels'] or inputs['subscriptions']):
-            raise ValueError('Выберите хотя бы одно соединение или подписку.')
+        if template == 'check' and not (inputs['all_connections'] or inputs['channels'] or inputs['subscriptions']):
+            raise ValueError('Выберите соединение, подписку или все соединения.')
         conditions = step.get('conditions', [])
         if not isinstance(conditions, list):
             raise ValueError('Некорректные условия перехода.')
@@ -227,12 +238,12 @@ class Scheduler:
                     'latest': {key: self.latest[key] for key in tasks if key in self.latest},
                     'published': {key: self.published[key] for key in tasks if key in self.published}}
 
-    def start(self, queue, probe):
-        Thread(target=self._loop, args=(queue, probe), name='task-scheduler', daemon=True).start()
+    def start(self, queue, probe, get_channels):
+        Thread(target=self._loop, args=(queue, probe, get_channels), name='task-scheduler', daemon=True).start()
 
-    def _loop(self, queue, probe):
+    def _loop(self, queue, probe, get_channels=None):
         def execute(template, inputs):
-            return execute_template(template, inputs, queue, probe)
+            return execute_template(template, inputs, queue, probe, get_channels)
 
         while not queue.stop.is_set():
             chosen = None
@@ -279,11 +290,13 @@ class Scheduler:
                         self.running = None
 
 
-def execute_template(template, inputs, queue, probe):
+def execute_template(template, inputs, queue, probe, get_channels=None):
     if template == 'check':
         from connection_template import run_group
         from proxy_manager import read
-        return run_group(**inputs, db=read(), probe=probe)
+        needs_inventory = inputs['all_connections'] or inputs['connection_status'] != 'all'
+        runtime_channels = get_channels() if get_channels and needs_inventory else ()
+        return run_group(**inputs, db=read(), probe=probe, runtime_channels=runtime_channels)
     if template == 'channel':
         from task_templates import change_channel
         with queue.mutation_lock:

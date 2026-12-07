@@ -108,3 +108,36 @@ class ConnectionTemplateTest(unittest.TestCase):
                                       "vpn-a": {"success": True, "time_ms": 45},
                                       "vpn-b": {"success": True, "time_ms": 15},
                                       "vpn-c": {"success": False, "time_ms": -1}}})
+
+    def test_selects_all_connections_using_runtime_and_managed_status(self):
+        db = {"nodes": [
+            {"proxy": {"name": "active"}, "balance": True},
+            {"proxy": {"name": "inactive"}, "balance": False},
+            {"proxy": {"name": "overridden"}, "balance": False},
+        ], "balance_overrides": {"overridden": True, "runtime-off": False}}
+        probe = Mock(return_value=20)
+        expected = {
+            "all": {"active", "inactive", "overridden", "runtime-on", "runtime-off"},
+            "active": {"active", "overridden", "runtime-on"},
+            "inactive": {"inactive", "runtime-off"},
+        }
+        for status, names in expected.items():
+            with self.subTest(status=status):
+                result = run_group(self.address, ["deleted"], [], timeout_seconds=3, retries=0,
+                                   max_parallel=1, db=db, probe=probe, all_connections=True,
+                                   connection_status=status, runtime_channels=["runtime-on", "runtime-off", "inactive"])
+                self.assertEqual(set(result["results"]), names)
+
+    def test_filters_explicit_selection_and_subscription_members_at_each_run(self):
+        db = {"nodes": [
+            {"proxy": {"name": "explicit"}, "balance": False},
+            {"proxy": {"name": "member"}, "balance": True, "subscription": "sub"},
+            {"proxy": {"name": "unselected"}},
+        ], "balance_overrides": {}}
+        probe = Mock(return_value=20)
+        for toggle, expected in [(False, {"member"}), (True, {"explicit", "member"})]:
+            db["balance_overrides"]["explicit"] = toggle
+            result = run_group(self.address, ["explicit"], ["sub"], timeout_seconds=3, retries=0,
+                               max_parallel=1, db=db, probe=probe, connection_status="active")
+            self.assertEqual(set(result["results"]), expected)
+            self.assertEqual(result["empty_subscriptions_count"], 0)

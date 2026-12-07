@@ -32,14 +32,29 @@ class SchedulerTaskTest(unittest.TestCase):
         self.assertEqual(inputs['channels'], ['vpn-a'])
         self.assertEqual(inputs['subscriptions'], [])
         self.assertEqual(inputs['max_parallel'], 3)
+        self.assertEqual(inputs['connection_status'], 'all')
+        self.assertIs(inputs['all_connections'], False)
         del task['steps'][0]['inputs']['channel']
         for invalid in [{}, {'channels': 'vpn-a'}, {'subscriptions': [5]},
                         {'channels': ['vpn-a'], 'max_parallel': 0},
-                        {'channels': ['vpn-a'], 'max_parallel': 31}]:
+                        {'channels': ['vpn-a'], 'max_parallel': 31},
+                        {'all_connections': 'true'}, {'all_connections': True, 'connection_status': 'unknown'}]:
             candidate = deepcopy(task)
             candidate['steps'][0]['inputs'].update(invalid)
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 validate(candidate)
+
+    def test_executes_all_connections_with_the_current_runtime_inventory(self):
+        task = example()
+        inputs = task['steps'][0]['inputs']
+        del inputs['channel']
+        inputs.update(all_connections=True, connection_status='inactive')
+        probe = Mock(return_value=10)
+        db = {'nodes': [], 'balance_overrides': {'current-off': False, 'deleted': False}}
+        with patch('proxy_manager.read', return_value=db):
+            step = validate(task)['steps'][0]
+            result = execute_template('check', step['inputs'], None, probe, lambda: ['current-on', 'current-off'])
+        self.assertEqual(list(result['results']), ['current-off'])
 
     def test_branch_uses_group_counts_and_current_subscription_members(self):
         task = example()
@@ -98,7 +113,7 @@ class SchedulerTaskTest(unittest.TestCase):
         intermediate = {'VPN 1.2': {'success': True, 'time_ms': 10}}
         calls = 0
 
-        def execute(template, inputs, queue, probe):
+        def execute(template, inputs, queue, probe, get_channels):
             nonlocal calls
             calls += 1
             if calls == 4:

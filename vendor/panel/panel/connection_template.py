@@ -10,6 +10,7 @@ from weakref import WeakValueDictionary
 MAX_TIMEOUT_SECONDS = 32
 MAX_PARALLEL = 30
 DEFAULT_PARALLEL = 3
+CONNECTION_STATUSES = {'all': 'Все', 'active': 'Активные', 'inactive': 'Неактивные'}
 _PROBE_LOCKS = WeakValueDictionary()
 _LOCKS_GUARD = Lock()
 
@@ -51,16 +52,28 @@ def run(address, channel, *, timeout_seconds, retries, probe, channel_only=True)
     return failure
 
 
-def run_group(address, channels, subscriptions, *, timeout_seconds, retries, max_parallel, db, probe):
-    """Resolve subscriptions at run time and report an outcome per unique connection."""
+def run_group(address, channels, subscriptions, *, timeout_seconds, retries, max_parallel, db, probe,
+              all_connections=False, connection_status='all', runtime_channels=()):
+    """Resolve the selected connections and their current status for this run."""
     selected = set(subscriptions)
     populated = set()
-    names = dict.fromkeys(channels)
+    names = dict.fromkeys(runtime_channels if all_connections else channels)
+    managed = {}
     for node in db['nodes']:
+        name = node['proxy']['name']
+        managed[name] = node
         subscription = node.get('subscription')
         if subscription in selected and not node.get('stale'):
-            names[node['proxy']['name']] = None
             populated.add(subscription)
+            names[name] = None
+        if all_connections:
+            names[name] = None
+    if connection_status != 'all':
+        overrides = db.get('balance_overrides', {})
+        known = managed.keys() | set(runtime_channels)
+        active = connection_status == 'active'
+        names = [name for name in names if name in known
+                 and bool(overrides.get(name, managed.get(name, {}).get('balance', True))) == active]
 
     def check(name):
         return run(address, name, timeout_seconds=timeout_seconds, retries=retries,
