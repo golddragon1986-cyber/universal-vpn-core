@@ -1386,6 +1386,8 @@ window.uiCatalog = {
   "Подписка удалена. Удалено соединений:": "Subscription deleted. Connections deleted:",
   "Неизвестное действие подписки.": "Unknown subscription action.",
   "Соединения": "Connections",
+  "Профили подписки": "Subscription profiles",
+  "Задержка": "Latency",
   "Подписки": "Subscriptions",
   "Добавить подписку": "Add subscription",
   "Имя": "Name",

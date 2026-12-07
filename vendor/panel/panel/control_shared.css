@@ -324,6 +324,28 @@ body .proxy-manager .vpn-client-form select{width:100%;min-width:0;max-width:100
 body .proxy-manager-table td form{min-width:0;margin:0}
 body .proxy-manager .proxy-manager-table button{width:100%!important;min-width:0!important;max-width:100%;padding:8px 5px;white-space:normal!important;box-sizing:border-box;line-height:1.25}
 body .proxy-manager .proxy-manager-table .vpn-traffic{white-space:normal!important;font-variant-numeric:tabular-nums}
+body .proxy-manager .proxy-manager-table .vpn-provider-profiles td{
+ padding:10px 12px 4px;white-space:normal;background:var(--ui-surface);
+}
+.vpn-profile-overview{margin-bottom:10px}
+.vpn-profile-heading{margin:0 0 6px;font-size:13px;font-weight:700;color:var(--ui-muted)}
+.vpn-profile-list{margin:0;padding:0;list-style:none;border:1px solid var(--ui-border);border-radius:8px;overflow:hidden}
+.vpn-profile-row{
+ display:grid;grid-template-columns:24px minmax(0,1fr) max-content;gap:8px;align-items:center;
+ min-width:0;padding:6px 9px;background:var(--ui-surface-alt);
+}
+.vpn-profile-row+.vpn-profile-row{border-top:1px solid var(--ui-border)}
+.vpn-profile-flag{font-family:"Noto Color Emoji","Apple Color Emoji","Segoe UI Emoji",sans-serif;font-size:16px;text-align:center}
+.vpn-profile-name,.vpn-profile-meta{display:block;min-width:0;overflow-wrap:anywhere}
+.vpn-profile-name{font-size:14px;color:var(--ui-text)}
+body .proxy-manager .proxy-manager-table .vpn-profile-name .vpn-open-editor{padding:0;overflow-wrap:anywhere;line-height:inherit}
+.vpn-profile-meta,.vpn-profile-health{font-size:12px;color:var(--ui-muted);line-height:1.35}
+.vpn-profile-health{white-space:nowrap;font-variant-numeric:tabular-nums}
+.vpn-profile-health.health-ok{color:var(--ui-success)}
+.vpn-profile-health.health-error{color:var(--ui-danger)}
+@media(max-width:600px){
+ .vpn-profile-row{grid-template-columns:20px minmax(0,1fr) max-content;gap:5px;padding-inline:6px}
+}
 /* Runtime maintenance never submits the configuration draft. */
 body .unified-main form.runtime-action{display:none}
 body .unified-main .runtime-result{font-size:13px;color:var(--ui-muted);margin:10px 0 0;line-height:1.4}

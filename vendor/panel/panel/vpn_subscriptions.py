@@ -244,7 +244,7 @@ def xray_vless(outbound, name, engine):
     return node
 
 
-def parse_response(text, engine):
+def parse_response(text, engine, *, profile_groups=None):
     if re.fullmatch(r"[A-Za-z0-9+/_=\s-]+", text):
         compact = "".join(text.split())
         try:
@@ -263,6 +263,7 @@ def parse_response(text, engine):
     try:
         if any(isinstance(p, dict) and "outbounds" in p for p in profiles):
             for profile in profiles:
+                members = []
                 for outbound in profile["outbounds"]:
                     protocol = outbound["protocol"]
                     if protocol in ("freedom", "blackhole", "dns"):
@@ -270,7 +271,12 @@ def parse_response(text, engine):
                     if protocol != "vless":
                         raise ValueError("Из Xray JSON сейчас поддерживаются VLESS outbounds.")
                     name = profile.get("remarks") or outbound.get("tag") or "VLESS"
-                    nodes.append(xray_vless(outbound, name, engine))
+                    node = xray_vless(outbound, name, engine)
+                    nodes.append(node)
+                    if profile_groups is not None:
+                        members.append((node, outbound.get("streamSettings", {})))
+                if members:
+                    profile_groups.append(_profile_group(members))
         else:
             nodes = parse(text, max_nodes=200)
     except (TypeError, KeyError, ValueError, AttributeError, OverflowError):
@@ -319,6 +325,47 @@ def identity(node):
     return hashlib.sha256(raw).hexdigest()
 
 
+def _profile_group(members):
+    transports = []
+    security_modes = []
+    for _, stream in members:
+        transport = str(stream.get("network") or "tcp").upper()
+        transports.append("TCP" if transport == "RAW" else transport)
+        security_modes.append(str(stream.get("security") or "none").upper())
+    return {
+        "name": str(members[0][0]["name"]),
+        "protocol": "VLESS",
+        "transport": " / ".join(dict.fromkeys(transports)),
+        "security": " / ".join(dict.fromkeys(security_modes)),
+        "format": "JSON",
+        "keys": list(dict.fromkeys(identity(node) for node, _ in members)),
+    }
+
+
+def _resolve_provider_profiles(groups, nodes, subscription_id):
+    if not groups:
+        return []
+    names = {}
+    for node in nodes:
+        if node.get("subscription") == subscription_id and not node.get("stale"):
+            key = node.get("source_key") or identity(clients.canonical(node))
+            names.setdefault(key, []).append(node["proxy"]["name"])
+    profiles = []
+    for group in groups:
+        keys = group["keys"]
+        members = list(dict.fromkeys(name for key in keys for name in names.get(key, ())))
+        profiles.append({**{field: value for field, value in group.items() if field != "keys"}, "members": members})
+    return profiles
+
+
+def _update_provider_profiles(subscription, groups, nodes, subscription_id):
+    profiles = _resolve_provider_profiles(groups, nodes, subscription_id)
+    if profiles:
+        subscription["provider_profiles"] = profiles
+    else:
+        subscription.pop("provider_profiles", None)
+
+
 def source_label(name):
     return re.sub(r"(?i)[\s_-]+\d+(?:[.,]\d+)?\s*[KMGT]i?B[\s_-]+\d+\s*D$", "", name).strip() or name
 
@@ -356,7 +403,7 @@ def replacement_ready(node):
 
 
 def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
-            before_apply=None, report=None, _fetched=None, _timings=None):
+            before_apply=None, report=None, _fetched=None, _timings=None, _profile_groups=None):
     timings = {} if _timings is None else _timings
 
     def stage(label):
@@ -392,7 +439,8 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
             source, usage = fetch(sub["url"], sub["profile"])
             elapsed("HTTPS", started)
             started = stage("Разбор списка серверов")
-            incoming = parse_response(source, engine)
+            _profile_groups = []
+            incoming = parse_response(source, engine, profile_groups=_profile_groups)
             elapsed("разбор", started)
         else:
             incoming, usage = _fetched
@@ -513,6 +561,8 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
         sub["updated"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         sub["usage"] = usage
         sub["usage_updated"] = sub["updated"]
+        if _profile_groups is not None:
+            _update_provider_profiles(sub, _profile_groups, new["nodes"], subscription_id)
         subscriptions[subscription_id] = sub
         elapsed("сопоставление и пробы", started)
         if not configs and old["nodes"] == new["nodes"]:
@@ -562,7 +612,7 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
         if staged_replacement and _fetched is None:
             try:
                 return refresh(subscription_id, before_apply=before_apply, report=report,
-                               _fetched=(incoming, usage), _timings=timings)
+                               _fetched=(incoming, usage), _timings=timings, _profile_groups=_profile_groups)
             except (OSError, ValueError):
                 pass  # The first pass has already saved the working channels and inactive candidates.
         pending = sum(bool(node.get("replacement_for")) for node in new["nodes"]
@@ -572,8 +622,8 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
                 f"Сохранено активных или привязанных каналов: {len(referenced)}. Кандидатов ожидают замены: {pending}.")
 
 
-def refresh_usage(subscription_id, *, automatic=False, commit_lock=None):
-    """Update provider usage without touching nodes, routes, or VPN clients."""
+def refresh_usage(subscription_id, *, automatic=False, commit_lock=None, include_profiles=False):
+    """Update provider metadata without touching nodes, routes, or VPN clients."""
     with clients.LOCK:
         sub = manager.read().get("subscriptions", {}).get(subscription_id)
         if sub is None:
@@ -581,22 +631,30 @@ def refresh_usage(subscription_id, *, automatic=False, commit_lock=None):
         if automatic and usage_interval(sub) == 0:
             return False, None
         url, profile = sub["url"], sub["profile"]
-    _, usage = fetch(url, profile, info_only=True)
+        engine = sub.get("engine")
+    text, usage = fetch(url, profile, info_only=not include_profiles)
+    groups = []
+    if include_profiles:
+        parse_response(text, engine, profile_groups=groups)
     with (commit_lock if commit_lock is not None else nullcontext()), clients.LOCK:
         db = manager.read()
         sub = db.get("subscriptions", {}).get(subscription_id)
-        if sub is None or (sub["url"], sub["profile"]) != (url, profile):
+        if (sub is None or (sub["url"], sub["profile"]) != (url, profile)
+                or (include_profiles and sub.get("engine") != engine)):
             raise ValueError("Подписка изменилась во время обновления данных.")
         if automatic and usage_interval(sub) == 0:
             return False, None
+        if include_profiles:
+            _update_provider_profiles(sub, groups, db["nodes"], subscription_id)
         sub["usage"] = usage
         sub["usage_updated"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         manager.put(manager.DB, db)
     return True, usage
 
 
-def refresh_info(subscription_id, *, automatic=False, commit_lock=None):
-    refreshed, usage = refresh_usage(subscription_id, automatic=automatic, commit_lock=commit_lock)
+def refresh_info(subscription_id, *, automatic=False, commit_lock=None, include_profiles=False):
+    refreshed, usage = refresh_usage(subscription_id, automatic=automatic, commit_lock=commit_lock,
+                                     include_profiles=include_profiles)
     if not refreshed:
         return "Автообновление данных подписки отключено."
     return "Данные подписки обновлены." if usage else "Провайдер не передал лимит и срок действия."
@@ -624,6 +682,7 @@ def edit_subscription(sid, name, url, profile, interval=None):
         if url_changed or profile != sub.get("profile"):
             sub.pop("usage", None)
             sub.pop("usage_updated", None)
+            sub.pop("provider_profiles", None)
         sub.setdefault("original_name", sub["name"])
         sub.update(name=name, profile=profile)
         if interval is not None:
@@ -643,7 +702,8 @@ def handle(action, data, *, before_apply=None, report=None):
         return edit_subscription(field("subscription"), field("name"), field("url"), field("profile"),
                                  field("usage_interval") if "usage_interval" in data else None)
     if action == "subscription_info_refresh":
-        return refresh_info(field("subscription"), automatic=field("automatic") == "1")
+        return refresh_info(field("subscription"), automatic=field("automatic") == "1",
+                            include_profiles=field("profiles") == "1")
     if action == "subscription_automation":
         sid = field("subscription")
         limits = {"refresh": (5, 10080), "target": (1, 32), "traffic_factor": (0, 1000)}
