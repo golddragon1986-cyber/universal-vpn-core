@@ -333,7 +333,7 @@
                 return '';
             }
         case 'channel':
-            return mainRouteLabels.get(step.inputs.route) ?? step.inputs.route;
+            return mainRouteLabels.get(step.inputs.route) ?? step.inputs.route?.replace(/^CHANNEL-/, '');
         case 'scenario':
             return scenarioLabels.get(step.inputs.scenario) ?? step.inputs.scenario;
         }
