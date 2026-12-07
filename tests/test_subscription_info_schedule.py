@@ -104,6 +104,18 @@ class SubscriptionInfoScheduleTests(unittest.TestCase):
         db["subscriptions"]["subscription-id"]["usage_interval"] = 0
         self.assertEqual(self.run_watch(db)[0], [])
 
+    def test_editing_request_profile_invalidates_previous_provider_usage(self):
+        sub = {"name": "test", "url": "https://example.test/feed", "profile": "standard",
+               "usage": {"total": 100}, "usage_updated": "2026-11-28 11:50 UTC"}
+        db = {"subscriptions": {"id": sub}}
+        with patch.object(automation.manager, "read", return_value=db), \
+                patch.object(automation.manager, "save"):
+            automation.subscriptions.edit_subscription("id", "renamed", "", "standard")
+            self.assertEqual(sub["usage"], {"total": 100})
+            automation.subscriptions.edit_subscription("id", "renamed", "", "happ-hwid")
+        self.assertNotIn("usage", sub)
+        self.assertNotIn("usage_updated", sub)
+
     def test_custom_interval_controls_when_metadata_is_due(self):
         now = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
         sub = {"usage_updated": "2026-11-28 11:50 UTC", "usage_interval": 30}

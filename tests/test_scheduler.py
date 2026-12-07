@@ -26,6 +26,39 @@ def example():
 
 
 class SchedulerTaskTest(unittest.TestCase):
+    def test_subscription_failover_branches_on_ended_and_usable(self):
+        switch = {'source_subscription': 'primary', 'target_subscription': 'backup', 'target_route': 'BAL-backup'}
+        task = validate({'name': 'Subscription failover', 'enabled': False, 'interval': 120,
+                         'steps': [
+                             {'id': 'primary', 'template': 'subscription_status',
+                              'inputs': {'subscription': 'primary'}, 'conditions': [
+                                  {'output': 'ended', 'op': 'eq', 'value': True, 'next': 'backup'}]},
+                             {'id': 'backup', 'template': 'subscription_status',
+                              'inputs': {'subscription': 'backup'}, 'conditions': [
+                                  {'output': 'usable', 'op': 'eq', 'value': True, 'next': 'switch'}]},
+                             {'id': 'switch', 'template': 'subscription_switch', 'inputs': switch},
+                         ]})
+        queue = Mock()
+
+        def execute(template, inputs):
+            return execute_template(template, inputs, queue, None)
+
+        with patch('subscription_tasks.status', return_value={'ended': False}) as status, \
+                patch('subscription_tasks.switch') as change:
+            self.assertEqual([item['step'] for item in run(task, execute)], ['primary'])
+            status.assert_called_once_with('primary')
+            change.assert_not_called()
+        with patch('subscription_tasks.status', side_effect=[{'ended': True}, {'usable': False}]), \
+                patch('subscription_tasks.switch') as change:
+            self.assertEqual([item['step'] for item in run(task, execute)], ['primary', 'backup'])
+            change.assert_not_called()
+        with patch('subscription_tasks.status', side_effect=[{'ended': True}, {'usable': True}]), \
+                patch('subscription_tasks.switch', return_value=True) as change:
+            trace = run(task, execute)
+            self.assertEqual([item['step'] for item in trace], ['primary', 'backup', 'switch'])
+            self.assertEqual(trace[-1]['output'], {'success': True})
+            change.assert_called_once_with(**switch, queue=queue)
+
     def test_creates_vpn_monitor_once_and_preserves_existing_tasks(self):
         scheduler = Scheduler()
         with tempfile.TemporaryDirectory() as directory:

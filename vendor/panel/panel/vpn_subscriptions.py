@@ -607,11 +607,13 @@ def edit_subscription(sid, name, url, profile, interval=None):
         sub = subscriptions.get(sid)
         if sub is None:
             raise ValueError("Подписка не найдена.")
-        if url and url != sub["url"]:
+        url_changed = bool(url and url != sub["url"])
+        if url_changed:
             if any(key != sid and item["url"] == url for key, item in subscriptions.items()):
                 raise ValueError("Этот URL уже добавлен. Используйте обновление подписки.")
             subscription_target(url)
             sub["url"] = url
+        if url_changed or profile != sub.get("profile"):
             sub.pop("usage", None)
             sub.pop("usage_updated", None)
         sub.setdefault("original_name", sub["name"])

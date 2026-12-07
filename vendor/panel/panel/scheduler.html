@@ -91,7 +91,13 @@
 </head>
 <body>
     <section class="panel" id="scheduler-page">
-        <header><h2>Планировщик</h2><button class="action-button" id="scheduler-add" type="button">Создать задачу</button></header>
+        <header>
+            <h2>Планировщик</h2>
+            <div class="scheduler-actions">
+                <button class="action-button" id="scheduler-add-subscription-failover" type="button" hidden>Смена подписки по окончании</button>
+                <button class="action-button" id="scheduler-add" type="button">Создать задачу</button>
+            </div>
+        </header>
         <p id="scheduler-error" role="alert"></p>
         <div id="scheduler-list"></div>
         <dialog id="scheduler-dialog" aria-labelledby="scheduler-editor-title">

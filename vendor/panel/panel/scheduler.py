@@ -71,6 +71,25 @@ TEMPLATES = {
         'inputs': {},
         'outputs': {'scenario': 'scenario'},
     },
+    'subscription_status': {
+        'name': 'Проверка лимита и срока подписки',
+        'inputs': {'subscription': {'type': 'subscription', 'label': 'Подписка'}},
+        'outputs': {
+            'known': 'boolean', 'limit_reached': 'boolean', 'expired': 'boolean',
+            'ended': 'boolean', 'usable': 'boolean',
+            'used_bytes': 'integer', 'limit_bytes': 'integer',
+            'remaining_bytes': 'integer', 'expires_at': 'integer',
+        },
+    },
+    'subscription_switch': {
+        'name': 'Смена подписки',
+        'inputs': {
+            'source_subscription': {'type': 'subscription', 'label': 'Основная подписка'},
+            'target_subscription': {'type': 'subscription', 'label': 'Резервная подписка'},
+            'target_route': {'type': 'subscription_route', 'label': 'Резервный балансировщик'},
+        },
+        'outputs': {'success': 'boolean'},
+    },
 }
 
 
@@ -143,6 +162,11 @@ def validate(raw):
                 raise ValueError('Выберите соединение, подписку или балансировщик.')
             if any(route != 'LOADBALANCE' and not route.startswith('BAL-') for route in inputs['routes']):
                 raise ValueError('Выберите балансировщик.')
+        if template == 'subscription_switch':
+            if inputs['source_subscription'] == inputs['target_subscription']:
+                raise ValueError('Выберите разные основную и резервную подписки.')
+            if not inputs['target_route'].startswith('BAL-'):
+                raise ValueError('Выберите резервный балансировщик.')
         conditions = step.get('conditions', [])
         if not isinstance(conditions, list):
             raise ValueError('Некорректные условия перехода.')
@@ -578,6 +602,12 @@ class Scheduler:
 
 
 def execute_template(template, inputs, queue, probe, get_channels=None, *, require_clean_draft=False):
+    if template == 'subscription_status':
+        from subscription_tasks import status
+        return status(inputs['subscription'])
+    if template == 'subscription_switch':
+        from subscription_tasks import switch
+        return {'success': switch(**inputs, queue=queue)}
     if template == 'active_scenario':
         from configuration_draft import applied
         from routing_panel import read_settings
@@ -640,6 +670,7 @@ def render(channels):
     from routing_panel import available_main_routes, global_info, main_route_choices, read_settings
     from scenario_panel import list_keys, scenario_name, selection
     from service_routes_panel import read_services
+    from subscription_tasks import eligible_routes
     from ui_i18n import asset
 
     with applied():
@@ -648,8 +679,10 @@ def render(channels):
                      for key in list_keys(settings, read_services(), *selection(settings))]
         db = read()
         try:
-            choices = available_main_routes(global_info())
+            selector = global_info()
+            choices = available_main_routes(selector)
         except (OSError, ValueError, HTTPException):
+            selector = {}
             choices = [DIRECT_CONNECTION]
         routes = list(main_route_choices(choices, db))
     selectable_balancers = {'LOADBALANCE', *db.get('balancers', {})}
@@ -664,12 +697,15 @@ def render(channels):
     groups = [(sid, sub.get('name') or sid, sorted(members[sid], key=str.casefold))
               for sid, sub in subscriptions.items()]
     connection_names = sorted(connections, key=lambda name: (name != DIRECT_CONNECTION, name.casefold()))
+    subscription_routes = [(key, label, sid) for sid, choices in eligible_routes(db, selector).items()
+                           for key, label in choices]
     data = json.dumps({'templates': TEMPLATES, 'published_outputs': PUBLISHED_OUTPUTS,
                        'vpn_health_task_id': VPN_HEALTH_TASK_ID,
                        'main_routes': routes,
                        'balance_routes': [(key, label) for key, label in routes if key in selectable_balancers],
                        'connections': [(name, name) for name in connection_names],
                        'subscription_groups': sorted(groups, key=lambda item: item[1].casefold()),
+                       'subscription_routes': subscription_routes,
                        'scenarios': scenarios, 'snapshot': SCHEDULER.snapshot()}).replace('<', '\\u003c')
     return (asset(Path(__file__).with_suffix('.html'))
             .replace('<!-- SCHEDULER_SCRIPT -->', Path(__file__).with_suffix('.js').read_text(encoding='utf-8'))
