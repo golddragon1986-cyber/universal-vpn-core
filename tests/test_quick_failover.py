@@ -102,6 +102,15 @@ class QuickFailoverTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 quick_failover.build_task(SETTINGS, ROUTES, {**OPTIONS, **change})
 
+    def test_existing_group_preserves_a_route_that_is_no_longer_available(self):
+        previous = quick_failover.build_task(SETTINGS, ROUTES, OPTIONS)
+        current_routes = [PRIMARY, "DIRECT"]
+        updated = quick_failover.build_task(SETTINGS, current_routes, OPTIONS, previous=previous)
+        self.assertEqual(updated["steps"], previous["steps"])
+        with self.assertRaises(ValueError):
+            quick_failover.build_task(SETTINGS, current_routes, {**OPTIONS, "reserve_route": "CHANNEL-other"},
+                                      previous=previous)
+
     def test_apply_registers_only_after_success_and_updates_one_existing_task(self):
         with self.stored_panel() as (fixture, rules), \
                 patch("quick_scenarios.prepare_blocked"), patch("configuration_draft.apply") as apply, \

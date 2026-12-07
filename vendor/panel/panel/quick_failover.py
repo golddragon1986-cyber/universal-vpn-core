@@ -75,7 +75,7 @@ def group_options(task_id):
     }
 
 
-def build_task(settings, routes, options, *, wizard=True):
+def build_task(settings, routes, options, *, wizard=True, previous=None):
     from quick_scenarios import scenario_id
     from scheduler import validate
 
@@ -94,8 +94,10 @@ def build_task(settings, routes, options, *, wizard=True):
         raise ValueError("Выберите другой сценарий для резерва.")
     scenario_id(primary, settings)
     scenario_id(reserve, settings)
-    for route in (primary_route, reserve_route):
-        if (not isinstance(route, str) or route not in routes
+    saved_routes = {step["id"]: step["inputs"]["route"] for step in previous["steps"]
+                    if step["template"] == "channel"} if scenario_pair(previous) else {}
+    for role, route in (("primary", primary_route), ("reserve", reserve_route)):
+        if (not isinstance(route, str) or (route not in routes and route != saved_routes.get(f"{role}-route"))
                 or not (route == "LOADBALANCE" or route.startswith(("CHANNEL-", "BAL-")))):
             raise ValueError("Выберите доступное VPN-соединение или балансировщик для основного и резервного маршрутов.")
 
@@ -190,9 +192,9 @@ def save_group(task_id, options, *, expected_revision=None):
             info = global_info()
             settings = read_settings(info.get("now", "DIRECT"))
             routes = available_main_routes(info)
-            build_task(settings, routes, options, wizard=False)
+            build_task(settings, routes, options, wizard=False, previous=previous)
             copies, sources = copy_scenarios(settings, options, previous)
-            task = build_task(settings, routes, {**options, **copies}, wizard=False)
+            task = build_task(settings, routes, {**options, **copies}, wizard=False, previous=previous)
             task["failover_sources"] = sources
             raw = SCHEDULER.prepare_failover(task_id, task, expected_revision=expected_revision, settings=settings)
             if pair and pair.owned:
@@ -219,14 +221,14 @@ def apply_configuration(options, report, after_commit, job_id, revision):
         info = global_info()
         settings = read_settings(info.get("now", "DIRECT"))
         routes = available_main_routes(info)
-        build_task(settings, routes, options)
         with SCHEDULER.lock:
             previous = SCHEDULER.read().get(task_id)
+        build_task(settings, routes, options, previous=previous)
         copies, sources = copy_scenarios(settings, options, previous)
         if (primary := copies["primary_scenario"]) != settings.get("quick_scenario"):
             select_scenario(primary, report)
         task = build_task(settings, routes, {**options, **copies, "name": options.get("name") or "Автопереключение"},
-                          wizard=False)
+                          wizard=False, previous=previous)
         task["failover_sources"] = sources
         return task
 
