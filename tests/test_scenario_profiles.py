@@ -37,8 +37,8 @@ class ScenarioProfilesTests(unittest.TestCase):
             self.assertNotIn("MATCH," + pinned, runtime)
         self.assertEqual(scenario_panel.fallback_routes(), ("SELECTOR", "DIRECT", "TRANSIT", "REJECT"))
 
-    def test_create_scenarios_in_draft_and_number_empty_names(self):
-        active = {"main_proxy": "LOADBALANCE", "quick_scenario": "outside-ru", "services_enabled": True}
+    def test_create_inactive_scenarios_without_a_pending_apply(self):
+        active = {"main_proxy": "LOADBALANCE", "quick_scenario": "outside-ru"}
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
             path = root / "rules" / "routing-settings.json"
@@ -56,16 +56,15 @@ class ScenarioProfilesTests(unittest.TestCase):
                     result = configuration_draft.stage(
                         urlencode({"action": "scenario_create", "name": name, "fallback": "DIRECT"}), execute)
                     self.assertEqual(result["created_scenario"], f"scenario-{number}")
-                self.assertEqual(routing_panel.read_settings(), active)
-                with configuration_draft.preview():
-                    settings = routing_panel.read_settings()
-                    self.assertEqual(settings["quick_scenario"], "outside-ru")
-                    token = LANGUAGE.set("ru")
-                    try:
-                        names = [scenario_panel.scenario_name(settings, key) for _, key in scenario_panel.user_scenarios(settings)]
-                        self.assertEqual(names, ["Новый сценарий", "Named scenario", "Новый сценарий 3"])
-                    finally:
-                        LANGUAGE.reset(token)
+                    self.assertFalse(result["pending"])
+                settings = routing_panel.read_settings()
+                self.assertEqual({key: settings[key] for key in active}, active)
+                token = LANGUAGE.set("ru")
+                try:
+                    names = [scenario_panel.scenario_name(settings, key) for _, key in scenario_panel.user_scenarios(settings)]
+                    self.assertEqual(names, ["Новый сценарий", "Named scenario", "Новый сценарий 3"])
+                finally:
+                    LANGUAGE.reset(token)
 
     def test_new_scenario_opens_the_full_editor_without_writing(self):
         settings = {"main_proxy": "DIRECT", "quick_scenario": "all"}
@@ -87,7 +86,7 @@ class ScenarioProfilesTests(unittest.TestCase):
             self.assertIn('name="owner_scenario" value="new"', rule)
             write.assert_not_called()
 
-    def test_first_section_save_creates_and_populates_one_scenario_in_the_draft(self):
+    def test_first_section_save_persists_one_inactive_scenario_without_applying(self):
         from manage_ru_blocked import execute_queued_action
 
         source = {"test-source": {"name": "Test GeoDAT", "file": "test.dat"}}
@@ -126,18 +125,77 @@ class ScenarioProfilesTests(unittest.TestCase):
                     ])}),
                 ]
                 for number, (action, data) in enumerate(edits, 1):
-                    self.assertEqual(stage(action, data)["created_scenario"], f"scenario-{number}")
+                    saved = stage(action, data)
+                    self.assertEqual(saved["created_scenario"], f"scenario-{number}")
+                    self.assertFalse(saved["pending"])
+                settings = routing_panel.read_settings()
+                profiles = settings["scenario_profiles"]
+                self.assertEqual(len(profiles), 3)
+                for profile in profiles.values():
+                    self.assertEqual((profile["name"], profile["fallback"]), ("Saved name", "SELECTOR"))
+                stored_rules = service_routes_panel.read_services()
+                self.assertEqual(stored_rules[0]["quick_scenario"], "scenario-1")
+                self.assertEqual(quick_scenarios.service_rows(stored_rules, settings), [])
+                self.assertEqual(profiles["scenario-2"]["geodata"]["included"], ["test-source"])
+                self.assertEqual(profiles["scenario-3"]["dns"]["servers"][0]["address"], "8.8.8.8")
+                self.assertEqual({key: settings[key] for key in active}, active)
+
+    def test_inactive_scenario_save_preserves_the_rest_of_the_draft_and_recovers(self):
+        from manage_ru_blocked import execute_queued_action
+
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            rules = root / "rules"
+            rules.mkdir()
+            settings_path = rules / "routing-settings.json"
+            settings_path.write_text('{"main_proxy": "DIRECT", "quick_scenario": "blocked"}', encoding="utf-8")
+            service_path = rules / "service-routes.json"
+            service_path.write_text("[]", encoding="utf-8")
+            pending_rule = {"id": "shared", "name": "Shared pending rule", "domains": ["pending.test"], "target": "DIRECT"}
+            with patch.object(configuration_draft, "ROOT", root), \
+                    patch.object(routing_panel, "BASE", rules), \
+                    patch.object(routing_panel, "SETTINGS", settings_path), \
+                    patch.object(service_routes_panel, "BASE", rules), \
+                    patch.object(service_routes_panel, "DATA", service_path), \
+                    patch("durable_io.write", side_effect=lambda path, data: Path(path).write_bytes(data)), \
+                    patch.object(service_routes_panel, "route_targets", return_value=["SELECTOR", "DIRECT"]):
+                configuration_draft.stage("action=routing_save", lambda _: routing_panel.write_settings(
+                    {"main_proxy": "LOADBALANCE", "quick_scenario": "blocked"}))
+                configuration_draft.stage("action=service_save", lambda _: service_routes_panel.write_services([pending_rule]))
+                body = urlencode({"action": "service_save", "owner_scenario": "new", "name": "New rule",
+                                  "target": "DIRECT", "domains": "example.test", "new_scenario_name": "Saved"})
+                with patch.object(configuration_draft, "finish_scenario_commit", side_effect=OSError):
+                    with self.assertRaises(OSError):
+                        configuration_draft.stage(body, execute_queued_action)
+                state = configuration_draft.status()
+                self.assertEqual(set(state["sections"]), {"routing-settings.json", "service-routes.json"})
+                active = routing_panel.read_settings()
+                self.assertEqual(active["main_proxy"], "DIRECT")
+                self.assertEqual(active["scenario_profiles"]["scenario-1"]["name"], "Saved")
+                self.assertEqual([rule["name"] for rule in service_routes_panel.read_services()], ["New rule"])
+                manifest = configuration_draft.load()
+                self.assertNotIn("scenario_commit", manifest)
+                for name, entry in manifest["files"].items():
+                    self.assertEqual(entry["baseline"], configuration_draft.digest(configuration_draft.active_bytes(name)))
                 with configuration_draft.preview():
-                    settings = routing_panel.read_settings()
-                    profiles = settings["scenario_profiles"]
-                    self.assertEqual(len(profiles), 3)
-                    for profile in profiles.values():
-                        self.assertEqual((profile["name"], profile["fallback"]), ("Saved name", "SELECTOR"))
-                    self.assertEqual(service_routes_panel.read_services()[0]["quick_scenario"], "scenario-1")
-                    self.assertEqual(profiles["scenario-2"]["geodata"]["included"], ["test-source"])
-                    self.assertEqual(profiles["scenario-3"]["dns"]["servers"][0]["address"], "8.8.8.8")
-                self.assertEqual(routing_panel.read_settings(), active)
-                self.assertEqual(service_routes_panel.read_services(), [])
+                    self.assertEqual(routing_panel.read_settings()["main_proxy"], "LOADBALANCE")
+                    self.assertEqual([rule["name"] for rule in service_routes_panel.read_services()],
+                                     ["Shared pending rule", "New rule"])
+                configuration_draft.discard()
+                self.assertFalse(configuration_draft.status()["pending"])
+                self.assertEqual(routing_panel.read_settings()["scenario_profiles"]["scenario-1"]["name"], "Saved")
+                self.assertEqual([rule["name"] for rule in service_routes_panel.read_services()], ["New rule"])
+                def choose_scenario(_):
+                    routing_panel.write_settings({**routing_panel.read_settings(), "quick_scenario": "scenario-1"})
+
+                configuration_draft.stage("action=quick_scenario&scenario=scenario-1", choose_scenario, scenario=True)
+                result = configuration_draft.stage("action=scenario_save&scenario=scenario-1&name=Edited",
+                                                   execute_queued_action)
+                self.assertTrue(result["pending"])
+                self.assertEqual(routing_panel.read_settings()["quick_scenario"], "blocked")
+                self.assertEqual(routing_panel.read_settings()["scenario_profiles"]["scenario-1"]["name"], "Saved")
+                with configuration_draft.preview():
+                    self.assertEqual(routing_panel.read_settings()["scenario_profiles"]["scenario-1"]["name"], "Edited")
 
     def test_clone_preserves_order_settings_and_separates_provider_files(self):
         settings = {"quick_scenario": "whitelist", "main_proxy": "LOADBALANCE",

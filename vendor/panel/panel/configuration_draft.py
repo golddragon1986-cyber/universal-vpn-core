@@ -19,6 +19,14 @@ ACTION_NAMES = {'routing_save', 'dns_save', 'scenario_save', 'scenario_create', 
                 'domain_dns', 'filter_save', 'clear_auto_domains',
                 'add', 'enable', 'disable', 'delete', 'route_apply', 'client_apply'}
 NEW_SCENARIO_SCOPES = {'service_save': 'owner_scenario', 'scenario_geodata_add': 'scenario', 'scenario_dns_save': 'scenario'}
+SCENARIO_SCOPES = {
+    **NEW_SCENARIO_SCOPES, 'scenario_save': 'scenario', 'scenario_dns_reset': 'scenario',
+    'service_toggle': 'owner_scenario', 'service_delete': 'owner_scenario', 'service_move': 'owner_scenario',
+    'scenario_geodata_route': 'scenario', 'scenario_geodata_edit': 'scenario', 'scenario_geodata_remove': 'scenario',
+}
+SCENARIO_SETTINGS = 'routing-settings.json'
+SCENARIO_RULES = 'service-routes.json'
+SCENARIO_SAVED = 'Сценарий сохранён.'
 
 
 def staged_action(action):
@@ -38,6 +46,11 @@ def directory():
 def load():
     path = directory() / 'manifest.json'
     manifest = json.loads(path.read_bytes()) if path.exists() else {'files': {}, 'revision': 0}
+    if manifest.get('scenario_commit'):
+        with LOCK:
+            manifest = json.loads(path.read_bytes())
+            if manifest.get('scenario_commit'):
+                finish_scenario_commit(manifest)
     if manifest.get('applying_job'):
         database = ROOT/'rules/configuration-jobs.sqlite3'
         with closing(sqlite3.connect(database)) as db:
@@ -90,21 +103,27 @@ def state_path(path):
 def capture_write(path, raw):
     path = Path(path); view = VIEW.get()
     if not staging() or path.parent != ROOT / 'rules' or path.name not in FILES: return False
-    from durable_io import write
     name = path.name
     original = active_bytes(name)
     if equivalent(name, original, raw):
         view['files'].pop(name, None)
         return True
     entry = dict(view['files'].get(name, {'baseline': digest(original)}))
-    entry['file'] = 'data-' + uuid.uuid4().hex
+    entry['file'] = write_shadow(raw)
+    view['files'][name] = entry
+    return True
+
+
+def write_shadow(raw):
+    from durable_io import write
+
+    name = 'data-' + uuid.uuid4().hex
     token = VIEW.set(None)
     try:
         directory().mkdir(mode=0o700, exist_ok=True)
-        write(directory() / entry['file'], raw)
-        view['files'][name] = entry
+        write(directory() / name, raw)
     finally: VIEW.reset(token)
-    return True
+    return name
 
 
 @contextmanager
@@ -140,6 +159,7 @@ def clean_shadows(manifest):
     if not root.is_dir():
         return
     keep = {entry.get('file', name) for name, entry in manifest['files'].items()}
+    keep.update(manifest.get('scenario_commit', {}).values())
     for path in root.iterdir():
         if path.name not in keep and (path.name.startswith('data-') or path.name in FILES):
             path.unlink(missing_ok=True)
@@ -177,6 +197,81 @@ def stage_scenario_creation(action, data):
         field: data['new_scenario_' + field] for field in ('name', 'fallback') if 'new_scenario_' + field in data
     }
     return create_profile(fields, read_settings())
+
+
+def finish_scenario_commit(manifest):
+    """Finish an interrupted or newly recorded save of inactive scenario data."""
+    from durable_io import write
+
+    for name, shadow in manifest['scenario_commit'].items():
+        write(ROOT / 'rules' / name, (directory() / shadow).read_bytes())
+    draft = manifest['files'].get(SCENARIO_RULES)
+    active_refs = provider_refs(ROOT / 'rules' / SCENARIO_RULES)
+    draft_refs = provider_refs(directory() / draft.get('file', SCENARIO_RULES)) if draft else active_refs
+    obsolete = set(manifest.get('obsolete_providers', []))
+    clean_providers(obsolete, draft_refs)
+    manifest['obsolete_providers'] = sorted(obsolete & (active_refs | draft_refs))
+    manifest['created_providers'] = sorted(set(manifest.get('created_providers', [])) - active_refs)
+    manifest.pop('scenario_commit')
+    write(directory() / 'manifest.json', json.dumps(manifest, ensure_ascii=False).encode())
+    clean_shadows(manifest)
+
+
+def prepare_inactive_scenario_commit(manifest, key):
+    """Move only one inactive user scenario out of the shared draft."""
+    from quick_scenarios import USER_SCENARIO, scenario_owner
+    from routing_panel import normalize_settings
+
+    if not USER_SCENARIO.fullmatch(key):
+        return False
+    files = manifest['files']
+    names = (SCENARIO_SETTINGS, SCENARIO_RULES) if SCENARIO_RULES in files else (SCENARIO_SETTINGS,)
+    active = {name: active_bytes(name) for name in names}
+    staged = {name: (directory() / files[name].get('file', name)).read_bytes() if name in files else raw
+              for name, raw in active.items()}
+    current, edited = (json.loads(raw or b'{}') for raw in (active[SCENARIO_SETTINGS], staged[SCENARIO_SETTINGS]))
+    if key in (current.get('quick_scenario'), edited.get('quick_scenario')):
+        return False
+    edited_profiles = edited.get('scenario_profiles')
+    profile = edited_profiles.get(key) if isinstance(edited_profiles, dict) else None
+    if profile is None:
+        return False
+    updates = {}
+    active_profiles = current.get('scenario_profiles')
+    active_profiles = active_profiles if isinstance(active_profiles, dict) else {}
+    if active_profiles.get(key) != profile:
+        active_profiles[key] = profile
+        current['scenario_profiles'] = active_profiles
+        updates[SCENARIO_SETTINGS] = current
+
+    old_rules, draft_rules = (json.loads(raw or b'[]') for raw in (active.get(SCENARIO_RULES), staged.get(SCENARIO_RULES)))
+    old_owned = [row for row in old_rules if scenario_owner(row) == key]
+    new_owned = [row for row in draft_rules if scenario_owner(row) == key]
+    if old_owned != new_owned:
+        others = [row for row in old_rules if scenario_owner(row) != key]
+        if others == [row for row in draft_rules if scenario_owner(row) != key]:
+            updates[SCENARIO_RULES] = draft_rules
+        else:
+            position = next((index for index, row in enumerate(old_rules) if scenario_owner(row) == key), len(others))
+            updates[SCENARIO_RULES] = others[:position] + new_owned + others[position:]
+    if not updates:
+        return False
+
+    writes = {}
+    for name, value in updates.items():
+        if name in files and files[name]['baseline'] != digest(active[name]):
+            raise ValueError('Действующая конфигурация изменилась: ' + name + '. Отмените черновик и повторите изменения.')
+        raw = json.dumps(value, ensure_ascii=False, indent=2).encode()
+        if equivalent(name, raw, staged[name]):
+            writes[name] = files.pop(name).get('file', name)
+        elif name == SCENARIO_SETTINGS and normalize_settings(value) == normalize_settings(edited):
+            writes[name] = write_shadow(raw)
+            files.pop(name)
+        else:
+            writes[name] = write_shadow(raw)
+            files[name]['baseline'] = digest(raw)
+    manifest['scenario_commit'] = writes
+    return True
 
 
 def stage(raw, execute, *, scenario=False):
@@ -243,18 +338,23 @@ def stage(raw, execute, *, scenario=False):
                         data[scope] = [created_scenario]
                         raw = urlencode(data, doseq=True)
                     message = execute({'path': '/action', 'body': raw})
+                names = provider_refs(state_path(ROOT/'rules/service-routes.json'))
+                key = created_scenario or data.get(SCENARIO_SCOPES.get(action), [''])[0]
+                if key and prepare_inactive_scenario_commit(manifest, key):
+                    message = SCENARIO_SAVED
             except Exception:
                 VIEW.reset(token)
                 clean_providers(manifest.get('obsolete_providers',[]),protected)
                 clean_shadows(previous)
                 raise
             else:
-                names = provider_refs(state_path(ROOT/'rules/service-routes.json'))
                 VIEW.reset(token)
                 created = set(manifest.get('created_providers',[])) | (names-provider_refs(ROOT/'rules/service-routes.json'))
                 clean_providers(created,names)
                 manifest['created_providers'] = sorted(created & names)
         save(manifest)
+        if manifest.get('scenario_commit'):
+            finish_scenario_commit(manifest)
         result = {'ok': True, 'message': message, **status()}
         if created_scenario:
             result['created_scenario'] = created_scenario

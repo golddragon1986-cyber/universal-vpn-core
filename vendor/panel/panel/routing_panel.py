@@ -60,6 +60,10 @@ def read_settings(current="DIRECT"):
             data = json.load(f)
         if not isinstance(data, dict):
             raise RuntimeError("routing-settings.json must contain an object")
+    return normalize_settings(data, current)
+
+
+def normalize_settings(data, current="DIRECT"):
     result = {
         "main_proxy": str(data.get("main_proxy", current)),
         "services_enabled": bool(data.get("services_enabled", True)),

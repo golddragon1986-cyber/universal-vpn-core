@@ -1498,11 +1498,13 @@ class Handler(BaseHTTPRequestHandler):
                     router_routes.check_token(data.get('route_token',[''])[0])
                 if action.startswith("service_") and int(data.get("index",["-1"])[0])>=0 and not data.get("service_id",[""])[0]:
                     raise ValueError("Обновите страницу правил перед изменением")
-                from configuration_draft import staged_action, stage
+                from configuration_draft import SCENARIO_SAVED, staged_action, stage
                 if staged_action(action):
                     result=stage(raw,execute_queued_action)
                     if path=="/api/actions/queue":self.send_json(result)
-                    else:self.redirect_message("Изменения сохранены в черновик", "services" if action.startswith("service_") else "routes" if action.startswith("route_") else "scenarios" if action.startswith("scenario_") else "domains")
+                    else:
+                        message = SCENARIO_SAVED if result["message"] == SCENARIO_SAVED else "Изменения сохранены в черновик"
+                        self.redirect_message(message, "services" if action.startswith("service_") else "routes" if action.startswith("route_") else "scenarios" if action.startswith("scenario_") else "domains")
                     return
                 target="/action"
             job=QUEUE.submit(LABELS[action],{"path":target,"body":raw})

@@ -1144,6 +1144,7 @@ window.uiCatalog = {
   "Клонировать": "Clone",
   "Копия": "Copy",
   "Сценарий создан в черновике.": "Scenario created in draft.",
+  "Сценарий сохранён.": "Scenario saved.",
   "Копия сценария сохранена в черновик.": "Scenario copy saved to draft.",
   "Сбой TLS": "TLS error",
   "TLS-соединение прервано на выбранном маршруте.": "The TLS connection was interrupted on the selected route.",
