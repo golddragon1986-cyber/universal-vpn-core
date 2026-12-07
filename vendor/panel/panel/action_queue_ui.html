@@ -1,6 +1,6 @@
 <script>
 // Keep traffic labels consistent even while the panel process uses an older renderer.
-(()=>{function start(){const root=document.querySelector('.proxy-manager');if(!root)return;
+(()=>{function start(){const root=document.getElementById('quick-vpn-panel')||document.querySelector('.proxy-manager');if(!root)return;
 function format(){for(const cell of root.querySelectorAll('[data-vpn-traffic]')){const text=cell.textContent.replace(/≈\s*/g,'').replace(/КиБ/g,'КБ').replace(/МиБ/g,'МБ').replace(/ГиБ/g,'ГБ').replace(/ТиБ/g,'ТБ');if(text!==cell.textContent)cell.textContent=text;}}
 const observer=new MutationObserver(format);observer.observe(root,{childList:true,subtree:true,characterData:true});format();window.addEventListener('pagehide',()=>observer.disconnect(),{once:true});}
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start,{once:true});else start();})();
@@ -161,10 +161,9 @@ function renderSubscriptionAddLock(){
  if(button)button.disabled=subscriptionAddPending||button.form.dataset.queueSending==="1"||button.form.dataset.inlineBusy==="1";
 }
 function quickVpnStatus(form,message,error=false){
- const panel=form.closest("#quick-vpn");
  const action=form.elements.namedItem("action")?.value;
- const toolbar=(form.id==="delete-selected-form" || action==="proxy_balance")
-  ? panel?.querySelector(".proxy-check-select-toolbar") : null;
+ const toolbar=(form.hasAttribute("data-vpn-bulk") || action==="proxy_balance")
+  ? form.closest(".proxy-manager")?.querySelector(".proxy-check-select-toolbar") : null;
  let note=toolbar?toolbar.nextElementSibling:form.querySelector(".quick-vpn-status");
  if(!note?.classList.contains("quick-vpn-status")){
   note=document.createElement("p");note.className="quick-vpn-status";
@@ -209,7 +208,7 @@ function offerRouteTransfer(message,data){
   }
  }
  const removed=new Set([...excluded].map(name=>"CHANNEL-"+name.replace(/[^A-Za-z0-9_-]+/g,"-").replace(/^-+|-+$/g,"")));
- const options=[...document.querySelectorAll("#main_proxy option")].filter(option=>
+ const options=[...document.querySelectorAll("#main_proxy option, #quick-main-proxy option")].filter(option=>
   (option.value==="LOADBALANCE"||option.value.startsWith("CHANNEL-"))&&!removed.has(option.value)&&!option.disabled);
  if(!options.length){window.alert(message);return;}
  const dialog=document.createElement("dialog");dialog.className="vpn-route-transfer";
@@ -330,7 +329,7 @@ document.addEventListener("submit",async event=>{
  if(button)button.disabled=true;
  const scenario=action==="quick_scenario"&&form.hasAttribute("data-scenario-picker");
  if(scenario){form.inert=true;window.configurationDraft?.preparingScenario(true);}
- const quickWait=Boolean(form.closest("#quick-vpn")) && ["subscription_add","subscription_delete","vpn_edit","subscription_edit","proxy_enable_selected","proxy_balance"].includes(action);
+ const quickWait=Boolean(form.closest("#quick-vpn")) && ["subscription_add","subscription_delete","vpn_import","vpn_edit","subscription_edit","proxy_enable_selected","proxy_balance","balancer_change"].includes(action);
  const waitForCompletion=quickWait||subscriptionAdd;
  if(quickWait){
   const message=action==="subscription_add"?"Загружаем серверы подписки…":

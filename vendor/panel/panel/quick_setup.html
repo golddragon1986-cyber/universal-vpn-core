@@ -6,6 +6,11 @@
   <title>Быстрая настройка</title>
   <style>
     body[data-page="quick-setup"] #config-queue { display: none !important; }
+    #quick-vpn-panel { display: grid; gap: 10px; margin-top: 16px; }
+    body #quick-vpn-panel .quick-vpn-section { min-width: 0; margin: 0; padding: 14px 16px; }
+    body #quick-vpn-panel .quick-vpn-section > .routing-panel {
+      margin: 0; padding: 0; border: 0; background: transparent; box-shadow: none;
+    }
     #quick-vpn-panel .vpn-traffic-note { display: none !important; }
     #quick-vpn-panel .quick-vpn-status { grid-column: 1 / -1; flex-basis: 100%; }
     #quick-vpn-panel .quick-vpn-status[role=alert] { color: #ff9b9b; }
@@ -234,6 +239,8 @@
   const clientsStatus = wizard.querySelector("#quick-clients-status");
   let clientsSaving = false;
   const vpnPanel = wizard.querySelector('#quick-vpn-panel');
+  const vpnSections = [...vpnPanel.querySelectorAll('[data-vpn-section]')];
+  const vpnView = vpnSections.find(section => section.open)?.dataset.vpnSection;
   const vpnNext = wizard.querySelector('#quick-vpn-next');
   const vpnEnabled = Number(panels[1].dataset.activeCount) > 0;
   vpnNext.hidden = !vpnEnabled;
@@ -270,12 +277,15 @@
     try {
       sessionStorage.setItem(progressKey, JSON.stringify({
         resourcesConfirmed, step: steps[current].dataset.step,
+        vpnView, openVpnSections: vpnSections.filter(section => section.open).map(section => section.dataset.vpnSection),
         route: confirmedRoute || null, dnsConfirmed,
         scenario: scenario.value, scenarioJob, scenarioJobChoice,
         confirmedClients
       }));
     } catch {}
   }
+
+  vpnSections.forEach(section => section.addEventListener('toggle', saveProgress));
 
   function openStep(index) {
     if (steps[index].disabled || index === current) return;
@@ -596,6 +606,9 @@
   } else {
     try {
       const saved = JSON.parse(sessionStorage.getItem(progressKey) || 'null');
+      if (saved?.vpnView === vpnView && Array.isArray(saved.openVpnSections)) {
+        for (const section of vpnSections) section.open = saved.openVpnSections.includes(section.dataset.vpnSection);
+      }
       const legacyMode = saved?.mode || sessionStorage.getItem('uvpnc-quick-setup-mode');
       resourcesConfirmed = saved?.resourcesConfirmed ?? ['full', 'light', 'manual'].includes(legacyMode);
       if (resourcesConfirmed) {

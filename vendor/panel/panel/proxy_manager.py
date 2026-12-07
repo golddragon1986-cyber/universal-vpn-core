@@ -369,10 +369,11 @@ body .proxy-manager .subscription-table .vpn-group-toggle>span{display:block;min
 .vpn-subscription-usage{display:block;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ui-text);font-size:14px;font-weight:500;line-height:1.3}
 </style>'''
 
-def render(navigation="", *, subscription_controls=None, subscription_groups=None):
+def render(navigation="", *, subscription_controls=None, subscription_groups=None, shared_assets=True):
  import html
  import vpn_editor
  subscriptions=subscription_controls is not None
+ bulk_form_id='delete-selected-subscriptions-form' if subscriptions else 'delete-selected-form'
  db=read(); managed={n['proxy']['name']:n for n in db['nodes']}
  hosts={}
  # Read only endpoint metadata from the current SRV provider; credentials are not rendered.
@@ -415,7 +416,7 @@ def render(navigation="", *, subscription_controls=None, subscription_groups=Non
   e=lambda value: html.escape(str(value),quote=True)
   toggle=(_ui('Включено') if enabled else _ui('Отключено'))
   color='#16803c' if enabled else '#c62828'
-  delete='<input type="checkbox" form="delete-selected-form" name="selected" value="'+e(name)+'" data-balance-enabled="'+('1' if enabled else '0')+_ui('" aria-label="Выбрать прокси ')+e(name)+'">'
+  delete='<input type="checkbox" form="'+bulk_form_id+'" name="selected" value="'+e(name)+'" data-balance-enabled="'+('1' if enabled else '0')+_ui('" aria-label="Выбрать прокси ')+e(name)+'">'
 
   type_label=proxy.get('type','')
   if remote:type_label=remote['type']+' · sing-box'
@@ -453,11 +454,102 @@ def render(navigation="", *, subscription_controls=None, subscription_groups=Non
    filters['subscription'][sid]=title
    rows.append(''.join(('<tbody data-vpn-group="', f'{escaped}', '"><tr class="vpn-group-heading"><th scope="rowgroup" colspan="8"><div class="vpn-group-bar"><button type="button" class="vpn-group-toggle" aria-expanded="false"><span><strong', f'{active_class}', '>', f'{label}', '</strong> <small>(', f'{count}', ')</small>', f'{metadata}', '</span></button><div class="vpn-group-actions">', f'{refresh}', '<button type="button" data-subscription="', f'{escaped}', _ui('" onclick="checkAllProxyRows(this)">Проверка серверов</button>'), f'{remove}', '</div></div>', f'{automation}', '</th></tr>'))
                +''.join(connections)+'</tbody>')
- script = _ui('<script>\ndocument.addEventListener(\'DOMContentLoaded\',()=>{\n const cells=[...document.querySelectorAll(\'[data-vpn-traffic]\')];let pending=false;\n const size=n=>{const units=[\'Б\',\'КБ\',\'МБ\',\'ГБ\',\'ТБ\'];let i=0;while(n>=1024&&i<units.length-1){n/=1024;i++;}return n.toLocaleString(\'ru-RU\',{maximumFractionDigits:i?2:0})+\' \'+units[i];};\n async function traffic(){if(pending)return;pending=true;try{\n  const response=await fetch(\'/api/vpn-traffic\',{cache:\'no-store\'});if(!response.ok)throw Error();const data=await response.json();\n  for(const cell of cells){const value=data.servers[cell.dataset.vpnTraffic]||{download:0,upload:0};cell.textContent=\'↓ \'+size(value.download)+\' / ↑ \'+size(value.upload);cell.title=data.status+\' · Учёт с \'+data.since;}\n }catch(e){for(const cell of cells)cell.title=\'Нет связи со счётчиками трафика\';}finally{pending=false;}}\n traffic();const timer=setInterval(traffic,30000);window.addEventListener(\'pagehide\',()=>clearInterval(timer));\n});\nfunction updateSubscriptionGroups(panel){\n const filters=[...panel.querySelectorAll(\'[data-vpn-filter]\')].filter(filter=>filter.value);\n const subscriptionFilter=filters.find(filter=>filter.dataset.vpnFilter===\'subscription\');\n for(const group of panel.querySelectorAll(\'[data-vpn-group]\')){\n  const toggle=group.querySelector(\'.vpn-group-toggle\');\n  const expanded=toggle.getAttribute(\'aria-expanded\')===\'true\';\n  const rows=[...group.querySelectorAll(\'tr[data-subscription]\')];\n  let matching=0;\n  for(const row of rows){\n   const checkbox=row.querySelector(\'input[name="selected"]\');\n   row.dataset.status=checkbox.dataset.balanceEnabled;\n   const matches=filters.every(filter=>filter.value===row.dataset[filter.dataset.vpnFilter]);\n   if(matches)matching++;\n   row.hidden=!expanded || !matches;\n   if(row.hidden)checkbox.checked=false;\n  }\n  group.hidden=(subscriptionFilter && subscriptionFilter.value!==group.dataset.vpnGroup)\n   || (filters.some(filter=>filter!==subscriptionFilter) && matching===0);\n }\n}\ndocument.addEventListener(\'DOMContentLoaded\',()=>{\n const panel=document.querySelector(\'.subscription-table\')?.closest(\'.proxy-manager\');\n if(panel)updateSubscriptionGroups(panel);\n});\ndocument.addEventListener(\'change\',event=>{\n if(!event.target.matches(\'[data-vpn-filter]\'))return;\n const panel=event.target.closest(\'.proxy-manager\');\n if(event.target.value){\n  for(const toggle of panel.querySelectorAll(\'.vpn-group-toggle\'))toggle.setAttribute(\'aria-expanded\',\'true\');\n }\n updateSubscriptionGroups(panel);\n});\ndocument.addEventListener(\'click\',event=>{\n const toggle=event.target.closest(\'.vpn-group-toggle\');\n if(!toggle)return;\n toggle.setAttribute(\'aria-expanded\',String(toggle.getAttribute(\'aria-expanded\')!==\'true\'));\n updateSubscriptionGroups(toggle.closest(\'.proxy-manager\'));\n});\nfunction enableSelectedProxies() {\n const boxes=Array.from(document.querySelectorAll(\'input[name="selected"]:checked\'));\n if(!boxes.length)return;\n const form=document.getElementById("delete-selected-form");\n form.querySelector(\'input[name="action"]\').value="proxy_enable_selected";\n form.requestSubmit();\n form.querySelector(\'input[name="action"]\').value="proxy_delete_selected";\n}\nfunction selectInactiveProxies() {\n const boxes=Array.from(document.querySelectorAll(\'input[name="selected"]\'));\n for(const box of boxes) box.checked=!box.closest("tr").hidden && box.dataset.balanceEnabled==="0";\n}\nasync function checkAllProxyRows(button, selectAvailable=false) {\n const label=button.textContent;\n const rows=Array.from(document.querySelectorAll(".proxy-row-health")).filter(row=>{\n  const tr=row.closest(\'tr\');\n  return button.dataset.subscription ? tr.dataset.subscription===button.dataset.subscription : !tr.hidden;\n });\n let next=0,done=0;\n button.disabled=true;\n button.textContent="Проверено 0 из "+rows.length;\n async function worker() {\n  while(true) {\n   const index=next++;\n   if(index>=rows.length)return;\n   await checkProxyHealth(rows[index]);\n   done++;\n   button.textContent="Проверено "+done+" из "+rows.length;\n  }\n }\n await Promise.all(Array.from({length:Math.min(30,rows.length)},worker));\n if(selectAvailable) {\n  for(const row of rows) {\n   const value=Number.parseInt(row.querySelector(".proxy-health-result")?.textContent,10);\n   const box=row.closest("tr")?.querySelector(\'input[name="selected"]\');\n   if(box) box.checked=!box.closest("tr").hidden && Number.isFinite(value) && value>0;\n  }\n }\n if(selectAvailable) button.innerHTML="Проверить все и выбрать<br>доступные";\n else button.textContent=label;\n button.disabled=false;\n}\n</script>')
- result = script + '<section class="routing-panel proxy-manager">' + navigation + _ui('<details class="proxy-import-spoiler"><summary>Добавить прокси</summary><form method="post" class="proxy-import-form"><input type="hidden" name="action" value="proxy_import"><div class="proxy-import-box"><textarea name="source" rows="8" wrap="off" placeholder="vless://… либо HTTPS-ссылка на список VLESS URI" required></textarea><div class="proxy-import-footer"><button type="submit">Импортировать и применить</button></div></div></form></details><div class="proxy-check-select-toolbar"><button type="button" onclick="checkAllProxyRows(this,true)">Проверить все и выбрать<br>доступные</button><button type="button" onclick="enableSelectedProxies()">Включить<br>выбранные</button><button type="button" onclick="selectInactiveProxies()">Выбрать<br>неактивные</button><form id="delete-selected-form" method="post"><input type="hidden" name="action" value="proxy_delete_selected"><button type="submit">Удалить<br>выбранные</button></form></div><div class="proxy-table-wrap"><table class="proxy-manager-table"><thead><tr><th class="proxy-select-cell"><span class="proxy-visually-hidden">Выбор</span></th><th>Прокси</th><th>Сервер</th><th>Статус</th><th><button type="button" id="check-all-proxies" onclick="checkAllProxyRows(this)">Проверить все</button></th></tr></thead><tbody>')+''.join(rows)+'</tbody></table></div></section><style>.proxy-import-spoiler>summary{cursor:pointer;display:flex;align-items:center;gap:9px;list-style:none;font-size:18px;font-weight:700}.proxy-import-spoiler>summary::-webkit-details-marker{display:none}.proxy-import-spoiler>summary::before{content:"";width:0;height:0;border-top:5px solid transparent;border-bottom:5px solid transparent;border-left:7px solid currentColor;flex:none}.proxy-import-spoiler[open]>summary{margin-bottom:14px}.proxy-import-spoiler[open]>summary::before{transform:rotate(90deg)}.proxy-import-box{width:100%;box-sizing:border-box;border:1px solid #b8c2d3;border-radius:8px;overflow:hidden}.proxy-import-box textarea{display:block;width:100%;height:10em;min-height:10em;max-height:10em;box-sizing:border-box;resize:none;overflow:auto;white-space:pre;border:0!important;border-radius:0!important}.proxy-import-footer{display:flex;justify-content:flex-end;padding:8px 10px;border-top:1px solid #b8c2d3}.proxy-table-wrap{width:100%;box-sizing:border-box;margin-top:16px;padding:8px;border:1px solid #b8c2d3;border-radius:10px;overflow-x:auto}.proxy-check-select-toolbar{display:flex;align-items:stretch;justify-content:flex-start;gap:8px;margin:16px 0 0}.proxy-check-select-toolbar button{min-height:52px;height:auto;box-sizing:border-box;padding:8px 12px;line-height:1.2;text-align:center;white-space:normal}.proxy-manager-table{width:100%;min-width:100%;table-layout:auto;margin:0;border-collapse:collapse;text-align:left}.proxy-manager-table th,.proxy-manager-table td{text-align:left!important;vertical-align:middle;padding:10px 12px;border-bottom:1px solid #d8deea}.proxy-manager-table thead th{white-space:nowrap}.proxy-manager-table thead th:last-child{white-space:normal}.proxy-bulk-actions{display:flex;align-items:center;justify-content:center;gap:8px;white-space:normal}.proxy-bulk-actions form{margin:0}.proxy-bulk-actions button{min-height:38px;white-space:normal;line-height:1.15}.proxy-manager-table tbody tr:last-child td{border-bottom:0}.proxy-manager-table th:last-child,.proxy-manager-table td:last-child{text-align:left!important}.proxy-manager-table th:last-child{min-width:150px}body .proxy-check-select-toolbar{flex-wrap:wrap;align-items:stretch}body .proxy-check-select-toolbar form{display:flex;margin:0;align-items:stretch}body .routing-panel .proxy-check-select-toolbar button{display:block;min-height:56px;height:auto;margin:0;padding:8px 14px;border:1px solid #315ee8;border-radius:8px;background:#315ee8;color:#fff;font:inherit;font-weight:700;line-height:1.25;text-align:center;white-space:normal;box-sizing:border-box}body .routing-panel .proxy-check-select-toolbar button:disabled{opacity:.55;cursor:wait}body .routing-panel .proxy-check-select-toolbar button:not(:disabled):hover{background:#244dcc;border-color:#244dcc}.proxy-manager-table .proxy-select-cell{width:44px;text-align:center!important}.proxy-select-cell input[type="checkbox"]{width:18px;height:18px;min-width:18px;padding:0;margin:0;vertical-align:middle;accent-color:#315ee8}.proxy-visually-hidden{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}</style>'
+ script = _ui('''<script>
+document.addEventListener('DOMContentLoaded',()=>{
+ const cells=[...document.querySelectorAll('[data-vpn-traffic]')];let pending=false;
+ const size=n=>{const units=['Б','КБ','МБ','ГБ','ТБ'];let i=0;while(n>=1024&&i<units.length-1){n/=1024;i++;}return n.toLocaleString('ru-RU',{maximumFractionDigits:i?2:0})+' '+units[i];};
+ async function traffic(){if(pending)return;pending=true;try{
+  const response=await fetch('/api/vpn-traffic',{cache:'no-store'});if(!response.ok)throw Error();const data=await response.json();
+  for(const cell of cells){const value=data.servers[cell.dataset.vpnTraffic]||{download:0,upload:0};cell.textContent='↓ '+size(value.download)+' / ↑ '+size(value.upload);cell.title=data.status+' · Учёт с '+data.since;}
+ }catch(e){for(const cell of cells)cell.title='Нет связи со счётчиками трафика';}finally{pending=false;}}
+ traffic();const timer=setInterval(traffic,30000);window.addEventListener('pagehide',()=>clearInterval(timer));
+});
+function updateSubscriptionGroups(panel){
+ const filters=[...panel.querySelectorAll('[data-vpn-filter]')].filter(filter=>filter.value);
+ const subscriptionFilter=filters.find(filter=>filter.dataset.vpnFilter==='subscription');
+ for(const group of panel.querySelectorAll('[data-vpn-group]')){
+  const toggle=group.querySelector('.vpn-group-toggle');
+  const expanded=toggle.getAttribute('aria-expanded')==='true';
+  const rows=[...group.querySelectorAll('tr[data-subscription]')];
+  let matching=0;
+  for(const row of rows){
+   const checkbox=row.querySelector('input[name="selected"]');
+   row.dataset.status=checkbox.dataset.balanceEnabled;
+   const matches=filters.every(filter=>filter.value===row.dataset[filter.dataset.vpnFilter]);
+   if(matches)matching++;
+   row.hidden=!expanded || !matches;
+   if(row.hidden)checkbox.checked=false;
+  }
+  group.hidden=(subscriptionFilter && subscriptionFilter.value!==group.dataset.vpnGroup)
+   || (filters.some(filter=>filter!==subscriptionFilter) && matching===0);
+ }
+}
+document.addEventListener('DOMContentLoaded',()=>{
+ const panel=document.querySelector('.subscription-table')?.closest('.proxy-manager');
+ if(panel)updateSubscriptionGroups(panel);
+});
+document.addEventListener('change',event=>{
+ if(!event.target.matches('[data-vpn-filter]'))return;
+ const panel=event.target.closest('.proxy-manager');
+ if(event.target.value){
+  for(const toggle of panel.querySelectorAll('.vpn-group-toggle'))toggle.setAttribute('aria-expanded','true');
+ }
+ updateSubscriptionGroups(panel);
+});
+document.addEventListener('click',event=>{
+ const toggle=event.target.closest('[data-vpn-group] .vpn-group-toggle');
+ if(!toggle)return;
+ toggle.setAttribute('aria-expanded',String(toggle.getAttribute('aria-expanded')!=='true'));
+ updateSubscriptionGroups(toggle.closest('.proxy-manager'));
+});
+function enableSelectedProxies(button) {
+ const form=button.closest('.proxy-manager').querySelector('[data-vpn-bulk]');
+ if(![...form.elements].some(field=>field.name==='selected'&&field.checked))return;
+ form.querySelector('input[name="action"]').value="proxy_enable_selected";
+ form.requestSubmit();
+ form.querySelector('input[name="action"]').value="proxy_delete_selected";
+}
+function selectInactiveProxies(button) {
+ const boxes=button.closest('.proxy-manager').querySelectorAll('input[name="selected"]');
+ for(const box of boxes) box.checked=!box.closest("tr").hidden && box.dataset.balanceEnabled==="0";
+}
+async function checkAllProxyRows(button, selectAvailable=false) {
+ const label=button.textContent;
+ const rows=Array.from(button.closest('.proxy-manager').querySelectorAll(".proxy-row-health")).filter(row=>{
+  const tr=row.closest('tr');
+  return button.dataset.subscription ? tr.dataset.subscription===button.dataset.subscription : !tr.hidden;
+ });
+ let next=0,done=0;
+ button.disabled=true;
+ button.textContent="Проверено 0 из "+rows.length;
+ async function worker() {
+  while(true) {
+   const index=next++;
+   if(index>=rows.length)return;
+   await checkProxyHealth(rows[index]);
+   done++;
+   button.textContent="Проверено "+done+" из "+rows.length;
+  }
+ }
+ await Promise.all(Array.from({length:Math.min(30,rows.length)},worker));
+ if(selectAvailable) {
+  for(const row of rows) {
+   const value=Number.parseInt(row.querySelector(".proxy-health-result")?.textContent,10);
+   const box=row.closest("tr")?.querySelector('input[name="selected"]');
+   if(box) box.checked=!box.closest("tr").hidden && Number.isFinite(value) && value>0;
+  }
+ }
+ if(selectAvailable) button.innerHTML="Проверить все и выбрать<br>доступные";
+ else button.textContent=label;
+ button.disabled=false;
+}
+</script>''') if shared_assets else ''
+ result = script + '<section class="routing-panel proxy-manager">' + navigation + _ui('<details class="proxy-import-spoiler"><summary>Добавить прокси</summary><form method="post" class="proxy-import-form"><input type="hidden" name="action" value="proxy_import"><div class="proxy-import-box"><textarea name="source" rows="8" wrap="off" placeholder="vless://… либо HTTPS-ссылка на список VLESS URI" required></textarea><div class="proxy-import-footer"><button type="submit">Импортировать и применить</button></div></div></form></details><div class="proxy-check-select-toolbar"><button type="button" onclick="checkAllProxyRows(this,true)">Проверить все и выбрать<br>доступные</button><button type="button" onclick="enableSelectedProxies(this)">Включить<br>выбранные</button><button type="button" onclick="selectInactiveProxies(this)">Выбрать<br>неактивные</button><form id="')+bulk_form_id+_ui('" data-vpn-bulk method="post"><input type="hidden" name="action" value="proxy_delete_selected"><button type="submit">Удалить<br>выбранные</button></form></div><div class="proxy-table-wrap"><table class="proxy-manager-table"><thead><tr><th class="proxy-select-cell"><span class="proxy-visually-hidden">Выбор</span></th><th>Прокси</th><th>Сервер</th><th>Статус</th><th><button type="button" id="check-all-proxies" onclick="checkAllProxyRows(this)">Проверить все</button></th></tr></thead><tbody>')+''.join(rows)+'</tbody></table></div></section><style>.proxy-import-spoiler>summary{cursor:pointer;display:flex;align-items:center;gap:9px;list-style:none;font-size:18px;font-weight:700}.proxy-import-spoiler>summary::-webkit-details-marker{display:none}.proxy-import-spoiler>summary::before{content:"";width:0;height:0;border-top:5px solid transparent;border-bottom:5px solid transparent;border-left:7px solid currentColor;flex:none}.proxy-import-spoiler[open]>summary{margin-bottom:14px}.proxy-import-spoiler[open]>summary::before{transform:rotate(90deg)}.proxy-import-box{width:100%;box-sizing:border-box;border:1px solid #b8c2d3;border-radius:8px;overflow:hidden}.proxy-import-box textarea{display:block;width:100%;height:10em;min-height:10em;max-height:10em;box-sizing:border-box;resize:none;overflow:auto;white-space:pre;border:0!important;border-radius:0!important}.proxy-import-footer{display:flex;justify-content:flex-end;padding:8px 10px;border-top:1px solid #b8c2d3}.proxy-table-wrap{width:100%;box-sizing:border-box;margin-top:16px;padding:8px;border:1px solid #b8c2d3;border-radius:10px;overflow-x:auto}.proxy-check-select-toolbar{display:flex;align-items:stretch;justify-content:flex-start;gap:8px;margin:16px 0 0}.proxy-check-select-toolbar button{min-height:52px;height:auto;box-sizing:border-box;padding:8px 12px;line-height:1.2;text-align:center;white-space:normal}.proxy-manager-table{width:100%;min-width:100%;table-layout:auto;margin:0;border-collapse:collapse;text-align:left}.proxy-manager-table th,.proxy-manager-table td{text-align:left!important;vertical-align:middle;padding:10px 12px;border-bottom:1px solid #d8deea}.proxy-manager-table thead th{white-space:nowrap}.proxy-manager-table thead th:last-child{white-space:normal}.proxy-bulk-actions{display:flex;align-items:center;justify-content:center;gap:8px;white-space:normal}.proxy-bulk-actions form{margin:0}.proxy-bulk-actions button{min-height:38px;white-space:normal;line-height:1.15}.proxy-manager-table tbody tr:last-child td{border-bottom:0}.proxy-manager-table th:last-child,.proxy-manager-table td:last-child{text-align:left!important}.proxy-manager-table th:last-child{min-width:150px}body .proxy-check-select-toolbar{flex-wrap:wrap;align-items:stretch}body .proxy-check-select-toolbar form{display:flex;margin:0;align-items:stretch}body .routing-panel .proxy-check-select-toolbar button{display:block;min-height:56px;height:auto;margin:0;padding:8px 14px;border:1px solid #315ee8;border-radius:8px;background:#315ee8;color:#fff;font:inherit;font-weight:700;line-height:1.25;text-align:center;white-space:normal;box-sizing:border-box}body .routing-panel .proxy-check-select-toolbar button:disabled{opacity:.55;cursor:wait}body .routing-panel .proxy-check-select-toolbar button:not(:disabled):hover{background:#244dcc;border-color:#244dcc}.proxy-manager-table .proxy-select-cell{width:44px;text-align:center!important}.proxy-select-cell input[type="checkbox"]{width:18px;height:18px;min-width:18px;padding:0;margin:0;vertical-align:middle;accent-color:#315ee8}.proxy-visually-hidden{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}</style>'
 
  result=result.replace(_ui('<th>Прокси</th>'),_ui('<th>Страна</th><th>VPN</th><th>Тип</th>'),1)
- result+=''.join(dialogs)+vpn_editor.assets()
+ result+=''.join(dialogs)
+ if shared_assets:
+  result+=vpn_editor.assets()
  from vpn_import import form
  result=result.replace('</tr></thead>',_ui('<th title="Принято / отправлено через этот VPN">Трафик ↓ / ↑</th></tr></thead>'))
  result+=_ui('<p class="vpn-traffic-note">Суммарный объём: ↓ принято / ↑ отправлено. Обновление раз в 30 секунд. Счётчики сохраняются между перезапусками. Учёт приблизительный: короткие соединения между опросами могут не учитываться.</p>')

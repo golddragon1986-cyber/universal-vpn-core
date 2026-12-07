@@ -963,7 +963,7 @@ class Handler(BaseHTTPRequestHandler):
             from quick_setup import render
 
             from client_panel import render as render_clients
-            page = render(params.get("view", ["subscriptions"]) == ["subscriptions"],
+            page = render(params.get("view", ["subscriptions"])[0],
                           dns=self._dns_page({}, wizard=True), clients=render_clients({}, fragment=True))
             self.send_html(decorate_page(page, "quick-setup"))
             return

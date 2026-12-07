@@ -83,8 +83,9 @@ def confirmed_scenario():
     return scenario
 
 
-def render(subscriptions=False, *, dns="", clients=""):
+def render(view="subscriptions", *, dns="", clients=""):
     import proxy_manager
+    import vpn_balancers
     import vpn_subscriptions
     from html import escape
     from routing_panel import available_main_routes, global_info, main_route_options, read_settings
@@ -112,8 +113,18 @@ def render(subscriptions=False, *, dns="", clients=""):
         scenario = ""
         user_options = ""
     template = text(Path(__file__).with_name('quick_setup.html').read_text(encoding='utf-8'))
-    vpn = (vpn_subscriptions.render('quick-setup') if subscriptions else
-           proxy_manager.render(vpn_subscriptions.navigation(False, 'quick-setup')))
+    vpn_sections = (
+        ("subscriptions", "Подписки", vpn_subscriptions.render(wizard=True)),
+        ("connections", "Соединения", proxy_manager.render(shared_assets=False)),
+        ("balancers", "Балансировщики", vpn_balancers.render()),
+    )
+    if view not in {key for key, _, _ in vpn_sections}:
+        view = "subscriptions"
+    vpn = "".join(
+        f'<details class="panel panel-spoiler quick-vpn-section" data-vpn-section="{key}"'
+        f'{" open" if key == view else ""}><summary>{escape(text(label))}</summary>{content}</details>'
+        for key, label, content in vpn_sections
+    )
     report_script = Path(__file__).with_name('quick_report.js').read_text(encoding='utf-8')
     return (template.replace('<!--QUICK_REPORT_SCRIPT-->', '<script>' + text(report_script) + '</script>', 1)
             .replace('<!--QUICK_LANGUAGE-->', language_button(), 1)
