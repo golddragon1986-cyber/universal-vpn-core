@@ -501,15 +501,16 @@ def scenario_header(settings, key, controls=""):
     value = "" if creating or (USER_SCENARIO.fullmatch(key) and not profile(settings, key).get("name")) else scenario_name(settings, key)
     number = max((index for index, _ in user_scenarios(settings)), default=0) + 1
     placeholder = new_scenario_name(number) if creating else scenario_name(settings, key)
+    name = (f'<input name="name" maxlength="100" aria-label="{text("Название сценария")}"'
+            f' placeholder="{escape(placeholder)}" value="{escape(value)}">')
+    actions = ('<div class="scenario-actions">'
+               f'<button type="button" data-scenario-dismiss>{text("Отмена")}</button>'
+               f'<button type="submit">{text("Сохранить")}</button></div>')
+    content = (name + controls + actions if creating else
+               '<div class="scenario-toolbar scenario-name-toolbar">' + name + actions + '</div>')
     return (
         '<form method="post" id="scenario-settings-form" class="panel">'
-        + field("action", action) + field("scenario", key)
-        + '<div class="scenario-toolbar scenario-name-toolbar">'
-        + f'<input name="name" maxlength="100" aria-label="{text("Название сценария")}"'
-          f' placeholder="{escape(placeholder)}" value="{escape(value)}">'
-        + '<div class="scenario-actions">'
-        + f'<button type="button" data-scenario-dismiss>{text("Отмена")}</button>'
-        + f'<button type="submit">{text("Сохранить")}</button></div></div>' + controls
+        + field("action", action) + field("scenario", key) + content
         + '<p id="scenario-save-message" role="alert" hidden></p></form>'
     )
 

@@ -29,10 +29,25 @@
     const frame = dialog.querySelector("iframe");
     let opener, saved = false;
 
+    function fitNewEditor(content) {
+        const height = Math.ceil(content.getBoundingClientRect().height);
+        const borders = dialog.offsetHeight - dialog.clientHeight;
+        dialog.style.setProperty("--scenario-editor-height", (height + borders) + "px");
+    }
+
+    const resize = new ResizeObserver(([entry]) => fitNewEditor(entry.target));
     frame.addEventListener("load", () => {
-        if (dialog.open && frame.contentDocument?.URL !== "about:blank") {
-            dialog.removeAttribute("aria-busy");
+        resize.disconnect();
+        const contents = frame.contentDocument;
+        if (!dialog.open || !contents || contents.URL === "about:blank") return;
+        if (dialog.classList.contains("scenario-editor-new")) {
+            const content = contents.querySelector(".scenario-embedded");
+            if (content) {
+                fitNewEditor(content);
+                resize.observe(content);
+            }
         }
+        dialog.removeAttribute("aria-busy");
     });
 
     function open(url, link) {
@@ -97,6 +112,8 @@
         }
     });
     dialog.addEventListener("close", () => {
+        resize.disconnect();
+        dialog.style.removeProperty("--scenario-editor-height");
         frame.contentWindow.location.replace("about:blank");
         if (direct) {
             url.searchParams.delete("edit");
