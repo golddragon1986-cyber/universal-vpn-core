@@ -15,6 +15,7 @@ from durable_io import write
 
 FILE = Path('/etc/mihomo/rules/scheduler-tasks.json')
 OPERATORS = {'eq': eq, 'ne': ne, 'lt': lt, 'le': le, 'gt': gt, 'ge': ge}
+PUBLISHED_OUTPUTS = {'success': 'boolean', 'time_ms': 'integer'}
 TEMPLATES = {
     'check': {
         'name': 'Проверка соединения',
@@ -102,12 +103,23 @@ def validate(raw):
             if not isinstance(condition, dict):
                 raise ValueError('Некорректное условие перехода.')
             output, op, value = (condition.get(k) for k in ('output', 'op', 'value'))
-            kind = spec['outputs'].get(output) if isinstance(output, str) else None
+            reference = condition.get('reference')
+            outputs = spec['outputs']
+            if reference is not None:
+                if not isinstance(reference, dict) or not all(isinstance(reference.get(key), str)
+                                                              and reference[key].strip()
+                                                              for key in ('task', 'channel')):
+                    raise ValueError('Выберите задачу и соединение для условия.')
+                outputs = PUBLISHED_OUTPUTS
+            kind = outputs.get(output) if isinstance(output, str) else None
             if (not isinstance(op, str) or op not in OPERATORS or
                     not ((kind == 'integer' and type(value) is int) or
                          (kind == 'boolean' and type(value) is bool and op in {'eq', 'ne'}))):
                 raise ValueError('Выберите выход шага и подходящее условие.')
-            branches.append({'output': output, 'op': op, 'value': value, 'next': condition.get('next', '')})
+            branch = {'output': output, 'op': op, 'value': value, 'next': condition.get('next', '')}
+            if reference is not None:
+                branch['reference'] = {'task': reference['task'], 'channel': reference['channel']}
+            branches.append(branch)
         clean[key] = {'id': key, 'template': template, 'inputs': inputs, 'conditions': branches,
                       'next': step.get('next', '')}
 
@@ -124,7 +136,8 @@ def validate(raw):
     return {'name': name.strip(), 'interval': interval, 'enabled': enabled, 'steps': list(clean.values())}
 
 
-def run(task, execute):
+def run(task, execute, published=None):
+    published = published or {}
     steps = {step['id']: step for step in task['steps']}
     key = task['steps'][0]['id']
     trace = []
@@ -140,7 +153,10 @@ def run(task, execute):
             error = str(exc) or type(exc).__name__
         target = step['next']
         for condition in step['conditions']:
-            value = result.get(condition['output'])
+            source = result
+            if reference := condition.get('reference'):
+                source = published.get(reference['task'], {}).get(reference['channel'], {})
+            value = source.get(condition['output'])
             compare = condition['value']
             if type(value) is type(compare) and OPERATORS[condition['op']](value, compare):
                 target = condition['next']
@@ -157,6 +173,7 @@ class Scheduler:
         self.due = {}
         self.manual = set()
         self.latest = {}
+        self.published = {}
         self.running = None
 
     def read(self):
@@ -193,6 +210,7 @@ class Scheduler:
                 self.due.pop(key, None)
                 self.manual.discard(key)
                 self.latest.pop(key, None)
+                self.published.pop(key, None)
             elif action == 'run' and key:
                 if key == self.running:
                     raise ValueError('Задача уже выполняется.')
@@ -204,8 +222,10 @@ class Scheduler:
 
     def snapshot(self):
         with self.lock:
-            return {'tasks': self.read(), 'running': self.running, 'manual': sorted(self.manual),
-                    'latest': dict(self.latest)}
+            tasks = self.read()
+            return {'tasks': tasks, 'running': self.running, 'manual': sorted(self.manual),
+                    'latest': {key: self.latest[key] for key in tasks if key in self.latest},
+                    'published': {key: self.published[key] for key in tasks if key in self.published}}
 
     def start(self, queue, probe):
         Thread(target=self._loop, args=(queue, probe), name='task-scheduler', daemon=True).start()
@@ -230,24 +250,31 @@ class Scheduler:
                     if chosen:
                         self.running = chosen[0]
                         self.manual.discard(self.running)
+                        published = {key: self.published[key] for key in tasks if key in self.published}
                 if chosen is None:
                     self.wake.wait(1)
                     self.wake.clear()
                     continue
                 key, task = chosen
-                trace = run(task, execute)
+                trace = run(task, execute, published)
+                channels = {}
+                for step in trace:
+                    channels.update(step['output'].get('results', {}))
                 with self.lock:
-                    self.latest[key] = {'finished': time.time(), 'steps': trace}
-                    current = self.read().get(key, task)
-                    if current['enabled']:
+                    current = self.read().get(key)
+                    if current is not None:
+                        self.latest[key] = {'finished': time.time(), 'steps': trace}
+                        self.published[key] = channels
+                    if current and current['enabled']:
                         self.due[key] = time.monotonic() + current['interval']
                     else:
                         self.due.pop(key, None)
+                    self.running = None
             except Exception as error:
                 print('Task scheduler:', type(error).__name__, flush=True)
                 queue.stop.wait(1)
             finally:
-                if chosen:
+                if chosen and self.running is not None:
                     with self.lock:
                         self.running = None
 
@@ -292,7 +319,8 @@ def render(channels):
     db = read()
     connections = set(channels) | {node['proxy']['name'] for node in db['nodes']}
     subscriptions = [(sid, sub.get('name') or sid) for sid, sub in db.get('subscriptions', {}).items()]
-    data = json.dumps({'templates': TEMPLATES, 'channels': [(name, name) for name in sorted(set(channels))],
+    data = json.dumps({'templates': TEMPLATES, 'published_outputs': PUBLISHED_OUTPUTS,
+                       'channels': [(name, name) for name in sorted(set(channels))],
                        'connections': [(name, name) for name in sorted(connections, key=str.casefold)],
                        'subscriptions': sorted(subscriptions, key=lambda item: item[1].casefold()),
                        'scenarios': scenarios, 'snapshot': SCHEDULER.snapshot()}).replace('<', '\\u003c')

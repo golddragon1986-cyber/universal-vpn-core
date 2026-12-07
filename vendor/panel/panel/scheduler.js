@@ -134,18 +134,47 @@
 
     function renderCondition(step, condition, spec) {
         const row = element('div', '', 'scheduler-condition scheduler-fields');
-        const boolean = spec.outputs[condition.output] === 'boolean';
+        const reference = condition.reference;
+        const outputs = reference ? data.published_outputs : spec.outputs;
+        const boolean = outputs[condition.output] === 'boolean';
         const ops = [['eq', '='], ['ne', '≠'], ['lt', '<'], ['le', '≤'], ['gt', '>'], ['ge', '≥']];
         const value = boolean
             ? select([['true', translate('Да')], ['false', translate('Нет')]], condition.value, v => { condition.value = v === 'true'; })
             : field({type: 'integer'}, condition.value, v => { condition.value = v; });
-        row.append(
-            label('Если', select(Object.keys(spec.outputs).map(name => [name, name]), condition.output, v => {
-                condition.output = v;
-                condition.op = 'eq';
-                condition.value = spec.outputs[v] === 'boolean' ? true : 0;
+        function setOutput(name, types) {
+            condition.output = name;
+            condition.op = 'eq';
+            condition.value = types[name] === 'boolean' ? true : 0;
+            renderSteps();
+        }
+        row.append(label('Источник значения', select([
+            ['step', translate('Текущий шаг')],
+            ['published', translate('Опубликованный результат')],
+        ], reference ? 'published' : 'step', source => {
+            if (source === 'published') {
+                condition.reference = {task: '', channel: ''};
+                setOutput(Object.keys(data.published_outputs)[0], data.published_outputs);
+            } else {
+                delete condition.reference;
+                setOutput(Object.keys(spec.outputs)[0], spec.outputs);
+            }
+        })));
+        if (reference) {
+            const tasks = Object.entries(snapshot.tasks).map(([id, task]) => [id, task.name]);
+            const task = select([['', translate('Выберите задачу')], ...tasks], reference.task, v => {
+                reference.task = v;
+                reference.channel = '';
                 renderSteps();
-            })),
+            });
+            const channels = new Map(data.connections);
+            for (const name of Object.keys(snapshot.published?.[reference.task] ?? {})) channels.set(name, name);
+            const channel = select([['', translate('Выберите соединение')], ...channels], reference.channel,
+                v => { reference.channel = v; });
+            task.required = channel.required = true;
+            row.append(label('Задача-источник', task), label('Соединение', channel));
+        }
+        row.append(
+            label('Если', select(Object.keys(outputs).map(name => [name, name]), condition.output, v => setOutput(v, outputs))),
             label('Сравнение', select(boolean ? ops.slice(0, 2) : ops, condition.op, v => { condition.op = v; })),
             label('Значение', value),
             label('Перейти к', destination(step, condition.next, v => { condition.next = v; })),
@@ -252,6 +281,21 @@
             row.append(actions);
             const last = snapshot.latest[id];
             if (last) row.append(renderTrace(last));
+            const published = Object.entries(snapshot.published?.[id] ?? {});
+            if (published.length) {
+                const details = element('details', '', 'scheduler-trace');
+                details.append(element('summary', translate('Опубликованные переменные')),
+                    element('div', translate('ID задачи') + ' ' + id, 'hint'));
+                const variables = element('ul', '', 'scheduler-outcomes');
+                for (const [channel, output] of published) {
+                    const item = element('li');
+                    item.append(element('span', channel),
+                        element('code', 'success = ' + output.success + ' · time_ms = ' + output.time_ms));
+                    variables.append(item);
+                }
+                details.append(variables);
+                row.append(details);
+            }
             list.append(row);
         }
     }
