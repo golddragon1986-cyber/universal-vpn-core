@@ -107,13 +107,7 @@ body .unified-main .scenario-pair-bar .scenario-pair-toggle {
 .scenario-pair-toggle::before { content: "▸"; }
 .scenario-pair-toggle[aria-expanded="true"]::before { content: "▾"; }
 body .unified-main .scenario-list .scenario-pair-bar .rule-name-link { font-size: 13px; }
-.scenario-new-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; text-align: start; }
-body .unified-main .scenario-list .scenario-new-button {
-  display: inline-flex; align-items: center; padding: 8px 12px; min-height: 36px;
-  border: 1px solid var(--ui-border); border-radius: 8px; background: var(--ui-surface-alt);
-  color: var(--ui-text); text-decoration: none; font-weight: 650;
-}
-body .unified-main .scenario-list .scenario-new-button:is(:hover,:focus-visible) { border-color: var(--ui-primary); }
+.scenario-new-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-block-start: 14px; }
 .scenario-list .scenario-pair .scenario-pair-note { text-align: start; color: var(--ui-muted); }
 .scenario-pair-role { display: block; margin-top: 2px; color: var(--ui-muted); }
 .scenario-list .scenario-actions { justify-content: flex-end; }

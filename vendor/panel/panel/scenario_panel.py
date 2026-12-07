@@ -6,7 +6,7 @@ import uuid
 from html import escape
 from urllib.parse import urlencode
 
-from quick_failover import configured_scenario_pairs
+from quick_failover import FAILOVER_CHOICE_PREFIX, configured_scenario_pairs
 from quick_scenarios import (
     FALLBACK_ROUTES, USER_SCENARIO, VPN_EXCEPTIONS, default_fallback, fallback_target, pending_exception_rules, profile,
     scenario_id, scenario_kind, scenario_owner, scenario_sources,
@@ -48,7 +48,7 @@ def editor_link(key, name, *, service_id=None, button=False):
     if service_id is not None:
         params["service_id"] = service_id
     url = escape("/?" + urlencode(params))
-    style = "scenario-new-button" if button else "rule-name-link"
+    style = "action-button" if button else "rule-name-link"
     return f'<a class="{style}" href="{url}" data-scenario-editor aria-haspopup="dialog">{escape(name)}</a>'
 
 
@@ -67,12 +67,15 @@ def owned_scenarios(pairs):
     return {key for pair in pairs if pair.owned for key in (pair.primary, pair.reserve)}
 
 
-def render_scenario_options(choices, pairs=(), *, active=None, selected=None):
+def render_scenario_options(choices, pairs=(), *, active=None, selected=None, group_as_option=False):
     labels = dict(choices)
 
-    def option(key, group=None):
+    def option(key, group=None, *, members=(), disabled=False):
         name = labels[key]
-        attributes = (' selected' if key == selected else '') + (' class="current-route"' if key == active else '')
+        keys = members or (key,)
+        attributes = (' selected' if selected in keys else '') + (' class="current-route"' if active in keys else '')
+        if disabled:
+            attributes += ' disabled'
         if group:
             attributes += f' data-scenario-name="{escape(name, quote=True)}"'
             role = text("Основной" if key == group.primary else "Резервный")
@@ -83,8 +86,13 @@ def render_scenario_options(choices, pairs=(), *, active=None, selected=None):
     grouped = owned_scenarios(groups)
     options = [option(key) for key in labels if key not in grouped]
     for group in groups:
-        options.append(f'<optgroup label="{escape(group.name, quote=True)}">'
-                       + option(group.primary, group) + option(group.reserve, group) + '</optgroup>')
+        if group_as_option:
+            key = FAILOVER_CHOICE_PREFIX + group.task_id
+            labels[key] = group.name if group.enabled else f'{group.name} · {text("Отключено")}'
+            options.append(option(key, members=(group.primary, group.reserve), disabled=not group.enabled))
+        else:
+            options.append(f'<optgroup label="{escape(group.name, quote=True)}">'
+                           + option(group.primary, group) + option(group.reserve, group) + '</optgroup>')
     return "".join(options)
 
 
@@ -96,7 +104,8 @@ def render_picker():
     active, selected = selection(settings)
     keys = list_keys(settings, read_services(), active, selected)
     options = render_scenario_options(((key, scenario_name(settings, key)) for key in keys),
-                                      configured_scenario_pairs(), active=active, selected=selected)
+                                      configured_scenario_pairs(), active=active, selected=selected,
+                                      group_as_option=True)
     return (
         '<form method="post" action="/action" data-scenario-picker>'
         '<input type="hidden" name="action" value="quick_scenario">'
@@ -506,13 +515,12 @@ def render_list(settings, items, label, pairs=None):
             f'<tbody id="{rows_id}" class="scenario-pair"{"" if expanded else " hidden"}>'
             + content + '</tbody>'
         )
-    sections.append('<tbody><tr><td colspan="4"><div class="scenario-new-actions">'
-                    + editor_link("new", text("Новый сценарий"))
-                    + editor_link("failover-new", text("Новое автопереключение"), button=True)
-                    + '</div></td></tr></tbody>')
+    actions = ('<div class="scenario-new-actions">'
+               + editor_link("new", text("Новый сценарий"), button=True)
+               + editor_link("failover-new", text("Новое автопереключение"), button=True) + '</div>')
     return (text('<div class="panel scenario-list"><table><thead><tr><th>Сценарий</th><th>Статус</th>'
                  '<th>Маршрут по умолчанию</th><th>Действия</th></tr></thead>')
-            + "".join(sections) + '</table></div>')
+            + "".join(sections) + '</table>' + actions + '</div>')
 
 
 def render_rules(key, settings, items, sources, label, fallback):

@@ -748,9 +748,16 @@ def execute_queued_action(payload):
                               after_commit=payload["_after_commit"])
     if action == "quick_scenario":
         from configuration_draft import stage
+        from quick_failover import FAILOVER_CHOICE_PREFIX, stage_group_selection
         from quick_scenarios import stage as prepare
+
+        scenario = data.get("scenario", [""])[0]
         report = payload.get("_progress", lambda _stage: None)
-        result = stage(payload["body"], lambda _: prepare(data.get("scenario", [""])[0], report), scenario=True)
+        if scenario.startswith(FAILOVER_CHOICE_PREFIX):
+            task_id = scenario.removeprefix(FAILOVER_CHOICE_PREFIX)
+            result = stage(payload["body"], lambda _: stage_group_selection(task_id, report), scenario=True)
+        else:
+            result = stage(payload["body"], lambda _: prepare(scenario, report), scenario=True)
         return result["message"]
     if action in {"geodata_source_download", "service_refresh_geodata", "service_update_source"}:
         return _execute_queued_action(payload)

@@ -231,6 +231,9 @@ class QuickFailoverTests(unittest.TestCase):
 
         self.assertIn(f'href="/?tab=scenarios&amp;edit=failover-{key}"', page)
         self.assertNotIn('href="/?tab=scheduler', page)
+        footer = page.split('</table><div class="scenario-new-actions">', 1)[1]
+        self.assertIn('class="action-button" href="/?tab=scenarios&amp;edit=new"', footer)
+        self.assertIn('class="action-button" href="/?tab=scenarios&amp;edit=failover-new"', footer)
         grouped = page.split(f'id="scenario-pair-{key}"', 1)[1].split('</tbody>', 1)[0]
         self.assertIn("создать копии сценариев", grouped)
         self.assertNotIn('edit=blocked', grouped)
@@ -252,6 +255,26 @@ class QuickFailoverTests(unittest.TestCase):
         self.assertIn('value="scenario-7" selected', group)
         self.assertIn('value="scenario-8" class="current-route"', group)
         self.assertNotIn('<optgroup', scenario_panel.render_scenario_options(choices[:2], (pair,)))
+
+    def test_dashboard_picker_selects_the_group_for_either_member(self):
+        pair = quick_failover.ScenarioPair("scenario-7", "scenario-8", True, "quick-setup-failover", "Office & lab", True)
+        settings = {**SETTINGS, "scenario_profiles": {
+            "scenario-7": {"name": "Primary copy"}, "scenario-8": {"name": "Reserve copy"},
+        }}
+        with patch.object(scenario_panel, "configured_scenario_pairs", return_value=(pair,)), \
+                patch("routing_panel.read_settings", return_value=settings), \
+                patch("service_routes_panel.read_services", return_value=[]):
+            for selection in ((pair.primary, pair.reserve), (pair.reserve, pair.primary)):
+                with patch.object(scenario_panel, "selection", return_value=selection):
+                    picker = scenario_panel.render_picker()
+                self.assertIn('value="failover:quick-setup-failover" selected class="current-route">Office &amp; lab', picker)
+                self.assertIn('value="blocked"', picker)
+                for internal in ('value="scenario-7"', 'value="scenario-8"', '<optgroup'):
+                    self.assertNotIn(internal, picker)
+            with patch.object(scenario_panel, "configured_scenario_pairs", return_value=(pair._replace(enabled=False),)), \
+                    patch.object(scenario_panel, "selection", return_value=("blocked", "blocked")):
+                picker = scenario_panel.render_picker()
+            self.assertIn('value="failover:quick-setup-failover" disabled>Office &amp; lab', picker)
 
     def test_pairs_omit_missing_or_incomplete_tasks_and_include_disabled_tasks(self):
         task = quick_failover.build_task(SETTINGS, ROUTES, OPTIONS)

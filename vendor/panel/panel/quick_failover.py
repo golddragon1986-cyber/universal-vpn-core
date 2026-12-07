@@ -10,6 +10,7 @@ PRIMARY_SCENARIO_STEP = "primary-scenario"
 RESERVE_SCENARIO_STEP = "reserve-scenario"
 FAILOVER_START = "direct-outage"
 RECOVERY_START = "direct-recovery"
+FAILOVER_CHOICE_PREFIX = "failover:"
 
 
 class ScenarioPair(NamedTuple):
@@ -73,6 +74,38 @@ def group_options(task_id):
         "address": probe["address"], "control_address": steps["local-control"]["address"],
         "timeout_seconds": probe["timeout_seconds"], "retries": probe["retries"],
     }
+
+
+def stage_group_selection(task_id, report):
+    """Stage a group member and its route in the current configuration draft."""
+    from configuration_draft import applied, staging
+    from quick_scenarios import USER_SCENARIO, scenario_id, stage as select_scenario
+    from routing_panel import handle_routing_action, read_settings
+
+    if not staging():
+        raise RuntimeError("Выбор автопереключения выполняется через черновик конфигурации.")
+    options = group_options(task_id)
+    if not options or not options["owned"]:
+        raise ValueError("Группа автопереключения не найдена.")
+
+    settings = read_settings()
+    members = {options["primary_scenario"]: options["primary_route"],
+               options["reserve_scenario"]: options["reserve_route"]}
+    if any(not USER_SCENARIO.fullmatch(scenario) for scenario in members):
+        raise ValueError("Сценарии автопереключения не найдены.")
+    for scenario in members:
+        scenario_id(scenario, settings)
+
+    if settings.get("quick_scenario") in members:
+        return "Группа автопереключения уже выбрана."
+    if not options["enabled"]:
+        raise ValueError("Группа автопереключения отключена.")
+
+    with applied():
+        active = read_settings().get("quick_scenario")
+    target = active if active in members else options["primary_scenario"]
+    handle_routing_action({"main_proxy": [members[target]]})
+    return select_scenario(target, report)
 
 
 def build_task(settings, routes, options, *, wizard=True, previous=None):
