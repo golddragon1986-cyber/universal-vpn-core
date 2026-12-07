@@ -190,6 +190,23 @@ class SchedulerTaskTest(unittest.TestCase):
         self.assertEqual([row['step'] for row in run(task, execute)], ['probe', 'slow'])
         self.assertEqual(len(run(task, Mock(return_value={'success': True, 'time_ms': 19}))), 1)
 
+    def test_scenario_step_waits_for_the_queue_result(self):
+        from action_queue import ActionQueue
+
+        with tempfile.TemporaryDirectory() as directory:
+            queue = ActionQueue(Path(directory) / 'jobs.sqlite3', Mock(), start=False)
+            for terminal_status in ('done', 'failed', 'cancelled'):
+                with self.subTest(status=terminal_status):
+                    def complete_job(_):
+                        with queue.db() as db:
+                            db.execute("UPDATE jobs SET status=? WHERE status='queued'", (terminal_status,))
+
+                    with patch.object(queue.stop, 'wait', side_effect=complete_job) as wait:
+                        result = execute_template('scenario', {'scenario': 'outside-ru'}, queue, None)
+                    wait.assert_called_once_with(0.25)
+                    self.assertIs(result['success'], terminal_status == 'done')
+                    self.assertEqual(queue.history(limit=1)['jobs'][0]['id'], result['job_id'])
+
     def test_reads_published_results_by_task_and_exact_connection_name(self):
         task = example()
         reference = {'task': 'other-task', 'channel': 'VPN 1.2'}

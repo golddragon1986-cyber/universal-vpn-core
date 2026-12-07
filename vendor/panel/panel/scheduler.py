@@ -1,6 +1,5 @@
 """Periodic tasks with transitions driven by each template's outputs."""
 
-from contextlib import closing
 from graphlib import CycleError, TopologicalSorter
 from http.client import HTTPException
 import json
@@ -461,7 +460,7 @@ def execute_template(template, inputs, queue, probe, get_channels=None):
     from task_templates import change_scenario
     job = change_scenario(inputs['scenario'], queue=queue)['job_id']
     while not queue.stop.is_set():
-        with closing(queue.db()) as db:
+        with queue.db() as db:
             row = db.execute('SELECT status FROM jobs WHERE id=?', (job,)).fetchone()
         if row is None:
             break
