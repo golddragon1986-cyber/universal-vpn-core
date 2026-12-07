@@ -39,6 +39,23 @@ def route_labels(db=None):
     return {key: f"⇄ {name}" for key, name in {"LOADBALANCE": "LOADBALANCE", **labels(db)}.items()}
 
 
+def connection_members(route, proxies):
+    """Find VPN channels in an applied balancer, including its fallback pools."""
+    pending = [route]
+    seen = set()
+    members = []
+    while pending:
+        name = pending.pop()
+        if name in seen or name not in proxies:
+            continue
+        seen.add(name)
+        if name.startswith("CHANNEL-"):
+            members.append(name[len("CHANNEL-"):])
+        elif name == "LOADBALANCE" or name.startswith("BAL-"):
+            pending.extend(reversed(proxies[name].get("all", [])))
+    return members
+
+
 def member_labels(db):
     members = {"node:" + node["proxy"]["name"]: node["proxy"]["name"]
                for node in db.get("nodes", []) if not node.get("stale")}

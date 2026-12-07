@@ -54,7 +54,7 @@ def run(address, channel, *, timeout_seconds, retries, probe, channel_only=True)
 
 
 def run_group(address, channels, subscriptions, *, timeout_seconds, retries, max_parallel, db, probe,
-              all_connections=False, connection_status='all', runtime_channels=()):
+              all_connections=False, connection_status='all', runtime_channels=(), balancers=None):
     """Resolve the selected connections and their current status for this run."""
     selected = set(subscriptions)
     populated = set()
@@ -77,14 +77,22 @@ def run_group(address, channels, subscriptions, *, timeout_seconds, retries, max
         allowed = enabled if connection_status == 'active' else known - enabled
         names = [name for name in names if name in allowed]
 
+    balancers = balancers or {}
+    member_names = dict.fromkeys(name for members in balancers.values() for name in members)
+    targets = list(dict.fromkeys([*names, *member_names]))
+
     def check(name):
         return run(address, name, timeout_seconds=timeout_seconds, retries=retries,
-                   probe=probe, channel_only=False)
+                   probe=probe, channel_only=name in member_names)
 
-    results = {}
-    if names:
-        with ThreadPoolExecutor(max_workers=min(max_parallel, len(names))) as pool:
-            results = dict(zip(names, pool.map(check, names)))
+    measured = {}
+    if targets:
+        with ThreadPoolExecutor(max_workers=min(max_parallel, len(targets))) as pool:
+            measured = dict(zip(targets, pool.map(check, targets)))
+    results = {name: measured[name] for name in names}
+    for route, members in balancers.items():
+        delay = min((measured[name]['time_ms'] for name in members if measured[name]['success']), default=-1)
+        results[route] = {'success': delay > 0, 'time_ms': delay}
     times = [result['time_ms'] for result in results.values() if result['success']]
     return {'success': bool(times), 'time_ms': min(times, default=-1),
             'successful_count': len(times), 'failed_count': len(results) - len(times),

@@ -70,6 +70,7 @@ class SchedulerTaskTest(unittest.TestCase):
                     {'steps': [{**check, 'inputs': {**check['inputs'], 'connection_status': 'inactive'}}]},
                     {'steps': [{**check, 'inputs': {**check['inputs'], 'all_connections': False,
                                                    'channels': ['vpn-a']}}]},
+                    {'steps': [{**check, 'inputs': {**check['inputs'], 'routes': ['LOADBALANCE']}}]},
                     {'steps': [{**check, 'conditions': [{'output': 'success', 'op': 'eq', 'value': True}]}]},
                 ]
                 request = {'action': 'save', 'id': VPN_HEALTH_TASK_ID, 'revision': original['revision']}
@@ -97,7 +98,7 @@ class SchedulerTaskTest(unittest.TestCase):
         self.assertEqual(inputs['connection_status'], 'all')
         self.assertIs(inputs['all_connections'], False)
         del task['steps'][0]['inputs']['channel']
-        for invalid in [{}, {'channels': 'vpn-a'}, {'subscriptions': [5]},
+        for invalid in [{}, {'channels': 'vpn-a'}, {'subscriptions': [5]}, {'routes': ['DIRECT']},
                         {'channels': ['vpn-a'], 'max_parallel': 0},
                         {'channels': ['vpn-a'], 'max_parallel': 31},
                         {'all_connections': 'true'}, {'all_connections': True, 'connection_status': 'unknown'}]:
@@ -117,6 +118,42 @@ class SchedulerTaskTest(unittest.TestCase):
             step = validate(task)['steps'][0]
             result = execute_template('check', step['inputs'], None, probe, lambda: ['current-on', 'current-off'])
         self.assertEqual(list(result['results']), ['current-off'])
+
+    def test_checks_current_members_of_balancers_with_the_same_parallel_limit(self):
+        task = example()
+        task['steps'][0]['inputs'].update(channels=['vpn-a'], max_parallel=1,
+                                         routes=['BAL-regular', 'LOADBALANCE', 'BAL-empty'])
+        inputs = validate(task)['steps'][0]['inputs']
+        db = {'nodes': [], 'balancers': {'BAL-regular': {}, 'BAL-empty': {}}}
+        proxies = {
+            'BAL-regular': {'all': ['BAL-pool', 'BAL-reserve-pool', 'DIRECT']},
+            'BAL-pool': {'all': ['BAL-SUB-sub']},
+            'BAL-SUB-sub': {'all': ['CHANNEL-vpn-a']},
+            'BAL-reserve-pool': {'all': ['CHANNEL-vpn-b']},
+            'LOADBALANCE': {'all': ['CHANNEL-vpn-a', 'CHANNEL-vpn-c']},
+            'BAL-empty': {'all': ['DIRECT']},
+            'CHANNEL-vpn-a': {}, 'CHANNEL-vpn-b': {}, 'CHANNEL-vpn-c': {}, 'DIRECT': {},
+        }
+        delays = {'vpn-a': -1, 'vpn-b': 55, 'vpn-c': 48}
+        probe = Mock(side_effect=lambda name, **_: delays[name])
+        with patch('proxy_manager.read', return_value=db), patch('routing_panel.api_json',
+                                                                 return_value={'proxies': proxies}) as api:
+            result = execute_template('check', inputs, None, probe)
+            self.assertEqual(result['results'], {
+                'vpn-a': {'success': False, 'time_ms': -1},
+                'BAL-regular': {'success': True, 'time_ms': 55},
+                'LOADBALANCE': {'success': True, 'time_ms': 48},
+                'BAL-empty': {'success': False, 'time_ms': -1},
+            })
+            self.assertEqual((result['successful_count'], result['failed_count']), (2, 2))
+            api.assert_called_once_with('/proxies')
+            self.assertCountEqual([row.args[0] for row in probe.call_args_list], ['vpn-a', 'vpn-a', 'vpn-b', 'vpn-c'])
+            self.assertTrue(all(row.kwargs['channel_only'] and row.kwargs['expected'] == '200/204'
+                                for row in probe.call_args_list))
+
+            proxies['BAL-SUB-sub']['all'] = ['CHANNEL-vpn-c']
+            result = execute_template('check', inputs, None, probe)
+            self.assertEqual(result['results']['BAL-regular'], {'success': True, 'time_ms': 48})
 
     def test_branch_uses_group_counts_and_current_subscription_members(self):
         task = example()
@@ -145,7 +182,7 @@ class SchedulerTaskTest(unittest.TestCase):
         execute = Mock(side_effect=[{'success': False, 'time_ms': 120}, {'success': True}])
         self.assertEqual([row['step'] for row in run(task, execute)], ['probe', 'reserve'])
         self.assertEqual(execute.call_args_list, [call('check', task['steps'][0]['inputs']),
-                                                 call('channel', {'channel': 'vpn-b'})])
+                                                 call('channel', {'route': 'CHANNEL-vpn-b'})])
 
     def test_uses_numeric_condition_or_fallback(self):
         task = validate(example())

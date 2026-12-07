@@ -7,27 +7,29 @@ from urllib.parse import parse_qs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'vendor/panel/panel'))
 
-from task_templates import apply_scenario, change_channel, change_scenario
+from task_templates import apply_scenario, change_main_route, change_scenario
 
 
 class TaskTemplatesTest(unittest.TestCase):
     def test_channel_switch_uses_the_normal_routing_action(self):
-        with (patch('routing_panel.global_info', return_value={'now': 'CHANNEL-old'}),
-              patch('routing_panel.handle_routing_action') as apply):
-            self.assertEqual(change_channel('new'), {'success': True})
-        apply.assert_called_once_with({'main_proxy': ['CHANNEL-new']})
+        for route in ['CHANNEL-new', 'DIRECT', 'LOADBALANCE', 'BAL-test']:
+            with (self.subTest(route=route),
+                  patch('routing_panel.global_info', return_value={'now': 'CHANNEL-old'}),
+                  patch('routing_panel.handle_routing_action') as apply):
+                self.assertEqual(change_main_route(route), {'success': True})
+                apply.assert_called_once_with({'main_proxy': [route]})
 
     def test_same_channel_needs_no_reload(self):
         with (patch('routing_panel.global_info', return_value={'now': 'CHANNEL-current'}),
               patch('routing_panel.read_settings', return_value={'main_proxy': 'CHANNEL-current'}),
               patch('routing_panel.handle_routing_action') as apply):
-            self.assertEqual(change_channel('current'), {'success': True})
+            self.assertEqual(change_main_route('CHANNEL-current'), {'success': True})
         apply.assert_not_called()
 
     def test_channel_failure_is_reported_to_task(self):
         with (patch('routing_panel.global_info', return_value={'now': 'CHANNEL-old'}),
               patch('routing_panel.handle_routing_action', side_effect=RuntimeError)):
-            self.assertEqual(change_channel('missing'), {'success': False})
+            self.assertEqual(change_main_route('CHANNEL-missing'), {'success': False})
 
     def test_scenario_switch_is_one_queue_transaction(self):
         from manage_ru_blocked import execute_queued_action

@@ -133,14 +133,18 @@ def apply_services():
     return (result.stdout or "Service rules applied").strip()
 
 
-def main_route_options(choices, selected, current=None):
+def main_route_choices(choices, db=None):
     from vpn_balancers import route_labels
-    balancer_labels = route_labels()
-    options = []
+    balancer_labels = route_labels(db)
     for name in choices:
         label = (_ui("TRANSIT · контейнер → NAT RouterOS") if name == "TRANSIT" else
                  name[len("CHANNEL-"):] if name.startswith("CHANNEL-") else name)
-        label = balancer_labels.get(name, label)
+        yield name, balancer_labels.get(name, label)
+
+
+def main_route_options(choices, selected, current=None):
+    options = []
+    for name, label in main_route_choices(choices):
         mark = " selected" if name == selected else ""
         current_class = ' class="current-route"' if name == (selected if current is None else current) else ""
         options.append(

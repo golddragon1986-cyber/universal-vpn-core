@@ -4,15 +4,14 @@ from http.client import HTTPException
 from urllib.parse import urlencode
 
 
-def change_channel(channel):
-    """Set this VPN channel as the active main route."""
+def change_main_route(target):
+    """Set the active main route and wait for the routing action to finish."""
     from configuration_draft import LOCK, VIEW
     from routing_panel import global_info, handle_routing_action, read_settings
 
-    if not isinstance(channel, str) or not channel.strip() or VIEW.get() is not None:
+    if not isinstance(target, str) or not target.strip() or VIEW.get() is not None:
         return {'success': False}
 
-    target = 'CHANNEL-' + channel
     try:
         with LOCK:
             current = global_info().get('now', 'DIRECT')

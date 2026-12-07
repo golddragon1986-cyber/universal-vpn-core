@@ -2,6 +2,7 @@
 
 from contextlib import closing
 from graphlib import CycleError, TopologicalSorter
+from http.client import HTTPException
 import json
 from operator import eq, ge, gt, le, lt, ne
 from pathlib import Path
@@ -31,6 +32,7 @@ TEMPLATES = {
             'connection_status': {'type': 'option', 'label': 'Состояние соединений',
                                   'options': CONNECTION_STATUSES, 'default': 'all'},
             'subscriptions': {'type': 'choices', 'default': []},
+            'routes': {'type': 'choices', 'default': []},
             'timeout_seconds': {'type': 'integer', 'label': 'Таймаут попытки, с', 'min': 1,
                                 'max': MAX_TIMEOUT_SECONDS, 'default': 5},
             'retries': {'type': 'integer', 'label': 'Повторов после сбоя', 'min': 0, 'default': 4},
@@ -42,7 +44,7 @@ TEMPLATES = {
     },
     'channel': {
         'name': 'Смена активного канала',
-        'inputs': {'channel': {'type': 'channel', 'label': 'Канал VPN'}},
+        'inputs': {'route': {'type': 'route', 'label': 'Основной маршрут'}},
         'outputs': {'success': 'boolean'},
     },
     'scenario': {
@@ -105,12 +107,20 @@ def validate(raw):
             inputs = dict(inputs)
             inputs.setdefault('channels', [inputs['channel']] if 'channel' in inputs else [])
             inputs.setdefault('subscriptions', [])
+            inputs.setdefault('routes', [])
             inputs.setdefault('max_parallel', DEFAULT_PARALLEL)
             inputs.setdefault('all_connections', False)
             inputs.setdefault('connection_status', 'all')
+        elif template == 'channel' and 'route' not in inputs:
+            channel = inputs.get('channel')
+            if isinstance(channel, str) and channel.strip():
+                inputs = {'route': 'CHANNEL-' + channel}
         inputs = {field: input_value(inputs.get(field), rules) for field, rules in spec['inputs'].items()}
-        if template == 'check' and not (inputs['all_connections'] or inputs['channels'] or inputs['subscriptions']):
-            raise ValueError('Выберите соединение, подписку или все соединения.')
+        if template == 'check':
+            if not (inputs['all_connections'] or inputs['channels'] or inputs['subscriptions'] or inputs['routes']):
+                raise ValueError('Выберите соединение, подписку или балансировщик.')
+            if any(route != 'LOADBALANCE' and not route.startswith('BAL-') for route in inputs['routes']):
+                raise ValueError('Выберите балансировщик.')
         conditions = step.get('conditions', [])
         if not isinstance(conditions, list):
             raise ValueError('Некорректные условия перехода.')
@@ -184,7 +194,7 @@ def run(task, execute, published=None):
 
 def vpn_health_step(inputs):
     return {'id': 'check', 'template': 'check', 'conditions': [], 'next': '',
-            'inputs': {**inputs, 'channels': [], 'subscriptions': [],
+            'inputs': {**inputs, 'channels': [], 'subscriptions': [], 'routes': [],
                        'all_connections': True, 'connection_status': 'active'}}
 
 
@@ -359,15 +369,31 @@ class Scheduler:
 
 def execute_template(template, inputs, queue, probe, get_channels=None):
     if template == 'check':
+        from configuration_draft import applied
         from connection_template import run_group
         from proxy_manager import read
+        from routing_panel import api_json
+        from vpn_balancers import connection_members
+
+        params = dict(inputs)
+        routes = params.pop('routes', [])
         needs_inventory = inputs['all_connections'] or inputs['connection_status'] != 'all'
-        runtime_channels = get_channels() if get_channels and needs_inventory else ()
-        return run_group(**inputs, db=read(), probe=probe, runtime_channels=runtime_channels)
+        with applied():
+            db = read()
+            runtime_channels = get_channels() if get_channels and needs_inventory else ()
+            balancers = {}
+            if routes:
+                try:
+                    proxies = api_json('/proxies').get('proxies', {})
+                except (OSError, ValueError, HTTPException):
+                    proxies = {}
+                known = {'LOADBALANCE', *db.get('balancers', {})}
+                balancers = {route: connection_members(route, proxies) if route in known else [] for route in routes}
+        return run_group(**params, db=db, probe=probe, runtime_channels=runtime_channels, balancers=balancers)
     if template == 'channel':
-        from task_templates import change_channel
+        from task_templates import change_main_route
         with queue.mutation_lock:
-            return change_channel(inputs['channel'])
+            return change_main_route(inputs['route'])
     from task_templates import change_scenario
     job = change_scenario(inputs['scenario'], queue=queue)['job_id']
     while not queue.stop.is_set():
@@ -387,7 +413,7 @@ SCHEDULER = Scheduler()
 def render(channels):
     from configuration_draft import applied
     from proxy_manager import read
-    from routing_panel import read_settings
+    from routing_panel import available_main_routes, global_info, main_route_choices, read_settings
     from scenario_panel import list_keys, scenario_name, selection
     from service_routes_panel import read_services
     from ui_i18n import asset
@@ -396,7 +422,13 @@ def render(channels):
         settings = read_settings()
         scenarios = [(key, scenario_name(settings, key))
                      for key in list_keys(settings, read_services(), *selection(settings))]
-    db = read()
+        db = read()
+        try:
+            choices = available_main_routes(global_info())
+        except (OSError, ValueError, HTTPException):
+            choices = [DIRECT_CONNECTION]
+        routes = list(main_route_choices(choices, db))
+    selectable_balancers = {'LOADBALANCE', *db.get('balancers', {})}
     subscriptions = db.get('subscriptions', {})
     members = {sid: set() for sid in subscriptions}
     connections = {DIRECT_CONNECTION, *channels}
@@ -410,7 +442,8 @@ def render(channels):
     connection_names = sorted(connections, key=lambda name: (name != DIRECT_CONNECTION, name.casefold()))
     data = json.dumps({'templates': TEMPLATES, 'published_outputs': PUBLISHED_OUTPUTS,
                        'vpn_health_task_id': VPN_HEALTH_TASK_ID,
-                       'channels': [(name, name) for name in sorted(set(channels))],
+                       'main_routes': routes,
+                       'balance_routes': [(key, label) for key, label in routes if key in selectable_balancers],
                        'connections': [(name, name) for name in connection_names],
                        'subscription_groups': sorted(groups, key=lambda item: item[1].casefold()),
                        'scenarios': scenarios, 'snapshot': SCHEDULER.snapshot()}).replace('<', '\\u003c')

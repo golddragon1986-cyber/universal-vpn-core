@@ -12,6 +12,7 @@
     const steps = document.getElementById('scheduler-steps');
     const alert = document.getElementById('scheduler-error');
     const endpoint = '/api/scheduler';
+    const balanceLabels = new Map(data.balance_routes);
     let snapshot = data.snapshot;
     let draft;
     let taskId;
@@ -54,8 +55,8 @@
         if (spec.type === 'option') {
             return select(Object.entries(spec.options).map(([id, name]) => [id, translate(name)]), value, onInput);
         }
-        if (spec.type === 'channel' || spec.type === 'scenario') {
-            const choices = spec.type === 'channel' ? data.channels : data.scenarios;
+        if (spec.type === 'route' || spec.type === 'scenario') {
+            const choices = spec.type === 'route' ? data.main_routes : data.scenarios;
             const node = select([['', translate('Выберите значение')], ...choices], value, onInput);
             node.required = true;
             return node;
@@ -91,6 +92,7 @@
     function connectionTree(inputs, index) {
         const selectedChannels = new Set(inputs.channels);
         const selectedSubscriptions = new Set(inputs.subscriptions);
+        const selectedRoutes = new Set(inputs.routes);
         const subscriptions = new Map((data.subscription_groups ?? []).map(([id, name, members]) => [id, {name, members}]));
         for (const id of selectedSubscriptions) {
             if (!subscriptions.has(id)) subscriptions.set(id, {name: id, members: []});
@@ -98,14 +100,14 @@
         const grouped = new Set([...subscriptions.values()].flatMap(({members}) => members));
         const channels = new Set(data.connections.map(([id]) => id));
         for (const name of selectedChannels) channels.add(name);
-        const title = translate('Соединения и подписки');
+        const title = translate('Соединения, подписки и балансировщики');
         const allTitle = translate('Все соединения');
         const panel = element('div', '', 'scheduler-picker');
         const heading = element('label', title);
         const anchor = element('div', '', 'scheduler-picker-anchor');
         const control = element('div', '', 'scheduler-picker-control');
         const chips = element('div', '', 'scheduler-picker-chips');
-        const placeholder = element('span', translate('Выберите соединение или подписку'), 'scheduler-picker-placeholder');
+        const placeholder = element('span', translate('Выберите соединение, подписку или балансировщик.'), 'scheduler-picker-placeholder');
         const trigger = element('button', '', 'scheduler-picker-trigger');
         trigger.type = 'button';
         trigger.id = 'scheduler-connections-toggle-' + index;
@@ -186,6 +188,26 @@
             options.append(group);
             subscriptionRows.push({id, name, members, group, box: control.box, openBeforeSearch: null});
         }
+        const balanceOptions = new Map(balanceLabels);
+        for (const id of selectedRoutes) if (!balanceOptions.has(id)) balanceOptions.set(id, id);
+        const balanceGroup = element('div', '', 'scheduler-picker-balancers');
+        const balanceTitle = translate('Балансировщики');
+        balanceGroup.setAttribute('role', 'group');
+        balanceGroup.setAttribute('aria-label', balanceTitle);
+        balanceGroup.append(element('strong', balanceTitle));
+        const balanceRows = [];
+        function setRoute(id, checked) {
+            if (checked) selectedRoutes.add(id);
+            else selectedRoutes.delete(id);
+            inputs.routes = [...selectedRoutes];
+            syncSelection();
+        }
+        for (const [id, name] of balanceOptions) {
+            const control = checkbox(name, checked => setRoute(id, checked));
+            balanceGroup.append(control.row);
+            balanceRows.push({...control, id, name});
+        }
+        if (balanceRows.length) options.append(balanceGroup);
         if (!options.childElementCount) options.append(element('p', translate('Список пуст.'), 'hint'));
 
         function chip(name, remove) {
@@ -224,6 +246,10 @@
                 box.checked = box.disabled || selectedChannels.has(name);
                 if (!box.disabled && box.checked) tags.push(chip(name, () => setChannel(name, false)));
             }
+            for (const {id, name, box} of balanceRows) {
+                box.checked = selectedRoutes.has(id);
+                if (box.checked) tags.push(chip(name, () => setRoute(id, false)));
+            }
             chips.replaceChildren(...(tags.length ? tags : [placeholder]));
         }
         syncSelection();
@@ -252,6 +278,8 @@
             for (const {name, subscription, row} of channelRows) {
                 row.hidden = !matches(name) && !matchingSubscriptions.has(subscription);
             }
+            for (const {name, row} of balanceRows) row.hidden = !matches(name) && !matches(balanceTitle);
+            balanceGroup.hidden = balanceRows.every(({row}) => row.hidden);
         });
         menu.append(all.row, filter, options);
         return panel;
@@ -325,12 +353,14 @@
                 reference.channel = '';
                 renderSteps();
             });
-            const channels = new Map(data.connections);
-            for (const name of Object.keys(snapshot.published?.[reference.task] ?? {})) channels.set(name, name);
-            const channel = select([['', translate('Выберите соединение')], ...channels], reference.channel,
+            const channels = new Map([...data.connections, ...balanceLabels]);
+            for (const name of Object.keys(snapshot.published?.[reference.task] ?? {})) {
+                if (!channels.has(name)) channels.set(name, name);
+            }
+            const channel = select([['', translate('Выберите источник результата')], ...channels], reference.channel,
                 v => { reference.channel = v; });
             task.required = channel.required = true;
-            row.append(label('Задача-источник', task), label('Соединение', channel));
+            row.append(label('Задача-источник', task), label('Соединение или балансировщик', channel));
         }
         row.append(
             label('Если', select(Object.keys(outputs).map(name => [name, name]), condition.output, v => setOutput(v, outputs))),
@@ -435,7 +465,7 @@
             for (const [name, result] of Object.entries(results)) {
                 const status = result.success ? result.time_ms + ' ' + translate('мс') : translate('Недоступно');
                 const row = element('li');
-                row.append(element('span', name), element('span', status));
+                row.append(element('span', balanceLabels.get(name) ?? name), element('span', status));
                 outcomes.append(row);
             }
             details.append(outcomes);
@@ -478,7 +508,9 @@
                 const variables = element('ul', '', 'scheduler-outcomes');
                 for (const [channel, output] of published) {
                     const item = element('li');
-                    item.append(element('span', channel),
+                    const target = element('span', balanceLabels.get(channel) ?? channel);
+                    if (balanceLabels.has(channel)) target.title = channel;
+                    item.append(target,
                         element('code', 'success = ' + output.success + ' · time_ms = ' + output.time_ms));
                     variables.append(item);
                 }
