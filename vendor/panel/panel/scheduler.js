@@ -311,7 +311,8 @@
         addStep.hidden = fixed;
         editorTitle.textContent = translate(id ? 'Редактировать задачу' : 'Создать задачу');
         editorAlert.textContent = '';
-        renderSteps();
+        steps.replaceChildren();
+        renderSteps(draft.steps[0].id);
         dialog.showModal();
         dialog.scrollTop = 0;
         (fixed ? editor.elements.interval : editor.elements.name).focus();
@@ -383,14 +384,19 @@
         return row;
     }
 
-    function renderSteps() {
+    function renderSteps(openStep) {
         const fixed = taskId === data.vpn_health_task_id;
         closePicker();
+        const expanded = new Set(Array.from(steps.querySelectorAll('.scheduler-step[open]'),
+            card => card.dataset.stepId));
+        if (openStep) expanded.add(openStep);
         steps.replaceChildren();
         for (const [index, step] of draft.steps.entries()) {
             const spec = data.templates[step.template];
-            const card = element('section', '', 'scheduler-step');
-            const head = element('header');
+            const card = element('details', '', 'scheduler-step');
+            card.dataset.stepId = step.id;
+            card.open = expanded.has(step.id);
+            const head = element('summary', stepLabel(step, index));
             const drop = button('Удалить шаг', () => {
                 draft.steps = draft.steps.filter(item => item !== step);
                 for (const item of draft.steps) {
@@ -400,8 +406,6 @@
                 renderSteps();
             });
             drop.disabled = draft.steps.length === 1;
-            head.append(element('strong', stepLabel(step, index)));
-            if (!fixed) head.append(drop);
             const fields = element('div', '', 'scheduler-fields');
             fields.classList.toggle('scheduler-check-fields', step.template === 'check');
             const pickers = element('div', '', 'scheduler-fields scheduler-pickers');
@@ -438,11 +442,15 @@
             const otherwise = destination(step, step.next, value => { step.next = value; });
             otherwise.disabled = fixed;
             card.append(label('Иначе', otherwise));
-            if (!fixed) card.append(button('Добавить условие', () => {
-                const output = Object.keys(spec.outputs)[0];
-                step.conditions.push({output, op: 'eq', value: spec.outputs[output] === 'boolean' ? true : 0, next: ''});
-                renderSteps();
-            }));
+            if (!fixed) {
+                const actions = element('div', '', 'scheduler-step-actions');
+                actions.append(button('Добавить условие', () => {
+                    const output = Object.keys(spec.outputs)[0];
+                    step.conditions.push({output, op: 'eq', value: spec.outputs[output] === 'boolean' ? true : 0, next: ''});
+                    renderSteps();
+                }), drop);
+                card.append(actions);
+            }
             steps.append(card);
         }
     }
@@ -598,8 +606,13 @@
         const previous = draft.steps.at(-1);
         if (previous && !previous.next) previous.next = step.id;
         draft.steps.push(step);
-        renderSteps();
+        renderSteps(step.id);
+        steps.lastElementChild.querySelector('summary').focus();
     });
+    steps.addEventListener('invalid', event => {
+        const card = event.target.closest('.scheduler-step');
+        if (card) card.open = true;
+    }, true);
     editor.addEventListener('submit', event => {
         event.preventDefault();
         draft.name = editor.elements.name.value;

@@ -15,7 +15,8 @@
         #scheduler-dialog::backdrop { background: #0009; }
         #scheduler-list, #scheduler-steps { display: grid; gap: 12px; margin: 14px 0; }
         .scheduler-task, .scheduler-step { border: 1px solid var(--ui-border); border-radius: 8px; background: var(--ui-surface-alt); padding: 12px; min-width: 0; }
-        .scheduler-task, .scheduler-step > header { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; justify-content: space-between; }
+        .scheduler-task, .scheduler-step-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; justify-content: space-between; }
+        .scheduler-step > summary { font-weight: 700; overflow-wrap: anywhere; }
         .scheduler-trace { flex-basis: 100%; min-width: 0; overflow-wrap: anywhere; }
         .scheduler-outcomes { margin: 6px 0; padding: 0; list-style: none; }
         .scheduler-outcomes li { display: flex; justify-content: space-between; gap: 12px; padding: 4px 8px; border-bottom: 1px solid var(--ui-border); }
