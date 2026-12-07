@@ -2,6 +2,7 @@
 
 from html import escape
 from pathlib import Path
+from urllib.parse import urlencode
 
 from connection_template import MAX_TIMEOUT_SECONDS
 from ui_i18n import asset, text
@@ -70,6 +71,10 @@ def render_editor(settings, items, pairs, task_id=None):
     title = text("Редактирование автопереключения" if task_id else "Новое автопереключение")
     checked = " checked" if values["enabled"] else ""
     revision = field("revision", values["revision"]) if task_id and "revision" in values else ""
+    task_link = ""
+    if task_id:
+        url = escape("/?" + urlencode({"tab": "scheduler", "view_task": task_id}), quote=True)
+        task_link = f'<a class="action-button" href="{url}" target="_blank" rel="noopener">{text("Шаги задачи")}</a>'
     hint = ""
     if not values.get("owned"):
         hint = '<p class="hint">' + escape(text(
@@ -78,7 +83,7 @@ def render_editor(settings, items, pairs, task_id=None):
     return (
         '<form id="scenario-failover-form" class="panel" method="post" action="/api/actions/queue">'
         + field("action", "scenario_failover_save") + (field("task_id", task_id) if task_id else "") + revision
-        + f'<div class="scenario-toolbar"><h2>{title}</h2></div>'
+        + f'<div class="scenario-toolbar"><h2>{title}</h2>{task_link}</div>'
         + '<fieldset class="scenario-failover-fields">'
         + '<div class="scenario-failover-settings">'
         + input_field("name", "Название автопереключения", attributes=' maxlength="100"')

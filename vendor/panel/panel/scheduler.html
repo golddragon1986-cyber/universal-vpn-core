@@ -7,6 +7,7 @@
     <style>
         #scheduler-page header, #scheduler-editor footer { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; justify-content: space-between; }
         #scheduler-page header h2, #scheduler-editor h3 { margin: 0; }
+        #scheduler-editor h3 { overflow-wrap: anywhere; }
         #scheduler-dialog {
             box-sizing: border-box; width: min(1040px, calc(100vw - 32px)); max-height: calc(100dvh - 32px);
             margin: auto; overflow: auto; padding: 18px; border: 1px solid var(--ui-border); border-radius: 12px;
@@ -26,13 +27,18 @@
         .scheduler-actions { display: flex; flex-wrap: wrap; gap: 6px; }
         .scheduler-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); gap: 8px; margin: 10px 0; }
         .scheduler-check-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: end; }
-        .scheduler-check-fields > label:first-child, .scheduler-check-fields > .scheduler-check-address { grid-column: 1 / -1; }
+        .scheduler-check-fields > :is(label, .scheduler-view-field):first-child,
+        .scheduler-check-fields > .scheduler-check-address { grid-column: 1 / -1; }
         @media (max-width: 520px) { .scheduler-check-fields { grid-template-columns: minmax(0, 1fr); } }
         .scheduler-pickers { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); align-items: start; }
         @media (max-width: 720px) { .scheduler-pickers { grid-template-columns: minmax(0, 1fr); } }
-        .scheduler-fields label, .scheduler-step > label { display: grid; gap: 4px; min-width: 0; }
-        .scheduler-step > label { margin-block-end: 8px; }
+        .scheduler-fields label, .scheduler-step > label, .scheduler-view-field { display: grid; gap: 4px; min-width: 0; }
+        .scheduler-step > :is(label, .scheduler-view-field) { margin-block-end: 8px; }
         .scheduler-fields :is(input, select), .scheduler-step > label > select { width: 100%; box-sizing: border-box; }
+        .scheduler-shown-value {
+            display: block; min-width: 0; padding: 8px 10px; overflow-wrap: anywhere;
+            border: 1px solid var(--ui-border); border-radius: 8px; background: var(--ui-surface);
+        }
         .scheduler-picker { display: grid; gap: 4px; min-width: 0; }
         .scheduler-picker-anchor { position: relative; min-width: 0; }
         .scheduler-picker-control {
@@ -90,18 +96,21 @@
         <div id="scheduler-list"></div>
         <dialog id="scheduler-dialog" aria-labelledby="scheduler-editor-title">
             <form id="scheduler-editor">
-                <h3 id="scheduler-editor-title">Создать задачу</h3>
+                <h3 id="scheduler-editor-title" tabindex="-1">Создать задачу</h3>
                 <p id="scheduler-editor-error" role="alert"></p>
-                <div class="scheduler-fields">
-                    <label>Название задачи <input name="name" required></label>
-                    <label>Интервал, с <input name="interval" type="number" min="1" step="1" required></label>
+                <div id="scheduler-editor-settings">
+                    <div class="scheduler-fields">
+                        <label>Название задачи <input name="name" required></label>
+                        <label>Интервал, с <input name="interval" type="number" min="1" step="1" required></label>
+                    </div>
+                    <label><input name="enabled" type="checkbox"> Включить расписание</label>
                 </div>
-                <label><input name="enabled" type="checkbox"> Включить расписание</label>
+                <div class="scheduler-fields" id="scheduler-task-info" hidden></div>
                 <p class="hint">Выполнение начинается с первого шага. Подходит первое совпавшее условие. Если ни одно не подошло, выполняется переход «Иначе».</p>
                 <div id="scheduler-steps"></div>
                 <footer>
                     <button class="action-button" id="scheduler-add-step" type="button">Добавить шаг</button>
-                    <button class="action-button" type="submit">Сохранить</button>
+                    <button class="action-button" id="scheduler-save" type="submit">Сохранить</button>
                     <button class="action-button" id="scheduler-cancel" type="button">Отмена</button>
                 </footer>
             </form>

@@ -125,6 +125,7 @@ body .unified-main .configured-services .scenario-managed-rule .rule-name-link {
 }
 #scenario-editor::backdrop { background: #0009; }
 #scenario-editor iframe { display: block; width: 100%; height: 100%; border: 0; }
+#scenario-editor:focus, #scenario-editor > iframe:focus { outline: none; }
 #scenario-editor[aria-busy="true"] iframe { visibility: hidden; }
 body:has(.scenario-embedded) { min-width: 0; }
 body .unified-main.scenario-embedded { width: 100%; min-width: 0; max-width: none; margin: 0; padding: 12px; }
