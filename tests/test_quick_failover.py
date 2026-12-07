@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from threading import Lock
 from types import SimpleNamespace
+from urllib.parse import urlencode
 from unittest.mock import Mock, patch
 
 
@@ -199,6 +200,56 @@ class QuickFailoverTests(unittest.TestCase):
             with configuration_draft.preview():
                 self.assertEqual(routing_panel.read_settings()["main_proxy"], RESERVE)
                 self.assertEqual(set(routing_panel.read_settings()["scenario_profiles"]), {"blocked", *copies})
+
+    def test_select_group_stages_route_and_primary_without_changing_live_state(self):
+        from manage_ru_blocked import execute_queued_action
+
+        with self.stored_panel({**SETTINGS, "main_proxy": "DIRECT"}) as (fixture, _):
+            quick_failover.save_group("", {**OPTIONS, "name": "Office", "primary_scenario": "all"})
+            pair, = quick_failover.configured_scenario_pairs()
+            before = fixture.read()
+            value = quick_failover.FAILOVER_CHOICE_PREFIX + pair.task_id
+            payload = {"body": urlencode({"action": "quick_scenario", "scenario": value})}
+            with patch.object(routing_panel, "set_global_proxy") as apply_route:
+                execute_queued_action(payload)
+                apply_route.assert_not_called()
+            self.assertEqual(routing_panel.read_settings()["main_proxy"], "DIRECT")
+            self.assertEqual(routing_panel.read_settings()["quick_scenario"], "blocked")
+            with configuration_draft.preview():
+                staged = routing_panel.read_settings()
+                self.assertEqual((staged["quick_scenario"], staged["main_proxy"]), (pair.primary, PRIMARY))
+            self.assertEqual(fixture.read(), before)
+
+            old = before[pair.task_id]
+            fixture.change({"action": "set_enabled", "id": pair.task_id, "enabled": False, "revision": old["revision"]})
+            self.assertIn("уже выбрана", execute_queued_action(payload))
+            self.assertFalse(fixture.read()[pair.task_id]["enabled"])
+            configuration_draft.discard()
+            with self.assertRaisesRegex(ValueError, "отключена"):
+                execute_queued_action(payload)
+            self.assertFalse(configuration_draft.status()["pending"])
+
+    def test_select_group_reuses_the_live_reserve_when_draft_points_outside_group(self):
+        from manage_ru_blocked import execute_queued_action
+
+        def choose(value):
+            return execute_queued_action({"body": urlencode({"action": "quick_scenario", "scenario": value})})
+
+        with self.stored_panel() as (_, rules):
+            quick_failover.save_group("", {**OPTIONS, "name": "Office", "reserve_scenario": "custom"})
+            pair, = quick_failover.configured_scenario_pairs()
+            applied = {**routing_panel.read_settings(), "quick_scenario": pair.reserve, "main_proxy": RESERVE}
+            (rules / configuration_draft.SCENARIO_SETTINGS).write_text(json.dumps(applied), encoding="utf-8")
+            choose("all")
+            configuration_draft.stage("action=routing_save", lambda _: routing_panel.write_settings(
+                {**routing_panel.read_settings(), "main_proxy": PRIMARY}))
+            with configuration_draft.preview():
+                draft = routing_panel.read_settings()
+                self.assertEqual((draft["quick_scenario"], draft["main_proxy"]), ("all", PRIMARY))
+            choose(quick_failover.FAILOVER_CHOICE_PREFIX + pair.task_id)
+            with configuration_draft.preview():
+                draft = routing_panel.read_settings()
+                self.assertEqual((draft["quick_scenario"], draft["main_proxy"]), (pair.reserve, RESERVE))
 
     def test_apply_requires_current_revision_even_without_other_configuration_changes(self):
         finalize = Mock()
