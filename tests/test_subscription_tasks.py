@@ -60,15 +60,20 @@ class SubscriptionTasksTests(unittest.TestCase):
             query.assert_called_once_with('primary', commit_lock=queue.mutation_lock)
             self.assertEqual(primary, {'known': True, 'limit_reached': True, 'expired': False, 'ended': True,
                                        'usable': False, 'used_bytes': 100, 'limit_bytes': 100,
-                                       'remaining_bytes': 0, 'remaining_seconds': 60, 'expires_at': NOW + 60})
-            self.assertEqual(subscription_tasks.status('reserve', queue=queue)['remaining_bytes'], 40)
+                                       'remaining_bytes': 0, 'remaining_mib': 0, 'remaining_seconds': 60,
+                                       'expires_at': NOW + 60})
+            reserve = subscription_tasks.status('reserve', queue=queue)
+            self.assertEqual(reserve['remaining_bytes'], 40)
+            self.assertEqual(reserve['remaining_mib'], 0)
             unlimited = subscription_tasks.status('unlimited', queue=queue)
             self.assertTrue(unlimited['usable'])
             self.assertNotIn('remaining_bytes', unlimited)
+            self.assertNotIn('remaining_mib', unlimited)
             self.assertNotIn('remaining_seconds', unlimited)
             expired = subscription_tasks.status('expiry', queue=queue)
             self.assertTrue(expired['ended'] and expired['expired'])
             self.assertFalse(expired['known'] or expired['usable'])
+            self.assertNotIn('remaining_mib', expired)
             self.assertEqual(expired['remaining_seconds'], 0)
 
     def test_status_uses_current_request_and_never_uses_old_quota_on_missing_data(self):
@@ -77,9 +82,11 @@ class SubscriptionTasksTests(unittest.TestCase):
                 (True, None), (True, {'total': 80, 'download': 25, 'expire': 0}), ValueError('Provider error')]):
             unknown = subscription_tasks.status('primary', queue=queue)
             self.assertTrue(all(value is False for value in unknown.values()))
+            self.assertNotIn('remaining_mib', unknown)
             partial = subscription_tasks.status('primary', queue=queue)
             self.assertFalse(partial['known'] or partial['ended'] or partial['usable'])
             self.assertNotIn('remaining_bytes', partial)
+            self.assertNotIn('remaining_mib', partial)
             with self.assertRaisesRegex(ValueError, 'Provider error'):
                 subscription_tasks.status('primary', queue=queue)
 

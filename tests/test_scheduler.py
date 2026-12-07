@@ -26,6 +26,36 @@ def example():
 
 
 class SchedulerTaskTest(unittest.TestCase):
+    def test_subscription_exclusion_triggers_only_below_the_mib_threshold(self):
+        task = validate({'name': 'Disable low quota subscription', 'enabled': True, 'interval': 60,
+                         'steps': [
+                             {'id': 'status', 'template': 'subscription_status',
+                              'inputs': {'subscription': 'primary'}, 'conditions': [
+                                  {'output': 'remaining_mib', 'op': 'lt', 'value': 512, 'next': 'disable'}]},
+                             {'id': 'disable', 'template': 'subscription_state',
+                              'inputs': {'subscription': 'primary', 'enabled': False}},
+                         ]})
+        queue = Mock()
+        boundary = 512 * 2**20
+
+        def execute(template, inputs):
+            return execute_template(template, inputs, queue, None)
+
+        for remaining_bytes, expected_mib in [(boundary - 1, 511), (boundary, 512), (boundary + 1, 512)]:
+            usage = {'upload': 10, 'download': 20, 'total': remaining_bytes + 30, 'expire': 0}
+            with (self.subTest(remaining_bytes=remaining_bytes),
+                  patch('subscription_tasks.refresh_usage', return_value=(True, usage)),
+                  patch('subscription_tasks.set_state', return_value={'success': True}) as change):
+                trace = run(task, execute)
+                self.assertEqual(trace[0]['output']['remaining_mib'], expected_mib)
+                self.assertFalse(trace[0]['output']['limit_reached'])
+                if remaining_bytes < boundary:
+                    self.assertEqual([item['step'] for item in trace], ['status', 'disable'])
+                    change.assert_called_once_with(subscription='primary', enabled=False, queue=queue)
+                else:
+                    self.assertEqual([item['step'] for item in trace], ['status'])
+                    change.assert_not_called()
+
     def test_subscription_conditions_can_enable_and_disable_selected_subscriptions(self):
         task = validate({'name': 'Renew subscription', 'enabled': False, 'interval': 120,
                          'steps': [

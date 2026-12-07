@@ -1880,6 +1880,7 @@ window.uiCatalog = {
   "исчерпан лимит или истёк срок": "the subscription ran out of traffic or expired",
   "лимит и срок известны, подписка действительна": "the quota and expiry are known and the subscription is still valid",
   "расход, лимит и остаток в байтах": "usage, quota, and remaining traffic in bytes",
+  "остаток трафика в целых МиБ для сравнения с порогом": "remaining traffic in whole MiB for threshold comparisons",
   "срок действия в секундах Unix": "expiration as Unix time in seconds",
   "оставшееся время в секундах": "time remaining in seconds",
   "Если провайдер не передал данные, соответствующие числовые значения отсутствуют.": "Numeric values are present when the provider supplies the corresponding data.",

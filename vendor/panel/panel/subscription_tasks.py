@@ -54,7 +54,9 @@ def _usage_status(usage, now):
         ('used_bytes', used), ('limit_bytes', limit), ('expires_at', expiry),
     ) if value is not None})
     if limit_known and limit > 0:
-        result['remaining_bytes'] = max(limit - used, 0)
+        remaining = max(limit - used, 0)
+        result['remaining_bytes'] = remaining
+        result['remaining_mib'] = remaining // (1024 * 1024)
     if expiry:
         result['remaining_seconds'] = max(expiry - int(now), 0)
     return result

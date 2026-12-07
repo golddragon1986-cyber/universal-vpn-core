@@ -78,7 +78,8 @@ TEMPLATES = {
             'known': 'boolean', 'limit_reached': 'boolean', 'expired': 'boolean',
             'ended': 'boolean', 'usable': 'boolean',
             'used_bytes': 'integer', 'limit_bytes': 'integer',
-            'remaining_bytes': 'integer', 'remaining_seconds': 'integer', 'expires_at': 'integer',
+            'remaining_bytes': 'integer', 'remaining_mib': 'integer',
+            'remaining_seconds': 'integer', 'expires_at': 'integer',
         },
     },
     'subscription_state': {
