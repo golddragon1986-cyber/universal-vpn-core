@@ -1196,11 +1196,13 @@ def render_services(params, targets=None, *, editor_only=False):
     settings = read_settings()
     main_proxy = settings["main_proxy"]
     owner = params.get("owner_scenario", [""])[0] or None
-    if owner:
+    service_id = params.get("service_id", [""])[0]
+    new_scenario = editor_only and owner == "new" and not service_id
+    if owner and not new_scenario:
         from geodata_panel import entries
         scenario_id(owner)
         items.extend(pending_exception_rules(owner, items, entries(), settings))
-    scenario_items = service_rows(items, settings, scenario=owner)
+    scenario_items = [] if new_scenario else service_rows(items, settings, scenario=owner)
     indices = {id(item): i for i, item in enumerate(items)}
     scoped_objects = {id(item) for item in scenario_items}
     indexed_items = [(indices[id(item)], item) for item in scenario_items]
@@ -1234,7 +1236,6 @@ def render_services(params, targets=None, *, editor_only=False):
     except (ValueError, TypeError):
         pass
 
-    service_id=params.get("service_id",[""])[0]
     if service_id:
         matches=[i for i,item in indexed_items if item.get("id")==service_id or "name:"+str(item.get("name",""))==service_id]
         if len(matches)!=1:

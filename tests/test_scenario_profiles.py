@@ -52,8 +52,10 @@ class ScenarioProfilesTests(unittest.TestCase):
                 def execute(payload):
                     return scenario_panel.save("scenario_create", parse_qs(payload["body"]))
 
-                for name in ("", "Named scenario", ""):
-                    configuration_draft.stage(urlencode({"action": "scenario_create", "name": name, "fallback": "DIRECT"}), execute)
+                for number, name in enumerate(("", "Named scenario", ""), 1):
+                    result = configuration_draft.stage(
+                        urlencode({"action": "scenario_create", "name": name, "fallback": "DIRECT"}), execute)
+                    self.assertEqual(result["created_scenario"], f"scenario-{number}")
                 self.assertEqual(routing_panel.read_settings(), active)
                 with configuration_draft.preview():
                     settings = routing_panel.read_settings()
@@ -64,6 +66,78 @@ class ScenarioProfilesTests(unittest.TestCase):
                         self.assertEqual(names, ["Новый сценарий", "Named scenario", "Новый сценарий 3"])
                     finally:
                         LANGUAGE.reset(token)
+
+    def test_new_scenario_opens_the_full_editor_without_writing(self):
+        settings = {"main_proxy": "DIRECT", "quick_scenario": "all"}
+        with patch.object(routing_panel, "read_settings", return_value=settings), \
+                patch.object(routing_panel, "write_settings") as write, \
+                patch.object(service_routes_panel, "read_services", return_value=[]), \
+                patch.object(geodata_panel, "entries", return_value={}), \
+                patch("geodata_transport.routes", return_value=[]), \
+                patch("vpn_balancers.route_labels", return_value={}), \
+                patch.dict(sys.modules, dns_panel=dns_panel), \
+                patch.object(dns_panel, "read_settings", return_value={"fake_ip": True, "servers": []}), \
+                patch.object(dns_panel, "route_choices", return_value=["DIRECT"]):
+            page = scenario_panel.render({"edit": ["new"]}, embedded=True)
+            for marker in ('value="scenario_create"', 'name="fallback"', 'id="scenario-geodata-sources"',
+                           'id="scenario-rule-results"', 'id="dns-table-form"', 'owner_scenario=new'):
+                self.assertIn(marker, page)
+            rule = service_routes_panel.render_services({"owner_scenario": ["new"]}, ["SELECTOR", "DIRECT"],
+                                                        editor_only=True)
+            self.assertIn('name="owner_scenario" value="new"', rule)
+            write.assert_not_called()
+
+    def test_first_section_save_creates_and_populates_one_scenario_in_the_draft(self):
+        from manage_ru_blocked import execute_queued_action
+
+        source = {"test-source": {"name": "Test GeoDAT", "file": "test.dat"}}
+        active = {"main_proxy": "LOADBALANCE", "quick_scenario": "all", "services_enabled": True}
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            rules = root / "rules"
+            rules.mkdir()
+            settings_path = rules / "routing-settings.json"
+            settings_path.write_text(json.dumps(active), encoding="utf-8")
+            service_path = rules / "service-routes.json"
+            service_path.write_text("[]", encoding="utf-8")
+            with patch.object(configuration_draft, "ROOT", root), \
+                    patch.object(routing_panel, "BASE", rules), \
+                    patch.object(routing_panel, "SETTINGS", settings_path), \
+                    patch.object(service_routes_panel, "BASE", rules), \
+                    patch.object(service_routes_panel, "DATA", service_path), \
+                    patch("durable_io.write", side_effect=lambda path, data: Path(path).write_bytes(data)), \
+                    patch.dict(sys.modules, dns_panel=dns_panel), \
+                    patch("geodata_panel.entries", return_value=source), \
+                    patch.object(service_routes_panel, "route_targets", return_value=["SELECTOR", "DIRECT"]):
+                def stage(action, fields):
+                    payload = {"action": action, "new_scenario_name": "Saved name",
+                               "new_scenario_fallback": "SELECTOR", **fields}
+                    return configuration_draft.stage(urlencode(payload), execute_queued_action)
+
+                with self.assertRaises(RuntimeError):
+                    stage("service_save", {"owner_scenario": "new", "name": "Invalid empty rule"})
+                self.assertFalse(configuration_draft.status()["pending"])
+
+                edits = [
+                    ("service_save", {"owner_scenario": "new", "name": "Test rule", "domains": "example.test"}),
+                    ("scenario_geodata_add", {"scenario": "new", "id": "test-source", "token": geodata_panel.TOKEN}),
+                    ("scenario_dns_save", {"scenario": "new", "servers": json.dumps([
+                        {"id": "dns-1", "name": "Test DNS", "address": "8.8.8.8", "route": "DIRECT", "enabled": True}
+                    ])}),
+                ]
+                for number, (action, data) in enumerate(edits, 1):
+                    self.assertEqual(stage(action, data)["created_scenario"], f"scenario-{number}")
+                with configuration_draft.preview():
+                    settings = routing_panel.read_settings()
+                    profiles = settings["scenario_profiles"]
+                    self.assertEqual(len(profiles), 3)
+                    for profile in profiles.values():
+                        self.assertEqual((profile["name"], profile["fallback"]), ("Saved name", "SELECTOR"))
+                    self.assertEqual(service_routes_panel.read_services()[0]["quick_scenario"], "scenario-1")
+                    self.assertEqual(profiles["scenario-2"]["geodata"]["included"], ["test-source"])
+                    self.assertEqual(profiles["scenario-3"]["dns"]["servers"][0]["address"], "8.8.8.8")
+                self.assertEqual(routing_panel.read_settings(), active)
+                self.assertEqual(service_routes_panel.read_services(), [])
 
     def test_clone_preserves_order_settings_and_separates_provider_files(self):
         settings = {"quick_scenario": "whitelist", "main_proxy": "LOADBALANCE",

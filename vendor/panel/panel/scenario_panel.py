@@ -21,6 +21,7 @@ SCENARIOS = (
     ("whitelist", "Работа в Белые списки"),
     ("custom", "Ручная настройка"),
 )
+SCENARIO_CREATED = "Сценарий создан в черновике."
 
 
 def selection(settings):
@@ -127,32 +128,46 @@ def save(action, data):
     return "Настройки сценария сохранены в черновик."
 
 
-def create_scenario(action, data, settings):
-    from routing_panel import write_settings
-    from service_routes_panel import read_services, write_services
-    from geodata_service_files import clone_provider, remove_providers
-
+def next_scenario_key(settings):
     number = max((index for index, _ in user_scenarios(settings)), default=0) + 1
     key = f"scenario-{number}"
     if not USER_SCENARIO.fullmatch(key):
         raise ValueError("Исчерпан диапазон номеров сценариев.")
-    profiles = settings.setdefault("scenario_profiles", {})
-    if action == "scenario_create":
-        name = data.get("name", [""])[0].strip()
-        if len(name) > 100:
-            raise ValueError("Укажите название сценария до 100 символов.")
-        values = {"base": "custom"}
-        fallback = data.get("fallback", [default_fallback(settings, "custom")])[0]
-        if fallback not in fallback_routes():
-            raise ValueError("Недопустимая группа маршрутизации")
-        if name:
-            values["name"] = name
-        if fallback != default_fallback(settings, "custom"):
-            values["fallback"] = fallback
-        profiles[key] = values
-        write_settings(settings)
-        return "Сценарий создан в черновике."
+    return key
 
+
+def create_profile(data, settings):
+    from routing_panel import write_settings
+
+    key = next_scenario_key(settings)
+    name = data.get("name", [""])[0].strip()
+    if len(name) > 100:
+        raise ValueError("Укажите название сценария до 100 символов.")
+    baseline = default_fallback(settings, "custom")
+    fallback = data.get("fallback", [baseline])[0]
+    if fallback not in fallback_routes():
+        raise ValueError("Недопустимая группа маршрутизации")
+    values = {"base": "custom"}
+    if name:
+        values["name"] = name
+    if fallback != baseline:
+        values["fallback"] = fallback
+    settings.setdefault("scenario_profiles", {})[key] = values
+    write_settings(settings)
+    return key
+
+
+def create_scenario(action, data, settings):
+    if action == "scenario_create":
+        create_profile(data, settings)
+        return SCENARIO_CREATED
+
+    from routing_panel import write_settings
+    from service_routes_panel import read_services, write_services
+    from geodata_service_files import clone_provider, remove_providers
+
+    key = next_scenario_key(settings)
+    profiles = settings.setdefault("scenario_profiles", {})
     original = scenario_id(data.get("scenario", [""])[0], settings)
     values = deepcopy(profile(settings, original))
     values["base"] = scenario_kind(settings, original)
@@ -495,7 +510,7 @@ def render_sources(key, settings, items, sources, label):
     )
 
 
-def scenario_header(settings, key, controls=""):
+def scenario_header(settings, key):
     creating = key == "new"
     action = "scenario_create" if creating else "scenario_save"
     value = "" if creating or (USER_SCENARIO.fullmatch(key) and not profile(settings, key).get("name")) else scenario_name(settings, key)
@@ -506,19 +521,12 @@ def scenario_header(settings, key, controls=""):
     actions = ('<div class="scenario-actions">'
                f'<button type="button" data-scenario-dismiss>{text("Отмена")}</button>'
                f'<button type="submit">{text("Сохранить")}</button></div>')
-    content = (name + controls + actions if creating else
-               '<div class="scenario-toolbar scenario-name-toolbar">' + name + actions + '</div>')
+    content = '<div class="scenario-toolbar scenario-name-toolbar">' + name + actions + '</div>'
     return (
         '<form method="post" id="scenario-settings-form" class="panel">'
         + field("action", action) + field("scenario", key) + content
         + '<p id="scenario-save-message" role="alert" hidden></p></form>'
     )
-
-
-def render_new(settings, label):
-    choices = [(route, label(route)) for route in fallback_routes()]
-    route = select("fallback", choices, default_fallback(settings, "custom"), label=text("Маршрут по умолчанию"))
-    return scenario_header(settings, "new", f'<label class="scenario-new-route">{text("Маршрут по умолчанию")}{route}</label>')
 
 
 def render_editor(key, settings, items, sources, label):
@@ -562,9 +570,7 @@ def render(params=None, *, embedded=False):
 
     edit = (params or {}).get("edit", [""])[0]
     valid_edit = edit == "new" or edit in dict(SCENARIOS) or edit in settings.get("scenario_profiles", {})
-    if embedded and edit == "new":
-        content = render_new(settings, label)
-    elif embedded and valid_edit:
+    if embedded and valid_edit:
         content = render_editor(edit, settings, items, sources, label)
     elif embedded:
         content = f'<p role="alert">{text("Сценарий не найден.")}</p>'

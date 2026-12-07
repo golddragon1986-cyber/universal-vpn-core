@@ -18,6 +18,7 @@ ACTION_NAMES = {'routing_save', 'dns_save', 'scenario_save', 'scenario_create', 
                 'scenario_dns_save', 'scenario_dns_reset',
                 'domain_dns', 'filter_save', 'clear_auto_domains',
                 'add', 'enable', 'disable', 'delete', 'route_apply', 'client_apply'}
+NEW_SCENARIO_SCOPES = {'service_save': 'owner_scenario', 'scenario_geodata_add': 'scenario', 'scenario_dns_save': 'scenario'}
 
 
 def staged_action(action):
@@ -168,12 +169,23 @@ def status():
                 'sections': list(manifest['files']) + (['routes'] if manifest.get('routes') else []) + (['clients'] if manifest.get('clients') else [])}
 
 
+def stage_scenario_creation(action, data):
+    from routing_panel import read_settings
+    from scenario_panel import create_profile
+
+    fields = data if action == 'scenario_create' else {
+        field: data['new_scenario_' + field] for field in ('name', 'fallback') if 'new_scenario_' + field in data
+    }
+    return create_profile(fields, read_settings())
+
+
 def stage(raw, execute, *, scenario=False):
-    from urllib.parse import parse_qs
+    from urllib.parse import parse_qs, urlencode
     data = parse_qs(raw); action = data.get('action', [''])[0]
     if not staged_action(action) and not (scenario and action == 'quick_scenario'): raise ValueError('Это действие применяется отдельно')
     with LOCK:
         manifest = load()
+        created_scenario = None
         if manifest.get('applying_job'):raise ValueError('Дождитесь завершения применения конфигурации')
         if action == 'client_apply':
             import client_panel,router_routes,re
@@ -219,7 +231,18 @@ def stage(raw, execute, *, scenario=False):
             manifest['writing'] = True
             token = VIEW.set(manifest)
             protected = provider_refs(state_path(ROOT/'rules/service-routes.json'))
-            try: message = execute({'path': '/action', 'body': raw})
+            try:
+                scope = NEW_SCENARIO_SCOPES.get(action)
+                if action == 'scenario_create' or (scope and data.get(scope) == ['new']):
+                    created_scenario = stage_scenario_creation(action, data)
+                if action == 'scenario_create':
+                    from scenario_panel import SCENARIO_CREATED
+                    message = SCENARIO_CREATED
+                else:
+                    if created_scenario:
+                        data[scope] = [created_scenario]
+                        raw = urlencode(data, doseq=True)
+                    message = execute({'path': '/action', 'body': raw})
             except Exception:
                 VIEW.reset(token)
                 clean_providers(manifest.get('obsolete_providers',[]),protected)
@@ -232,7 +255,10 @@ def stage(raw, execute, *, scenario=False):
                 clean_providers(created,names)
                 manifest['created_providers'] = sorted(created & names)
         save(manifest)
-        return {'ok': True, 'message': message, **status()}
+        result = {'ok': True, 'message': message, **status()}
+        if created_scenario:
+            result['created_scenario'] = created_scenario
+        return result
 
 
 def discard():

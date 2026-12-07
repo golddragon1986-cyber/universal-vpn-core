@@ -53,7 +53,6 @@
             url.searchParams.get("tab") !== "scenarios") return;
         opener = link;
         url.searchParams.set("scenario_embed", "1");
-        dialog.classList.toggle("scenario-editor-new", url.searchParams.get("edit") === "new");
         dialog.setAttribute("aria-busy", "true");
         dialog.showModal();
         frame.contentWindow.location.replace(url.href);
@@ -106,7 +105,6 @@
         if (message?.type === "scenario-editor-saved") {
             saved = true;
             window.configurationDraft.updateStatus(message.status);
-            if (message.action === "scenario_create") dialog.close();
         }
     });
     dialog.addEventListener("close", () => {
