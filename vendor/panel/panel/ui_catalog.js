@@ -1777,6 +1777,8 @@ window.uiCatalog = {
   "Некорректная операция планировщика.": "Invalid scheduler operation.",
   "Не удалось прочитать расписание.": "Could not read the schedule.",
   "Не удалось сохранить задачу.": "Could not save the task.",
+  "Встроенную задачу проверки VPN нельзя удалить.": "The built-in VPN check task cannot be deleted.",
+  "Название, состав и условия встроенной задачи проверки VPN фиксированы.": "The built-in VPN check task has a fixed name, connection scope, and workflow.",
   "Шаблоны": "Templates",
   "Проверка соединения": "Connection check",
   "Выберите канал": "Select a channel",

@@ -18,6 +18,7 @@ from panel_events import CHANGES
 
 FILE = Path('/etc/mihomo/rules/scheduler-tasks.json')
 VPN_HEALTH_TASK_ID = 'vpn-health'
+VPN_HEALTH_TASK_NAME = 'Проверка активных соединений VPN'
 OPERATORS = {'eq': eq, 'ne': ne, 'lt': lt, 'le': le, 'gt': gt, 'ge': ge}
 PUBLISHED_OUTPUTS = {'success': 'boolean', 'time_ms': 'integer'}
 TEMPLATES = {
@@ -181,6 +182,19 @@ def run(task, execute, published=None):
     return trace
 
 
+def vpn_health_step(inputs):
+    return {'id': 'check', 'template': 'check', 'conditions': [], 'next': '',
+            'inputs': {**inputs, 'channels': [], 'subscriptions': [],
+                       'all_connections': True, 'connection_status': 'active'}}
+
+
+def fixed_vpn_health(task, default_step=None):
+    step = next((step for step in task['steps'] if step['template'] == 'check'), default_step)
+    if step is not None:
+        return {**task, 'name': VPN_HEALTH_TASK_NAME, 'steps': [vpn_health_step(step['inputs'])]}
+    return None
+
+
 class Scheduler:
     def __init__(self):
         self.lock = Lock()
@@ -190,12 +204,13 @@ class Scheduler:
         self.latest = {}
         self.published = {}
         self.running = None
+        self.vpn_health_defaults = None
 
     def _load(self):
         try:
             data = json.loads(FILE.read_bytes())
         except FileNotFoundError:
-            return {}, False
+            data = {}
         if not isinstance(data, dict):
             raise ValueError('Некорректное расписание.')
         initialized = data.get('version') == 1
@@ -203,6 +218,12 @@ class Scheduler:
         if not isinstance(data, dict):
             raise ValueError('Некорректное расписание.')
         tasks = {key: {**validate(task), 'revision': task.get('revision', 0)} for key, task in data.items()}
+        if self.vpn_health_defaults is not None:
+            saved = tasks.get(VPN_HEALTH_TASK_ID)
+            defaults = self.vpn_health_defaults
+            fixed = fixed_vpn_health(saved, defaults['steps'][0]) if saved is not None else defaults
+            tasks[VPN_HEALTH_TASK_ID] = fixed
+            initialized = initialized and saved == fixed
         return tasks, initialized
 
     def read(self):
@@ -213,20 +234,17 @@ class Scheduler:
 
     def initialize_vpn_health(self, address):
         with self.lock:
+            self.vpn_health_defaults = {**validate({
+                'name': VPN_HEALTH_TASK_NAME,
+                'enabled': True,
+                'interval': 120,
+                'steps': [vpn_health_step({'address': address, 'timeout_seconds': 5,
+                                           'retries': 0, 'max_parallel': DEFAULT_PARALLEL})],
+            }), 'revision': 1}
             tasks, initialized = self._load()
             if not initialized:
-                tasks.setdefault(VPN_HEALTH_TASK_ID, {**validate({
-                    'name': 'Проверка активных соединений VPN',
-                    'enabled': True,
-                    'interval': 120,
-                    'steps': [{
-                        'id': 'check', 'template': 'check',
-                        'inputs': {'address': address, 'all_connections': True, 'connection_status': 'active',
-                                   'timeout_seconds': 5, 'retries': 0, 'max_parallel': DEFAULT_PARALLEL},
-                    }],
-                }), 'revision': 1})
                 self._write(tasks)
-            if tasks.get(VPN_HEALTH_TASK_ID, {}).get('enabled'):
+            if tasks[VPN_HEALTH_TASK_ID]['enabled']:
                 self.manual.add(VPN_HEALTH_TASK_ID)
 
     def vpn_health(self):
@@ -241,10 +259,14 @@ class Scheduler:
             tasks = self.read()
             if key is not None and (not isinstance(key, str) or key not in tasks):
                 raise ValueError('Задача не найдена.')
+            if action == 'delete' and key == VPN_HEALTH_TASK_ID:
+                raise ValueError('Встроенную задачу проверки VPN нельзя удалить.')
             if key and action in {'save', 'delete', 'set_enabled'} and request.get('revision') != tasks[key]['revision']:
                 raise ValueError('Задача уже изменена. Откройте её заново.')
             if action == 'save':
                 task = validate(request.get('task'))
+                if key == VPN_HEALTH_TASK_ID and task != fixed_vpn_health(task):
+                    raise ValueError('Название, состав и условия встроенной задачи проверки VPN фиксированы.')
                 task['revision'] = tasks[key]['revision'] + 1 if key else 1
                 key = key or uuid4().hex
                 tasks[key] = task
@@ -272,8 +294,6 @@ class Scheduler:
             else:
                 raise ValueError('Некорректная операция планировщика.')
         self.wake.set()
-        if action == 'delete' and key == VPN_HEALTH_TASK_ID:
-            CHANGES.publish('vpn')
         return key
 
     def snapshot(self):
@@ -389,6 +409,7 @@ def render(channels):
               for sid, sub in subscriptions.items()]
     connection_names = sorted(connections, key=lambda name: (name != DIRECT_CONNECTION, name.casefold()))
     data = json.dumps({'templates': TEMPLATES, 'published_outputs': PUBLISHED_OUTPUTS,
+                       'vpn_health_task_id': VPN_HEALTH_TASK_ID,
                        'channels': [(name, name) for name in sorted(set(channels))],
                        'connections': [(name, name) for name in connection_names],
                        'subscription_groups': sorted(groups, key=lambda item: item[1].casefold()),

@@ -45,12 +45,48 @@ class SchedulerTaskTest(unittest.TestCase):
                 scheduler.published[VPN_HEALTH_TASK_ID] = {'DIRECT': {'time_ms': 20}, 'vpn-a': {'time_ms': -1}}
                 self.assertEqual(scheduler.vpn_health(), {'DIRECT': 20, 'vpn-a': -1})
 
-                scheduler.change({'action': 'delete', 'id': VPN_HEALTH_TASK_ID, 'revision': task['revision']})
-                self.assertEqual(scheduler.vpn_health(), {})
+                with self.assertRaisesRegex(ValueError, 'нельзя удалить'):
+                    scheduler.change({'action': 'delete', 'id': VPN_HEALTH_TASK_ID, 'revision': task['revision']})
+                self.assertEqual(scheduler.vpn_health(), {'DIRECT': 20, 'vpn-a': -1})
+
+                file.write_text(json.dumps({'version': 1, 'tasks': {'existing': example()}}), encoding='utf-8')
+                self.assertIn(VPN_HEALTH_TASK_ID, scheduler.read())
                 restarted = Scheduler()
                 restarted.initialize_vpn_health('https://example.net/')
-                self.assertEqual(set(restarted.read()), {'existing'})
-                self.assertEqual(restarted.snapshot()['manual'], [])
+                self.assertEqual(set(restarted.read()), {'existing', VPN_HEALTH_TASK_ID})
+
+    def test_only_allows_check_parameters_and_schedule_edits_to_vpn_monitor(self):
+        scheduler = Scheduler()
+        with tempfile.TemporaryDirectory() as directory:
+            file = Path(directory) / 'tasks.json'
+            with patch('scheduler.FILE', file), patch('scheduler.write', Path.write_bytes):
+                scheduler.initialize_vpn_health('https://example.net/')
+                original = scheduler.read()[VPN_HEALTH_TASK_ID]
+                check = original['steps'][0]
+                cases = [
+                    {'name': 'Different name'},
+                    {'steps': [example()['steps'][1]]},
+                    {'steps': [check, example()['steps'][1]]},
+                    {'steps': [{**check, 'inputs': {**check['inputs'], 'connection_status': 'inactive'}}]},
+                    {'steps': [{**check, 'inputs': {**check['inputs'], 'all_connections': False,
+                                                   'channels': ['vpn-a']}}]},
+                    {'steps': [{**check, 'conditions': [{'output': 'success', 'op': 'eq', 'value': True}]}]},
+                ]
+                request = {'action': 'save', 'id': VPN_HEALTH_TASK_ID, 'revision': original['revision']}
+                for change in cases:
+                    with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'фиксированы'):
+                        scheduler.change({**request, 'task': {**original, **change}})
+
+                tuned = deepcopy(original)
+                tuned.update(interval=45, enabled=False)
+                tuned['steps'][0]['inputs'].update(address='https://example.org/', timeout_seconds=2,
+                                                  retries=2, max_parallel=1)
+                scheduler.change({**request, 'task': tuned})
+                self.assertEqual(scheduler.read()[VPN_HEALTH_TASK_ID], {**tuned, 'revision': 2})
+
+                legacy = {**tuned, 'name': 'Legacy name', 'steps': [example()['steps'][1], *tuned['steps']]}
+                file.write_text(json.dumps({'version': 1, 'tasks': {VPN_HEALTH_TASK_ID: legacy}}), encoding='utf-8')
+                self.assertEqual(scheduler.read()[VPN_HEALTH_TASK_ID], tuned)
 
     def test_preserves_saved_single_check_and_validates_group_inputs(self):
         task = example()

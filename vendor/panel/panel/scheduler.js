@@ -6,6 +6,7 @@
     const editorTitle = document.getElementById('scheduler-editor-title');
     const editorAlert = document.getElementById('scheduler-editor-error');
     const addTask = document.getElementById('scheduler-add');
+    const addStep = document.getElementById('scheduler-add-step');
     const editButtons = new Map();
     const list = document.getElementById('scheduler-list');
     const steps = document.getElementById('scheduler-steps');
@@ -264,17 +265,20 @@
 
     function showEditor(id) {
         taskId = id;
+        const fixed = id === data.vpn_health_task_id;
         draft = id ? structuredClone(snapshot.tasks[id])
             : {name: '', interval: 60, enabled: false, steps: [{...emptyStep('check'), id: 's1'}]};
         editor.elements.name.value = draft.name;
+        editor.elements.name.readOnly = fixed;
         editor.elements.interval.value = draft.interval;
         editor.elements.enabled.checked = draft.enabled;
+        addStep.hidden = fixed;
         editorTitle.textContent = translate(id ? 'Редактировать задачу' : 'Создать задачу');
         editorAlert.textContent = '';
         renderSteps();
         dialog.showModal();
         dialog.scrollTop = 0;
-        editor.elements.name.focus();
+        (fixed ? editor.elements.interval : editor.elements.name).focus();
     }
 
     function stepLabel(step, index) {
@@ -342,6 +346,7 @@
     }
 
     function renderSteps() {
+        const fixed = taskId === data.vpn_health_task_id;
         closePicker();
         steps.replaceChildren();
         for (const [index, step] of draft.steps.entries()) {
@@ -357,30 +362,45 @@
                 renderSteps();
             });
             drop.disabled = draft.steps.length === 1;
-            head.append(element('strong', stepLabel(step, index)), drop);
+            head.append(element('strong', stepLabel(step, index)));
+            if (!fixed) head.append(drop);
             const fields = element('div', '', 'scheduler-fields');
             fields.classList.toggle('scheduler-check-fields', step.template === 'check');
             const pickers = element('div', '', 'scheduler-fields scheduler-pickers');
-            fields.append(label('Шаблон', select(Object.entries(data.templates).map(([id, value]) => [id, translate(value.name)]), step.template, id => {
+            const template = select(Object.entries(data.templates).map(([id, value]) => [id, translate(value.name)]), step.template, id => {
                 Object.assign(step, {...emptyStep(id), id: step.id, next: step.next});
                 renderSteps();
-            })));
+            });
+            template.disabled = fixed;
+            fields.append(label('Шаблон', template));
             for (const [name, param] of Object.entries(spec.inputs)) {
                 if (param.type === 'choices' || param.type === 'boolean') continue;
                 const onChange = value => { step.inputs[name] = value; };
                 const group = name === 'connection_status' ? pickers : fields;
-                const control = label(param.label, field(param, step.inputs[name], onChange));
+                const input = field(param, step.inputs[name], onChange);
+                input.disabled = fixed && name === 'connection_status';
+                const control = label(param.label, input);
                 if (name === 'address') control.classList.add('scheduler-check-address');
                 group.append(control);
             }
             card.append(head, fields);
             if (step.template === 'check') {
-                pickers.prepend(connectionTree(step.inputs, index));
+                if (fixed) {
+                    const scope = element('input');
+                    scope.type = 'text';
+                    scope.value = translate('Все соединения');
+                    scope.readOnly = true;
+                    pickers.prepend(label('Соединения и подписки', scope));
+                } else {
+                    pickers.prepend(connectionTree(step.inputs, index));
+                }
                 card.append(pickers);
             }
             for (const condition of step.conditions) card.append(renderCondition(step, condition, spec));
-            card.append(label('Иначе', destination(step, step.next, value => { step.next = value; })));
-            card.append(button('Добавить условие', () => {
+            const otherwise = destination(step, step.next, value => { step.next = value; });
+            otherwise.disabled = fixed;
+            card.append(label('Иначе', otherwise));
+            if (!fixed) card.append(button('Добавить условие', () => {
                 const output = Object.keys(spec.outputs)[0];
                 step.conditions.push({output, op: 'eq', value: spec.outputs[output] === 'boolean' ? true : 0, next: ''});
                 renderSteps();
@@ -445,7 +465,8 @@
                 () => request({action: 'set_enabled', id, revision: task.revision, enabled: !task.enabled}));
             const edit = button('Редактировать', () => showEditor(id));
             editButtons.set(id, edit);
-            actions.append(toggle, edit, run, remove);
+            actions.append(toggle, edit, run);
+            if (id !== data.vpn_health_task_id) actions.append(remove);
             row.append(actions);
             const last = snapshot.latest[id];
             if (last) row.append(renderTrace(last));
@@ -524,7 +545,7 @@
             closePicker(true);
         }
     });
-    document.getElementById('scheduler-add-step').addEventListener('click', () => {
+    addStep.addEventListener('click', () => {
         let index = 1;
         while (draft.steps.some(item => item.id === `s${index}`)) index++;
         const step = {...emptyStep('check'), id: `s${index}`};
