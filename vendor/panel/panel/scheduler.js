@@ -551,7 +551,11 @@
                     updateHeading();
                     if (step.template === 'subscription_state') {
                         for (const option of steps.querySelectorAll('.scheduler-destination option')) {
-                            if (option.value === step.id) option.textContent = title.data;
+                            if (option.value !== step.id) continue;
+                            const destination = option.closest('select');
+                            const selected = destination.value;
+                            option.replaceWith(new Option(title.data, option.value));
+                            destination.value = selected;
                         }
                     }
                 };
