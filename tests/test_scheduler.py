@@ -26,6 +26,36 @@ def example():
 
 
 class SchedulerTaskTest(unittest.TestCase):
+    def test_subscription_conditions_can_enable_and_disable_selected_subscriptions(self):
+        task = validate({'name': 'Renew subscription', 'enabled': False, 'interval': 120,
+                         'steps': [
+                             {'id': 'status', 'template': 'subscription_status',
+                              'inputs': {'subscription': 'primary'}, 'conditions': [
+                                  {'output': 'remaining_bytes', 'op': 'lt', 'value': 1024, 'next': 'enable'},
+                                  {'output': 'remaining_seconds', 'op': 'le', 'value': 600, 'next': 'enable'}]},
+                             {'id': 'enable', 'template': 'subscription_state',
+                              'inputs': {'subscription': 'reserve', 'enabled': True}, 'conditions': [
+                                  {'output': 'success', 'op': 'eq', 'value': True, 'next': 'disable'}]},
+                             {'id': 'disable', 'template': 'subscription_state',
+                              'inputs': {'subscription': 'primary', 'enabled': False}},
+                         ]})
+        queue = Mock()
+
+        def execute(template, inputs):
+            return execute_template(template, inputs, queue, None)
+
+        with patch('subscription_tasks.status', return_value={'remaining_bytes': 2000, 'remaining_seconds': 500}), \
+                patch('subscription_tasks.set_state', return_value={'success': True}) as change:
+            self.assertEqual([result['step'] for result in run(task, execute)], ['status', 'enable', 'disable'])
+            self.assertEqual(change.call_args_list, [call(subscription='reserve', enabled=True, queue=queue),
+                                                    call(subscription='primary', enabled=False, queue=queue)])
+        with patch('subscription_tasks.status', side_effect=ValueError('Provider unavailable')), \
+                patch('subscription_tasks.set_state') as change:
+            trace = run(task, execute)
+            self.assertEqual(trace[0]['output'], {'known': False})
+            self.assertEqual(trace[0]['error'], 'Provider unavailable')
+            change.assert_not_called()
+
     def test_subscription_failover_branches_on_ended_and_usable(self):
         switch = {'source_subscription': 'primary', 'target_subscription': 'backup', 'target_route': 'BAL-backup'}
         task = validate({'name': 'Subscription failover', 'enabled': False, 'interval': 120,
@@ -46,7 +76,7 @@ class SchedulerTaskTest(unittest.TestCase):
         with patch('subscription_tasks.status', return_value={'ended': False}) as status, \
                 patch('subscription_tasks.switch') as change:
             self.assertEqual([item['step'] for item in run(task, execute)], ['primary'])
-            status.assert_called_once_with('primary')
+            status.assert_called_once_with('primary', queue=queue)
             change.assert_not_called()
         with patch('subscription_tasks.status', side_effect=[{'ended': True}, {'usable': False}]), \
                 patch('subscription_tasks.switch') as change:

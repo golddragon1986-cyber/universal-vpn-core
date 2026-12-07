@@ -47,51 +47,45 @@ def fixture():
 
 class SubscriptionTasksTests(unittest.TestCase):
     def test_reads_limit_expiry_and_explicit_unlimited_values(self):
-        subscriptions = {
-            'primary': SOURCE,
-            'reserve': RESERVE,
-            'unlimited': {'updated': FRESH, 'usage': {'total': 0, 'expire': 0}},
-            'expiry': {'usage_updated': FRESH, 'usage': {'expire': NOW}},
+        usage = {
+            'primary': SOURCE['usage'],
+            'reserve': RESERVE['usage'],
+            'unlimited': {'total': 0, 'expire': 0},
+            'expiry': {'expire': NOW},
         }
-        with (patch('subscription_tasks.proxy_manager.read', return_value={'subscriptions': subscriptions}),
+        queue = SimpleNamespace(mutation_lock=Lock())
+        with (patch('subscription_tasks.refresh_usage', side_effect=lambda sid, **_: (True, usage[sid])) as query,
               patch('subscription_tasks.time.time', return_value=NOW)):
-            primary = subscription_tasks.status('primary')
+            primary = subscription_tasks.status('primary', queue=queue)
+            query.assert_called_once_with('primary', commit_lock=queue.mutation_lock)
             self.assertEqual(primary, {'known': True, 'limit_reached': True, 'expired': False, 'ended': True,
                                        'usable': False, 'used_bytes': 100, 'limit_bytes': 100,
-                                       'remaining_bytes': 0, 'expires_at': NOW + 60})
-            self.assertEqual(subscription_tasks.status('reserve')['remaining_bytes'], 40)
-            unlimited = subscription_tasks.status('unlimited')
+                                       'remaining_bytes': 0, 'remaining_seconds': 60, 'expires_at': NOW + 60})
+            self.assertEqual(subscription_tasks.status('reserve', queue=queue)['remaining_bytes'], 40)
+            unlimited = subscription_tasks.status('unlimited', queue=queue)
             self.assertTrue(unlimited['usable'])
             self.assertNotIn('remaining_bytes', unlimited)
-            expired = subscription_tasks.status('expiry')
+            self.assertNotIn('remaining_seconds', unlimited)
+            expired = subscription_tasks.status('expiry', queue=queue)
             self.assertTrue(expired['ended'] and expired['expired'])
             self.assertFalse(expired['known'] or expired['usable'])
+            self.assertEqual(expired['remaining_seconds'], 0)
 
-    def test_stale_and_partial_status_cannot_establish_usable_reserve(self):
-        subscriptions = {
-            'stale': {**SOURCE, 'usage_updated': '2024-12-31 23:49 UTC'},
-            'partial': {'usage_updated': FRESH, 'usage': {'total': 80, 'download': 25, 'expire': 0}},
-        }
-        with (patch('subscription_tasks.proxy_manager.read', return_value={'subscriptions': subscriptions}),
-              patch('subscription_tasks.time.time', return_value=NOW)):
-            stale = subscription_tasks.status('stale')
-            self.assertTrue(all(value is False for value in stale.values()))
-            self.assertEqual(subscription_tasks.status('absent'), stale)
-            partial = subscription_tasks.status('partial')
+    def test_status_uses_current_request_and_never_uses_old_quota_on_missing_data(self):
+        queue = SimpleNamespace(mutation_lock=Lock())
+        with patch('subscription_tasks.refresh_usage', side_effect=[
+                (True, None), (True, {'total': 80, 'download': 25, 'expire': 0}), ValueError('Provider error')]):
+            unknown = subscription_tasks.status('primary', queue=queue)
+            self.assertTrue(all(value is False for value in unknown.values()))
+            partial = subscription_tasks.status('primary', queue=queue)
             self.assertFalse(partial['known'] or partial['ended'] or partial['usable'])
             self.assertNotIn('remaining_bytes', partial)
+            with self.assertRaisesRegex(ValueError, 'Provider error'):
+                subscription_tasks.status('primary', queue=queue)
 
-    def test_choices_exclude_mixed_balancers_and_unavailable_servers(self):
-        db, selector, _ = fixture()
-        db['balancers']['BAL-mixed'] = {'name': 'Mixed', 'members': ['sub:reserve'], 'failure': PRIMARY_ROUTE}
-        db['balancers']['BAL-shared'] = {'name': 'Shared', 'members': ['sub:reserve'], 'failure': 'LOADBALANCE'}
-        selector['all'].extend(['BAL-mixed', 'BAL-shared'])
-        self.assertEqual(subscription_tasks.eligible_routes(db, selector), {
-            'primary': [(PRIMARY_ROUTE, '⇄ Primary balancer')],
-            'reserve': [(RESERVE_ROUTE, '⇄ Reserve balancer')],
-        })
-        db['balance_overrides'] = {'Reserve node': False}
-        self.assertNotIn('reserve', subscription_tasks.eligible_routes(db, selector))
+    def test_legacy_switch_ignores_stale_usage_snapshot(self):
+        stale = {**SOURCE, 'usage_updated': '2024-12-31 23:49 UTC'}
+        self.assertFalse(subscription_tasks._subscription_status(stale, NOW)['ended'])
 
     def test_switch_uses_guarded_subscription_route_and_is_idempotent(self):
         db, selector, proxies = fixture()

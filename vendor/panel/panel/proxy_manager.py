@@ -158,22 +158,37 @@ def set_balance(name,on):
   except Exception:pass
   raise
 
-def set_balance_many(names,on=True):
+def set_balance_many(names,on=True,*,subscription=None,verify=None):
  names=list(dict.fromkeys(x for x in names if x))
- if not names: raise ValueError("Не выбраны прокси для включения")
+ if not names and subscription is None: raise ValueError("Не выбраны прокси для включения")
  d=read(); old=json.loads(json.dumps(d)); selected=set(names)
+ if subscription is not None:
+  sub=d.get('subscriptions',{}).get(subscription)
+  if sub is None:raise ValueError("Подписка не найдена.")
+  if on:sub.pop('balance_paused',None)
+  else:sub['balance_paused']=True
  for node in d['nodes']:
   if node['proxy']['name'] in selected: node['balance']=bool(on)
  managed={node['proxy']['name'] for node in d['nodes']}
- overrides=d.setdefault('balance_overrides',{})
+ overrides=d.setdefault('balance_overrides',{}) if names else {}
  for name in names:
   if name in managed: overrides.pop(name,None)
   else: overrides[name]=bool(on)
- try: save(d); sync()
+ def apply(data):
+  if names:
+   save(data)
+   sync()
+  else:
+   put(DB,data)
+ try:
+  apply(d)
+  if verify: verify()
  except Exception:
-  save(old)
-  try: sync()
-  except Exception: pass
+  if names:
+   save(old)
+   try: sync()
+   except Exception: pass
+  else: put(DB,old)
   raise
  return len(names)
 

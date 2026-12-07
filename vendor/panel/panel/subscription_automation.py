@@ -72,6 +72,8 @@ def apply(task, *, before_apply=None, report=None):
             if refresh_due(sub, settings):
                 return subscriptions.refresh(sid,before_apply=before_apply,report=report)
             return "Подписка уже обновлена."
+        if sub.get("balance_paused"):
+            return "Автобалансировка подписки приостановлена."
         if time.time() - task["checked_at"] > 2 * CHECK_INTERVAL or signature(balance_snapshot(db, nodes)) != task["signature"]:
             return "Состав подписки изменился или результаты проверки устарели."
         enabled, disabled = set(task["enable"]), set(task["disable"])
@@ -229,6 +231,8 @@ def watch(queue):
                     if refresh:
                         state["next_refresh"] = now + min(300, settings["refresh"] * 60)
                         task = {"operation": "refresh"}
+                    elif sub.get("balance_paused"):
+                        continue
                     else:
                         try:
                             task = check(pool, settings, nodes, state, db.get("balance_overrides"))

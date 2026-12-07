@@ -4,7 +4,8 @@ import sys
 import copy
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from urllib.parse import urlsplit
 
 source = Path(__file__).resolve().parents[1] / "vendor" / "panel" / "panel"
 sys.path.insert(0, str(source))
@@ -64,6 +65,21 @@ class SubscriptionUserinfoTests(unittest.TestCase):
         ]):
             with self.assertRaisesRegex(ValueError, "публичный HTTPS"):
                 subscriptions.subscription_target("https://example.com/")
+
+    def test_usage_request_reads_metadata_without_downloading_body(self):
+        response = Mock(status=200)
+        response.getheader.side_effect = {"Location": None, "Subscription-Userinfo": "total=100"}.get
+        connection = Mock()
+        connection.getresponse.return_value = response
+        with patch.object(subscriptions, "subscription_target", return_value=(urlsplit("https://example.com"), 443, [])), \
+                patch.object(subscriptions.http.client, "HTTPSConnection", type("Connection", (), {
+                    "__init__": lambda self, *args, **kwargs: None,
+                    "request": connection.request, "getresponse": connection.getresponse, "close": connection.close,
+                })):
+            self.assertEqual(subscriptions.fetch("https://example.com", "standard", info_only=True),
+                             ("", {"total": 100}))
+        response.read.assert_not_called()
+        connection.close.assert_called_once_with()
 
     def test_info_refresh_updates_only_subscription_metadata(self):
         db = {"nodes": [{"proxy": {"name": "vpn"}}],

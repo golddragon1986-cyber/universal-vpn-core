@@ -43,7 +43,7 @@ def installation_hwid():
     return str(uuid.UUID(HWID.read_text(encoding="ascii").strip()))
 
 
-def fetch(url, profile):
+def fetch(url, profile, *, info_only=False):
     headers = {"User-Agent": "Mihomo-Control/1.0" if profile == "standard" else HAPP_UA}
     if profile == "happ-hwid":
         headers["X-Hwid"] = installation_hwid()
@@ -55,7 +55,8 @@ def fetch(url, profile):
         if origin is not None and endpoint != origin:
             headers.pop("X-Hwid", None)
         origin = endpoint
-        status, location, body, userinfo = fetch_subscription_response(target, port, addresses, headers, context)
+        status, location, body, userinfo = fetch_subscription_response(target, port, addresses, headers, context,
+                                                                     info_only=info_only)
         if status == 200:
             if len(body) > MAX_BYTES:
                 raise ValueError("Ответ подписки превышает 2 МиБ.")
@@ -86,7 +87,7 @@ def subscription_target(url):
     return target, port, addresses
 
 
-def fetch_subscription_response(target, port, addresses, headers, context, *, progress=None,
+def fetch_subscription_response(target, port, addresses, headers, context, *, progress=None, info_only=False,
                                 connect=socket.create_connection):
     class PinnedHTTPS(http.client.HTTPSConnection):
         def connect(self):
@@ -105,7 +106,7 @@ def fetch_subscription_response(target, port, addresses, headers, context, *, pr
         conn.request("GET", path, headers=headers)
         response = conn.getresponse()
         data = b""
-        if response.status == 200:
+        if response.status == 200 and not info_only:
             if progress is None:
                 data = response.read(MAX_BYTES + 1)
             else:
@@ -571,26 +572,33 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
                 f"Сохранено активных или привязанных каналов: {len(referenced)}. Кандидатов ожидают замены: {pending}.")
 
 
-def refresh_info(subscription_id, *, automatic=False, commit_lock=None):
+def refresh_usage(subscription_id, *, automatic=False, commit_lock=None):
     """Update provider usage without touching nodes, routes, or VPN clients."""
     with clients.LOCK:
         sub = manager.read().get("subscriptions", {}).get(subscription_id)
         if sub is None:
             raise ValueError("Подписка не найдена.")
         if automatic and usage_interval(sub) == 0:
-            return "Автообновление данных подписки отключено."
+            return False, None
         url, profile = sub["url"], sub["profile"]
-    _, usage = fetch(url, profile)
+    _, usage = fetch(url, profile, info_only=True)
     with (commit_lock if commit_lock is not None else nullcontext()), clients.LOCK:
         db = manager.read()
         sub = db.get("subscriptions", {}).get(subscription_id)
         if sub is None or (sub["url"], sub["profile"]) != (url, profile):
             raise ValueError("Подписка изменилась во время обновления данных.")
         if automatic and usage_interval(sub) == 0:
-            return "Автообновление данных подписки отключено."
+            return False, None
         sub["usage"] = usage
         sub["usage_updated"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         manager.put(manager.DB, db)
+    return True, usage
+
+
+def refresh_info(subscription_id, *, automatic=False, commit_lock=None):
+    refreshed, usage = refresh_usage(subscription_id, automatic=automatic, commit_lock=commit_lock)
+    if not refreshed:
+        return "Автообновление данных подписки отключено."
     return "Данные подписки обновлены." if usage else "Провайдер не передал лимит и срок действия."
 
 

@@ -8,7 +8,6 @@
     const settings = document.getElementById('scheduler-editor-settings');
     const taskInfo = document.getElementById('scheduler-task-info');
     const addTask = document.getElementById('scheduler-add');
-    const addSubscriptionFailover = document.getElementById('scheduler-add-subscription-failover');
     const addStep = document.getElementById('scheduler-add-step');
     const saveTask = document.getElementById('scheduler-save');
     const closeTask = document.getElementById('scheduler-cancel');
@@ -21,8 +20,11 @@
     const mainRouteLabels = new Map(data.main_routes);
     const scenarioLabels = new Map(data.scenarios);
     const subscriptionLabels = new Map((data.subscription_groups ?? []).map(([id, name]) => [id, name]));
-    const subscriptionRoutes = data.subscription_routes ?? [];
-    const hasSubscriptionFailover = Boolean(data.templates.subscription_status && data.templates.subscription_switch);
+    const choicesByType = {
+        route: data.main_routes,
+        scenario: data.scenarios,
+        subscription: subscriptionLabels,
+    };
     let snapshot = data.snapshot;
     let draft;
     let taskId;
@@ -48,7 +50,7 @@
     }
 
     function label(title, field) {
-        const node = readOnlySteps || field.classList.contains('scheduler-shown-value')
+        const node = readOnlySteps
             ? element('div', translate(title), 'scheduler-view-field')
             : element('label', translate(title));
         node.append(field);
@@ -88,13 +90,19 @@
         select.value = selected;
     }
 
-    function field(spec, value, onInput, choices) {
+    function field(spec, value, onInput) {
         if (spec.type === 'option') {
             return select(Object.entries(spec.options).map(([id, name]) => [id, translate(name)]), value, onInput);
         }
-        if (choices || spec.type === 'route' || spec.type === 'scenario') {
-            const options = choices ?? (spec.type === 'route' ? data.main_routes : data.scenarios);
-            const node = select([['', translate('Выберите значение')], ...options], value, onInput);
+        const choices = choicesByType[spec.type];
+        if (choices || spec.type === 'boolean') {
+            const options = spec.type === 'boolean'
+                ? Object.entries(spec.options).map(([id, name]) => [id, translate(name)])
+                : choices;
+            const onChange = spec.type === 'boolean'
+                ? selected => onInput(selected === '' ? '' : selected === 'true')
+                : onInput;
+            const node = select([['', translate('Выберите значение')], ...options], value, onChange);
             if (readOnlySteps) return node;
             if (spec.type === 'scenario') groupScenarioOptions(node, snapshot.scenario_pairs ?? []);
             node.required = true;
@@ -331,73 +339,17 @@
         return {id: '', template, inputs, conditions: [], next: ''};
     }
 
-    function subscriptionFailoverDraft() {
-        const source = {...emptyStep('subscription_status'), id: 'source-status'};
-        const reserve = {...emptyStep('subscription_status'), id: 'reserve-status'};
-        const transition = {...emptyStep('subscription_switch'), id: 'switch-subscription'};
-        source.conditions.push({output: 'ended', op: 'eq', value: true, next: reserve.id});
-        reserve.conditions.push({output: 'usable', op: 'eq', value: true, next: transition.id});
-        return {name: translate('Смена подписки по окончании'), interval: 60, enabled: false, steps: [source, reserve, transition]};
-    }
-
-    function subscriptionFailoverSteps() {
-        const source = draft.steps.find(step => step.id === 'source-status' && step.template === 'subscription_status');
-        const reserve = draft.steps.find(step => step.id === 'reserve-status' && step.template === 'subscription_status');
-        const transition = draft.steps.find(step => step.id === 'switch-subscription' && step.template === 'subscription_switch');
-        if (source && reserve && transition &&
-            source.inputs.subscription === transition.inputs.source_subscription &&
-            reserve.inputs.subscription === transition.inputs.target_subscription) {
-            return {source, reserve, transition};
-        }
-    }
-
-    function targetSubscriptionRoutes(subscription) {
-        return subscriptionRoutes.filter(([, , owner]) => owner === subscription);
-    }
-
-    function selectSubscriptionField(step, name, spec, onInput, pair) {
-        const isSource = step === pair?.source;
-        const isReserve = step === pair?.reserve;
-        const isSwitch = step.template === 'subscription_switch';
-        const value = step.inputs[name];
-        if (spec.type === 'subscription_route') {
-            const options = targetSubscriptionRoutes(step.inputs.target_subscription);
-            if (value && !options.some(([id]) => id === value) && mainRouteLabels.has(value)) {
-                options.push([value, mainRouteLabels.get(value)]);
-            }
-            return field(spec, value, onInput, options);
-        }
-        if (step === pair?.transition) return shownValue(subscriptionLabels.get(value) ?? value);
-        const excluded = isSource ? pair.reserve.inputs.subscription
-            : isReserve ? pair.source.inputs.subscription
-            : isSwitch ? step.inputs[name === 'source_subscription' ? 'target_subscription' : 'source_subscription']
-            : null;
-        const options = [...subscriptionLabels].filter(([id]) => id !== excluded || id === value);
-        return field(spec, value, selected => {
-            onInput(selected);
-            if (isSource) pair.transition.inputs.source_subscription = selected;
-            if (isReserve) pair.transition.inputs.target_subscription = selected;
-            const transition = isReserve ? pair.transition : isSwitch && name === 'target_subscription' ? step : null;
-            if (transition && !targetSubscriptionRoutes(selected).some(([id]) => id === transition.inputs.target_route)) {
-                transition.inputs.target_route = '';
-            }
-            if (isSource || isReserve || isSwitch) renderSteps(step.id, name);
-        }, options);
-    }
-
     function isFailoverTask(id) {
         return snapshot.scenario_pairs?.some(pair => pair.task_id === id) ?? false;
     }
 
-    function showEditor(id, scenario = null, requestedView = false, subscriptionFailover = false) {
+    function showEditor(id, scenario = null, requestedView = false) {
         viewOnly = requestedView;
         readOnlySteps = viewOnly || isFailoverTask(id);
         taskId = id;
         const fixed = id === data.vpn_health_task_id;
         if (id) {
             draft = structuredClone(snapshot.tasks[id]);
-        } else if (subscriptionFailover) {
-            draft = subscriptionFailoverDraft();
         } else {
             const first = {...emptyStep(scenario ? 'scenario' : 'check'), id: 's1'};
             draft = {name: '', interval: 60, enabled: false, steps: [first]};
@@ -426,9 +378,6 @@
         editorAlert.textContent = '';
         steps.replaceChildren();
         renderSteps(draft.steps[0].id);
-        if (subscriptionFailover) {
-            for (const card of steps.children) card.open = true;
-        }
         dialog.showModal();
         dialog.scrollTop = 0;
         (viewOnly ? editorTitle : fixed ? editor.elements.interval : editor.elements.name).focus();
@@ -454,6 +403,7 @@
             return (scenarioLabels.get(step.inputs.scenario) ?? step.inputs.scenario)
                 + ' · ' + (mainRouteLabels.get(step.inputs.route) ?? step.inputs.route?.replace(/^CHANNEL-/, ''));
         case 'subscription_status':
+        case 'subscription_state':
             return subscriptionLabels.get(step.inputs.subscription) ?? step.inputs.subscription;
         case 'subscription_switch': {
             const source = subscriptionLabels.get(step.inputs.source_subscription) ?? step.inputs.source_subscription;
@@ -553,10 +503,8 @@
         return label('Соединения, подписки и балансировщики', shownValue(targets.join(' · ')));
     }
 
-    function renderSteps(openStep, focusInput) {
+    function renderSteps(openStep) {
         const fixed = taskId === data.vpn_health_task_id;
-        const subscriptionPair = subscriptionFailoverSteps();
-        let focused;
         closePicker();
         const expanded = new Set(Array.from(steps.querySelectorAll('.scheduler-step[open]'),
             card => card.dataset.stepId));
@@ -578,7 +526,8 @@
             const fields = element('div', '', 'scheduler-fields');
             fields.classList.toggle('scheduler-check-fields', step.template === 'check');
             const pickers = element('div', '', 'scheduler-fields scheduler-pickers');
-            const templates = Object.entries(data.templates).filter(([id, value]) => !value.managed || id === step.template);
+            const templates = Object.entries(data.templates)
+                .filter(([id, value]) => !(value.managed || value.legacy) || id === step.template);
             const template = select(templates.map(([id, value]) => [id, translate(value.name)]), step.template, id => {
                 Object.assign(step, {...emptyStep(id), id: step.id, next: step.next});
                 renderSteps();
@@ -586,29 +535,16 @@
             if (!readOnlySteps) template.disabled = fixed;
             fields.append(label('Шаблон', template));
             for (const [name, param] of Object.entries(spec.inputs)) {
-                if (param.type === 'choices' || param.type === 'boolean') continue;
+                if (param.type === 'choices' || name === 'all_connections') continue;
                 const onChange = value => {
                     step.inputs[name] = value;
                     updateParameter();
                 };
                 const group = name === 'connection_status' ? pickers : fields;
-                const isSubscription = param.type === 'subscription' || param.type === 'subscription_route';
-                const input = isSubscription
-                    ? selectSubscriptionField(step, name, param, onChange, subscriptionPair)
-                    : field(param, step.inputs[name], onChange);
+                const input = field(param, step.inputs[name], onChange);
                 if (!readOnlySteps) input.disabled = fixed && name === 'connection_status';
-                const title = step === subscriptionPair?.source && name === 'subscription' ? 'Основная подписка'
-                    : step === subscriptionPair?.reserve && name === 'subscription' ? 'Резервная подписка' : param.label;
-                const control = label(title, input);
-                if (step.id === openStep && name === focusInput) focused = input;
+                const control = label(param.label, input);
                 if (name === 'address') control.classList.add('scheduler-check-address');
-                if (param.type === 'subscription_route' && step.inputs.target_subscription &&
-                    !targetSubscriptionRoutes(step.inputs.target_subscription).length) {
-                    const hint = element('span', translate('Создайте балансировщик для резервной подписки.'), 'hint');
-                    hint.id = `scheduler-subscription-route-hint-${index}`;
-                    input.setAttribute('aria-describedby', hint.id);
-                    control.append(hint);
-                }
                 group.append(control);
             }
             card.append(head, fields);
@@ -650,7 +586,6 @@
             }
             steps.append(card);
         }
-        focused?.focus({preventScroll: true});
     }
 
     function renderTrace(last) {
@@ -814,8 +749,6 @@
     }
 
     addTask.addEventListener('click', () => showEditor(null));
-    addSubscriptionFailover.hidden = !hasSubscriptionFailover;
-    addSubscriptionFailover.addEventListener('click', () => showEditor(null, null, false, true));
     function dismissEditor() {
         if (!saving) dialog.close();
     }
@@ -823,13 +756,12 @@
     dialog.addEventListener('close', () => {
         closePicker();
         const url = new URL(location.href);
-        const editorKeys = ['edit', 'create_scenario', 'view_task', 'preset'];
+        const editorKeys = ['edit', 'create_scenario', 'view_task'];
         if (editorKeys.some(key => url.searchParams.has(key))) {
             for (const key of editorKeys) url.searchParams.delete(key);
             history.replaceState(history.state, '', url);
         }
-        const trigger = !taskId && subscriptionFailoverSteps() ? addSubscriptionFailover : addTask;
-        (taskRows.get(taskId)?.edit ?? trigger).focus();
+        (taskRows.get(taskId)?.edit ?? addTask).focus();
         viewOnly = readOnlySteps = false;
     });
     dialog.addEventListener('cancel', event => {
@@ -894,8 +826,6 @@
     } else if (scenario) {
         if (data.scenarios.some(([key]) => key === scenario)) showEditor(null, scenario);
         else alert.textContent = translate('Сценарий не найден.');
-    } else if (params.get('preset') === 'subscription-failover' && hasSubscriptionFailover) {
-        showEditor(null, null, false, true);
     }
     setInterval(async () => {
         if (document.hidden || loading || saving) return;

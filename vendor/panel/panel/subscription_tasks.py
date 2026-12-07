@@ -1,12 +1,12 @@
-"""Use provider usage data to guard switching between subscription routes."""
+"""Subscription usage and routing actions for the scheduler."""
 
 from datetime import datetime, timezone
 import re
 import time
 
 import proxy_manager
-from vpn_balancers import connection_members, fallback_chain, route_labels
-from vpn_subscriptions import DEFAULT_USAGE_INTERVAL, usage_interval
+from vpn_balancers import connection_members, fallback_chain
+from vpn_subscriptions import DEFAULT_USAGE_INTERVAL, refresh_usage, usage_interval
 
 
 _STATUS_FIELDS = ('known', 'limit_reached', 'expired', 'ended', 'usable')
@@ -21,21 +21,26 @@ def _counter(usage, key):
 
 
 def _subscription_status(subscription, now):
-    result = dict.fromkeys(_STATUS_FIELDS, False)
     if not isinstance(subscription, dict):
-        return result
+        return _usage_status(None, now)
     usage = subscription.get('usage')
     updated = subscription.get('usage_updated') or subscription.get('updated')
     if not isinstance(usage, dict) or not isinstance(updated, str):
-        return result
+        return _usage_status(None, now)
     try:
         timestamp = datetime.strptime(updated, '%Y-%m-%d %H:%M UTC').replace(tzinfo=timezone.utc).timestamp()
     except ValueError:
-        return result
+        return _usage_status(None, now)
     interval = usage_interval(subscription) or DEFAULT_USAGE_INTERVAL
     if type(interval) is not int or interval < 1 or not 0 <= now - timestamp < 2 * interval * 60:
-        return result
+        return _usage_status(None, now)
+    return _usage_status(usage, now)
 
+
+def _usage_status(usage, now):
+    result = dict.fromkeys(_STATUS_FIELDS, False)
+    if not isinstance(usage, dict):
+        return result
     upload, download, limit, expiry = (_counter(usage, key) for key in ('upload', 'download', 'total', 'expire'))
     used = upload + download if upload is not None and download is not None else None
     limit_known = limit == 0 or (limit is not None and used is not None)
@@ -50,12 +55,14 @@ def _subscription_status(subscription, now):
     ) if value is not None})
     if limit_known and limit > 0:
         result['remaining_bytes'] = max(limit - used, 0)
+    if expiry:
+        result['remaining_seconds'] = max(expiry - int(now), 0)
     return result
 
 
-def status(subscription_id):
-    subscriptions = proxy_manager.read().get('subscriptions', {})
-    return _subscription_status(subscriptions.get(subscription_id, {}), time.time())
+def status(subscription_id, *, queue):
+    _, usage = refresh_usage(subscription_id, commit_lock=queue.mutation_lock)
+    return _usage_status(usage, time.time())
 
 
 def _channel(name):
@@ -96,19 +103,6 @@ def _enabled_nodes(db, nodes):
     overrides = db.get('balance_overrides', {})
     return {name for name, node in nodes.items() if not node.get('stale')
             and overrides.get(name, node.get('balance', True))}
-
-
-def eligible_routes(db, selector_info):
-    """Return selectable named balancers with at least one enabled subscription server."""
-    nodes = {node['proxy']['name']: node for node in db['nodes']}
-    selectable = set(selector_info.get('all', ()))
-    enabled = {name for name in _enabled_nodes(db, nodes) if _channel(name) in selectable}
-    labels = route_labels(db)
-    options = {}
-    for route, (owner, names) in _balancer_subscriptions(db, nodes).items():
-        if route in selectable and names & enabled:
-            options.setdefault(owner, []).append((route, labels[route]))
-    return {owner: sorted(routes, key=lambda route: route[1].casefold()) for owner, routes in options.items()}
 
 
 def switch(source_subscription, target_subscription, target_route, *, queue):
@@ -161,3 +155,49 @@ def switch(source_subscription, target_subscription, target_route, *, queue):
         if not source['ended'] or not reserve['usable']:
             return False
         return change_main_route(target_route)['success']
+
+
+def set_state(subscription, enabled, *, queue):
+    """Apply the subscription servers' VPN balance state and confirm Mihomo loaded it."""
+    from configuration_draft import applied, status as draft_status
+    from routing_panel import api_json
+    from vpn_clients import LOCK as clients_lock
+
+    with queue.mutation_lock, applied(), clients_lock:
+        db = proxy_manager.read()
+        sub = db.get('subscriptions', {}).get(subscription)
+        if sub is None:
+            raise ValueError('Подписка не найдена.')
+        nodes = {node['proxy']['name']: node for node in db['nodes'] if node.get('subscription') == subscription
+                 and (not enabled or (not node.get('stale') and not node.get('replacement_for')))}
+        if enabled and not nodes:
+            raise ValueError('У подписки нет серверов, которые можно включить.')
+
+        channels = {_channel(name) for name in nodes}
+        overrides = db.get('balance_overrides', {})
+        saved = all(bool(overrides.get(name, node.get('balance', True))) == enabled for name, node in nodes.items())
+
+        def loaded():
+            if not channels:
+                return True
+            try:
+                configured = api_json('/proxies/LOADBALANCE')['all']
+                if not isinstance(configured, list):
+                    raise ValueError('Некорректный состав LOADBALANCE')
+                members = set(configured)
+            except (OSError, KeyError, TypeError, ValueError) as error:
+                raise ValueError('Mihomo не подтвердил состояние серверов подписки.') from error
+            return channels <= members if enabled else not channels & members
+
+        def confirm():
+            if not loaded():
+                raise ValueError('Mihomo не подтвердил состояние серверов подписки.')
+
+        already_applied = saved and loaded()
+        if already_applied and bool(sub.get('balance_paused')) == (not enabled):
+            return {'success': True}
+        if draft_status()['pending']:
+            raise ValueError('Изменение подписки прервано из-за черновика конфигурации.')
+        proxy_manager.set_balance_many([] if already_applied else nodes, enabled, subscription=subscription,
+                                       verify=confirm)
+        return {'success': True}

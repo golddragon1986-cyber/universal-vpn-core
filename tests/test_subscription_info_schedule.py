@@ -65,7 +65,8 @@ class SubscriptionInfoScheduleTests(unittest.TestCase):
         db = {"subscriptions": {"id": metadata}}
         lock = threading.Lock()
 
-        def fetch(_url, _profile):
+        def fetch(_url, _profile, *, info_only):
+            self.assertTrue(info_only)
             self.assertFalse(lock.locked())
             # Another thread must be able to acquire the configuration lock.
             result = []
