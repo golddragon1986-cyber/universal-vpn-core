@@ -23,6 +23,9 @@
         .scheduler-outcomes li > code:last-child { flex: 0 1 auto; text-align: right; }
         .scheduler-actions { display: flex; flex-wrap: wrap; gap: 6px; }
         .scheduler-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); gap: 8px; margin: 10px 0; }
+        .scheduler-check-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: end; }
+        .scheduler-check-fields > label:first-child, .scheduler-check-fields > .scheduler-check-address { grid-column: 1 / -1; }
+        @media (max-width: 520px) { .scheduler-check-fields { grid-template-columns: minmax(0, 1fr); } }
         .scheduler-pickers { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); align-items: start; }
         @media (max-width: 720px) { .scheduler-pickers { grid-template-columns: minmax(0, 1fr); } }
         .scheduler-fields label, .scheduler-step > label { display: grid; gap: 4px; min-width: 0; }

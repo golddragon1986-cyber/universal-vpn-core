@@ -359,6 +359,7 @@
             drop.disabled = draft.steps.length === 1;
             head.append(element('strong', stepLabel(step, index)), drop);
             const fields = element('div', '', 'scheduler-fields');
+            fields.classList.toggle('scheduler-check-fields', step.template === 'check');
             const pickers = element('div', '', 'scheduler-fields scheduler-pickers');
             fields.append(label('Шаблон', select(Object.entries(data.templates).map(([id, value]) => [id, translate(value.name)]), step.template, id => {
                 Object.assign(step, {...emptyStep(id), id: step.id, next: step.next});
@@ -368,7 +369,9 @@
                 if (param.type === 'choices' || param.type === 'boolean') continue;
                 const onChange = value => { step.inputs[name] = value; };
                 const group = name === 'connection_status' ? pickers : fields;
-                group.append(label(param.label, field(param, step.inputs[name], onChange)));
+                const control = label(param.label, field(param, step.inputs[name], onChange));
+                if (name === 'address') control.classList.add('scheduler-check-address');
+                group.append(control);
             }
             card.append(head, fields);
             if (step.template === 'check') {
