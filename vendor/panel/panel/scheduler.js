@@ -13,6 +13,8 @@
     const alert = document.getElementById('scheduler-error');
     const endpoint = '/api/scheduler';
     const balanceLabels = new Map(data.balance_routes);
+    const mainRouteLabels = new Map(data.main_routes);
+    const scenarioLabels = new Map(data.scenarios);
     let snapshot = data.snapshot;
     let draft;
     let taskId;
@@ -322,6 +324,21 @@
         return `${index + 1}. ${translate(data.templates[step.template].name)}`;
     }
 
+    function stepParameter(step) {
+        switch (step.template) {
+        case 'check':
+            try {
+                return new URL(step.inputs.address).hostname;
+            } catch {
+                return '';
+            }
+        case 'channel':
+            return mainRouteLabels.get(step.inputs.route) ?? step.inputs.route;
+        case 'scenario':
+            return scenarioLabels.get(step.inputs.scenario) ?? step.inputs.scenario;
+        }
+    }
+
     function destination(step, value, onChange) {
         const options = [['', translate('Завершить задачу')], ...draft.steps.map((item, index) =>
             [item.id, stepLabel(item, index)]).filter(([id]) => id !== step.id)];
@@ -397,6 +414,13 @@
             card.dataset.stepId = step.id;
             card.open = expanded.has(step.id);
             const head = element('summary', stepLabel(step, index));
+            const parameter = element('span', '', 'scheduler-step-parameter');
+            function updateParameter() {
+                const value = stepParameter(step);
+                parameter.textContent = value ? ' · ' + value : '';
+            }
+            updateParameter();
+            head.append(parameter);
             const drop = button('Удалить шаг', () => {
                 draft.steps = draft.steps.filter(item => item !== step);
                 for (const item of draft.steps) {
@@ -417,7 +441,10 @@
             fields.append(label('Шаблон', template));
             for (const [name, param] of Object.entries(spec.inputs)) {
                 if (param.type === 'choices' || param.type === 'boolean') continue;
-                const onChange = value => { step.inputs[name] = value; };
+                const onChange = value => {
+                    step.inputs[name] = value;
+                    updateParameter();
+                };
                 const group = name === 'connection_status' ? pickers : fields;
                 const input = field(param, step.inputs[name], onChange);
                 input.disabled = fixed && name === 'connection_status';
