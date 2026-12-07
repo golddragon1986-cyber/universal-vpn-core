@@ -70,6 +70,10 @@ class SchedulerTaskTest(unittest.TestCase):
             self.assertEqual([row['step'] for row in run(task, execute)], ['probe', 'reserve'])
             db['nodes'].pop()
             self.assertEqual([row['step'] for row in run(task, execute)], ['probe'])
+            db['nodes'].append({'subscription': 'sub', 'proxy': {'name': 'new-member'}})
+            trace = run(task, execute)
+            self.assertEqual([row['step'] for row in trace], ['probe', 'reserve'])
+            self.assertEqual(set(trace[0]['output']['results']), {'a', 'new-member'})
             db['nodes'].clear()
             result = run(task, execute)[0]['output']
         self.assertEqual((result['success'], result['time_ms'], result['empty_subscriptions_count']), (False, -1, 1))

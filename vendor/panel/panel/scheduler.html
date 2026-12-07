@@ -17,15 +17,20 @@
         .scheduler-outcomes li > code:last-child { flex: 0 1 auto; text-align: right; }
         .scheduler-actions { display: flex; flex-wrap: wrap; gap: 6px; }
         .scheduler-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); gap: 8px; margin: 10px 0; }
-        .scheduler-pickers { align-items: start; }
+        .scheduler-pickers { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); align-items: start; }
+        @media (max-width: 720px) { .scheduler-pickers { grid-template-columns: minmax(0, 1fr); } }
         .scheduler-fields label, .scheduler-step > label { display: grid; gap: 4px; min-width: 0; }
         .scheduler-step > label { margin-block-end: 8px; }
         .scheduler-fields :is(input, select), .scheduler-step > label > select { width: 100%; box-sizing: border-box; }
         .scheduler-picker { min-width: 0; padding: 8px 10px; border: 1px solid var(--ui-border); border-radius: 8px; }
         #scheduler-page summary { cursor: pointer; }
         .scheduler-picker input[type="search"] { margin-top: 8px; }
-        .scheduler-options { max-height: 12rem; overflow: auto; margin-top: 4px; }
+        .scheduler-options { max-height: 16rem; overflow: auto; margin-top: 8px; }
         .scheduler-options label, .scheduler-picker .scheduler-select-all { display: flex; align-items: flex-start; padding: 4px 0; overflow-wrap: anywhere; }
+        .scheduler-subscription > summary { padding-inline-start: 2px; }
+        .scheduler-subscription > summary > label { display: inline-flex; vertical-align: middle; max-width: calc(100% - 1.25em); }
+        .scheduler-subscription-members { margin-inline-start: 8px; padding-inline-start: 12px; border-inline-start: 1px solid var(--ui-border); }
+        .scheduler-subscription-members p { margin: 4px 0 8px; }
         .scheduler-picker input[type="checkbox"] { width: auto; flex: none; }
         .scheduler-condition { margin-bottom: 8px; padding: 8px; border-left: 2px solid var(--ui-border); }
         #scheduler-editor [hidden], #scheduler-editor[hidden] { display: none; }

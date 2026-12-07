@@ -63,66 +63,111 @@
         return node;
     }
 
-    function picker(spec, value, onChange, connectionInputs) {
-        const selected = new Set(value);
-        const choices = new Map(data[spec.source]);
-        for (const id of selected) if (!choices.has(id)) choices.set(id, id);
-        const title = translate(spec.label);
+    function checkbox(name, onChange) {
+        const box = element('input');
+        box.type = 'checkbox';
+        box.addEventListener('change', () => onChange(box.checked));
+        const row = element('label');
+        row.append(box, element('span', name));
+        return {box, row};
+    }
+
+    function connectionTree(inputs) {
+        const selectedChannels = new Set(inputs.channels);
+        const selectedSubscriptions = new Set(inputs.subscriptions);
+        const subscriptions = new Map((data.subscription_groups ?? []).map(([id, name, members]) => [id, {name, members}]));
+        for (const id of selectedSubscriptions) {
+            if (!subscriptions.has(id)) subscriptions.set(id, {name: id, members: []});
+        }
+        const grouped = new Set([...subscriptions.values()].flatMap(({members}) => members));
+        const channels = new Set(data.connections.map(([id]) => id));
+        for (const name of selectedChannels) channels.add(name);
+        const title = translate('Соединения и подписки');
+        const allTitle = translate('Все соединения');
         const panel = element('details', '', 'scheduler-picker');
         const summary = element('summary');
-        const allTitle = translate('Все соединения');
-        const updateSummary = () => {
-            summary.textContent = connectionInputs?.all_connections
-                ? allTitle : title + (selected.size ? ' (' + selected.size + ')' : '');
-        };
-        updateSummary();
-        panel.append(summary);
-        const explicit = element('div');
-        if (connectionInputs) {
-            const all = element('input');
-            all.type = 'checkbox';
-            all.checked = connectionInputs.all_connections;
-            explicit.hidden = all.checked;
-            all.addEventListener('change', () => {
-                connectionInputs.all_connections = all.checked;
-                explicit.hidden = all.checked;
-                updateSummary();
+        const all = checkbox(allTitle, checked => {
+            inputs.all_connections = checked;
+            syncSelection();
+        });
+        all.row.className = 'scheduler-select-all';
+        const options = element('div', '', 'scheduler-options');
+        const channelRows = [];
+        const subscriptionRows = [];
+
+        function channelRow(name, subscription) {
+            const control = checkbox(name, checked => {
+                if (checked) selectedChannels.add(name);
+                else selectedChannels.delete(name);
+                inputs.channels = [...selectedChannels];
+                syncSelection();
             });
-            const option = element('label', '', 'scheduler-select-all');
-            option.append(all, element('span', allTitle));
-            panel.append(option);
+            channelRows.push({...control, name, subscription});
+            return control.row;
         }
-        panel.append(explicit);
-        if (!choices.size) {
-            explicit.append(element('p', translate('Список пуст.'), 'hint'));
-            return panel;
+
+        for (const [id, {name, members}] of subscriptions) {
+            const group = element('details', '', 'scheduler-subscription');
+            const heading = element('summary');
+            const control = checkbox(name, checked => {
+                if (checked) selectedSubscriptions.add(id);
+                else selectedSubscriptions.delete(id);
+                inputs.subscriptions = [...selectedSubscriptions];
+                syncSelection();
+            });
+            heading.append(control.row);
+            group.append(heading);
+            const children = members.map(member => channelRow(member, id));
+            const body = element('div', '', 'scheduler-subscription-members');
+            body.append(...children);
+            if (!children.length) body.append(element('p', translate('Список пуст.'), 'hint'));
+            group.append(body);
+            options.append(group);
+            subscriptionRows.push({id, name, members, group, box: control.box, openBeforeSearch: null});
         }
+        for (const name of channels) {
+            if (!grouped.has(name)) options.append(channelRow(name, null));
+        }
+        if (!options.childElementCount) options.append(element('p', translate('Список пуст.'), 'hint'));
+
+        function syncSelection() {
+            all.box.checked = inputs.all_connections;
+            summary.textContent = all.box.checked ? allTitle : title;
+            for (const {id, box, members} of subscriptionRows) {
+                box.disabled = all.box.checked;
+                box.checked = box.disabled || selectedSubscriptions.has(id);
+                box.indeterminate = !box.checked && members.some(name => selectedChannels.has(name));
+            }
+            for (const {name, subscription, box} of channelRows) {
+                box.disabled = all.box.checked || selectedSubscriptions.has(subscription);
+                box.checked = box.disabled || selectedChannels.has(name);
+            }
+        }
+        syncSelection();
+
         const filter = element('input');
         filter.type = 'search';
         filter.placeholder = translate('Фильтр по названию');
         filter.setAttribute('aria-label', filter.placeholder + ' · ' + title);
-        const options = element('div', '', 'scheduler-options');
-        for (const [id, name] of choices) {
-            const box = element('input');
-            box.type = 'checkbox';
-            box.checked = selected.has(id);
-            box.addEventListener('change', () => {
-                if (box.checked) selected.add(id);
-                else selected.delete(id);
-                onChange([...selected]);
-                updateSummary();
-            });
-            const option = element('label');
-            option.append(box, element('span', name));
-            options.append(option);
-        }
         filter.addEventListener('input', () => {
             const term = filter.value.trim().toLocaleLowerCase();
-            for (const option of options.children) {
-                option.hidden = !option.textContent.toLocaleLowerCase().includes(term);
+            const matches = name => name.toLocaleLowerCase().includes(term);
+            const matchingSubscriptions = new Set(subscriptionRows.filter(item => matches(item.name)).map(item => item.id));
+            for (const item of subscriptionRows) {
+                if (term && item.openBeforeSearch === null) item.openBeforeSearch = item.group.open;
+                const matchMember = item.members.some(matches);
+                item.group.hidden = !matchingSubscriptions.has(item.id) && !matchMember;
+                if (term && matchMember && !matchingSubscriptions.has(item.id)) item.group.open = true;
+                if (!term && item.openBeforeSearch !== null) {
+                    item.group.open = item.openBeforeSearch;
+                    item.openBeforeSearch = null;
+                }
+            }
+            for (const {name, subscription, row} of channelRows) {
+                row.hidden = !matches(name) && !matchingSubscriptions.has(subscription);
             }
         });
-        explicit.append(filter, options);
+        panel.append(summary, all.row, filter, options);
         return panel;
     }
 
@@ -232,17 +277,16 @@
                 renderSteps();
             })));
             for (const [name, param] of Object.entries(spec.inputs)) {
-                if (name === 'all_connections') continue;
+                if (param.type === 'choices' || param.type === 'boolean') continue;
                 const onChange = value => { step.inputs[name] = value; };
-                if (param.type === 'choices') {
-                    pickers.append(picker(param, step.inputs[name], onChange, name === 'channels' ? step.inputs : null));
-                } else {
-                    const group = name === 'connection_status' ? pickers : fields;
-                    group.append(label(param.label, field(param, step.inputs[name], onChange)));
-                }
+                const group = name === 'connection_status' ? pickers : fields;
+                group.append(label(param.label, field(param, step.inputs[name], onChange)));
             }
             card.append(head, fields);
-            if (pickers.childElementCount) card.append(pickers);
+            if (step.template === 'check') {
+                pickers.prepend(connectionTree(step.inputs));
+                card.append(pickers);
+            }
             for (const condition of step.conditions) card.append(renderCondition(step, condition, spec));
             card.append(label('Иначе', destination(step, step.next, value => { step.next = value; })));
             card.append(button('Добавить условие', () => {

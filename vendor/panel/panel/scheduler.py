@@ -21,11 +21,11 @@ TEMPLATES = {
         'name': 'Проверка соединения',
         'inputs': {
             'address': {'type': 'url', 'label': 'Адрес для проверки'},
-            'channels': {'type': 'choices', 'source': 'connections', 'label': 'Соединения', 'default': []},
-            'all_connections': {'type': 'boolean', 'label': 'Все соединения', 'default': False},
+            'channels': {'type': 'choices', 'default': []},
+            'all_connections': {'type': 'boolean', 'default': False},
             'connection_status': {'type': 'option', 'label': 'Состояние соединений',
                                   'options': CONNECTION_STATUSES, 'default': 'all'},
-            'subscriptions': {'type': 'choices', 'source': 'subscriptions', 'label': 'Подписки', 'default': []},
+            'subscriptions': {'type': 'choices', 'default': []},
             'timeout_seconds': {'type': 'integer', 'label': 'Таймаут попытки, с', 'min': 1,
                                 'max': MAX_TIMEOUT_SECONDS, 'default': 5},
             'retries': {'type': 'integer', 'label': 'Повторов после сбоя', 'min': 0, 'default': 4},
@@ -330,12 +330,20 @@ def render(channels):
         scenarios = [(key, scenario_name(settings, key))
                      for key in list_keys(settings, read_services(), *selection(settings))]
     db = read()
-    connections = set(channels) | {node['proxy']['name'] for node in db['nodes']}
-    subscriptions = [(sid, sub.get('name') or sid) for sid, sub in db.get('subscriptions', {}).items()]
+    subscriptions = db.get('subscriptions', {})
+    members = {sid: set() for sid in subscriptions}
+    connections = set(channels)
+    for node in db['nodes']:
+        name, sid = node['proxy']['name'], node.get('subscription')
+        connections.add(name)
+        if sid in members and not node.get('stale'):
+            members[sid].add(name)
+    groups = [(sid, sub.get('name') or sid, sorted(members[sid], key=str.casefold))
+              for sid, sub in subscriptions.items()]
     data = json.dumps({'templates': TEMPLATES, 'published_outputs': PUBLISHED_OUTPUTS,
                        'channels': [(name, name) for name in sorted(set(channels))],
                        'connections': [(name, name) for name in sorted(connections, key=str.casefold)],
-                       'subscriptions': sorted(subscriptions, key=lambda item: item[1].casefold()),
+                       'subscription_groups': sorted(groups, key=lambda item: item[1].casefold()),
                        'scenarios': scenarios, 'snapshot': SCHEDULER.snapshot()}).replace('<', '\\u003c')
     return (asset(Path(__file__).with_suffix('.html'))
             .replace('<!-- SCHEDULER_SCRIPT -->', Path(__file__).with_suffix('.js').read_text(encoding='utf-8'))
