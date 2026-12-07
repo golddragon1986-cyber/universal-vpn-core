@@ -1,6 +1,55 @@
 """Build the quick setup wizard's periodic switching task."""
 
+from typing import NamedTuple
+
 from connection_template import DIRECT_CONNECTION
+
+
+PRIMARY_SCENARIO_STEP = "primary-scenario"
+RESERVE_SCENARIO_STEP = "reserve-scenario"
+FAILOVER_START = "direct-outage"
+RECOVERY_START = "direct-recovery"
+
+
+class ScenarioPair(NamedTuple):
+    primary: str
+    reserve: str
+    enabled: bool
+
+    @property
+    def label(self):
+        from ui_i18n import text
+
+        return text("Автопереключение" if self.enabled else "Автопереключение отключено")
+
+
+def configured_scenario_pair():
+    from scheduler import QUICK_SETUP_FAILOVER_TASK_ID, SCHEDULER
+
+    try:
+        with SCHEDULER.lock:
+            task = SCHEDULER.read().get(QUICK_SETUP_FAILOVER_TASK_ID)
+    except (OSError, ValueError):
+        return None
+    return scenario_pair(task)
+
+
+def scenario_pair(task):
+    if not task:
+        return None
+
+    steps = task["steps"]
+    if steps[0]["template"] != "active_scenario":
+        return None
+    targets = {step["id"]: step["inputs"]["scenario"] for step in steps if step["template"] == "scenario"}
+    primary = targets.get(PRIMARY_SCENARIO_STEP)
+    reserve = targets.get(RESERVE_SCENARIO_STEP)
+    directions = {(condition["value"], condition["next"]) for condition in steps[0]["conditions"]
+                  if condition["output"] == "scenario" and condition["op"] == "eq" and "reference" not in condition}
+    if (primary and reserve and primary != reserve
+            and {(primary, FAILOVER_START), (reserve, RECOVERY_START)} <= directions):
+        return ScenarioPair(primary, reserve, task["enabled"])
+    return None
 
 
 def build_task(settings, routes, options):
@@ -56,17 +105,17 @@ def build_task(settings, routes, options):
         "owner_scenario": primary,
         "steps": [
             step("active", "active_scenario", {},
-                 transition("scenario", primary, "direct-outage"),
-                 transition("scenario", reserve, "direct-recovery")),
-            check("direct-outage", address, DIRECT_CONNECTION, False, "local-control"),
+                 transition("scenario", primary, FAILOVER_START),
+                 transition("scenario", reserve, RECOVERY_START)),
+            check(FAILOVER_START, address, DIRECT_CONNECTION, False, "local-control"),
             check("local-control", control, DIRECT_CONNECTION, True, "reserve-health"),
             check("reserve-health", address, reserve_route, True, "reserve-route"),
-            step("reserve-route", "channel", {"route": reserve_route}, transition("success", True, "reserve-scenario")),
-            step("reserve-scenario", "scenario", {"scenario": reserve}),
-            check("direct-recovery", address, DIRECT_CONNECTION, True, "primary-health"),
+            step("reserve-route", "channel", {"route": reserve_route}, transition("success", True, RESERVE_SCENARIO_STEP)),
+            step(RESERVE_SCENARIO_STEP, "scenario", {"scenario": reserve}),
+            check(RECOVERY_START, address, DIRECT_CONNECTION, True, "primary-health"),
             check("primary-health", address, primary_route, True, "primary-route"),
-            step("primary-route", "channel", {"route": primary_route}, transition("success", True, "primary-scenario")),
-            step("primary-scenario", "scenario", {"scenario": primary}),
+            step("primary-route", "channel", {"route": primary_route}, transition("success", True, PRIMARY_SCENARIO_STEP)),
+            step(PRIMARY_SCENARIO_STEP, "scenario", {"scenario": primary}),
         ],
     })
 

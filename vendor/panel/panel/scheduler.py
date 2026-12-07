@@ -419,9 +419,13 @@ class Scheduler:
         return key
 
     def snapshot(self):
+        from quick_failover import scenario_pair
+
         with self.lock:
             tasks = self.read()
+            pair = scenario_pair(tasks.get(QUICK_SETUP_FAILOVER_TASK_ID))
             return {'tasks': tasks, 'running': self.running, 'manual': sorted(self.manual),
+                    'scenario_pair': pair._asdict() if pair else None,
                     'latest': {key: self.latest[key] for key in tasks if key in self.latest},
                     'published': {key: self.published[key] for key in tasks if key in self.published}}
 

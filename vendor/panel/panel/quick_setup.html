@@ -185,12 +185,7 @@
       <div class="quick-controls quick-route-fields">
         <select id="quick-scenario-select" name="scenario" required>
           <option value="" selected disabled hidden>Выберите сценарий</option>
-          <option value="all">Всё через VPN</option>
-          <option value="blocked">Всё что заблокировано через VPN</option>
-          <option value="outside-ru">Всё кроме России через VPN</option>
-          <option value="whitelist">Работа в Белые списки</option>
-          <option value="custom">Настроить</option>
-          <!--QUICK_USER_SCENARIOS-->
+          <!--QUICK_SCENARIO_OPTIONS-->
         </select>
         <button type="submit" disabled>Выбрать</button>
       </div>
@@ -519,7 +514,8 @@
   const {reserve_scenario, reserve_route, address, control_address, interval, timeout_seconds, retries} = failoverFields;
 
   function pairLabel(scenarioField, routeField) {
-    const scenarioName = scenarioField.selectedOptions[0]?.textContent.trim() || "";
+    const option = scenarioField.selectedOptions[0];
+    const scenarioName = option?.dataset.scenarioName || option?.textContent.trim() || "";
     const routeName = routeField.selectedOptions[0]?.textContent.trim() || "";
     return [scenarioName, routeName].filter(Boolean).join(" · ");
   }

@@ -89,7 +89,7 @@ def render(view="subscriptions", *, dns="", clients=""):
     import vpn_subscriptions
     from html import escape
     from routing_panel import available_main_routes, global_info, main_route_options, read_settings
-    from scenario_panel import SCENARIOS, scenario_name, user_scenarios
+    from scenario_panel import SCENARIOS, configured_scenario_pair, render_scenario_options, scenario_name, user_scenarios
     from ui_i18n import language_button, text
 
     try:
@@ -110,13 +110,14 @@ def render(view="subscriptions", *, dns="", clients=""):
     try:
         scenario = confirmed_scenario()
         settings = read_settings()
-        user_options = "".join(f'<option value="{key}">{escape(scenario_name(settings, key))}</option>'
-                               for _, key in user_scenarios(settings))
+        user_options = [(key, scenario_name(settings, key)) for _, key in user_scenarios(settings)]
     except (OSError, ValueError, RuntimeError):
         scenario = ""
-        user_options = ""
-    reserve_scenarios = "".join(f'<option value="{key}">{escape(text(label))}</option>'
-                                for key, label in SCENARIOS if key != "custom") + user_options
+        user_options = []
+    pair = configured_scenario_pair()
+    presets = [(key, text(label)) for key, label in SCENARIOS if key != "custom"]
+    scenario_options = render_scenario_options([*presets, ("custom", text("Настроить")), *user_options], pair)
+    reserve_scenarios = render_scenario_options([*presets, *user_options], pair)
     template = text(Path(__file__).with_name('quick_setup.html').read_text(encoding='utf-8'))
     vpn_sections = (
         ("subscriptions", "Подписки", vpn_subscriptions.render(wizard=True)),
@@ -136,7 +137,7 @@ def render(view="subscriptions", *, dns="", clients=""):
             .replace('<!--QUICK_MAIN_ROUTES-->', options, 1)
             .replace('<!--QUICK_SAVED_ROUTE-->', escape(saved_route, quote=True), 1)
             .replace('<!--QUICK_CONFIRMED_SCENARIO-->', escape(scenario, quote=True), 1)
-            .replace('<!--QUICK_USER_SCENARIOS-->', user_options, 1)
+            .replace('<!--QUICK_SCENARIO_OPTIONS-->', scenario_options, 1)
             .replace('<!--QUICK_RESERVE_SCENARIOS-->', reserve_scenarios, 1)
             .replace('<!--QUICK_RESERVE_ROUTES-->', reserve_routes, 1)
             .replace('<!--QUICK_DNS_PANEL-->', dns, 1)

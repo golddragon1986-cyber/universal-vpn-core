@@ -1601,6 +1601,8 @@ window.uiCatalog = {
   "Изменения сохраняются в черновик.": "Changes are saved to the draft.",
   "Не удалось сохранить маршрут": "Could not save the route",
   "Автопереключение": "Automatic switching",
+  "Автопереключение отключено": "Automatic switching disabled",
+  "Резервный": "Backup",
   "Изменить сценарий": "Change scenario",
   "Как сработают переходы": "How switching works",
   "Примеры запуска задачи": "Example task runs",

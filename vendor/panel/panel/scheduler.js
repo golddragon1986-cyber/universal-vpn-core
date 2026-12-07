@@ -53,6 +53,21 @@
         return node;
     }
 
+    function groupScenarioOptions(select, pair) {
+        const selected = select.value;
+        const options = [...select.options];
+        const primary = options.find(option => option.value === pair.primary);
+        const reserve = options.find(option => option.value === pair.reserve);
+        if (!primary || !reserve) return;
+        const group = document.createElement('optgroup');
+        group.label = translate(pair.enabled ? 'Автопереключение' : 'Автопереключение отключено');
+        select.insertBefore(group, options.find(option => option === primary || option === reserve));
+        primary.textContent += ' · ' + translate('Основной');
+        reserve.textContent += ' · ' + translate('Резервный');
+        group.append(primary, reserve);
+        select.value = selected;
+    }
+
     function field(spec, value, onInput) {
         if (spec.type === 'option') {
             return select(Object.entries(spec.options).map(([id, name]) => [id, translate(name)]), value, onInput);
@@ -60,6 +75,7 @@
         if (spec.type === 'route' || spec.type === 'scenario') {
             const choices = spec.type === 'route' ? data.main_routes : data.scenarios;
             const node = select([['', translate('Выберите значение')], ...choices], value, onInput);
+            if (spec.type === 'scenario' && snapshot.scenario_pair) groupScenarioOptions(node, snapshot.scenario_pair);
             node.required = true;
             return node;
         }

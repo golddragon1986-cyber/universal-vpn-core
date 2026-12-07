@@ -12,6 +12,8 @@ sys.path.insert(0, str(PANEL))
 import quick_failover
 import scheduler
 import configuration_draft
+import scenario_panel
+from ui_i18n import text
 
 
 PRIMARY = "LOADBALANCE"
@@ -100,6 +102,8 @@ class QuickFailoverTests(unittest.TestCase):
             self.assertEqual(set(tasks), {key, scheduler.VPN_HEALTH_TASK_ID})
             self.assertEqual(tasks[key]["interval"], 60)
             self.assertEqual(tasks[key]["revision"], 2)
+            self.assertEqual(fixture.snapshot()["scenario_pair"],
+                             {"primary": "blocked", "reserve": "whitelist", "enabled": True})
 
             apply.side_effect = None
             apply.return_value = "Применено."
@@ -124,3 +128,41 @@ class QuickFailoverTests(unittest.TestCase):
             change.assert_not_called()
             scheduler.execute_template("channel", {"route": RESERVE}, queue, None)
             change.assert_called_once_with(RESERVE)
+
+    def test_scenario_list_and_picker_share_the_saved_pair_and_keep_scenario_ids(self):
+        task = quick_failover.build_task(SETTINGS, ROUTES, OPTIONS)
+        key = scheduler.QUICK_SETUP_FAILOVER_TASK_ID
+        with patch.object(scheduler.SCHEDULER, "read", return_value={key: task}), \
+                patch.object(scenario_panel, "selection", return_value=("whitelist", "blocked")), \
+                patch("routing_panel.read_settings", return_value=SETTINGS), \
+                patch("service_routes_panel.read_services", return_value=[]):
+            page = scenario_panel.render_list(SETTINGS, [], str)
+            picker = scenario_panel.render_picker()
+
+        self.assertIn(f'href="/?tab=scheduler&amp;edit={key}"', page)
+        grouped = page.split('scope="rowgroup">', 1)[1].split('</tbody>', 1)[0]
+        self.assertLess(grouped.index('edit=blocked'), grouped.index('edit=whitelist'))
+        self.assertIn(text("Основной сценарий"), grouped)
+        self.assertIn(text("Резервный сценарий"), grouped)
+        self.assertIn(f'class="scenario-active">{text("Активен")}', grouped)
+        options = picker.split(f'<optgroup label="{text("Автопереключение")}">', 1)[1].split('</optgroup>', 1)[0]
+        self.assertIn('value="blocked" selected', options)
+        self.assertIn('value="whitelist" class="current-route"', options)
+        self.assertNotIn(f'value="{key}"', picker)
+
+    def test_pair_disappears_when_task_or_counterpart_is_missing_and_labels_disabled_tasks(self):
+        task = quick_failover.build_task(SETTINGS, ROUTES, OPTIONS)
+        key = scheduler.QUICK_SETUP_FAILOVER_TASK_ID
+        choices = [("blocked", "Main"), ("whitelist", "Backup")]
+        with patch.object(scheduler.SCHEDULER, "read", return_value={key: {**task, "enabled": False}}):
+            pair = quick_failover.configured_scenario_pair()
+        self.assertFalse(pair.enabled)
+        self.assertIn(f'<optgroup label="{text("Автопереключение отключено")}">',
+                      scenario_panel.render_scenario_options(choices, pair))
+        self.assertNotIn('<optgroup', scenario_panel.render_scenario_options(choices[:1], pair))
+
+        with patch.object(scheduler.SCHEDULER, "read", return_value={}):
+            self.assertIsNone(quick_failover.configured_scenario_pair())
+        task["steps"][0]["conditions"].pop()
+        with patch.object(scheduler.SCHEDULER, "read", return_value={key: task}):
+            self.assertIsNone(quick_failover.configured_scenario_pair())

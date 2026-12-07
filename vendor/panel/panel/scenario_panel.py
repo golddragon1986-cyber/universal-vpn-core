@@ -6,6 +6,7 @@ import uuid
 from html import escape
 from urllib.parse import urlencode
 
+from quick_failover import configured_scenario_pair
 from quick_scenarios import (
     FALLBACK_ROUTES, USER_SCENARIO, VPN_EXCEPTIONS, default_fallback, fallback_target, pending_exception_rules, profile,
     scenario_id, scenario_kind, scenario_owner, scenario_sources,
@@ -61,23 +62,56 @@ def list_keys(settings, items, active, selected):
     return [key for key, _ in SCENARIOS if key != "custom" or legacy] + [key for _, key in user_scenarios(settings)]
 
 
+def group_scenarios(keys, pair):
+    keys = list(keys)
+    if pair is None or pair.primary not in keys or pair.reserve not in keys:
+        yield None, keys
+        return
+    members = (pair.primary, pair.reserve)
+    start = min(keys.index(key) for key in members)
+    if start:
+        yield None, keys[:start]
+    yield pair, members
+    remaining = [key for key in keys[start:] if key not in members]
+    if remaining:
+        yield None, remaining
+
+
+def render_scenario_options(choices, pair, *, active=None, selected=None):
+    labels = dict(choices)
+    options = []
+    for group, keys in group_scenarios(labels, pair):
+        if group:
+            options.append(f'<optgroup label="{escape(group.label, quote=True)}">')
+        for key in keys:
+            name = labels[key]
+            attributes = (' selected' if key == selected else '') + (' class="current-route"' if key == active else '')
+            if group:
+                attributes += f' data-scenario-name="{escape(name, quote=True)}"'
+                role = text("Основной" if key == group.primary else "Резервный")
+                name = f"{name} · {role}"
+            options.append(f'<option value="{escape(key, quote=True)}"{attributes}>{escape(name)}</option>')
+        if group:
+            options.append('</optgroup>')
+    return "".join(options)
+
+
 def render_picker():
     from routing_panel import read_settings
     from service_routes_panel import read_services
 
     settings = read_settings()
     active, selected = selection(settings)
-    options = []
-    for value in list_keys(settings, read_services(), active, selected):
-        attributes = (' selected' if value == selected else '') + (' class="current-route"' if value == active else '')
-        options.append(f'<option value="{value}"{attributes}>{escape(scenario_name(settings, value))}</option>')
+    keys = list_keys(settings, read_services(), active, selected)
+    options = render_scenario_options(((key, scenario_name(settings, key)) for key in keys),
+                                      configured_scenario_pair(), active=active, selected=selected)
     return (
         '<form method="post" action="/action" data-scenario-picker>'
         '<input type="hidden" name="action" value="quick_scenario">'
         f'<label for="scenario-choice">{text("Сценарий")}</label>'
         '<select class="route-select" id="scenario-choice" name="scenario">'
         '<button type="button"><selectedcontent></selectedcontent></button>'
-        + ''.join(options) + '</select></form>'
+        + options + '</select></form>'
     )
 
 
@@ -429,23 +463,41 @@ def check_source(form):
 
 def render_list(settings, items, label):
     active, selected = selection(settings)
-    rows = []
-    for key in list_keys(settings, items, active, selected):
-        status = f'<span class="scenario-active">{text("Основной")}</span>' if key == active else ""
+    pair = configured_scenario_pair()
+
+    def row(key, group):
+        active_label = text("Активен" if group else "Основной")
+        status = f'<span class="scenario-active">{active_label}</span>' if key == active else ""
         if key == selected and key != active:
             status = escape(text("Выбран в черновике"))
         link = editor_link(key, scenario_name(settings, key))
+        if group:
+            role = text("Основной сценарий" if key == group.primary else "Резервный сценарий")
+            link += f'<small class="scenario-pair-role">{escape(role)}</small>'
         clone = ('<form method="post">' + field("action", "scenario_clone") + field("scenario", key)
                  + f'<button type="submit">{text("Клонировать")}</button></form>')
         route = fallback_target(settings, key)
         display = "DIRECT" if route == "DIRECT" else label(route)
-        rows.append(f'<tr><td>{link}</td><td>{status}</td><td>{escape(display)}</td>'
-                    f'<td><div class="scenario-actions">{clone}</div></td></tr>')
-    rows.append(f'<tr><td>{editor_link("new", text("Новый сценарий"))}</td>'
-                '<td></td><td></td><td></td></tr>')
+        return (f'<tr><td>{link}</td><td>{status}</td><td>{escape(display)}</td>'
+                f'<td><div class="scenario-actions">{clone}</div></td></tr>')
+
+    sections = []
+    for group, keys in group_scenarios(list_keys(settings, items, active, selected), pair):
+        body = '<tbody>'
+        heading = ""
+        if group:
+            from scheduler import QUICK_SETUP_FAILOVER_TASK_ID
+
+            body = '<tbody class="scenario-pair">'
+            url = escape("/?" + urlencode({"tab": "scheduler", "edit": QUICK_SETUP_FAILOVER_TASK_ID}), quote=True)
+            heading = ('<tr><th class="scenario-pair-heading" colspan="4" scope="rowgroup">'
+                       f'<a href="{url}">{escape(group.label)}</a></th></tr>')
+        sections.append(body + heading + "".join(row(key, group) for key in keys) + '</tbody>')
+    sections.append(f'<tbody><tr><td>{editor_link("new", text("Новый сценарий"))}</td>'
+                    '<td></td><td></td><td></td></tr></tbody>')
     return (text('<div class="panel scenario-list"><table><thead><tr><th>Сценарий</th><th>Статус</th>'
-                 '<th>Маршрут по умолчанию</th><th>Действия</th></tr></thead><tbody>')
-            + "".join(rows) + '</tbody></table></div>')
+                 '<th>Маршрут по умолчанию</th><th>Действия</th></tr></thead>')
+            + "".join(sections) + '</table></div>')
 
 
 def render_rules(key, settings, items, sources, label, fallback):
