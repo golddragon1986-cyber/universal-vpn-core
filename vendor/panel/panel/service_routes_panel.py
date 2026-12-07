@@ -37,12 +37,14 @@ def service_edit_url(item):
     service_id = item.get("id") or "name:" + item["name"]
     return "/?tab=services&service_id=" + quote(service_id, safe="") + "#service-editor"
 
-def read_services():
+def read_services(*, normalize=True):
     from configuration_draft import state_path
     with open(state_path(DATA), encoding="utf-8") as f:
         items = json.load(f)
     if not isinstance(items, list):
         raise ValueError("Ожидался список правил")
+    if not normalize:
+        return items
     for item in items:
         if not item.get("target"): item["target"] = "SELECTOR"
         if (item.get("quick_scenario") == "outside-ru" and item["name"] == "ru-available-only-inside"
@@ -364,8 +366,9 @@ def ensure_service_ids(items):
             item["id"]=uuid.uuid4().hex
     return items
 
-def write_services(items):
-    ensure_service_ids(items)
+def write_services(items, *, assign_ids=True):
+    if assign_ids:
+        ensure_service_ids(items)
     fd, tmp = tempfile.mkstemp(prefix="service-routes-", dir=BASE)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:

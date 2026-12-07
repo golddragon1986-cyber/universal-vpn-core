@@ -72,6 +72,8 @@ def normalize_settings(data, current="DIRECT"):
     if isinstance(data.get("scenario_profiles"), dict):
         result["scenario_profiles"] = {key: value for key, value in data["scenario_profiles"].items()
                                        if (key in PRESETS or USER_SCENARIO.fullmatch(key)) and isinstance(value, dict)}
+    if type(data.get("scenario_id_high_water")) is int and data["scenario_id_high_water"] > 0:
+        result["scenario_id_high_water"] = data["scenario_id_high_water"]
     selected = data.get("quick_scenario")
     if isinstance(selected, str) and (selected in PRESETS or selected in result.get("scenario_profiles", {})):
         result["quick_scenario"] = selected

@@ -205,6 +205,25 @@ def fixed_vpn_health(task, default_step=None):
     return None
 
 
+def scenario_targets(task):
+    return {step['inputs']['scenario'] for step in task['steps'] if step['template'] == 'scenario'}
+
+
+def require_available_scenarios(task):
+    from quick_scenarios import scenario_id
+    from routing_panel import read_settings
+
+    targets = scenario_targets(task)
+    if not targets:
+        return
+    settings = read_settings()
+    for key in sorted(targets):
+        try:
+            scenario_id(key, settings)
+        except ValueError:
+            raise ValueError(f'Сценарий задачи не найден. Выберите другой сценарий. ({key})') from None
+
+
 class Scheduler:
     def __init__(self):
         self.lock = Lock()
@@ -214,6 +233,7 @@ class Scheduler:
         self.latest = {}
         self.published = {}
         self.running = None
+        self.running_task = None
         self.vpn_health_defaults = None
 
     def _load(self):
@@ -261,11 +281,21 @@ class Scheduler:
         with self.lock:
             return {name: result['time_ms'] for name, result in self.published.get(VPN_HEALTH_TASK_ID, {}).items()}
 
+    def active_scenario_tasks(self, scenario):
+        with self.lock:
+            references = {key: task['name'] for key, task in self.read().items()
+                          if (task['enabled'] or key in self.manual) and scenario in scenario_targets(task)}
+            if self.running_task and scenario in scenario_targets(self.running_task):
+                references[self.running] = self.running_task['name']
+            return sorted(references.values(), key=str.casefold)
+
     def change(self, request):
+        from configuration_draft import applied
+
         action, key = request.get('action'), request.get('id')
         if not isinstance(action, str):
             raise ValueError('Некорректная операция планировщика.')
-        with self.lock:
+        with applied(), self.lock:
             tasks = self.read()
             if key is not None and (not isinstance(key, str) or key not in tasks):
                 raise ValueError('Задача не найдена.')
@@ -277,6 +307,8 @@ class Scheduler:
                 task = validate(request.get('task'))
                 if key == VPN_HEALTH_TASK_ID and task != fixed_vpn_health(task):
                     raise ValueError('Название, состав и условия встроенной задачи проверки VPN фиксированы.')
+                if task['enabled'] or key in self.manual:
+                    require_available_scenarios(task)
                 task['revision'] = tasks[key]['revision'] + 1 if key else 1
                 key = key or uuid4().hex
                 tasks[key] = task
@@ -285,6 +317,8 @@ class Scheduler:
             elif action == 'set_enabled' and key and type(request.get('enabled')) is bool:
                 task = tasks[key]
                 if task['enabled'] != request['enabled']:
+                    if request['enabled']:
+                        require_available_scenarios(task)
                     tasks[key] = {**task, 'enabled': request['enabled'], 'revision': task['revision'] + 1}
                     self._write(tasks)
                     self.due.pop(key, None)
@@ -300,6 +334,7 @@ class Scheduler:
             elif action == 'run' and key:
                 if key == self.running:
                     raise ValueError('Задача уже выполняется.')
+                require_available_scenarios(tasks[key])
                 self.manual.add(key)
             else:
                 raise ValueError('Некорректная операция планировщика.')
@@ -334,7 +369,7 @@ class Scheduler:
                         if chosen is None and (key in self.manual or self.due.get(key, now + 1) <= now):
                             chosen = key, task
                     if chosen:
-                        self.running = chosen[0]
+                        self.running, self.running_task = chosen
                         self.manual.discard(self.running)
                         published = {key: self.published[key] for key in tasks if key in self.published}
                 if chosen is None:
@@ -356,6 +391,7 @@ class Scheduler:
                     else:
                         self.due.pop(key, None)
                     self.running = None
+                    self.running_task = None
                 if key == VPN_HEALTH_TASK_ID:
                     CHANGES.publish('vpn')
             except Exception as error:
@@ -365,6 +401,7 @@ class Scheduler:
                 if chosen and self.running is not None:
                     with self.lock:
                         self.running = None
+                        self.running_task = None
 
 
 def execute_template(template, inputs, queue, probe, get_channels=None):

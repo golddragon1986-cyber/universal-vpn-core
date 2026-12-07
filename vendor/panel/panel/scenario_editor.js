@@ -105,6 +105,7 @@
         if (message?.type === "scenario-editor-saved") {
             saved = true;
             window.configurationDraft.updateStatus(message.status);
+            if (message.action === "scenario_delete") dialog.close();
         }
     });
     dialog.addEventListener("close", () => {
@@ -120,7 +121,7 @@
         if (saved) {
             const tab = url.searchParams.get("tab");
             if (tab === "routes") window.refreshRouteResults().catch(() => location.reload());
-            else if (["dns", "scenarios", "services"].includes(tab)) location.reload();
+            else if (["dns", "geodata", "scenarios", "services"].includes(tab)) location.reload();
         }
         saved = false;
     });

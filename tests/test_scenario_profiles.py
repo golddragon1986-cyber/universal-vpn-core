@@ -26,6 +26,100 @@ spec.loader.exec_module(dns_panel)
 
 
 class ScenarioProfilesTests(unittest.TestCase):
+    def test_scenario_delete_is_disabled_for_each_builtin(self):
+        for key in ("all", "blocked", "outside-ru", "whitelist"):
+            with self.subTest(key=key):
+                header = scenario_panel.scenario_header({}, key)
+                self.assertIn('class="danger" disabled', header)
+                self.assertNotIn('id="scenario-delete-form"', header)
+
+    def test_scenario_delete_checks_scheduler_and_keeps_other_settings(self):
+        import geodata_service_files
+        import scheduler
+        from manage_ru_blocked import execute_queued_action
+
+        active = {"main_proxy": "DIRECT", "quick_scenario": "scenario-1", "scenario_profiles": {
+            "scenario-1": {"base": "custom", "name": "Active"},
+            "scenario-2": {"base": "custom", "name": "Delete candidate"},
+        }}
+        kept = {"id": "shared", "name": "Shared rule"}
+        removed = {"id": "owned", "name": "Scoped rule", "quick_scenario": "scenario-2",
+                   "geo_sets": ["GEO-" + "0" * 32 + "-ip"]}
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            rules = root / "rules"
+            rules.mkdir()
+            settings_path = rules / "routing-settings.json"
+            settings_path.write_text(json.dumps(active), encoding="utf-8")
+            service_path = rules / "service-routes.json"
+            service_path.write_text(json.dumps([kept, removed]), encoding="utf-8")
+            instance = scheduler.Scheduler()
+            with patch.object(configuration_draft, "ROOT", root), \
+                    patch.object(routing_panel, "BASE", rules), \
+                    patch.object(routing_panel, "SETTINGS", settings_path), \
+                    patch.object(service_routes_panel, "BASE", rules), \
+                    patch.object(service_routes_panel, "DATA", service_path), \
+                    patch.object(geodata_service_files, "ROOT", root), \
+                    patch.object(scheduler, "FILE", rules / "tasks.json"), \
+                    patch.object(scheduler, "SCHEDULER", instance), \
+                    patch.object(scheduler, "write", Path.write_bytes), \
+                    patch("durable_io.write", side_effect=lambda path, data: Path(path).write_bytes(data)):
+                provider = geodata_service_files.provider_file(removed["geo_sets"][0])[0]
+                provider.parent.mkdir(parents=True, exist_ok=True)
+                provider.write_bytes(b"provider")
+
+                def task(name, enabled):
+                    return instance.change({"action": "save", "task": {
+                        "name": name, "enabled": enabled, "interval": 120,
+                        "steps": [{"id": "switch", "template": "scenario", "inputs": {"scenario": "scenario-2"}}],
+                    }})
+
+                def delete(key):
+                    return configuration_draft.stage(urlencode({"action": "scenario_delete", "scenario": key}),
+                                                     execute_queued_action)
+
+                enabled = task("Scheduled", True)
+                queued = task("Queued once", False)
+                task("Disabled only", False)
+                instance.change({"action": "run", "id": queued})
+                instance.running, instance.running_task = "executing", {
+                    "name": "Executing", "steps": [{"template": "scenario", "inputs": {"scenario": "scenario-2"}}]}
+                with self.assertRaises(RuntimeError) as refusal:
+                    delete("scenario-2")
+                for name in ("Scheduled", "Queued once", "Executing"):
+                    self.assertIn("• «" + name + "»", str(refusal.exception))
+                self.assertNotIn("Disabled only", str(refusal.exception))
+                self.assertFalse(configuration_draft.status()["pending"])
+                self.assertTrue(provider.exists())
+                with self.assertRaisesRegex(RuntimeError, "Базовый сценарий"):
+                    delete("blocked")
+                with self.assertRaisesRegex(RuntimeError, "Сначала выберите другой сценарий"):
+                    delete("scenario-1")
+
+                instance.change({"action": "set_enabled", "id": enabled, "revision": 1, "enabled": False})
+                instance.manual.clear()
+                instance.running, instance.running_task = None, None
+                configuration_draft.stage("action=routing_save", lambda _: routing_panel.write_settings(
+                    {**routing_panel.read_settings(), "main_proxy": "LOADBALANCE"}))
+                result = delete("scenario-2")
+                self.assertEqual(result["sections"], ["routing-settings.json"])
+                self.assertEqual(result["message"], "Сценарий удалён.")
+                self.assertFalse(provider.exists())
+                self.assertEqual([row["id"] for row in service_routes_panel.read_services()], ["shared"])
+                with configuration_draft.preview():
+                    self.assertEqual(routing_panel.read_settings()["main_proxy"], "LOADBALANCE")
+                    self.assertNotIn("scenario-2", routing_panel.read_settings()["scenario_profiles"])
+                configuration_draft.discard()
+                saved = routing_panel.read_settings()
+                self.assertEqual(saved["quick_scenario"], "scenario-1")
+                self.assertEqual(saved["main_proxy"], "DIRECT")
+                self.assertEqual(set(saved["scenario_profiles"]), {"scenario-1"})
+                self.assertEqual(scenario_panel.next_scenario_key(saved), "scenario-3")
+                with self.assertRaisesRegex(ValueError, "Сценарий задачи не найден"):
+                    instance.change({"action": "run", "id": queued})
+                with self.assertRaisesRegex(ValueError, "Сценарий задачи не найден"):
+                    instance.change({"action": "set_enabled", "id": enabled, "revision": 2, "enabled": True})
+
     def test_scenario_default_uses_main_route_for_legacy_pinned_vpn(self):
         template = (PACKAGE / "default-config.yaml").read_text(encoding="utf-8")
         for pinned in ("LOADBALANCE", "BAL-example", "CHANNEL-example"):

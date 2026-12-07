@@ -7,7 +7,7 @@ let creatingScenario=false;
 const edits=new Map();
 const previewRoutes=new Map();
 let previewApplied=false;
-const isDraft=action=>['routing_save','dns_save','scenario_save','scenario_create','scenario_clone','scenario_dns_save','scenario_dns_reset','domain_dns','filter_save','clear_auto_domains','add','enable','disable','delete','route_apply','client_apply'].includes(action)||(
+const isDraft=action=>['routing_save','dns_save','scenario_save','scenario_create','scenario_clone','scenario_delete','scenario_dns_save','scenario_dns_reset','domain_dns','filter_save','clear_auto_domains','add','enable','disable','delete','route_apply','client_apply'].includes(action)||(
  action?.startsWith('scenario_geodata_') ||
  action?.startsWith('service_')&&!['service_refresh_geodata','service_update_source'].includes(action));
 function controls(){
@@ -74,18 +74,19 @@ document.addEventListener('submit',async event=>{
  event.preventDefault();event.stopImmediatePropagation();
  if(readOnly)return;
  if(creatingScenario)return;
+ if(form.dataset.saving==='1')return;
+ if(form.dataset.confirm&&!window.confirm(form.dataset.confirm))return;
  const newScenario=document.querySelector('#scenario-settings-form input[name="action"][value="scenario_create"]')?.form;
  const createsScenario=newScenario&&(form===newScenario||data.get('scenario')==='new'||data.get('owner_scenario')==='new');
  const ruleSave=['service_save','service_geodata_import'].includes(data.get('action'));
  const ruleEditor=form.closest('.rule-editor-dialog');
  const scenarioRules=form.closest('#scenario-rule-results');
  const scenarioSource=form.closest('#scenario-geodata-sources');
- const scenarioSave=['scenario_save','scenario_create','scenario_clone'].includes(data.get('action'));
+ const scenarioSave=['scenario_save','scenario_create','scenario_clone','scenario_delete'].includes(data.get('action'));
  const wizardDomain=Boolean(form.closest('#quick-dns'));
  const button=ruleSave||wizardDomain||scenarioRules||scenarioSource||scenarioSave?event.submitter:null;
  let status;
  if(ruleSave||wizardDomain||scenarioSource||scenarioSave){
-  if(form.dataset.saving==='1')return;
   form.dataset.saving='1';
   if(button)button.disabled=true;
   status=form.querySelector('[data-import-status]');
@@ -115,7 +116,9 @@ document.addEventListener('submit',async event=>{
  try{
   await flush();
   const result=await stage(data);
-  if(result.created_scenario){
+  if(data.get('action')==='scenario_delete'){
+   if(window.parent===window)location.replace('/?tab=scenarios');
+  }else if(result.created_scenario){
    const url=new URL(location.href);
    url.searchParams.set('edit',result.created_scenario);
    location.replace(url.href);

@@ -1503,7 +1503,7 @@ class Handler(BaseHTTPRequestHandler):
                     result=stage(raw,execute_queued_action)
                     if path=="/api/actions/queue":self.send_json(result)
                     else:
-                        message = SCENARIO_SAVED if result["message"] == SCENARIO_SAVED else "Изменения сохранены в черновик"
+                        message = result["message"] if action == "scenario_delete" or result["message"] == SCENARIO_SAVED else "Изменения сохранены в черновик"
                         self.redirect_message(message, "services" if action.startswith("service_") else "routes" if action.startswith("route_") else "scenarios" if action.startswith("scenario_") else "domains")
                     return
                 target="/action"
@@ -1641,7 +1641,8 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as e:
                     self.redirect_message("Ошибка маршрутизации: " + str(e))
                 return
-            if action in {"scenario_save", "scenario_create", "scenario_clone", "scenario_dns_save", "scenario_dns_reset"} or action.startswith("scenario_geodata_"):
+            if action in {"scenario_save", "scenario_create", "scenario_clone", "scenario_delete",
+                          "scenario_dns_save", "scenario_dns_reset"} or action.startswith("scenario_geodata_"):
                 from scenario_panel import save
                 self.redirect_message(save(action, data), tab="scenarios")
                 return

@@ -14,13 +14,13 @@ VIEW = contextvars.ContextVar('configuration_draft', default=None)
 FILES = {'routing-settings.json', 'dns-settings.json', 'service-routes.json',
          'local-domain-dns.json', 'ru-blocked-local-add.txt', 'ru-blocked-local-remove.txt',
          'ru-blocked-local-delete.txt', 'ru-blocked-source.txt', 'ru-blocked-filters.txt'}
-ACTION_NAMES = {'routing_save', 'dns_save', 'scenario_save', 'scenario_create', 'scenario_clone',
+ACTION_NAMES = {'routing_save', 'dns_save', 'scenario_save', 'scenario_create', 'scenario_clone', 'scenario_delete',
                 'scenario_dns_save', 'scenario_dns_reset',
                 'domain_dns', 'filter_save', 'clear_auto_domains',
                 'add', 'enable', 'disable', 'delete', 'route_apply', 'client_apply'}
 NEW_SCENARIO_SCOPES = {'service_save': 'owner_scenario', 'scenario_geodata_add': 'scenario', 'scenario_dns_save': 'scenario'}
 SCENARIO_SCOPES = {
-    **NEW_SCENARIO_SCOPES, 'scenario_save': 'scenario', 'scenario_dns_reset': 'scenario',
+    **NEW_SCENARIO_SCOPES, 'scenario_save': 'scenario', 'scenario_dns_reset': 'scenario', 'scenario_delete': 'scenario',
     'service_toggle': 'owner_scenario', 'service_delete': 'owner_scenario', 'service_move': 'owner_scenario',
     'scenario_geodata_route': 'scenario', 'scenario_geodata_edit': 'scenario', 'scenario_geodata_remove': 'scenario',
 }
@@ -217,12 +217,13 @@ def finish_scenario_commit(manifest):
     clean_shadows(manifest)
 
 
-def prepare_inactive_scenario_commit(manifest, key):
+def prepare_inactive_scenario_commit(manifest, key, *, deleting=False):
     """Move only one inactive user scenario out of the shared draft."""
     from quick_scenarios import USER_SCENARIO, scenario_owner
     from routing_panel import normalize_settings
 
-    if not USER_SCENARIO.fullmatch(key):
+    identifier = USER_SCENARIO.fullmatch(key)
+    if not identifier:
         return False
     files = manifest['files']
     names = (SCENARIO_SETTINGS, SCENARIO_RULES) if SCENARIO_RULES in files else (SCENARIO_SETTINGS,)
@@ -234,12 +235,20 @@ def prepare_inactive_scenario_commit(manifest, key):
         return False
     edited_profiles = edited.get('scenario_profiles')
     profile = edited_profiles.get(key) if isinstance(edited_profiles, dict) else None
-    if profile is None:
+    if profile is None and not deleting:
         return False
     updates = {}
     active_profiles = current.get('scenario_profiles')
     active_profiles = active_profiles if isinstance(active_profiles, dict) else {}
-    if active_profiles.get(key) != profile:
+    if deleting:
+        saved_number = normalize_settings(current).get('scenario_id_high_water', 0)
+        if key in active_profiles or saved_number < int(identifier[1]):
+            active_profiles.pop(key, None)
+            if not active_profiles:
+                current.pop('scenario_profiles', None)
+            current['scenario_id_high_water'] = max(saved_number, int(identifier[1]))
+            updates[SCENARIO_SETTINGS] = current
+    elif active_profiles.get(key) != profile:
         active_profiles[key] = profile
         current['scenario_profiles'] = active_profiles
         updates[SCENARIO_SETTINGS] = current
@@ -340,8 +349,11 @@ def stage(raw, execute, *, scenario=False):
                     message = execute({'path': '/action', 'body': raw})
                 names = provider_refs(state_path(ROOT/'rules/service-routes.json'))
                 key = created_scenario or data.get(SCENARIO_SCOPES.get(action), [''])[0]
-                if key and prepare_inactive_scenario_commit(manifest, key):
-                    message = SCENARIO_SAVED
+                deleting = action == 'scenario_delete'
+                if key:
+                    committed = prepare_inactive_scenario_commit(manifest, key, deleting=deleting)
+                    if committed and not deleting:
+                        message = SCENARIO_SAVED
             except Exception:
                 VIEW.reset(token)
                 clean_providers(manifest.get('obsolete_providers',[]),protected)

@@ -38,6 +38,7 @@ LABELS = {
  "quick_scenario":"Подготовка сценария маршрутизации",
  "scenario_create":"Создание сценария",
  "scenario_clone":"Клонирование сценария",
+ "scenario_delete":"Удаление сценария",
  "scenario_save":"Настройки сценария", "scenario_dns_save":"DNS сценария",
  "scenario_dns_reset":"Общие DNS для сценария",
  "service_refresh_geodata":"Обновление правила GeoDAT",

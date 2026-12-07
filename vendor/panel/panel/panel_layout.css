@@ -136,6 +136,11 @@ body .unified-main .scenario-geodata-dialog .rule-editor-actions { margin-top: 2
 body .unified-main #scenario-settings-form .scenario-toolbar { margin-block-end: 0; }
 body .unified-main #scenario-settings-form .scenario-name-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) max-content; }
 body .unified-main #scenario-settings-form input[name="name"] { width: 100%; min-width: 0; margin: 0; }
+body .unified-main #scenario-save-message { white-space: pre-line; overflow-wrap: anywhere; color: var(--ui-danger); }
+@media (max-width: 560px) {
+  body .unified-main #scenario-settings-form .scenario-name-toolbar { grid-template-columns: minmax(0, 1fr); }
+  #scenario-settings-form .scenario-actions { justify-content: flex-end; }
+}
 body .unified-main .scenario-source-actions button[data-probe-result="ok"] { background: #16803c; border-color: #16803c; color: #fff; }
 body .unified-main .scenario-source-actions button[data-probe-result="error"] { background: var(--ui-danger-bg); border-color: var(--ui-danger-border); color: var(--ui-danger); }
 #scenario-rule-results form { margin: 0; }

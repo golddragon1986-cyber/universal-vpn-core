@@ -95,6 +95,8 @@ def save(action, data):
     if action in {"scenario_create", "scenario_clone"}:
         return create_scenario(action, data, settings)
     key = scenario_id(data.get("scenario", [""])[0], settings)
+    if action == "scenario_delete":
+        return delete_scenario(key, settings)
     profiles = settings.setdefault("scenario_profiles", {})
     values = profiles.setdefault(key, {})
     if action == "scenario_dns_save":
@@ -128,8 +130,39 @@ def save(action, data):
     return "Настройки сценария сохранены в черновик."
 
 
+def delete_scenario(key, settings):
+    from geodata_service_files import remove_providers
+    from routing_panel import write_settings
+    from scheduler import SCHEDULER
+    from service_routes_panel import read_services, write_services
+
+    identifier = USER_SCENARIO.fullmatch(key)
+    if not identifier:
+        raise ValueError("Базовый сценарий удалить нельзя.")
+    if tasks := SCHEDULER.active_scenario_tasks(key):
+        names = "\n".join(f"• «{' '.join(name.splitlines())}»" for name in tasks)
+        raise ValueError("Сценарий используют задачи планировщика.\n" + names)
+    if key in selection(settings):
+        raise ValueError("Сначала выберите другой сценарий и примените конфигурацию.")
+
+    profiles = settings["scenario_profiles"]
+    del profiles[key]
+    if not profiles:
+        del settings["scenario_profiles"]
+    settings["scenario_id_high_water"] = max(settings.get("scenario_id_high_water", 0), int(identifier[1]))
+    items = read_services(normalize=False)
+    kept = [row for row in items if scenario_owner(row) != key]
+    if len(kept) != len(items):
+        write_services(kept, assign_ids=False)
+        retained = {name for row in kept for name in row.get("geo_sets", [])}
+        remove_providers({name for row in items for name in row.get("geo_sets", [])} - retained)
+    write_settings(settings)
+    return "Сценарий удалён."
+
+
 def next_scenario_key(settings):
-    number = max((index for index, _ in user_scenarios(settings)), default=0) + 1
+    last_existing = max((index for index, _ in user_scenarios(settings)), default=0)
+    number = max(last_existing, settings.get("scenario_id_high_water", 0)) + 1
     key = f"scenario-{number}"
     if not USER_SCENARIO.fullmatch(key):
         raise ValueError("Исчерпан диапазон номеров сценариев.")
@@ -514,18 +547,27 @@ def scenario_header(settings, key):
     creating = key == "new"
     action = "scenario_create" if creating else "scenario_save"
     value = "" if creating or (USER_SCENARIO.fullmatch(key) and not profile(settings, key).get("name")) else scenario_name(settings, key)
-    number = max((index for index, _ in user_scenarios(settings)), default=0) + 1
-    placeholder = new_scenario_name(number) if creating else scenario_name(settings, key)
+    placeholder = scenario_name(settings, next_scenario_key(settings) if creating else key)
     name = (f'<input name="name" maxlength="100" aria-label="{text("Название сценария")}"'
             f' placeholder="{escape(placeholder)}" value="{escape(value)}">')
-    actions = ('<div class="scenario-actions">'
+    delete_button = ""
+    delete_form = ""
+    if not creating:
+        allowed = bool(USER_SCENARIO.fullmatch(key))
+        target = ' form="scenario-delete-form"' if allowed else ' disabled'
+        delete_button = f'<button type="submit" class="danger"{target}>{text("Удалить")}</button>'
+        if allowed:
+            confirm = escape(text("Удалить этот сценарий и его правила?"), quote=True)
+            delete_form = (f'<form method="post" id="scenario-delete-form" data-confirm="{confirm}" hidden>'
+                           + field("action", "scenario_delete") + field("scenario", key) + "</form>")
+    actions = ('<div class="scenario-actions">' + delete_button +
                f'<button type="button" data-scenario-dismiss>{text("Отмена")}</button>'
                f'<button type="submit">{text("Сохранить")}</button></div>')
     content = '<div class="scenario-toolbar scenario-name-toolbar">' + name + actions + '</div>'
     return (
         '<form method="post" id="scenario-settings-form" class="panel">'
         + field("action", action) + field("scenario", key) + content
-        + '<p id="scenario-save-message" role="alert" hidden></p></form>'
+        + '<p id="scenario-save-message" role="alert" hidden></p></form>' + delete_form
     )
 
 
