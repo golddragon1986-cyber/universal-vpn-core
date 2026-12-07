@@ -80,16 +80,19 @@ def render_editor(settings, items, pairs, task_id=None):
         + field("action", "scenario_failover_save") + (field("task_id", task_id) if task_id else "") + revision
         + f'<div class="scenario-toolbar"><h2>{title}</h2></div>'
         + '<fieldset class="scenario-failover-fields">'
+        + '<div class="scenario-failover-settings">'
         + input_field("name", "Название автопереключения", attributes=' maxlength="100"')
         + f'<label class="scenario-failover-enabled"><input type="checkbox" name="enabled" value="1"{checked}>'
         + f'{text("Включено")}</label>'
+        + '</div><div class="scenario-failover-pair">'
         + scenario_field("primary_scenario", "Основной сценарий")
-        + scenario_field("reserve_scenario", "Резервный сценарий")
         + route_field("primary_route", "Основной маршрут")
+        + scenario_field("reserve_scenario", "Резервный сценарий")
         + route_field("reserve_route", "Резервный канал")
+        + '</div><div class="scenario-failover-addresses">'
         + input_field("address", "Внешний адрес", "url")
         + input_field("control_address", "Контрольный адрес через DIRECT", "url")
-        + '<div class="scenario-failover-numbers">'
+        + '</div><div class="scenario-failover-numbers">'
         + input_field("interval", "Интервал проверки, с", "number", ' min="1" step="1"')
         + input_field("timeout_seconds", "Таймаут попытки, с", "number",
                       f' min="1" max="{MAX_TIMEOUT_SECONDS}" step="1"')

@@ -162,23 +162,37 @@ body .unified-main :is(#scenario-save-message, #scenario-delete-form [data-impor
   white-space: pre-line; overflow-wrap: anywhere; color: var(--ui-danger);
 }
 #scenario-delete-form [data-import-status]:empty { display: none; }
-.scenario-failover-fields, .scenario-failover-numbers { display: grid; gap: 12px; }
+body .unified-main.scenario-embedded:has(> #scenario-failover-form) { padding: 0; }
+body .unified-main #scenario-failover-form {
+  margin: 0; padding: clamp(14px, 2.4vw, 24px); border: 0; border-radius: 0; box-shadow: none;
+}
+#scenario-failover-form .scenario-toolbar { margin-block-end: 18px; }
 .scenario-failover-fields {
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
-  border: 0; padding: 0; margin: 0; min-width: 0;
+  display: grid; gap: 16px; border: 0; padding: 0; margin: 0; min-width: 0;
 }
-.scenario-failover-numbers {
-  grid-column: 1 / -1;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+.scenario-failover-fields > div { display: grid; align-items: end; gap: 12px 16px; min-width: 0; }
+.scenario-failover-settings { grid-template-columns: minmax(0, 1fr) max-content; }
+.scenario-failover-pair, .scenario-failover-addresses { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.scenario-failover-pair { grid-auto-flow: column; grid-template-rows: repeat(2, auto); }
+.scenario-failover-numbers { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.scenario-failover-fields :is(label,.scenario-failover-copy) { display: grid; gap: 4px; min-width: 0; margin: 0; }
+.scenario-failover-fields .scenario-failover-enabled { display: flex; align-items: center; gap: 8px; min-height: 40px; }
+.scenario-failover-copy strong {
+  display: flex; align-items: center; box-sizing: border-box; min-height: 40px;
+  padding: 8px 12px; border-radius: 8px; background: var(--ui-surface-alt); overflow-wrap: anywhere;
 }
-.scenario-failover-fields :is(label,.scenario-failover-copy) { display: grid; gap: 4px; min-width: 0; }
-.scenario-failover-fields .scenario-failover-enabled { display: flex; align-items: center; gap: 8px; }
-.scenario-failover-fields .scenario-failover-copy { overflow-wrap: anywhere; }
 body .unified-main .scenario-failover-fields :is(input:not([type="checkbox"]),select) {
-  width: 100%; min-width: 0; box-sizing: border-box;
+  width: 100%; min-width: 0; margin: 0; box-sizing: border-box;
 }
-#scenario-failover-form .scenario-actions { justify-content: flex-end; margin-top: 12px; }
+#scenario-failover-form .scenario-actions {
+  justify-content: flex-end; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--ui-border);
+}
 #scenario-failover-form [data-failover-save-status]:empty { display: none; }
+@media (max-width: 560px) {
+  .scenario-failover-fields > div { grid-template-columns: minmax(0, 1fr); }
+  .scenario-failover-pair { grid-auto-flow: row; grid-template-rows: none; }
+  .scenario-failover-fields .scenario-failover-enabled { min-height: 0; }
+}
 .scenario-task-list { margin: 0; padding: 0; list-style: none; }
 .scenario-task-list li {
   display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;
