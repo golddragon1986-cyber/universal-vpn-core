@@ -8,7 +8,7 @@ from unittest.mock import Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vendor/panel/panel"))
 
-from connection_template import run, run_group
+from connection_template import DIRECT_CONNECTION, run, run_group
 
 
 class ConnectionTemplateTest(unittest.TestCase):
@@ -80,6 +80,19 @@ class ConnectionTemplateTest(unittest.TestCase):
         self.assertEqual(result["results"], {self.channel: {"success": True, "time_ms": 28}})
         self.assertIn("/providers/proxies/USER-MANAGED/vpn-a/healthcheck?", http.call_args_list[0].args[0])
 
+    def test_checks_direct_through_the_builtin_proxy(self):
+        from manage_ru_blocked import check_proxy_delay
+
+        url = self.address + "#uvpnc-connection-check"
+        proxy = {"extra": {url: {"alive": True, "history": [{"delay": 28}]}}}
+        responses = [io.BytesIO(json.dumps(value).encode()) for value in ({"delay": 28}, proxy)]
+        with patch("manage_ru_blocked.urlopen", side_effect=responses) as http:
+            result = run_group(self.address, [DIRECT_CONNECTION], [], timeout_seconds=3, retries=0,
+                               max_parallel=1, db={"nodes": []}, probe=check_proxy_delay, connection_status="active")
+        self.assertEqual(result["results"], {DIRECT_CONNECTION: {"success": True, "time_ms": 28}})
+        self.assertIn("/proxies/DIRECT/delay?", http.call_args_list[0].args[0])
+        self.assertTrue(http.call_args_list[1].args[0].endswith("/proxies/DIRECT"))
+
     def test_resolves_subscription_members_deduplicates_and_limits_concurrency(self):
         names = ["vpn-a", "vpn-b", "vpn-c"]
         nodes = [{"subscription": "sub", "proxy": {"name": name}, "balance": False} for name in names]
@@ -117,8 +130,8 @@ class ConnectionTemplateTest(unittest.TestCase):
         ], "balance_overrides": {"overridden": True, "runtime-off": False}}
         probe = Mock(return_value=20)
         expected = {
-            "all": {"active", "inactive", "overridden", "runtime-on", "runtime-off"},
-            "active": {"active", "overridden", "runtime-on"},
+            "all": {DIRECT_CONNECTION, "active", "inactive", "overridden", "runtime-on", "runtime-off"},
+            "active": {DIRECT_CONNECTION, "active", "overridden", "runtime-on"},
             "inactive": {"inactive", "runtime-off"},
         }
         for status, names in expected.items():

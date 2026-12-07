@@ -1721,6 +1721,7 @@ window.uiCatalog = {
   "все соединения на момент запуска": "all connections at run time",
   "фильтр по состоянию соединений": "connection status filter",
   "Фильтр применяет текущее состояние «Включено» или «Отключено» на вкладке VPN к выбранным соединениям и подпискам.": "The filter applies the current Enabled or Disabled status from the VPN tab to selected connections and subscriptions.",
+  "Прямой маршрут DIRECT считается активным.": "The DIRECT route counts as active.",
   "выбранные соединения VPN": "selected VPN connections",
   "подписки целиком": "entire subscriptions",
   "максимальное число одновременных проверок": "maximum number of concurrent checks",

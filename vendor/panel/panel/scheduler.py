@@ -9,7 +9,9 @@ from threading import Event, Lock, Thread
 import time
 from uuid import uuid4
 
-from connection_template import CONNECTION_STATUSES, DEFAULT_PARALLEL, MAX_PARALLEL, MAX_TIMEOUT_SECONDS, _is_http_address
+from connection_template import (
+    CONNECTION_STATUSES, DEFAULT_PARALLEL, DIRECT_CONNECTION, MAX_PARALLEL, MAX_TIMEOUT_SECONDS, _is_http_address,
+)
 from durable_io import write
 
 
@@ -332,7 +334,7 @@ def render(channels):
     db = read()
     subscriptions = db.get('subscriptions', {})
     members = {sid: set() for sid in subscriptions}
-    connections = set(channels)
+    connections = {DIRECT_CONNECTION, *channels}
     for node in db['nodes']:
         name, sid = node['proxy']['name'], node.get('subscription')
         connections.add(name)
@@ -340,9 +342,10 @@ def render(channels):
             members[sid].add(name)
     groups = [(sid, sub.get('name') or sid, sorted(members[sid], key=str.casefold))
               for sid, sub in subscriptions.items()]
+    connection_names = sorted(connections, key=lambda name: (name != DIRECT_CONNECTION, name.casefold()))
     data = json.dumps({'templates': TEMPLATES, 'published_outputs': PUBLISHED_OUTPUTS,
                        'channels': [(name, name) for name in sorted(set(channels))],
-                       'connections': [(name, name) for name in sorted(connections, key=str.casefold)],
+                       'connections': [(name, name) for name in connection_names],
                        'subscription_groups': sorted(groups, key=lambda item: item[1].casefold()),
                        'scenarios': scenarios, 'snapshot': SCHEDULER.snapshot()}).replace('<', '\\u003c')
     return (asset(Path(__file__).with_suffix('.html'))

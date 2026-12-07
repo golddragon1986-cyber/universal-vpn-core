@@ -106,6 +106,9 @@
             return control.row;
         }
 
+        for (const name of channels) {
+            if (!grouped.has(name)) options.append(channelRow(name, null));
+        }
         for (const [id, {name, members}] of subscriptions) {
             const group = element('details', '', 'scheduler-subscription');
             const heading = element('summary');
@@ -124,9 +127,6 @@
             group.append(body);
             options.append(group);
             subscriptionRows.push({id, name, members, group, box: control.box, openBeforeSearch: null});
-        }
-        for (const name of channels) {
-            if (!grouped.has(name)) options.append(channelRow(name, null));
         }
         if (!options.childElementCount) options.append(element('p', translate('Список пуст.'), 'hint'));
 

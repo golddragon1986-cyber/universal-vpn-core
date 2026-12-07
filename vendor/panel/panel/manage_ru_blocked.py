@@ -2,6 +2,7 @@ from ui_i18n import text as _ui, message as _ui_message
 from durable_io import replace as durable_replace, sync_dir
 from pathlib import Path
 from configuration_draft import state_path
+from connection_template import DIRECT_CONNECTION
 from quick_scenarios import service_rows
 #!/usr/bin/env python3
 import html
@@ -379,8 +380,9 @@ def get_active_proxy_nodes():
 
 
 def check_proxy_delay(name, *, url=DELAY_TEST_URL, timeout_ms=5000, expected=None, channel_only=False):
-    if channel_only or name in get_proxy_nodes():
-        proxy_path = "/proxies/" + quote("CHANNEL-" + name, safe="")
+    if name == DIRECT_CONNECTION or channel_only or name in get_proxy_nodes():
+        proxy = name if name == DIRECT_CONNECTION else "CHANNEL-" + name
+        proxy_path = "/proxies/" + quote(proxy, safe="")
         probe_path = proxy_path + "/delay?"
     else:
         import proxy_manager
