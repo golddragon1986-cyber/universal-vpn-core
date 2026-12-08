@@ -10,7 +10,7 @@ import types
 import unittest
 from contextlib import nullcontext
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 
 PANEL = Path(__file__).resolve().parents[1] / "vendor" / "panel" / "panel"
@@ -216,6 +216,56 @@ class GeoDataRoutesTests(unittest.TestCase):
         transport.assert_called_once_with("CHANNEL-test")
         ranged.assert_called_once_with(source["url"], reader, connect=dial)
         read.assert_called_once_with(source["url"], reader, connect=dial)
+
+    def test_category_mirror_restarts_partial_collection_from_empty(self):
+        primary = "https://example.test/geosite.dat"
+        mirror = "https://mirror.example.test/geosite.dat"
+        source = {"kind": "geodat", "url": primary, "mirrors": [mirror], "route": "CHANNEL-test"}
+        dial = object()
+
+        def category_records(url, _name, *, allow_reverse):
+            self.assertFalse(allow_reverse)
+            if url == primary:
+                yield "domains", "partial.example"
+                raise ValueError("Invalid GeoDAT record")
+            yield "domains", "complete.example"
+
+        def read(url, reader, *, connect):
+            self.assertIs(connect, dial)
+            return reader(url)
+
+        with tempfile.TemporaryDirectory() as work, \
+                patch.object(geodata_panel, "entries", return_value={"source": source}), \
+                patch.object(geodata_service_files, "ROOT", Path(work)), \
+                patch.object(geodata_search, "connection_for", return_value=nullcontext(dial)) as transport, \
+                patch.object(geodata_search, "read_url_parallel", return_value=None), \
+                patch.object(geodata_search, "read_url", side_effect=read) as stream, \
+                patch.object(geodata_search, "read_category_records", side_effect=category_records), \
+                patch.object(geodata_search, "decode_rule", side_effect=lambda record: record):
+            result = geodata_service_files.compile_category("source", "category", inline_limit=10)
+
+        self.assertEqual(result, ([], 1, [("domains", "complete.example")]))
+        self.assertEqual([attempt.args[0] for attempt in stream.call_args_list], [primary, mirror])
+        transport.assert_called_once_with("CHANNEL-test")
+
+    def test_probe_uses_mirrors_in_order_until_one_responds(self):
+        primary, *mirrors = [f"https://{host}.example.test/geosite.dat" for host in ("main", "first", "second")]
+        source = {"url": primary, "mirrors": mirrors}
+        dial = object()
+        with patch.object(geodata_search, "probe_size", side_effect=[OSError(), None]) as probe:
+            self.assertIsNone(geodata_search.probe_source_size(source, dial))
+        self.assertEqual(probe.call_args_list, [call(primary, dial), call(mirrors[0], dial)])
+
+    def test_invalid_database_type_does_not_replace_existing_file(self):
+        with tempfile.TemporaryDirectory() as work, \
+                patch.object(geodata_search, "read_url", return_value=("ipcidr", 100)):
+            destination = Path(work) / "database.dat"
+            destination.write_bytes(b"existing geosite")
+            with self.assertRaisesRegex(ValueError, "GeoSite"):
+                geodata_search.save_database("https://example.test/geosite.dat", destination,
+                                             expected_behavior="domain")
+            self.assertEqual(destination.read_bytes(), b"existing geosite")
+            self.assertEqual(list(destination.parent.iterdir()), [destination])
 
     def test_outside_ru_requests_vpn_for_both_geodata_files(self):
         sources = {name: {"name": name, "url": url, "behavior": behavior}

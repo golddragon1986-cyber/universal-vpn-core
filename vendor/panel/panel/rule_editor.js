@@ -270,6 +270,7 @@ document.addEventListener("click", async event => {
     if (add || edit) {
         event.preventDefault();
         const dialog = section.querySelector(add ? "#scenario-geodata-add" : "#scenario-geodata-edit");
+        dialog.dataset.returnUrl = location.href;
         if (add) {
             const form = dialog.querySelector("form");
             form.reset();
@@ -284,6 +285,10 @@ document.addEventListener("click", async event => {
             fields.url.readOnly = !record.editableURL;
             fields.url.required = record.editableURL;
             dialog.querySelector("[data-scenario-source-url]").hidden = !record.url;
+            fields.mirrors.value = (record.mirrors || []).join("\n");
+            fields.mirrors.disabled = fields.mirrors_present.disabled = !record.editableURL;
+            dialog.querySelector("[data-scenario-source-mirrors]").hidden = !record.editableURL;
+            dialog.querySelector("[data-scenario-mirrors-shared]").hidden = !record.editableURL;
         }
         bindDialogBackdrop(dialog, () => dialog.close());
         dialog.showModal();
@@ -344,4 +349,5 @@ document.addEventListener("change", event => {
         input.disabled = group.hidden;
         input.required = !group.hidden;
     }
+    group.querySelector('textarea[name="mirrors"]').disabled = group.hidden;
 });

@@ -104,11 +104,43 @@ def source_url(value):
     return url
 
 
-def register_source(name, url, route="DIRECT", *, reuse=False, scenario_created=False):
+def parse_source_mirrors(value, primary_url=""):
+    if isinstance(value, str):
+        value = value.splitlines()
+    if not isinstance(value, (list, tuple)) or any(not isinstance(url, str) for url in value):
+        raise ValueError("Укажите корректные HTTPS-ссылки на зеркала GeoDAT.")
+    mirrors = dict.fromkeys(source_url(url) for url in value if url.strip())
+    mirrors.pop(primary_url, None)
+    return list(mirrors)
+
+
+def source_urls(source):
+    primary = source.get("url")
+    return [primary, *source.get("mirrors", ())] if primary else []
+
+
+def update_source_mirrors(sid, mirrors):
+    with LOCK:
+        items = entries()
+        source = items.get(sid)
+        if not source or not source.get("url"):
+            raise ValueError("У источника нет адреса для обновления.")
+        urls = parse_source_mirrors(mirrors, source["url"])
+        if urls == source.get("mirrors", []):
+            return
+        if urls:
+            source["mirrors"] = urls
+        else:
+            source.pop("mirrors", None)
+        save_entries(items)
+
+
+def register_source(name, url, route="DIRECT", *, reuse=False, scenario_created=False, mirrors=()):
     name = name.strip()
     if not 1 <= len(name) <= 100:
         raise ValueError("Укажите название источника.")
     url = source_url(url)
+    mirrors = parse_source_mirrors(mirrors, url)
     route = validate(route)
     with LOCK:
         items = entries()
@@ -119,6 +151,8 @@ def register_source(name, url, route="DIRECT", *, reuse=False, scenario_created=
         sid = secrets.token_hex(16)
         items[sid] = {"name": name, "kind": "mrs" if is_mrs_url(url) else "geodat", "url": url,
                       "route": route, "updated": timestamp()}
+        if mirrors:
+            items[sid]["mirrors"] = mirrors
         if scenario_created:
             items[sid]["scenario_created"] = True
         save_entries(items)
@@ -277,6 +311,7 @@ def upload_dat(items, sid, name, source):
 
 def handle(form, progress=None, *, expected_behavior=None, vpn_route=None, node_dns=None, scenario=None):
     from configuration_draft import LOCK as CONFIG_LOCK
+    from geodata_search import with_source_urls
 
     if not secrets.compare_digest(form.get("token", ""), TOKEN):
         raise ValueError("Обновите вкладку GeoDAT и повторите действие.")
@@ -288,8 +323,11 @@ def handle(form, progress=None, *, expected_behavior=None, vpn_route=None, node_
         return manage_index(operation, form.get("route", "DIRECT"), download_via=override)
     if operation == "register":
         register_source(form.get("name", ""), form.get("url", ""), form.get("route", "DIRECT"),
-                        scenario_created=bool(scenario))
+                        scenario_created=bool(scenario), mirrors=form.get("mirrors", ""))
         return "Ссылка на источник GeoDAT сохранена."
+    if operation == "set_mirrors":
+        update_source_mirrors(form.get("id"), form.get("mirrors", ""))
+        return "Зеркала источника GeoDAT сохранены."
     removing = operation in {"remove", "delete_file"}
     with (CONFIG_LOCK if removing else nullcontext()), LOCK:
         items = entries()
@@ -336,10 +374,9 @@ def handle(form, progress=None, *, expected_behavior=None, vpn_route=None, node_
                 if progress is not None:
                     progress("Загружено " + format(received / 1048576, ".1f") + " МиБ")
             with connection_for(route, vpn_required=vpn_route is not None, node_dns=node_dns) as connect:
-                kind, size = save_database(old["url"], ROOT / filename, progress=report_download, connect=connect)
-            if expected_behavior is not None and kind != expected_behavior:
-                (ROOT / filename).unlink()
-                raise ValueError("Источник должен содержать доменную базу GeoSite.")
+                kind, size = with_source_urls(old, lambda url: save_database(
+                    url, ROOT / filename, progress=report_download, connect=connect,
+                    expected_behavior=expected_behavior or old.get("behavior")))
             old.update(file=filename, size=size, behavior=kind, updated=timestamp())
             try:
                 save_entries(items)
@@ -365,33 +402,37 @@ def handle(form, progress=None, *, expected_behavior=None, vpn_route=None, node_
             sid = secrets.token_hex(16)
         else:
             raise ValueError("Неизвестное действие GeoDAT.")
-        if url:require(ROOT,MAX_FILE,'Обновление MRS')
         def report_download(received):
             progress("Загружено " + format(received / 1048576, ".1f") + " МиБ")
+
+        def check_mrs(data):
+            digest = hashlib.sha256(data).hexdigest()
+            filename = f"{sid}-{digest}.mrs"
+            if old and old.get("file") == filename and (ROOT / filename).is_file():
+                return data, filename, None
+            behavior = detect_behavior(data)
+            if old and old.get("behavior") not in (None, behavior):
+                raise ValueError("Источник вернул набор другого типа. Добавьте его как новый источник.")
+            return data, filename, behavior
+
+        ROOT.mkdir(mode=0o700, exist_ok=True)
         if url:
+            require(ROOT, MAX_FILE, 'Обновление MRS')
             with connection_for(route, vpn_required=vpn_route is not None, node_dns=node_dns) as connect:
-                data = download(url, report_download if progress else None, connect=connect)
+                data, filename, behavior = with_source_urls(old, lambda candidate: check_mrs(
+                    download(candidate, report_download if progress else None, connect=connect)))
         else:
             data = form.get("file", b"")
-        ROOT.mkdir(mode=0o700, exist_ok=True)
-        if operation=='upload':
             source=io.BytesIO(data) if isinstance(data,bytes) else data
             magic=source.read(4);source.seek(0)
             if magic!=b'\x28\xb5\x2f\xfd':return upload_dat(items,sid,name,source)
-            data=source.read(MAX_FILE+1)
-        digest = hashlib.sha256(data).hexdigest()
-        filename = f"{sid}-{digest}.mrs"
-        if old and old.get("file") == filename and (ROOT / filename).is_file():
+            data, filename, behavior = check_mrs(source.read(MAX_FILE+1))
+        if behavior is None:
             return "Источник уже актуален."
-        behavior = detect_behavior(data)
-        if old and old.get("behavior") not in (None, behavior):
-            raise ValueError("Источник вернул набор другого типа. Добавьте его как новый источник.")
         require(ROOT,len(data),'Сохранение MRS')
         write(ROOT / filename, data)
-        items[sid] = {"name": name, "kind": "mrs", "behavior": behavior, "url": url, "file": filename,
+        items[sid] = {**(old or {}), "name": name, "kind": "mrs", "behavior": behavior, "url": url, "file": filename,
                       "size": len(data), "updated": timestamp(), "route": stored_route}
-        if old and old.get("scenario_created"):
-            items[sid]["scenario_created"] = True
         try:
             save_entries(items)
         except OSError:
@@ -425,13 +466,20 @@ def source_table(rows):
             + "".join(rows) + '</tbody></table>')
 
 
-def source_row(item, route, actions, *, kind=None, name_link=None):
+def source_row(item, route, actions, *, kind=None, name_link=None, mirror_editor=None):
     escape = html.escape
     name = escape(item["name"])
-    url = escape(item.get("url") or _ui("Локальный файл"))
+    urls = source_urls(item)
+    url = "&#10;".join(escape(value) for value in (urls or [_ui("Локальный файл")]))
     type_label = "index" if item.get("kind") == "catalog" else {"domain": "Domain", "ipcidr": "IP"}.get(item.get("behavior"), "—")
     size = f"{item['size'] / 1024:.1f}" + _ui(" КиБ") if item.get("file") and item.get("size") is not None else "—"
     title = f'<a class="rule-name-link" href="{escape(name_link)}" data-scenario-source-edit>{name}</a>' if name_link else f'<strong>{name}</strong>'
+    if mirror_editor is not None:
+        mirrors = "&#10;".join(escape(value) for value in urls[1:])
+        label = _ui("Изменить зеркала GeoDAT")
+        title += (f'<button type="button" class="geodata-mirror-edit" aria-haspopup="dialog" '
+                  f'aria-label="{escape(label)}" data-geodata-mirror="{escape(mirror_editor)}" '
+                  f'data-primary="{escape(urls[0])}" data-mirrors="{mirrors}">{_ui("Зеркала")}</button>')
     return (f'<tr><td title="{name}&#10;{url}">{title}</td>'
             f'<td title="{escape(kind or type_label)}">{type_label}</td><td data-geodata-size>{size}</td>'
             f'<td class="geodata-timestamp">{escape(item.get("updated") or "—")}</td><td>{route}</td>'
@@ -464,15 +512,19 @@ def render(message=""):
 
     fields = _ui('<input name="name" aria-label="Название" placeholder="Название" maxlength="100" required>')
     file_field = (_ui('<span class="geodata-file"><input type="file" name="file" aria-label="Выберите файл .mrs или .dat" accept=".mrs,.dat" required><span class="geodata-file-button" aria-hidden="true">Выберите .mrs / .dat</span><span class="geodata-file-name" aria-live="polite"></span></span>'))
+    mirror_field = _ui('<label class="geodata-mirror-field"><span>Резервные ссылки</span>'
+                       '<textarea name="mirrors" rows="3" placeholder="По одной HTTPS-ссылке на строку"></textarea></label>')
     forms = []
     for op, title, submit, field, encoding in (
         ("upload", _ui('Загрузить файл'), _ui('Загрузить файл'), file_field, ' enctype="multipart/form-data"'),
         ("register", _ui('Источник GeoDAT'), _ui('Добавить источник'), _ui('<input type="url" name="url" aria-label="Ссылка" placeholder="Ссылка" maxlength="4096" required>'), ""),
     ):
+        register = op == "register"
+        form_class = "geodata-form geodata-register" if register else "geodata-form"
         forms.append(f'<details class="panel-spoiler"><summary>{title}</summary>'
-                     f'<form class="geodata-form" method="post" action="/api/geodata"{encoding}>{token}'
+                     f'<form class="{form_class}" method="post" action="/api/geodata"{encoding}>{token}'
                      f'<input type="hidden" name="operation" value="{op}">{fields}{field}'
-                     + (route_select("DIRECT") if op == "register" else "") +
+                     + (route_select("DIRECT") + mirror_field if register else "") +
                      f'<button type="submit">{submit}</button></form></details>')
     from configuration_draft import applied
     from geodata_catalog import INDEX_DISABLED
@@ -544,17 +596,33 @@ def render(message=""):
                           f'<input type="hidden" name="operation" value="set_route">'
                           f'<input type="hidden" name="id" value="{escape(sid)}">'
                           f'{route_select(item.get("route", "DIRECT"), item["name"], save=True)}</form>')
-        rows.append(source_row(item, route_form, f'<div class="geodata-action-grid">{actions}</div>' if actions else "—", kind=kind))
+        rows.append(source_row(item, route_form, f'<div class="geodata-action-grid">{actions}</div>' if actions else "—",
+                               kind=kind, mirror_editor=sid if url and sid != "catalog-index" else None))
     status = f'<p class="msg" role="status">{escape(message)}</p>' if message else ""
     listing = source_table(rows)
+    mirror_dialog = (
+        '<dialog id="geodata-mirror-editor" class="rule-editor-dialog" aria-labelledby="geodata-mirror-title">'
+        f'<form method="post" action="/api/geodata">{token}'
+        '<input type="hidden" name="operation" value="set_mirrors"><input type="hidden" name="id">'
+        + _ui('<h2 id="geodata-mirror-title">Изменить зеркала GeoDAT</h2>'
+              '<label class="geodata-mirror-field"><span>Ссылка</span><input type="url" name="primary" readonly></label>')
+        + mirror_field + _ui('<footer class="rule-editor-actions">'
+                             '<button type="button" data-geodata-mirror-cancel>Отмена</button>'
+                             '<button type="submit">Сохранить</button></footer></form></dialog>'))
     return ('<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>GeoDAT</title></head><body>'
             + status + "".join('<div class="panel">' + form + '</div>' for form in forms)
-            + _ui('<div class="panel"><h2>Источники GeoDAT</h2>') + listing + '</div>'
+            + _ui('<div class="panel"><h2>Источники GeoDAT</h2>') + listing + '</div>' + mirror_dialog +
             '<style>.geodata-form{display:grid;grid-template-columns:minmax(0,220px) minmax(0,360px) max-content;'
             'gap:10px;align-items:center;margin-top:12px}'
             '.geodata-form:has(select){grid-template-columns:minmax(0,190px) minmax(0,1fr) minmax(0,180px) max-content}'
             'body .unified-main .geodata-form>input:not([type=hidden]){width:100%;min-width:0;margin:0;height:40px}'
             'body .unified-main .geodata-form>button{margin:0;height:40px;justify-self:start}'
+            '.geodata-register>button{grid-area:1 / 4}'
+            '.geodata-mirror-field{grid-column:1 / -1;display:grid;gap:6px;min-width:0}'
+            'body .unified-main .geodata-mirror-field :is(textarea,input){width:100%;min-width:0;margin:0}'
+            '#geodata-mirror-editor form{display:grid;gap:14px}'
+            '#geodata-mirror-title{margin:0}'
+            'body .unified-main button.geodata-mirror-edit{margin:0 0 0 8px;padding:4px 8px;font-size:12px}'
             '.geodata-form>input:focus::placeholder{color:transparent}'
             '.geodata-file{position:relative;display:flex;align-items:center;gap:10px;min-width:0;height:40px}'
             'body .unified-main .geodata-file>input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}'
@@ -584,9 +652,18 @@ def render(message=""):
             'font-size:13px;white-space:nowrap;text-align:center}'
             'body .unified-main .geodata-action-enable button{background:#16803c;border-color:#16803c;color:#fff;font-weight:700}'
             'body .unified-main .geodata-action-disable button{background:#c62828;border-color:#c62828;color:#fff;font-weight:700}'
-            '@media(max-width:700px){.geodata-form,.geodata-form:has(select){grid-template-columns:minmax(0,1fr)}}</style>'
+            '@media(max-width:700px){.geodata-form,.geodata-form:has(select){grid-template-columns:minmax(0,1fr)}'
+            '.geodata-register>button{grid-area:auto}}</style>'
             '<script>document.querySelectorAll(".geodata-file").forEach(field=>{'
             'const input=field.querySelector("input"),name=field.querySelector(".geodata-file-name");'
             'const update=()=>{name.textContent=input.files[0]?.name||"";name.title=name.textContent;};'
-            'input.addEventListener("change",update);update();});</script>'
+            'input.addEventListener("change",update);update();});'
+            'const mirrors=document.getElementById("geodata-mirror-editor");'
+            'const mirrorForm=mirrors.querySelector("form");'
+            'document.querySelectorAll("[data-geodata-mirror]").forEach(button=>button.addEventListener("click",()=>{'
+            'mirrorForm.elements.namedItem("id").value=button.dataset.geodataMirror;'
+            'mirrorForm.elements.primary.value=button.dataset.primary;'
+            'mirrorForm.elements.mirrors.value=button.dataset.mirrors;mirrors.showModal();}));'
+            'mirrors.querySelector("[data-geodata-mirror-cancel]").addEventListener("click",()=>mirrors.close());'
+            '</script>'
             '</body></html>')

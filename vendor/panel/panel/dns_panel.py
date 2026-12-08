@@ -124,7 +124,8 @@ def route_ports(values=None):
 def bootstrap_servers(values):
     result = []
     for row in values["servers"]:
-        if not row["enabled"] or row["route"] != "DIRECT": continue
+        if not row["enabled"] or row["route"] != "DIRECT" or row.get("zones"):
+            continue
         parsed, _ = endpoint(row["address"])
         try: ipaddress.ip_address(parsed.hostname)
         except ValueError: continue
@@ -243,6 +244,21 @@ def endpoint(value, *, bootstrap=False):
     return parsed, port
 
 
+def parse_zones(zones):
+    if not isinstance(zones, list) or len(zones) > 64:
+        raise ValueError("Допустимо до 64 DNS-зон на сервер.")
+    domains = []
+    for zone in zones:
+        if not isinstance(zone, str) or len(zone) > 253:
+            raise ValueError("Укажите доменные имена DNS-зон.")
+        try:
+            domain = domain_name(zone.strip().removeprefix("+.").removeprefix("."))
+        except ValueError as error:
+            raise ValueError("Укажите доменные имена DNS-зон.") from error
+        domains.append(domain)
+    return list(dict.fromkeys(domains))
+
+
 def parse_settings(form):
     # Installer compatibility. New panel submissions use the table schema.
     if "servers" not in form:
@@ -267,6 +283,10 @@ def parse_settings(form):
         parsed, port = endpoint(row["address"])
         if parsed.fragment or (parsed.hostname in {"127.0.0.1", "localhost", "::1"} and port in {53, 1054}):
             raise ValueError("DNS не должен ссылаться обратно на DNS контейнера или содержать #маршрут.")
+        if "zones" in row:
+            zones = parse_zones(row.pop("zones"))
+            if zones:
+                row["zones"] = zones
         row["route"] = row["route"] or "SELECTOR"
         if row["route"] not in {"SELECTOR", "DIRECT", "LOADBALANCE"}:
             if choices is None: choices = route_choices()
@@ -278,6 +298,25 @@ def parse_settings(form):
     ports = list(route_ports(result).values())
     if len(set(ports)) != len(ports): raise ValueError("Конфликт диагностических портов маршрутов DNS.")
     return result
+
+
+def with_server_zones(section, servers):
+    begin = "    # BEGIN DNS SERVER ZONES\n"
+    end = "    # END DNS SERVER ZONES\n"
+    section = re.sub(re.escape(begin) + r".*?" + re.escape(end), "", section, flags=re.S)
+    zones = dict.fromkeys(zone for row in servers if row["enabled"] for zone in row.get("zones", ()))
+    if not zones:
+        return section
+    header = "  nameserver-policy:\n"
+    if header not in section:
+        section, count = re.subn(r"(?m)^  nameserver-policy:[ \t]*\{\}[ \t]*\n", header, section, count=1)
+        if not count:
+            section = section.replace("dns:\n", "dns:\n" + header, 1)
+    anchor = "    # SERVICE REJECT DNS nameserver-policy END\n"
+    if anchor not in section:
+        anchor = header
+    lines = "".join("    " + json.dumps("+." + zone) + ': "tcp://127.0.0.1:1054"\n' for zone in zones)
+    return section.replace(anchor, anchor + begin + lines + end, 1)
 
 
 def apply_settings(text):
@@ -316,6 +355,7 @@ def apply_settings(text):
                                                for server in nameservers["nameserver"]), section)
     inherited_answer = "real-ip" if real_ip_default() or resolve_target() == "DIRECT" else "fake-ip"
     section = re.sub(r"(?m)^(    - RULE-SET,RU-BLOCKED(?:-LOCAL)?,)(?:fake-ip|real-ip)$",lambda m:m[1]+inherited_answer,section)
+    section = with_server_zones(section, values["servers"])
     text = text[:original.start()] + section + text[original.end():]
     text = re.sub(r"(?m)^(  enhanced-mode:)\s*[^\n]+", lambda m: m[1] + (" redir-host" if tunnel_mode() else " fake-ip"), text)
     # The new FakeIP control only changes DNS; restore the old mode's traffic fallback.

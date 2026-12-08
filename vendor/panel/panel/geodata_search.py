@@ -34,6 +34,21 @@ SCAN_BATCH_BYTES = 1024 * 1024
 SCAN_MAX_PENDING = SCAN_WORKERS * 2
 
 
+def with_source_urls(source, operation):
+    """Try the registered primary URL and mirrors in order."""
+    from geodata_panel import source_urls
+
+    last_error = None
+    for url in source_urls(source):
+        try:
+            return operation(url)
+        except (OSError, http.client.HTTPException, ValueError) as error:
+            last_error = error
+    if last_error is None:
+        raise ValueError("У источника нет адреса для обновления.")
+    raise last_error
+
+
 class LimitedStream:
     def __init__(self, stream, size, deadline):
         self.stream = stream
@@ -155,6 +170,10 @@ def probe_size(url, connect):
                 conn.close()
         else:
             raise ValueError("Слишком много перенаправлений.")
+
+
+def probe_source_size(source, connect):
+    return with_source_urls(source, lambda url: probe_size(url, connect))
 
 
 def _range_metadata(url, connect):
@@ -440,6 +459,8 @@ def scan(stream, query):
 
 
 def search(query, source_id=None, *, route=None):
+    from geodata_panel import source_urls
+
     query = query.strip()
     if not 1 <= len(query) <= 253:
         raise ValueError("Введите название категории, домен, IP или сеть.")
@@ -455,7 +476,7 @@ def search(query, source_id=None, *, route=None):
                 source = {**source, "route": route}
             try:
                 key = (("file", source["file"]) if source.get("file") else
-                       ("url", source["url"], source.get("route", "DIRECT")))
+                       ("url", tuple(source_urls(source)), source.get("route", "DIRECT")))
                 if key not in scanned:
                     scanned[key] = read_source(source, lambda stream: scan(stream, query))
                 matches = scanned[key]
@@ -545,13 +566,16 @@ def read_source(source, reader):
         with (ROOT / source["file"]).open("rb") as handle:
             return reader(LimitedStream(handle, MAX_SOURCE, time.monotonic() + 180))
     with connection_for(source.get("route", "DIRECT")) as connect:
-        result = read_url_parallel(source["url"], reader, connect=connect)
-        if result is not None:
-            return result
-        return read_url(source["url"], reader, connect=connect)
+        def attempt(url):
+            result = read_url_parallel(url, reader, connect=connect)
+            if result is not None:
+                return result
+            return read_url(url, reader, connect=connect)
+
+        return with_source_urls(source, attempt)
 
 
-def save_database(url, destination, progress=None, *, connect=socket.create_connection):
+def save_database(url, destination, progress=None, *, connect=socket.create_connection, expected_behavior=None):
     """Stream a GeoDAT copy and validate its category framing before replacing it."""
     from durable_io import sync_dir
     from storage_space import require
@@ -589,6 +613,10 @@ def save_database(url, destination, progress=None, *, connect=socket.create_conn
                 if progress is not None:progress(tee.received)
                 return kind,tee.received
             kind,size=read_url(url, download, storage=destination.parent, timeout=9900, connect=connect)
+            if expected_behavior and kind != expected_behavior:
+                if expected_behavior == "domain":
+                    raise ValueError("Источник должен содержать доменную базу GeoSite.")
+                raise ValueError("Источник вернул набор другого типа. Добавьте его как новый источник.")
             out.flush();os.fsync(out.fileno())
         os.replace(temporary, destination);sync_dir(destination.parent)
         return kind, size

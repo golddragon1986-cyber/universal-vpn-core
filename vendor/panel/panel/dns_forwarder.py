@@ -23,6 +23,28 @@ def failure(packet):
         return b''
 
 
+def upstreams(values, name):
+    """Use the most specific zone and retain the configured order of its servers."""
+    name = name.rstrip('.').lower()
+    default, selected = [], []
+    best = 0
+    for row in values['servers']:
+        if not row['enabled']:
+            continue
+        zones = row.get('zones', ())
+        if not zones:
+            default.append(row)
+            continue
+        length = max((len(zone) for zone in zones if name == zone or name.endswith('.' + zone)), default=0)
+        if not length or length < best:
+            continue
+        if length > best:
+            selected = []
+            best = length
+        selected.append(row)
+    return selected or default
+
+
 def resolve(packet, route=None):
     try:
         if len(packet) < 12 or struct.unpack_from('!H', packet, 4)[0] != 1:
@@ -34,7 +56,7 @@ def resolve(packet, route=None):
         from local_dns_zones import match
         zone=match(name)
         servers = ([{'name':zone['name'],'address':server,'route':'DIRECT'} for server in zone['servers']]
-                   if zone else [r for r in values['servers'] if r['enabled']])
+                   if zone else upstreams(values, name))
         if zone:route=None
         cache_key = None if zone else (route, packet[2:], repr(values))
         if cache_key is not None:

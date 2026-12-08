@@ -396,6 +396,10 @@ def stage(raw, execute, *, scenario=False):
                 if (not isinstance(row,dict) or not all(isinstance(row.get(key),str) for key in ('id','name','address','route'))
                         or type(row.get('enabled')) is not bool or any(len(row[key])>2048 for key in ('id','name','address','route'))):
                     raise ValueError('Некорректная строка DNS')
+                zones = row.get('zones', [])
+                if (not isinstance(zones, list) or len(zones) > 64
+                        or any(not isinstance(zone, str) or len(zone) > 253 for zone in zones)):
+                    raise ValueError('Укажите доменные имена DNS-зон.')
             manifest['writing'] = True
             token = VIEW.set(manifest)
             try:

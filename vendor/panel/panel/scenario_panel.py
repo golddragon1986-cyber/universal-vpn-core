@@ -299,7 +299,7 @@ def rule_uses_source(rule, sid, kind, sources):
 
 
 def save_source(action, data):
-    from geodata_panel import entries, index_source, register_source, source_url
+    from geodata_panel import entries, index_source, parse_source_mirrors, register_source, source_url, update_source_mirrors
     from geodata_transport import validate
     from routing_panel import read_settings, write_settings
     from service_routes_panel import read_services
@@ -323,13 +323,15 @@ def save_source(action, data):
     names = geodata.setdefault("names", {})
     sid = data.get("id", [""])[0]
     replacement = None
+    mirror_update = None
     route = data.get("route", [""])[0]
     if route:
         validate(route)
     if action == "scenario_geodata_add":
         if not sid:
             name, url = (data.get(field, [""])[0].strip() for field in ("name", "url"))
-            sid = register_source(name, url, reuse=True, scenario_created=True)
+            mirrors = parse_source_mirrors(data.get("mirrors", [""])[0], url)
+            sid = register_source(name, url, reuse=True, scenario_created=True, mirrors=mirrors)
             sources.update(entries())
             names[source_key(kind, sid, sources)] = name
         if sid not in sources:
@@ -357,8 +359,12 @@ def save_source(action, data):
                 raise ValueError("Укажите название источника.")
             if sid != "catalog-index" and source.get("url"):
                 url = source_url(data.get("url", [""])[0])
-                if url != source["url"]:
-                    replacement = register_source(name, url, reuse=True, scenario_created=True)
+                editing_mirrors = data.get("mirrors_present") == ["1"]
+                mirrors = parse_source_mirrors(
+                    data.get("mirrors", [""])[0] if editing_mirrors else source.get("mirrors", ()), url)
+                is_preset = sid.startswith("preset-source:")
+                if url != source["url"] or (is_preset and mirrors):
+                    replacement = register_source(name, url, reuse=True, scenario_created=True, mirrors=mirrors)
                     sources.update(entries())
                     excluded.add(identity)
                     included.discard(sid)
@@ -370,6 +376,8 @@ def save_source(action, data):
                     included.add(replacement)
                     excluded.discard(source_key(kind, replacement, sources))
                     sid = replacement
+                elif editing_mirrors and not is_preset:
+                    mirror_update = mirrors
             names[source_key(kind, sid, sources)] = name
         elif action != "scenario_geodata_route":
             raise ValueError("Неизвестное действие GeoDAT.")
@@ -379,6 +387,8 @@ def save_source(action, data):
     write_settings(settings)
     if replacement and used:
         replace_source(kind, identity, sid, sources, items, pending, used)
+    if mirror_update is not None:
+        update_source_mirrors(sid, mirror_update)
     return "Источники GeoDAT сценария сохранены в черновик."
 
 
@@ -439,7 +449,7 @@ def member_route(key, sid):
 def check_source(form):
     from configuration_draft import preview
     from geodata_panel import ROOT, entries, index_source
-    from geodata_search import probe_size
+    from geodata_search import probe_source_size
     from geodata_transport import connection_for, validate
     from routing_panel import read_settings, resolve_target
     from service_routes_panel import read_services
@@ -454,8 +464,7 @@ def check_source(form):
         if sid not in sources_for(key, sources, read_services(), settings):
             raise ValueError("Источник GeoDAT больше не найден.")
         source = index_source() if sid == "catalog-index" else sources.get(sid, {})
-        url = source.get("url")
-        if not url:
+        if not source.get("url"):
             if not source.get("file"):
                 raise ValueError("Источник GeoDAT больше не найден.")
             return (ROOT / source["file"]).stat().st_size
@@ -468,7 +477,7 @@ def check_source(form):
         from dns_panel import routeros_upstream_dns
         node_dns = routeros_upstream_dns()
     with connection_for(route, vpn_required=vpn_required, node_dns=node_dns) as connect:
-        return probe_size(url, connect)
+        return probe_source_size(source, connect)
 
 
 def render_list(settings, items, label, pairs=None):
@@ -582,7 +591,8 @@ def render_sources(key, settings, items, sources, label):
             route = route.replace("<select ", f'<select form="{escape(form_id)}" onchange="this.form.requestSubmit()" ', 1)
             route_forms.append(f'<form id="{escape(form_id)}" method="post">' + shared_fields
                                + field("action", "scenario_geodata_route") + field("id", sid) + "</form>")
-        record = {"name": name, "url": item.get("url") or "", "editableURL": bool(item.get("url")) and sid != "catalog-index"}
+        record = {"name": name, "url": item.get("url") or "", "mirrors": item.get("mirrors", []),
+                  "editableURL": bool(item.get("url")) and sid != "catalog-index"}
         check = (f'<button type="button" data-scenario-source="{escape(sid)}" '
                  f'data-source-record="{escape(json.dumps(record, ensure_ascii=False))}">{text("Проверить")}</button>')
         remove = ('<form method="post">' + shared_fields + field("action", "scenario_geodata_remove") + field("id", sid)
@@ -595,21 +605,27 @@ def render_sources(key, settings, items, sources, label):
                      key=lambda item: item[1].casefold())
     choose = select("id", [*library, ("", text("Новый HTTPS-источник"))], library[0][0] if library else "",
                     label=text("Источник GeoDAT"))
+    mirrors = text('<label data-scenario-source-mirrors>Зеркала HTTPS<textarea name="mirrors" rows="3" '
+                   'spellcheck="false"></textarea><small class="hint">По одному адресу на строку.</small></label>')
     add = (
         '<dialog id="scenario-geodata-add" class="rule-editor-dialog scenario-geodata-dialog" aria-labelledby="scenario-geodata-add-heading">'
         + f'<h2 id="scenario-geodata-add-heading">{text("Добавить GeoDAT")}</h2><form method="post">'
         + shared_fields + field("action", "scenario_geodata_add")
         + f'<label>{text("Источник GeoDAT")}{choose}</label>'
         + text('<div data-scenario-new-source><label>Название<input name="name" maxlength="100"></label>'
-               '<label>HTTPS-адрес<input name="url" type="url" maxlength="4096"></label></div>'
-               '<div class="rule-editor-actions"><button type="button" data-close-scenario-dialog>Отмена</button>'
+               '<label>HTTPS-адрес<input name="url" type="url" maxlength="4096"></label>')
+        + mirrors + '</div>'
+        + text('<div class="rule-editor-actions"><button type="button" data-close-scenario-dialog>Отмена</button>'
                '<button type="submit">Добавить</button></div></form></dialog>'))
     edit = (
         '<dialog id="scenario-geodata-edit" class="rule-editor-dialog scenario-geodata-dialog" aria-labelledby="scenario-geodata-edit-heading">'
         + f'<h2 id="scenario-geodata-edit-heading">{text("Редактировать GeoDAT")}</h2><form method="post">'
         + shared_fields + field("action", "scenario_geodata_edit") + field("id", "")
+        + field("mirrors_present", "1")
         + text('<label>Название<input name="name" required maxlength="100"></label>'
-               '<label data-scenario-source-url>HTTPS-адрес<input name="url" type="url" maxlength="4096"></label>'
+               '<label data-scenario-source-url>HTTPS-адрес<input name="url" type="url" maxlength="4096"></label>')
+        + mirrors
+        + text('<p class="hint" data-scenario-mirrors-shared>Список зеркал обновляется сразу для всех сценариев, использующих источник.</p>'
                '<div class="rule-editor-actions"><button type="button" data-close-scenario-dialog>Отмена</button>'
                '<button type="submit">Сохранить</button></div></form></dialog>'))
     return (

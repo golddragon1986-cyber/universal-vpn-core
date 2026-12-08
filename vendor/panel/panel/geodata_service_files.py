@@ -196,9 +196,9 @@ def compile_category(source_id, category, report=lambda _stage: None, *, inline_
         ROOT.mkdir(mode=0o700, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".compile-", dir=ROOT) as directory:
             stage = Path(directory)
-            sizes = dict.fromkeys(FORMATS, 0)
-            inline = []
             def collect(stream):
+                sizes = dict.fromkeys(FORMATS, 0)
+                inline = []
                 with ((stage/"domain").open("w", encoding="utf-8") as domains,
                       (stage/"ip").open("w", encoding="utf-8") as ips,
                       (stage/"classical").open("w", encoding="utf-8") as classical):
@@ -219,8 +219,9 @@ def compile_category(source_id, category, report=lambda _stage: None, *, inline_
                         else:
                             domains.write(("+." if key == "domains" else "") + value + "\n")
                             sizes["domain"] += 1
+                return sizes, inline
 
-            read_source({**source, "route": route} if route else source, collect)
+            sizes, inline = read_source({**source, "route": route} if route else source, collect)
             total = sum(sizes.values())
             if total <= inline_limit:
                 return [], total, inline
