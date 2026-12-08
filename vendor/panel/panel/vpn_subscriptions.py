@@ -768,7 +768,7 @@ def node_protocol(node):
     return str((node.get("connection") or {}).get("type") or proxy.get("type", "")).lower()
 
 
-def connection_details(node, provider_format=""):
+def connection_details(node):
     profile = node.get("connection") or node["proxy"]
     protocol = node_protocol(node)
     outbound = profile.get("xray_outbound") or {}
@@ -783,8 +783,7 @@ def connection_details(node, provider_format=""):
         security = "REALITY" if profile.get("reality-opts") else "TLS" if profile.get("tls") else ""
     if str(security).lower() == "none":
         security = ""
-    return tuple(str(value).upper() for value in (protocol, transport, security,
-                                                    provider_format or ("JSON" if outbound else "")) if value)
+    return tuple(str(value).upper() for value in (protocol, transport, security) if value)
 
 
 def automation_dialog(sid, sub, nodes):

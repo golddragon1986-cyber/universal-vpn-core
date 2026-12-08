@@ -392,9 +392,6 @@ def render(navigation="", *, subscription_controls=None, subscription_groups=Non
  db=read(); managed={n['proxy']['name']:n for n in db['nodes']}
  if subscriptions:
   from vpn_subscriptions import connection_details
-  json_members={sid:{member for profile in sub.get('provider_profiles',[]) if profile.get('format')=='JSON'
-                     for member in profile.get('members',[])}
-                for sid,sub in db.get('subscriptions',{}).items()}
  hosts={}
  # Read only endpoint metadata from the current SRV provider; credentials are not rendered.
  try:
@@ -481,8 +478,7 @@ def render(navigation="", *, subscription_controls=None, subscription_groups=Non
   traffic=f'<td class="vpn-traffic" data-vpn-traffic="{e(name)}" style="white-space:nowrap">—</td>'
   selection=f'<td class="proxy-select-cell">{delete}</td>'
   if subscriptions:
-   provider_format='JSON' if name in json_members.get(subscription,()) else ''
-   details=' · '.join(connection_details(n,provider_format))
+   details=' · '.join(connection_details(n))
    name_cell+=f'<small class="vpn-connection-meta">{e(details)}{stale}</small>'
    row=(f'<tr class="vpn-connection-row" hidden{row_attrs}>{selection}{country}'
         f'<td class="vpn-name-cell">{name_cell}</td>{traffic}'
