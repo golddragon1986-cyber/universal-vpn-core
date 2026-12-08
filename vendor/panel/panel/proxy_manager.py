@@ -481,13 +481,9 @@ def render(navigation="", *, subscription_controls=None, subscription_groups=Non
   traffic=f'<td class="vpn-traffic" data-vpn-traffic="{e(name)}" style="white-space:nowrap">—</td>'
   selection=f'<td class="proxy-select-cell">{delete}</td>'
   if subscriptions:
-   host=str(host)
-   if ':' in host and not host.startswith('['):host=f'[{host}]'
-   address=f'{host}:{port}' if port else host
    provider_format='JSON' if name in json_members.get(subscription,()) else ''
    details=' · '.join(connection_details(n,provider_format))
    name_cell+=f'<small class="vpn-connection-meta">{e(details)}{stale}</small>'
-   if address:name_cell+=f'<small class="vpn-connection-endpoint" title="{e(address)}">{e(address)}</small>'
    row=(f'<tr class="vpn-connection-row" hidden{row_attrs}>{selection}{country}'
         f'<td class="vpn-name-cell">{name_cell}</td>{traffic}'
         f'<td class="vpn-connection-check">{health}</td><td class="vpn-connection-state">{state}</td></tr>')

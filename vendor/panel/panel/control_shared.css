@@ -340,12 +340,19 @@ body .proxy-manager .vpn-connections-compact .vpn-connection-row>td{
 .vpn-connection-flag[data-vpn-flag="LV"]{background-image:linear-gradient(#9e3039 40%,#fff 40% 60%,#9e3039 60%)}
 .vpn-connection-flag[data-vpn-flag="SO"]{background-image:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2018%22%3E%3Cpath%20fill%3D%22%234189dd%22%20d%3D%22M0%200h24v18H0z%22%2F%3E%3Cpath%20fill%3D%22%23fff%22%20d%3D%22M12%204.5l1.07%203.3h3.48l-2.81%202.04%201.07%203.3L12%2011.1l-2.81%202.04%201.07-3.3-2.81-2.04h3.48z%22%2F%3E%3C%2Fsvg%3E")}
 body .proxy-manager .vpn-connections-compact .vpn-name-cell .vpn-open-editor{
- padding:0;overflow-wrap:anywhere;line-height:1.35;
+ min-height:0;margin:0;padding:0;overflow-wrap:anywhere;line-height:1.25;
 }
-body .proxy-manager .vpn-connections-compact .vpn-name-cell :is(.vpn-connection-meta,.vpn-connection-endpoint){
- color:var(--ui-muted);font-size:12px;line-height:1.35;white-space:normal;overflow-wrap:anywhere;
+body .proxy-manager .vpn-connections-compact .vpn-name-cell .vpn-connection-meta{
+ margin:0;color:var(--ui-muted);font-size:12px;line-height:1.25;white-space:normal;overflow-wrap:anywhere;
 }
 body .proxy-manager .vpn-connections-compact .vpn-traffic{text-align:center!important;color:var(--ui-muted);font-size:12px}
+body .proxy-manager .vpn-connections-compact .vpn-connection-check .proxy-health-btn{
+ flex-wrap:wrap;gap:0 4px;padding-inline:4px;font-size:11px;line-height:1.2;
+ white-space:normal!important;overflow-wrap:anywhere;
+}
+body .proxy-manager .vpn-connections-compact .vpn-connection-check .proxy-health-result{
+ min-width:0;max-width:100%;
+}
 @media(max-width:600px){
  body .proxy-manager .vpn-connections-compact,body .proxy-manager .vpn-connections-compact>tbody{display:block}
  body .proxy-manager .vpn-connections-compact>colgroup{display:none}
@@ -360,9 +367,6 @@ body .proxy-manager .vpn-connections-compact .vpn-traffic{text-align:center!impo
  body .proxy-manager .vpn-connections-compact .vpn-traffic{grid-column:3}
  body .proxy-manager .vpn-connections-compact .vpn-connection-state .vpn-status-button{
   font-size:12px;white-space:normal!important;line-height:1.15;
- }
- body .proxy-manager .vpn-connections-compact .vpn-connection-check .proxy-health-btn{
-  flex-wrap:wrap;gap:0;font-size:12px;white-space:normal!important;line-height:1.15;
  }
 }
 /* Runtime maintenance never submits the configuration draft. */
