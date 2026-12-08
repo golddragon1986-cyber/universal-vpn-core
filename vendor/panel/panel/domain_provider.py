@@ -86,7 +86,8 @@ def update_split(root=ROOT, *, source=False, offline=False):
     services = json.loads((base/"service-routes.json").read_bytes())
     settings_path = base / "routing-settings.json"
     settings = json.loads(settings_path.read_bytes()) if settings_path.exists() else {}
-    excluded.update(domain for service in service_rows(services, settings) if not service.get("port_matches")
+    excluded.update(domain for service in service_rows(services, settings)
+                    if not (service.get("port_matches") or service.get("conditions"))
                     for domain in service.get("domains", []))
     providers = {"RU-BLOCKED-LOCAL": (base/"ru-blocked-local.txt", domain_payload(added)),
                  "RU-BLOCKED-EXCLUDED": (base/"ru-blocked-excluded.txt", domain_payload(excluded))}

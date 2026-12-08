@@ -195,6 +195,8 @@ def decode_mrs_networks(path, fmt, destination):
 
 
 def service_networks(item):
+    if item.get('conditions'):
+        return
     yield from item.get('networks', [])
     from geodata_service_files import provider_file
     from service_routes_panel import MRS_DOMAIN_CACHE_LOCK

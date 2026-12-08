@@ -66,10 +66,14 @@ def capture_mode(*, check_networks=True):
     if not settings['services_enabled']:
         return None
     from service_network_policy import needs_capture
+    from service_rule_conditions import capture_conditions
     from service_routes_panel import read_services
 
     items = [row for row in service_rows(read_services()) if row.get('enabled', True)]
-    if any(scenario_owner(row) and row.get('target') == 'DIRECT' and not row.get('port_matches') for row in items):
+    if capture_conditions(settings, items):
+        return "rules"
+    if any(scenario_owner(row) and row.get('target') == 'DIRECT'
+           and not (row.get('port_matches') or row.get('conditions')) for row in items):
         return "rules"
     if check_networks and any(needs_capture(row) for row in items):
         return "rules"
@@ -93,7 +97,8 @@ def _active_port_rules():
     except FileNotFoundError:
         return []
     return [row for row in service_rows(rows, settings)
-            if row.get('enabled', True) and row.get('target') != 'PASS' and row.get('port_matches')]
+            if row.get('enabled', True) and row.get('target') != 'PASS'
+            and row.get('port_matches') and not row.get('conditions')]
 
 
 def active_port_matches():

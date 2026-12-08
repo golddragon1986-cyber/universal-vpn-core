@@ -25,6 +25,34 @@ function bindRuleEditor(root, onClose) {
     const dnsAnswer = get("service-dns-answer");
     const dnsAnswerHint = get("rule-dns-answer-hint");
     const dnsPortHint = get("rule-dns-port-hint");
+    const dnsAdvancedHint = get("rule-dns-advanced-hint");
+    const conditionMode = get("rule-condition-mode");
+    const simpleFields = form.querySelector("[data-rule-simple-conditions]");
+    const advancedFields = form.querySelector("[data-rule-advanced-conditions]");
+    const conditionRoot = form.querySelector("[data-rule-condition-editor]");
+    const conditionError = form.querySelector("[data-rule-condition-error]");
+    const conditionInput = form.elements.conditions;
+    const originalConditions = JSON.parse(conditionInput.value);
+    let conditions;
+
+    function mountConditions() {
+        conditions = window.serviceConditionEditor.mount(conditionRoot, originalConditions, {
+            onChange(tree) {
+                conditionInput.value = JSON.stringify(tree);
+                conditionError.textContent = "";
+            },
+        });
+    }
+
+    function syncConditionMode() {
+        const advanced = conditionMode.value === "advanced";
+        simpleFields.hidden = simpleFields.disabled = advanced;
+        advancedFields.hidden = !advanced;
+        conditionInput.value = advanced ? JSON.stringify(conditions.tree) : "null";
+        conditionError.textContent = "";
+        syncRoutingOptions();
+    }
+
     const dialog = get("rule-geo-picker");
     const open = get("rule-geo-open");
     const choices = [...dialog.querySelectorAll('input[type="checkbox"]')];
@@ -50,18 +78,29 @@ function bindRuleEditor(root, onClose) {
     });
 
     function syncRoutingOptions() {
-        const hasPorts = [...portRows.querySelectorAll('input[name="destination_ports"]')].some(input => input.value.trim());
-        exportOption.disabled = hasPorts || ["DIRECT", "PASS"].includes(target.value);
-        if (exportOption.disabled) exportOption.checked = false;
-        dnsAnswer.disabled = hasPorts;
-        dnsAnswerHint.hidden = hasPorts;
+        const advanced = conditionMode.value === "advanced";
+        const hasPorts = !advanced && [...portRows.querySelectorAll('input[name="destination_ports"]')].some(input => input.value.trim());
+        exportOption.disabled = advanced || hasPorts || ["DIRECT", "PASS"].includes(target.value);
+        if (!advanced && exportOption.disabled) exportOption.checked = false;
+        dnsAnswer.disabled = advanced || hasPorts;
+        dnsAnswerHint.hidden = advanced || hasPorts;
         dnsPortHint.hidden = !hasPorts;
-        dnsAnswer.setAttribute("aria-describedby", (hasPorts ? dnsPortHint : dnsAnswerHint).id);
+        dnsAdvancedHint.hidden = !advanced;
+        dnsAnswer.setAttribute("aria-describedby", (advanced ? dnsAdvancedHint : hasPorts ? dnsPortHint : dnsAnswerHint).id);
     }
 
     target.addEventListener("change", syncRoutingOptions);
     portRows.addEventListener("input", syncRoutingOptions);
-    syncRoutingOptions();
+    conditionMode.addEventListener("change", syncConditionMode);
+    form.addEventListener("submit", event => {
+        if (conditionMode.value !== "advanced" || window.serviceConditionEditor.complete(conditions.tree)) return;
+        event.preventDefault();
+        const error = "Заполните все условия.";
+        conditionError.textContent = window.uiText?.(error) || error;
+        conditions.focus();
+    });
+    mountConditions();
+    syncConditionMode();
 
     function bindAttachments(prefix, inputName) {
         const fields = get(prefix + "-fields");
@@ -151,7 +190,8 @@ function bindRuleEditor(root, onClose) {
         }
         form.reset();
         portRows.replaceChildren(...initialPortRows.map(row => row.cloneNode(true)));
-        syncRoutingOptions();
+        mountConditions();
+        syncConditionMode();
         form.querySelector("[data-import-status]")?.remove();
         files.reset();
         categories.reset();
@@ -167,9 +207,16 @@ function disableLocalSourceChecks(root) {
     }
 }
 
+function renderServiceConditionSummaries(root) {
+    for (const host of root.querySelectorAll("[data-service-condition-summary]")) {
+        host.replaceChildren(window.serviceConditionEditor.summary(JSON.parse(host.dataset.serviceConditionSummary)));
+    }
+}
+
 document.addEventListener("DOMContentLoaded", () => {
     if (document.getElementById("service-editor")) bindRuleEditor(document);
     disableLocalSourceChecks(document);
+    renderServiceConditionSummaries(document);
 });
 
 (() => {
@@ -209,6 +256,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 if ([...select.options].some(option => option.value === value)) select.value = value;
             }
         }
+        renderServiceConditionSummaries(results);
         const draft = page.getElementById("route-draft-data");
         if (draft && window.routeDraftRefresh) window.routeDraftRefresh(JSON.parse(draft.textContent), false);
     }

@@ -9,6 +9,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vendor/panel/panel"))
 
 import proxy_manager
+from service_rule_conditions import expression
 import vpn_profile_runtime as runtime
 import vpn_provider_scenario as scenario
 
@@ -27,6 +28,45 @@ def profile():
 
 
 class ProviderScenarioTests(unittest.TestCase):
+    def test_all_planvpn_rows_round_trip_through_standard_conditions(self):
+        node = profile()
+        model = node["provider_profile"]
+        model["rules"] = [
+            "AND,((DST-PORT,443),(NETWORK,udp)),REJECT",
+            "OR,((GEOSITE,youtube),(GEOSITE,telegram),(GEOSITE,google-play),(GEOSITE,github)),PROFILE-POOL",
+            "GEOIP,private,DIRECT,no-resolve",
+            "GEOSITE,private,DIRECT",
+            "OR,((DOMAIN-SUFFIX,ru),(DOMAIN-SUFFIX,su),(DOMAIN-SUFFIX,xn--p1ai),(GEOSITE,category-ru),"
+            "(GEOSITE,apple),(GEOSITE,microsoft),(GEOSITE,steam),(GEOSITE,epicgames),(GEOSITE,twitch)),DIRECT",
+            "GEOIP,ru,DIRECT,no-resolve",
+            "MATCH,PROFILE-POOL",
+        ]
+        state = scenario.editor_state(node)
+        self.assertEqual(len(state["rules"]), 7)
+        self.assertEqual([expression(row["conditions"]) for row in state["rules"]],
+                         [row["match"] for row in state["rules"]])
+        self.assertEqual([(child["kind"], child["value"]) for child in state["rules"][5]["conditions"]["children"]], [
+            ("DOMAIN-SUFFIX", "ru"), ("DOMAIN-SUFFIX", "su"), ("DOMAIN-SUFFIX", "xn--p1ai"),
+            *(("GEOSITE", value) for value in ("category-ru", "apple", "microsoft", "steam", "epicgames", "twitch")),
+        ])
+        with patch.object(proxy_manager, "read", return_value={"nodes": [node]}), \
+                patch.object(proxy_manager, "put") as put, patch.object(runtime, "ensure") as ensure:
+            scenario.save("profile-test", json.dumps(state))
+        put.assert_not_called()
+        ensure.assert_not_called()
+
+    def test_editing_standard_condition_replaces_match_and_keeps_route(self):
+        node = profile()
+        state = scenario.editor_state(node)
+        state["rules"][0]["conditions"]["children"][0]["value"] = "8443"
+        with patch.object(proxy_manager, "read", return_value={"nodes": [node]}), \
+                patch.object(proxy_manager, "put") as put, patch.object(proxy_manager, "sync"), \
+                patch.object(runtime, "ensure"):
+            scenario.save("profile-test", json.dumps(state))
+        saved = put.call_args.args[1]["nodes"][0]
+        self.assertEqual(runtime.profile_rules(runtime.profile_model(saved), bittorrent=True)[0],
+                         "AND,((DST-PORT,8443),(NETWORK,udp)),REJECT")
+
     def test_import_preserves_nested_match_order_and_distinct_default_and_pool_fallback(self):
         node = profile()
         state = scenario.editor_state(node)

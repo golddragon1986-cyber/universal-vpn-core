@@ -20,7 +20,8 @@ class ProviderScenarioUiTests(unittest.TestCase):
             "custom": True,
             "targets": [{"id": POOL, "label": "Пул профиля"}, {"id": "DIRECT", "label": "DIRECT"}],
             "rules": [
-                {"match": "AND,((NETWORK,tcp),(DST-PORT,443))", "target": POOL, "enabled": True},
+                {"match": "DST-PORT,443", "target": POOL, "enabled": True,
+                 "conditions": {"kind": "DST-PORT", "value": "443", "no_resolve": False}},
                 {"match": "DOMAIN-KEYWORD,</script>", "target": "DIRECT", "enabled": False},
             ],
             "fallback": "DIRECT",
@@ -43,7 +44,8 @@ class ProviderScenarioUiTests(unittest.TestCase):
         self.assertIn('data-provider-channel="example&quot;channel"', page)
         self.assertIn('value="Example &lt;profile&gt; &amp; &quot;name&quot;"', page)
         self.assertIn('<option value="DIRECT" selected>DIRECT</option>', page)
-        self.assertIn('<label for="provider-rule-match">Mihomo match expression</label>', page)
+        self.assertIn('data-provider-condition-editor', page)
+        self.assertNotIn('id="provider-rule-match"', page)
         self.assertIn('name="ipv6" checked', page)
         self.assertIn('<td>&lt;geo&gt;</td>', page)
         self.assertIn('href="https://example.test/geo"', page)

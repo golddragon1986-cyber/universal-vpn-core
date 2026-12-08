@@ -104,11 +104,14 @@ from quick_scenarios import SCENARIO_SERVICE_START, scenario_owner, service_rows
 from provider_priority import active_profile
 from service_network_policy import dns_answer
 from service_port_rules import port_rules, qualified_rules
+from service_rule_conditions import available, capture_conditions, route_expression
 from dns_panel import real_ip_default
 use_real_ip_by_default = real_ip_default()
 provider_selected = bool(active_profile())
+active_services = service_rows(services)
+native_capture = capture_conditions(items=active_services)
 scenario_started = False
-for service_index, service in enumerate(service_rows(services)):
+for service_index, service in enumerate(active_services):
     if not isinstance(service, dict):
         raise SystemExit("ERROR: invalid service entry")
     if not service.get("enabled", True):
@@ -130,6 +133,11 @@ for service_index, service in enumerate(service_rows(services)):
         target = target[len("CHANNEL-"):]
     if target not in group_names and target not in standard_targets:
         raise SystemExit("ERROR: unknown route target: " + target)
+    actual_target = group_names.get(target, target)
+    if tree := service.get("conditions"):
+        if available(tree):
+            rules.append("  - " + json.dumps(route_expression(tree, actual_target), ensure_ascii=False))
+        continue
     exact_domains = service.get("exact_domains", [])
     keyword_domains = service.get("keyword_domains", [])
     regex_domains = service.get("regex_domains", [])
@@ -141,11 +149,10 @@ for service_index, service in enumerate(service_rows(services)):
     if not (domains or exact_domains or keyword_domains or regex_domains or networks or geo_sets or transport_rules):
         raise SystemExit("ERROR: service has no valid rules: " + name)
 
-    actual_target = group_names.get(target, target)
     from routing_panel import resolve_target
     policy_target = resolve_target(actual_target)
     answer = dns_answer(service, policy_target, real_ip_default=use_real_ip_by_default)
-    dns_only = not provider_selected and not owned and actual_target == "DIRECT" and answer == "real-ip"
+    dns_only = not (provider_selected or native_capture or owned) and actual_target == "DIRECT" and answer == "real-ip"
     if policy_target == "TRANSIT":
         policy_target = "DIRECT"
     inline_rules = []

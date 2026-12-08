@@ -146,15 +146,16 @@ body .unified-main.scenario-embedded { width: 100%; min-width: 0; max-width: non
 #provider-scenario-form .rule-order button { min-width: 26px; min-height: 28px; padding: 3px 4px; }
 #provider-scenario-form .provider-rule-expression {
   width: 100%; min-height: 0; padding: 4px 0; border: 0; background: transparent; text-align: start;
-  line-height: 1.4; white-space: normal; overflow-wrap: anywhere;
+  justify-content: flex-start; line-height: 1.4; white-space: normal; overflow-wrap: anywhere;
 }
-#provider-scenario-form .provider-rule-expression:hover { text-decoration: underline; }
+#provider-scenario-form .provider-rule-expression:hover { background: var(--ui-surface-alt); }
 #provider-scenario-form .provider-geodata-table { min-width: 440px; }
 #provider-scenario-form .provider-scenario-footer { margin-block-end: 0; }
 #provider-scenario-form [data-provider-status] { margin: 0 0 8px; overflow-wrap: anywhere; }
 #provider-scenario-form [data-provider-status]:empty { display: none; }
 #provider-scenario-form .provider-scenario-footer button[type=submit] { background: var(--ui-primary); border-color: var(--ui-primary); color: #fff; }
-body .unified-main #provider-rule-dialog textarea { min-height: 90px; }
+#provider-rule-form [data-provider-condition-editor] { margin-block: 0 12px; }
+#provider-rule-form [data-provider-condition-error] { color: var(--ui-danger); }
 #scenario-geodata-sources .geodata-sources-table { width: 100%; min-width: 790px; table-layout: fixed; }
 #scenario-geodata-sources .geodata-sources-table :is(th,td) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #scenario-geodata-sources :is(th,td):nth-child(n+2):nth-child(-n+4) { padding-inline: 8px; }

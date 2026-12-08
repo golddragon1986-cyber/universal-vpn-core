@@ -42,6 +42,29 @@ body .unified-main .rule-port-options [data-rule-port-rows]:empty{display:none}
 body .unified-main .rule-port-row{display:grid;grid-template-columns:minmax(0,8em) minmax(0,1fr) max-content;gap:8px;align-items:end}
 body .unified-main .rule-port-row :is(input,select){width:100%;min-width:0;margin:0}
 body .unified-main .rule-port-options [data-add-rule-port]{justify-self:start}
+.service-condition-editor{display:grid;min-width:0;gap:8px}
+.service-condition-group{display:grid;gap:8px;min-width:0;padding-inline-start:clamp(6px,1.5vw,13px);border-inline-start:2px solid var(--ui-border)}
+.service-condition-children{display:grid;gap:8px;min-width:0}
+.service-condition-group-header,.service-condition-row,.service-condition-controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
+body .unified-main .service-condition-editor :is(input,select){margin:0}
+body .unified-main .service-condition-row > :is(input,select){flex:1 1 10rem;min-width:min(100%,10rem);max-width:100%;width:auto}
+body .unified-main .service-condition-group-header > select{width:auto;min-width:0;max-width:100%}
+body .unified-main .service-condition-resolve{display:inline-flex;align-items:center;gap:6px;margin:0}
+body .unified-main .service-condition-resolve input{width:auto}
+.service-condition-add{justify-self:start}
+body .unified-main .service-condition-remove{min-width:34px;padding-inline:8px}
+.service-condition-summary{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 6px;min-width:0;font-size:13px;font-weight:400;text-align:start}
+.service-condition-summary-group{display:grid;gap:2px}
+.service-condition-summary-group > .service-condition-summary{padding-inline-start:10px}
+.service-condition-name{font-weight:650}
+.service-condition-value{color:var(--ui-muted);overflow-wrap:anywhere;white-space:normal}
+[data-service-condition-summary]{margin-block-start:5px}
+#rule-editor-form [data-rule-simple-conditions]{min-width:0;margin:0 0 12px;padding:0;border:0}
+body .unified-main #rule-condition-mode{display:block;width:100%;margin:0 0 12px}
+body .unified-main #rule-editor-domains{display:block;width:100%;margin:0 0 12px}
+#rule-editor-form [data-rule-advanced-conditions]{margin-block-end:14px}
+#rule-editor-form [data-rule-condition-error]{margin:0;color:var(--ui-danger);overflow-wrap:anywhere}
+#rule-editor-form [data-rule-condition-error]:not(:empty){margin-block-start:6px}
 @media(max-width:420px){
  body .unified-main .rule-port-row{grid-template-columns:minmax(0,1fr) minmax(0,2fr)}
  body .unified-main .rule-port-row [data-remove-rule-port]{grid-column:2;justify-self:end}

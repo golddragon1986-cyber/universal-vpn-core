@@ -270,6 +270,8 @@ def prepare_geo_rules(selected, report, *, preset, node_dns=None):
             def step(message):
                 report(f"{name} · {message}")
             item = owned.get(name)
+            if item is not None and item.get("conditions"):
+                continue
             if item is not None and item.get("scenario_deferred"):
                 refs = [{**ref, "id": registered.get(ref["id"], ref["id"])} for ref in service.geo_sources(item)]
                 service.append_geo_sources(item, refs, step, created, replace=True, node_dns=node_dns)
@@ -383,4 +385,6 @@ def compose(text, settings):
         content = "\n".join([block[0], *(indent + "- " + line for line in lines), block[1]]) + "\n"
         text = text[:offset] + content + text[offset:]
     from provider_priority import compose as compose_provider_priority
-    return compose_provider_priority(text, settings)
+    from service_rule_conditions import applied_conditions, route_expression
+    native_rules = [route_expression(row["conditions"], "DIRECT") for row in applied_conditions(settings)]
+    return compose_provider_priority(text, settings, native_rules=native_rules)

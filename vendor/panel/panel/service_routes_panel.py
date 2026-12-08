@@ -56,6 +56,9 @@ def read_services(*, normalize=True):
 
 
 def service_rule_count(item):
+    if tree := item.get("conditions"):
+        from service_rule_conditions import leaves
+        return sum(1 for _ in leaves(tree))
     return item.get("geo_count", 0) + sum(
         1 if isinstance(value, str) else len(value)
         for key in ("domains", "exact_domains", "keyword_domains", "regex_domains", "networks", "port_matches")
@@ -88,6 +91,8 @@ def mrs_domains(path):
 
 
 def service_domains_for_listing(item):
+    if item.get("conditions"):
+        return
     from geodata_service_files import provider_file
     for key in ("domains", "exact_domains"):
         values = item.get(key, [])
@@ -111,7 +116,8 @@ def matching_services(items, query):
 
         return [
             item for item in items
-            if any(address in ipaddress.ip_network(network, strict=False) for network in service_networks(item))
+            if not item.get("conditions")
+            and any(address in ipaddress.ip_network(network, strict=False) for network in service_networks(item))
         ]
 
     from geodata_service_files import provider_file
@@ -160,6 +166,8 @@ def matching_services(items, query):
               "keyword_domains": "DOMAIN-KEYWORD", "regex_domains": "DOMAIN-REGEX"}
     result = []
     for item in items:
+        if item.get("conditions"):
+            continue
         for key, kind in fields.items():
             values = item.get(key, [])
             if any(matches(kind, value) for value in ([values] if isinstance(values, str) else values)):
@@ -202,7 +210,7 @@ def effective_domain_rules(items, domains):
     for item in items:
         if not remaining:
             break
-        if (not item.get("enabled", True) or item.get("port_matches")
+        if (not item.get("enabled", True) or item.get("port_matches") or item.get("conditions")
                 or item.get("target", "").upper() == "PASS"):
             continue
         def collect(kind, value):
@@ -638,12 +646,25 @@ def handle_action(data, report=lambda _stage: None, after_commit=None):
     checked_entry = None
     if action == "service_save":
         from service_port_rules import parse_port_matches
+        from service_rule_conditions import validate_native
 
         name = data.get("name", [""])[0].strip()
         target = data.get("target", ["SELECTOR"])[0].strip() or "SELECTOR"
-        raw_domains = data.get("domains", [""])[0]
+        if index >= len(items):
+            raise ValueError("Неверный индекс правила")
+        previous = items[index] if index >= 0 else {}
+        conditions = previous.get("conditions")
+        if "conditions" in data:
+            try:
+                conditions = json.loads(data["conditions"][0] or "null")
+            except (TypeError, ValueError, RecursionError):
+                raise ValueError("Проверьте расширенные условия правила.") from None
+        if conditions is not None:
+            validate_native(conditions)
+        raw_domains = data.get("domains", [""])[0] if conditions is None else ""
         editing_ports = any(key in data for key in ("port_matches_present", "port_protocol", "destination_ports"))
-        port_matches = parse_port_matches(data.get("port_protocol", ()), data.get("destination_ports", ()))
+        port_matches = (parse_port_matches(data.get("port_protocol", ()), data.get("destination_ports", ()))
+                        if conditions is None else previous.get("port_matches", ()))
         from router_routes import validate_destination
         domains, exact_domains, keyword_domains, regex_domains, networks = [], [], [], [], []
         for raw_line in raw_domains.splitlines():
@@ -687,9 +708,8 @@ def handle_action(data, report=lambda _stage: None, after_commit=None):
 
         if not name or len(name) > 100:
             raise ValueError("Название правила обязательно, максимум 100 символов")
-        index = int(data.get("index", ["-1"])[0])
-        previous_answer = items[index].get("dns_answer", "auto") if 0 <= index < len(items) else "auto"
-        answer = data.get("dns_answer", [previous_answer])[0]
+        previous_answer = previous.get("dns_answer", "auto")
+        answer = data.get("dns_answer", [previous_answer])[0] if conditions is None else previous_answer
         if answer not in {"auto", "fake-ip", "real-ip"}:
             raise ValueError("Недопустимый DNS-ответ")
         if target not in route_targets():
@@ -707,25 +727,27 @@ def handle_action(data, report=lambda _stage: None, after_commit=None):
             "enabled": True
         }
         if index >= 0:
-            if index >= len(items):
-                raise ValueError("Неверный индекс правила")
-            entry["enabled"] = bool(items[index].get("enabled", True))
+            entry["enabled"] = bool(previous.get("enabled", True))
             for key in ("id", "source_repo", "source_service", "source_sha", "geo_source", "geo_sources", "geo_sets",
                         "geo_count", "geo_inline", "quick_scenario", "scenario_rule", "scenario_custom",
                         "scenario_deferred", "scenario_geo_configured", "routeros_export"):
-                if key in items[index]:
-                    entry[key] = items[index][key]
+                if key in previous:
+                    entry[key] = previous[key]
             items[index] = entry
         else:
             entry["routeros_export"] = False
             if owner:
                 entry.update(quick_scenario=owner, scenario_custom=True)
             items.append(entry)
-        if index >= 0 and not editing_ports:
-            port_matches = original[index].get("port_matches", ())
+        if conditions is not None:
+            entry["conditions"] = conditions
+            for key in ("domains", "exact_domains", "keyword_domains", "regex_domains", "networks"):
+                entry[key] = previous.get(key, [])
+        elif not editing_ports:
+            port_matches = previous.get("port_matches", ())
         if port_matches:
             entry["port_matches"] = port_matches
-        if any(data.get(field) == ["1"] for field in ("geo_files_present", "geo_categories_present")):
+        if conditions is None and any(data.get(field) == ["1"] for field in ("geo_files_present", "geo_categories_present")):
             from geodata_service_files import remove_providers
             try:
                 removed_providers = change_geo_selection(entry, data, report, created_providers)
@@ -748,6 +770,8 @@ def handle_action(data, report=lambda _stage: None, after_commit=None):
         existing = entry is not None
         if not existing:
             entry = {"name": name, "target": target, "enabled": True, "routeros_export": False}
+        if entry.get("conditions"):
+            raise ValueError("Добавьте GeoDAT в обычном режиме правила.")
         sources = geo_sources(entry)
         if any(ref["id"] == source and ref["category"].casefold() == category.casefold() for ref in sources):
             raise ValueError("Эта категория уже добавлена в правило. Для повторной загрузки нажмите «Обновить».")
@@ -790,6 +814,8 @@ def handle_action(data, report=lambda _stage: None, after_commit=None):
         if not 0 <= index < len(items):
             raise ValueError("Правило не найдено.")
         entry = items[index]
+        if entry.get("conditions"):
+            raise ValueError("Добавьте GeoDAT в обычном режиме правила.")
         from geodata_service_files import remove_providers
         refresh_owner = scenario_owner(entry)
         scope = {"scenario": refresh_owner} if refresh_owner else {}
@@ -996,7 +1022,9 @@ def handle_action(data, report=lambda _stage: None, after_commit=None):
             if action == "service_geodata_import" and requires_container(checked_entry):
                 checked_entry["target"] = target
             require_rule_target(checked_entry, read_settings()["main_proxy"])
-            if checked_entry.get("port_matches"):
+            if checked_entry.get("conditions"):
+                pass  # The legacy export preference applies only in ordinary mode.
+            elif checked_entry.get("port_matches"):
                 checked_entry["routeros_export"] = False
             elif action == "service_save" and "export_routeros" in data:
                 set_routeros_export(checked_entry, data["export_routeros"][0])
@@ -1178,8 +1206,15 @@ def render_geo_category_picker(current, source_options, available):
 def rule_editor_scripts():
     assets = Path(__file__).parent
     scripts = (_ui((assets / name).read_text(encoding="utf-8"))
-               for name in ("rule_category_search.js", "rule_editor.js"))
+               for name in ("service_condition_editor.js", "rule_category_search.js", "rule_editor.js"))
     return "<script>" + "\n".join(scripts) + "</script>"
+
+
+def render_condition_summary(tree):
+    if not tree:
+        return ""
+    encoded = esc(json.dumps(tree, ensure_ascii=False))
+    return f'<div data-service-condition-summary="{encoded}"></div>'
 
 
 def render_rule_port_matches(current):
@@ -1314,8 +1349,15 @@ def render_services(params, targets=None, *, editor_only=False):
 
     options = target_options([selected_target, *targets], selected_target)
     selected_dns_answer = "fake-ip" if selected_target == "TRANSIT" else current.get("dns_answer", "auto")
+    tree = current.get("conditions")
+    is_advanced = bool(tree)
+    condition_value = esc(json.dumps(tree, ensure_ascii=False))
+    condition_modes = "".join(
+        f'<option value="{mode}"{" selected" if selected == is_advanced else ""}>{_ui(title)}</option>'
+        for mode, title, selected in (("simple", "Простые условия", False), ("advanced", "Составные условия", True))
+    )
     port_qualified = bool(current.get("port_matches"))
-    dns_hint = "rule-dns-port-hint" if port_qualified else "rule-dns-answer-hint"
+    dns_hint = ("rule-dns-advanced-hint" if is_advanced else "rule-dns-port-hint" if port_qualified else "rule-dns-answer-hint")
     dns_options = "".join(
         f'<option value="{value}"{" selected" if value == selected_dns_answer else ""}>{esc(_ui(label))}</option>'
         for value, label in (("auto", "Автоматически"), ("fake-ip", "FakeIP"), ("real-ip", "Реальный IP"))
@@ -1372,26 +1414,37 @@ def render_services(params, targets=None, *, editor_only=False):
         + _ui('<label for="rule-editor-name">Название правила</label>')
         + f'<input id="rule-editor-name" name="name" maxlength="100" required value="{name_value}"'
           f' placeholder="{esc(_ui("Имя, например YouTube"))}">'
+        + _ui('<label for="rule-condition-mode">Условия правила</label>')
+        + f'<select id="rule-condition-mode">{condition_modes}</select>'
+        + f'<input type="hidden" name="conditions" value="{condition_value}">'
+        + f'<div data-rule-advanced-conditions{"" if is_advanced else " hidden"}>'
+        + _ui('<p class="hint">В этой форме используются составные условия. Простые условия сохраняются для возврата.</p>')
+        + '<div data-rule-condition-editor class="service-condition-editor"></div><p data-rule-condition-error role="alert"></p></div>'
+        + f'<fieldset data-rule-simple-conditions aria-label="{_ui("Простые условия")}"{" hidden disabled" if is_advanced else ""}>'
         + geo_row + index_row
         + _ui('<label for="rule-editor-domains">Домены и IPv4-сети. Разделяйте записи точкой с запятой или новой строкой.</label>')
         + '<textarea id="rule-editor-domains" name="domains" placeholder="youtube.com; googlevideo.com&#10;8.8.4.0/24">'
         + domains_value + '</textarea>'
         + render_rule_port_matches(current)
+        + '</fieldset>'
         + _ui('<div class="rule-routing-header"><label for="rule-editor-target">Маршрутизация</label>'
               '<label class="rule-export-option" title="Только для IP/Network">')
-        + f'<input type="checkbox" id="rule-routeros-export" name="export_routeros" value="1"{export_checked}>'
+        + f'<input type="checkbox" id="rule-routeros-export" name="export_routeros" value="1"{export_checked}'
+          f'{" disabled" if is_advanced else ""}>'
         + _ui('Передать сети в RouterOS</label></div>'
               '<input type="hidden" name="export_routeros" value="0">'
               '<select id="rule-editor-target" name="target" aria-label="Маршрут правила" required>')
         + options + '</select>'
         + _ui('<label for="service-dns-answer">DNS-ответ для доменов</label>')
         + f'<select id="service-dns-answer" name="dns_answer" aria-describedby="{dns_hint}"'
-          f'{" disabled" if port_qualified else ""}>'
+          f'{" disabled" if is_advanced or port_qualified else ""}>'
         + dns_options + '</select>'
-        + f'<p class="hint" id="rule-dns-answer-hint"{" hidden" if port_qualified else ""}>'
+        + f'<p class="hint" id="rule-dns-answer-hint"{" hidden" if is_advanced or port_qualified else ""}>'
           f'{_ui("Транзит всегда использует FakeIP для доменов.")}</p>'
-        + f'<p class="hint" id="rule-dns-port-hint"{"" if port_qualified else " hidden"}>'
+        + f'<p class="hint" id="rule-dns-port-hint"{"" if port_qualified and not is_advanced else " hidden"}>'
           f'{_ui("Для правила с портами используется DNS сценария.")}</p>'
+        + f'<p class="hint" id="rule-dns-advanced-hint"{"" if is_advanced else " hidden"}>'
+          f'{_ui("Для составных условий используется DNS сценария.")}</p>'
         + _ui('<div class="rule-editor-actions"><button type="button" id="rule-editor-cancel">Отмена</button>'
               '<button type="submit">Сохранить</button></div></form></dialog>')
         + geo_dialog + index_dialog
@@ -1423,6 +1476,7 @@ def render_services(params, targets=None, *, editor_only=False):
             continue
         total = service_rule_count(item)
         name = esc(item["name"])
+        summary = render_condition_summary(item.get("conditions"))
         count_label = "—" if item.get("geo_sets") and "geo_count" not in item else f"{total:,}".replace(",", "\u202f")
         target = item.get("target", "SELECTOR")
         ip_count = network_total(item)
@@ -1434,7 +1488,7 @@ def render_services(params, targets=None, *, editor_only=False):
             export_status = _ui("Вкл." if exported else "Выкл.") if ip_count else "—"
             rows.append(
                 f'<tr data-rule-id="{ident}" data-rule-scope="scenario">'
-                f'<td><div class="rule-order"><span>{position}</span></div></td><td>{name}</td><td>{count_label}</td>'
+                f'<td><div class="rule-order"><span>{position}</span></div></td><td>{name}{summary}</td><td>{count_label}</td>'
                 f'<td>{esc(label)}</td><td>{export_status}</td><td colspan="2" class="scenario-managed-rule">{link}</td></tr>'
             )
             continue
@@ -1481,7 +1535,7 @@ def render_services(params, targets=None, *, editor_only=False):
             source_update = ''.join(('<form method="post"><input type="hidden" name="action" value="service_update_source"><input type="hidden" name="index" value="', f'{i}', '"><input type="hidden" name="service_id" value="', f"{esc(item.get('id') or 'name:' + str(item.get('name', '')))}", _ui('"><button type="submit">Обновить</button></form>')))
         edit_label = esc(_ui("Редактировать правило"))
         name_link = (f'<a class="rule-name-link" href="{esc(service_edit_url(item))}" '
-                     f'title="{name}" aria-label="{edit_label} · {name}">{name}</a>')
+                     f'title="{name}" aria-label="{edit_label} · {name}">{name}</a>{summary}')
         rows.append(''.join(('\n<tr data-rule-id="', f"{esc(item.get('id') or 'name:' + item['name'])}", '" data-rule-scope="shared">\n<td><div class="rule-order"><span>', f'{position}', '</span>', f'{move_buttons}', '</div></td>\n<td>', name_link, '</td>\n<td>', f'{count_label}', '</td>\n<td>', f'{target_form}', '</td>\n<td>', export_button, '</td>\n<td>', f'{status_button}', '</td>\n<td class="actions"><div class="service-row-actions">\n', source_update, _ui('\n<form method="post" onsubmit="return confirm(\'Подтвердить удаление?\')">\n<input type="hidden" name="action" value="service_delete">\n<input type="hidden" name="index" value="'), f'{i}', '"><input type="hidden" name="service_id" value="', f"{esc(item.get('id') or 'name:' + str(item.get('name', '')))}", _ui('">\n<button type="submit" class="danger">Удалить</button></form>\n</div></td></tr>'))))
 
     table_rows = "\n".join(rows) or (

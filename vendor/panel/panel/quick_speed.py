@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from pathlib import Path
 
 from dns_panel import receive, read_socks_address
 from router_routes import ROOT
@@ -30,6 +31,7 @@ def scenario_config(settings, choices):
     from quick_scenarios import VPN_EXCEPTIONS, fallback_target, outside_ru_suffix_rules, scenario_kind, scenario_owner, service_rows
     from service_network_policy import dns_answer
     from service_port_rules import port_rules, qualified_rules
+    from service_rule_conditions import available, route_expression
     from service_routes_panel import read_services
 
     preset = scenario_kind(settings)
@@ -43,8 +45,10 @@ def scenario_config(settings, choices):
             continue
         target = row["target"]
         owned = scenario_owner(row) is not None
-        transport_rules = port_rules(row.get("port_matches", []))
-        if not transport_rules and not owned and target == "DIRECT" and dns_answer(row, target) != "fake-ip":
+        conditions = row.get("conditions")
+        transport_rules = [] if conditions else port_rules(row.get("port_matches", []))
+        if (not (conditions or transport_rules or owned)
+                and target == "DIRECT" and dns_answer(row, target) != "fake-ip"):
             continue
         if target == "SELECTOR":
             target = selected
@@ -52,6 +56,10 @@ def scenario_config(settings, choices):
             target = "REJECT"
         elif target not in choices and target not in {"DIRECT", "REJECT", "TRANSIT"}:
             target = "CHANNEL-" + target
+        if conditions:
+            if available(conditions):
+                rules.append(route_expression(conditions, target))
+            continue
         destinations, inline = [], []
         for provider in row.get("geo_sets", []):
             path, behavior, fmt = provider_file(provider)
@@ -135,8 +143,11 @@ def listener(route, scenario=None, *, vpn_only=False, node_dns=None):
               + "\nrule-providers: " + json.dumps(providers) + "\nrules:\n"
               + "".join("  - " + json.dumps(rule) + "\n" for rule in rules))
     with tempfile.TemporaryDirectory(prefix=".wizard-speed-", dir=ROOT) as tmp:
-        from pathlib import Path
-        config_file = Path(tmp) / "config.yaml"
+        home = Path(tmp)
+        if scenario is not None:
+            from provider_priority import with_rule_features
+            config = with_rule_features(config, rules, home=home)
+        config_file = home / "config.yaml"
         config_file.write_text(config, encoding="utf-8")
         with tempfile.TemporaryFile() as log:
             process = subprocess.Popen(["mihomo", "-d", tmp, "-f", str(config_file)], stdout=log, stderr=log,

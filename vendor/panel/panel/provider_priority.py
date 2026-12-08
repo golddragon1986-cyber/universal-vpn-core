@@ -103,28 +103,36 @@ def _with_bittorrent(text):
     return _set_option(text, "bittorrent", "  ", section.end(), section.end() + end.start() if end else None)
 
 
-def _with_geodata(text, rules):
+def _with_geodata(text, rules, *, home=None):
     from vpn_profile_runtime import ROOT, _GEO_IP, _geo_asset, _geo_assets
 
+    if home is None:
+        home = ROOT.parent
     assets = _geo_assets({"rules": rules})
     for filename in assets:
         source = _geo_asset(filename)
-        if source.parent == ROOT.parent:
+        if source.parent == home:
             continue
-        target = ROOT.parent / filename
+        target = home / filename
         if not target.is_file():
             try:
-                target.symlink_to(source)
+                target.symlink_to(source.resolve())
             except FileExistsError:
                 if not target.is_file():
                     raise ValueError(f"Файл GeoDAT профиля недоступен: {filename}") from None
     return _set_option(text, "geodata-mode") if _GEO_IP in assets else text
 
 
-def compose(text, settings):
+def with_rule_features(text, rules, *, home=None):
+    if any(rule.startswith("PROTOCOL,bittorrent,") for rule in rules):
+        text = _with_bittorrent(text)
+    return _with_geodata(text, rules, home=home)
+
+
+def compose(text, settings, *, native_rules=()):
     text = strip(text)
     if not (node := active_profile(settings)):
-        return text
+        return with_rule_features(text, native_rules)
 
     rules, proxies, fallback = priority_rules(node, settings["main_proxy"])
     section = RULES.search(text)
@@ -140,6 +148,4 @@ def compose(text, settings):
     body += FALLBACK_BEGIN + "\n  - " + json.dumps(fallback, ensure_ascii=False) + "\n" + FALLBACK_END + "\n"
     text = text[:section.start("body")] + body + text[section.end("body"):]
     text = _insert_proxies(text, proxies)
-    if any(rule.startswith("PROTOCOL,bittorrent,") for rule in rules):
-        text = _with_bittorrent(text)
-    return _with_geodata(text, rules)
+    return with_rule_features(text, [*native_rules, *rules])

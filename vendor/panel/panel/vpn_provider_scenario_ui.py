@@ -92,8 +92,8 @@ def render(channel, state):
     rule_dialog = (
         text('<dialog id="provider-rule-dialog" class="rule-editor-dialog" aria-labelledby="provider-rule-title">'
              '<form id="provider-rule-form"><h2 id="provider-rule-title">Редактировать правило</h2>'
-             '<label for="provider-rule-match">Условие Mihomo</label>'
-             '<textarea id="provider-rule-match" name="match" required spellcheck="false"></textarea>'
+             '<div data-provider-condition-editor></div>'
+             '<p class="hint" data-provider-condition-error role="alert" hidden></p>'
              '<label for="provider-rule-target">Маршрут</label>'
              '<select id="provider-rule-target" name="target" required>')
         + _route_options(targets)
@@ -101,7 +101,9 @@ def render(channel, state):
                '<button type="submit">Сохранить</button></div></form></dialog>')
     )
     payload = json.dumps({**state, "targets": targets}, ensure_ascii=False).replace("<", "\\u003c")
-    script = asset(Path(__file__).with_name("vpn_provider_scenario_editor.js"))
+    script = "\n".join(asset(Path(__file__).with_name(name)) for name in (
+        "service_condition_editor.js", "vpn_provider_scenario_editor.js",
+    ))
     return (
         head + f'<form id="provider-scenario-form" method="post" action="/api/actions/queue" data-provider-channel="{escape(channel, quote=True)}">'
         + heading + geodata + rules + dns + footer + '</form>' + rule_dialog

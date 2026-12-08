@@ -6,7 +6,7 @@ import runpy
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, Mock, patch
 
 
 PANEL = Path(__file__).resolve().parents[1] / 'vendor' / 'panel'
@@ -93,3 +93,54 @@ class PortRouteTests(unittest.TestCase):
                                 self.scenario_rule, 'MATCH,LOADBALANCE'])
         self.assertEqual(providers['SERVICE-ORDER-0']['payload'], ['DOMAIN-SUFFIX,mixed.example.org',
                          r'DOMAIN-REGEX,^(download|cdn)\.example\.org$', 'IP-CIDR,9.20.0.0/24,no-resolve'])
+
+    def test_quick_speed_uses_structured_conditions_and_ignores_dormant_fields(self):
+        from service_rule_conditions import parse
+
+        services = [
+            {'name': 'Advanced DIRECT', 'target': 'DIRECT', 'domains': ['dormant.example.test'],
+             'port_matches': [{'protocol': 'udp', 'ports': '53'}],
+             'conditions': parse('GEOIP,ru,no-resolve')},
+            {'name': 'Advanced main', 'target': 'SELECTOR', 'quick_scenario': 'whitelist',
+             'conditions': parse('OR,((GEOSITE,github),(GEOSITE,youtube))')},
+            {'name': 'Inactive', 'target': 'REJECT', 'quick_scenario': 'blocked',
+             'conditions': parse('DOMAIN,inactive.example.test')},
+            {'name': 'Unsupported protocol', 'target': 'REJECT',
+             'conditions': parse('PROTOCOL,bittorrent')},
+        ]
+        with (patch('service_routes_panel.read_services', return_value=services),
+              patch('vpn_profile_runtime._use_bittorrent', return_value=False)):
+            providers, rules = quick_speed.scenario_config(self.settings, ['LOADBALANCE'])
+
+        self.assertEqual(providers, {})
+        self.assertEqual(rules, ['GEOIP,ru,DIRECT,no-resolve',
+                                 'OR,((GEOSITE,github),(GEOSITE,youtube)),LOADBALANCE', 'MATCH,LOADBALANCE'])
+
+    def test_scenario_listener_config_uses_shared_geodata_and_enables_sniffing(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            (root / 'default_config_candidate.yaml').write_text('proxies: []\n', encoding='utf-8')
+            socket_probe = MagicMock()
+            socket_probe.__enter__.return_value.getsockname.return_value = ('127.0.0.1', 12345)
+            process = Mock()
+            process.poll.return_value = None
+            rules = ['PROTOCOL,bittorrent,DIRECT', 'GEOSITE,github,REJECT', 'GEOIP,ru,DIRECT,no-resolve']
+            with (patch.dict(sys.modules, dns_panel=dns_panel),
+                  patch.object(quick_speed, 'ROOT', root),
+                  patch('quick_speed.socket.socket', return_value=socket_probe),
+                  patch('quick_speed.socket.create_connection', return_value=MagicMock()),
+                  patch('quick_speed.subprocess.Popen', return_value=process) as launch,
+                  patch('vpn_profile_runtime._geo_asset', side_effect=lambda name: root / 'cache' / name),
+                  patch.object(Path, 'symlink_to', autospec=True) as link,
+                  quick_speed.listener('scenario', ({}, rules),
+                                       node_dns={'bootstrap': ['1.1.1.1'], 'servers': ['8.8.8.8']}) as port):
+                self.assertEqual(port, 12345)
+                config = Path(launch.call_args.args[0][-1])
+                result = config.read_text(encoding='utf-8')
+                home = config.parent
+            self.assertIn('geodata-mode: true', result)
+            self.assertIn('sniffer:\n', result.replace(' # SUBSCRIPTION PROFILE OPTION', ''))
+            self.assertIn('bittorrent: true', result)
+            self.assertIn('"default-nameserver": ["1.1.1.1"]', result)
+            self.assertEqual({value.args for value in link.call_args_list},
+                             {(home / name, root / 'cache' / name) for name in ('GeoIP.dat', 'GeoSite.dat')})

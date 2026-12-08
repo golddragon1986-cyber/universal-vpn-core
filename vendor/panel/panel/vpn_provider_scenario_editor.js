@@ -8,9 +8,13 @@ document.addEventListener("DOMContentLoaded", () => {
     const status = form.querySelector("[data-provider-status]");
     const dialog = document.getElementById("provider-rule-dialog");
     const ruleForm = document.getElementById("provider-rule-form");
+    const conditionRoot = ruleForm.querySelector("[data-provider-condition-editor]");
+    const conditionError = ruleForm.querySelector("[data-provider-condition-error]");
+    const conditionEditor = window.serviceConditionEditor;
     const targetLabels = new Map(state.targets.map(({id, label}) => [id, label]));
     const translate = window.uiText || (value => value);
     let ruleIndex = -1;
+    let activeConditions = null;
 
     function element(tag, value = "", className = "") {
         const node = document.createElement(tag);
@@ -86,10 +90,21 @@ document.addEventListener("DOMContentLoaded", () => {
         ruleIndex = index;
         const rule = state.rules[index];
         document.getElementById("provider-rule-title").textContent = translate(rule ? "Редактировать правило" : "Создать правило");
-        ruleForm.elements.match.value = rule?.match ?? "";
+        conditionRoot.replaceChildren();
+        conditionError.hidden = true;
+        activeConditions = null;
+        if (!rule || rule.conditions) {
+            activeConditions = conditionEditor.mount(conditionRoot, rule?.conditions ?? {
+                kind: "DOMAIN", value: "", no_resolve: false,
+            }, {onChange: () => { conditionError.hidden = true; }});
+        } else {
+            conditionRoot.append(element("p", translate("Тип условия недоступен для редактирования."), "hint"),
+                element("code", rule.match));
+        }
         ruleForm.elements.target.value = rule?.target ?? form.elements.fallback.value;
         dialog.showModal();
-        ruleForm.elements.match.focus();
+        if (activeConditions) activeConditions.focus();
+        else ruleForm.elements.target.focus();
     }
 
     function drawRules() {
@@ -98,7 +113,8 @@ document.addEventListener("DOMContentLoaded", () => {
         for (const [index, rule] of state.rules.entries()) {
             const row = ruleBody.insertRow();
             const edit = button("", () => editRule(index), "provider-rule-expression");
-            edit.append(element("code", rule.match));
+            edit.append(rule.conditions ? conditionEditor.summary(rule.conditions)
+                : element("code", rule.match));
             cell(row, position(state.rules, index, ruleBody, drawRules, addRule));
             cell(row, edit);
             cell(row, element("span", targetLabels.get(rule.target) ?? rule.target));
@@ -138,12 +154,22 @@ document.addEventListener("DOMContentLoaded", () => {
     ruleForm.addEventListener("submit", event => {
         event.preventDefault();
         const target = ruleForm.elements.target.value;
-        const match = ruleForm.elements.match.value;
+        const conditions = activeConditions?.tree ?? null;
+        if (activeConditions && !conditionEditor.complete(conditions)) {
+            conditionError.textContent = translate("Заполните все условия.");
+            conditionError.hidden = false;
+            return;
+        }
+        if (conditions?.kind === "PROTOCOL" && target !== "DIRECT") {
+            conditionError.textContent = translate("В профиле подписки для BitTorrent выберите DIRECT.");
+            conditionError.hidden = false;
+            return;
+        }
         if (ruleIndex === -1) {
             ruleIndex = state.rules.length;
-            state.rules.push({match, target, enabled: true});
+            state.rules.push({conditions, target, enabled: true});
         } else {
-            Object.assign(state.rules[ruleIndex], {match, target});
+            Object.assign(state.rules[ruleIndex], {conditions, target});
         }
         closeRule();
         drawRules();

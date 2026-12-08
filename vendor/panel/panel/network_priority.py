@@ -80,15 +80,18 @@ def apply(text):
     from vpn_balancers import labels
     from quick_scenarios import SCENARIO_SERVICE_START, scenario_kind, scenario_owner, service_rows
     from service_network_policy import EXPORT_LIMIT_MESSAGE, ROUTEROS_RULE_LIMIT, export_selected, rule_network_count
+    from service_rule_conditions import capture_conditions
     settings=read_settings()
     provider_selected = bool(active_profile(settings))
     items=service_rows(read_services()) if settings.get('services_enabled',True) else []
-    # Port-qualified destinations are compiled together with the port filter in the service block.
-    items=[item for item in items if not item.get('port_matches')]
+    native_capture = capture_conditions(settings, items)
+    direct_in_core = provider_selected or native_capture
+    # Compound conditions are compiled with their full match in the service block.
+    items=[item for item in items if not (item.get('port_matches') or item.get('conditions'))]
     capture=capture_mode(check_networks=False)
     manual=router_routes.read_targets()
     balancers=labels()
-    signature=[manual,capture,sorted(balancers),provider_selected]
+    signature=[manual,capture,sorted(balancers),provider_selected,native_capture]
     for item in items:
         files=[]
         for name in item.get('geo_sets',[]):
@@ -128,7 +131,7 @@ def apply(text):
         groups={}
         for is_scenario, entries in ((False, shared), (True, scenario_entries)):
             for net,(metric,order,target) in entries.items():
-                if target == 'DIRECT' and not is_scenario and not provider_selected:
+                if target == 'DIRECT' and not is_scenario and not direct_in_core:
                     exported.discard(str(net))
                 else:
                     groups.setdefault((is_scenario,metric,-net.prefixlen,target),[]).append(net)
@@ -153,10 +156,10 @@ def apply(text):
             rules[is_scenario]+='  - '+json.dumps('RULE-SET,'+name+','+target+',no-resolve')+'\n'
         routeros_networks = exported | {str(router_routes.FAKE)}
         routeros_networks.update(net for net, item in manual.items() if item.get('enabled', True))
-        internal = {str(net) for net, (_, _, target) in shared.items() if target != 'DIRECT' or provider_selected}
+        internal = {str(net) for net, (_, _, target) in shared.items() if target != 'DIRECT' or direct_in_core}
         internal.update(map(str, scenario_entries))
         cached={'key':key,'files':files,'rules':rules[False],'scenario_rules':rules[True],'providers':providers,
-                'exported':sorted(exported),'direct':[] if provider_selected else direct_networks(shared),
+                'exported':sorted(exported),'direct':[] if direct_in_core else direct_networks(shared),
                 'internal_count':len(internal - routeros_networks)}
         write(index,json.dumps(cached).encode())
     for start,end in [(RULE_START,RULE_END),(SCENARIO_RULE_START,SCENARIO_RULE_END),(PROVIDER_START,PROVIDER_END),(EXPORT_START,EXPORT_END),(DIRECT_START,DIRECT_END)]:

@@ -31,6 +31,8 @@ def _rule_count(networks, providers):
 
 
 def rule_network_count(item):
+    if item.get("conditions"):
+        return 0
     networks = item.get("networks", [])
     if not item.get("geo_sets"):
         return network_count(networks)
@@ -47,6 +49,8 @@ def rule_network_count(item):
 
 
 def has_networks(item):
+    if item.get("conditions"):
+        return False
     from geodata_service_files import provider_file
 
     return bool(item.get("networks")) or any(
@@ -55,6 +59,9 @@ def has_networks(item):
 
 
 def has_domains(item):
+    if tree := item.get("conditions"):
+        from service_rule_conditions import leaves
+        return any(leaf["kind"].startswith("DOMAIN") or leaf["kind"] == "GEOSITE" for leaf in leaves(tree))
     from geodata_service_files import provider_file
 
     return any(item.get(key) for key in ("domains", "exact_domains", "keyword_domains", "regex_domains")) or any(
@@ -95,7 +102,7 @@ def requires_container(item):
 
 
 def can_export(item, count):
-    return (not item.get("port_matches") and item.get("target") not in {"PASS", "DIRECT"}
+    return (not (item.get("port_matches") or item.get("conditions")) and item.get("target") not in {"PASS", "DIRECT"}
             and 0 < count < ROUTEROS_RULE_LIMIT)
 
 
@@ -127,7 +134,7 @@ def draft_rules():
 
 
 def needs_capture(item):
-    if item.get("port_matches") or vpn_exception_rule(item) or item.get("target") in {"PASS", "DIRECT"}:
+    if item.get("conditions") or item.get("port_matches") or vpn_exception_rule(item) or item.get("target") in {"PASS", "DIRECT"}:
         return False
     if item.get("routeros_export") is False:
         return rule_network_count(item) > 0

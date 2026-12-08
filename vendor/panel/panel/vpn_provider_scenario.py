@@ -7,15 +7,11 @@ import json
 import logging
 from urllib.parse import urlsplit
 
+from service_rule_conditions import MAX_LENGTH, expression as condition_expression, parse as parse_condition
 from vpn_profile_config import BITTORRENT_RULE, POOL
 
 
 BUILTIN_TARGETS = ((POOL, "Пул профиля"), ("DIRECT", "DIRECT"), ("REJECT", "REJECT"))
-MATCH_TYPES = frozenset({
-    "DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD", "DOMAIN-REGEX", "GEOSITE",
-    "GEOIP", "SRC-GEOIP", "IP-CIDR", "IP-CIDR6", "SRC-IP-CIDR", "NETWORK",
-    "DST-PORT", "SRC-PORT", "PROTOCOL",
-})
 LOG = logging.getLogger(__name__)
 
 
@@ -115,6 +111,14 @@ def effective_model(node):
     return model
 
 
+def _editable_rule(row):
+    try:
+        tree = parse_condition(row["match"], limit=None)
+    except ValueError:
+        tree = None
+    return {**row, "conditions": tree}
+
+
 def editor_state(node):
     from vpn_profile_runtime import geo_asset_details
 
@@ -132,7 +136,8 @@ def editor_state(node):
                 for target in sorted(referenced - known)]
     revision = sha256(json.dumps([provider, edits, list(source["proxies"])], sort_keys=True).encode()).hexdigest()
     return {**settings, "targets": targets, "revision": revision, "custom": bool(edits),
-            "geodata": geo_asset_details(effective_model(node))}
+            "geodata": geo_asset_details(effective_model(node)),
+            "rules": [_editable_rule(row) for row in settings["rules"]]}
 
 
 def _text(value, limit, *, empty=False):
@@ -144,44 +149,19 @@ def _text(value, limit, *, empty=False):
     return value
 
 
-def _children(value):
-    if not value.startswith("(") or not value.endswith(")"):
-        raise ValueError("Проверьте скобки в условии Mihomo.")
-    parts = []
-    depth, start = 0, 0
-    value = value[1:-1]
-    for index, char in enumerate(value):
-        if char == "(":
-            depth += 1
-        elif char == ")":
-            depth -= 1
-            if depth < 0:
-                raise ValueError("Проверьте скобки в условии Mihomo.")
-        elif char == "," and depth == 0:
-            parts.append(value[start:index].strip())
-            start = index + 1
-    parts.append(value[start:].strip())
-    if depth or any(not part.startswith("(") or not part.endswith(")") for part in parts):
-        raise ValueError("Проверьте скобки в условии Mihomo.")
-    return [part[1:-1].strip() for part in parts]
-
-
-def _validate_match(match, depth=0):
-    kind, separator, value = match.partition(",")
-    if not separator or not value or depth > 12:
-        raise ValueError("Проверьте формат условия Mihomo.")
-    if kind in {"AND", "OR", "NOT"}:
-        children = _children(value)
-        if (kind == "NOT" and len(children) != 1) or (kind != "NOT" and len(children) < 2):
-            raise ValueError("Проверьте количество условий в правиле Mihomo.")
-        for child in children:
-            _validate_match(child, depth + 1)
-        return
-    base = value.removesuffix(",no-resolve")
-    if kind not in MATCH_TYPES or not base or "," in base:
-        raise ValueError("Условие этого типа недоступно для сценария подписки.")
-    if kind == "PROTOCOL" and (depth or value != "bittorrent"):
-        raise ValueError("BitTorrent можно использовать только как отдельное условие.")
+def _submitted_match(row, previous_matches):
+    original = row.get("match")
+    tree = row.get("conditions")
+    limit = MAX_LENGTH
+    if isinstance(original, str) and original in previous_matches:
+        if tree == previous_matches[original] or "conditions" not in row:
+            return original
+        limit = max(limit, len(original))
+    if tree is None:
+        match = _text(original, MAX_LENGTH)
+        parse_condition(match)
+        return match
+    return condition_expression(tree, limit=limit)
 
 
 def _validate_address(address):
@@ -215,18 +195,18 @@ def _validate(payload, current, source):
             or type(ipv6) is not bool or not isinstance(fallback, str)
             or (fallback not in targets and fallback != current["fallback"])):
         raise ValueError("Проверьте параметры сценария подписки.")
+    previous_matches = {row["match"]: row["conditions"] for row in current["rules"]}
+    previous_rules = {(row["match"], row["target"], row["enabled"]) for row in current["rules"]}
     checked_rules, checked_dns = [], []
     for row in rules:
         if not isinstance(row, dict) or type(row.get("enabled")) is not bool:
             raise ValueError("Проверьте строку правила сценария.")
-        match = _text(row.get("match"), 4096)
+        match = _submitted_match(row, previous_matches)
         target = _text(row.get("target"), 512)
-        checked = {"match": match, "target": target, "enabled": row["enabled"]}
-        if checked not in current["rules"]:
-            _validate_match(match)
+        if (match, target, row["enabled"]) not in previous_rules:
             if target not in targets or (match == "PROTOCOL,bittorrent" and target != "DIRECT"):
                 raise ValueError("Проверьте маршрут правила сценария.")
-        checked_rules.append(checked)
+        checked_rules.append({"match": match, "target": target, "enabled": row["enabled"]})
     for row in dns:
         if not isinstance(row, dict) or type(row.get("enabled")) is not bool:
             raise ValueError("Проверьте строку DNS сценария.")
