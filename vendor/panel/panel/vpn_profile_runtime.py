@@ -1,0 +1,507 @@
+"""Run translated subscription profiles in isolated local Mihomo instances."""
+
+import atexit
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+import hashlib
+import http.client
+import json
+import logging
+import os
+from pathlib import Path
+import random
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+from urllib.parse import quote, urlencode
+from urllib.request import urlopen
+
+from vpn_profile_policy import rank_outbounds
+
+
+ROOT = Path("/etc/mihomo/profile-runtime")
+PORTS = range(18600, 18900)
+POOL_GROUP = "PROFILE-POOL"
+POOL_PROVIDER = "profile-pool"
+_LOCK = threading.RLock()
+_GEO_LOCK = threading.Lock()
+_INSTANCES = {}
+_SUPERVISOR = None
+_LOG = logging.getLogger(__name__)
+_ERRORS = (OSError, ValueError, http.client.HTTPException, subprocess.SubprocessError)
+_GEO_RELEASE = "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/"
+_GEO_MIRROR = "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/"
+_GEO_MAX_BYTES = 128 * 1024 * 1024
+_GEO_SITE = "GeoSite.dat"
+_GEO_IP = "GeoIP.dat"
+
+
+def _geo_assets(model):
+    assets = set()
+    for rule in model["rules"]:
+        if re.search(r"(?:^|[,(])GEOIP,", rule):
+            assets.add(_GEO_IP)
+        if re.search(r"(?:^|[,(])GEOSITE,", rule):
+            assets.add(_GEO_SITE)
+    dns_policy = (model.get("dns") or {}).get("nameserver-policy", {})
+    sniffer = model.get("sniffer") or {}
+    domains = [*dns_policy, *sniffer.get("force-domain", []), *sniffer.get("skip-domain", [])]
+    if any(domain.startswith("geosite:") for domain in domains):
+        assets.add(_GEO_SITE)
+    return assets
+
+
+def _download_geo(path):
+    fd, temporary = tempfile.mkstemp(prefix=".geo-", dir=path.parent)
+    os.close(fd)
+    try:
+        last_error = None
+        for base in (_GEO_RELEASE, _GEO_MIRROR):
+            try:
+                with urlopen(base + path.name.lower(), timeout=20) as source, open(temporary, "wb") as stream:
+                    written = 0
+                    while block := source.read(1024 * 1024):
+                        written += len(block)
+                        if written > _GEO_MAX_BYTES:
+                            raise ValueError("Файл GeoDAT профиля Mihomo превышает допустимый размер.")
+                        stream.write(block)
+                    if not written:
+                        raise ValueError("Источник GeoDAT профиля Mihomo вернул пустой файл.")
+            except (OSError, ValueError, http.client.HTTPException) as error:
+                last_error = error
+                continue
+            os.replace(temporary, path)
+            return
+        raise ValueError("Не удалось загрузить GeoDAT для профиля Mihomo.") from last_error
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def _geo_asset(filename):
+    for spelling in (filename, filename.lower()):
+        shared = ROOT.parent / spelling
+        if shared.is_file() and shared.stat().st_size:
+            return shared
+    with _GEO_LOCK:
+        cache = ROOT / "geodata"
+        cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+        found = cache / filename
+        if not found.is_file() or not found.stat().st_size:
+            _download_geo(found)
+        return found
+
+
+def profile_proxy(name, nodes):
+    """Reserve a stable local SOCKS5 identity for an existing or new profile."""
+    existing = None
+    used = set()
+    for node in nodes:
+        proxy = node.get("proxy", {})
+        port = proxy.get("port")
+        if proxy.get("server") not in ("127.0.0.1", "::1", "localhost") or port not in PORTS:
+            continue
+        if proxy.get("name") == name and node.get("provider_profile"):
+            existing = port
+        else:
+            used.add(port)
+    if existing is not None and existing not in used:
+        port = existing
+    else:
+        port = None
+        for candidate in PORTS:
+            if candidate in used:
+                continue
+            with socket.socket() as test:
+                try:
+                    test.bind(("127.0.0.1", candidate))
+                except OSError:
+                    continue
+            port = candidate
+            break
+    if port is None:
+        raise ValueError("Нет свободных портов профилей Mihomo.")
+    return {"name": name, "type": "socks5", "server": "127.0.0.1", "port": port, "udp": True}
+
+
+def _bytes(value):
+    return (json.dumps(value, ensure_ascii=False, sort_keys=True) + "\n").encode()
+
+
+def _write(path, data):
+    # These are service runtime files and must never enter a configuration draft.
+    fd, temporary = tempfile.mkstemp(prefix=".runtime-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def _digest(text):
+    return hashlib.sha256(text).hexdigest()[:16]
+
+
+def _binary():
+    if Path("/mihomo").is_file():
+        return "/mihomo"
+    executable = shutil.which("mihomo")
+    if not executable:
+        raise ValueError("Mihomo не установлен.")
+    return executable
+
+
+def _pool(model, selection):
+    policy = model["policy"]
+    fallback = model.get("fallback_target", "REJECT")
+    if not selection:
+        selection = (policy["fallback_tag"],)
+    proxies = []
+    for tag in selection:
+        entry = model["proxies"].get(tag)
+        if entry is None:
+            entry = next((proxy for proxy in model["proxies"].values() if proxy["name"] == fallback), None)
+            if entry is None:
+                entry = {"type": "direct" if fallback == "DIRECT" else "reject"}
+        proxies.append({**entry, "name": "PROFILE-PICK-" + _digest(tag.encode())})
+    return {"proxies": proxies}
+
+
+def _config(model, proxy, home):
+    rules = list(model["rules"])
+    if not rules or not rules[-1].startswith("MATCH,"):
+        rules.append("MATCH," + model["default_target"])
+    cfg = {
+        "external-controller-unix": str(home / "controller.sock"),
+        "socks-port": proxy["port"],
+        "allow-lan": False,
+        "bind-address": "127.0.0.1",
+        "mode": "rule",
+        "log-level": "warning",
+        "unified-delay": False,
+        "geo-auto-update": False,
+        "profile": {"store-selected": False, "store-fake-ip": False},
+        "proxies": list(model["proxies"].values()),
+        "proxy-providers": {POOL_PROVIDER: {
+            "type": "file", "path": "./pool.json", "health-check": {"enable": False},
+        }},
+        "proxy-groups": [{
+            "name": POOL_GROUP, "type": "load-balance",
+            "strategy": "round-robin", "use": [POOL_PROVIDER],
+        }],
+        "rules": rules,
+    }
+    for key in ("dns", "hosts", "sniffer", "geodata-mode"):
+        if model.get(key) is not None:
+            cfg[key] = model[key]
+    if _GEO_IP in _geo_assets(model):
+        cfg["geodata-mode"] = True
+    return cfg
+
+
+def _prepare(home, model, proxy):
+    home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    home.chmod(0o700)
+    # Mihomo resolves GeoDAT from its home; point each profile at the shared files.
+    for filename in sorted(_geo_assets(model)):
+        shared = _geo_asset(filename)
+        link = home / filename
+        if not link.is_symlink() or link.resolve() != shared.resolve():
+            link.unlink(missing_ok=True)
+            link.symlink_to(shared)
+    _write(home / "pool.json", _bytes(_pool(model, ())))
+    _write(home / "config.json", _bytes(_config(model, proxy, home)))
+
+
+def _command(home):
+    return [_binary(), "-d", str(home), "-f", str(home / "config.json")]
+
+
+def _check_config(home):
+    try:
+        result = subprocess.run([*_command(home), "-t"], stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, timeout=30)
+    except subprocess.TimeoutExpired as error:
+        raise ValueError("Mihomo не завершил проверку профиля подписки.") from error
+    if result.returncode:
+        raise ValueError("Mihomo отклонил параметры профиля подписки.")
+
+
+class _Controller(http.client.HTTPConnection):
+    def __init__(self, path, timeout):
+        super().__init__("localhost", timeout=timeout)
+        self.path = str(path)
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self.path)
+
+
+def _request(home, method, path, timeout=2):
+    connection = _Controller(home / "controller.sock", timeout)
+    try:
+        connection.request(method, path)
+        response = connection.getresponse()
+        body = response.read(64 * 1024)
+        if not 200 <= response.status < 300:
+            raise OSError("Profile controller returned " + str(response.status))
+        return json.loads(body) if body else {}
+    finally:
+        connection.close()
+
+
+def _delay(home, name, url, timeout):
+    milliseconds = min(60_000, max(1, round(timeout * 1000)))
+    route = "/proxies/" + quote(name, safe="") + "/delay?" + urlencode({
+        "url": url, "timeout": milliseconds,
+    })
+    try:
+        value = _request(home, "GET", route, milliseconds / 1000 + 1).get("delay")
+        return value if type(value) is int and value > 0 else None
+    except _ERRORS:
+        return None
+
+
+@dataclass
+class _Instance:
+    home: Path
+    name: str
+    model: dict
+    port: int
+    process: subprocess.Popen
+    stopped: threading.Event = field(default_factory=threading.Event)
+    pool_lock: threading.Lock = field(default_factory=threading.Lock)
+
+
+def _observe(instance):
+    model = instance.model
+    policy = model["policy"]
+    probe = policy["probe"]
+    entries = [(tag, model["proxies"][tag]["name"]) for tag in policy["observe_tags"]
+               if tag in model["proxies"] and tag in policy["candidate_tags"]]
+    if not entries:
+        return
+    interval = probe["interval_seconds"]
+    capacity = min(probe["sampling"], 128)
+    history = {tag: deque(maxlen=capacity) for tag, _ in entries}
+    previous_pool = ()
+
+    def measure(entry):
+        tag, name = entry
+        delay = _delay(instance.home, name, probe["url"], probe["timeout_seconds"])
+        return tag, time.monotonic(), delay
+
+    # One initial measurement per member warms up the route.
+    next_check = {tag: time.monotonic() for tag, _ in entries}
+    with ThreadPoolExecutor(max_workers=min(4, len(entries))) as pool:
+        while not instance.stopped.is_set() and instance.process.poll() is None:
+            now = time.monotonic()
+            due = [entry for entry in entries if next_check[entry[0]] <= now]
+            if not due:
+                instance.stopped.wait(min(next_check.values()) - now)
+                continue
+            measurements = list(pool.map(measure, due))
+            has_failure = any(delay is None for _, _, delay in measurements)
+            network_down = (has_failure and probe["connectivity"] and _delay(
+                instance.home, "DIRECT", probe["connectivity"], probe["timeout_seconds"],
+            ) is None)
+            for tag, measured, delay in measurements:
+                if delay is not None or not network_down:
+                    history[tag].append((measured, delay))
+                spread = random.uniform(0.75, 1.25) if probe["mode"] == "burst" else 1
+                next_check[tag] = measured + interval * spread
+            selected = rank_outbounds(policy, {tag: tuple(samples) for tag, samples in history.items()})
+            if selected == previous_pool:
+                continue
+            with instance.pool_lock:
+                if instance.stopped.is_set():
+                    return
+                try:
+                    _write(instance.home / "pool.json", _bytes(_pool(model, selected)))
+                    _request(instance.home, "PUT", "/providers/proxies/" + POOL_PROVIDER)
+                except _ERRORS:
+                    _LOG.warning("Не удалось обновить пул маршрутов профиля Mihomo")
+                else:
+                    previous_pool = selected
+
+
+def _stop(instance):
+    instance.stopped.set()
+    with instance.pool_lock:
+        process = instance.process
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=2)
+
+
+def _stop_orphan(home):
+    """Only stop a recorded child with this exact private config and binary."""
+    try:
+        pid = int((home / "pid").read_text())
+        executable = os.readlink(f"/proc/{pid}/exe").removesuffix(" (deleted)")
+        arguments = Path(f"/proc/{pid}/cmdline").read_bytes().rstrip(b"\0").split(b"\0")[1:]
+        expected = [b"-d", os.fsencode(home), b"-f", os.fsencode(home / "config.json")]
+        if Path(executable) != Path(_binary()).resolve() or arguments != expected:
+            return
+        os.kill(pid, signal.SIGTERM)
+        deadline = time.monotonic() + 2
+        while Path(f"/proc/{pid}/exe").is_symlink() and time.monotonic() < deadline:
+            time.sleep(0.05)
+    except (OSError, ValueError):
+        return
+
+
+def _reap_orphans():
+    with _LOCK:
+        if not ROOT.is_dir():
+            return
+        running = {instance.home for instance in _INSTANCES.values()}
+        for parent in ROOT.iterdir():
+            if not parent.is_dir() or not re.fullmatch(r"[a-f0-9]{16}", parent.name):
+                continue
+            for home in parent.iterdir():
+                if home not in running and home.is_dir() and re.fullmatch(r"[a-f0-9]{16}", home.name):
+                    _stop_orphan(home)
+
+
+def _launch(home, name, model, port):
+    (home / "controller.sock").unlink(missing_ok=True)
+    process = subprocess.Popen(_command(home), stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL,
+                               env={**os.environ, "GOMEMLIMIT": "64MiB", "GOGC": "50"})
+    instance = _Instance(home, name, model, port, process)
+    try:
+        _write(home / "pid", str(process.pid).encode())
+        deadline = time.monotonic() + 5
+        while process.poll() is None and time.monotonic() < deadline:
+            try:
+                _request(home, "GET", "/version", timeout=0.25)
+                with socket.create_connection(("127.0.0.1", port), timeout=0.25) as socks:
+                    socks.sendall(b"\x05\x01\x00")
+                    with socks.makefile("rb") as stream:
+                        if stream.read(2) == b"\x05\x00":
+                            break
+                time.sleep(0.05)
+            except _ERRORS:
+                time.sleep(0.05)
+        else:
+            raise ValueError("Локальный профиль Mihomo не запустился.")
+    except BaseException:
+        _stop(instance)
+        raise
+    threading.Thread(target=_observe, args=(instance,), daemon=True,
+                     name="mihomo-profile-observatory").start()
+    return instance
+
+
+def ensure(node):
+    """Make one saved profile reachable on its loopback SOCKS port."""
+    model = node.get("provider_profile")
+    if not model:
+        return False
+    proxy = node["proxy"]
+    name = proxy["name"]
+    generation = _digest(_bytes({"profile": model, "proxy": proxy}))
+    with _LOCK:
+        ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
+        profile_home = ROOT / _digest(name.encode())
+        home = profile_home / generation
+        previous = _INSTANCES.get(name)
+        if previous is not None and previous.home == home and previous.process.poll() is None:
+            return True
+        profile_home.mkdir(mode=0o700, exist_ok=True)
+        profile_home.chmod(0o700)
+        if previous is None:
+            for old_home in profile_home.iterdir():
+                if old_home.is_dir() and re.fullmatch(r"[a-f0-9]{16}", old_home.name):
+                    _stop_orphan(old_home)
+        try:
+            _prepare(home, model, proxy)
+            _check_config(home)
+        except _ERRORS:
+            shutil.rmtree(home, ignore_errors=True)
+            raise
+        if previous is not None:
+            _stop(previous)
+            _INSTANCES.pop(name, None)
+        try:
+            _INSTANCES[name] = _launch(home, name, model, proxy["port"])
+        except _ERRORS:
+            shutil.rmtree(home, ignore_errors=True)
+            if previous is not None and previous.home != home:
+                try:
+                    _INSTANCES[name] = _launch(previous.home, previous.name, previous.model, previous.port)
+                except _ERRORS:
+                    _LOG.warning("Предыдущий локальный профиль Mihomo не восстановился")
+            raise
+        if previous is not None and previous.home != home:
+            shutil.rmtree(previous.home, ignore_errors=True)
+        return True
+
+
+def reconcile(db):
+    """Start saved profile routes and retire removed profiles."""
+    routes = {node["proxy"]["name"]: node for node in db["nodes"] if node.get("provider_profile")}
+    with _LOCK:
+        for name in set(_INSTANCES).difference(routes):
+            previous = _INSTANCES.pop(name)
+            _stop(previous)
+            shutil.rmtree(previous.home, ignore_errors=True)
+    failed = []
+    for name, node in routes.items():
+        try:
+            ensure(node)
+        except _ERRORS:
+            failed.append(name)
+    return failed
+
+
+def start():
+    """Supervise saved profile routes independently of the primary tunnel."""
+    global _SUPERVISOR
+    with _LOCK:
+        if _SUPERVISOR is not None and _SUPERVISOR.is_alive():
+            return
+
+        def watch():
+            import proxy_manager
+            from vpn_clients import LOCK as clients_lock
+            try:
+                _reap_orphans()
+            except _ERRORS:
+                _LOG.warning("Не удалось завершить предыдущие процессы профилей Mihomo")
+            previous = []
+            while True:
+                try:
+                    with clients_lock:
+                        failed = reconcile(proxy_manager.read())
+                    if failed != previous:
+                        if failed:
+                            _LOG.warning("Не запустилось локальных профилей Mihomo: %s", len(failed))
+                        previous = failed
+                except _ERRORS:
+                    _LOG.warning("Не удалось прочитать состояние профилей Mihomo")
+                time.sleep(30 if previous else 5)
+
+        _SUPERVISOR = threading.Thread(target=watch, daemon=True, name="vpn-profile-runtime")
+        _SUPERVISOR.start()
+
+
+@atexit.register
+def _shutdown():
+    for instance in tuple(_INSTANCES.values()):
+        try:
+            _stop(instance)
+        except _ERRORS:
+            _LOG.warning("Не удалось остановить локальный профиль Mihomo")

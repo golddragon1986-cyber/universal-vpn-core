@@ -167,6 +167,8 @@ def update(name, data):
         node = next((item for item in changed['nodes'] if item['proxy']['name'] == name), None)
         if node is None:
             raise ValueError('Соединение не найдено')
+        if node.get('provider_profile_key'):
+            raise ValueError('Параметры профиля меняются при обновлении подписки.')
         profile = clients.canonical(node)
         previous_engine = clients.current(node)
         engine = value('client')

@@ -1,8 +1,10 @@
 import json
 import sys
 import unittest
+from copy import deepcopy
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'vendor/panel/panel'))
@@ -34,7 +36,8 @@ def database():
         connection = {**source, 'name': name}
         nodes.append({'proxy': {'name': name}, 'connection': connection, 'subscription': 'sid', 'client': 'xray',
                       'source_key': subscriptions.identity(source), 'source_label': source['name'], 'balance': False})
-    return {'subscriptions': {'sid': {'url': 'https://example.com', 'profile': 'happ', 'engine': 'xray'}},
+    return {'subscriptions': {'sid': {'name': 'Subscription', 'url': 'https://example.com',
+                                       'profile': 'happ', 'engine': 'xray'}},
             'nodes': nodes}
 
 
@@ -64,6 +67,48 @@ class SubscriptionProfilesTests(unittest.TestCase):
              'format': 'JSON', 'members': ['Subscription-a']},
         ])
 
+    def test_operational_profile_lists_only_its_selected_underlying_members(self):
+        profiles = json.loads(feed())
+        profiles[0]['outbounds'][1]['tag'] = 'another-proxy'
+        groups = []
+        subscriptions.parse_response(json.dumps(profiles), 'xray', profile_groups=groups)
+        nodes = database()['nodes']
+        nodes.append({'proxy': {'name': 'operational-route'}, 'subscription': 'sid',
+                      'provider_profile_key': groups[0]['key'], 'provider_profile_tags': ['another-proxy'],
+                      'provider_profile': {'test': 'not part of the display snapshot'}})
+        result = subscriptions._resolve_provider_profiles(groups, nodes, 'sid')
+        self.assertEqual(result[0], {
+            'name': '🇸🇪 Север', 'protocol': 'VLESS', 'transport': 'TCP / XHTTP', 'security': 'TLS',
+            'format': 'JSON', 'members': ['Subscription-b'], 'route': 'operational-route',
+        })
+        self.assertNotIn('route', result[1])
+
+    def test_operational_profile_preserves_its_route_and_balance_state_on_refresh(self):
+        profiles = json.loads(feed())
+        model = {'policy': {'candidate_tags': ['proxy'], 'fallback_tag': 'reserve'}}
+        nodes = database()['nodes']
+        used = {node['proxy']['name'] for node in nodes}
+        subscription = {'name': 'Subscription'}
+
+        def update():
+            groups = []
+            subscriptions.parse_response(json.dumps(profiles), 'xray', profile_groups=groups)
+            return subscriptions._update_provider_routes([(groups[0], model)], 'sid', subscription, nodes, used,
+                                                         lambda name, *_: {'name': name, 'type': 'socks5'})
+
+        self.assertEqual(update(), {nodes[-1]['proxy']['name']})
+        node = nodes[-1]
+        self.assertFalse(node['balance'])
+        self.assertEqual(node['client'], 'mihomo')
+        self.assertEqual(node['provider_profile_tags'], ['proxy', 'reserve'])
+        name = node['proxy']['name']
+        node.update(balance=True, stale=True)
+        profiles[0]['remarks'] += '-50GB-30D'
+        self.assertEqual(update(), {name})
+        self.assertEqual(len(nodes), 3)
+        self.assertTrue(node['balance'])
+        self.assertNotIn('stale', node)
+
     def test_refresh_updates_profile_rows_without_reapplying_the_same_nodes(self):
         db = database()
         unchanged_feed = json.dumps(json.loads(feed())[:1])
@@ -85,6 +130,55 @@ class SubscriptionProfilesTests(unittest.TestCase):
         save.assert_not_called()
         sync.assert_not_called()
         validate.assert_not_called()
+
+    def test_refresh_persists_operational_profile_without_replacing_physical_routes(self):
+        db = database()
+        physical = db['nodes'][:]
+        profiles = json.loads(feed())[:1]
+        profiles[0]['routing'] = {'balancers': [{'tag': 'main'}]}
+        model = {'policy': {'candidate_tags': ['proxy'], 'fallback_tag': ''}}
+
+        def profile_proxy(name, *_):
+            return {'name': name, 'type': 'socks5', 'server': '127.0.0.1', 'port': 18600}
+
+        def fetch(*_):
+            return json.dumps(profiles), None
+
+        compiler = Mock(return_value=model)
+        runtime = SimpleNamespace(profile_proxy=profile_proxy, ensure=Mock())
+        pinned = set()
+        with (patch.dict(sys.modules, {'vpn_profile_config': SimpleNamespace(compile_profile=compiler),
+                                      'vpn_profile_runtime': runtime}),
+              patch.object(subscriptions, 'fetch', side_effect=fetch),
+              patch.object(subscriptions, 'pinned_channels', return_value=pinned),
+              patch.object(subscriptions.manager, 'read', side_effect=lambda: deepcopy(db)),
+              patch.object(subscriptions.manager, 'save', side_effect=db.update) as save,
+              patch.object(subscriptions.manager, 'put'),
+              patch.object(subscriptions.manager, 'sync') as sync,
+              patch.object(subscriptions.clients, 'binary', return_value=True),
+              patch.object(subscriptions.clients, 'validate')):
+            subscriptions.refresh('sid')
+            name = db['nodes'][-1]['proxy']['name']
+            self.assertEqual(db['nodes'][:-1], physical)
+            self.assertEqual(db['nodes'][-1]['provider_profile'], model)
+            shown = db['subscriptions']['sid']['provider_profiles'][0]
+            self.assertEqual((shown['route'], shown['members']), (name, ['Subscription-a', 'Subscription-b']))
+            subscriptions.refresh('sid')
+            compiler.side_effect = ValueError('sensitive provider details')
+            message = subscriptions.refresh('sid')
+            self.assertIn('Не удалось перенести маршрутизацию профилей в Mihomo: 1', message)
+            self.assertNotIn('sensitive provider details', message)
+            self.assertFalse(db['nodes'][-1].get('stale'))
+            self.assertEqual(db['nodes'][-1]['provider_profile'], model)
+            save.assert_called_once()
+            sync.assert_called_once()
+            runtime.ensure.assert_called_once()
+            pinned.add(name)
+            profiles[0].pop('routing')
+            subscriptions.refresh('sid')
+            self.assertEqual(db['nodes'][-1]['proxy']['name'], name)
+            self.assertTrue(db['nodes'][-1]['stale'])
+            self.assertNotIn('route', db['subscriptions']['sid']['provider_profiles'][0])
 
     def test_info_action_only_requests_profiles_when_explicitly_enabled(self):
         db = database()

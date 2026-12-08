@@ -702,9 +702,12 @@ def render(channels):
     subscriptions = db.get('subscriptions', {})
     members = {sid: set() for sid in subscriptions}
     connections = {DIRECT_CONNECTION, *channels}
+    profile_labels = {}
     for node in db['nodes']:
         name, sid = node['proxy']['name'], node.get('subscription')
         connections.add(name)
+        if node.get('provider_profile_key') and node.get('source_label'):
+            profile_labels[name] = node['source_label']
         if sid in members and not node.get('stale'):
             members[sid].add(name)
     groups = [(sid, sub.get('name') or sid, sorted(members[sid], key=str.casefold))
@@ -714,7 +717,7 @@ def render(channels):
                        'vpn_health_task_id': VPN_HEALTH_TASK_ID,
                        'main_routes': routes,
                        'balance_routes': [(key, label) for key, label in routes if key in selectable_balancers],
-                       'connections': [(name, name) for name in connection_names],
+                       'connections': [(name, profile_labels.get(name, name)) for name in connection_names],
                        'subscription_groups': sorted(groups, key=lambda item: item[1].casefold()),
                        'scenarios': scenarios, 'snapshot': SCHEDULER.snapshot()}).replace('<', '\\u003c')
     return (asset(Path(__file__).with_suffix('.html'))

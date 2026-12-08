@@ -70,6 +70,7 @@ class QuickSetupVpnTests(unittest.TestCase):
     def test_subscription_profiles_describe_each_real_connection_once(self):
         labels = ("First <provider> & primary", "Second <provider> & reserve")
         members = (["planvpn-first", "planvpn-shared"], ["planvpn-shared", "planvpn-second"])
+        profiles = ("profile-first", "profile-second")
         connections = {
             "planvpn-first": labels[0],
             "planvpn-shared": "Shared <server> & alias",
@@ -81,14 +82,18 @@ class QuickSetupVpnTests(unittest.TestCase):
                            "network": "tcp", "tls": True, "reality-opts": {"public-key": "unused"}},
                  "subscription": "sub", "source_label": label}
                 for name, label in connections.items()
+            ] + [
+                {"proxy": {"name": route, "type": "socks5", "server": "127.0.0.1", "port": port},
+                 "subscription": "sub", "provider_profile_key": route, "source_label": label}
+                for route, label, port in zip(profiles, labels, (18600, 18601))
             ] + [{"proxy": {"name": "local-node", "type": "http"}}],
             "subscriptions": {
                 "sub": {
                     "name": "planvpn", "profile": "happ-hwid", "engine": "mihomo", "url": "https://example.test/",
                     "provider_profiles": [
                         {"name": title, "protocol": "VLESS", "transport": "TCP", "security": "REALITY",
-                         "format": "JSON", "members": nodes}
-                        for title, nodes in zip(labels, members)
+                         "format": "JSON", "members": nodes, "route": route}
+                        for title, nodes, route in zip(labels, members, profiles)
                     ],
                 },
             },
@@ -107,8 +112,16 @@ class QuickSetupVpnTests(unittest.TestCase):
         standalone = standalone.split('data-vpn-section="balancers"', 1)[0]
         group = re.search(r'<tbody\b[^>]*\bdata-vpn-group="sub"[^>]*>(.*?)</tbody>', subscription, re.S)[1]
         rows = re.findall(r'<tr\b[^>]*\bdata-subscription="sub"[^>]*>.*?</tr>', group, re.S)
-        self.assertEqual(len(rows), len(connections))
+        self.assertEqual(len(rows), len(connections) + len(profiles))
         self.assertNotIn('class="vpn-profile-list"', group)
+        for route in profiles:
+            row = next(item for item in rows if f'name="selected" value="{route}"' in item)
+            self.assertIn('data-vpn-profile-members=', row)
+            self.assertIn('class="vpn-open-editor vpn-balanced-profile-toggle"', row)
+            self.assertNotIn('data-vpn-editor=', row)
+            self.assertIn(f'data-node="{route}"', row)
+            self.assertIn(f'data-vpn-traffic="{route}"', row)
+            self.assertIn('name="action" value="proxy_balance"', row)
         for name, label in connections.items():
             with self.subTest(name=name):
                 checkbox = f'name="selected" value="{name}"'

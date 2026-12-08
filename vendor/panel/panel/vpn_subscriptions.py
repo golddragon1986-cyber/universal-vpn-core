@@ -262,6 +262,7 @@ def parse_response(text, engine, *, profile_groups=None):
     nodes = []
     try:
         if any(isinstance(p, dict) and "outbounds" in p for p in profiles):
+            profile_names = Counter()
             for profile in profiles:
                 members = []
                 for outbound in profile["outbounds"]:
@@ -274,9 +275,11 @@ def parse_response(text, engine, *, profile_groups=None):
                     node = xray_vless(outbound, name, engine)
                     nodes.append(node)
                     if profile_groups is not None:
-                        members.append((node, outbound.get("streamSettings", {})))
+                        members.append((node, outbound))
                 if members:
-                    profile_groups.append(_profile_group(members))
+                    label = source_label(str(members[0][0]["name"])).casefold()
+                    profile_names[label] += 1
+                    profile_groups.append(_profile_group(profile, members, label, profile_names[label]))
         else:
             nodes = parse(text, max_nodes=200)
     except (TypeError, KeyError, ValueError, AttributeError, OverflowError):
@@ -325,20 +328,28 @@ def identity(node):
     return hashlib.sha256(raw).hexdigest()
 
 
-def _profile_group(members):
+def _profile_group(profile, members, label, occurrence):
     transports = []
     security_modes = []
-    for _, stream in members:
+    tag_keys = []
+    for node, outbound in members:
+        stream = outbound.get("streamSettings", {})
         transport = str(stream.get("network") or "tcp").upper()
         transports.append("TCP" if transport == "RAW" else transport)
         security_modes.append(str(stream.get("security") or "none").upper())
+        tag_keys.append((outbound.get("tag"), identity(node)))
+    profile_key = hashlib.sha256(json.dumps([label, occurrence], ensure_ascii=False).encode()).hexdigest()
     return {
-        "name": str(members[0][0]["name"]),
-        "protocol": "VLESS",
-        "transport": " / ".join(dict.fromkeys(transports)),
-        "security": " / ".join(dict.fromkeys(security_modes)),
-        "format": "JSON",
-        "keys": list(dict.fromkeys(identity(node) for node, _ in members)),
+        "key": profile_key,
+        "display": {
+            "name": str(members[0][0]["name"]),
+            "protocol": "VLESS",
+            "transport": " / ".join(dict.fromkeys(transports)),
+            "security": " / ".join(dict.fromkeys(security_modes)),
+            "format": "JSON",
+        },
+        "source": profile,
+        "tag_keys": tag_keys,
     }
 
 
@@ -346,15 +357,27 @@ def _resolve_provider_profiles(groups, nodes, subscription_id):
     if not groups:
         return []
     names = {}
+    profile_routes = {}
     for node in nodes:
         if node.get("subscription") == subscription_id and not node.get("stale"):
+            if profile_key := node.get("provider_profile_key"):
+                profile_routes[profile_key] = node
+                continue
             key = node.get("source_key") or identity(clients.canonical(node))
             names.setdefault(key, []).append(node["proxy"]["name"])
     profiles = []
     for group in groups:
-        keys = group["keys"]
+        profile_route = profile_routes.get(group["key"])
+        if profile_route and "provider_profile_member_keys" in profile_route:
+            keys = profile_route["provider_profile_member_keys"]
+        else:
+            tags = profile_route.get("provider_profile_tags") if profile_route else None
+            keys = dict.fromkeys(key for tag, key in group["tag_keys"] if tags is None or tag in tags)
         members = list(dict.fromkeys(name for key in keys for name in names.get(key, ())))
-        profiles.append({**{field: value for field, value in group.items() if field != "keys"}, "members": members})
+        profile = {**group["display"], "members": members}
+        if profile_route:
+            profile["route"] = profile_route["proxy"]["name"]
+        profiles.append(profile)
     return profiles
 
 
@@ -364,6 +387,32 @@ def _update_provider_profiles(subscription, groups, nodes, subscription_id):
         subscription["provider_profiles"] = profiles
     else:
         subscription.pop("provider_profiles", None)
+
+
+def _update_provider_routes(compiled, subscription_id, subscription, nodes, used, build_proxy):
+    existing = {node["provider_profile_key"]: node for node in nodes
+                if node.get("subscription") == subscription_id and node.get("provider_profile_key")}
+    retained = set()
+    for group, model in compiled:
+        profile_key = group["key"]
+        node = existing.get(profile_key)
+        if node is None:
+            proxy = {"name": "profile-" + profile_key[:12] + "-" + subscription["name"], "type": "socks5"}
+            name = unique(proxy, used)["name"]
+            node = {"proxy": {"name": name}, "balance": False, "subscription": subscription_id,
+                    "provider_profile_key": profile_key}
+            nodes.append(node)
+        name = node["proxy"]["name"]
+        policy = model["policy"]
+        tags = list(dict.fromkeys(tag for tag in [*policy["candidate_tags"], policy["fallback_tag"]] if tag))
+        member_keys = list(dict.fromkeys(key for tag, key in group["tag_keys"] if tag in tags))
+        node.update(client="mihomo", provider_profile=model,
+                    source_label=group["display"]["name"],
+                    provider_profile_tags=tags, provider_profile_member_keys=member_keys,
+                    proxy=build_proxy(name, nodes))
+        node.pop("stale", None)
+        retained.add(name)
+    return retained
 
 
 def source_label(name):
@@ -387,7 +436,8 @@ def pinned_channels(names):
             for item in value.values():
                 collect(item)
 
-    for filename in ("routing-settings.json", "service-routes.json", "route-targets.json", "dns-settings.json"):
+    for filename in ("routing-settings.json", "service-routes.json", "route-targets.json", "dns-settings.json",
+                     "scheduler-tasks.json"):
         path = router_routes.ROOT / "rules" / filename
         if path.is_file():
             collect(json.loads(path.read_bytes()))
@@ -405,6 +455,8 @@ def replacement_ready(node):
 def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
             before_apply=None, report=None, _fetched=None, _timings=None, _profile_groups=None):
     timings = {} if _timings is None else _timings
+    incompatible_profiles = set()
+    has_bittorrent_rule = False
 
     def stage(label):
         if report:
@@ -415,6 +467,11 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
         timings[label] = timings.get(label, 0) + time.monotonic() - start
 
     def finish(message):
+        if incompatible_profiles:
+            message += (f" Не удалось перенести маршрутизацию профилей в Mihomo: {len(incompatible_profiles)}. "
+                        "Доступные ранее маршруты сохранены.")
+        if has_bittorrent_rule:
+            message += " Для BitTorrent действуют общие правила профиля Mihomo."
         return message + "\nЭтапы: " + ", ".join(f"{key} {value:.2f} с" for key, value in timings.items()) + "."
 
     with clients.LOCK:
@@ -446,6 +503,9 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
             incoming, usage = _fetched
         started = stage("Сопоставление серверов и проверка кандидатов")
         previous_nodes = [n for n in new["nodes"] if n.get("subscription") == subscription_id]
+        previous_routes = {node["provider_profile_key"]: node["proxy"]["name"]
+                           for node in previous_nodes if node.get("provider_profile_key")}
+        physical_nodes = [node for node in previous_nodes if not node.get("provider_profile_key")]
         unique_sources = {}
         for source in incoming:
             unique_sources.setdefault(identity(source), source)
@@ -453,12 +513,15 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
         labels = Counter(source_label(node["name"]).casefold() for node in unique_sources.values())
         previous_names = {node["proxy"]["name"] for node in previous_nodes}
         pinned = pinned_channels(previous_names)
+        pinned.update(member.removeprefix("node:")
+                      for group in new.get("balancers", {}).values() for member in group.get("members", ())
+                      if member.startswith("node:") and member.removeprefix("node:") in previous_routes.values())
         overrides = new.get("balance_overrides", {})
         protected = pinned | {node["proxy"]["name"] for node in previous_nodes
                               if overrides.get(node["proxy"]["name"], node.get("balance", False))}
         missing_by_label = {}
         existing = {}
-        for node in sorted(previous_nodes, key=lambda n: (bool(n.get("stale")), not n.get("balance", False))):
+        for node in sorted(physical_nodes, key=lambda n: (bool(n.get("stale")), not n.get("balance", False))):
             key = node.get("source_key") or identity(clients.canonical(node))
             existing.setdefault(key, node)
             if key not in incoming_keys and not node.get("replacement_for"):
@@ -479,7 +542,7 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
             if labels[label.casefold()] == 1 and source.get("uuid"):
                 base = sub.get("original_name", sub["name"]) + "-" + label
                 same_endpoint = []
-                for previous in previous_nodes:
+                for previous in physical_nodes:
                     previous_name = previous["proxy"]["name"]
                     if (previous.get("replacement_for")
                             or (previous.get("source_key") or identity(clients.canonical(previous))) in incoming_keys):
@@ -538,6 +601,26 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
                 node.setdefault("client_ports", {})[node_engine] = port
                 node["proxy"] = {"name": canonical["name"], "type": "socks5",
                                  "server": "127.0.0.1", "port": port, "udp": canonical.get("udp", True)}
+        if _profile_groups is None:
+            retained.update(previous_routes.values())
+        elif route_groups := [group for group in _profile_groups if len(group["tag_keys"]) > 1
+                              and group["source"].get("routing")]:
+            from vpn_profile_config import compile_profile
+            from vpn_profile_runtime import profile_proxy
+            compiled = []
+            for group in route_groups:
+                try:
+                    model = compile_profile(group["source"])
+                except ValueError:
+                    model = None
+                    incompatible_profiles.add(group["key"])
+                if model is not None:
+                    compiled.append((group, model))
+                    has_bittorrent_rule |= "bittorrent" in model.get("omitted_rules", ())
+                elif name := previous_routes.get(group["key"]):
+                    retained.add(name)
+                    incompatible_profiles.add(group["key"])
+            retained.update(_update_provider_routes(compiled, subscription_id, sub, new["nodes"], used, profile_proxy))
         removed = {n["proxy"]["name"] for n in previous_nodes} - retained
         referenced = removed & protected
         for node in previous_nodes:
@@ -574,6 +657,11 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
             return finish(f"Подписка обновлена. Список серверов не изменился. "
                           f"Уникальных узлов: {len(unique_sources)}. Кандидатов ожидают замены: {pending}.")
         started = stage("Проверка конфигурации VPN")
+        previous_models = {node["proxy"]["name"]: (node.get("provider_profile"), node["proxy"])
+                           for node in old["nodes"] if node.get("subscription") == subscription_id}
+        changed_profiles = [node for node in new["nodes"] if node.get("subscription") == subscription_id
+                            and node.get("provider_profile")
+                            and previous_models.get(node["proxy"]["name"]) != (node["provider_profile"], node["proxy"])]
         for node_engine, (_, cfg) in configs.items():
             clients.validate(node_engine, cfg)
         clients.validate("mihomo", {"proxies": [n["proxy"] for n in new["nodes"]], "rules": ["MATCH,DIRECT"]})
@@ -593,6 +681,10 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
                 write(path, json.dumps(cfg).encode(), 0o600)
                 if node_engine != "sing-box" or not clients.reload_sb():
                     clients.ensure_runtime(node_engine, force=True)
+            if changed_profiles:
+                from vpn_profile_runtime import ensure
+                for node in changed_profiles:
+                    ensure(node)
             manager.save(new)
             if old["nodes"] != new["nodes"]:
                 manager.sync()

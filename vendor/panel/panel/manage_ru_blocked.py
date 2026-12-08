@@ -1767,6 +1767,8 @@ if __name__ == "__main__":
     dashboard.start()
     import vpn_clients
     vpn_clients.start()
+    import vpn_profile_runtime
+    vpn_profile_runtime.start()
     from action_queue import ActionQueue
     from configuration_draft import load as load_configuration_draft
     from service_routes_panel import write_services

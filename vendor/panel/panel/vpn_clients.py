@@ -259,6 +259,7 @@ def select(name,engine,fingerprint=None):
         d=manager.read();old=copy.deepcopy(d)
         node=next((n for n in d['nodes'] if n['proxy']['name']==name),None)
         if node is None:raise ValueError('Сначала импортируйте соединение в управляемый список VPN')
+        if node.get('provider_profile_key'):raise ValueError('Профиль подписки выполняется в Mihomo.')
         if not binary(engine):raise ValueError('Сначала установите '+NAMES[engine]+' во вкладке «Компоненты»')
         previous=current(node)
         if fingerprint == 'source':

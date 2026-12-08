@@ -2,6 +2,7 @@
 import copy
 import html
 import json
+import re
 import uuid
 
 import proxy_manager as manager
@@ -36,7 +37,13 @@ def order_routes(routes, balancers):
 
 
 def route_labels(db=None):
-    return {key: f"⇄ {name}" for key, name in {"LOADBALANCE": "LOADBALANCE", **labels(db)}.items()}
+    db = manager.read() if db is None else db
+    names = {"LOADBALANCE": "LOADBALANCE", **labels(db)}
+    for node in db.get("nodes", []):
+        if node.get("provider_profile_key") and node.get("source_label"):
+            slug = re.sub(r"[^A-Za-z0-9_-]+", "-", node["proxy"]["name"]).strip("-")
+            names["CHANNEL-" + slug] = node["source_label"]
+    return {key: f"⇄ {name}" for key, name in names.items()}
 
 
 def connection_members(route, proxies):
@@ -57,7 +64,8 @@ def connection_members(route, proxies):
 
 
 def member_labels(db):
-    members = {"node:" + node["proxy"]["name"]: node["proxy"]["name"]
+    members = {"node:" + node["proxy"]["name"]: (node.get("source_label") or node["proxy"]["name"]
+                if node.get("provider_profile_key") else node["proxy"]["name"])
                for node in db.get("nodes", []) if not node.get("stale")}
     members.update({"sub:" + key: _ui("Подписка") + " · " + row["name"]
                     for key, row in db.get("subscriptions", {}).items()})
