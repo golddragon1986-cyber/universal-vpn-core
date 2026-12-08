@@ -473,13 +473,15 @@ def source_row(item, route, actions, *, kind=None, name_link=None, mirror_editor
     url = "&#10;".join(escape(value) for value in (urls or [_ui("Локальный файл")]))
     type_label = "index" if item.get("kind") == "catalog" else {"domain": "Domain", "ipcidr": "IP"}.get(item.get("behavior"), "—")
     size = f"{item['size'] / 1024:.1f}" + _ui(" КиБ") if item.get("file") and item.get("size") is not None else "—"
-    title = f'<a class="rule-name-link" href="{escape(name_link)}" data-scenario-source-edit>{name}</a>' if name_link else f'<strong>{name}</strong>'
-    if mirror_editor is not None:
+    if name_link:
+        title = f'<a class="rule-name-link" href="{escape(name_link)}" data-scenario-source-edit>{name}</a>'
+    elif mirror_editor is not None and urls:
         mirrors = "&#10;".join(escape(value) for value in urls[1:])
-        label = _ui("Изменить зеркала GeoDAT")
-        title += (f'<button type="button" class="geodata-mirror-edit" aria-haspopup="dialog" '
-                  f'aria-label="{escape(label)}" data-geodata-mirror="{escape(mirror_editor)}" '
-                  f'data-primary="{escape(urls[0])}" data-mirrors="{mirrors}">{_ui("Зеркала")}</button>')
+        title = (f'<a class="geodata-source-edit" href="#geodata-mirror-editor" aria-haspopup="dialog" '
+                 f'data-geodata-mirror="{escape(mirror_editor)}" data-primary="{escape(urls[0])}" '
+                 f'data-mirrors="{mirrors}">{name}</a>')
+    else:
+        title = f'<strong>{name}</strong>'
     return (f'<tr><td title="{name}&#10;{url}">{title}</td>'
             f'<td title="{escape(kind or type_label)}">{type_label}</td><td data-geodata-size>{size}</td>'
             f'<td class="geodata-timestamp">{escape(item.get("updated") or "—")}</td><td>{route}</td>'
@@ -604,7 +606,7 @@ def render(message=""):
         '<dialog id="geodata-mirror-editor" class="rule-editor-dialog" aria-labelledby="geodata-mirror-title">'
         f'<form method="post" action="/api/geodata">{token}'
         '<input type="hidden" name="operation" value="set_mirrors"><input type="hidden" name="id">'
-        + _ui('<h2 id="geodata-mirror-title">Изменить зеркала GeoDAT</h2>'
+        + _ui('<h2 id="geodata-mirror-title">Изменить зеркала GeoDAT <span data-geodata-edit-name></span></h2>'
               '<label class="geodata-mirror-field"><span>Ссылка</span><input type="url" name="primary" readonly></label>')
         + mirror_field + _ui('<footer class="rule-editor-actions">'
                              '<button type="button" data-geodata-mirror-cancel>Отмена</button>'
@@ -621,8 +623,8 @@ def render(message=""):
             '.geodata-mirror-field{grid-column:1 / -1;display:grid;gap:6px;min-width:0}'
             'body .unified-main .geodata-mirror-field :is(textarea,input){width:100%;min-width:0;margin:0}'
             '#geodata-mirror-editor form{display:grid;gap:14px}'
-            '#geodata-mirror-title{margin:0}'
-            'body .unified-main button.geodata-mirror-edit{margin:0 0 0 8px;padding:4px 8px;font-size:12px}'
+            '#geodata-mirror-title{margin:0;overflow-wrap:anywhere}'
+            'body .unified-main .geodata-source-edit{color:inherit;font-weight:650;text-underline-offset:3px}'
             '.geodata-form>input:focus::placeholder{color:transparent}'
             '.geodata-file{position:relative;display:flex;align-items:center;gap:10px;min-width:0;height:40px}'
             'body .unified-main .geodata-file>input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}'
@@ -660,10 +662,13 @@ def render(message=""):
             'input.addEventListener("change",update);update();});'
             'const mirrors=document.getElementById("geodata-mirror-editor");'
             'const mirrorForm=mirrors.querySelector("form");'
-            'document.querySelectorAll("[data-geodata-mirror]").forEach(button=>button.addEventListener("click",()=>{'
-            'mirrorForm.elements.namedItem("id").value=button.dataset.geodataMirror;'
-            'mirrorForm.elements.primary.value=button.dataset.primary;'
-            'mirrorForm.elements.mirrors.value=button.dataset.mirrors;mirrors.showModal();}));'
+            'const sourceName=mirrors.querySelector("[data-geodata-edit-name]");'
+            'document.querySelectorAll("[data-geodata-mirror]").forEach(link=>link.addEventListener("click",event=>{'
+            'event.preventDefault();'
+            'sourceName.textContent="· "+link.textContent;'
+            'mirrorForm.elements.namedItem("id").value=link.dataset.geodataMirror;'
+            'mirrorForm.elements.primary.value=link.dataset.primary;'
+            'mirrorForm.elements.mirrors.value=link.dataset.mirrors;mirrors.showModal();}));'
             'mirrors.querySelector("[data-geodata-mirror-cancel]").addEventListener("click",()=>mirrors.close());'
             '</script>'
             '</body></html>')

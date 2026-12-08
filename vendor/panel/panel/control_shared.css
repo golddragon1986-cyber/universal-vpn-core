@@ -58,6 +58,7 @@ body .unified-main .service-condition-remove{min-width:34px;padding-inline:8px}
 .service-condition-summary-group > .service-condition-summary{padding-inline-start:10px}
 .service-condition-name{font-weight:650}
 .service-condition-value{color:var(--ui-muted);overflow-wrap:anywhere;white-space:normal}
+.service-condition-geo-file{color:var(--ui-muted);white-space:nowrap}
 [data-service-condition-summary]{margin-block-start:5px}
 #rule-editor-form [data-rule-simple-conditions]{min-width:0;margin:0 0 12px;padding:0;border:0}
 body .unified-main #rule-condition-mode{display:block;width:100%;margin:0 0 12px}

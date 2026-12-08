@@ -28,6 +28,22 @@ def profile():
 
 
 class ProviderScenarioTests(unittest.TestCase):
+    def test_pool_label_uses_subscription_and_imported_profile_name(self):
+        from vpn_provider_scenario_ui import render
+
+        node = profile()
+        node["source_label"] = "  Example profile  "
+        node["provider_scenario"] = {"name": "Edited scenario"}
+        state = scenario.editor_state(node, subscription_name="  Plan VPN  ")
+        pool = next(target for target in state["targets"] if target["id"] == state["fallback"])
+        self.assertEqual(pool, {"id": "PROFILE-POOL", "label": "Plan VPN - Example profile"})
+        self.assertEqual(state["name"], "Edited scenario")
+        self.assertEqual(state["revision"], scenario.editor_state(node)["revision"])
+        page = render(node["proxy"]["name"], state)
+        self.assertIn('<option value="PROFILE-POOL" selected>Plan VPN - Example profile</option>', page)
+        self.assertIn('<option value="PROFILE-POOL">Plan VPN - Example profile</option>', page)
+        self.assertIn('"id": "PROFILE-POOL", "label": "Plan VPN - Example profile"', page)
+
     def test_all_planvpn_rows_round_trip_through_standard_conditions(self):
         node = profile()
         model = node["provider_profile"]

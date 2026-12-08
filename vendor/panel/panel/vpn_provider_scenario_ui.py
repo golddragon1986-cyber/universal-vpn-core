@@ -56,7 +56,8 @@ def render(channel, state):
     for row in state["targets"]:
         label = row["label"]
         if row["id"] == POOL:
-            label = text(label)
+            if label == "Пул профиля":
+                label = text(label)
         elif label.startswith("Недоступен: "):
             label = text("Недоступен:") + " " + label.removeprefix("Недоступен: ")
         targets.append({**row, "label": label})

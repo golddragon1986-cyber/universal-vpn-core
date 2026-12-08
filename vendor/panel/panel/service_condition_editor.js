@@ -14,6 +14,11 @@ window.serviceConditionEditor = (() => {
         ["NETWORK", [["tcp", "TCP"], ["udp", "UDP"]]],
         ["PROTOCOL", [["bittorrent", "BitTorrent"]]],
     ]);
+    const geoFiles = new Map([
+        ["GEOSITE", "GeoSite.dat"],
+        ["GEOIP", "GeoIP.dat"],
+        ["SRC-GEOIP", "GeoIP.dat"],
+    ]);
     const resolveKinds = new Set(["GEOIP", "IP-CIDR", "IP-CIDR6"]);
     const portKinds = new Set(["DST-PORT", "SRC-PORT"]);
     const maxDepth = 12;
@@ -44,6 +49,16 @@ window.serviceConditionEditor = (() => {
         node.type = "button";
         node.addEventListener("click", handler);
         return node;
+    }
+
+    function appendGeoFile(container, kind, showSource = false) {
+        const name = geoFiles.get(kind);
+        if (name) {
+            const source = label("Источник GeoDAT");
+            const file = element("small", showSource ? `${source} · ${name}` : `(${name})`, "service-condition-geo-file");
+            file.title = source;
+            container.append(file);
+        }
     }
 
     function blankCondition() {
@@ -149,6 +164,7 @@ window.serviceConditionEditor = (() => {
                 view.append(input);
             }
             const controls = element("div", "", "service-condition-controls");
+            appendGeoFile(controls, node.kind, true);
             if (resolveKinds.has(node.kind) || node.no_resolve) {
                 const resolve = element("label", "", "service-condition-resolve");
                 const check = element("input");
@@ -198,6 +214,7 @@ window.serviceConditionEditor = (() => {
             const value = element("span", displayValue, "service-condition-value");
             if (tree.no_resolve) value.title = label("Без запроса DNS");
             node.append(" ", value);
+            appendGeoFile(node, tree.kind);
         }
         return node;
     }

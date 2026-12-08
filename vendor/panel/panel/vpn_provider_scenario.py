@@ -119,7 +119,7 @@ def _editable_rule(row):
     return {**row, "conditions": tree}
 
 
-def editor_state(node):
+def editor_state(node, *, subscription_name=""):
     from vpn_profile_runtime import geo_asset_details
 
     if not node or not node.get("provider_profile"):
@@ -128,7 +128,11 @@ def editor_state(node):
     provider = _baseline(node)
     edits = node.get("provider_scenario", {})
     settings = {**provider, **edits}
-    targets = [dict(id=target, label=label) for target, label in BUILTIN_TARGETS]
+    subscription_name = subscription_name.strip()
+    profile_name = provider["name"].strip() or node["proxy"]["name"]
+    pool_label = f"{subscription_name} - {profile_name}" if subscription_name else None
+    targets = [dict(id=target, label=(pool_label or label) if target == POOL else label)
+               for target, label in BUILTIN_TARGETS]
     targets += [dict(id="outbound:" + tag, label=tag) for tag in source["proxies"]]
     known = {row["id"] for row in targets}
     referenced = {settings["fallback"], *(row["target"] for row in settings["rules"])}

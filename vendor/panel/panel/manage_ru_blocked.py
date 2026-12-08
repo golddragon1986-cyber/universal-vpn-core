@@ -1188,9 +1188,11 @@ class Handler(BaseHTTPRequestHandler):
                     from vpn_provider_scenario_ui import render
 
                     channel = params["profile_scenario"][0]
-                    node = next((item for item in proxy_manager.read()["nodes"]
+                    db = proxy_manager.read()
+                    node = next((item for item in db["nodes"]
                                  if item["proxy"]["name"] == channel and item.get("provider_profile")), None)
-                    page = render(channel, editor_state(node) if node else None)
+                    subscription = db.get("subscriptions", {}).get(node.get("subscription"), {}) if node else {}
+                    page = render(channel, editor_state(node, subscription_name=subscription.get("name") or ""))
                     self.send_html(decorate_page(page, "scenarios", scenario_embedded=True),
                                    status=200 if node else 404, panel_events=False)
                     return

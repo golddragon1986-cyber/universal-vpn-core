@@ -91,10 +91,12 @@ class GeoDataMirrorsTests(unittest.TestCase):
             self.assertEqual(geodata_panel.source_urls(routes["src"]), [PRIMARY + ".mrs", BACKUP])
             self.assertTrue(routes["src"]["scenario_created"])
 
-    def test_source_row_escapes_mirrors_for_the_edit_dialog(self):
+    def test_source_name_links_to_the_edit_dialog_with_escaped_values(self):
         mirror = BACKUP + '?a=1&b="quoted"'
-        row = geodata_panel.source_row({"name": "Routes", "url": PRIMARY, "mirrors": [mirror]},
+        row = geodata_panel.source_row({"name": "Routes & mirrors", "url": PRIMARY, "mirrors": [mirror]},
                                        "DIRECT", "", mirror_editor="src")
+        self.assertIn('<a class="geodata-source-edit" href="#geodata-mirror-editor" aria-haspopup="dialog"', row)
         self.assertIn('data-geodata-mirror="src"', row)
         self.assertIn(f'data-primary="{PRIMARY}"', row)
-        self.assertIn(f'data-mirrors="{BACKUP}?a=1&amp;b=&quot;quoted&quot;"', row)
+        self.assertIn(f'data-mirrors="{BACKUP}?a=1&amp;b=&quot;quoted&quot;">Routes &amp; mirrors</a>', row)
+        self.assertNotIn("<button", row)
