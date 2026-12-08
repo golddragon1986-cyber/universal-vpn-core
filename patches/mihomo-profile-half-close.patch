@@ -1,0 +1,220 @@
+diff --git a/common/net/halfclose.go b/common/net/halfclose.go
+new file mode 100644
+index 0000000..f657d33
+--- /dev/null
++++ b/common/net/halfclose.go
+@@ -0,0 +1,91 @@
++package net
++
++import (
++	"io"
++	"net"
++	"sync"
++	"sync/atomic"
++	"time"
++
++	"github.com/metacubex/sing/common/bufio"
++)
++
++type relayProgressWriter struct {
++	io.Writer
++	progress CountFunc
++}
++
++func (w relayProgressWriter) UnwrapWriter() (io.Writer, []CountFunc) {
++	return w.Writer, []CountFunc{w.progress}
++}
++
++// RelayWithHalfCloseTimeout relays both directions until EOF or an error.
++// The first clean EOF starts an idle timer. Bytes forwarded in the remaining
++// direction extend the grace period so a delayed response can still finish.
++func RelayWithHalfCloseTimeout(left, right net.Conn, idle time.Duration) {
++	var mu sync.Mutex
++	var once sync.Once
++	var halfClosed atomic.Bool
++	var timer *time.Timer
++	var deadline time.Time
++	stopped := false
++
++	stop := func(checkIdle bool) {
++		mu.Lock()
++		if !stopped && checkIdle {
++			if remaining := time.Until(deadline); remaining > 0 {
++				timer.Reset(remaining)
++				mu.Unlock()
++				return
++			}
++		}
++		stopped = true
++		if timer != nil {
++			timer.Stop()
++		}
++		mu.Unlock()
++		once.Do(func() {
++			_ = left.Close()
++			_ = right.Close()
++		})
++	}
++
++	progress := func(n int64) {
++		if n <= 0 || !halfClosed.Load() {
++			return
++		}
++		mu.Lock()
++		if !stopped {
++			deadline = time.Now().Add(idle)
++		}
++		mu.Unlock()
++	}
++
++	copyStream := func(dst, src net.Conn) {
++		// The counted writer keeps bufio.Copy's splice/zero-copy fast path.
++		_, err := bufio.Copy(relayProgressWriter{dst, progress}, src)
++		if err != nil {
++			stop(false)
++			return
++		}
++		mu.Lock()
++		if timer == nil && !stopped {
++			deadline = time.Now().Add(idle)
++			timer = time.AfterFunc(idle, func() { stop(true) })
++			halfClosed.Store(true)
++		}
++		mu.Unlock()
++		if err := closeWrite(dst); err != nil {
++			stop(false)
++		}
++	}
++
++	done := make(chan struct{})
++	go func() {
++		defer close(done)
++		copyStream(left, right)
++	}()
++	copyStream(right, left)
++	<-done
++	stop(false)
++}
+diff --git a/common/net/halfclose_test.go b/common/net/halfclose_test.go
+new file mode 100644
+index 0000000..77c1e39
+--- /dev/null
++++ b/common/net/halfclose_test.go
+@@ -0,0 +1,102 @@
++package net_test
++
++import (
++	"io"
++	"net"
++	"testing"
++	"time"
++
++	N "github.com/metacubex/mihomo/common/net"
++)
++
++func relayTCPPair(t *testing.T) (*net.TCPConn, *net.TCPConn) {
++	t.Helper()
++	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer listener.Close()
++	app, err := net.DialTCP("tcp4", nil, listener.Addr().(*net.TCPAddr))
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { _ = app.Close() })
++	relay, err := listener.AcceptTCP()
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { _ = relay.Close() })
++	if err := app.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
++		t.Fatal(err)
++	}
++	return app, relay
++}
++
++func requireRelayEOF(t *testing.T, c *net.TCPConn) {
++	t.Helper()
++	var b [1]byte
++	if n, err := c.Read(b[:]); n != 0 || err != io.EOF {
++		t.Fatalf("want EOF, read %d bytes: %v", n, err)
++	}
++}
++
++func awaitRelayExit(t *testing.T, done <-chan struct{}) {
++	t.Helper()
++	select {
++	case <-done:
++	case <-time.After(3 * time.Second):
++		t.Fatal("relay remained active after both streams should have closed")
++	}
++}
++
++func TestRelayWithHalfCloseTimeoutIdle(t *testing.T) {
++	left, leftRelay := relayTCPPair(t)
++	right, rightRelay := relayTCPPair(t)
++	const idle = 120 * time.Millisecond
++	done := make(chan struct{})
++	go func() {
++		defer close(done)
++		N.RelayWithHalfCloseTimeout(leftRelay, rightRelay, idle)
++	}()
++
++	if err := left.CloseWrite(); err != nil {
++		t.Fatal(err)
++	}
++	requireRelayEOF(t, right)
++	// The application keeps its reverse direction open and sends no response.
++	awaitRelayExit(t, done)
++	requireRelayEOF(t, left)
++}
++
++func TestRelayWithHalfCloseTimeoutPreservesProgress(t *testing.T) {
++	left, leftRelay := relayTCPPair(t)
++	right, rightRelay := relayTCPPair(t)
++	const idle = 400 * time.Millisecond
++	done := make(chan struct{})
++	go func() {
++		defer close(done)
++		N.RelayWithHalfCloseTimeout(leftRelay, rightRelay, idle)
++	}()
++
++	if err := left.CloseWrite(); err != nil {
++		t.Fatal(err)
++	}
++	requireRelayEOF(t, right)
++
++	// Keep writing for longer than the original timeout, with shorter gaps.
++	for i := byte(0); i < 5; i++ {
++		time.Sleep(idle / 4)
++		if _, err := right.Write([]byte{i}); err != nil {
++			t.Fatalf("write %d after FIN: %v", i, err)
++		}
++		var b [1]byte
++		if _, err := io.ReadFull(left, b[:]); err != nil || b[0] != i {
++			t.Fatalf("read %d after FIN: got %d, %v", i, b[0], err)
++		}
++	}
++	if err := right.CloseWrite(); err != nil {
++		t.Fatal(err)
++	}
++	requireRelayEOF(t, left)
++	awaitRelayExit(t, done)
++}
+diff --git a/tunnel/tunnel.go b/tunnel/tunnel.go
+index 3ff9dfe..4aaea34 100644
+--- a/tunnel/tunnel.go
++++ b/tunnel/tunnel.go
+@@ -623,6 +623,10 @@ func handleTCPConn(connCtx C.ConnContext) {
+ 	peekMutex.Lock()
+ 	defer peekMutex.Unlock()
+ 	_ = conn.SetReadDeadline(time.Time{}) // reset
++	if metadata.Type == C.SOCKS5 && metadata.InName == "priority-direct" && metadata.SrcIP.IsLoopback() {
++		N.RelayWithHalfCloseTimeout(conn, remoteConn, 30*time.Second)
++		return
++	}
+ 	handleSocket(conn, remoteConn)
+ }
+ 

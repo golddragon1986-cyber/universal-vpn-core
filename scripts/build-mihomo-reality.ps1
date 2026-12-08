@@ -27,7 +27,11 @@ try {
     if ($commit -ne '0455d0d28c4526937380505153e65a843d8612e8') {
         throw "Unexpected Mihomo source commit: $commit"
     }
-    foreach ($patchName in @('mihomo-reality-client-version.patch', 'mihomo-bittorrent.patch')) {
+    foreach ($patchName in @(
+        'mihomo-reality-client-version.patch',
+        'mihomo-bittorrent.patch',
+        'mihomo-profile-half-close.patch'
+    )) {
         $patch = Join-Path $root "patches\$patchName"
         git apply --check $patch
         if ($LASTEXITCODE -ne 0) { throw "Cannot apply $patchName" }
@@ -41,9 +45,11 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'REALITY patch test failed' }
     & (Join-Path $work 'go\bin\go.exe') test ./component/sniffer ./rules/... ./tunnel -run 'BitTorrent|Protocol' -count=1
     if ($LASTEXITCODE -ne 0) { throw 'BitTorrent patch tests failed' }
+    & (Join-Path $work 'go\bin\go.exe') test ./common/net -run 'HalfClose' -count=1
+    if ($LASTEXITCODE -ne 0) { throw 'Profile half-close patch tests failed' }
     $env:GOOS = 'linux'
     $env:CGO_ENABLED = '0'
-    $flags = '-X github.com/metacubex/mihomo/constant.Version=v1.19.34 -X github.com/metacubex/mihomo/constant.BuildTime=uvpnc-reality-version+uvpnc-bittorrent -w -s'
+    $flags = '-X github.com/metacubex/mihomo/constant.Version=v1.19.34 -X github.com/metacubex/mihomo/constant.BuildTime=uvpnc-reality-version+uvpnc-bittorrent+uvpnc-half-close-idle -w -s'
     foreach ($arch in @('armv7','arm64')) {
         $env:GOARCH = if ($arch -eq 'armv7') { 'arm' } else { 'arm64' }
         $env:GOARM = if ($arch -eq 'armv7') { '7' } else { '' }
