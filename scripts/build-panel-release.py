@@ -16,7 +16,7 @@ def main():
     version, output = sys.argv[1], Path(sys.argv[2])
     files = []
     for path in sorted(SOURCE.iterdir()):
-        if not path.is_file() or path.suffix.lower() not in EXTENSIONS:
+        if not path.is_file() or (path.suffix.lower() not in EXTENSIONS and path.name != 'vpn-flags.json'):
             continue
         raw = path.read_bytes()
         files.append((path.name, raw))

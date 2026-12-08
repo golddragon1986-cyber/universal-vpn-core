@@ -62,6 +62,8 @@ class QuickSetupVpnTests(unittest.TestCase):
         self.assertNotIn('class="unified-tabs vpn-subnav"', page)
         self.assertIn('data-balancer-open="new"', page)
         self.assertEqual(page.count("function checkAllProxyRows("), 1)
+        self.assertIn("icon.src='/assets/vpn-flags/'", page)
+        self.assertNotIn("flagcdn.com", page)
         forms = re.findall(r'<form id="([^"]+)" data-vpn-bulk', page)
         self.assertEqual(len(set(forms)), 2)
         self.assertIn(f'form="{forms[0]}" name="selected" value="sub-node"', page)

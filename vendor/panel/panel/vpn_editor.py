@@ -62,15 +62,11 @@ document.addEventListener('DOMContentLoaded',()=>{
   form.addEventListener('change',refresh);refresh();
  });
  const cells=[...document.querySelectorAll('.vpn-country[data-vpn-host]')];
- const localFlags={
-  FI:'<svg xmlns="http://www.w3.org/2000/svg" width="24" height="18" viewBox="0 0 24 18"><path fill="#fff" d="M0 0h24v18H0z"/><path fill="#003580" d="M7 0h4v18H7zM0 7h24v4H0z"/></svg>',
-  SE:'<svg xmlns="http://www.w3.org/2000/svg" width="24" height="18" viewBox="0 0 24 18"><path fill="#006aa7" d="M0 0h24v18H0z"/><path fill="#fecc00" d="M7 0h3v18H7zM0 7h24v3H0z"/></svg>'
- };
  function paintFlag(cell,code){
   const icon=document.createElement('img');
-  icon.src=localFlags[code]?'data:image/svg+xml,'+encodeURIComponent(localFlags[code]):'https://flagcdn.com/24x18/'+code.toLowerCase()+'.png';
-  icon.alt=code;icon.width=24;icon.height=18;icon.referrerPolicy='no-referrer';
+  icon.alt=code;icon.width=24;icon.height=18;icon.loading='lazy';
   icon.onerror=()=>cell.replaceChildren(code);
+  icon.src='/assets/vpn-flags/'+code.toLowerCase()+'.png';
   cell.replaceChildren(icon);
  }
  for(const cell of document.querySelectorAll('[data-vpn-flag]')){

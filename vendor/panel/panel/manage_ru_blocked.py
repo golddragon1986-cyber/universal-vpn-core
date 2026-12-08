@@ -5,8 +5,10 @@ from configuration_draft import state_path
 from connection_template import DIRECT_CONNECTION
 from quick_scenarios import service_rows
 #!/usr/bin/env python3
+import base64
 import html
 from contextvars import copy_context
+from functools import lru_cache
 import json
 import os
 import re
@@ -49,6 +51,12 @@ DOMAIN_RE = re.compile(
     r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)"
     r"(?:\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?))+"
 )
+
+
+@lru_cache(maxsize=1)
+def vpn_flag_images():
+    # Bundled 24×18 PNG flags from https://flagpedia.net/download/icons.
+    return json.loads((ASSETS / "vpn-flags.json").read_bytes())
 
 
 def read_service_domain_states(query=""):
@@ -863,7 +871,29 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
+    def send_vpn_flag(self, path):
+        match = re.fullmatch(r"/assets/vpn-flags/([a-z]{2}(?:-[a-z]{3})?)\.png", path)
+        if match is None:
+            self.send_error(404)
+            return
+        try:
+            data = base64.b64decode(vpn_flag_images()[match[1]], validate=True)
+        except (KeyError, OSError, ValueError):
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "image/png")
+        self.send_header("Cache-Control", "public, max-age=86400")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(data)
+
     def do_GET(self):
+        path = self.path.partition("?")[0]
+        if path.startswith("/assets/vpn-flags/"):
+            self.send_vpn_flag(path)
+            return
         if self.path == "/" and QUICK_SETUP_PENDING.is_file():
             self.send_response(302)
             self.send_header("Location", "/?tab=quick-setup")
@@ -874,7 +904,6 @@ class Handler(BaseHTTPRequestHandler):
         from ui_i18n import select_language
         select_language('ui_language=ru' if (self.path.startswith('/api/') and not self.path.startswith('/api/subscription-usage')) or 'download=backup' in self.path else self.headers.get('Cookie', ''))
         from configuration_draft import preview, status
-        path = self.path.split("?",1)[0]
         if path == "/api/panel-events":
             params = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
             readers = {"queue": QUEUE.status, "vpn": SCHEDULER.vpn_health}
