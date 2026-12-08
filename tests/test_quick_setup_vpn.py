@@ -1,5 +1,4 @@
 from html import escape, unescape
-import json
 import re
 import sys
 import unittest
@@ -68,14 +67,20 @@ class QuickSetupVpnTests(unittest.TestCase):
         self.assertIn(f'form="{forms[0]}" name="selected" value="sub-node"', page)
         self.assertIn(f'form="{forms[1]}" name="selected" value="local-node"', page)
 
-    def test_subscription_profiles_display_provider_labels_with_one_control_per_vpn_node(self):
+    def test_subscription_profiles_describe_each_real_connection_once(self):
         labels = ("First <provider> & primary", "Second <provider> & reserve")
         members = (["planvpn-first", "planvpn-shared"], ["planvpn-shared", "planvpn-second"])
+        connections = {
+            "planvpn-first": labels[0],
+            "planvpn-shared": "Shared <server> & alias",
+            "planvpn-second": labels[1],
+        }
         stored = {
             "nodes": [
-                {"proxy": {"name": name, "type": "vless", "server": "vpn.example.test", "port": 443},
-                 "subscription": "sub"}
-                for name in ("planvpn-first", "planvpn-shared", "planvpn-second")
+                {"proxy": {"name": name, "type": "vless", "server": "vpn.example.test", "port": 443,
+                           "network": "tcp", "tls": True, "reality-opts": {"public-key": "unused"}},
+                 "subscription": "sub", "source_label": label}
+                for name, label in connections.items()
             ] + [{"proxy": {"name": "local-node", "type": "http"}}],
             "subscriptions": {
                 "sub": {
@@ -101,23 +106,26 @@ class QuickSetupVpnTests(unittest.TestCase):
             'data-vpn-section="connections"', 1)
         standalone = standalone.split('data-vpn-section="balancers"', 1)[0]
         group = re.search(r'<tbody\b[^>]*\bdata-vpn-group="sub"[^>]*>(.*?)</tbody>', subscription, re.S)[1]
-        profiles = re.findall(r'<li class="vpn-profile-row"[^>]*>.*?</li>', group, re.S)
-        self.assertEqual(len(profiles), 2)
-        for label, nodes in zip(labels, members):
-            with self.subTest(label=label):
-                row = next((profile for profile in profiles if escape(label) in profile), "")
-                self.assertTrue(row, "Provider profile label is missing or not escaped")
-                self.assertNotIn(label, subscription)
+        rows = re.findall(r'<tr\b[^>]*\bdata-subscription="sub"[^>]*>.*?</tr>', group, re.S)
+        self.assertEqual(len(rows), len(connections))
+        self.assertNotIn('class="vpn-profile-list"', group)
+        for name, label in connections.items():
+            with self.subTest(name=name):
+                checkbox = f'name="selected" value="{name}"'
+                row = next((item for item in rows if checkbox in item), "")
+                self.assertIn(escape(label), row)
+                self.assertNotIn(label, group)
                 self.assertNotIn(escape(label), standalone)
-                encoded_members = re.search(r'\bdata-vpn-profile-members="([^"]*)"', row)
-                self.assertIsNotNone(encoded_members)
-                self.assertEqual(json.loads(unescape(encoded_members[1])), nodes)
+                self.assertEqual(group.count(checkbox), 1)
+                self.assertEqual(row.count('name="action" value="proxy_balance"'), 1)
+                self.assertIn(f'name="name" value="{name}"', row)
+                self.assertEqual(row.count('name="enabled"'), 1)
+                self.assertEqual(group.count(f'data-node="{name}"'), 1)
+                self.assertRegex(row, rf'<button\b[^>]*\bdata-node="{name}"')
+                self.assertIn(f'data-vpn-traffic="{name}"', row)
+                self.assertNotIn(f'data-node="{name}"', standalone)
                 visible = " ".join(unescape(re.sub(r'<[^>]+>', ' ', row)).split())
                 self.assertRegex(visible, r'\bVLESS\b\s*.*?\bTCP\b\s*.*?\bREALITY\b\s*.*?\bJSON\b')
-        for name in ("planvpn-first", "planvpn-shared", "planvpn-second"):
-            self.assertEqual(group.count(f'name="selected" value="{name}"'), 1)
-            self.assertEqual(group.count(f'data-node="{name}"'), 1)
-            self.assertNotIn(f'data-node="{name}"', standalone)
         self.assertIn('name="selected" value="local-node"', standalone)
         self.assertIn('data-node="local-node"', standalone)
         self.assertNotIn('class="vpn-profile-list"', standalone)

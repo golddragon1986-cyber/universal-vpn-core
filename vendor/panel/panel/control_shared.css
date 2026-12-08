@@ -324,35 +324,46 @@ body .proxy-manager .vpn-client-form select{width:100%;min-width:0;max-width:100
 body .proxy-manager-table td form{min-width:0;margin:0}
 body .proxy-manager .proxy-manager-table button{width:100%!important;min-width:0!important;max-width:100%;padding:8px 5px;white-space:normal!important;box-sizing:border-box;line-height:1.25}
 body .proxy-manager .proxy-manager-table .vpn-traffic{white-space:normal!important;font-variant-numeric:tabular-nums}
-body .proxy-manager .proxy-manager-table .vpn-provider-profiles td{
- padding:10px 12px 4px;white-space:normal;background:var(--ui-surface);
+body .proxy-manager .vpn-connections-compact .vpn-connection-row>td{
+ padding:6px 7px;background:var(--ui-surface-alt);border-bottom:1px solid var(--ui-border);
 }
-.vpn-profile-overview{margin-bottom:10px}
-.vpn-profile-heading{margin:0 0 6px;font-size:13px;font-weight:700;color:var(--ui-muted)}
-.vpn-profile-list{margin:0;padding:0;list-style:none;border:1px solid var(--ui-border);border-radius:8px;overflow:hidden}
-.vpn-profile-row{
- display:grid;grid-template-columns:24px minmax(0,1fr) max-content;gap:8px;align-items:center;
- min-width:0;padding:6px 9px;background:var(--ui-surface-alt);
+.vpn-connection-flag{
+ display:block;width:min(24px,100%);margin:auto;
+ font-family:"Noto Color Emoji","Apple Color Emoji","Segoe UI Emoji",sans-serif;font-size:16px;text-align:center;
 }
-.vpn-profile-row+.vpn-profile-row{border-top:1px solid var(--ui-border)}
-.vpn-profile-flag{font-family:"Noto Color Emoji","Apple Color Emoji","Segoe UI Emoji",sans-serif;font-size:16px;text-align:center}
-.vpn-profile-flag img{display:block;width:100%;height:auto;margin:auto;border-radius:2px}
-.vpn-profile-flag:is([data-vpn-flag="EU"],[data-vpn-flag="LV"],[data-vpn-flag="SO"]){
+.vpn-connection-flag img{display:block;width:100%;height:auto;margin:auto;border-radius:2px}
+.vpn-connection-flag:is([data-vpn-flag="EU"],[data-vpn-flag="LV"],[data-vpn-flag="SO"]){
  aspect-ratio:4/3;border-radius:2px;font-size:0;background-size:cover;
 }
-.vpn-profile-flag:is([data-vpn-flag="EU"],[data-vpn-flag="LV"],[data-vpn-flag="SO"]) img{display:none}
-.vpn-profile-flag[data-vpn-flag="EU"]{background-image:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2018%22%3E%3Cpath%20fill%3D%22%23039%22%20d%3D%22M0%200h24v18H0z%22%2F%3E%3Cdefs%3E%3Cpath%20id%3D%22s%22%20fill%3D%22%23fc0%22%20d%3D%22M0-1%20.24-.32h.72l-.58.42.23.7L0%20.38-.61.8-.38.1-.96-.32h.72Z%22%2F%3E%3C%2Fdefs%3E%3Cuse%20href%3D%22%23s%22%20transform%3D%22translate(12.00%204.00)%22%2F%3E%3Cuse%20href%3D%22%23s%22%20transform%3D%22translate(14.50%204.67)%22%2F%3E%3Cuse%20href%3D%22%23s%22%20transform%3D%22translate(16.33%206.50)%22%2F%3E%3Cuse%20href%3D%22%23s%22%20transform%3D%22translate(17.00%209.00)%22%2F%3E%3Cuse%20href%3D%22%23s%22%20transform%3D%22translate(16.33%2011.50)%22%2F%3E%3Cuse%20href%3D%22%23s%22%20transform%3D%22translate(14.50%2013.33)%22%2F%3E%3Cuse%20href%3D%22%23s%22%20transform%3D%22translate(12.00%2014.00)%22%2F%3E%3Cuse%20href%3D%22%23s%22%20transform%3D%22translate(9.50%2013.33)%22%2F%3E%3Cuse%20href%3D%22%23s%22%20transform%3D%22translate(7.67%2011.50)%22%2F%3E%3Cuse%20href%3D%22%23s%22%20transform%3D%22translate(7.00%209.00)%22%2F%3E%3Cuse%20href%3D%22%23s%22%20transform%3D%22translate(7.67%206.50)%22%2F%3E%3Cuse%20href%3D%22%23s%22%20transform%3D%22translate(9.50%204.67)%22%2F%3E%3C%2Fsvg%3E")}
-.vpn-profile-flag[data-vpn-flag="LV"]{background-image:linear-gradient(#9e3039 40%,#fff 40% 60%,#9e3039 60%)}
-.vpn-profile-flag[data-vpn-flag="SO"]{background-image:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2018%22%3E%3Cpath%20fill%3D%22%234189dd%22%20d%3D%22M0%200h24v18H0z%22%2F%3E%3Cpath%20fill%3D%22%23fff%22%20d%3D%22M12%204.5l1.07%203.3h3.48l-2.81%202.04%201.07%203.3L12%2011.1l-2.81%202.04%201.07-3.3-2.81-2.04h3.48z%22%2F%3E%3C%2Fsvg%3E")}
-.vpn-profile-name,.vpn-profile-meta{display:block;min-width:0;overflow-wrap:anywhere}
-.vpn-profile-name{font-size:14px;color:var(--ui-text)}
-body .proxy-manager .proxy-manager-table .vpn-profile-name .vpn-open-editor{padding:0;overflow-wrap:anywhere;line-height:inherit}
-.vpn-profile-meta,.vpn-profile-health{font-size:12px;color:var(--ui-muted);line-height:1.35}
-.vpn-profile-health{white-space:nowrap;font-variant-numeric:tabular-nums}
-.vpn-profile-health.health-ok{color:var(--ui-success)}
-.vpn-profile-health.health-error{color:var(--ui-danger)}
+.vpn-connection-flag:is([data-vpn-flag="EU"],[data-vpn-flag="LV"],[data-vpn-flag="SO"]) img{display:none}
+.vpn-connection-flag[data-vpn-flag="EU"]{background-image:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2018%22%3E%3Cpath%20fill%3D%22%23039%22%20d%3D%22M0%200h24v18H0z%22%2F%3E%3Cdefs%3E%3Cpath%20id%3D%22s%22%20fill%3D%22%23fc0%22%20d%3D%22M0-1%20.24-.32h.72l-.58.42.23.7L0%20.38-.61.8-.38.1-.96-.32h.72Z%22%2F%3E%3C%2Fdefs%3E%3Cuse%20href%3D%22%23s%22%20transform%3D%22translate(12.00%204.00)%22%2F%3E%3Cuse%20href%3D%22%23s%22%20transform%3D%22translate(14.50%204.67)%22%2F%3E%3Cuse%20href%3D%22%23s%22%20transform%3D%22translate(16.33%206.50)%22%2F%3E%3Cuse%20href%3D%22%23s%22%20transform%3D%22translate(17.00%209.00)%22%2F%3E%3Cuse%20href%3D%22%23s%22%20transform%3D%22translate(16.33%2011.50)%22%2F%3E%3Cuse%20href%3D%22%23s%22%20transform%3D%22translate(14.50%2013.33)%22%2F%3E%3Cuse%20href%3D%22%23s%22%20transform%3D%22translate(12.00%2014.00)%22%2F%3E%3Cuse%20href%3D%22%23s%22%20transform%3D%22translate(9.50%2013.33)%22%2F%3E%3Cuse%20href%3D%22%23s%22%20transform%3D%22translate(7.67%2011.50)%22%2F%3E%3Cuse%20href%3D%22%23s%22%20transform%3D%22translate(7.00%209.00)%22%2F%3E%3Cuse%20href%3D%22%23s%22%20transform%3D%22translate(7.67%206.50)%22%2F%3E%3Cuse%20href%3D%22%23s%22%20transform%3D%22translate(9.50%204.67)%22%2F%3E%3C%2Fsvg%3E")}
+.vpn-connection-flag[data-vpn-flag="LV"]{background-image:linear-gradient(#9e3039 40%,#fff 40% 60%,#9e3039 60%)}
+.vpn-connection-flag[data-vpn-flag="SO"]{background-image:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2018%22%3E%3Cpath%20fill%3D%22%234189dd%22%20d%3D%22M0%200h24v18H0z%22%2F%3E%3Cpath%20fill%3D%22%23fff%22%20d%3D%22M12%204.5l1.07%203.3h3.48l-2.81%202.04%201.07%203.3L12%2011.1l-2.81%202.04%201.07-3.3-2.81-2.04h3.48z%22%2F%3E%3C%2Fsvg%3E")}
+body .proxy-manager .vpn-connections-compact .vpn-name-cell .vpn-open-editor{
+ padding:0;overflow-wrap:anywhere;line-height:1.35;
+}
+body .proxy-manager .vpn-connections-compact .vpn-name-cell :is(.vpn-connection-meta,.vpn-connection-endpoint){
+ color:var(--ui-muted);font-size:12px;line-height:1.35;white-space:normal;overflow-wrap:anywhere;
+}
+body .proxy-manager .vpn-connections-compact .vpn-traffic{color:var(--ui-muted);font-size:12px}
 @media(max-width:600px){
- .vpn-profile-row{grid-template-columns:20px minmax(0,1fr) max-content;gap:5px;padding-inline:6px}
+ body .proxy-manager .vpn-connections-compact,body .proxy-manager .vpn-connections-compact>tbody{display:block}
+ body .proxy-manager .vpn-connections-compact>colgroup{display:none}
+ body .proxy-manager .vpn-connections-compact .vpn-group-bar{grid-template-columns:minmax(0,1fr)}
+ body .proxy-manager .vpn-connections-compact .vpn-group-actions{flex-wrap:wrap}
+ body .proxy-manager .vpn-connections-compact .vpn-connection-row{
+  display:grid;grid-template-columns:24px 24px repeat(3,minmax(0,1fr));gap:4px 6px;align-items:center;
+  padding:7px;border-bottom:1px solid var(--ui-border);background:var(--ui-surface-alt);
+ }
+ body .proxy-manager .vpn-connections-compact .vpn-connection-row>td{width:auto;padding:0;border-bottom:0}
+ body .proxy-manager .vpn-connections-compact .vpn-name-cell{grid-column:3/-1}
+ body .proxy-manager .vpn-connections-compact .vpn-connection-state{grid-column:3}
+ body .proxy-manager .vpn-connections-compact .vpn-connection-state .vpn-status-button{
+  font-size:12px;white-space:normal!important;line-height:1.15;
+ }
+ body .proxy-manager .vpn-connections-compact .vpn-connection-check .proxy-health-btn{
+  flex-wrap:wrap;gap:0;font-size:12px;white-space:normal!important;line-height:1.15;
+ }
 }
 /* Runtime maintenance never submits the configuration draft. */
 body .unified-main form.runtime-action{display:none}

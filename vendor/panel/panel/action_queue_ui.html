@@ -297,7 +297,15 @@ for(const kind of ["input","change"])document.addEventListener(kind,e=>{const f=
 function queued(){wasPending=true;box.hidden=false;title.textContent="Действие добавлено в очередь";queueCount.hidden=false;queueCount.textContent="…";try{sessionStorage.setItem("mihomo-actions-pending","1");}catch(e){}}
 function optimistic(form,data){
  const action=data.get("action"),button=form.querySelector('button[type="submit"]');
- if(action==="proxy_balance"&&button){const on=data.get("enabled")==="1";button.textContent=on?"Включено":"Отключено";button.style.background=on?"#16803c":"#c62828";button.value=on?"0":"1";
+ if(action==="proxy_balance"&&button){
+  const on=data.get("enabled")==="1",status=on?"Включено":"Отключено";
+  if(button.hasAttribute("data-vpn-toggle-action")){
+   button.textContent=on?"Отключить":"Включить";
+   button.title=status;
+   button.setAttribute("aria-label",button.textContent+" "+button.dataset.vpnToggleAction);
+  }else button.textContent=status;
+  button.style.background=on?"#16803c":"#c62828";
+  button.value=on?"0":"1";
   const row=form.closest("tr"),box=row?.querySelector('input[name="selected"]');
   if(box)box.dataset.balanceEnabled=on?"1":"0";
   row?.closest(".proxy-manager")?.querySelector('[data-vpn-filter="status"]')?.dispatchEvent(new Event("change",{bubbles:true}));

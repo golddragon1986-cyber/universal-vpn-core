@@ -768,6 +768,25 @@ def node_protocol(node):
     return str((node.get("connection") or {}).get("type") or proxy.get("type", "")).lower()
 
 
+def connection_details(node, provider_format=""):
+    profile = node.get("connection") or node["proxy"]
+    protocol = node_protocol(node)
+    outbound = profile.get("xray_outbound") or {}
+    stream = outbound.get("streamSettings") or {}
+    transport = stream.get("network") or profile.get("network") or profile.get("proto")
+    if not transport and protocol in {"vless", "vmess", "trojan"}:
+        transport = "TCP"
+    if str(transport).lower() == "raw":
+        transport = "TCP"
+    security = stream.get("security")
+    if not security:
+        security = "REALITY" if profile.get("reality-opts") else "TLS" if profile.get("tls") else ""
+    if str(security).lower() == "none":
+        security = ""
+    return tuple(str(value).upper() for value in (protocol, transport, security,
+                                                    provider_format or ("JSON" if outbound else "")) if value)
+
+
 def automation_dialog(sid, sub, nodes):
     from vpn_geoip import countries
     e = lambda value: html.escape(str(value), quote=True)

@@ -384,41 +384,17 @@ body .proxy-manager .subscription-table .vpn-group-toggle>span{display:block;min
 .vpn-subscription-usage{display:block;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ui-text);font-size:14px;font-weight:500;line-height:1.3}
 </style>'''
 
-def _render_provider_profiles(profiles, connection_names):
- import html
- import vpn_editor
-
- rows=[]
- for profile in profiles:
-  name=profile['name']
-  flag=re.match(r'^([\U0001F1E6-\U0001F1FF]{2})\s*(?=\S)',name)
-  icon=flag[1] if flag else ''
-  code=''.join(chr(ord(letter)-0x1F1E6+ord('A')) for letter in icon)
-  flag_attr=f' data-vpn-flag="{code}"' if code else ''
-  label=html.escape(name[flag.end():] if flag else name)
-  members=[member for member in profile['members'] if member in connection_names]
-  if len(members)==1:
-   editor=html.escape(vpn_editor.dialog_id(members[0]),quote=True)
-   label=f'<button type="button" class="vpn-open-editor" data-vpn-editor="{editor}">{label}</button>'
-  metadata=' · '.join(html.escape(profile[key]) for key in ('protocol','transport','security','format') if profile.get(key))
-  data=html.escape(json.dumps(members,ensure_ascii=False),quote=True)
-  health=f'<span class="vpn-profile-health" title="{html.escape(_ui("Задержка"),quote=True)}">—</span>' if members else ''
-  rows.append(f'<li class="vpn-profile-row" data-vpn-profile-members="{data}">'
-              f'<span class="vpn-profile-flag"{flag_attr}>{icon}</span>'
-              f'<div><strong class="vpn-profile-name">{label}</strong>'
-              f'<small class="vpn-profile-meta">{metadata}</small></div>{health}</li>')
- if not rows:return ''
- connections=f'<p class="vpn-profile-heading">{_ui("Соединения")} ({len(connection_names)})</p>' if connection_names else ''
- return ('<tr class="vpn-provider-profiles" hidden><td colspan="8"><div class="vpn-profile-overview">'
-         f'<p class="vpn-profile-heading">{_ui("Профили подписки")}</p>'
-         '<ul class="vpn-profile-list">'+''.join(rows)+'</ul></div>'+connections+'</td></tr>')
-
 def render(navigation="", *, subscription_controls=None, subscription_groups=None, shared_assets=True):
  import html
  import vpn_editor
  subscriptions=subscription_controls is not None
  bulk_form_id='delete-selected-subscriptions-form' if subscriptions else 'delete-selected-form'
  db=read(); managed={n['proxy']['name']:n for n in db['nodes']}
+ if subscriptions:
+  from vpn_subscriptions import connection_details
+  json_members={sid:{member for profile in sub.get('provider_profiles',[]) if profile.get('format')=='JSON'
+                     for member in profile.get('members',[])}
+                for sid,sub in db.get('subscriptions',{}).items()}
  hosts={}
  # Read only endpoint metadata from the current SRV provider; credentials are not rendered.
  try:
@@ -439,7 +415,6 @@ def render(navigation="", *, subscription_controls=None, subscription_groups=Non
  bridges=client_endpoints()
  rows=[];dialogs=[]
  grouped_rows={sid:[] for sid in (subscription_groups or {})}
- grouped_names={}
  active_groups=set()
  filters={key:{} for key in ('subscription','type','client','status')}
  replacements={(n.get('subscription'),n['replacement_for']) for n in managed.values()
@@ -481,17 +456,47 @@ def render(navigation="", *, subscription_controls=None, subscription_groups=Non
          _ui(' · Исчез из ответа') if legacy else '')
   editor_id=vpn_editor.dialog_id(name) if n else ''
   if n:dialogs.append(vpn_editor.render(n))
-  label=(n.get('source_label') or name) if subscriptions and n else name
-  name_cell=('<button type="button" class="vpn-open-editor" data-vpn-editor="'+e(editor_id)+'" title="'+e(name)+'">'+e(label)+'</button>' if n else '<span title="'+e(name)+'">'+e(name)+'</span>')
-  if label!=name and db.get('subscriptions',{}).get(subscription,{}).get('provider_profiles'):
-   name_cell+='<small title="'+e(name)+'">'+e(name)+'</small>'
+  label=(n.get('source_label') or name) if subscriptions else name
+  flag=re.match(r'^([\U0001F1E6-\U0001F1FF]{2})\s*(?=\S)',label) if subscriptions else None
+  if flag:label=label[flag.end():]
+  name_cell=(f'<button type="button" class="vpn-open-editor" data-vpn-editor="{e(editor_id)}" title="{e(name)}">{e(label)}</button>'
+             if n else f'<span title="{e(name)}">{e(name)}</span>')
   country_host=str((n.get('connection') or {}).get('server') or host).strip('[]') if n else str(host).strip('[]')
-  rows.append('<tr'+row_attrs+'><td class="proxy-select-cell">'+delete+'</td><td class="vpn-country" data-vpn-host="'+e(country_host)+'" title="'+e(_ui("Страна сервера"))+'">🌐</td><td class="vpn-name-cell">'+name_cell+'</td><td class="vpn-type" title="'+e(type_label)+stale+'">'+e(type_label)+stale+'</td><td class="vpn-endpoint" title="'+e(host)+((':'+e(port)) if port else '')+'">'+e(host)+((':'+e(port)) if port else '')+'</td><td><form method="post"><input type="hidden" name="action" value="proxy_balance"><input type="hidden" name="name" value="'+e(name)+'"><button type="submit" name="enabled" value="'+('0' if enabled else '1')+'" class="vpn-status-button" style="background:'+color+';color:white;font-weight:700">'+toggle+'</button></form></td><td><button type="button" class="proxy-health-btn proxy-row-health" data-node="'+e(name)+_ui('" onclick="checkProxyHealth(this)">Проверить <span class="proxy-health-result">—</span></button></td></tr>'))
-  rows[-1]=rows[-1].removesuffix('</tr>')+'<td class="vpn-traffic" data-vpn-traffic="'+e(name)+'" style="white-space:nowrap">—</td></tr>'
+  if flag:
+   code=''.join(chr(ord(letter)-0x1F1E6+ord('A')) for letter in flag[1])
+   country=f'<td class="vpn-country" title="{code}"><span class="vpn-connection-flag" data-vpn-flag="{code}">{flag[1]}</span></td>'
+  else:
+   country=f'<td class="vpn-country" data-vpn-host="{e(country_host)}" title="{e(_ui("Страна сервера"))}">🌐</td>'
+  address=f'{host}:{port}' if port else str(host)
+  value='0' if enabled else '1'
+  state_label=(_ui('Отключить') if enabled else _ui('Включить')) if subscriptions else toggle
+  state_attrs=(f' data-vpn-toggle-action="{e(label)}" title="{e(toggle)}" aria-label="{e(state_label+" "+label)}"'
+               if subscriptions else '')
+  state=('<form method="post"><input type="hidden" name="action" value="proxy_balance">'
+         f'<input type="hidden" name="name" value="{e(name)}">'
+         f'<button type="submit" name="enabled" value="{value}" class="vpn-status-button"{state_attrs}'
+         f' style="background:{color};color:white;font-weight:700">{state_label}</button></form>')
+  health=(f'<button type="button" class="proxy-health-btn proxy-row-health" data-node="{e(name)}" onclick="checkProxyHealth(this)">'
+          f'{_ui("Проверить")} <span class="proxy-health-result">—</span></button>')
+  traffic=f'<td class="vpn-traffic" data-vpn-traffic="{e(name)}" style="white-space:nowrap">—</td>'
+  selection=f'<td class="proxy-select-cell">{delete}</td>'
   if subscriptions:
-   row=rows.pop().replace('<tr ', '<tr hidden ', 1)
+   host=str(host)
+   if ':' in host and not host.startswith('['):host=f'[{host}]'
+   address=f'{host}:{port}' if port else host
+   provider_format='JSON' if name in json_members.get(subscription,()) else ''
+   details=' · '.join(connection_details(n,provider_format))
+   name_cell+=f'<small class="vpn-connection-meta">{e(details)}{stale}</small>'
+   if address:name_cell+=f'<small class="vpn-connection-endpoint" title="{e(address)}">{e(address)}</small>'
+   row=(f'<tr class="vpn-connection-row" hidden{row_attrs}>{selection}{country}'
+        f'<td class="vpn-name-cell">{name_cell}</td><td class="vpn-connection-state">{state}</td>'
+        f'<td class="vpn-connection-check">{health}</td>{traffic}</tr>')
    grouped_rows.setdefault(subscription,[]).append(row)
-   grouped_names.setdefault(subscription,set()).add(name)
+  else:
+   rows.append(f'<tr>{selection}{country}<td class="vpn-name-cell">{name_cell}</td>'
+               f'<td class="vpn-type" title="{e(type_label)}{stale}">{e(type_label)}{stale}</td>'
+               f'<td class="vpn-endpoint" title="{e(address)}">{e(address)}</td>'
+               f'<td>{state}</td><td>{health}</td>{traffic}</tr>')
  if subscriptions:
   for sid,connections in grouped_rows.items():
    escaped=html.escape(sid,quote=True)
@@ -499,12 +504,10 @@ def render(navigation="", *, subscription_controls=None, subscription_groups=Non
    title,metadata,refresh,remove,automation=group if group else (_ui('Неизвестная подписка'),'','','','')
    label=html.escape(title)
    active_class=' class="vpn-group-active"' if sid in active_groups else ''
-   profiles=db.get('subscriptions',{}).get(sid,{}).get('provider_profiles',[])
-   overview=_render_provider_profiles(profiles,grouped_names.get(sid,())) if profiles else ''
-   count=len(profiles) if overview else len(connections)
+   count=len(connections)
    filters['subscription'][sid]=title
-   rows.append(''.join(('<tbody data-vpn-group="', f'{escaped}', '"><tr class="vpn-group-heading"><th scope="rowgroup" colspan="8"><div class="vpn-group-bar"><button type="button" class="vpn-group-toggle" aria-expanded="false"><span><strong', f'{active_class}', '>', f'{label}', '</strong> <small>(', f'{count}', ')</small>', f'{metadata}', '</span></button><div class="vpn-group-actions">', f'{refresh}', '<button type="button" data-subscription="', f'{escaped}', _ui('" onclick="checkAllProxyRows(this)">Проверка серверов</button>'), f'{remove}', '</div></div>', f'{automation}', '</th></tr>'))
-               +overview+''.join(connections)+'</tbody>')
+   rows.append(''.join(('<tbody data-vpn-group="', f'{escaped}', '"><tr class="vpn-group-heading"><th scope="rowgroup" colspan="6"><div class="vpn-group-bar"><button type="button" class="vpn-group-toggle" aria-expanded="false"><span><strong', f'{active_class}', '>', f'{label}', '</strong> <small>(', f'{count}', ')</small>', f'{metadata}', '</span></button><div class="vpn-group-actions">', f'{refresh}', '<button type="button" data-subscription="', f'{escaped}', _ui('" onclick="checkAllProxyRows(this)">Проверка серверов</button>'), f'{remove}', '</div></div>', f'{automation}', '</th></tr>'))
+               +''.join(connections)+'</tbody>')
  script = _ui('''<script>
 document.addEventListener('DOMContentLoaded',()=>{
  const cells=[...document.querySelectorAll('[data-vpn-traffic]')];let pending=false;
@@ -518,70 +521,26 @@ document.addEventListener('DOMContentLoaded',()=>{
 function updateSubscriptionGroups(panel){
  const filters=[...panel.querySelectorAll('[data-vpn-filter]')].filter(filter=>filter.value);
  const subscriptionFilter=filters.find(filter=>filter.dataset.vpnFilter==='subscription');
- const connectionFilters=filters.some(filter=>filter!==subscriptionFilter);
  for(const group of panel.querySelectorAll('[data-vpn-group]')){
   const toggle=group.querySelector('.vpn-group-toggle');
   const expanded=toggle.getAttribute('aria-expanded')==='true';
   const rows=[...group.querySelectorAll('tr[data-subscription]')];
-  const profiles=group.querySelector('.vpn-provider-profiles');
-  const matchingNames=new Set();
   let matching=0;
   for(const row of rows){
    const checkbox=row.querySelector('input[name="selected"]');
    row.dataset.status=checkbox.dataset.balanceEnabled;
    const matches=filters.every(filter=>filter.value===row.dataset[filter.dataset.vpnFilter]);
-   if(matches){
-    matching++;
-    matchingNames.add(checkbox.value);
-   }
+   if(matches)matching++;
    row.hidden=!expanded || !matches;
    if(row.hidden)checkbox.checked=false;
   }
-  if(profiles){
-   profiles.hidden=!expanded;
-   const overview=profiles.querySelector('.vpn-profile-overview');
-   const entries=[...overview.querySelectorAll('[data-vpn-profile-members]')];
-   for(const entry of entries){
-    entry.hidden=connectionFilters && !JSON.parse(entry.dataset.vpnProfileMembers).some(name=>matchingNames.has(name));
-   }
-   overview.hidden=entries.every(entry=>entry.hidden);
-  }
   group.hidden=(subscriptionFilter && subscriptionFilter.value!==group.dataset.vpnGroup)
-   || (connectionFilters && matching===0);
+   || (filters.some(filter=>filter!==subscriptionFilter) && matching===0);
  }
-}
-function mirrorProviderProfileHealth(group){
- const profiles=[...group.querySelectorAll('[data-vpn-profile-members]')];
- if(!profiles.length)return;
- const results=new Map([...group.querySelectorAll('.proxy-row-health[data-node]')].map(button=>
-  [button.dataset.node,button.querySelector('.proxy-health-result')]));
- const links=profiles.map(profile=>({
-  result:profile.querySelector('.vpn-profile-health'),
-  members:JSON.parse(profile.dataset.vpnProfileMembers).map(name=>results.get(name))
- })).filter(link=>link.result && link.members.some(Boolean));
- if(!links.length)return;
- function refresh(){
-  for(const {result,members} of links){
-   const samples=members.map(member=>member?.textContent);
-   const delays=samples.map(sample=>Number.parseInt(sample,10)).filter(delay=>delay>0);
-   const failed=samples.every(sample=>sample==='−1');
-   result.textContent=delays.length ? Math.min(...delays)+' ms' : failed ? '−1' : '—';
-   result.classList.toggle('health-ok',delays.length>0);
-   result.classList.toggle('health-error',failed);
-  }
- }
- const observer=new MutationObserver(refresh);
- for(const result of new Set(links.flatMap(link=>link.members).filter(Boolean))){
-  observer.observe(result,{childList:true,characterData:true,subtree:true});
- }
- refresh();
 }
 document.addEventListener('DOMContentLoaded',()=>{
  const panel=document.querySelector('.subscription-table')?.closest('.proxy-manager');
- if(panel){
-  updateSubscriptionGroups(panel);
-  for(const group of panel.querySelectorAll('[data-vpn-group]'))mirrorProviderProfileHealth(group);
- }
+ if(panel)updateSubscriptionGroups(panel);
 });
 document.addEventListener('change',event=>{
  if(!event.target.matches('[data-vpn-filter]'))return;
@@ -660,9 +619,9 @@ async function checkAllProxyRows(button, selectAvailable=false) {
                 lambda match:subscription_controls+filters_html,result,count=1,flags=re.S)
   result=re.sub(r'<thead>.*?</thead>', '', result, count=1)
   result=result.replace('<tbody>'+''.join(rows)+'</tbody>', ''.join(rows),1)
-  result=result.replace('class="proxy-manager-table">','class="proxy-manager-table subscription-table">'
-    '<colgroup><col style="width:4%"><col style="width:5%"><col style="width:19%"><col style="width:6%">'
-    '<col style="width:15%"><col style="width:12%"><col style="width:17%"><col style="width:22%"></colgroup>',1)
+  result=result.replace('class="proxy-manager-table">','class="proxy-manager-table subscription-table vpn-connections-compact">'
+    '<colgroup><col style="width:5%"><col style="width:5%"><col style="width:42%">'
+    '<col style="width:14%"><col style="width:16%"><col style="width:18%"></colgroup>',1)
   result+='''<style>.vpn-subscription-add{margin-bottom:16px}
 .vpn-subscription-add summary{cursor:pointer;font-weight:700;padding:6px 0}
 .vpn-subscription-form,.vpn-subscription-filters{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
