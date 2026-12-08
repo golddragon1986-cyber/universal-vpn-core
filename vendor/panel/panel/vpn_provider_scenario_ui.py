@@ -10,7 +10,7 @@ from vpn_profile_config import POOL
 
 
 RETURN_URL = "/?tab=vpn&view=subscriptions"
-RETURN_TABS = ("scenarios", "services", "dns")
+RETURN_TABS = ("scenarios", "services", "dns", "routes")
 
 
 def editor_url(channel, *, return_to_scenarios=False, return_tab=None, rule_index=None, revision=None):
@@ -116,7 +116,10 @@ def render(channel, state, *, return_to_scenarios=False, return_tab=None):
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             f'<title>{escape(title)}</title><style></style></head><body>')
     destination = return_tab or ("scenarios" if return_to_scenarios else None)
-    return_url = "/?" + urlencode({"tab": destination}) if destination in RETURN_TABS else RETURN_URL
+    return_params = {"tab": destination}
+    if destination == "routes":
+        return_params["route_view"] = "container"
+    return_url = "/?" + urlencode(return_params) if destination in RETURN_TABS else RETURN_URL
     back = f'<a class="action-button" href="{escape(return_url, quote=True)}" data-scenario-dismiss>{text("Отмена")}</a>'
     if state is None:
         return (head + '<section class="panel"><div class="scenario-toolbar">'

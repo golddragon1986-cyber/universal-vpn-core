@@ -28,6 +28,35 @@ def profile():
 
 
 class ProviderScenarioTests(unittest.TestCase):
+    def test_container_routes_preserve_profile_conditions_and_map_runtime_targets(self):
+        node = profile()
+        node["provider_profile"]["rules"].insert(2, "DOMAIN,example.test,PROFILE-OUT-2")
+        node["provider_profile"]["rules"].append("GEOIP,ru,DIRECT,no-resolve")
+        with patch.object(runtime, "_use_bittorrent", return_value=False):
+            rows = scenario.route_rows(node, subscription_name="Plan VPN")
+
+        self.assertEqual([(row["position"], row["match"], row["target"], row["target_label"], row["fallback"])
+                          for row in rows], [
+            (1, "AND,((DST-PORT,443),(NETWORK,udp))", "REJECT", "REJECT", False),
+            (2, "GEOIP,private,no-resolve", "TRANSIT", "TRANSIT", False),
+            (3, "DOMAIN,example.test", "PROFILE-OUT-2", "edge", False),
+            (4, "MATCH", "PROFILE-POOL", "Plan VPN - Example", True),
+        ])
+        self.assertEqual([expression(row["conditions"]) for row in rows[:-1]],
+                         [row["match"] for row in rows[:-1]])
+        self.assertIsNone(rows[-1]["conditions"])
+
+    def test_applied_container_routes_use_running_rules_without_inactive_saved_conditions(self):
+        node = profile()
+        running = ["PROTOCOL,bittorrent,DIRECT", "MATCH,DIRECT"]
+        with patch.object(runtime, "running_profile_rules", return_value=(running, [])) as current:
+            rows = scenario.route_rows(node, applied=True)
+
+        current.assert_called_once_with(node)
+        self.assertEqual([(row["match"], row["target"]) for row in rows],
+                         [("PROTOCOL,bittorrent", "TRANSIT"), ("MATCH", "TRANSIT")])
+        self.assertEqual(scenario.route_rows(None), [])
+
     def test_pool_label_uses_subscription_and_imported_profile_name(self):
         from vpn_provider_scenario_ui import render
 

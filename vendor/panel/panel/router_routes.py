@@ -570,6 +570,30 @@ def migrate_telegram():
                 router.call('ip/route/'+rid(route['.id']),'PATCH',{'comment':PREFIX+'Telegram'})
         sync_container(router.routes())
 
+
+def profile_match_routes(routing):
+    """Describe profile matches for display without expanding them into IPv4 routes."""
+    from configuration_draft import applied
+    from provider_priority import active_profile
+    from proxy_manager import read as read_proxies
+    from routing_panel import read_settings
+
+    route = routing.get('main_proxy', '')
+    if not isinstance(route, str) or not route.startswith('CHANNEL-'):
+        return None
+    db = read_proxies()
+    node = active_profile(routing, db)
+    if node is None:
+        return None
+    from vpn_provider_scenario import route_rows, scenario_name
+
+    with applied():
+        is_applied = read_settings().get('main_proxy') == route
+    subscription = db.get('subscriptions', {}).get(node.get('subscription'), {})
+    return {'channel': node['proxy']['name'], 'name': scenario_name(node), 'applied': is_applied,
+            'rows': route_rows(node, subscription_name=subscription.get('name') or '', applied=is_applied)}
+
+
 def render(params=None):
     from routes_table_ui import render_table
     return render_table(params or {})

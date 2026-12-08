@@ -6,7 +6,7 @@ import json
 import os
 import subprocess
 import tempfile
-from itertools import islice
+from itertools import chain, islice
 from urllib.parse import urlencode
 
 PAGE_SIZE = 25
@@ -17,6 +17,8 @@ ROUTE_STYLES = """
 .routes-table select{max-width:240px;min-width:160px;margin:0}
 .route-row-actions{display:flex;gap:6px}
 .routes-table input[name=metric]{width:70px;height:40px;box-sizing:border-box;margin:0}
+.routes-table .route-condition{min-width:170px;max-width:440px;overflow-wrap:anywhere}
+.routes-table .route-rule-source{display:block;color:var(--ui-muted);margin-block-start:4px}
 .routes-scroll{overflow:auto}
 .routes-search,.route-add-form{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:16px 0}
 .routes-search input:not([type=hidden]){flex:1;min-width:180px}
@@ -40,6 +42,19 @@ def route_tabs(container):
         '<a href="' + route_url(route_view="container") + '"' + (' class="active" aria-current="page"' if container else '') +
         '>' + _ui('Внутри контейнера') + '</a></nav>'
     )
+
+
+def profile_container_hint(settings):
+    from router_routes import profile_match_routes
+
+    try:
+        profile = profile_match_routes(settings)
+    except (OSError, ValueError):
+        return ''
+    if not profile:
+        return ''
+    return ('<p class="hint">' + _ui('Маршруты профиля проверяются внутри контейнера.') + ' '
+            + f'<a href="{route_url(route_view="container")}">{_ui("Внутри контейнера")}</a></p>')
 
 
 def route_label(route):
@@ -127,62 +142,167 @@ def container_networks(items, exported, query, errors):
             errors.append(str(exc))
 
 
+def condition_leaves(tree):
+    from service_rule_conditions import leaves
+
+    return tuple(leaves(tree)) if tree else ()
+
+
+def has_network_condition(item):
+    return any(leaf["kind"] in {"IP-CIDR", "IP-CIDR6", "SRC-IP-CIDR", "GEOIP", "SRC-GEOIP"}
+               for leaf in condition_leaves(item.get("conditions")))
+
+
+def condition_matches(tree, query, labels):
+    if not query:
+        return True
+    fields = condition_leaves(tree)
+    if search := route_query(query):
+        for field in fields:
+            if field["kind"] not in {"IP-CIDR", "IP-CIDR6", "SRC-IP-CIDR"}:
+                continue
+            net = route_query(field["value"])
+            if net is not None and net.version == search.version and net.overlaps(search):
+                return True
+        return False
+    return any(query in value.casefold() for value in (*labels, *(field["value"] for field in fields)))
+
+
+def condition_cell(tree):
+    from service_routes_panel import render_condition_summary
+
+    return render_condition_summary(tree) or _ui("Условие этого типа отображается в редакторе сценария.")
+
+
+def geodata_sources(tree):
+    files = set()
+    for leaf in condition_leaves(tree):
+        if leaf["kind"] == "GEOSITE":
+            files.add("GeoSite.dat")
+        elif leaf["kind"] in {"GEOIP", "SRC-GEOIP"}:
+            files.add("GeoIP.dat")
+    return f'<small class="route-rule-source">{" · ".join(sorted(files))}</small>' if files else ""
+
+
+def profile_rule_name(row):
+    if row["fallback"]:
+        return _ui("Маршрут по умолчанию")
+    return f'{_ui("Правило")} {row["position"]}'
+
+
+def profile_route_row(profile, row):
+    from vpn_provider_scenario_ui import editor_url
+
+    url = escape(editor_url(profile["channel"], return_tab="routes"))
+    link = f'<a href="{url}" data-scenario-editor aria-haspopup="dialog">'
+    tree = row.get("conditions")
+    condition = _ui("Маршрут по умолчанию") if row["fallback"] else condition_cell(tree)
+    rule = '—' if row["fallback"] else link + escape(profile_rule_name(row)) + '</a>' + geodata_sources(tree)
+    return (f'<tr><td class="route-condition">{condition}</td><td>{link}{escape(profile["name"])}</a></td>'
+            f'<td>{rule}</td><td>{escape(row["target_label"])}</td></tr>')
+
+
 def render_container(params):
     import router_routes as rr
     from quick_report import service_destinations
     from quick_scenarios import scenario_owner
     from routing_panel import read_settings
     from service_network_policy import draft_rules, has_networks
+    from service_rule_conditions import available
 
     settings = read_settings()
     rules = {}
     errors = []
     for item in draft_rules():
         try:
-            if item.get('enabled', True) and item.get('target') not in {'PASS', 'DIRECT'} and has_networks(item):
+            if not item.get('enabled', True) or item.get('target') == 'PASS':
+                continue
+            if tree := item.get('conditions'):
+                display = has_network_condition(item) and available(tree)
+            else:
+                display = item.get('target') != 'DIRECT' and has_networks(item)
+            if display:
                 rules[item.get('id') or 'name:' + item['name']] = item
         except (ValueError, OSError) as exc:
             errors.append(str(exc))
+    try:
+        profile = rr.profile_match_routes(settings)
+    except (ValueError, OSError) as exc:
+        profile = None
+        errors.append(str(exc))
+    profile_rows = {
+        f'profile:{profile["channel"]}:{row["position"]}': row for row in profile["rows"]
+    } if profile else {}
     selected = params.get('rule', [''])[0]
-    if selected not in rules:
+    if selected not in rules and selected not in profile_rows:
         selected = ''
-    query = params.get('q', [''])[0].strip().lower()
+    query = params.get('q', [''])[0].strip().casefold()
     page = route_page(params)
+    profile_options = ((key, f'{profile["name"]} · {profile_rule_name(row)}') for key, row in profile_rows.items())
+    native_options = ((key, item["name"]) for key, item in rules.items())
     options = '<option value="">' + _ui('Все правила') + '</option>'
     options += ''.join(
-        f'<option value="{escape(key)}"{" selected" if key == selected else ""}>{escape(item["name"])}</option>'
-        for key, item in rules.items()
+        f'<option value="{escape(key)}"{" selected" if key == selected else ""}>{escape(name)}</option>'
+        for key, name in chain(profile_options, native_options)
     )
     filters = _ui('<select name="rule" aria-label="Правило">') + options + '</select>'
-    rows = []
-    matches = []
-    if rules:
+    items = [item for key, item in rules.items() if not selected or key == selected]
+    profile_matches = [
+        row for key, row in profile_rows.items() if (not selected or key == selected)
+        and condition_matches(row.get("conditions"), query, (profile["name"], profile_rule_name(row), row["target_label"]))
+    ]
+    network_items = [item for item in items if not item.get("conditions")]
+    condition_items = [
+        item for item in items if item.get("conditions")
+        and condition_matches(item["conditions"], query, (item["name"],))
+    ]
+    native_matches = ()
+    if network_items:
         try:
             exported = service_destinations() | {str(rr.FAKE)}
             exported.update(net for net, value in rr.read_targets().items() if value.get('enabled', True))
-            offset = (page - 1) * PAGE_SIZE
-            items = [rules[selected]] if selected else rules.values()
-            matches = list(islice(container_networks(items, exported, query, errors), offset, offset + PAGE_SIZE + 1))
+            native_matches = container_networks(network_items, exported, query, errors)
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
             errors.append(str(exc))
-        for net, item in matches[:PAGE_SIZE]:
-            owner = scenario_owner(item)
-            scenario = scenario_link(settings, owner)
-            rule = rule_link(item, item['name'], owner)
-            target = escape(route_label(item.get('target') or 'SELECTOR'))
-            rows.append(f'<tr><td>{net}</td><td>{scenario}</td><td>{rule}</td><td>{target}</td></tr>')
+    records = chain(
+        (("profile", row) for row in profile_matches if not row["fallback"]),
+        native_matches,
+        ((None, item) for item in condition_items),
+        (("profile", row) for row in profile_matches if row["fallback"]),
+    )
+    offset = (page - 1) * PAGE_SIZE
+    matches = list(islice(records, offset, offset + PAGE_SIZE + 1))
+    rows = []
+    for net, item in matches[:PAGE_SIZE]:
+        if net == "profile":
+            rows.append(profile_route_row(profile, item))
+            continue
+        owner = scenario_owner(item)
+        scenario = scenario_link(settings, owner)
+        rule = rule_link(item, item['name'], owner)
+        target = escape(route_label(item.get('target') or 'SELECTOR'))
+        if net is None:
+            tree = item["conditions"]
+            cell = f'<td class="route-condition">{condition_cell(tree)}</td>'
+            rule += geodata_sources(tree)
+        else:
+            cell = f'<td>{net}</td>'
+        rows.append(f'<tr>{cell}<td>{scenario}</td><td>{rule}</td><td>{target}</td></tr>')
     alert = ''.join('<p role="alert">' + escape(_ui_message(error)) + '</p>' for error in dict.fromkeys(errors))
-    empty = _ui('Нет маршрутов по заданному запросу') if rules else _ui('Нет включённых правил с IP-сетями.')
+    empty = _ui('Нет маршрутов по заданному запросу') if rules or profile_rows else _ui('Нет включённых правил с IP-сетями.')
+    heading = _ui('Сеть / условие') if profile_rows or any(item.get("conditions") for item in rules.values()) else _ui('Сеть')
+    status = ('<p class="hint">' + _ui("Маршруты профиля из черновика вступят в силу после применения.") + '</p>'
+              if profile and not profile["applied"] else '')
     content = (
-        _ui('<div class="routes-scroll"><table class="routes-table"><thead><tr>'
-            '<th>Сеть</th><th>Сценарий</th><th>Правило</th><th>Маршрут</th></tr></thead><tbody>')
+        f'<div class="routes-scroll"><table class="routes-table"><thead><tr><th>{heading}</th>'
+        + _ui('<th>Сценарий</th><th>Правило</th><th>Маршрут</th></tr></thead><tbody>')
         + (''.join(rows) or f'<tr><td colspan="4">{empty}</td></tr>') + '</tbody></table></div>'
     )
     pagination = route_pagination(page, has_next=len(matches) > PAGE_SIZE, route_view='container', rule=selected, q=query)
     return (
         _ui('<section class="routing-panel"><h2>Маршруты внутри контейнера</h2>')
-        + route_search(query, filters, container=True) + alert
-        + '<div id="route-results">' + content + pagination + '</div></section>'
+        + '<div id="route-results">' + route_search(query, filters, container=True)
+        + status + alert + content + pagination + '</div></section>'
     )
 
 
@@ -345,4 +465,4 @@ def render_routeros(params):
     from route_draft_ui import render as render_draft
     draft_toolbar,draft_script=render_draft(data['routes'],choices,params)
     refresh_script = _ui("<script>window.refreshRouteRows=async function(context,job){\nconst status=document.getElementById('route-inline-status');\nif(job.status==='done'||context.action==='route_apply'){\n const response=await fetch(location.href,{cache:'no-store'});if(!response.ok)throw Error('Не удалось обновить таблицу маршрутов');\n const doc=new DOMParser().parseFromString(await response.text(),'text/html'),fresh=doc.getElementById('route-results');\n if(!fresh)throw Error('Таблица маршрутов не найдена');\n document.getElementById('route-results').replaceWith(document.importNode(fresh,true));\n if(context.action==='route_apply'){window.routeDraftRefresh(JSON.parse(doc.getElementById('route-draft-data').textContent),job.status==='done');if(job.status!=='done')window.routeDraftError('Ошибка: '+job.message);}\n if(context.action==='route_add'&&context.form.isConnected&&new URLSearchParams(new FormData(context.form)).toString()===context.baseline){context.form.elements.destination.value='';context.form.elements.label.value='';delete context.form.dataset.queueDirty;}\n status.textContent=job.status!=='done'?'Ошибка: '+job.message:context.action==='route_apply'?'Изменения применены.':context.action==='route_add'?'Маршрут добавлен.':context.action==='route_delete'?'Маршрут удалён.':'Маршрут изменён.';\n}else status.textContent='Ошибка: '+(job.message||'Маршрут не применён');\n};</script>")
-    return _ui('<section class="routing-panel"><h2>Маршруты RouterOS</h2><p>')+e(state)+'</p><p role="alert">'+e(_ui_message(error))+_ui('</p><details><summary>Добавить маршрут</summary><form method="post" class="route-add-form"><input type="hidden" name="action" value="route_add"><input type="hidden" name="route_token" value="')+e(rr.TOKEN)+_ui('"><input name="destination" required placeholder="IPv4-сеть/маска" aria-label="IPv4-сеть"><input name="label" maxlength="80" placeholder="Название" aria-label="Название маршрута"><input type="number" name="metric" value="100" min="1" max="254" aria-label="Метрика нового маршрута"><select name="target" aria-label="Маршрут новой сети">')+options(fallback)+'</select><button'+disabled+_ui('>Добавить</button></form><p id="route-inline-status" role="status"></p></details>')+draft_toolbar+route_search(query, filters)+_ui('<div id="route-results"><p>Найдено: ')+str(count)+_ui('</p><div class="routes-scroll"><table class="routes-table"><thead><tr><th>Сеть</th><th>Сценарий</th><th>Источник / название</th><th>Маршрут</th><th>Метрика</th><th>Состояние</th><th>Действия</th></tr></thead><tbody>')+(''.join(rows) or _ui('<tr><td colspan="7">Нет маршрутов по заданному запросу</td></tr>'))+_ui('</tbody></table></div>')+pagination+_ui('</div><p class="hint">Метрика правил — 100. Меньшая метрика имеет приоритет, при равенстве — более узкая сеть. Сети правил редактируются в соответствующем правиле. Локальные и служебные сети, VPN-серверы и DNS защищены. Маршрут Fake IP удалить нельзя.</p></section>')+refresh_script+draft_script
+    return _ui('<section class="routing-panel"><h2>Маршруты RouterOS</h2><p>')+e(state)+'</p>'+profile_container_hint(settings)+'<p role="alert">'+e(_ui_message(error))+_ui('</p><details><summary>Добавить маршрут</summary><form method="post" class="route-add-form"><input type="hidden" name="action" value="route_add"><input type="hidden" name="route_token" value="')+e(rr.TOKEN)+_ui('"><input name="destination" required placeholder="IPv4-сеть/маска" aria-label="IPv4-сеть"><input name="label" maxlength="80" placeholder="Название" aria-label="Название маршрута"><input type="number" name="metric" value="100" min="1" max="254" aria-label="Метрика нового маршрута"><select name="target" aria-label="Маршрут новой сети">')+options(fallback)+'</select><button'+disabled+_ui('>Добавить</button></form><p id="route-inline-status" role="status"></p></details>')+draft_toolbar+route_search(query, filters)+_ui('<div id="route-results"><p>Найдено: ')+str(count)+_ui('</p><div class="routes-scroll"><table class="routes-table"><thead><tr><th>Сеть</th><th>Сценарий</th><th>Источник / название</th><th>Маршрут</th><th>Метрика</th><th>Состояние</th><th>Действия</th></tr></thead><tbody>')+(''.join(rows) or _ui('<tr><td colspan="7">Нет маршрутов по заданному запросу</td></tr>'))+_ui('</tbody></table></div>')+pagination+_ui('</div><p class="hint">Метрика правил — 100. Меньшая метрика имеет приоритет, при равенстве — более узкая сеть. Сети правил редактируются в соответствующем правиле. Локальные и служебные сети, VPN-серверы и DNS защищены. Маршрут Fake IP удалить нельзя.</p></section>')+refresh_script+draft_script

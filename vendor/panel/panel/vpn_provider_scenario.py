@@ -145,6 +145,31 @@ def scenario_summary(node, *, subscription_name):
     return scenario_name(node), target, labels.get(target, _unavailable_label(target))
 
 
+def route_rows(node, *, subscription_name="", applied=False):
+    """Describe the profile rules evaluated by the container in their own order."""
+    from vpn_profile_runtime import profile_rules, running_profile_rules
+
+    if not node or not node.get("provider_profile"):
+        return []
+    model = node["provider_profile"]
+    aliases = {target: alias for alias, target in _targets(model).items()}
+    labels = _target_labels(node, node.get("source_label") or node["proxy"]["name"], subscription_name)
+    rules = running_profile_rules(node)[0] if applied else profile_rules(effective_model(node))
+    rows = []
+    for position, rule in enumerate(rules, 1):
+        match, target = split_rule(rule)
+        if target == "DIRECT":
+            # The main core implements a profile's DIRECT rule as native TRANSIT.
+            target = "TRANSIT"
+        alias = aliases.get(target, target)
+        row = _editable_rule({"position": position, "match": match, "target": target,
+                              "target_label": labels.get(alias, target), "fallback": match == "MATCH"})
+        rows.append(row)
+        if row["fallback"]:
+            break
+    return rows
+
+
 def editor_state(node, *, subscription_name=""):
     from vpn_profile_runtime import geo_asset_details
 
