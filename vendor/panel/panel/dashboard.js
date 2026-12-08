@@ -23,11 +23,10 @@
     const subscriptionsPerPage = 2;
     let subscriptionPage = 0;
     let response, controller, timer;
-    const routingSelects = [
-        ["scenario", root.querySelector("#scenario-choice")],
-        ["route", root.querySelector("#main_proxy")],
-    ].filter(([, select]) => select);
-    const committedSelection = new Map(routingSelects.map(([, select]) => [select, select.value]));
+    const mainRoute = root.querySelector("#main_proxy");
+    const scenarioChoice = root.querySelector("#scenario-choice");
+    let committedRoute = mainRoute?.value;
+    let committedScenario = scenarioChoice?.dataset.normalScenario ?? scenarioChoice?.value;
 
     function svg(tag, attributes = {}, value) {
         const element = document.createElementNS(svgNS, tag);
@@ -220,27 +219,53 @@
         get("storage").textContent = formatBytes(system.container_size) + " / " + formatBytes(system.storage_free);
     }
 
+    function syncScenarioChoice(state) {
+        if (!scenarioChoice || !mainRoute) return;
+        if (state && (scenarioChoice.form?.inert || scenarioChoice.contains(document.activeElement))) return;
+        const options = Array.from(scenarioChoice.options);
+        const profile = options.find(option => option.dataset.profileRoute === mainRoute.value);
+        const selected = scenarioChoice.selectedOptions[0];
+        let ordinary = selected && !selected.dataset.profileRoute ? selected : null;
+        const incoming = options.find(option => !option.dataset.profileRoute && option.value === (state?.normal ?? state?.selected));
+        if (incoming && (!ordinary || ordinary.value === committedScenario || ordinary === incoming)) {
+            committedScenario = incoming.value;
+            scenarioChoice.dataset.normalScenario = incoming.value;
+            ordinary = incoming;
+        }
+        const fallback = profile || options.find(option => !option.dataset.profileRoute && option.value === committedScenario);
+        const effective = profile || ordinary || fallback;
+        for (const option of options) {
+            if (option.dataset.profileRoute) option.hidden = option !== profile;
+            if (fallback) option.defaultSelected = option === fallback;
+            if (state?.active) option.classList.toggle("current-route", option.value === state.active);
+        }
+        scenarioChoice.disabled = Boolean(profile);
+        if (effective) {
+            scenarioChoice.value = effective.value;
+            scenarioChoice.title = effective.label;
+        }
+    }
+
     function renderRouting(routing) {
         if (!routing || document.documentElement.hasAttribute("data-panel-preview")) return;
-        for (const [kind, select] of routingSelects) {
-            const state = routing[kind];
-            if (!state || select.form?.inert || select.contains(document.activeElement)) continue;
-            const options = Array.from(select.options);
+        const state = routing.route;
+        if (state && mainRoute && !mainRoute.form?.inert && !mainRoute.contains(document.activeElement)) {
+            const options = Array.from(mainRoute.options);
             if (state.active) {
-                if (kind === "route" && window.activeRouteStates) window.activeRouteStates.mainRoute = state.active;
+                if (window.activeRouteStates) window.activeRouteStates.mainRoute = state.active;
                 for (const option of options) option.classList.toggle("current-route", option.value === state.active);
             }
             const selected = options.find(option => option.value === state.selected);
             // A different local value can be awaiting submission or a draft acknowledgment.
-            const committed = committedSelection.get(select);
-            if (selected && state.selected !== committed && (select.value === committed || select.value === state.selected)) {
+            if (selected && state.selected !== committedRoute && (mainRoute.value === committedRoute || mainRoute.value === state.selected)) {
                 for (const option of options) option.defaultSelected = option === selected;
-                select.value = state.selected;
-                select.title = selected.label;
-                committedSelection.set(select, state.selected);
+                mainRoute.value = state.selected;
+                mainRoute.title = selected.label;
+                committedRoute = state.selected;
             }
-            if (kind === "route" && state.active) select.classList.toggle("chosen-route", select.value === state.active);
+            if (state.active) mainRoute.classList.toggle("chosen-route", mainRoute.value === state.active);
         }
+        syncScenarioChoice(routing.scenario);
     }
 
     function show(data) {
@@ -305,6 +330,11 @@
         show(next);
     });
     window.panelEvents?.addEventListener("disconnected", update);
+    mainRoute?.addEventListener("change", () => syncScenarioChoice());
+    scenarioChoice?.form?.addEventListener("submit", event => {
+        // A queued ordinary selection can outlive a rapid switch to a profile route.
+        if (scenarioChoice.disabled) event.preventDefault();
+    });
     root.querySelector(".dashboard-routing")?.addEventListener("focusout", () => {
         queueMicrotask(() => renderRouting(response?.routing));
     });

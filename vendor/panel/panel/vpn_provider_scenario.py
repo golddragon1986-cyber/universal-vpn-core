@@ -133,12 +133,16 @@ def _unavailable_label(target):
     return "Недоступен: " + target.removeprefix("outbound:")
 
 
+def scenario_name(node):
+    return node.get("provider_scenario", {}).get("name") or node.get("source_label") or node["proxy"]["name"]
+
+
 def scenario_summary(node, *, subscription_name):
     provider = _baseline(node)
     settings = {**provider, **node.get("provider_scenario", {})}
     target = settings["fallback"]
     labels = _target_labels(node, provider["name"], subscription_name)
-    return settings["name"], target, labels.get(target, _unavailable_label(target))
+    return scenario_name(node), target, labels.get(target, _unavailable_label(target))
 
 
 def editor_state(node, *, subscription_name=""):

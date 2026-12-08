@@ -25,10 +25,13 @@ SCENARIOS = (
 SCENARIO_CREATED = "Сценарий создан в черновике."
 
 
-def selection(settings):
+def selection(settings, db=None, *, include_profile=False):
     from configuration_draft import active_bytes
-    active = json.loads(active_bytes("routing-settings.json") or b"{}").get("quick_scenario") or "custom"
-    return active, settings.get("quick_scenario") or "custom"
+    active = json.loads(active_bytes("routing-settings.json") or b"{}")
+    if include_profile:
+        from provider_priority import primary_scenario
+        return primary_scenario(active, db), primary_scenario(settings, db)
+    return active.get("quick_scenario") or "custom", settings.get("quick_scenario") or "custom"
 
 
 def scenario_name(settings, key):
@@ -58,7 +61,7 @@ def user_scenarios(settings):
 
 
 def list_keys(settings, items, active, selected):
-    legacy = ("custom" in (active, selected) or bool(profile(settings, "custom"))
+    legacy = ("custom" in (active, selected, settings.get("quick_scenario") or "custom") or bool(profile(settings, "custom"))
               or any(scenario_owner(row) == "custom" for row in items))
     return [key for key, _ in SCENARIOS if key != "custom" or legacy] + [key for _, key in user_scenarios(settings)]
 
@@ -97,20 +100,37 @@ def render_scenario_options(choices, pairs=(), *, active=None, selected=None, gr
 
 
 def render_picker():
+    from provider_priority import SCENARIO_PREFIX, channel_route, scenario_id as profile_scenario_id
+    from proxy_manager import read as read_proxies
     from routing_panel import read_settings
     from service_routes_panel import read_services
+    from vpn_provider_scenario import scenario_name as provider_name
 
     settings = read_settings()
-    active, selected = selection(settings)
+    db = read_proxies()
+    active, selected = selection(settings, db, include_profile=True)
     keys = list_keys(settings, read_services(), active, selected)
+    pairs = configured_scenario_pairs()
     options = render_scenario_options(((key, scenario_name(settings, key)) for key in keys),
-                                      configured_scenario_pairs(), active=active, selected=selected,
-                                      group_as_option=True)
+                                      pairs, active=active, selected=selected, group_as_option=True)
+    ordinary = settings.get("quick_scenario") or "custom"
+    ordinary_choice = next((FAILOVER_CHOICE_PREFIX + pair.task_id for pair in pairs
+                            if pair.owned and pair.primary in keys and pair.reserve in keys
+                            and ordinary in (pair.primary, pair.reserve)), ordinary)
+    for node in db.get("nodes", ()):
+        if not node.get("provider_profile"):
+            continue
+        key = profile_scenario_id(node)
+        attributes = (' selected' if key == selected else ' hidden') + (' class="current-route"' if key == active else '')
+        options += (f'<option value="{escape(key, quote=True)}" data-profile-route="{escape(channel_route(node), quote=True)}"'
+                    f' disabled{attributes}>{escape(provider_name(node))}</option>')
+    disabled = ' disabled' if selected.startswith(SCENARIO_PREFIX) else ''
     return (
         '<form method="post" action="/action" data-scenario-picker>'
         '<input type="hidden" name="action" value="quick_scenario">'
         f'<label for="scenario-choice">{text("Сценарий")}</label>'
-        '<select class="route-select" id="scenario-choice" name="scenario">'
+        f'<select class="route-select" id="scenario-choice" name="scenario"'
+        f' data-normal-scenario="{escape(ordinary_choice, quote=True)}"{disabled}>'
         '<button type="button"><selectedcontent></selectedcontent></button>'
         + options + '</select></form>'
     )
@@ -480,15 +500,11 @@ def check_source(form):
         return probe_source_size(source, connect)
 
 
-def render_subscription_rows(settings, db):
-    from configuration_draft import active_bytes
-    from provider_priority import active_profile
+def render_subscription_rows(active, selected, db):
+    from provider_priority import scenario_id as profile_scenario_id
     from vpn_provider_scenario import scenario_summary
     from vpn_provider_scenario_ui import editor_url, target_label
 
-    active_settings = json.loads(active_bytes("routing-settings.json") or b"{}")
-    active = active_profile(active_settings, db)
-    selected = active_profile(settings, db)
     subscriptions = db.get("subscriptions", {})
     overrides = db.get("balance_overrides", {})
     rows = []
@@ -497,11 +513,12 @@ def render_subscription_rows(settings, db):
         if not node.get("provider_profile") or subscription is None:
             continue
         channel = node["proxy"]["name"]
+        key = profile_scenario_id(node)
         subscription_name = subscription["name"]
         name, target, fallback = scenario_summary(node, subscription_name=subscription_name)
-        if node is active:
+        if key == active:
             status = f'<span class="scenario-active">{text("Основной")}</span>'
-        elif node is selected:
+        elif key == selected:
             status = escape(text("Выбран в черновике"))
         elif subscription.get("balance_paused") or not overrides.get(channel, node.get("balance", True)):
             status = escape(text("Отключено"))
@@ -517,7 +534,7 @@ def render_subscription_rows(settings, db):
 
 
 def render_list(settings, items, label, pairs=None, *, db=None):
-    active, selected = selection(settings)
+    active, selected = selection(settings, db, include_profile=db is not None)
     pairs = configured_scenario_pairs() if pairs is None else pairs
     available = list_keys(settings, items, active, selected)
 
@@ -561,7 +578,7 @@ def render_list(settings, items, label, pairs=None, *, db=None):
             + content + '</tbody>'
         )
     if db is not None:
-        sections.append(render_subscription_rows(settings, db))
+        sections.append(render_subscription_rows(active, selected, db))
     actions = ('<div class="scenario-new-actions">'
                + editor_link("new", text("Новый сценарий"), button=True)
                + editor_link("failover-new", text("Новое автопереключение"), button=True) + '</div>')

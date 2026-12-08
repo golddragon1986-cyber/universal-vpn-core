@@ -69,11 +69,45 @@ class DashboardTests(unittest.TestCase):
         with patch('configuration_draft.preview', return_value=nullcontext()), \
                 patch('configuration_draft.applied', return_value=nullcontext()), \
                 patch('routing_panel.read_settings', side_effect=[selected, active]), \
+                patch('proxy_manager.read', return_value={'nodes': []}), \
                 patch('quick_failover.configured_scenario_pairs', return_value=(pair,)):
             self.assertEqual(dashboard.routing_status(), {
                 'route': {'active': 'CHANNEL-backup', 'selected': 'CHANNEL-main'},
                 'scenario': {'active': 'failover:group-id', 'selected': 'failover:group-id'},
             })
+
+    def test_dashboard_links_primary_scenario_to_profile_and_restores_saved_choice(self):
+        profiles = {'scenario-1': {}, 'scenario-2': {}}
+        pair = ScenarioPair('scenario-1', 'scenario-2', True, 'group-id', 'Group', True)
+        db = {'nodes': [
+            {'proxy': {'name': name}, 'provider_profile': {'rules': []}}
+            for name in ('Plan VPN', 'Second & profile')
+        ]}
+        saved = {'quick_scenario': 'scenario-1', 'scenario_profiles': profiles}
+        normal = 'failover:group-id'
+        first = 'subscription:Plan VPN'
+        second = 'subscription:Second & profile'
+        for active_route, draft_route, active_id, draft_id in (
+            ('LOADBALANCE', 'CHANNEL-Plan-VPN', normal, first),
+            ('CHANNEL-Plan-VPN', 'CHANNEL-Second-profile', first, second),
+            ('CHANNEL-Second-profile', 'LOADBALANCE', second, normal),
+        ):
+            active = {**saved, 'main_proxy': active_route}
+            draft = {**saved, 'main_proxy': draft_route}
+            with self.subTest(active=active_route, draft=draft_route), \
+                    patch('configuration_draft.preview', return_value=nullcontext()), \
+                    patch('configuration_draft.applied', return_value=nullcontext()), \
+                    patch('routing_panel.read_settings', side_effect=[draft, active]), \
+                    patch('proxy_manager.read', return_value=db), \
+                    patch('quick_failover.configured_scenario_pairs', return_value=(pair,)):
+                scenario = {'active': active_id, 'selected': draft_id}
+                if draft_id != normal:
+                    scenario['normal'] = normal
+                self.assertEqual(dashboard.routing_status(), {
+                    'route': {'active': active_route, 'selected': draft_route}, 'scenario': scenario,
+                })
+                self.assertEqual(draft['quick_scenario'], 'scenario-1')
+                self.assertEqual(active['quick_scenario'], 'scenario-1')
 
     def test_dashboard_uses_counter_deltas_and_ignores_a_core_reset(self):
         connections = [{'metadata': {'network': 'tcp'}}, {'metadata': {'network': 'udp'}}]

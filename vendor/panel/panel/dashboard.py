@@ -162,6 +162,8 @@ def subscription_counters():
 
 def routing_status():
     from configuration_draft import applied, preview
+    from provider_priority import primary_scenario
+    from proxy_manager import read as read_proxies
     from quick_failover import FAILOVER_CHOICE_PREFIX, configured_scenario_pairs
     from routing_panel import read_settings
 
@@ -177,15 +179,20 @@ def routing_status():
                 if pair.owned and pair.primary in profiles and pair.reserve in profiles
                 for member in (pair.primary, pair.reserve)
             }
+            db = read_proxies() if any(settings["main_proxy"].startswith("CHANNEL-") for settings in (active, selected)) else {}
+            active_scenario = primary_scenario(active, db)
+            selected_scenario = primary_scenario(selected, db)
     except (OSError, ValueError, RuntimeError):
         return None
 
-    active_scenario = active.get("quick_scenario") or "custom"
-    selected_scenario = selected.get("quick_scenario") or "custom"
+    scenario = {"active": groups.get(active_scenario, active_scenario),
+                "selected": groups.get(selected_scenario, selected_scenario)}
+    normal = selected.get("quick_scenario") or "custom"
+    if selected_scenario != normal:
+        scenario["normal"] = groups.get(normal, normal)
     return {
         "route": {"active": active["main_proxy"], "selected": selected["main_proxy"]},
-        "scenario": {"active": groups.get(active_scenario, active_scenario),
-                     "selected": groups.get(selected_scenario, selected_scenario)},
+        "scenario": scenario,
     }
 
 

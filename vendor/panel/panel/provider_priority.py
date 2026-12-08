@@ -16,6 +16,16 @@ OPTION = " # SUBSCRIPTION PROFILE OPTION"
 CLIENT_END = "  # END CLIENT-POLICY\n"
 RULES = re.compile(r"(?m)^rules:[ \t]*\n(?P<body>(?:[ \t]+[^\n]*\n|\n)*)")
 MATCH = re.compile(r"^\s*-\s*[\"']?MATCH,", re.IGNORECASE)
+SCENARIO_PREFIX = "subscription:"
+
+
+def channel_route(node):
+    name = re.sub(r"[^A-Za-z0-9_-]+", "-", node["proxy"]["name"]).strip("-")
+    return "CHANNEL-" + name
+
+
+def scenario_id(node):
+    return SCENARIO_PREFIX + node["proxy"]["name"]
 
 
 def active_profile(settings=None, db=None):
@@ -25,12 +35,16 @@ def active_profile(settings=None, db=None):
     route = settings.get("main_proxy", "")
     if not isinstance(route, str) or not route.startswith("CHANNEL-"):
         return None
-    name = route.removeprefix("CHANNEL-")
     if db is None:
         from proxy_manager import read
         db = read()
-    return next((node for node in db.get("nodes", ()) if node.get("provider_profile")
-                 and re.sub(r"[^A-Za-z0-9_-]+", "-", node["proxy"]["name"]).strip("-") == name), None)
+    return next((node for node in db.get("nodes", ()) if node.get("provider_profile") and channel_route(node) == route), None)
+
+
+def primary_scenario(settings, db=None):
+    """Report the scenario selected by the main route, with the saved scenario as fallback."""
+    node = active_profile(settings, db)
+    return scenario_id(node) if node else settings.get("quick_scenario") or "custom"
 
 
 def priority_rules(node, main_proxy):
