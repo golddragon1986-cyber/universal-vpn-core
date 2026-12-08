@@ -347,7 +347,7 @@ body .proxy-manager .vpn-connections-compact .vpn-name-cell .vpn-connection-meta
 }
 body .proxy-manager .vpn-connections-compact .vpn-traffic{text-align:center!important;color:var(--ui-muted);font-size:12px}
 body .proxy-manager .vpn-connections-compact .vpn-connection-check .proxy-health-btn{
- flex-wrap:wrap;gap:0 4px;padding-inline:4px;font-size:11px;line-height:1.2;
+ flex-wrap:wrap;gap:0 4px;padding-inline:4px;font-size:12px;line-height:1.2;
  white-space:normal!important;overflow-wrap:anywhere;
 }
 body .proxy-manager .vpn-connections-compact .vpn-connection-check .proxy-health-result{
