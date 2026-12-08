@@ -47,7 +47,15 @@ class PortRouteTests(unittest.TestCase):
             servers.write_text('proxies:\n', encoding='utf-8')
             extra = folder / 'extra.list'
             extra.write_text('9.20.1.0/24\n', encoding='utf-8')
+            owned = folder / 'owned.list'
+            owned.write_text('+.owned.example.org\n', encoding='utf-8')
             paths = {'/etc/mihomo/rules/panel-managed-template.yaml': template, '/etc/mihomo/srv.yaml': servers}
+            services = [*self.services,
+                        {'name': 'Only in the chosen ordinary scenario', 'target': 'TRANSIT',
+                         'quick_scenario': 'whitelist', 'domains': ['ordinary-only.example.org'],
+                         'networks': ['9.20.6.0/24'], 'geo_sets': ['OWNED-GEO']}]
+            profiles = {'nodes': [{'proxy': {'name': name}, 'provider_profile': {'rules': []}}
+                                  for name in ('auto', 'riga')]}
 
             def open_fixture(path, *args, **kwargs):
                 return real_open(paths.get(str(path), path), *args, **kwargs)
@@ -58,19 +66,39 @@ class PortRouteTests(unittest.TestCase):
             with (patch.dict(sys.modules, dns_panel=dns_panel),
                   patch('builtins.open', open_fixture), patch('tempfile.mkstemp', temporary_file),
                   patch('durable_io.replace', side_effect=lambda source, _: Path(source).replace(template)),
-                  patch('proxy_manager.read', return_value={'nodes': []}),
+                  patch('proxy_manager.read', return_value=profiles),
                   patch('retired_routes.disable_missing'), patch('vpn_balancers.labels', return_value={}),
-                  patch('service_routes_panel.read_services', return_value=self.services),
-                  patch('routing_panel.read_settings', return_value=self.settings),
+                  patch('service_routes_panel.read_services', return_value=services),
+                  patch('routing_panel.read_settings', return_value=self.settings) as settings,
                   patch('router_routes.read_targets', return_value={}), patch('transit_mode.capture_mode', return_value='main'),
-                  patch('geodata_service_files.provider_file', return_value=(extra, 'ipcidr', 'text')),
+                  patch('geodata_service_files.provider_file', side_effect=lambda name: (owned, 'domain', 'text')
+                        if name == 'OWNED-GEO' else (extra, 'ipcidr', 'text')),
                   patch.object(dns_panel, 'real_ip_default', return_value=False),
                   patch.object(dns_panel, 'apply_settings', side_effect=lambda text: text),
                   patch.object(network_priority, 'ROOT', folder / 'network-policy'),
                   patch.object(network_priority, 'write', side_effect=lambda path, value: path.write_bytes(value)),
                   redirect_stdout(StringIO())):
-                runpy.run_path(str(PANEL / 'panel' / 'build-service-routes.py'))
-            config = template.read_text(encoding='utf-8')
+                builder = str(PANEL / 'panel' / 'build-service-routes.py')
+                runpy.run_path(builder)
+                config = template.read_text(encoding='utf-8')
+
+                for route in ('CHANNEL-auto', 'CHANNEL-riga'):
+                    with self.subTest(route=route):
+                        settings.return_value = {**self.settings, 'main_proxy': route}
+                        runpy.run_path(builder)
+                        profile = template.read_text(encoding='utf-8')
+                        self.assertIn(self.port_only_rule, profile)
+                        self.assertIn('DOMAIN-SUFFIX,ordinary.example.org,LOADBALANCE', profile)
+                        self.assertNotIn('ordinary-only.example.org', profile)
+                        self.assertNotIn('OWNED-GEO', profile)
+                        self.assertNotIn('9.20.6.0/24', profile)
+                        self.assertNotIn('BEGIN SCENARIO-SERVICE-RULES', profile)
+                        self.assertNotIn('BEGIN SCENARIO-NETWORK-PRIORITY', profile)
+                        self.assertEqual(settings.return_value['quick_scenario'], 'whitelist')
+
+                settings.return_value = self.settings
+                runpy.run_path(builder)
+                self.assertEqual(template.read_text(encoding='utf-8'), config)
 
         for rule in (self.inline_rule, self.geo_rule, self.port_only_rule, self.scenario_rule):
             self.assertIn(rule, config)
@@ -83,6 +111,9 @@ class PortRouteTests(unittest.TestCase):
         self.assertIn('DOMAIN-SUFFIX,ordinary.example.org,fake-ip', config)
         self.assertNotIn('DOMAIN-SUFFIX,mixed.example.org,real-ip', config)
         self.assertNotIn('rule-set:SERVICE-ORDER-0', config)
+        self.assertIn('DOMAIN-SUFFIX,ordinary-only.example.org,fake-ip', config)
+        self.assertIn('RULE-SET,OWNED-GEO,TRANSIT', config)
+        self.assertIn('BEGIN SCENARIO-NETWORK-PRIORITY', config)
 
     def test_quick_speed_uses_the_same_qualified_rules_before_the_fallback(self):
         with (patch('service_routes_panel.read_services', return_value=self.services),

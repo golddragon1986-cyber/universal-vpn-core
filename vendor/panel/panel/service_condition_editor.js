@@ -294,5 +294,9 @@ window.serviceConditionEditor = (() => {
         return node;
     }
 
-    return {mount, summary, complete};
+    function count(tree) {
+        return groups.has(tree.kind) ? tree.children.reduce((sum, child) => sum + count(child), 0) : 1;
+    }
+
+    return {mount, summary, complete, count};
 })();

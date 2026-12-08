@@ -74,6 +74,7 @@ def apply(text):
     from provider_priority import active_profile
     from service_routes_panel import read_services
     from geodata_service_files import provider_file, mrs_command
+    from proxy_manager import read as read_proxies
     from routes_table_ui import service_networks
     import router_routes
     from routing_panel import read_settings
@@ -82,8 +83,9 @@ def apply(text):
     from service_network_policy import EXPORT_LIMIT_MESSAGE, ROUTEROS_RULE_LIMIT, export_selected, rule_network_count
     from service_rule_conditions import capture_conditions
     settings=read_settings()
-    provider_selected = bool(active_profile(settings))
-    items=service_rows(read_services()) if settings.get('services_enabled',True) else []
+    db = read_proxies() if settings.get('main_proxy', '').startswith('CHANNEL-') else None
+    provider_selected = bool(active_profile(settings, db))
+    items = service_rows(read_services(), settings, db=db) if settings.get('services_enabled', True) else []
     native_capture = capture_conditions(settings, items)
     direct_in_core = provider_selected or native_capture
     # Compound conditions are compiled with their full match in the service block.
@@ -168,7 +170,7 @@ def apply(text):
     # Replace the previous direct/manual block with the unified priority policy.
     text=re.sub(r'(?ms)^  # BEGIN MANUAL-NETWORK-ROUTES\n.*?^  # END MANUAL-NETWORK-ROUTES\n','',text)
     if cached['rules'] or cached['scenario_rules']:
-        scenario = scenario_kind(settings)
+        scenario = None if provider_selected else scenario_kind(settings)
         domains_first = scenario == 'whitelist' or (scenario == 'outside-ru' and settings.get('outside_ru_geodata'))
         if cached['rules']:
             block = RULE_START+cached['rules']+RULE_END

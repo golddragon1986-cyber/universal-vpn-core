@@ -59,13 +59,17 @@ class DnsServerZonesTests(unittest.TestCase):
         self.assertEqual(dns_panel.with_server_zones(applied, rows), applied)
         self.assertEqual(dns_panel.with_server_zones(applied, []), base)
 
-    def test_selected_profile_delegates_only_the_direct_resolver_and_can_switch_back(self):
-        routing = {"main_proxy": "CHANNEL-Plan-VPN", "quick_scenario": "blocked", "services_enabled": True}
+    def test_selected_profile_replaces_client_and_direct_resolvers_and_can_switch_back(self):
+        native = {"fake_ip": False, "servers": [{**server("native", zones=["old.example"]), "address": "192.0.2.3"}]}
+        routing = {"main_proxy": "CHANNEL-Plan-VPN", "quick_scenario": "whitelist", "services_enabled": True,
+                   "whitelist_node_dns": {"bootstrap": ["192.0.2.4"], "servers": ["192.0.2.4"]},
+                   "scenario_profiles": {"whitelist": {"dns": native}}}
         db = {"nodes": [{"proxy": {"name": "Plan VPN", "port": 18600},
                          "provider_profile": {"dns": {"enable": True}}}]}
         values = {"fake_ip": False, "servers": [server("shared", zones=["example.test"]), server("default")]}
         base = (Path(dns_panel.__file__).resolve().parents[1] / "default-config.yaml").read_text(encoding="utf-8")
-        base = base.replace("  nameserver-policy:\n", '  nameserver-policy:\n    "+.local.test": "tcp://127.0.0.1:1054"\n', 1)
+        base = base.replace("  nameserver-policy:\n", '  nameserver-policy:\n    "+.local.test": "tcp://127.0.0.1:1054"\n'
+                            '    "rule-set:RU-BLOCKED-LOCAL,RU-BLOCKED": "https://old.example/dns-query"\n', 1)
         base = base.replace("  enhanced-mode: fake-ip\n", "  enhanced-mode: fake-ip\n  use-hosts: true\n"
                             "  direct-nameserver: [192.0.2.2]\n  direct-nameserver-follow-policy: false\n", 1)
 
@@ -75,23 +79,27 @@ class DnsServerZonesTests(unittest.TestCase):
                 patch("transit_mode.sniffer_active", return_value=False), \
                 patch("service_routes_panel.read_services", return_value=[]), \
                 patch("local_dns_zones.configure", side_effect=lambda text: text), \
-                patch.object(dns_panel, "read_settings", return_value=values), \
+                patch.object(dns_panel, "read_settings", side_effect=lambda *, shared=False: values if shared else native), \
                 patch.object(dns_panel, "with_probe_listener", side_effect=lambda text: text), \
                 patch.object(dns_panel, "SETTINGS", Path(__file__)):
             delegated = dns_panel.apply_settings(base)
             self.assertEqual(dns_panel.list_values(delegated, "direct-nameserver"), ["udp://127.0.0.1:11400"])
-            self.assertEqual(dns_panel.list_values(delegated, "nameserver"), ["tcp://127.0.0.1:1054"])
+            self.assertEqual(dns_panel.list_values(delegated, "nameserver"), ["udp://127.0.0.1:11400"])
             self.assertEqual(dns_panel.list_values(delegated, "proxy-server-nameserver"), ["192.0.2.1"])
             self.assertEqual(delegated.count("\n  direct-nameserver-follow-policy:"), 1)
             self.assertIn("  direct-nameserver-follow-policy: true\n", delegated)
             self.assertIn("  use-hosts: true\n", delegated)
             self.assertIn('"+.local.test": "tcp://127.0.0.1:1054"', delegated)
-            self.assertIn('"+.example.test": "tcp://127.0.0.1:1054"', delegated)
+            self.assertNotIn('"+.example.test": "tcp://127.0.0.1:1054"', delegated)
+            self.assertNotRegex(delegated, r'(?m)^    ["\']rule-set:RU-BLOCKED')
             self.assertEqual(dns_panel.apply_settings(delegated), delegated)
 
             routing["main_proxy"] = "LOADBALANCE"
             restored = dns_panel.apply_settings(delegated)
             self.assertEqual(dns_panel.list_values(restored, "direct-nameserver"), ["tcp://127.0.0.1:1054"])
+            self.assertEqual(dns_panel.list_values(restored, "nameserver"), ["tcp://127.0.0.1:1054"])
+            self.assertIn('"+.old.example": "tcp://127.0.0.1:1054"', restored)
+            self.assertIn('    "rule-set:RU-BLOCKED-LOCAL,RU-BLOCKED": "https://old.example/dns-query"', restored)
             self.assertIn("  direct-nameserver-follow-policy: false\n", restored)
             self.assertNotIn("udp://127.0.0.1:11400", restored)
 
@@ -103,6 +111,7 @@ class DnsServerZonesTests(unittest.TestCase):
                 patch("proxy_manager.read", return_value={"nodes": [profile]}), \
                 patch("transit_mode.capture_mode", return_value="main"), \
                 patch("transit_mode.sniffer_active", return_value=False), \
+                patch("local_dns_zones.configure", side_effect=lambda text: text, create=True), \
                 patch.object(dns_panel, "with_probe_listener", side_effect=lambda text: text), \
                 patch.object(dns_panel, "SETTINGS", Path(__file__).with_suffix(".unsaved")):
             applied = dns_panel.apply_settings(base)
@@ -110,85 +119,65 @@ class DnsServerZonesTests(unittest.TestCase):
             without_dns = dns_panel.apply_settings(applied)
 
         self.assertEqual(dns_panel.list_values(applied, "direct-nameserver"), ["udp://127.0.0.1:11401"])
-        self.assertEqual(dns_panel.list_values(applied, "nameserver"), dns_panel.list_values(base, "nameserver"))
+        self.assertEqual(dns_panel.list_values(applied, "nameserver"), ["udp://127.0.0.1:11401"])
+        self.assertEqual(dns_panel.list_values(without_dns, "nameserver"), dns_panel.list_values(base, "nameserver"))
+        self.assertEqual(dns_panel.settings_from_template(applied), dns_panel.settings_from_template(base))
         self.assertEqual(dns_panel.list_values(without_dns, "direct-nameserver"), dns_panel.list_values(base, "direct-nameserver"))
         self.assertNotIn("direct-nameserver-follow-policy: true", without_dns)
 
-    def test_tab_distinguishes_running_and_draft_profile_dns_from_shared_fakeip(self):
-        running = {"main_proxy": "CHANNEL-Active-profile", "quick_scenario": "blocked"}
-        drafted = {**running, "main_proxy": "CHANNEL-New-profile"}
-        current = {"proxy": {"name": "Active & profile"}, "source_label": "Plan VPN <current>",
+    def test_tab_shows_selected_profile_in_standard_dns_table_and_discloses_shared_settings(self):
+        routing = {"main_proxy": "CHANNEL-Plan-VPN", "quick_scenario": "blocked"}
+        current = {"proxy": {"name": "Plan VPN"}, "source_label": "Plan VPN <current>",
                    "provider_profile": {"dns": {"enable": True, "nameserver": ["https://8.8.8.8/dns-query#PROFILE-POOL"],
                                                 "nameserver-policy": {"+.ru": ["77.88.8.8", "77.88.8.1#PROFILE-OUT-1"]}},
-                                        "proxies": {"Regional <relay>": {"name": "PROFILE-OUT-1"}}}}
-        preview = {"proxy": {"name": "New profile"}, "source_label": "Other profile",
-                   "provider_profile": {"dns": {"enable": True, "nameserver": ["9.9.9.9"]}}}
-        incoming = {"fake_ip": True, "servers": [
-            {**server("default"), "address": "192.0.2.20"},
-            server("First <local>", zones=["example.test", "other.test"]),
-            {**server("Backup", zones=["example.test"]), "address": "192.0.2.22", "route": "BAL-regional"},
-            {**server("disabled", enabled=False), "address": "192.0.2.77"},
-        ]}
-        changed = {"fake_ip": True, "servers": [{**server("draft"), "address": "192.0.2.2"}]}
-        db = {"nodes": [current, preview], "balancers": {"BAL-regional": {"name": "Region & test"}}}
+                                        "proxies": {"Regional <relay>": {"name": "PROFILE-OUT-1"}}},
+                   "provider_scenario": {"dns": [
+                       {"match": "+.ru", "address": "77.88.8.8", "enabled": True},
+                       {"match": "+.ru", "address": "77.88.8.1#outbound:Regional <relay>", "enabled": True},
+                       {"match": "+.ru", "address": "77.88.8.2#outbound:Regional <relay>", "enabled": False},
+                       {"match": "", "address": "https://8.8.8.8/dns-query#PROFILE-POOL", "enabled": True},
+                   ]}}
+        shared = {"fake_ip": True, "servers": [{**server("shared"), "address": "192.0.2.2"}]}
         token = LANGUAGE.set("ru")
         try:
-            with patch("routing_panel.read_settings", side_effect=[drafted, running]), \
-                    patch("proxy_manager.read", return_value=db), \
+            with patch("routing_panel.read_settings", side_effect=[routing, {**routing, "main_proxy": "DIRECT"}]), \
+                    patch("proxy_manager.read", return_value={"nodes": [current]}), \
                     patch("local_dns_zones.render", return_value=""), \
                     patch.object(dns_panel, "route_choices", return_value=["DIRECT"]), \
-                    patch.object(dns_panel, "SETTINGS", Path(__file__)), \
-                    patch.object(dns_panel, "read_settings", side_effect=[incoming, changed, changed]):
+                    patch.object(dns_panel, "read_settings", return_value=shared):
                 result = dns_panel.render()
         finally:
             LANGUAGE.reset(token)
 
-        active, planned = result.split("<h3>После применения</h3>", 1)
-        self.assertIn("Действует сейчас", active)
-        self.assertIn("Plan VPN &lt;current&gt;", active)
-        self.assertIn("tab=vpn&amp;profile_scenario=Active+%26+profile&amp;scenario_embed=1&amp;return_tab=dns", active)
-        client, profile = active.split("<h4>DNS прямого выхода</h4>", 1)
-        self.assertEqual(active.count('<table class="dns-servers-table dns-scope-table">'), 2)
-        self.assertIn("<th>Порядок</th><th>Название</th><th>Адрес</th><th>Зоны</th><th>Маршрут</th>", client)
-        self.assertIn("<td>1</td><td>First &lt;local&gt;</td><td>192.0.2.1</td><td>example.test</td>", client)
-        self.assertIn("<td>2</td><td>Backup</td><td>192.0.2.22</td><td>example.test</td><td>⇄ Region &amp; test</td>", client)
-        self.assertIn("<td>1</td><td>First &lt;local&gt;</td><td>192.0.2.1</td><td>other.test</td>", client)
-        self.assertIn("<td>1</td><td>default</td><td>192.0.2.20</td><td>По умолчанию</td>", client)
-        self.assertIn("DNS по умолчанию используются только без совпадения зоны.", client)
-        self.assertLess(client.index("other.test"), client.index("По умолчанию"))
+        profile, shared_markup = result.split('<summary>Общие DNS-серверы</summary>', 1)
+        self.assertIn("Plan VPN &lt;current&gt;", profile)
+        self.assertIn("После применения", profile)
+        self.assertIn("tab=vpn&amp;profile_scenario=Plan+VPN&amp;scenario_embed=1&amp;return_tab=dns", profile)
+        self.assertEqual(profile.count('<table class="dns-servers-table dns-scope-table">'), 1)
+        self.assertIn("<th>Порядок</th><th>Название</th><th>Адрес</th><th>Зоны</th><th>Маршрут</th><th>Состояние</th>", profile)
         self.assertIn("<td>Параллельно</td><td>—</td><td>77.88.8.8</td><td>+.ru</td><td>Напрямую (DIRECT)</td>", profile)
         self.assertIn("<td>Параллельно</td><td>—</td><td>77.88.8.1</td><td>+.ru</td><td>Regional &lt;relay&gt;</td>", profile)
+        self.assertIn("<td>—</td><td>—</td><td>77.88.8.2</td><td>+.ru</td><td>Regional &lt;relay&gt;</td><td>Отключено</td>", profile)
         self.assertIn("<td>Параллельно</td><td>—</td><td>https://8.8.8.8/dns-query</td><td>По умолчанию</td><td>Пул профиля</td>", profile)
-        self.assertIn("Серверы выбранного списка опрашиваются параллельно.", profile)
         self.assertLess(profile.index("+.ru"), profile.index("По умолчанию"))
-        self.assertNotIn("192.0.2.77", active)
-        self.assertNotIn("9.9.9.9", active)
-        self.assertIn("Other profile", planned)
-        self.assertIn("9.9.9.9", planned)
-        self.assertIn("192.0.2.2", planned)
-        self.assertIn('name="fake_ip" value="1" checked> FakeIP (общая настройка)', planned)
-        self.assertIn("FakeIP отключён для этого профиля.", active)
+        self.assertIn("FakeIP отключён для этого профиля.", profile)
+        self.assertNotIn("192.0.2.2", profile)
+        self.assertIn("192.0.2.2", shared_markup)
+        self.assertIn('name="fake_ip" value="1" checked> FakeIP (общая настройка)', shared_markup)
 
-    def test_active_dns_without_saved_table_uses_real_incoming_nameservers(self):
+    def test_profile_without_dns_uses_shared_settings_without_old_scenario_override(self):
+        old = {"version": 2, "fake_ip": True, "servers": [server("old scenario DNS")]}
+        shared = {"version": 2, "fake_ip": False, "servers": [server("shared DNS")]}
+        routing = {"main_proxy": "CHANNEL-Plan-VPN", "quick_scenario": "blocked",
+                   "scenario_profiles": {"blocked": {"dns": old}}}
+        db = {"nodes": [{"proxy": {"name": "Plan VPN"}, "provider_profile": {"dns": {"enable": False}}}]}
         with TemporaryDirectory() as temp:
-            root = Path(temp)
-            (root / "rules").mkdir()
-            config = "dns:\n  default-nameserver:\n    - 192.0.2.99\n  nameserver:\n    - {}\n"
-            (root / "default_config.yaml").write_text(config.format("192.0.2.10"), encoding="utf-8")
-            (root / "rules/panel-managed-template.yaml").write_text(config.format("192.0.2.20"), encoding="utf-8")
-            with patch.object(dns_panel, "ROOT", root), \
-                    patch.object(dns_panel, "SETTINGS", root / "rules/dns-settings.json"):
-                self.assertEqual(dns_panel._client_dns_groups({}), [("", False, [{"address": "192.0.2.10", "route": "DIRECT"}])])
-                self.assertEqual(dns_panel._client_dns_groups({}, drafted=True),
-                                 [("", False, [{"address": "192.0.2.20", "route": "DIRECT"}])])
-
-    def test_whitelist_dns_keeps_forwarder_order_for_zones_and_native_defaults(self):
-        zone = server("zone", zones=["example.test"])
-        with patch("quick_scenarios.profile", return_value={}), \
-                patch("quick_scenarios.scenario_kind", return_value="whitelist"), \
-                patch.object(dns_panel, "read_settings", return_value={"servers": [server("default"), zone]}):
-            groups = dns_panel._client_dns_groups({})
-
-        self.assertEqual(groups[0], ("example.test", True, [zone]))
-        self.assertEqual(groups[1], ("", False, [{"address": value.split("#")[0], "route": "SELECTOR"}
-                                                 for value in dns_panel.WHITELIST_CLIENT_DNS]))
+            path = Path(temp) / "dns-settings.json"
+            path.write_text(json.dumps(shared), encoding="utf-8")
+            with patch.object(dns_panel, "SETTINGS", path), \
+                    patch.object(dns_panel, "ensure_service_dns", side_effect=lambda values: values), \
+                    patch("routing_panel.read_settings", return_value=routing), \
+                    patch("proxy_manager.read", return_value=db):
+                self.assertEqual(dns_panel.read_settings(), shared)
+                routing["main_proxy"] = "LOADBALANCE"
+                self.assertEqual(dns_panel.read_settings(), old)

@@ -57,6 +57,15 @@ def scenario_kind(settings, scenario=None):
     return base if isinstance(base, str) and base in PRESETS else "custom"
 
 
+def runtime_scenario(settings, *, db=None):
+    """Return the ordinary scenario only while it owns routing."""
+    from provider_priority import active_profile
+
+    if active_profile(settings, db):
+        return None
+    return settings.get("quick_scenario") or "custom"
+
+
 def default_fallback(settings, scenario):
     kind = scenario_kind(settings, scenario)
     return "SELECTOR" if kind in VPN_EXCEPTIONS | {"all"} or (
@@ -148,10 +157,12 @@ def download_route(sid, sources, scenario=None):
     from service_routes_panel import read_services
 
     settings = read_settings()
-    scoped = scenario is not None
-    scenario = scenario or settings.get("quick_scenario") or "custom"
-    return (source_route(sid, sources, settings, scenario)
-            if scoped or sid in sources_for(scenario, sources, read_services(), settings) else None)
+    if scenario is not None:
+        return source_route(sid, sources, settings, scenario)
+    scenario = runtime_scenario(settings)
+    if scenario is not None and sid in sources_for(scenario, sources, read_services(), settings):
+        return source_route(sid, sources, settings, scenario)
+    return None
 
 
 def stage(scenario, report):
@@ -331,13 +342,15 @@ def prepare_geo_rules(selected, report, *, preset, node_dns=None):
     remove_providers(set(obsolete) - set(created))
 
 
-def service_rows(items, settings=None, *, scenario=None):
+def service_rows(items, settings=None, *, scenario=None, db=None):
     if settings is None:
         from routing_panel import read_settings
         settings = read_settings()
     selected = scenario or settings.get("quick_scenario")
-    if scenario is None and selected and scenario_kind(settings, selected) == "outside-ru" and not settings.get("outside_ru_geodata"):
-        selected = None
+    if scenario is None and selected:
+        if (runtime_scenario(settings, db=db) is None
+                or (scenario_kind(settings, selected) == "outside-ru" and not settings.get("outside_ru_geodata"))):
+            selected = None
     shared, owned = [], []
     for row in items:
         owner = scenario_owner(row)
@@ -358,8 +371,9 @@ def outside_ru_suffix_rules(action):
 def compose(text, settings):
     for begin, end in (RULES, DNS, PROVIDERS):
         text = re.sub(r"(?ms)^" + re.escape(begin) + r"\n.*?^" + re.escape(end) + r"\n", "", text)
-    scenario = scenario_kind(settings)
-    overrides = profile(settings)
+    selected = runtime_scenario(settings)
+    scenario = scenario_kind(settings, selected) if selected is not None else None
+    overrides = profile(settings, selected) if selected is not None else {}
     rules, dns = [], []
     if scenario == "all":
         rules = ["MATCH,SELECTOR"]
@@ -370,7 +384,7 @@ def compose(text, settings):
     elif scenario == "blocked" or scenario in VPN_EXCEPTIONS:
         rules, dns = (["MATCH,DIRECT"], ["MATCH,real-ip"]) if scenario == "blocked" else (
             ["MATCH,SELECTOR"], ["MATCH,fake-ip"])
-    if target := fallback_override(settings):
+    if selected is not None and (target := fallback_override(settings, selected)):
         rules = [line for line in rules if not line.startswith("MATCH,")] + ["MATCH," + target]
     if "dns" in overrides:
         dns = ["MATCH," + ("fake-ip" if overrides["dns"]["fake_ip"] else "real-ip")]

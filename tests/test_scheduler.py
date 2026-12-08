@@ -345,6 +345,12 @@ class SchedulerTaskTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate(task)
 
+    def test_reads_subscription_instead_of_saved_ordinary_scenario(self):
+        node = {'proxy': {'name': 'provider'}, 'provider_profile': {'rules': []}}
+        settings = {'main_proxy': 'CHANNEL-provider', 'quick_scenario': 'blocked'}
+        with patch('routing_panel.read_settings', return_value=settings), patch('proxy_manager.read', return_value={'nodes': [node]}):
+            self.assertEqual(execute_template('active_scenario', {}, None, None), {'scenario': 'subscription:provider'})
+
     def test_reads_published_results_by_task_and_exact_connection_name(self):
         task = example()
         reference = {'task': 'other-task', 'channel': 'VPN 1.2'}

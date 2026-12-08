@@ -1,8 +1,9 @@
 document.addEventListener("DOMContentLoaded", () => {
     const form = document.getElementById("provider-scenario-form");
     const state = JSON.parse(document.getElementById("provider-scenario-data").textContent);
-    const ruleBody = form.querySelector("[data-provider-rules]");
-    const dnsBody = form.querySelector("[data-provider-dns]");
+    const ruleBody = document.getElementById("provider-rule-rows");
+    const dnsBody = document.getElementById("provider-dns-rows");
+    const fallbackOrder = ruleBody.closest("table").tFoot.rows[0].cells[0];
     const addRule = form.querySelector("[data-provider-add-rule]");
     const addDns = form.querySelector("[data-provider-add-dns]");
     const status = form.querySelector("[data-provider-status]");
@@ -40,8 +41,8 @@ document.addEventListener("DOMContentLoaded", () => {
         (current && !current.disabled ? current : row?.querySelector("input, button:not([disabled])") || fallback).focus();
     }
 
-    function position(list, index, body, redraw, fallback) {
-        const group = element("div", "", "rule-order");
+    function position(list, index, body, redraw, fallback, className = "rule-order") {
+        const group = element("div", "", className);
         group.append(element("span", String(index + 1)));
         for (const [direction, step, arrow, label] of [
             ["up", -1, "↑", "Переместить выше"],
@@ -81,7 +82,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     function emptyRow(body, message) {
         const td = body.insertRow().insertCell();
-        td.colSpan = 5;
+        td.colSpan = body.closest("table").tHead.rows[0].cells.length;
         td.textContent = translate(message);
         td.className = "hint";
     }
@@ -109,14 +110,17 @@ document.addEventListener("DOMContentLoaded", () => {
 
     function drawRules() {
         ruleBody.replaceChildren();
+        fallbackOrder.textContent = state.rules.length + 1;
         if (!state.rules.length) emptyRow(ruleBody, "Правила не добавлены.");
         for (const [index, rule] of state.rules.entries()) {
             const row = ruleBody.insertRow();
-            const edit = button("", () => editRule(index), "provider-rule-expression");
+            const edit = button("", () => editRule(index), "rule-name-link");
+            edit.setAttribute("aria-haspopup", "dialog");
             edit.append(rule.conditions ? conditionEditor.summary(rule.conditions)
                 : element("code", rule.match));
             cell(row, position(state.rules, index, ruleBody, drawRules, addRule));
             cell(row, edit);
+            cell(row, document.createTextNode(rule.conditions ? String(conditionEditor.count(rule.conditions)) : "—"));
             cell(row, element("span", targetLabels.get(rule.target) ?? rule.target));
             cell(row, stateButton(rule, ruleBody, index, drawRules, addRule));
             cell(row, removeButton(state.rules, index, ruleBody, drawRules, addRule));
@@ -129,6 +133,7 @@ document.addEventListener("DOMContentLoaded", () => {
         input.placeholder = placeholder;
         input.spellcheck = false;
         input.required = key === "address";
+        input.dataset.key = key === "match" ? "zones" : key;
         input.setAttribute("aria-label", translate(label));
         input.addEventListener("input", () => { rule[key] = input.value; });
         return input;
@@ -139,9 +144,19 @@ document.addEventListener("DOMContentLoaded", () => {
         if (!state.dns.length) emptyRow(dnsBody, "DNS-серверы не добавлены.");
         for (const [index, rule] of state.dns.entries()) {
             const row = dnsBody.insertRow();
-            cell(row, position(state.dns, index, dnsBody, drawDns, addDns));
-            cell(row, dnsInput(rule, "match", "Условие DNS", translate("По умолчанию")));
-            cell(row, dnsInput(rule, "address", "Адрес", "https://1.1.1.1/dns-query"));
+            const address = dnsInput(rule, "address", "Адрес", "https://1.1.1.1/dns-query");
+            const route = element("span");
+            const updateRoute = () => {
+                const target = address.value.split("#", 2)[1] || "DIRECT";
+                route.textContent = targetLabels.get(target) ?? target;
+            };
+            address.addEventListener("input", updateRoute);
+            updateRoute();
+            cell(row, position(state.dns, index, dnsBody, drawDns, addDns, "dns-order"));
+            cell(row, document.createTextNode("—"));
+            cell(row, address);
+            cell(row, dnsInput(rule, "match", "Зоны DNS", translate("По умолчанию")));
+            cell(row, route);
             cell(row, stateButton(rule, dnsBody, index, drawDns, addDns));
             cell(row, removeButton(state.dns, index, dnsBody, drawDns, addDns));
         }
@@ -173,7 +188,7 @@ document.addEventListener("DOMContentLoaded", () => {
         }
         closeRule();
         drawRules();
-        focusAction(ruleBody, ruleIndex, ".provider-rule-expression", addRule);
+        focusAction(ruleBody, ruleIndex, ".rule-name-link", addRule);
     });
     addDns.addEventListener("click", () => {
         state.dns.push({match: "", address: "", enabled: true});
@@ -249,4 +264,10 @@ document.addEventListener("DOMContentLoaded", () => {
     });
     drawRules();
     drawDns();
+    const params = new URLSearchParams(location.search);
+    const selectedRule = params.get("profile_rule");
+    if (selectedRule !== null && /^\d+$/.test(selectedRule) && params.get("profile_revision") === state.revision) {
+        const index = Number(selectedRule);
+        if (index < state.rules.length) editRule(index);
+    }
 });

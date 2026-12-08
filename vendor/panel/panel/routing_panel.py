@@ -138,6 +138,10 @@ def apply_services(*, rebuild=False):
         if result.returncode:
             message = (result.stderr or result.stdout or "apply failed").strip()
             raise RuntimeError(message[-1800:])
+        if path == BUILDER:
+            from domain_provider import update_split
+
+            update_split(offline=True)
     return (result.stdout or "Service rules applied").strip()
 
 
@@ -219,19 +223,16 @@ def handle_routing_action(data):
     if new_proxy not in choices:
         raise RuntimeError("Маршрут недоступен: прокси выключен в балансировке или отсутствует")
 
+    new_settings = {**old_settings, "main_proxy": new_proxy, "services_enabled": new_enabled}
     if new_enabled and new_proxy != old_settings["main_proxy"]:
         from quick_scenarios import service_rows
         from service_network_policy import require_vpn_target, vpn_target
         from service_routes_panel import read_services
 
         if not vpn_target(new_proxy, new_proxy):
-            for row in service_rows(read_services()):
+            for row in service_rows(read_services(), new_settings):
                 if row.get("enabled", True) and row.get("target", "SELECTOR") == "SELECTOR":
                     require_vpn_target(row, new_proxy)
-
-    new_settings = dict(old_settings)
-    new_settings["main_proxy"] = new_proxy
-    new_settings["services_enabled"] = new_enabled
 
     from configuration_draft import staging
     if staging():

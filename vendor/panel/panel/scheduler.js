@@ -94,7 +94,7 @@
         if (spec.type === 'option') {
             return select(Object.entries(spec.options).map(([id, name]) => [id, translate(name)]), value, onInput);
         }
-        const choices = choicesByType[spec.type];
+        const choices = spec.choices ?? choicesByType[spec.type];
         if (choices || spec.type === 'boolean') {
             const options = spec.type === 'boolean'
                 ? Object.entries(spec.options).map(([id, name]) => [id, translate(name)])
@@ -438,9 +438,10 @@
         const outputs = reference ? data.published_outputs : spec.outputs;
         const type = outputs[condition.output];
         const ops = [['eq', '='], ['ne', '≠'], ['lt', '<'], ['le', '≤'], ['gt', '>'], ['ge', '≥']];
+        const setValue = value => { condition.value = value; };
         const value = type === 'boolean'
-            ? select([['true', translate('Да')], ['false', translate('Нет')]], condition.value, v => { condition.value = v === 'true'; })
-            : field({type}, condition.value, v => { condition.value = v; });
+            ? select([['true', translate('Да')], ['false', translate('Нет')]], condition.value, v => setValue(v === 'true'))
+            : field({type, choices: type === 'scenario' ? data.scenario_conditions : undefined}, condition.value, setValue);
         function setOutput(name, types) {
             condition.output = name;
             condition.op = 'eq';

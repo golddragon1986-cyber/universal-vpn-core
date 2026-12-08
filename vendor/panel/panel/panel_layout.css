@@ -132,28 +132,10 @@ body .unified-main.scenario-embedded { width: 100%; min-width: 0; max-width: non
 .scenario-embedded > :first-child { margin-block-start: 0; }
 .scenario-embedded > :last-child { margin-block-end: 0; }
 #provider-scenario-form .panel { margin-block: 0 12px; }
-#provider-scenario-form :is(#provider-scenario-name,#provider-scenario-fallback) {
-  display: block; width: 100%; margin: 6px 0 0;
-}
-#provider-scenario-form .provider-rules-table { min-width: 590px; table-layout: fixed; }
-#provider-scenario-form .provider-dns-table { min-width: 640px; table-layout: fixed; }
-#provider-scenario-form :is(.provider-rules-table,.provider-dns-table) :is(td,th):first-child { width: 86px; }
-#provider-scenario-form :is(.provider-rules-table,.provider-dns-table) :is(td,th):nth-last-child(-n+2) { width: 105px; }
-#provider-scenario-form .provider-rules-table :is(td,th):nth-child(3) { width: 134px; }
-#provider-scenario-form .provider-dns-table input { width: 100%; min-width: 0; margin: 0; }
-#provider-scenario-form .provider-dns-table td:nth-child(2) { width: 28%; }
-#provider-scenario-form .rule-order { display: flex; align-items: center; gap: 4px; font-variant-numeric: tabular-nums; }
-#provider-scenario-form .rule-order button { min-width: 26px; min-height: 28px; padding: 3px 4px; }
-#provider-scenario-form .provider-rule-expression {
-  width: 100%; min-height: 0; padding: 4px 0; border: 0; background: transparent; text-align: start;
-  justify-content: flex-start; line-height: 1.4; white-space: normal; overflow-wrap: anywhere;
-}
-#provider-scenario-form .provider-rule-expression:hover { background: var(--ui-surface-alt); }
 #provider-scenario-form .provider-geodata-table { min-width: 440px; }
-#provider-scenario-form .provider-scenario-footer { margin-block-end: 0; }
-#provider-scenario-form [data-provider-status] { margin: 0 0 8px; overflow-wrap: anywhere; }
+#provider-scenario-form > .panel:last-of-type { margin-block-end: 0; }
+#provider-scenario-form [data-provider-status] { margin: 8px 0 0; overflow-wrap: anywhere; }
 #provider-scenario-form [data-provider-status]:empty { display: none; }
-#provider-scenario-form .provider-scenario-footer button[type=submit] { background: var(--ui-primary); border-color: var(--ui-primary); color: #fff; }
 #provider-rule-form [data-provider-condition-editor] { margin-block: 0 12px; }
 #provider-rule-form [data-provider-condition-error] { color: var(--ui-danger); }
 #scenario-geodata-sources .geodata-sources-table { width: 100%; min-width: 790px; table-layout: fixed; }
@@ -175,9 +157,9 @@ body .unified-main .scenario-geodata-dialog .rule-editor-actions { margin-top: 2
 .scenario-source-actions form { margin: 0; }
 .scenario-source-actions button { padding-inline: 8px; }
 .scenario-source-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-body .unified-main #scenario-settings-form .scenario-toolbar { margin-block-end: 0; }
-body .unified-main #scenario-settings-form .scenario-name-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) max-content; }
-body .unified-main #scenario-settings-form input[name="name"] { width: 100%; min-width: 0; margin: 0; }
+body .unified-main .scenario-settings-panel .scenario-toolbar { margin-block-end: 0; }
+body .unified-main .scenario-settings-panel .scenario-name-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) max-content; }
+body .unified-main .scenario-settings-panel input[name="name"] { width: 100%; min-width: 0; margin: 0; }
 body .unified-main :is(#scenario-save-message, #scenario-delete-form [data-import-status]) {
   white-space: pre-line; overflow-wrap: anywhere; color: var(--ui-danger);
 }
@@ -221,8 +203,8 @@ body .unified-main .scenario-failover-fields :is(input:not([type="checkbox"]),se
 .scenario-task-list li + li { border-top: 1px solid var(--ui-border); }
 .scenario-task-list span { color: var(--ui-muted); font-size: 13px; }
 @media (max-width: 560px) {
-  body .unified-main #scenario-settings-form .scenario-name-toolbar { grid-template-columns: minmax(0, 1fr); }
-  #scenario-settings-form .scenario-actions { justify-content: flex-end; }
+  body .unified-main .scenario-settings-panel .scenario-name-toolbar { grid-template-columns: minmax(0, 1fr); }
+  .scenario-settings-panel .scenario-actions { justify-content: flex-end; }
 }
 body .unified-main .scenario-source-actions button[data-probe-result="ok"] { background: #16803c; border-color: #16803c; color: #fff; }
 body .unified-main .scenario-source-actions button[data-probe-result="error"] { background: var(--ui-danger-bg); border-color: var(--ui-danger-border); color: var(--ui-danger); }
@@ -230,6 +212,15 @@ body .unified-main .scenario-source-actions button[data-probe-result="error"] { 
 #scenario-rule-results .rule-order { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
 #scenario-rule-results .rule-order span { min-width: 16px; }
 #scenario-rule-results .rule-order button { min-width: 28px; padding-inline: 6px; }
+body .unified-main #scenario-rule-results button.rule-name-link {
+  display: block; max-width: 100%; padding: 0; min-height: 0; border: 0;
+  background: transparent; text-align: start; white-space: normal; overflow-wrap: anywhere;
+}
+body .unified-main #scenario-rule-results button.rule-name-link:is(:hover,:focus-visible) {
+  text-decoration: underline; text-underline-offset: 3px;
+}
+body .unified-main #scenario-rule-results tfoot select { display: block; width: 100%; margin: 0; }
+body .unified-main .configured-services span.state-toggle { border-radius: 8px; padding: 0 10px; white-space: nowrap; }
 body .unified-main :is([data-scenario-picker] > label, .dashboard-routing form > label, .dashboard-subscriptions h2) {
   margin: 0; color: var(--ui-text); font-size: 15px; font-weight: 700; line-height: 1.5;
 }

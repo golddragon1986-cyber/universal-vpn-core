@@ -65,7 +65,7 @@ def normalize(saved):
 
 
 def settings_from_template(template):
-    section = dns_section(template)[0]
+    section = dns_section(_strip_profile_direct_dns(template))[0]
     return normalize({"default-nameserver": list_values(section, "default-nameserver"),
                       "nameserver": list_values(section, "nameserver")})
 
@@ -73,10 +73,12 @@ def settings_from_template(template):
 def read_settings(*, shared=False):
     from configuration_draft import state_path
     if not shared:
+        from provider_priority import active_profile
         from quick_scenarios import profile
         from routing_panel import read_settings as routing_settings
 
-        if values := profile(routing_settings()).get("dns"):
+        routing = routing_settings()
+        if not active_profile(routing) and (values := profile(routing).get("dns")):
             return normalize(values)
     path = state_path(SETTINGS)
     if path.exists():
@@ -329,18 +331,24 @@ def _strip_profile_direct_dns(text):
     return re.sub(r"(?m)^" + re.escape(PROFILE_DIRECT_DNS_ORIGINAL), "", text)
 
 
-def _with_profile_direct_dns(text, address):
+def _with_profile_dns(text, address):
     if not address:
         return text
     original = dns_section(text)
     section = original[0]
     # Keep manual options in the candidate so repeated composition or leaving
     # the profile can restore them without retaining the loopback resolver.
-    section = re.sub(r"(?m)^  direct-nameserver(?:-follow-policy)?:[^\n]*\n(?: {4,}[^\n]*\n)*",
-                     lambda match: "".join(PROFILE_DIRECT_DNS_ORIGINAL + line for line in match[0].splitlines(keepends=True)),
-                     section)
-    block = (PROFILE_DIRECT_DNS_BEGIN + "  direct-nameserver:\n    - " + json.dumps(address)
-             + "\n  direct-nameserver-follow-policy: true\n" + PROFILE_DIRECT_DNS_END)
+    def preserve(match):
+        return "".join(PROFILE_DIRECT_DNS_ORIGINAL + line for line in match[0].splitlines(keepends=True))
+
+    section = re.sub(r"(?m)^  (?:nameserver|direct-nameserver|direct-nameserver-follow-policy|fallback):[^\n]*\n"
+                     r"(?: {4,}[^\n]*\n)*", preserve, section)
+    section = re.sub(r"(?m)^    ['\"]?rule-set:RU-BLOCKED(?:-LOCAL)?(?:,RU-BLOCKED(?:-LOCAL)?)*['\"]?"
+                     r":[^\n]*\n(?: {6,}[^\n]*\n)*",
+                     preserve, section)
+    resolver = "    - " + json.dumps(address) + "\n"
+    block = (PROFILE_DIRECT_DNS_BEGIN + "  nameserver:\n" + resolver + "  direct-nameserver:\n" + resolver
+             + "  direct-nameserver-follow-policy: true\n" + PROFILE_DIRECT_DNS_END)
     section = section.replace("dns:\n", "dns:\n" + block, 1)
     return text[:original.start()] + section + text[original.end():]
 
@@ -354,18 +362,25 @@ def apply_settings(text):
     text = _strip_profile_direct_dns(strip_provider_priority(text))
     text = with_fallback(with_sniffer(with_group(text)))
     routing = routing_settings()
+    node = active_profile(routing)
     profile_dns = None
-    if node := active_profile(routing):
+    if node:
         from vpn_profile_runtime import profile_direct_dns
 
         profile_dns = profile_direct_dns(node)
-    whitelist = scenario_kind(routing) == "whitelist"
-    override = profile(routing).get("dns")
+    whitelist = not node and scenario_kind(routing) == "whitelist"
+    override = not node and profile(routing).get("dns")
+    from local_dns_zones import configure
+
     if not SETTINGS.exists() and not whitelist and not override:
         if tunnel_mode():
             text = re.sub(r"(?m)^(  enhanced-mode:)\s*[^\n]+", r"\1 redir-host", text)
-        return with_probe_listener(_with_profile_direct_dns(text, profile_dns))
-    values = read_settings()
+        if node:
+            original = dns_section(text)
+            section = with_server_zones(original[0], [])
+            text = configure(text[:original.start()] + section + text[original.end():])
+        return with_probe_listener(_with_profile_dns(text, profile_dns))
+    values = read_settings(shared=bool(node))
     original = dns_section(text)
     section = original[0]
     bootstrap = bootstrap_servers(values)
@@ -386,13 +401,12 @@ def apply_settings(text):
                                                for server in nameservers["nameserver"]), section)
     inherited_answer = "real-ip" if real_ip_default() or resolve_target() == "DIRECT" else "fake-ip"
     section = re.sub(r"(?m)^(    - RULE-SET,RU-BLOCKED(?:-LOCAL)?,)(?:fake-ip|real-ip)$",lambda m:m[1]+inherited_answer,section)
-    section = with_server_zones(section, values["servers"])
+    section = with_server_zones(section, () if profile_dns else values["servers"])
     text = text[:original.start()] + section + text[original.end():]
     text = re.sub(r"(?m)^(  enhanced-mode:)\s*[^\n]+", lambda m: m[1] + (" redir-host" if tunnel_mode() else " fake-ip"), text)
     # The new FakeIP control only changes DNS; restore the old mode's traffic fallback.
     text = re.sub(r"(?m)^  - MATCH,SELECTOR # DNS-TUNNEL-DEFAULT:([^\s]+)$", r"  - MATCH,\1", text)
-    from local_dns_zones import configure
-    return with_probe_listener(_with_profile_direct_dns(configure(text), profile_dns))
+    return with_probe_listener(_with_profile_dns(configure(text), profile_dns))
 
 
 def with_probe_listener(text):
@@ -675,151 +689,99 @@ def probe(params):
         PROBE_LOCK.release()
 
 
-def _native_dns_rows(addresses):
-    rows = []
-    for address in addresses:
-        address, _, fragment = address.partition("#")
-        route = next((part for part in reversed(fragment.split("&")) if part and "=" not in part), "")
-        rows.append({"address": address, "route": route or "DIRECT"})
-    return rows
+def _native_dns_row(address):
+    address, _, fragment = address.partition("#")
+    route = next((part for part in reversed(fragment.split("&")) if part and "=" not in part), "")
+    return address, route or "DIRECT"
 
 
-def _client_dns_groups(routing, *, drafted=False):
-    from configuration_draft import state_path
-    from quick_scenarios import profile, scenario_kind
-
-    override = profile(routing).get("dns")
-    whitelist = scenario_kind(routing) == "whitelist" and not override
-    if not override and not whitelist and not state_path(SETTINGS).is_file():
-        configs = [ROOT / "default_config.yaml"]
-        if drafted:
-            configs.insert(0, ROOT / "rules/panel-managed-template.yaml")
-        for path in configs:
-            try:
-                text = dns_section(path.read_text(encoding="utf-8"))[0]
-            except (OSError, ValueError):
-                continue
-            if addresses := list_values(text, "nameserver"):
-                return [("", False, _native_dns_rows(addresses))]
-    groups = {}
-    for row in read_settings()["servers"]:
-        if row["enabled"]:
-            for zone in row.get("zones") or ("",):
-                groups.setdefault(zone, []).append(row)
-    defaults = groups.pop("", [])
-    result = [(zone, True, rows) for zone, rows in groups.items()]
-    if whitelist:
-        result.append(("", False, _native_dns_rows(WHITELIST_CLIENT_DNS)))
-    elif defaults:
-        result.append(("", True, defaults))
-    return result
-
-
-def _dns_scope_table(groups, route_labels):
-    if not groups:
-        return ""
-    builtin_routes = {"SELECTOR": _ui("Основной маршрут"), "DIRECT": _ui("Напрямую (DIRECT)")}
-    parallel = html.escape(_ui("Параллельно"))
-    bodies = []
-    for zone, ordered, rows in groups:
-        escaped_zone = html.escape(zone or _ui("По умолчанию"))
-        cells = []
-        for index, row in enumerate(rows, 1):
-            route = row.get("route", "")
-            label = builtin_routes.get(route) or route_labels.get(route) or route.removeprefix("CHANNEL-")
-            cells.append(f'<tr><td>{index if ordered else parallel}</td>'
-                         f'<td>{html.escape(row.get("name") or "—")}</td>'
-                         f'<td>{html.escape(row["address"])}</td><td>{escaped_zone}</td>'
-                         f'<td>{html.escape(label or "—")}</td></tr>')
-        bodies.append('<tbody>' + "".join(cells) + '</tbody>')
-    return (_ui('<div class="dns-table-scroll"><table class="dns-servers-table dns-scope-table"><thead><tr>'
-                '<th>Порядок</th><th>Название</th><th>Адрес</th><th>Зоны</th><th>Маршрут</th></tr></thead>')
-            + "".join(bodies) + '</table></div>')
-
-
-def _profile_dns_scope(title, node, client_groups, route_labels):
-    from vpn_profile_runtime import profile_model
+def _profile_dns_table(node, model):
+    from dns_table_ui import servers_table
     from vpn_profile_config import POOL
+
+    dns = model["dns"]
+    route_labels = {"DIRECT": _ui("Напрямую (DIRECT)"), POOL: _ui("Пул профиля"),
+                    **{proxy["name"]: tag for tag, proxy in model.get("proxies", {}).items()}}
+    saved = node.get("provider_scenario", {}).get("dns", ())
+    plans = {}
+    for zone, addresses in [*dns.get("nameserver-policy", {}).items(), ("", dns.get("nameserver"))]:
+        if addresses:
+            plans[zone] = [(address, True) for address in ([addresses] if isinstance(addresses, str) else addresses)]
+    for row in saved:
+        if not row["enabled"]:
+            plans.setdefault(row["match"], []).append((row["address"], False))
+    default = plans.pop("", ())
+    parallel = html.escape(_ui("Параллельно"))
+    enabled = html.escape(_ui("Включено"))
+    disabled = html.escape(_ui("Отключено"))
+    rows = []
+    for zone, addresses in [*sorted(plans.items()), ("", default)]:
+        label = html.escape(zone or _ui("По умолчанию"))
+        for index, (server, active) in enumerate(addresses):
+            address, route = _native_dns_row(server)
+            route = html.escape(route_labels.get(route, route.removeprefix("outbound:")))
+            marker = ' class="dns-zone-start"' if rows and index == 0 else ""
+            rows.append(f'<tr{marker}><td>{parallel if active else "—"}</td><td>—</td>'
+                        f'<td>{html.escape(address)}</td><td>{label}</td>'
+                        f'<td>{route}</td><td>{enabled if active else disabled}</td></tr>')
+    return servers_table(rows="".join(rows), readonly=True)
+
+
+def _profile_dns_panel(node, model, *, drafted=False):
     from vpn_provider_scenario import scenario_name
     from vpn_provider_scenario_ui import editor_url
 
-    client_notes = []
-    if any(ordered for _, ordered, _ in client_groups):
-        client_notes.append(_ui("Сначала выбирается самая точная зона. При ошибке используется следующий сервер в выбранном списке. DNS по умолчанию используются только без совпадения зоны."))
-    if any(not ordered for _, ordered, _ in client_groups):
-        client_notes.append(_ui("DNS по умолчанию опрашиваются параллельно."))
-    content = f'<h3>{_ui(title)}</h3><h4>{_ui("DNS для клиентов")}</h4>'
-    if client_notes:
-        content += f'<p class="hint">{" ".join(client_notes)}</p>'
-    content += _dns_scope_table(client_groups, route_labels)
-    if not node:
-        return content
-    model = profile_model(node) or {}
-    dns = model.get("dns") or {}
     url = html.escape(editor_url(node["proxy"]["name"], return_tab="dns"), quote=True)
-    content += (f'<h4>{_ui("DNS прямого выхода")}</h4>'
-                f'<p>{html.escape(scenario_name(node))} · '
-                f'<a href="{url}" data-scenario-editor aria-haspopup="dialog">{_ui("Открыть настройки профиля")}</a></p>'
-                f'<p class="hint">{_ui("Используются реальные IP-адреса. FakeIP отключён для этого профиля.")}</p>')
-    if not dns.get("enable"):
-        return content + f'<p class="hint">{_ui("DNS профиля отключён. Для прямого выхода используются DNS основного ядра.")}</p>'
-    nameservers = [*sorted(dns.get("nameserver-policy", {}).items()), ("", dns.get("nameserver"))]
-    groups = [(zone, False, _native_dns_rows([servers] if isinstance(servers, str) else servers))
-              for zone, servers in nameservers if servers]
-    profile_routes = {POOL: _ui("Пул профиля"),
-                      **{proxy["name"]: tag for tag, proxy in model.get("proxies", {}).items()}}
-    return (content + f'<p class="hint">{_ui("Политики основного DNS и локальные зоны сохраняют приоритет.")} '
-            f'{_ui("При совпадении используется список политики, иначе — DNS по умолчанию. Серверы выбранного списка опрашиваются параллельно.")}</p>'
-            + _dns_scope_table(groups, profile_routes))
-
-
-def _render_profile_dns(routing):
-    from configuration_draft import applied
-    from provider_priority import active_profile
-    from proxy_manager import read as read_proxies
-    from routing_panel import read_settings as routing_settings
-    from vpn_balancers import route_labels
-
-    with applied():
-        running = routing_settings()
-        if not any(settings.get("main_proxy", "").startswith("CHANNEL-") for settings in (running, routing)):
-            return ""
-        db = read_proxies()
-        current = active_profile(running, db)
-        selected = active_profile(routing, db)
-        if not current and not selected:
-            return ""
-        client_groups = _client_dns_groups(running)
-    labels = route_labels(db)
-    drafted_groups = _client_dns_groups(routing, drafted=routing != running)
-    current_scope = _profile_dns_scope("Действует сейчас", current, client_groups, labels)
-    preview_scope = ""
-    if current is not selected or client_groups != drafted_groups:
-        preview_scope = _profile_dns_scope("После применения", selected, drafted_groups, labels)
-    return (f'<section class="panel dns-profile-panel"><h2>{_ui("DNS при маршрутизации через профиль")}</h2>'
-            f'{current_scope}{preview_scope}</section>'
-            '<style>.unified-main .dns-scope-table td{height:40px;overflow-wrap:anywhere}'
-            '.unified-main .dns-scope-table tbody+tbody tr:first-child td{border-top:1px solid var(--ui-border)}'
-            '</style>')
+    name = html.escape(scenario_name(node))
+    if drafted:
+        name += f' · {_ui("После применения")}'
+    editor = f'<a href="{url}" data-scenario-editor aria-haspopup="dialog">{_ui("Открыть настройки профиля")}</a>'
+    if not (model.get("dns") or {}).get("enable"):
+        note = _ui("DNS профиля отключён. Используются общие DNS-серверы.")
+        return f'<p class="hint">{name} · {note} {editor}</p>'
+    return (
+        f'<section class="panel dns-profile-panel"><div class="dns-table-toolbar">'
+        f'<h2>{_ui("DNS-серверы")}</h2>{editor}</div><p>{name}</p>'
+        f'<p class="hint">{_ui("Используются реальные IP-адреса. FakeIP отключён для этого профиля.")} '
+        f'{_ui("При совпадении используется список политики, иначе — DNS по умолчанию. Серверы выбранного списка опрашиваются параллельно.")}</p>'
+        + _profile_dns_table(node, model) + '</section>'
+    )
 
 
 def render(*, wizard=False):
+    from configuration_draft import applied
     from dns_table_ui import render_settings
     from local_dns_zones import render as render_local_zones
+    from provider_priority import active_profile
     from quick_scenarios import profile
     from routing_panel import read_settings as routing_settings
     from scenario_panel import editor_link
+    from vpn_profile_runtime import profile_model
 
     routing = routing_settings()
     scenario = routing.get("quick_scenario") or "custom"
-    profile_dns = "" if wizard else _render_profile_dns(routing)
+    node = None if wizard else active_profile(routing)
+    model = (profile_model(node) or {}) if node else {}
+    profile_dns = bool((model.get("dns") or {}).get("enable"))
     override_note = ""
-    if not wizard and not profile_dns and profile(routing).get("dns"):
+    if node:
+        with applied():
+            drafted = routing.get("main_proxy") != routing_settings().get("main_proxy")
+        override_note = _profile_dns_panel(node, model, drafted=drafted)
+    if not wizard and not node and profile(routing).get("dns"):
         override_note = (_ui('<p class="hint">Используются DNS выбранного сценария. ')
                          + editor_link(scenario, _ui("Открыть настройки сценария")) + '</p>')
     values = read_settings(shared=True)
     try: choices = route_choices()
     except Exception: choices = ['DIRECT', 'LOADBALANCE']
-    return (override_note + profile_dns + render_settings(values, choices, wizard=wizard, shared=bool(profile_dns)) + render_local_zones() +
-        _ui('<div class="panel"><details class="panel-spoiler"><summary>Проверка DNS</summary><form id="dns-probe-form"><input name="domain" aria-label="Домен для проверки DNS" placeholder="Домен, например example.com" required maxlength="253"><button type="submit">Проверить</button><p class="hint">Проверяются DNS контейнера, DNS RouterOS и каждый DNS из таблицы по заданному маршруту, включая отключённые строки. DNS контейнера и RouterOS учитывают свой кеш. Время включает соединение и получение ответа.</p></form><div id="dns-probe-result" role="status"></div></details></div><style>body .unified-main .dns-settings-form{display:grid;grid-template-columns:minmax(0,560px);gap:16px;justify-content:start}body .unified-main .dns-settings-form>p{grid-column:1/-1}body .unified-main .dns-settings-form>label{display:block;margin:0;width:100%}body .unified-main .dns-settings-form textarea{width:100%;box-sizing:border-box;resize:vertical;min-height:70px;margin:6px 0}body .unified-main .dns-routed-field>label:first-child{display:block;margin:0}body .unified-main .dns-routed-toggle{display:flex;align-items:center;gap:8px;margin:4px 0 8px}body .unified-main .dns-routed-toggle input{width:18px;height:18px;margin:0}body .unified-main #dns-probe-form textarea{min-height:70px;margin:6px 0}body .unified-main .dns-settings-form small{display:block;color:var(--ui-muted);font-weight:400}body .unified-main .dns-settings-form>button{justify-self:start}body .unified-main #dns-probe-form{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;margin-top:16px;align-items:center}body .unified-main #dns-probe-form>textarea,body .unified-main #dns-probe-form>p{grid-column:1/-1}body .unified-main #dns-probe-form>input,body .unified-main #dns-probe-form>select,body .unified-main #dns-probe-form>button{height:40px;box-sizing:border-box;margin:0;min-width:0}body .unified-main #dns-probe-form>button{white-space:nowrap}body .unified-main #dns-probe-result{overflow:auto}body .unified-main #dns-probe-result a,body .unified-main #dns-probe-result a:visited{color:#b8d5ff}@media(max-width:650px){body .unified-main .dns-settings-form{grid-template-columns:minmax(0,1fr);width:100%}}</style><script>(()=>{const form=document.getElementById("dns-probe-form"),out=document.getElementById("dns-probe-result");form.addEventListener("submit",async event=>{event.preventDefault();const button=form.querySelector(":scope > button");if(button.disabled)return;button.disabled=true;out.textContent="Проверяем DNS…";try{const response=await fetch("/api/dns/probe?"+new URLSearchParams(new FormData(form)),{cache:"no-store"});const data=await response.json();if(!response.ok)throw new Error(data.message||"Ошибка проверки DNS");out.replaceChildren();const table=document.createElement("table"),head=table.createTHead().insertRow();for(const title of ["DNS","Путь","Время, мс","Ответ","Записи / TTL, сек."]){const th=document.createElement("th");th.textContent=title;head.append(th);}const body=table.createTBody();for(const item of data.results){const row=body.insertRow();let col=0;for(const value of [item.server,item.via,item.ms,item.error||item.status,(item.records||[]).map(r=>r.type+" "+r.value+" / "+r.ttl).join("\\n")||"—"]){const td=row.insertCell();if(col===1&&item.via_url){const link=document.createElement("a");link.href=item.via_url;if(form.closest("#quick-dns")){link.target="_blank";link.rel="noopener";}link.textContent=value;td.append(link);}else td.textContent=value;col++;td.style.whiteSpace="pre-wrap";}}out.append(table);}catch(error){out.textContent=error.message;}finally{button.disabled=false;}});})();</script>')
+    shared = render_settings(values, choices, wizard=wizard, shared=profile_dns)
+    if profile_dns:
+        shared = ('<section class="panel"><details class="panel-spoiler"><summary>'
+                  + _ui("Общие DNS-серверы") + '</summary>' + shared + '</details></section>')
+    probe_scope = _ui(
+        "Проверяются DNS контейнера, DNS RouterOS и DNS из общих настроек." if profile_dns else
+        "Проверяются DNS контейнера, DNS RouterOS и каждый DNS из таблицы по заданному маршруту, включая отключённые строки."
+    )
+    return (override_note + shared + render_local_zones() +
+        _ui('<div class="panel"><details class="panel-spoiler"><summary>Проверка DNS</summary><form id="dns-probe-form"><input name="domain" aria-label="Домен для проверки DNS" placeholder="Домен, например example.com" required maxlength="253"><button type="submit">Проверить</button><p class="hint">') + probe_scope + _ui(' DNS контейнера и RouterOS учитывают свой кеш. Время включает соединение и получение ответа.</p></form><div id="dns-probe-result" role="status"></div></details></div><style>body .unified-main .dns-settings-form{display:grid;grid-template-columns:minmax(0,560px);gap:16px;justify-content:start}body .unified-main .dns-settings-form>p{grid-column:1/-1}body .unified-main .dns-settings-form>label{display:block;margin:0;width:100%}body .unified-main .dns-settings-form textarea{width:100%;box-sizing:border-box;resize:vertical;min-height:70px;margin:6px 0}body .unified-main .dns-routed-field>label:first-child{display:block;margin:0}body .unified-main .dns-routed-toggle{display:flex;align-items:center;gap:8px;margin:4px 0 8px}body .unified-main .dns-routed-toggle input{width:18px;height:18px;margin:0}body .unified-main #dns-probe-form textarea{min-height:70px;margin:6px 0}body .unified-main .dns-settings-form small{display:block;color:var(--ui-muted);font-weight:400}body .unified-main .dns-settings-form>button{justify-self:start}body .unified-main #dns-probe-form{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;margin-top:16px;align-items:center}body .unified-main #dns-probe-form>textarea,body .unified-main #dns-probe-form>p{grid-column:1/-1}body .unified-main #dns-probe-form>input,body .unified-main #dns-probe-form>select,body .unified-main #dns-probe-form>button{height:40px;box-sizing:border-box;margin:0;min-width:0}body .unified-main #dns-probe-form>button{white-space:nowrap}body .unified-main #dns-probe-result{overflow:auto}body .unified-main #dns-probe-result a,body .unified-main #dns-probe-result a:visited{color:#b8d5ff}@media(max-width:650px){body .unified-main .dns-settings-form{grid-template-columns:minmax(0,1fr);width:100%}}</style><script>(()=>{const form=document.getElementById("dns-probe-form"),out=document.getElementById("dns-probe-result");form.addEventListener("submit",async event=>{event.preventDefault();const button=form.querySelector(":scope > button");if(button.disabled)return;button.disabled=true;out.textContent="Проверяем DNS…";try{const response=await fetch("/api/dns/probe?"+new URLSearchParams(new FormData(form)),{cache:"no-store"});const data=await response.json();if(!response.ok)throw new Error(data.message||"Ошибка проверки DNS");out.replaceChildren();const table=document.createElement("table"),head=table.createTHead().insertRow();for(const title of ["DNS","Путь","Время, мс","Ответ","Записи / TTL, сек."]){const th=document.createElement("th");th.textContent=title;head.append(th);}const body=table.createTBody();for(const item of data.results){const row=body.insertRow();let col=0;for(const value of [item.server,item.via,item.ms,item.error||item.status,(item.records||[]).map(r=>r.type+" "+r.value+" / "+r.ttl).join("\\n")||"—"]){const td=row.insertCell();if(col===1&&item.via_url){const link=document.createElement("a");link.href=item.via_url;if(form.closest("#quick-dns")){link.target="_blank";link.rel="noopener";}link.textContent=value;td.append(link);}else td.textContent=value;col++;td.style.whiteSpace="pre-wrap";}}out.append(table);}catch(error){out.textContent=error.message;}finally{button.disabled=false;}});})();</script>')
     )

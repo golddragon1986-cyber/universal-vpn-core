@@ -587,6 +587,16 @@ def render_list(settings, items, label, pairs=None, *, db=None):
             + "".join(sections) + '</table>' + actions + '</div>')
 
 
+def render_rules_table(rows, fallback, fallback_order, add_action, *, body_id=""):
+    body = f'<tbody id="{escape(body_id, quote=True)}">' if body_id else '<tbody>'
+    return ('<div id="scenario-rule-results" class="panel">'
+            + f'<div class="scenario-toolbar"><h2>{text("Правила")}</h2>{add_action}</div>'
+            + text('<table><thead><tr><th>Порядок</th><th>Правило</th><th>Записей</th><th>Маршрут</th><th>Состояние</th><th>Действия</th></tr></thead>')
+            + body + "".join(rows) + '</tbody><tfoot>'
+            + f'<tr><td>{fallback_order}</td><td colspan="2">{text("Маршрут по умолчанию")}</td><td colspan="3">{fallback}</td></tr>'
+            + '</tfoot></table></div>')
+
+
 def render_rules(key, settings, items, sources, label, fallback):
     from service_routes_panel import render_condition_summary, service_edit_url, service_rule_count
 
@@ -615,12 +625,8 @@ def render_rules(key, settings, items, sources, label, fallback):
                     f'<td><a class="rule-name-link" href="{escape(url)}">{escape(row["name"])}</a>{summary}</td>'
                     f'<td>{count}</td><td>{escape(label(row.get("target", "SELECTOR")))}</td><td>{toggle}</td><td>{delete}</td></tr>')
     url = escape("/?" + urlencode({"tab": "services", "owner_scenario": key}) + "#service-editor")
-    return ('<div id="scenario-rule-results" class="panel">'
-            + f'<div class="scenario-toolbar"><h2>{text("Правила")}</h2><a class="action-button" href="{url}">{text("Создать правило")}</a></div>'
-            + text('<table><thead><tr><th>Порядок</th><th>Правило</th><th>Записей</th><th>Маршрут</th><th>Состояние</th><th>Действия</th></tr></thead><tbody>')
-            + "".join(rows)
-            + f'<tr><td>{len(rows)+1}</td><td colspan="2">{text("Маршрут по умолчанию")}</td><td colspan="3">{fallback}</td></tr>'
-            + '</tbody></table></div>')
+    add_action = f'<a class="action-button" href="{url}">{text("Создать правило")}</a>'
+    return render_rules_table(rows, fallback, len(rows) + 1, add_action)
 
 
 def render_sources(key, settings, items, sources, label):
@@ -720,7 +726,7 @@ def scenario_header(settings, key):
                f'<button type="submit">{text("Сохранить")}</button></div>')
     content = '<div class="scenario-toolbar scenario-name-toolbar">' + name + actions + '</div>'
     return (
-        '<form method="post" id="scenario-settings-form" class="panel">'
+        '<form method="post" id="scenario-settings-form" class="panel scenario-settings-panel">'
         + field("action", action) + field("scenario", key) + content
         + '<p id="scenario-save-message" role="alert" hidden></p></form>' + delete_form
     )

@@ -626,10 +626,11 @@ def execute_template(template, inputs, queue, probe, get_channels=None, *, requi
         return {'success': switch(**inputs, queue=queue)}
     if template == 'active_scenario':
         from configuration_draft import applied
+        from provider_priority import primary_scenario
         from routing_panel import read_settings
 
         with applied():
-            return {'scenario': read_settings().get('quick_scenario') or 'custom'}
+            return {'scenario': primary_scenario(read_settings())}
     if template == 'check':
         from configuration_draft import applied
         from connection_template import run_group
@@ -682,17 +683,21 @@ SCHEDULER = Scheduler()
 
 def render(channels):
     from configuration_draft import applied
+    from provider_priority import scenario_id as profile_scenario_id
     from proxy_manager import read
     from routing_panel import available_main_routes, global_info, main_route_choices, read_settings
     from scenario_panel import list_keys, scenario_name, selection
     from service_routes_panel import read_services
     from ui_i18n import asset
+    from vpn_provider_scenario import scenario_name as provider_name
 
     with applied():
         settings = read_settings()
         scenarios = [(key, scenario_name(settings, key))
                      for key in list_keys(settings, read_services(), *selection(settings))]
         db = read()
+        profile_scenarios = [(profile_scenario_id(node), provider_name(node))
+                             for node in db['nodes'] if node.get('provider_profile')]
         try:
             choices = available_main_routes(global_info())
         except (OSError, ValueError, HTTPException):
@@ -719,7 +724,8 @@ def render(channels):
                        'balance_routes': [(key, label) for key, label in routes if key in selectable_balancers],
                        'connections': [(name, profile_labels.get(name, name)) for name in connection_names],
                        'subscription_groups': sorted(groups, key=lambda item: item[1].casefold()),
-                       'scenarios': scenarios, 'snapshot': SCHEDULER.snapshot()}).replace('<', '\\u003c')
+                       'scenarios': scenarios, 'scenario_conditions': scenarios + profile_scenarios,
+                       'snapshot': SCHEDULER.snapshot()}).replace('<', '\\u003c')
     return (asset(Path(__file__).with_suffix('.html'))
             .replace('<!-- SCHEDULER_SCRIPT -->', Path(__file__).with_suffix('.js').read_text(encoding='utf-8'))
             .replace('<!-- SCHEDULER_DATA -->', data))

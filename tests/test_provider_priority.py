@@ -82,6 +82,41 @@ class ProviderPriorityTests(unittest.TestCase):
         self.assertEqual(fallback, 'MATCH,TRANSIT')
         make_egress.assert_not_called()
 
+    def test_selected_profile_suspends_saved_native_fallback_and_fake_ip_override(self):
+        source = (PANEL / 'default-config.yaml').read_text(encoding='utf-8')
+        ordinary = {**SETTINGS, 'main_proxy': 'LOADBALANCE', 'quick_scenario': 'scenario-1',
+                    'scenario_profiles': {'scenario-1': {'base': 'outside-ru',
+                                                        'fallback': 'REJECT', 'dns': {'fake_ip': True}}}}
+        auto, riga = ({'proxy': {'name': name}, 'provider_profile': {'rules': []}} for name in ('auto', 'riga'))
+        common = {'name': 'shared', 'domains': ['shared.example']}
+        owned = {'name': 'ordinary', 'quick_scenario': 'scenario-1', 'domains': ['ordinary.example']}
+        shared = [common, owned]
+        db = {'nodes': [auto, riga]}
+
+        with (patch('proxy_manager.read', return_value=db),
+              patch.object(provider_priority, 'priority_rules', side_effect=lambda node, route:
+                           ([f'DOMAIN,{node["proxy"]["name"]}.profile,REJECT'], [], f'MATCH,{route}'))):
+            native = quick_scenarios.compose(source, ordinary)
+            self.assertIn('DOMAIN-SUFFIX,ru,TRANSIT', native)
+            self.assertIn('MATCH,REJECT', native)
+            self.assertIn('MATCH,fake-ip', native)
+            self.assertEqual(quick_scenarios.service_rows(shared, {**ordinary, 'outside_ru_geodata': True}), shared)
+            compiled = native
+            for name in ('auto', 'riga'):
+                settings = {**ordinary, 'main_proxy': 'CHANNEL-' + name, 'outside_ru_geodata': True}
+                compiled = quick_scenarios.compose(compiled, settings)
+                self.assertEqual(quick_scenarios.service_rows(shared, settings), [common])
+                self.assertEqual(quick_scenarios.service_rows(shared, settings, scenario='scenario-1'), shared)
+                self.assertEqual(settings['quick_scenario'], 'scenario-1')
+                self.assertIn(f'DOMAIN,{name}.profile,REJECT', compiled)
+                self.assertNotIn(quick_scenarios.RULES[0], compiled)
+                self.assertNotIn(quick_scenarios.DNS[0], compiled)
+                self.assertNotIn('DOMAIN-SUFFIX,ru,TRANSIT', compiled)
+                self.assertNotIn('MATCH,REJECT', compiled)
+                self.assertIn('RULE-SET,RU-BLOCKED,SELECTOR', compiled)
+            self.assertNotIn('DOMAIN,auto.profile', compiled)
+            self.assertEqual(quick_scenarios.compose(compiled, ordinary), native)
+
     def test_shared_direct_network_is_a_lower_priority_core_match_while_active(self):
         rows = [{'name': 'Ordinary direct', 'target': 'DIRECT', 'networks': ['9.20.0.0/24']}]
         with tempfile.TemporaryDirectory() as folder, \

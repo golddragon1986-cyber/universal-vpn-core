@@ -13,11 +13,13 @@ RETURN_URL = "/?tab=vpn&view=subscriptions"
 RETURN_TABS = ("scenarios", "services", "dns")
 
 
-def editor_url(channel, *, return_to_scenarios=False, return_tab=None):
+def editor_url(channel, *, return_to_scenarios=False, return_tab=None, rule_index=None, revision=None):
     params = {"tab": "vpn", "profile_scenario": channel, "scenario_embed": 1}
     destination = return_tab or ("scenarios" if return_to_scenarios else None)
     if destination in RETURN_TABS:
         params["return_tab"] = destination
+    if rule_index is not None and revision:
+        params.update(profile_rule=rule_index, profile_revision=revision)
     return "/?" + urlencode(params)
 
 
@@ -53,17 +55,17 @@ def _asset_rows(assets):
     return "".join(rows)
 
 
-def _rule_row(position, match, route, *, enabled=True, fallback=False):
+def _rule_row(position, match, route, *, count="—", enabled=True, fallback=False):
     status = text("Включено" if enabled else "Отключено")
     state = "state-on" if enabled else "state-off"
     group = ' class="profile-rule-fallback"' if fallback else ''
     return (f'<tr{group}><td><div class="rule-order"><span>{position}</span></div></td><td>{match}</td>'
-            f'<td>—</td><td>{escape(route)}</td><td>—</td>'
-            f'<td><span class="profile-rule-status {state}">{status}</span></td><td></td></tr>')
+            f'<td>{count}</td><td>{escape(route)}</td><td>—</td>'
+            f'<td><span class="state-toggle {state}">{status}</span></td><td></td></tr>')
 
 
 def primary_rules_table(channel, state, *, native_count, searching=False, applied=True, active_name=None, leaving=False):
-    from service_routes_panel import render_condition_summary
+    from service_routes_panel import render_condition_summary, service_rule_count
 
     url = escape(editor_url(channel, return_tab="services"), quote=True)
     link = (f'<a class="action-button" href="{url}" data-scenario-editor aria-haspopup="dialog">'
@@ -74,7 +76,7 @@ def primary_rules_table(channel, state, *, native_count, searching=False, applie
         status = f'<p class="profile-rule-leaving"><strong>{title}</strong> · {name} {link}</p>'
         return status, '', '', 0
 
-    description = text("Правила профиля идут после правил клиентов и перед правилами основной конфигурации.")
+    description = text("Правила выбранного профиля действуют после правил клиентов. Общие правила проверяются после правил профиля.")
     status = f'<p class="hint">{description}</p>'
     if not applied:
         status += f'<p class="hint">{text("Правила профиля из черновика вступят в силу после применения.")}</p>'
@@ -93,8 +95,12 @@ def primary_rules_table(channel, state, *, native_count, searching=False, applie
     for position, rule in enumerate(rules, 1):
         match = (render_condition_summary(rule.get("conditions"))
                  or f'<code>{escape(rule["match"])}</code>')
+        rule_url = escape(editor_url(channel, return_tab="services", rule_index=position - 1,
+                                     revision=state.get("revision")), quote=True)
+        match = f'<a class="rule-name-link" href="{rule_url}" data-scenario-editor aria-haspopup="dialog">{match}</a>'
         route = targets.get(rule["target"], rule["target"])
-        rows.append(_rule_row(position, match, route, enabled=rule["enabled"]))
+        count = service_rule_count(rule) if rule.get("conditions") else "—"
+        rows.append(_rule_row(position, match, route, count=count, enabled=rule["enabled"]))
     fallback = state["fallback"]
     match = '<strong>' + text("Маршрут профиля, если правила не совпали") + '</strong>'
     last_row = _rule_row(len(rules) + native_count + 1, match, targets.get(fallback, fallback), fallback=True)
@@ -102,6 +108,9 @@ def primary_rules_table(channel, state, *, native_count, searching=False, applie
 
 
 def render(channel, state, *, return_to_scenarios=False, return_tab=None):
+    from dns_table_ui import servers_table, table_styles
+    from scenario_panel import render_rules_table
+
     title = text("Сценарий профиля подписки")
     head = ('<!doctype html><html lang="ru"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -114,29 +123,30 @@ def render(channel, state, *, return_to_scenarios=False, return_tab=None):
                 f'<h2>{escape(title)}</h2>{back}</div><p role="alert">{text("Профиль подписки не найден.")}</p>'
                 '</section></body></html>')
 
+    reset_attributes = '' if state["custom"] else ' disabled'
     heading = (
-        f'<section class="panel"><div class="scenario-toolbar"><h2>{escape(title)}</h2>{back}</div>'
-        f'<label for="provider-scenario-name">{text("Название сценария")}</label>'
-        f'<input id="provider-scenario-name" name="name" value="{escape(state["name"], quote=True)}"'
-        ' maxlength="100" required></section>'
+        '<section class="panel scenario-settings-panel"><div class="scenario-toolbar scenario-name-toolbar">'
+        f'<input id="provider-scenario-name" name="name" aria-label="{text("Название сценария")}"'
+        f' value="{escape(state["name"], quote=True)}" maxlength="100" required>'
+        '<div class="scenario-actions">'
+        f'<button type="button" data-provider-reset{reset_attributes}>{text("Вернуть правила провайдера")}</button>'
+        + back + '<button type="submit">' + text("Сохранить") + '</button></div></div>'
+        '<p role="status" data-provider-status></p></section>'
     )
     targets = [{**row, "label": target_label(row["id"], row["label"])} for row in state["targets"]]
-    rules = text(
-        '<section class="panel"><div class="scenario-toolbar"><h2>Правила</h2>'
-        '<button type="button" data-provider-add-rule>Создать правило</button></div>'
-        '<table class="provider-rules-table"><thead><tr><th>Порядок</th><th>Правило</th>'
-        '<th>Маршрут</th><th>Состояние</th><th>Действия</th></tr></thead><tbody data-provider-rules></tbody></table>'
-        '<label for="provider-scenario-fallback">Маршрут по умолчанию</label>'
-        '<select id="provider-scenario-fallback" name="fallback" required>'
-    ) + _route_options(targets, state["fallback"]) + '</select></section>'
+    fallback = (f'<select id="provider-scenario-fallback" class="route-select" name="fallback"'
+                f' aria-label="{text("Маршрут по умолчанию")}" required>'
+                + _route_options(targets, state["fallback"]) + '</select>')
+    add_rule = f'<button type="button" data-provider-add-rule aria-haspopup="dialog">{text("Создать правило")}</button>'
+    rules = render_rules_table([], fallback, len(state["rules"]) + 1, add_rule, body_id="provider-rule-rows")
     dns = (
         text('<section class="panel"><div class="scenario-toolbar"><h2>DNS-серверы</h2><div class="scenario-actions">'
              '<label><input type="checkbox" name="ipv6"')
         + (' checked' if state["ipv6"] else '')
-        + text('> IPv6</label><button type="button" data-provider-add-dns>Добавить DNS</button></div></div>'
-               '<table class="provider-dns-table"><thead><tr><th>Порядок</th><th>Условие DNS</th><th>Адрес</th>'
-               '<th>Состояние</th><th>Действия</th></tr></thead><tbody data-provider-dns></tbody></table>'
-               '<p class="hint">Пустое условие использует DNS-сервер по умолчанию.</p></section>')
+        + text('> IPv6</label></div></div><p class="hint">Пустое условие использует DNS-сервер по умолчанию.</p>')
+        + servers_table(body_id="provider-dns-rows")
+        + text('<button type="button" data-provider-add-dns>Добавить DNS</button></section>')
+        + table_styles()
     )
     if state["geodata"]:
         geo_contents = (text('<table class="provider-geodata-table"><thead><tr><th>Источник</th><th>Размер</th>'
@@ -145,11 +155,6 @@ def render(channel, state, *, return_to_scenarios=False, return_tab=None):
     else:
         geo_contents = f'<p class="hint">{text("Профиль не использует GeoDAT.")}</p>'
     geodata = f'<section class="panel"><div class="scenario-toolbar"><h2>GeoDAT</h2></div>{geo_contents}</section>'
-    reset_attributes = '' if state["custom"] else ' disabled'
-    footer = (text('<section class="panel provider-scenario-footer"><p role="status" data-provider-status></p>'
-                   '<div class="scenario-actions"><button type="button" data-provider-reset')
-              + reset_attributes + text('>Вернуть правила провайдера</button>'
-                                        '<button type="submit">Сохранить</button></div></section>'))
     rule_dialog = (
         text('<dialog id="provider-rule-dialog" class="rule-editor-dialog" aria-labelledby="provider-rule-title">'
              '<form id="provider-rule-form"><h2 id="provider-rule-title">Редактировать правило</h2>'
@@ -167,6 +172,6 @@ def render(channel, state, *, return_to_scenarios=False, return_tab=None):
     ))
     return (
         head + f'<form id="provider-scenario-form" method="post" action="/api/actions/queue" data-provider-channel="{escape(channel, quote=True)}">'
-        + heading + geodata + rules + dns + footer + '</form>' + rule_dialog
+        + heading + geodata + rules + dns + '</form>' + rule_dialog
         + f'<script type="application/json" id="provider-scenario-data">{payload}</script><script>{script}</script></body></html>'
     )

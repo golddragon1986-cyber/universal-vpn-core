@@ -67,18 +67,19 @@ def require_route_capacity(planned):
 def dns_report(router, settings, items):
     from configuration_draft import state_path
     from dns_panel import real_ip_default, tunnel_mode
-    from quick_scenarios import OUTSIDE_RU_TRANSIT_SUFFIXES, VPN_EXCEPTIONS, scenario_kind, service_rows
+    from quick_scenarios import OUTSIDE_RU_TRANSIT_SUFFIXES, VPN_EXCEPTIONS, runtime_scenario, scenario_kind, service_rows
     from routing_panel import resolve_target
     from service_network_policy import dns_answer
     from service_routes_panel import service_domains_for_listing
 
-    scenario = scenario_kind(settings)
+    selected = runtime_scenario(settings)
+    scenario = scenario_kind(settings, selected) if selected is not None else None
     records = set()
     pattern_count = 0
     fake = not tunnel_mode()
     real_default = real_ip_default()
     if fake and scenario not in VPN_EXCEPTIONS | {"all"}:
-        for item in service_rows(items if settings["services_enabled"] else []):
+        for item in service_rows(items, settings) if settings["services_enabled"] else []:
             if not item.get("enabled", True) or item.get("port_matches") or item["target"] == "PASS":
                 continue
             if dns_answer(item, resolve_target(item["target"]), real_ip_default=real_default) != "fake-ip":
@@ -105,7 +106,7 @@ def dns_report(router, settings, items):
     direct_sets = []
     if scenario in VPN_EXCEPTIONS:
         if scenario == "whitelist" or settings.get("outside_ru_geodata"):
-            direct_sets = [row["name"] for row in service_rows(items) if
+            direct_sets = [row["name"] for row in service_rows(items, settings) if
                            settings["services_enabled"] and row.get("enabled", True) and not row.get("port_matches")
                            and row["target"] in {"DIRECT", "TRANSIT"}]
         else:
@@ -113,7 +114,7 @@ def dns_report(router, settings, items):
     return dict(mode="fake-ip" if fake else "real-ip",
                 fake_entries=None if scenario in VPN_EXCEPTIONS else len(records),
                 patterns=pattern_count, real_suffixes=[], direct_sets=direct_sets,
-                vpn_server_dns=settings.get("whitelist_node_dns", {}).get("servers", []),
+                vpn_server_dns=settings.get("whitelist_node_dns", {}).get("servers", []) if scenario == "whitelist" else [],
                 router_cache=dns_cache)
 
 

@@ -102,14 +102,16 @@ dns_policies = []
 
 from quick_scenarios import SCENARIO_SERVICE_START, scenario_owner, service_rows
 from provider_priority import active_profile
+from routing_panel import read_settings, resolve_target
 from service_network_policy import dns_answer
 from service_port_rules import port_rules, qualified_rules
 from service_rule_conditions import available, capture_conditions, route_expression
 from dns_panel import real_ip_default
 use_real_ip_by_default = real_ip_default()
-provider_selected = bool(active_profile())
-active_services = service_rows(services)
-native_capture = capture_conditions(items=active_services)
+settings = read_settings()
+provider_selected = bool(active_profile(settings, manager_db))
+active_services = service_rows(services, settings, db=manager_db)
+native_capture = capture_conditions(settings, active_services)
 scenario_started = False
 for service_index, service in enumerate(active_services):
     if not isinstance(service, dict):
@@ -149,7 +151,6 @@ for service_index, service in enumerate(active_services):
     if not (domains or exact_domains or keyword_domains or regex_domains or networks or geo_sets or transport_rules):
         raise SystemExit("ERROR: service has no valid rules: " + name)
 
-    from routing_panel import resolve_target
     policy_target = resolve_target(actual_target)
     answer = dns_answer(service, policy_target, real_ip_default=use_real_ip_by_default)
     dns_only = not (provider_selected or native_capture or owned) and actual_target == "DIRECT" and answer == "real-ip"

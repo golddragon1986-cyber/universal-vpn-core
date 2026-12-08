@@ -47,6 +47,10 @@ class ProviderScenarioUiTests(unittest.TestCase):
         self.assertIn('value="Example &lt;profile&gt; &amp; &quot;name&quot;"', page)
         self.assertIn('<option value="DIRECT" selected>DIRECT</option>', page)
         self.assertIn('data-provider-condition-editor', page)
+        self.assertIn('<thead><tr><th>Order</th><th>Rule</th><th>Entries</th><th>Route</th>', page)
+        self.assertIn('<tbody id="provider-rule-rows"></tbody><tfoot>', page)
+        self.assertIn('<table class="dns-servers-table">', page)
+        self.assertIn('id="provider-dns-rows"', page)
         self.assertNotIn('id="provider-rule-match"', page)
         self.assertIn('name="ipv6" checked', page)
         self.assertIn('<td>&lt;geo&gt;</td>', page)
@@ -63,6 +67,7 @@ class ProviderScenarioUiTests(unittest.TestCase):
     def test_primary_profile_rules_keep_native_rules_and_last_fallback(self):
         profile = {
             "name": "Subscription <auto>",
+            "revision": "current",
             "targets": [{"id": POOL, "label": "planvpn - Auto"}, {"id": "DIRECT", "label": "DIRECT"}],
             "rules": [
                 {"conditions": {"kind": "GEOSITE", "value": "github", "no_resolve": False},
@@ -99,8 +104,10 @@ class ProviderScenarioUiTests(unittest.TestCase):
         self.assertIn('data-scenario-editor aria-haspopup="dialog"', page)
         self.assertIn('profile_scenario=auto%22channel', page)
         self.assertIn('return_tab=services', page)
-        self.assertIn('<code>NEW-KIND,&lt;tag&gt;</code></td><td>—</td><td>DIRECT (TRANSIT)</td>', page)
-        self.assertIn('profile-rule-status state-off">Отключено', page)
+        self.assertIn('profile_rule=1&amp;profile_revision=current', page)
+        self.assertIn('<code>NEW-KIND,&lt;tag&gt;</code></a></td><td>—</td><td>DIRECT (TRANSIT)</td>', page)
+        self.assertIn('state-toggle state-off">Отключено', page)
+        self.assertIn('Общие правила</th>', page)
         self.assertNotIn('id="provider-scenario-form"', page)
         table = page.split('<table class="configured-services">', 1)[1].split('</table>', 1)[0]
         self.assertEqual(re.findall(r'<div class="rule-order"><span>(\d+)</span>', table), ['1', '2', '3', '4', '5'])
@@ -115,7 +122,7 @@ class ProviderScenarioUiTests(unittest.TestCase):
         self.assertIn('id="configured-native-rules" data-order-offset="0"', leaving)
         self.assertNotIn('class="profile-rule-fallback"', leaving)
         found_table = found.split('<table class="configured-services">', 1)[1].split('</table>', 1)[0]
-        self.assertIn('Найти в основных правилах', found)
+        self.assertIn('Найти в общих правилах', found)
         self.assertEqual(re.findall(r'<div class="rule-order"><span>(\d+)</span>', found_table), ['3'])
         self.assertNotIn("github", found_table)
         self.assertNotIn('class="profile-rule-fallback"', found_table)
