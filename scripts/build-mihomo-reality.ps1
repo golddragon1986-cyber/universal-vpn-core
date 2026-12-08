@@ -27,19 +27,23 @@ try {
     if ($commit -ne '0455d0d28c4526937380505153e65a843d8612e8') {
         throw "Unexpected Mihomo source commit: $commit"
     }
-    $patch = Join-Path $root 'patches\mihomo-reality-client-version.patch'
-    git apply --check $patch
-    if ($LASTEXITCODE -ne 0) { throw 'REALITY patch cannot be applied' }
-    git apply $patch
-    if ($LASTEXITCODE -ne 0) { throw 'REALITY patch failed' }
+    foreach ($patchName in @('mihomo-reality-client-version.patch', 'mihomo-bittorrent.patch')) {
+        $patch = Join-Path $root "patches\$patchName"
+        git apply --check $patch
+        if ($LASTEXITCODE -ne 0) { throw "Cannot apply $patchName" }
+        git apply $patch
+        if ($LASTEXITCODE -ne 0) { throw "Failed to apply $patchName" }
+    }
 
     $env:GOMODCACHE = Join-Path $work 'gomodcache'
     $env:GOPATH = Join-Path $work 'gopath'
     & (Join-Path $work 'go\bin\go.exe') test ./adapter/outbound -run TestRealityClientVersion -count=1
     if ($LASTEXITCODE -ne 0) { throw 'REALITY patch test failed' }
+    & (Join-Path $work 'go\bin\go.exe') test ./component/sniffer ./rules/... ./tunnel -run 'BitTorrent|Protocol' -count=1
+    if ($LASTEXITCODE -ne 0) { throw 'BitTorrent patch tests failed' }
     $env:GOOS = 'linux'
     $env:CGO_ENABLED = '0'
-    $flags = '-X github.com/metacubex/mihomo/constant.Version=v1.19.34 -X github.com/metacubex/mihomo/constant.BuildTime=uvpnc-reality-version -w -s'
+    $flags = '-X github.com/metacubex/mihomo/constant.Version=v1.19.34 -X github.com/metacubex/mihomo/constant.BuildTime=uvpnc-reality-version+uvpnc-bittorrent -w -s'
     foreach ($arch in @('armv7','arm64')) {
         $env:GOARCH = if ($arch -eq 'armv7') { 'arm' } else { 'arm64' }
         $env:GOARM = if ($arch -eq 'armv7') { '7' } else { '' }

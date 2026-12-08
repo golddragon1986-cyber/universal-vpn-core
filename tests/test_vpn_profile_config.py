@@ -120,6 +120,16 @@ class VpnProfileConfigTests(unittest.TestCase):
         ])
         self.assertEqual(model['dns']['nameserver-policy']['geosite:category-ru'], ['192.0.2.53:5353'])
         self.assertEqual(model['omitted_rules'], ['bittorrent'])
+        self.assertEqual(model['bittorrent_positions'], [1])
+
+    def test_bittorrent_in_another_inbound_or_after_catchall_is_out_of_scope(self):
+        source = profile()
+        rule = {'type': 'field', 'protocol': ['bittorrent'], 'outboundTag': 'direct'}
+        source['routing']['rules'].insert(0, {**rule, 'inboundTag': ['http-in']})
+        source['routing']['rules'].append(rule)
+        model = compile_profile(source)
+        self.assertEqual(model['omitted_rules'], [])
+        self.assertNotIn('bittorrent_positions', model)
 
     def test_routing_scope_excludes_conditions_only_used_by_unbound_inbound(self):
         source = profile()

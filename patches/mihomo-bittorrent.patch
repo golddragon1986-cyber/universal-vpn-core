@@ -1,0 +1,341 @@
+diff --git a/component/sniffer/bittorrent.go b/component/sniffer/bittorrent.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..b107ed8030dce9bb922826491506c54c6183cd23
+--- /dev/null
++++ b/component/sniffer/bittorrent.go
+@@ -0,0 +1,41 @@
++package sniffer
++
++import (
++	"time"
++
++	N "github.com/metacubex/mihomo/common/net"
++	C "github.com/metacubex/mihomo/constant"
++)
++
++const (
++	bitTorrentPrefix        = "\x13BitTorrent protocol"
++	bitTorrentHandshakeSize = len(bitTorrentPrefix) + 8 + 20 + 20
++	bitTorrentSniffTimeout  = 200 * time.Millisecond
++)
++
++// SniffBitTorrent classifies a cleartext TCP peer handshake without modifying the destination.
++func (sd *Dispatcher) SniffBitTorrent(conn *N.BufferedConn, metadata *C.Metadata) {
++	if sd == nil || !sd.bitTorrent || metadata.NetWork != C.TCP || metadata.SniffHost != "" || sd.skipAddress(metadata) {
++		return
++	}
++	// If host sniffing already tried to read and got nothing, do not wait again.
++	if conn.Peeked() && conn.Buffered() == 0 {
++		return
++	}
++	if err := conn.SetReadDeadline(time.Now().Add(bitTorrentSniffTimeout)); err != nil {
++		return
++	}
++	defer conn.SetReadDeadline(time.Time{})
++
++	first, err := conn.Peek(1)
++	if err != nil || first[0] != bitTorrentPrefix[0] {
++		return
++	}
++	prefix, err := conn.Peek(len(bitTorrentPrefix))
++	if err != nil || string(prefix) != bitTorrentPrefix {
++		return
++	}
++	if _, err = conn.Peek(bitTorrentHandshakeSize); err == nil {
++		metadata.AppProtocol = C.AppProtocolBitTorrent
++	}
++}
+diff --git a/component/sniffer/bittorrent_test.go b/component/sniffer/bittorrent_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..dbf9510f69379364d457cb9dafe3f715bc5e2b0a
+--- /dev/null
++++ b/component/sniffer/bittorrent_test.go
+@@ -0,0 +1,69 @@
++package sniffer
++
++import (
++	"bytes"
++	"io"
++	"net"
++	"net/netip"
++	"testing"
++
++	N "github.com/metacubex/mihomo/common/net"
++	C "github.com/metacubex/mihomo/constant"
++)
++
++func TestSniffBitTorrent(t *testing.T) {
++	handshake := make([]byte, bitTorrentHandshakeSize)
++	copy(handshake, "\x13BitTorrent protocol")
++	handshake[25] = 0x10 // An extension bit may be set in the reserved bytes.
++	data := append(handshake, 0, 0, 0, 0)
++	broken := bytes.Clone(handshake)
++	broken[1] = 'X'
++	tests := []struct {
++		name    string
++		chunks  [][]byte
++		enabled bool
++		network C.NetWork
++		want    C.AppProtocol
++	}{
++		{"split peer handshake", [][]byte{data[:2], data[2:25], data[25:]}, true, C.TCP, C.AppProtocolBitTorrent},
++		{"ordinary TCP", [][]byte{[]byte("GET / HTTP/1.1\r\n")}, true, C.TCP, ""},
++		{"same length byte but different protocol", [][]byte{broken}, true, C.TCP, ""},
++		{"truncated handshake", [][]byte{handshake[:len(handshake)-1]}, true, C.TCP, ""},
++		{"disabled", [][]byte{data}, false, C.TCP, ""},
++		{"UDP excluded", [][]byte{data}, true, C.UDP, ""},
++	}
++	for _, test := range tests {
++		t.Run(test.name, func(t *testing.T) {
++			sd, err := NewDispatcher(&Config{BitTorrent: test.enabled})
++			if err != nil {
++				t.Fatal(err)
++			}
++			raw, peer := net.Pipe()
++			defer raw.Close()
++			go func() {
++				defer peer.Close()
++				for _, chunk := range test.chunks {
++					if _, err := peer.Write(chunk); err != nil {
++						return
++					}
++				}
++			}()
++			conn := N.NewBufferedConn(raw)
++			metadata := C.Metadata{NetWork: test.network, Host: "peer.example", DstPort: 49152,
++				DstIP: netip.MustParseAddr("192.0.2.1"), DNSMode: C.DNSMapping}
++			wantMetadata := metadata
++			wantMetadata.AppProtocol = test.want
++			sd.SniffBitTorrent(conn, &metadata)
++			if metadata.AppProtocol != test.want || metadata.Host != wantMetadata.Host ||
++				metadata.DstIP != wantMetadata.DstIP || metadata.DstPort != wantMetadata.DstPort ||
++				metadata.DNSMode != wantMetadata.DNSMode || metadata.SniffHost != "" {
++				t.Fatalf("metadata = %+v, want %+v", metadata, wantMetadata)
++			}
++			want := bytes.Join(test.chunks, nil)
++			actual := make([]byte, len(want))
++			if _, err := io.ReadFull(conn, actual); err != nil || !bytes.Equal(actual, want) {
++				t.Fatalf("peek did not preserve payload: %v", err)
++			}
++		})
++	}
++}
+diff --git a/component/sniffer/dispatcher.go b/component/sniffer/dispatcher.go
+index 3f5180ea528e9d1594ef5f259d22f20e963df386..c75d1ffe3a2d61ae8b8408f95442e3098a7e1bf4 100644
+--- a/component/sniffer/dispatcher.go
++++ b/component/sniffer/dispatcher.go
+@@ -28,6 +28,7 @@ const maxSniffBufferSize = 64 * 1024
+ 
+ type Dispatcher struct {
+ 	enable          bool
++	bitTorrent      bool
+ 	sniffers        []configuredSniffer
+ 	forceDomain     []C.DomainMatcher
+ 	skipSrcAddress  []C.IpMatcher
+@@ -50,17 +51,24 @@ func (s configuredSniffer) supportsNetwork(network C.NetWork) bool {
+ 	return supported == network || supported == C.ALLNet
+ }
+ 
+-func (sd *Dispatcher) shouldOverride(metadata *C.Metadata) bool {
++func (sd *Dispatcher) skipAddress(metadata *C.Metadata) bool {
+ 	for _, matcher := range sd.skipDstAddress {
+ 		if matcher.MatchIp(metadata.DstIP) {
+-			return false
++			return true
+ 		}
+ 	}
+ 	for _, matcher := range sd.skipSrcAddress {
+ 		if matcher.MatchIp(metadata.SrcIP) {
+-			return false
++			return true
+ 		}
+ 	}
++	return false
++}
++
++func (sd *Dispatcher) shouldOverride(metadata *C.Metadata) bool {
++	if sd.skipAddress(metadata) {
++		return false
++	}
+ 	if metadata.Host == "" && sd.parsePureIp {
+ 		return true
+ 	}
+@@ -310,6 +318,7 @@ func (sd *Dispatcher) cacheSniffFailed(metadata *C.Metadata) {
+ 
+ type Config struct {
+ 	Enable          bool
++	BitTorrent      bool
+ 	Sniffers        map[sniffer.Type]SnifferConfig
+ 	ForceDomain     []C.DomainMatcher
+ 	SkipSrcAddress  []C.IpMatcher
+@@ -322,6 +331,7 @@ type Config struct {
+ func NewDispatcher(snifferConfig *Config) (*Dispatcher, error) {
+ 	dispatcher := Dispatcher{
+ 		enable:          snifferConfig.Enable,
++		bitTorrent:      snifferConfig.BitTorrent,
+ 		forceDomain:     snifferConfig.ForceDomain,
+ 		skipSrcAddress:  snifferConfig.SkipSrcAddress,
+ 		skipDstAddress:  snifferConfig.SkipDstAddress,
+diff --git a/config/config.go b/config/config.go
+index cc8c1016703c21f502cfb4151f5f0131bbb3be81..324e0a1227d9cbef5361c65eeb18d50485e12af6 100644
+--- a/config/config.go
++++ b/config/config.go
+@@ -374,6 +374,7 @@ type RawGeoXUrl struct {
+ 
+ type RawSniffer struct {
+ 	Enable          bool     `yaml:"enable" json:"enable"`
++	BitTorrent      bool     `yaml:"bittorrent" json:"bittorrent"`
+ 	OverrideDest    bool     `yaml:"override-destination" json:"override-destination"`
+ 	Sniffing        []string `yaml:"sniffing" json:"sniffing"`
+ 	ForceDomain     []string `yaml:"force-domain" json:"force-domain"`
+@@ -1774,6 +1775,7 @@ func parseTuicServer(rawTuic RawTuicServer, general *General) error {
+ func parseSniffer(snifferRaw RawSniffer, ruleProviders map[string]P.RuleProvider) (*sniffer.Config, error) {
+ 	snifferConfig := &sniffer.Config{
+ 		Enable:          snifferRaw.Enable,
++		BitTorrent:      snifferRaw.BitTorrent,
+ 		ForceDnsMapping: snifferRaw.ForceDnsMapping,
+ 		ParsePureIp:     snifferRaw.ParsePureIp,
+ 	}
+diff --git a/constant/metadata.go b/constant/metadata.go
+index 76d1e0e5c598311dca962e67db9d28e2425e0b43..34c6688dba4617190b2f4f4b912f6e93ece0b483 100644
+--- a/constant/metadata.go
++++ b/constant/metadata.go
+@@ -187,6 +187,10 @@ func (t Type) MarshalJSON() ([]byte, error) {
+ }
+ 
+ // Metadata is used to store connection address
++type AppProtocol string
++
++const AppProtocolBitTorrent AppProtocol = "bittorrent"
++
+ type Metadata struct {
+ 	NetWork      NetWork    `json:"network"`
+ 	Type         Type       `json:"type"`
+@@ -217,6 +221,8 @@ type Metadata struct {
+ 	RawDstAddr net.Addr `json:"-"`
+ 	// Only domain rule
+ 	SniffHost string `json:"sniffHost"`
++
++	AppProtocol AppProtocol `json:"appProtocol,omitempty"`
+ }
+ 
+ func (m *Metadata) RemoteAddress() string {
+diff --git a/constant/rule.go b/constant/rule.go
+index 05ea8ebd32f444ca49f94f7e794aedc93e114bfd..3b3be6529e22d408a5f49d03d8778abe4514a1ed 100644
+--- a/constant/rule.go
++++ b/constant/rule.go
+@@ -40,6 +40,7 @@ const (
+ 	AND
+ 	OR
+ 	NOT
++	Protocol
+ )
+ 
+ type RuleType int
+@@ -106,6 +107,8 @@ func (rt RuleType) String() string {
+ 		return "RuleSet"
+ 	case Network:
+ 		return "Network"
++	case Protocol:
++		return "Protocol"
+ 	case DSCP:
+ 		return "DSCP"
+ 	case Uid:
+diff --git a/rules/common/protocol.go b/rules/common/protocol.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..4a2c48718baf7cedabfeee3714ed73f288150576
+--- /dev/null
++++ b/rules/common/protocol.go
+@@ -0,0 +1,32 @@
++package common
++
++import (
++	"fmt"
++	"strings"
++
++	C "github.com/metacubex/mihomo/constant"
++)
++
++type Protocol struct {
++	Base
++	protocol C.AppProtocol
++	adapter  string
++}
++
++func NewProtocol(payload, adapter string) (*Protocol, error) {
++	protocol := C.AppProtocol(strings.ToLower(payload))
++	if protocol != C.AppProtocolBitTorrent {
++		return nil, fmt.Errorf("unsupported application protocol: %s", payload)
++	}
++	return &Protocol{protocol: protocol, adapter: adapter}, nil
++}
++
++func (p *Protocol) RuleType() C.RuleType { return C.Protocol }
++
++func (p *Protocol) Match(metadata *C.Metadata, _ C.RuleMatchHelper) (bool, string) {
++	return metadata.AppProtocol == p.protocol, p.adapter
++}
++
++func (p *Protocol) Adapter() string { return p.adapter }
++
++func (p *Protocol) Payload() string { return string(p.protocol) }
+diff --git a/rules/parser.go b/rules/parser.go
+index 474d01ef42a6870fcc349e4bf8f8b5836406e1d4..33c2f9a204b8596707d442ecf5d375b19fc0b87a 100644
+--- a/rules/parser.go
++++ b/rules/parser.go
+@@ -69,6 +69,8 @@ func ParseRule(tp, payload, target string, params []string, subRules map[string]
+ 		parsed, parseErr = RC.NewProcess(payload, target, C.ProcessPathWildcard)
+ 	case "NETWORK":
+ 		parsed, parseErr = RC.NewNetworkType(payload, target)
++	case "PROTOCOL":
++		parsed, parseErr = RC.NewProtocol(payload, target)
+ 	case "UID":
+ 		parsed, parseErr = RC.NewUid(payload, target)
+ 	case "IN-TYPE":
+diff --git a/rules/protocol_test.go b/rules/protocol_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..c6f1a03a4e166376e25aeeaebffafc00c5fc27b2
+--- /dev/null
++++ b/rules/protocol_test.go
+@@ -0,0 +1,29 @@
++package rules
++
++import (
++	"testing"
++
++	C "github.com/metacubex/mihomo/constant"
++	RC "github.com/metacubex/mihomo/rules/common"
++)
++
++func TestBitTorrentProtocolRule(t *testing.T) {
++	for _, raw := range []string{"PROTOCOL,bittorrent,DIRECT", "AND,((NETWORK,tcp),(PROTOCOL,BITTORRENT)),DIRECT"} {
++		t.Run(raw, func(t *testing.T) {
++			tp, payload, target, params := RC.ParseRulePayload(raw, true)
++			rule, err := ParseRule(tp, payload, target, params, nil)
++			if err != nil {
++				t.Fatal(err)
++			}
++			if matched, adapter := rule.Match(&C.Metadata{NetWork: C.TCP, AppProtocol: C.AppProtocolBitTorrent}, C.RuleMatchHelper{}); !matched || adapter != "DIRECT" {
++				t.Fatalf("recognized BitTorrent match = %v, %q", matched, adapter)
++			}
++			if matched, _ := rule.Match(&C.Metadata{NetWork: C.TCP, Host: "bittorrent"}, C.RuleMatchHelper{}); matched {
++				t.Fatal("hostname alone matched the application protocol")
++			}
++		})
++	}
++	if _, err := ParseRule("PROTOCOL", "unknown", "DIRECT", nil, nil); err == nil {
++		t.Fatal("unsupported application protocol accepted")
++	}
++}
+diff --git a/tunnel/tunnel.go b/tunnel/tunnel.go
+index 86dbc14ae428ba7927dd2dc3ab52d78f0ddb1e87..611bfe02773d032f370146b29ab8f9e17b454b14 100644
+--- a/tunnel/tunnel.go
++++ b/tunnel/tunnel.go
+@@ -539,6 +539,7 @@ func handleTCPConn(connCtx C.ConnContext) {
+ 			metadata.SourceDetail(), metadata.RemoteAddress())
+ 		return
+ 	}
++	snifferDispatcher.SniffBitTorrent(conn, metadata)
+ 
+ 	peekMutex := sync.Mutex{}
+ 	if !conn.Peeked() {

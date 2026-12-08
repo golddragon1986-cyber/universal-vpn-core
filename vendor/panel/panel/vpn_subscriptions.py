@@ -610,7 +610,7 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
         elif route_groups := [group for group in _profile_groups if len(group["tag_keys"]) > 1
                               and group["source"].get("routing")]:
             from vpn_profile_config import compile_profile
-            from vpn_profile_runtime import profile_proxy
+            from vpn_profile_runtime import profile_omitted_rules, profile_proxy
             compiled = []
             for group in route_groups:
                 try:
@@ -620,7 +620,7 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
                     incompatible_profiles.add(group["key"])
                 if model is not None:
                     compiled.append((group, model))
-                    has_bittorrent_rule |= "bittorrent" in model.get("omitted_rules", ())
+                    has_bittorrent_rule |= "bittorrent" in profile_omitted_rules(model)
                 elif name := previous_routes.get(group["key"]):
                     retained.add(name)
                     incompatible_profiles.add(group["key"])

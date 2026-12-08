@@ -8,6 +8,7 @@ from vpn_profile_policy import parse_policy
 
 
 POOL = "PROFILE-POOL"
+BITTORRENT_RULE = "PROTOCOL,bittorrent,DIRECT"
 DOMAIN_TYPES = {
     "full": "DOMAIN", "domain": "DOMAIN-SUFFIX", "keyword": "DOMAIN-KEYWORD",
     "regexp": "DOMAIN-REGEX", "geosite": "GEOSITE",
@@ -94,9 +95,10 @@ def _route_rules(routing, targets, balancer, inbound_tag):
                 raise ValueError("Invalid profile inbound selector")
             if inbound_tags and inbound_tag not in inbound_tags:
                 continue
-            if (rule.get("protocol") == ["bittorrent"] and targets.get(rule.get("outboundTag")) == "DIRECT"
+            if (rule.get("type", "field") == "field" and rule.get("protocol") == ["bittorrent"]
+                    and targets.get(rule.get("outboundTag")) == "DIRECT"
                     and not set(rule) - {"type", "ruleTag", "inboundTag", "protocol", "outboundTag"}):
-                # The stock Mihomo sniffer does not recognize BitTorrent.
+                rules.append(BITTORRENT_RULE)
                 continue
             if rule.get("type", "field") != "field" or set(rule) - {
                 "type", "ruleTag", "domain", "ip", "source", "port", "sourcePort", "network", "inboundTag",
@@ -245,12 +247,16 @@ def compile_profile(profile):
         dns_target = next((targets.get(rule.get("outboundTag")) for rule in routing.get("rules", [])
                            if dns_tag and dns_tag in rule.get("inboundTag", [])), None)
         dns, hosts = _dns_config(dns_source, dns_target)
-        p2p = any(rule.get("protocol") == ["bittorrent"] for rule in routing.get("rules", []))
-        return {
-            "policy": policy, "proxies": proxies, "rules": rules, "dns": dns, "hosts": hosts,
+        bittorrent_positions = [index for index, rule in enumerate(rules) if rule == BITTORRENT_RULE]
+        result = {
+            "policy": policy, "proxies": proxies, "rules": [rule for rule in rules if rule != BITTORRENT_RULE],
+            "dns": dns, "hosts": hosts,
             "sniffer": _sniffer(inbound), "default_target": first_target,
             "fallback_target": targets.get(policy["fallback_tag"], first_target),
-            "omitted_rules": ["bittorrent"] if p2p else [],
+            "omitted_rules": ["bittorrent"] if bittorrent_positions else [],
         }
+        if bittorrent_positions:
+            result["bittorrent_positions"] = bittorrent_positions
+        return result
     except (AttributeError, KeyError, TypeError, OverflowError) as error:
         raise ValueError("Invalid provider profile") from error

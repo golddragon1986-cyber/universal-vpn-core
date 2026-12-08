@@ -4,6 +4,7 @@ import atexit
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from functools import lru_cache
 import hashlib
 import http.client
 import json
@@ -23,6 +24,7 @@ import time
 from urllib.parse import quote, urlencode
 from urllib.request import urlopen
 
+from vpn_profile_config import BITTORRENT_RULE
 from vpn_profile_policy import rank_outbounds
 
 
@@ -184,6 +186,24 @@ def _binary():
     return executable
 
 
+@lru_cache(maxsize=4)
+def _bittorrent_capability(executable, _signature):
+    result = subprocess.run([executable, "-v"], capture_output=True, text=True, timeout=5)
+    return result.returncode == 0 and "uvpnc-bittorrent" in result.stdout + result.stderr
+
+
+def _use_bittorrent(model):
+    if not model.get("bittorrent_positions"):
+        return False
+    try:
+        executable = _binary()
+        info = os.stat(executable)
+        signature = (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size)
+        return _bittorrent_capability(executable, signature)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return False
+
+
 def _pool(model, selection):
     policy = model["policy"]
     fallback = model.get("fallback_target", "REJECT")
@@ -200,15 +220,39 @@ def _pool(model, selection):
     return {"proxies": proxies}
 
 
-def profile_rules(model):
+def profile_rules(model, *, bittorrent=None):
     rules = list(model.get("rules", ()))
+    enabled = _use_bittorrent(model) if bittorrent is None else bittorrent
+    if enabled:
+        for index in model.get("bittorrent_positions", ()):
+            rules.insert(index, BITTORRENT_RULE)
     default = model.get("default_target")
     if default and (not rules or not rules[-1].startswith("MATCH,")):
         rules.append("MATCH," + default)
     return rules
 
 
-def _config(model, proxy, home):
+def profile_omitted_rules(model, *, bittorrent=None):
+    omitted = list(model.get("omitted_rules", ()))
+    enabled = _use_bittorrent(model) if bittorrent is None else bittorrent
+    if enabled and model.get("bittorrent_positions"):
+        return [rule for rule in omitted if rule != "bittorrent"]
+    return omitted
+
+
+def running_profile_rules(node):
+    """Return rules from the running generation when the route has started."""
+    instance = _INSTANCES.get(node.get("proxy", {}).get("name"))
+    if instance is not None and instance.process.poll() is None:
+        model, bittorrent = instance.model, instance.bittorrent
+    else:
+        model = node.get("provider_profile", {})
+        bittorrent = _use_bittorrent(model)
+    return profile_rules(model, bittorrent=bittorrent), profile_omitted_rules(model, bittorrent=bittorrent)
+
+
+def _config(model, proxy, home, *, bittorrent=None):
+    enabled = _use_bittorrent(model) if bittorrent is None else bittorrent
     cfg = {
         "external-controller-unix": str(home / "controller.sock"),
         "socks-port": proxy["port"],
@@ -227,17 +271,19 @@ def _config(model, proxy, home):
             "name": POOL_GROUP, "type": "load-balance",
             "strategy": "round-robin", "use": [POOL_PROVIDER],
         }],
-        "rules": profile_rules(model),
+        "rules": profile_rules(model, bittorrent=enabled),
     }
     for key in ("dns", "hosts", "sniffer", "geodata-mode"):
         if model.get(key) is not None:
             cfg[key] = model[key]
+    if enabled:
+        cfg["sniffer"] = {**cfg.get("sniffer", {}), "bittorrent": True}
     if _GEO_IP in _geo_assets(model):
         cfg["geodata-mode"] = True
     return cfg
 
 
-def _prepare(home, model, proxy):
+def _prepare(home, model, proxy, *, bittorrent=None):
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     home.chmod(0o700)
     # Mihomo resolves GeoDAT from its home; point each profile at the shared files.
@@ -248,7 +294,7 @@ def _prepare(home, model, proxy):
             link.unlink(missing_ok=True)
             link.symlink_to(shared)
     _write(home / "pool.json", _bytes(_pool(model, ())))
-    _write(home / "config.json", _bytes(_config(model, proxy, home)))
+    _write(home / "config.json", _bytes(_config(model, proxy, home, bittorrent=bittorrent)))
 
 
 def _command(home):
@@ -308,6 +354,7 @@ class _Instance:
     model: dict
     port: int
     process: subprocess.Popen
+    bittorrent: bool = False
     stopped: threading.Event = field(default_factory=threading.Event)
     pool_lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -407,12 +454,12 @@ def _reap_orphans():
                     _stop_orphan(home)
 
 
-def _launch(home, name, model, port):
+def _launch(home, name, model, port, *, bittorrent=False):
     (home / "controller.sock").unlink(missing_ok=True)
     process = subprocess.Popen(_command(home), stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL,
                                env={**os.environ, "GOMEMLIMIT": "64MiB", "GOGC": "50"})
-    instance = _Instance(home, name, model, port, process)
+    instance = _Instance(home, name, model, port, process, bittorrent=bittorrent)
     try:
         _write(home / "pid", str(process.pid).encode())
         deadline = time.monotonic() + 5
@@ -444,13 +491,18 @@ def ensure(node):
         return False
     proxy = node["proxy"]
     name = proxy["name"]
-    generation = _digest(_bytes({"profile": model, "proxy": proxy}))
+    bittorrent = _use_bittorrent(model)
+    effective = dict(model)
+    if not bittorrent:
+        effective.pop("bittorrent_positions", None)
+    generation = _digest(_bytes({"profile": effective, "proxy": proxy}))
     with _LOCK:
         ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
         profile_home = ROOT / _digest(name.encode())
         home = profile_home / generation
         previous = _INSTANCES.get(name)
         if previous is not None and previous.home == home and previous.process.poll() is None:
+            previous.model = model
             return True
         profile_home.mkdir(mode=0o700, exist_ok=True)
         profile_home.chmod(0o700)
@@ -459,7 +511,7 @@ def ensure(node):
                 if old_home.is_dir() and re.fullmatch(r"[a-f0-9]{16}", old_home.name):
                     _stop_orphan(old_home)
         try:
-            _prepare(home, model, proxy)
+            _prepare(home, model, proxy, bittorrent=bittorrent)
             _check_config(home)
         except _ERRORS:
             shutil.rmtree(home, ignore_errors=True)
@@ -468,12 +520,17 @@ def ensure(node):
             _stop(previous)
             _INSTANCES.pop(name, None)
         try:
-            _INSTANCES[name] = _launch(home, name, model, proxy["port"])
+            _INSTANCES[name] = _launch(home, name, model, proxy["port"], bittorrent=bittorrent)
         except _ERRORS:
             shutil.rmtree(home, ignore_errors=True)
             if previous is not None and previous.home != home:
                 try:
-                    _INSTANCES[name] = _launch(previous.home, previous.name, previous.model, previous.port)
+                    compatible = _use_bittorrent(previous.model)
+                    if compatible != previous.bittorrent:
+                        _prepare(previous.home, previous.model, {"port": previous.port}, bittorrent=compatible)
+                        _check_config(previous.home)
+                    _INSTANCES[name] = _launch(previous.home, previous.name, previous.model, previous.port,
+                                                bittorrent=compatible)
                 except _ERRORS:
                     _LOG.warning("Предыдущий локальный профиль Mihomo не восстановился")
             raise

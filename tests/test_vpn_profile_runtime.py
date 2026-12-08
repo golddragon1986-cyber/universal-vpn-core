@@ -42,6 +42,14 @@ def node(policy=None):
     }}
 
 
+def bittorrent_model():
+    return model(
+        rules=["DOMAIN,blocked.test,REJECT", "MATCH,PROFILE-POOL"],
+        bittorrent_positions=[1], omitted_rules=["bittorrent"],
+        sniffer={"enable": False, "override-destination": False},
+    )
+
+
 class VpnProfileRuntimeTests(unittest.TestCase):
     def test_scoped_config_retains_rules_and_hosts_and_uses_a_file_provider(self):
         profile = model(hosts={"router.test": "192.0.2.1"})
@@ -158,3 +166,73 @@ class VpnProfileRuntimeTests(unittest.TestCase):
                 self.assertFalse(launch.call_args_list[0].args[0].exists())
                 self.assertEqual(launch.call_args_list[1].args, (previous.home, name, previous.model, port))
             previous.process.terminate.assert_called_once()
+
+    def test_bittorrent_config_keeps_rules_positions_and_upstream_sniffer_controls(self):
+        profile = bittorrent_model()
+        proxy = node()["proxy"]
+        home = Path("/tmp/profile")
+        base = runtime._config(profile, proxy, home, bittorrent=False)
+        native = runtime._config(profile, proxy, home, bittorrent=True)
+        self.assertEqual(base["rules"], profile["rules"])
+        self.assertEqual(native["rules"], ["DOMAIN,blocked.test,REJECT",
+                                            "PROTOCOL,bittorrent,DIRECT", "MATCH,PROFILE-POOL"])
+        self.assertEqual(base["sniffer"], {"enable": False, "override-destination": False})
+        self.assertEqual(native["sniffer"], {**base["sniffer"], "bittorrent": True})
+        self.assertNotIn("bittorrent", profile["sniffer"])
+        self.assertEqual(runtime.profile_omitted_rules(profile, bittorrent=False), ["bittorrent"])
+        self.assertEqual(runtime.profile_omitted_rules(profile, bittorrent=True), [])
+        del profile["bittorrent_positions"]
+        self.assertEqual(runtime.profile_omitted_rules(profile), ["bittorrent"])
+
+    def test_bittorrent_capability_uses_binary_stat_and_accepts_combined_marker(self):
+        native = Mock(returncode=0, stdout="Mihomo uvpnc-reality-version+uvpnc-bittorrent linux", stderr="")
+        stock = Mock(returncode=0, stdout="Mihomo Linux", stderr="")
+        profile = bittorrent_model()
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "mihomo"
+            path.write_bytes(b"synthetic native")
+            with patch.object(runtime, "_binary", return_value=str(path)), patch.object(
+                runtime.subprocess, "run", side_effect=[native, stock],
+            ) as version:
+                self.assertTrue(runtime._use_bittorrent(profile))
+                self.assertTrue(runtime._use_bittorrent(profile))
+                version.assert_called_once()
+                path.write_bytes(b"synthetic stock binary with a different signature")
+                self.assertFalse(runtime._use_bittorrent(profile))
+                self.assertEqual(version.call_count, 2)
+
+    def test_upgrade_and_downgrade_render_the_correct_variant_of_saved_rules(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary)
+            saved = node(bittorrent_model())
+            name, port = saved["proxy"]["name"], saved["proxy"]["port"]
+            legacy_profile = dict(saved["provider_profile"])
+            del legacy_profile["bittorrent_positions"]
+            legacy = node(legacy_profile)
+
+            def start(home, name, model, port, *, bittorrent):
+                return runtime._Instance(home, name, model, port, Mock(poll=Mock(return_value=None)),
+                                         bittorrent=bittorrent)
+
+            with patch.object(runtime, "ROOT", path), patch.dict(runtime._INSTANCES, {}, clear=True), \
+                    patch.object(runtime, "_check_config"), patch.object(runtime, "_launch", side_effect=start) as launch, \
+                    patch.object(runtime, "_use_bittorrent", return_value=False) as capability:
+                self.assertTrue(runtime.ensure(legacy))
+                base_home = runtime._INSTANCES[name].home
+                self.assertTrue(runtime.ensure(saved))
+                launch.assert_called_once()
+
+                capability.return_value = True
+                self.assertTrue(runtime.ensure(saved))
+                native_home = runtime._INSTANCES[name].home
+                self.assertNotEqual(base_home, native_home)
+                self.assertIn(b"PROTOCOL,bittorrent,DIRECT", (native_home / "config.json").read_bytes())
+
+                capability.return_value = False
+                self.assertIn("PROTOCOL,bittorrent,DIRECT", runtime.running_profile_rules(saved)[0])
+                self.assertTrue(runtime.ensure(saved))
+                self.assertEqual(runtime._INSTANCES[name].home, base_home)
+                self.assertNotIn(b"PROTOCOL,bittorrent,DIRECT", (base_home / "config.json").read_bytes())
+                self.assertEqual(runtime.running_profile_rules(saved)[1], ["bittorrent"])
+                self.assertEqual(launch.call_count, 3)
+                self.assertEqual(launch.call_args.args[3], port)

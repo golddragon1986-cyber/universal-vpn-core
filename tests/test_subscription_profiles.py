@@ -82,6 +82,24 @@ class SubscriptionProfilesTests(unittest.TestCase):
         self.assertEqual([(a['name'], a['size'], a['used']) for a in profile['assets']],
                          [('GeoIP.dat', 16, True), ('GeoSite.dat', None, False)])
 
+    def test_inspection_reports_bittorrent_from_the_running_generation(self):
+        profile = {'rules': ['MATCH,PROFILE-POOL'], 'bittorrent_positions': [0],
+                   'omitted_rules': ['bittorrent']}
+        node = {'proxy': {'name': 'route'}, 'provider_profile': profile}
+        subscription = {'provider_profiles': [{'name': 'Plan VPN', 'route': 'route'}]}
+        instance = SimpleNamespace(model=profile, bittorrent=False,
+                                   process=Mock(poll=Mock(return_value=None)))
+        with patch.dict(runtime._INSTANCES, {'route': instance}), \
+                patch.object(runtime, '_use_bittorrent', return_value=True) as capability:
+            stock = inspect_subscription(subscription, [node])[0]
+            self.assertEqual(stock['effective_rules'], ['MATCH,PROFILE-POOL'])
+            self.assertEqual(stock['omitted_rules'], ['bittorrent'])
+            instance.bittorrent = True
+            native = inspect_subscription(subscription, [node])[0]
+            self.assertEqual(native['effective_rules'], ['PROTOCOL,bittorrent,DIRECT', 'MATCH,PROFILE-POOL'])
+            self.assertEqual(native['omitted_rules'], [])
+            capability.assert_not_called()
+
     def test_connection_details_describe_the_canonical_connection_instead_of_local_bridge(self):
         source = subscriptions.xray_vless(outbound("a.example", security="reality"), "Sweden", "xray")
         node = {"proxy": {"name": "sub-Sweden", "type": "socks5"}, "connection": source}
@@ -185,10 +203,11 @@ class SubscriptionProfilesTests(unittest.TestCase):
             return json.dumps(profiles), None
 
         compiler = Mock(return_value=model)
-        runtime = SimpleNamespace(profile_proxy=profile_proxy, ensure=Mock())
+        runtime_stub = SimpleNamespace(profile_proxy=profile_proxy, ensure=Mock(),
+                                       profile_omitted_rules=runtime.profile_omitted_rules)
         pinned = set()
         with (patch.dict(sys.modules, {'vpn_profile_config': SimpleNamespace(compile_profile=compiler),
-                                      'vpn_profile_runtime': runtime}),
+                                      'vpn_profile_runtime': runtime_stub}),
               patch.object(subscriptions, 'fetch', side_effect=fetch),
               patch.object(subscriptions, 'pinned_channels', return_value=pinned),
               patch.object(subscriptions.manager, 'read', side_effect=lambda: deepcopy(db)),
@@ -212,7 +231,7 @@ class SubscriptionProfilesTests(unittest.TestCase):
             self.assertEqual(db['nodes'][-1]['provider_profile'], model)
             save.assert_called_once()
             sync.assert_called_once()
-            runtime.ensure.assert_called_once()
+            runtime_stub.ensure.assert_called_once()
             pinned.add(name)
             profiles[0].pop('routing')
             subscriptions.refresh('sid')
