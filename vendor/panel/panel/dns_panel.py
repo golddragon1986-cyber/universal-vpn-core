@@ -24,6 +24,9 @@ ROOT = Path("/etc/mihomo")
 SETTINGS = ROOT / "rules/dns-settings.json"
 PROBE_LOCK = threading.BoundedSemaphore(2)
 RCODES = {0: "NOERROR", 1: "FORMERR", 2: "SERVFAIL", 3: "NXDOMAIN", 4: "NOTIMP", 5: "REFUSED"}
+PROFILE_DIRECT_DNS_BEGIN = "  # BEGIN PROFILE DIRECT DNS\n"
+PROFILE_DIRECT_DNS_END = "  # END PROFILE DIRECT DNS\n"
+PROFILE_DIRECT_DNS_ORIGINAL = "  # PROFILE DIRECT DNS ORIGINAL "
 
 
 def dns_section(text):
@@ -319,21 +322,48 @@ def with_server_zones(section, servers):
     return section.replace(anchor, anchor + begin + lines + end, 1)
 
 
+def _strip_profile_direct_dns(text):
+    text = re.sub(re.escape(PROFILE_DIRECT_DNS_BEGIN) + r".*?" + re.escape(PROFILE_DIRECT_DNS_END),
+                  "", text, flags=re.S)
+    return re.sub(r"(?m)^" + re.escape(PROFILE_DIRECT_DNS_ORIGINAL), "", text)
+
+
+def _with_profile_direct_dns(text, address):
+    if not address:
+        return text
+    original = dns_section(text)
+    section = original[0]
+    # Keep manual options in the candidate so repeated composition or leaving
+    # the profile can restore them without retaining the loopback resolver.
+    section = re.sub(r"(?m)^  direct-nameserver(?:-follow-policy)?:[^\n]*\n(?: {4,}[^\n]*\n)*",
+                     lambda match: "".join(PROFILE_DIRECT_DNS_ORIGINAL + line for line in match[0].splitlines(keepends=True)),
+                     section)
+    block = (PROFILE_DIRECT_DNS_BEGIN + "  direct-nameserver:\n    - " + json.dumps(address)
+             + "\n  direct-nameserver-follow-policy: true\n" + PROFILE_DIRECT_DNS_END)
+    section = section.replace("dns:\n", "dns:\n" + block, 1)
+    return text[:original.start()] + section + text[original.end():]
+
+
 def apply_settings(text):
-    from provider_priority import strip as strip_provider_priority
+    from provider_priority import active_profile, strip as strip_provider_priority
     from transit_mode import with_group, with_sniffer, with_fallback
     from routing_panel import read_settings as routing_settings, resolve_target
     from quick_scenarios import profile, scenario_kind
 
-    text = strip_provider_priority(text)
+    text = _strip_profile_direct_dns(strip_provider_priority(text))
     text = with_fallback(with_sniffer(with_group(text)))
     routing = routing_settings()
+    profile_dns = None
+    if node := active_profile(routing):
+        from vpn_profile_runtime import profile_direct_dns
+
+        profile_dns = profile_direct_dns(node)
     whitelist = scenario_kind(routing) == "whitelist"
     override = profile(routing).get("dns")
     if not SETTINGS.exists() and not whitelist and not override:
         if tunnel_mode():
             text = re.sub(r"(?m)^(  enhanced-mode:)\s*[^\n]+", r"\1 redir-host", text)
-        return with_probe_listener(text)
+        return with_probe_listener(_with_profile_direct_dns(text, profile_dns))
     values = read_settings()
     original = dns_section(text)
     section = original[0]
@@ -361,7 +391,7 @@ def apply_settings(text):
     # The new FakeIP control only changes DNS; restore the old mode's traffic fallback.
     text = re.sub(r"(?m)^  - MATCH,SELECTOR # DNS-TUNNEL-DEFAULT:([^\s]+)$", r"  - MATCH,\1", text)
     from local_dns_zones import configure
-    return with_probe_listener(configure(text))
+    return with_probe_listener(_with_profile_direct_dns(configure(text), profile_dns))
 
 
 def with_probe_listener(text):

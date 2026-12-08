@@ -3,11 +3,12 @@ from contextlib import ExitStack
 import io
 import json
 from pathlib import Path
+import socket
 import sys
 import tempfile
 from threading import Event
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, call, patch
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vendor/panel/panel"))
@@ -259,37 +260,80 @@ class VpnProfileRuntimeTests(unittest.TestCase):
         self.assertEqual(new_proxy["port"], 18602)
         self.assertTrue(new_proxy["udp"])
 
-    def test_priority_targets_use_fixed_loopback_listeners_or_the_exact_native_proxy(self):
+    def test_pool_uses_fixed_loopback_listener_and_named_outbound_is_preserved(self):
         source = model()
         source["proxies"]["a"] = {"name": "PROFILE-OUT-1", "type": "vless", "server": "test.example",
                                    "reality-opts": {"public-key": "test-key"}, "udp": True}
         saved = node(source)
         config = runtime._config(source, saved["proxy"], Path("/tmp/profile"))
         with patch.object(runtime, "profile_model", return_value=source):
-            direct = runtime.priority_proxy(saved, "DIRECT")
             pool = runtime.priority_proxy(saved, "PROFILE-POOL")
             native = runtime.priority_proxy(saved, "PROFILE-OUT-1")
-        for alias, target in ((direct, "DIRECT"), (pool, "PROFILE-POOL")):
-            listener = next(item for item in config["listeners"] if item["proxy"] == target)
-            self.assertEqual(listener["port"], alias["port"])
-            self.assertEqual(listener["listen"], alias["server"])
-            self.assertTrue(listener["udp"])
-            self.assertTrue(alias["udp"])
-            self.assertNotEqual(config["socks-port"], alias["port"])
-        self.assertEqual(len(config["listeners"]), 2)
-        self.assertEqual(len({direct["name"], pool["name"], native["name"]}), 3)
+        listener, = config["listeners"]
+        self.assertEqual(listener["proxy"], "PROFILE-POOL")
+        self.assertEqual(listener["port"], pool["port"])
+        self.assertEqual(listener["listen"], pool["server"])
+        self.assertTrue(listener["udp"])
+        self.assertTrue(pool["udp"])
+        self.assertNotEqual(config["socks-port"], pool["port"])
+        self.assertNotEqual(pool["name"], native["name"])
         self.assertEqual({key: value for key, value in native.items() if key != "name"},
                          {key: value for key, value in source["proxies"]["a"].items() if key != "name"})
         native["reality-opts"]["public-key"] = "changed"
         self.assertEqual(source["proxies"]["a"]["reality-opts"]["public-key"], "test-key")
 
-    def test_profile_allocation_avoids_ports_reserved_for_both_priority_listeners(self):
-        blocked_port = runtime._priority_ports(18600)["DIRECT"]
+    def test_native_transit_uses_the_profiles_private_dns_without_a_direct_socks_listener(self):
+        dns = {"enable": True, "ipv6": False, "listen": "0.0.0.0:53",
+               "nameserver": ["https://ordinary.example/dns-query"],
+               "nameserver-policy": {"geosite:category-ru": ["https://ru.example/dns-query"]}}
+        source = model(dns=dns)
+        saved = node(source)
+        config = runtime._config(source, saved["proxy"], Path("/tmp/profile"))
+
+        self.assertEqual(config["dns"], {**dns, "listen": "127.0.0.1:11401"})
+        self.assertEqual(dns["listen"], "0.0.0.0:53")
+        self.assertEqual([listener["proxy"] for listener in config["listeners"]], ["PROFILE-POOL"])
+        self.assertNotIn(11401, [config["socks-port"], *(item["port"] for item in config["listeners"])])
+        self.assertEqual(runtime.profile_direct_dns(saved), "udp://127.0.0.1:11401")
+        self.assertIsNone(runtime.profile_direct_dns(node()))
+        disabled = {**saved, "provider_scenario": {"dns": []}}
+        self.assertIsNone(runtime.profile_direct_dns(disabled))
+
+    def test_profile_allocation_reserves_private_dns_port(self):
+        blocked_port = 11400
         other = {"proxy": {"name": "another-local-service", "server": "127.0.0.1", "port": blocked_port}}
         with patch.object(runtime, "_available_ports", return_value=True) as available:
             profile = runtime.profile_proxy("selected-profile", [other])
         self.assertEqual(profile["port"], 18601)
         available.assert_called_once_with(runtime._profile_ports(18601))
+
+    def test_port_allocation_detects_udp_collisions(self):
+        tcp, udp = MagicMock(), MagicMock()
+        tcp.__enter__.return_value = tcp
+        udp.__enter__.return_value = udp
+        udp.bind.side_effect = OSError("address in use")
+        with patch.object(runtime.socket, "socket", side_effect=[tcp, udp]) as create:
+            self.assertFalse(runtime._available_ports((11400,)))
+        self.assertEqual(create.call_args_list, [
+            call(socket.AF_INET, socket.SOCK_STREAM), call(socket.AF_INET, socket.SOCK_DGRAM),
+        ])
+        udp.bind.assert_called_once_with(("127.0.0.1", 11400))
+
+    def test_launch_checks_only_the_two_socks_ports(self):
+        source = model(dns={"enable": True, "nameserver": ["system"]})
+        proxy = node(source)["proxy"]
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            (home / "config.json").write_text(json.dumps(runtime._config(source, proxy, home)), encoding="utf-8")
+            process = Mock(pid=321, poll=Mock(return_value=None))
+            with (patch.object(runtime, "_command", return_value=["mihomo"]),
+                  patch.object(runtime.subprocess, "Popen", return_value=process),
+                  patch.object(runtime, "_request"),
+                  patch.object(runtime, "_socks_ready", return_value=True) as ready,
+                  patch.object(runtime.threading, "Thread")):
+                running = runtime._launch(home, proxy["name"], source, proxy["port"])
+            self.assertIs(running.process, process)
+            self.assertEqual(ready.call_args_list, [call(18601), call(11701)])
 
     def test_completed_observations_replace_provider_pool_while_process_stays_up(self):
         with tempfile.TemporaryDirectory() as temporary:

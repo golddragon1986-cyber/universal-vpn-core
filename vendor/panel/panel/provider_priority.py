@@ -56,7 +56,9 @@ def priority_rules(node, main_proxy):
     fallback = "MATCH," + main_proxy
     for rule in profile_rules(profile_model(node)):
         match, target = rule.removesuffix(",no-resolve").rsplit(",", 1)
-        if target != "REJECT":
+        if target == "DIRECT":
+            target = "TRANSIT"
+        elif target != "REJECT":
             if target not in proxies:
                 proxies[target] = priority_proxy(node, target)
             target = proxies[target]["name"]

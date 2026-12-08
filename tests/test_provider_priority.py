@@ -51,7 +51,7 @@ class ProviderPriorityTests(unittest.TestCase):
         source += 'sniffer:\n  enable: true\n  bittorrent: false\n'
         with (patch('proxy_manager.read', return_value=DB),
               patch.object(vpn_profile_runtime, 'profile_model', return_value=MODEL, create=True),
-              patch.object(vpn_profile_runtime, 'priority_proxy', side_effect=egress, create=True),
+              patch.object(vpn_profile_runtime, 'priority_proxy', side_effect=egress) as make_egress,
               patch.object(vpn_profile_runtime, '_use_bittorrent', return_value=True),
               patch.object(vpn_profile_runtime, '_geo_asset', return_value=vpn_profile_runtime.ROOT.parent / 'GeoIP.dat')):
             config = quick_scenarios.compose(source, SETTINGS)
@@ -59,16 +59,28 @@ class ProviderPriorityTests(unittest.TestCase):
             restored = quick_scenarios.compose(config, {**SETTINGS, 'main_proxy': 'LOADBALANCE'})
             self.assertEqual(restored, quick_scenarios.compose(source, {**SETTINGS, 'main_proxy': 'LOADBALANCE'}))
 
-        ordered = ['SRC-IP-CIDR,192.0.2.1/32,DIRECT', 'PROTOCOL,bittorrent,profile-egress-DIRECT',
-                   'GEOIP,ru,profile-egress-DIRECT,no-resolve', 'SRC-PORT,50000,profile-egress-PROFILE-OUT-2',
+        ordered = ['SRC-IP-CIDR,192.0.2.1/32,DIRECT', 'PROTOCOL,bittorrent,TRANSIT',
+                   'GEOIP,ru,TRANSIT,no-resolve', 'SRC-PORT,50000,profile-egress-PROFILE-OUT-2',
                    'DOMAIN-SUFFIX,blocked.example,REJECT', 'DOMAIN,ordinary.example,SELECTOR',
                    'RULE-SET,TELEGRAM-IP,SELECTOR', 'MATCH,profile-egress-PROFILE-POOL']
         positions = [config.index(rule) for rule in ordered]
         self.assertEqual(positions, sorted(positions))
-        self.assertEqual(config.count('"name": "profile-egress-DIRECT"'), 1)
+        self.assertEqual({call.args[1] for call in make_egress.call_args_list}, {'PROFILE-OUT-2', 'PROFILE-POOL'})
+        self.assertNotIn('profile-egress-DIRECT', config)
         self.assertIn('geodata-mode: true', config)
         self.assertIn('  bittorrent: true', config)
         self.assertNotIn('\n  - MATCH,DIRECT', config)
+
+    def test_provider_direct_fallback_uses_native_transit_without_a_proxy(self):
+        profile = {'rules': ['DOMAIN,blocked.example,REJECT'], 'default_target': 'DIRECT'}
+        saved = {**NODE, 'provider_profile': profile}
+        with patch.object(vpn_profile_runtime, 'priority_proxy') as make_egress:
+            rules, proxies, fallback = provider_priority.priority_rules(saved, SETTINGS['main_proxy'])
+
+        self.assertEqual(rules, ['DOMAIN,blocked.example,REJECT'])
+        self.assertEqual(proxies, [])
+        self.assertEqual(fallback, 'MATCH,TRANSIT')
+        make_egress.assert_not_called()
 
     def test_shared_direct_network_is_a_lower_priority_core_match_while_active(self):
         rows = [{'name': 'Ordinary direct', 'target': 'DIRECT', 'networks': ['9.20.0.0/24']}]

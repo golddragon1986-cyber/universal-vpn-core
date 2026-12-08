@@ -35,7 +35,8 @@ PORTS = range(18600, 18900)
 POOL_GROUP = "PROFILE-POOL"
 POOL_PROVIDER = "profile-pool"
 # Keep these below the dynamic DNS diagnostic listeners, which start at 12000.
-_PRIORITY_OFFSETS = {"DIRECT": -7200, POOL_GROUP: -6900}
+_DIRECT_DNS_OFFSET = -7200
+_PRIORITY_OFFSETS = {POOL_GROUP: -6900}
 _LOCK = threading.RLock()
 _GEO_LOCK = threading.Lock()
 _MANUAL_SLOT = threading.Condition()
@@ -140,7 +141,7 @@ def _priority_ports(port):
 
 
 def _profile_ports(port):
-    return (port, *_priority_ports(port).values())
+    return (port, port + _DIRECT_DNS_OFFSET, *_priority_ports(port).values())
 
 
 def _available_ports(ports):
@@ -168,7 +169,7 @@ def profile_proxy(name, nodes):
         else:
             used.add(port)
             if port in PORTS and node.get("provider_profile"):
-                used.update(_priority_ports(port).values())
+                used.update(_profile_ports(port))
     if existing is not None and used.isdisjoint(_profile_ports(existing)):
         port = existing
     else:
@@ -184,6 +185,12 @@ def profile_model(node):
     from vpn_provider_scenario import effective_model
 
     return effective_model(node)
+
+
+def profile_direct_dns(node):
+    """Use the profile DNS for native egress without relaying the TCP stream."""
+    dns = (profile_model(node) or {}).get("dns") or {}
+    return f'udp://127.0.0.1:{node["proxy"]["port"] + _DIRECT_DNS_OFFSET}' if dns.get("enable") else None
 
 
 def priority_proxy(node, target):
@@ -322,6 +329,8 @@ def _config(model, proxy, home, *, bittorrent=None):
     for key in ("dns", "hosts", "sniffer", "geodata-mode"):
         if model.get(key) is not None:
             cfg[key] = model[key]
+    if cfg.get("dns", {}).get("enable"):
+        cfg["dns"] = {**cfg["dns"], "listen": f'127.0.0.1:{proxy["port"] + _DIRECT_DNS_OFFSET}'}
     if enabled:
         cfg["sniffer"] = {**cfg.get("sniffer", {}), "bittorrent": True}
     if _GEO_IP in _geo_assets(model):
@@ -566,7 +575,7 @@ def _launch(home, name, model, port, *, bittorrent=False):
             try:
                 _request(home, "GET", "/version", timeout=0.25)
                 if (_rule_providers_ready(home, expected)
-                        and all(_socks_ready(candidate) for candidate in _profile_ports(port))):
+                        and all(_socks_ready(candidate) for candidate in (port, *_priority_ports(port).values()))):
                     break
                 time.sleep(0.05)
             except _ERRORS:
