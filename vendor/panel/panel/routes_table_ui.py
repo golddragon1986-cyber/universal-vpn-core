@@ -18,7 +18,6 @@ ROUTE_STYLES = """
 .route-row-actions{display:flex;gap:6px}
 .routes-table input[name=metric]{width:70px;height:40px;box-sizing:border-box;margin:0}
 .routes-table .route-condition{min-width:170px;max-width:440px;overflow-wrap:anywhere}
-.routes-table .route-rule-source{display:block;color:var(--ui-muted);margin-block-start:4px}
 .routes-scroll{overflow:auto}
 .routes-search,.route-add-form{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:16px 0}
 .routes-search input:not([type=hidden]){flex:1;min-width:180px}
@@ -174,16 +173,6 @@ def condition_cell(tree):
     return render_condition_summary(tree) or _ui("Условие этого типа отображается в редакторе сценария.")
 
 
-def geodata_sources(tree):
-    files = set()
-    for leaf in condition_leaves(tree):
-        if leaf["kind"] == "GEOSITE":
-            files.add("GeoSite.dat")
-        elif leaf["kind"] in {"GEOIP", "SRC-GEOIP"}:
-            files.add("GeoIP.dat")
-    return f'<small class="route-rule-source">{" · ".join(sorted(files))}</small>' if files else ""
-
-
 def profile_rule_name(row):
     if row["fallback"]:
         return _ui("Маршрут по умолчанию")
@@ -197,7 +186,7 @@ def profile_route_row(profile, row):
     link = f'<a href="{url}" data-scenario-editor aria-haspopup="dialog">'
     tree = row.get("conditions")
     condition = _ui("Маршрут по умолчанию") if row["fallback"] else condition_cell(tree)
-    rule = '—' if row["fallback"] else link + escape(profile_rule_name(row)) + '</a>' + geodata_sources(tree)
+    rule = '—' if row["fallback"] else link + escape(profile_rule_name(row)) + '</a>'
     return (f'<tr><td class="route-condition">{condition}</td><td>{link}{escape(profile["name"])}</a></td>'
             f'<td>{rule}</td><td>{escape(row["target_label"])}</td></tr>')
 
@@ -284,7 +273,6 @@ def render_container(params):
         if net is None:
             tree = item["conditions"]
             cell = f'<td class="route-condition">{condition_cell(tree)}</td>'
-            rule += geodata_sources(tree)
         else:
             cell = f'<td>{net}</td>'
         rows.append(f'<tr>{cell}<td>{scenario}</td><td>{rule}</td><td>{target}</td></tr>')
