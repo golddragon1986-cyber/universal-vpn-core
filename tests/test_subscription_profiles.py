@@ -3,6 +3,7 @@ import sys
 import unittest
 from copy import deepcopy
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -10,6 +11,8 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'vendor/panel/panel'))
 
 import vpn_subscriptions as subscriptions
+import vpn_profile_runtime as runtime
+from vpn_profile_inspection import inspect_subscription
 
 
 def outbound(host, *, tag='proxy', transport='raw', security='tls'):
@@ -42,6 +45,43 @@ def database():
 
 
 class SubscriptionProfilesTests(unittest.TestCase):
+    def test_inspection_keeps_source_order_and_reports_used_and_missing_geodat(self):
+        source = json.loads(feed())
+        source[0]['routing'] = {'rules': [
+            {'type': 'field', 'ip': ['geoip:private'], 'outboundTag': 'direct'},
+            {'type': 'field', 'domain': ['geosite:youtube'], 'balancerTag': 'auto',
+             'unsupported': {'credentials': 'do not keep this'}},
+        ]}
+        groups = []
+        subscriptions.parse_response(json.dumps(source), 'xray', profile_groups=groups)
+        db = database()
+        db['nodes'].append({
+            'subscription': 'sid',
+            'proxy': {'name': 'operational-route'},
+            'provider_profile_key': groups[0]['key'],
+            'provider_profile': {'rules': ['GEOIP,private,DIRECT,no-resolve'],
+                                 'default_target': 'PROFILE-POOL'},
+        })
+        sub = db['subscriptions']['sid']
+        subscriptions._update_provider_profiles(sub, groups, db['nodes'], 'sid')
+        with TemporaryDirectory() as directory:
+            location = Path(directory) / 'profile-runtime'
+            (location.parent / 'GeoIP.dat').write_bytes(b'test cached data')
+            with patch.object(runtime, 'ROOT', location), patch.object(runtime, '_download_geo') as download:
+                details = inspect_subscription(sub, db['nodes'])
+                self.assertFalse(location.exists())
+                download.assert_not_called()
+        self.assertEqual(len(details), 1)
+        profile = details[0]
+        self.assertEqual(profile['state'], 'applied')
+        self.assertEqual(profile['provider_rules'], [
+            {'ip': ['geoip:private'], 'outboundTag': ['direct']},
+            {'domain': ['geosite:youtube'], 'balancerTag': ['auto'], 'other_fields': ['unsupported']},
+        ])
+        self.assertEqual(profile['effective_rules'], ['GEOIP,private,DIRECT,no-resolve', 'MATCH,PROFILE-POOL'])
+        self.assertEqual([(a['name'], a['size'], a['used']) for a in profile['assets']],
+                         [('GeoIP.dat', 16, True), ('GeoSite.dat', None, False)])
+
     def test_connection_details_describe_the_canonical_connection_instead_of_local_bridge(self):
         source = subscriptions.xray_vless(outbound("a.example", security="reality"), "Sweden", "xray")
         node = {"proxy": {"name": "sub-Sweden", "type": "socks5"}, "connection": source}

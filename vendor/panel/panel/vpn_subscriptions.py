@@ -356,6 +356,8 @@ def _profile_group(profile, members, label, occurrence):
 def _resolve_provider_profiles(groups, nodes, subscription_id):
     if not groups:
         return []
+    from vpn_profile_inspection import source_policy_snapshot
+
     names = {}
     profile_routes = {}
     for node in nodes:
@@ -375,6 +377,8 @@ def _resolve_provider_profiles(groups, nodes, subscription_id):
             keys = dict.fromkeys(key for tag, key in group["tag_keys"] if tags is None or tag in tags)
         members = list(dict.fromkeys(name for key in keys for name in names.get(key, ())))
         profile = {**group["display"], "members": members}
+        if (snapshot := source_policy_snapshot(group["source"])) is not None:
+            profile["source_policy"] = snapshot
         if profile_route:
             profile["route"] = profile_route["proxy"]["name"]
         profiles.append(profile)
@@ -920,6 +924,71 @@ def automation_dialog(sid, sub, nodes):
             '</div></form></dialog>')
 
 
+def render_subscription_rules(details):
+    """Render saved provider and compiled routing metadata for an expanded dialog."""
+    e = lambda value: html.escape(str(value), quote=True)
+    if not details:
+        return f'<p class="hint">{_ui("Нет сохранённых правил и данных GeoDAT.")}</p>'
+
+    def rule_fields(rule):
+        fields = []
+        for key, value in rule.items():
+            text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+            fields.append(f'<dt><code>{e(key)}</code></dt><dd><code>{e(text)}</code></dd>')
+        return '<dl>' + ''.join(fields) + '</dl>'
+
+    def code_list(values, ordered=True):
+        tag = 'ol' if ordered else 'ul'
+        return f'<{tag}>' + ''.join(f'<li><code>{e(value)}</code></li>' for value in values) + f'</{tag}>'
+
+    def section(title, content):
+        return f'<section><h3>{_ui(title)}</h3>{content}</section>'
+
+    def asset_row(asset):
+        size = format_bytes(asset['size']) if asset['size'] is not None else _ui('В кэше файла нет')
+        used = _ui('Требуется для профиля' if asset['used'] else 'Не требуется для профиля')
+        links = []
+        for field, label in (('url', 'Источник'), ('mirror', 'Зеркало')):
+            url = asset.get(field)
+            if isinstance(url, str) and url.startswith('https://'):
+                links.append(f'<dt>{_ui(label)}</dt><dd><a href="{e(url)}" target="_blank"'
+                             f' rel="noopener noreferrer">{e(url)}</a></dd>')
+        actions = '<dl>' + ''.join(links) + '</dl>' if links else ''
+        return (f'<li><code>{e(asset["name"])}</code> <small>{e(size)} · {e(used)}</small>'
+                f'{actions}</li>')
+
+    profiles = []
+    for profile in details:
+        state = profile['state']
+        status = _ui('Настроено в Mihomo' if state == 'applied' else 'Не настроено в Mihomo')
+        source = profile['provider_rules']
+        if source is None:
+            provider = f'<p class="hint">{_ui("Правила провайдера появятся после обновления подписки.")}</p>'
+        elif not source:
+            provider = f'<p class="hint">{_ui("Провайдер не передал правила.")}</p>'
+        else:
+            provider = '<ol>' + ''.join(f'<li>{rule_fields(rule)}</li>' for rule in source) + '</ol>'
+        blocks = [section('Правила провайдера', provider)]
+        if profile['effective_rules']:
+            blocks.append(section('Правила Mihomo', code_list(profile['effective_rules'])))
+        if dns_rules := profile.get('dns_rules'):
+            dns = []
+            for rule in dns_rules:
+                domains = f'<code>{e(", ".join(rule["domains"]))}</code>' if rule['domains'] else e(_ui('По умолчанию'))
+                dns.append(f'<li>{domains} → <code>{e(", ".join(rule["servers"]))}</code></li>')
+            blocks.append(section('Правила DNS', '<ul>' + ''.join(dns) + '</ul>'))
+        if profile['omitted_rules']:
+            blocks.append(section('Пропущенные правила', code_list(profile['omitted_rules'], ordered=False)))
+        if profile['assets']:
+            assets = '<ul class="vpn-inspection-assets">' + ''.join(asset_row(asset) for asset in profile['assets']) + '</ul>'
+            blocks.append(section('GeoDAT', assets))
+        profiles.append(
+            f'<details class="vpn-inspection-profile"><summary><strong>{e(profile["name"])}</strong>'
+            f'<small>{e(status)}</small></summary>{"".join(blocks)}</details>'
+        )
+    return ''.join(profiles)
+
+
 def edit_dialog(sid, sub):
     e = lambda value: html.escape(str(value), quote=True)
     options = "".join(
@@ -937,6 +1006,9 @@ def edit_dialog(sid, sub):
         f'<label class="vpn-subscription-url">{_ui("Обновлять трафик и срок, мин (0 — отключено)")}'
         f'<input name="usage_interval" type="number" min="0" max="{MAX_USAGE_INTERVAL}"'
         f' value="{e(usage_interval(sub))}" required></label></div>'
+        f'<details class="vpn-subscription-inspection" data-vpn-inspection="{e(sid)}">'
+        f'<summary>{_ui("Правила и GeoDAT")}</summary><div data-vpn-inspection-content>'
+        f'<p class="hint" role="status">{_ui("Загрузка…")}</p></div></details>'
         f'<div class="vpn-auto-actions"><button type="submit">{_ui("Сохранить")}</button>'
         f'<button type="button" data-vpn-auto-close>{_ui("Отмена")}</button></div></form></dialog>')
 
@@ -980,6 +1052,19 @@ body .vpn-auto-actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:w
 body .vpn-auto-actions button{min-height:40px;margin:0;padding:8px 12px;white-space:nowrap}
 body .vpn-auto-toggle[data-toggle-on="1"]{background:#128038;border-color:#128038;color:#fff;font-weight:700}
 body .vpn-auto-toggle[data-toggle-on="0"]{background:#c62828;border-color:#c62828;color:#fff;font-weight:700}
+.vpn-subscription-inspection{margin-top:16px;border:1px solid var(--ui-border);border-radius:8px;padding:8px 10px}
+.vpn-subscription-inspection summary{cursor:pointer;overflow-wrap:anywhere}
+.vpn-subscription-inspection>summary{font-weight:700}
+.vpn-inspection-profile{margin-top:8px;padding-top:8px;border-top:1px solid var(--ui-border)}
+.vpn-inspection-profile summary small{margin-inline-start:.6em;color:var(--ui-muted);white-space:nowrap}
+.vpn-inspection-profile section{margin-top:12px}
+.vpn-inspection-profile h3{margin:0 0 6px;font-size:14px}
+.vpn-inspection-profile :is(ul,ol){margin:0;padding-inline-start:1.55em}
+.vpn-inspection-profile li{padding-block:3px;overflow-wrap:anywhere}
+.vpn-inspection-profile dl{display:grid;grid-template-columns:minmax(0,8em) minmax(0,1fr);gap:3px 8px;margin:0}
+.vpn-inspection-profile dd{margin:0;min-width:0}
+.vpn-inspection-profile dt,.vpn-inspection-assets small{color:var(--ui-muted)}
+.vpn-inspection-assets dl{margin-top:4px}
 </style><script>
 document.addEventListener('click',event=>{
  const edit=event.target.closest('[data-vpn-sub-edit]');
@@ -991,6 +1076,29 @@ document.addEventListener('click',event=>{
  const toggle=event.target.closest('[data-vpn-auto-toggle]');
  if(toggle){const field=toggle.form.elements.enabled;const on=field.value!=='1';field.value=on?'1':'0';toggle.dataset.toggleOn=field.value;toggle.setAttribute('aria-pressed',String(on));toggle.textContent=on?window.uiText('Включено'):window.uiText('Отключено');}
 });
+document.addEventListener('toggle',async event=>{
+ const rules=event.target;
+ if(!rules.matches?.('[data-vpn-inspection]')||!rules.open||rules.dataset.vpnInspectionState)return;
+ const output=rules.querySelector('[data-vpn-inspection-content]');
+ const status=output.querySelector('[role="status"]');
+ rules.dataset.vpnInspectionState='loading';
+ status.textContent=window.uiText('Загрузка…');
+ output.setAttribute('aria-busy','true');
+ try{
+  const query=new URLSearchParams({subscription:rules.dataset.vpnInspection});
+  const response=await fetch('/api/subscription-rules?'+query,{cache:'no-store'});
+  if(!response.ok)throw Error();
+  const data=await response.json();
+  if(typeof data.html!=='string')throw Error();
+  output.innerHTML=data.html;
+  rules.dataset.vpnInspectionState='loaded';
+ }catch(error){
+  status.textContent=window.uiText('Не удалось загрузить правила подписки.');
+  delete rules.dataset.vpnInspectionState;
+ }finally{
+  output.removeAttribute('aria-busy');
+ }
+},true);
 document.addEventListener('DOMContentLoaded',()=>{
  let pending=false;
  async function updateSubscriptionUsage(){if(pending)return;pending=true;try{

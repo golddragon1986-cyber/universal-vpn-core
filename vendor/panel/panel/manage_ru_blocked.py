@@ -902,7 +902,8 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         from ui_i18n import select_language
-        select_language('ui_language=ru' if (self.path.startswith('/api/') and not self.path.startswith('/api/subscription-usage')) or 'download=backup' in self.path else self.headers.get('Cookie', ''))
+        localized_api = path in ("/api/subscription-usage", "/api/subscription-rules")
+        select_language('ui_language=ru' if (path.startswith('/api/') and not localized_api) or 'download=backup' in self.path else self.headers.get('Cookie', ''))
         from configuration_draft import preview, status
         if path == "/api/panel-events":
             params = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
@@ -1103,6 +1104,19 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.split('?',1)[0] == '/api/subscription-usage':
             import vpn_subscriptions
             self.send_json(vpn_subscriptions.usage_snapshot())
+            return
+        if self.path.partition('?')[0] == '/api/subscription-rules':
+            import proxy_manager
+            from vpn_profile_inspection import inspect_subscription
+            from vpn_subscriptions import render_subscription_rules
+            sid = params.get("subscription", [""])[0]
+            db = proxy_manager.read()
+            sub = db.get("subscriptions", {}).get(sid)
+            if sub is None:
+                self.send_json({"ok": False}, status=404)
+                return
+            nodes = [node for node in db["nodes"] if node.get("subscription") == sid]
+            self.send_json({"html": render_subscription_rules(inspect_subscription(sub, nodes))})
             return
         if self.path.split('?',1)[0] == '/api/vpn-countries':
             import proxy_manager, vpn_clients, vpn_geoip

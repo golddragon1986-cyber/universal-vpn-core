@@ -15,6 +15,7 @@ import re
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import tempfile
 import threading
@@ -44,7 +45,7 @@ _GEO_IP = "GeoIP.dat"
 
 def _geo_assets(model):
     assets = set()
-    for rule in model["rules"]:
+    for rule in model.get("rules", ()):
         if re.search(r"(?:^|[,(])GEOIP,", rule):
             assets.add(_GEO_IP)
         if re.search(r"(?:^|[,(])GEOSITE,", rule):
@@ -57,14 +58,42 @@ def _geo_assets(model):
     return assets
 
 
+def _geo_urls(filename):
+    return tuple(base + filename.lower() for base in (_GEO_RELEASE, _GEO_MIRROR))
+
+
+def _cached_geo_asset(filename):
+    paths = (ROOT.parent / filename, ROOT.parent / filename.lower(), ROOT / "geodata" / filename)
+    for path in paths:
+        try:
+            info = path.stat()
+        except OSError:
+            continue
+        if stat.S_ISREG(info.st_mode) and info.st_size:
+            return path, info.st_size
+    return None, None
+
+
+def geo_asset_details(model, requested=()):
+    """Report the configured download sources and current cache without any writes."""
+    used = _geo_assets(model)
+    filenames = used | (set(requested) & {_GEO_IP, _GEO_SITE})
+    details = []
+    for name in sorted(filenames):
+        url, mirror = _geo_urls(name)
+        _, size = _cached_geo_asset(name)
+        details.append({"name": name, "url": url, "mirror": mirror, "size": size, "used": name in used})
+    return details
+
+
 def _download_geo(path):
     fd, temporary = tempfile.mkstemp(prefix=".geo-", dir=path.parent)
     os.close(fd)
     try:
         last_error = None
-        for base in (_GEO_RELEASE, _GEO_MIRROR):
+        for url in _geo_urls(path.name):
             try:
-                with urlopen(base + path.name.lower(), timeout=20) as source, open(temporary, "wb") as stream:
+                with urlopen(url, timeout=20) as source, open(temporary, "wb") as stream:
                     written = 0
                     while block := source.read(1024 * 1024):
                         written += len(block)
@@ -84,16 +113,14 @@ def _download_geo(path):
 
 
 def _geo_asset(filename):
-    for spelling in (filename, filename.lower()):
-        shared = ROOT.parent / spelling
-        if shared.is_file() and shared.stat().st_size:
-            return shared
     with _GEO_LOCK:
+        found, _ = _cached_geo_asset(filename)
+        if found is not None:
+            return found
         cache = ROOT / "geodata"
         cache.mkdir(mode=0o700, parents=True, exist_ok=True)
         found = cache / filename
-        if not found.is_file() or not found.stat().st_size:
-            _download_geo(found)
+        _download_geo(found)
         return found
 
 
@@ -173,10 +200,15 @@ def _pool(model, selection):
     return {"proxies": proxies}
 
 
+def profile_rules(model):
+    rules = list(model.get("rules", ()))
+    default = model.get("default_target")
+    if default and (not rules or not rules[-1].startswith("MATCH,")):
+        rules.append("MATCH," + default)
+    return rules
+
+
 def _config(model, proxy, home):
-    rules = list(model["rules"])
-    if not rules or not rules[-1].startswith("MATCH,"):
-        rules.append("MATCH," + model["default_target"])
     cfg = {
         "external-controller-unix": str(home / "controller.sock"),
         "socks-port": proxy["port"],
@@ -195,7 +227,7 @@ def _config(model, proxy, home):
             "name": POOL_GROUP, "type": "load-balance",
             "strategy": "round-robin", "use": [POOL_PROVIDER],
         }],
-        "rules": rules,
+        "rules": profile_rules(model),
     }
     for key in ("dns", "hosts", "sniffer", "geodata-mode"):
         if model.get(key) is not None:
