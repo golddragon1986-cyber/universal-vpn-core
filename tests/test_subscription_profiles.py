@@ -203,7 +203,7 @@ class SubscriptionProfilesTests(unittest.TestCase):
             return json.dumps(profiles), None
 
         compiler = Mock(return_value=model)
-        runtime_stub = SimpleNamespace(profile_proxy=profile_proxy, ensure=Mock(),
+        runtime_stub = SimpleNamespace(profile_proxy=profile_proxy, apply_profile_updates=Mock(),
                                        profile_omitted_rules=runtime.profile_omitted_rules)
         pinned = set()
         with (patch.dict(sys.modules, {'vpn_profile_config': SimpleNamespace(compile_profile=compiler),
@@ -231,7 +231,7 @@ class SubscriptionProfilesTests(unittest.TestCase):
             self.assertEqual(db['nodes'][-1]['provider_profile'], model)
             save.assert_called_once()
             sync.assert_called_once()
-            runtime_stub.ensure.assert_called_once()
+            runtime_stub.apply_profile_updates.assert_called_once_with(save.call_args.args[0], [db['nodes'][-1]])
             pinned.add(name)
             profiles[0].pop('routing')
             subscriptions.refresh('sid')

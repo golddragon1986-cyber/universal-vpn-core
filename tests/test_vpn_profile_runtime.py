@@ -1,7 +1,10 @@
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 import io
 from pathlib import Path
 import sys
 import tempfile
+from threading import Event
 import unittest
 from unittest.mock import Mock, patch
 
@@ -48,6 +51,177 @@ def bittorrent_model():
         bittorrent_positions=[1], omitted_rules=["bittorrent"],
         sniffer={"enable": False, "override-destination": False},
     )
+
+
+class VpnProfileLifecycleTests(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        self.db = {"nodes": []}
+        stack.enter_context(patch.object(runtime, "ROOT", root))
+        stack.enter_context(patch.dict(runtime._INSTANCES, {}, clear=True))
+        stack.enter_context(patch.dict(runtime._MANUAL_CHECKS, {}, clear=True))
+        stack.enter_context(patch.dict(runtime._MANUAL_TEMPORARY, {}, clear=True))
+        stack.enter_context(patch.object(runtime, "_check_config"))
+        stack.enter_context(patch("proxy_manager.read", return_value=self.db))
+        self.required = stack.enter_context(patch("profile_requirements.required_profiles", return_value=set()))
+        self.launch = stack.enter_context(patch.object(runtime, "_launch", side_effect=self.launch_profile))
+        self.stop = stack.enter_context(patch.object(runtime, "_stop"))
+
+    def add_profile(self, name, *, enabled=False):
+        entry = node()
+        entry["proxy"].update(name=name, port=18600 + len(self.db["nodes"]))
+        entry["balance"] = enabled
+        self.db["nodes"].append(entry)
+        return entry
+
+    @staticmethod
+    def launch_profile(home, name, profile, port, *, bittorrent):
+        return runtime._Instance(home, name, profile, port, Mock(poll=Mock(return_value=None)), bittorrent=bittorrent)
+
+    def test_reconcile_stops_only_profiles_that_are_no_longer_required(self):
+        self.add_profile("enabled", enabled=True)
+        self.add_profile("referenced")
+        unused = self.add_profile("unbound")
+        self.assertTrue(runtime.ensure(unused))
+        old = runtime._INSTANCES["unbound"]
+        self.launch.reset_mock()
+
+        self.required.return_value = {"enabled", "referenced"}
+        self.assertEqual(runtime.reconcile(self.db), [])
+        self.assertEqual(set(runtime._INSTANCES), {"enabled", "referenced"})
+        self.assertEqual({call.args[1] for call in self.launch.call_args_list}, {"enabled", "referenced"})
+        self.stop.assert_called_once_with(old)
+        self.assertEqual(runtime.reconcile(self.db), [])
+        self.assertEqual(self.launch.call_count, 2)
+
+    def test_unbound_manual_profile_stops_when_probe_raises(self):
+        self.add_profile("temporary")
+        with self.assertRaisesRegex(RuntimeError, "probe failed"):
+            with runtime.manual_check(["temporary", "temporary"]):
+                started = runtime._INSTANCES["temporary"]
+                raise RuntimeError("probe failed")
+
+        self.assertNotIn("temporary", runtime._INSTANCES)
+        self.launch.assert_called_once()
+        self.stop.assert_called_once_with(started)
+
+    def test_failed_second_start_releases_an_already_started_temporary_profile(self):
+        self.add_profile("one")
+        self.add_profile("two")
+        started = []
+
+        def launch(home, name, profile, port, *, bittorrent):
+            if started:
+                raise ValueError("could not start profile")
+            instance = self.launch_profile(home, name, profile, port, bittorrent=bittorrent)
+            started.append(instance)
+            return instance
+
+        self.launch.side_effect = launch
+        with self.assertRaisesRegex(ValueError, "could not start profile"):
+            with runtime.manual_check(["one", "two"]):
+                self.fail("probe ran despite startup failure")
+
+        self.assertFalse(runtime._INSTANCES)
+        self.stop.assert_called_once_with(started[0])
+        self.assertFalse(runtime._MANUAL_CHECKS)
+
+    def test_overlapping_checks_share_profile_and_reconcile_keeps_it_until_last_exit(self):
+        self.add_profile("shared")
+        ready = [Event(), Event()]
+        release = [Event(), Event()]
+
+        def check(index):
+            with runtime.manual_check(["shared"]):
+                profile = runtime._INSTANCES["shared"]
+                ready[index].set()
+                self.assertTrue(release[index].wait(4), "test did not release manual check")
+                return profile
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(check, 0)
+            try:
+                self.assertTrue(ready[0].wait(2), "first check did not start")
+                second = pool.submit(check, 1)
+                self.assertTrue(ready[1].wait(2), "checks could not overlap")
+                self.assertEqual(runtime.reconcile(self.db), [])
+                running = runtime._INSTANCES["shared"]
+                release[0].set()
+                self.assertIs(first.result(timeout=2), running)
+                self.assertIs(runtime._INSTANCES["shared"], running)
+                self.stop.assert_not_called()
+                release[1].set()
+                self.assertIs(second.result(timeout=2), running)
+            finally:
+                for event in release:
+                    event.set()
+
+        self.assertNotIn("shared", runtime._INSTANCES)
+        self.launch.assert_called_once()
+        self.stop.assert_called_once_with(running)
+
+    def test_manual_check_keeps_profile_bound_before_final_exit(self):
+        self.add_profile("newly-bound")
+        with runtime.manual_check(["newly-bound"]):
+            running = runtime._INSTANCES["newly-bound"]
+            self.required.return_value = {"newly-bound"}
+
+        self.assertIs(runtime._INSTANCES["newly-bound"], running)
+        self.stop.assert_not_called()
+
+    def test_distinct_cold_checks_wait_until_the_previous_profile_has_stopped(self):
+        self.add_profile("cold-one")
+        self.add_profile("cold-two")
+        waiting = Event()
+        wait = runtime._MANUAL_SLOT.wait
+
+        def watch_wait(*args, **kwargs):
+            waiting.set()
+            return wait(*args, **kwargs)
+
+        def other_check():
+            with runtime.manual_check(["cold-two"]):
+                self.assertEqual(set(runtime._INSTANCES), {"cold-two"})
+                self.stop.assert_called_once_with(first)
+                return runtime._INSTANCES["cold-two"]
+
+        with patch.object(runtime._MANUAL_SLOT, "wait", side_effect=watch_wait), ThreadPoolExecutor(max_workers=1) as pool:
+            with runtime.manual_check(["cold-one"]):
+                first = runtime._INSTANCES["cold-one"]
+                second = pool.submit(other_check)
+                self.assertTrue(waiting.wait(2), "second cold check did not reach the slot")
+                self.assertFalse(second.done())
+                self.assertEqual(set(runtime._INSTANCES), {"cold-one"})
+                self.launch.assert_called_once()
+            last = second.result(timeout=2)
+
+        self.assertFalse(runtime._INSTANCES)
+        self.assertFalse(runtime._MANUAL_TEMPORARY)
+        self.assertEqual([call.args[0] for call in self.stop.call_args_list], [first, last])
+
+    def test_proxy_delay_endpoint_starts_unbound_profile_around_manual_probe(self):
+        import manage_ru_blocked
+
+        self.add_profile("manual-endpoint")
+        handler = object.__new__(manage_ru_blocked.Handler)
+        handler.path = "/api/proxy-delay?name=manual-endpoint"
+        handler.send_json = Mock()
+
+        def check(name):
+            self.assertEqual(name, "manual-endpoint")
+            self.assertIn(name, runtime._INSTANCES)
+            return 42
+
+        # Assert in the call record too, since VpnProbe maps any probe exception to -1.
+        with patch.object(manage_ru_blocked, "check_proxy_delay", side_effect=check) as probe:
+            handler._get()
+
+        probe.assert_called_once_with("manual-endpoint")
+        handler.send_json.assert_called_once_with({"node": "manual-endpoint", "delay": 42})
+        self.assertNotIn("manual-endpoint", runtime._INSTANCES)
+        self.stop.assert_called_once()
 
 
 class VpnProfileRuntimeTests(unittest.TestCase):

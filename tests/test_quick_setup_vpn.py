@@ -1,3 +1,4 @@
+from contextlib import contextmanager, nullcontext
 from html import escape, unescape
 import re
 import sys
@@ -9,9 +10,49 @@ from unittest.mock import patch
 PANEL = Path(__file__).resolve().parents[1] / "vendor" / "panel" / "panel"
 sys.path.insert(0, str(PANEL))
 import quick_setup
+import quick_speed
 
 
 class QuickSetupVpnTests(unittest.TestCase):
+    def test_explicit_speed_checks_pin_only_the_tested_profile_until_the_listener_closes(self):
+        profile_route = "CHANNEL-Plan-VPN"
+        db = {"nodes": [{"proxy": {"name": "Plan VPN"}, "provider_profile": {"rules": []}}]}
+        held = []
+
+        @contextmanager
+        def manual_check(names):
+            held.extend(names)
+            try:
+                yield
+            finally:
+                held.clear()
+
+        @contextmanager
+        def listener(route, _scenario, *, node_dns):
+            expected = [] if route == "DIRECT" else ["Plan VPN"]
+            self.assertEqual(held, expected)
+            yield route
+            self.assertEqual(held, expected)
+
+        def sample(port, streams, _context):
+            self.assertEqual(held, [] if port == "DIRECT" else ["Plan VPN"])
+            return {"streams": streams}
+
+        with patch("configuration_draft.preview", return_value=nullcontext()), \
+                patch("routing_panel.global_info", return_value={"all": ["DIRECT", profile_route]}), \
+                patch("routing_panel.read_settings", return_value={"main_proxy": profile_route}), \
+                patch("proxy_manager.read", return_value=db), \
+                patch("vpn_profile_runtime.manual_check", side_effect=manual_check) as lease, \
+                patch.object(quick_speed, "scenario_config", return_value=({}, ["MATCH," + profile_route])), \
+                patch.object(quick_speed, "listener", side_effect=listener), \
+                patch.object(quick_speed, "measure_pass", side_effect=sample):
+            for route in (profile_route, "scenario", "DIRECT"):
+                with self.subTest(route=route):
+                    result = quick_speed.measure(route)
+                    self.assertEqual(result["route"], route)
+                    self.assertEqual(held, [])
+            self.assertEqual([call.args for call in lease.call_args_list], [(('Plan VPN',),)] * 2)
+
     def test_main_route_default_and_next_steps(self):
         stored = "CHANNEL-existing"
         for choices, expected in (

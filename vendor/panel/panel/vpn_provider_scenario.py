@@ -257,7 +257,7 @@ def _validate(payload, current, source):
 def save(channel, raw):
     import proxy_manager as manager
     from vpn_clients import LOCK
-    from vpn_profile_runtime import ensure
+    from vpn_profile_runtime import apply_profile_updates
 
     try:
         payload = json.loads(raw)
@@ -285,7 +285,7 @@ def save(channel, raw):
             node["provider_scenario"] = edits
         else:
             node.pop("provider_scenario", None)
-        ensure(node)
+        apply_profile_updates(db, (node,))
         try:
             manager.put(manager.DB, db)
             manager.sync()

@@ -1,8 +1,9 @@
 """Run translated subscription profiles in isolated local Mihomo instances."""
 
 import atexit
-from collections import deque
+from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -37,7 +38,10 @@ POOL_PROVIDER = "profile-pool"
 _PRIORITY_OFFSETS = {"DIRECT": -7200, POOL_GROUP: -6900}
 _LOCK = threading.RLock()
 _GEO_LOCK = threading.Lock()
+_MANUAL_SLOT = threading.Condition()
+_MANUAL_TEMPORARY = Counter()
 _INSTANCES = {}
+_MANUAL_CHECKS = Counter()
 _SUPERVISOR = None
 _LOG = logging.getLogger(__name__)
 _ERRORS = (OSError, ValueError, http.client.HTTPException, subprocess.SubprocessError)
@@ -584,20 +588,121 @@ def ensure(node):
         return True
 
 
-def reconcile(db):
-    """Start saved profile routes and retire removed profiles."""
-    routes = {node["proxy"]["name"]: node for node in db["nodes"] if node.get("provider_profile")}
-    with _LOCK:
-        for name in set(_INSTANCES).difference(routes):
-            previous = _INSTANCES.pop(name)
-            _stop(previous)
-            shutil.rmtree(previous.home, ignore_errors=True)
-    failed = []
-    for name, node in routes.items():
-        try:
+def apply_profile_updates(db, nodes):
+    """Validate edited profiles before saving, starting only routes in use."""
+    from profile_requirements import required_profiles
+
+    required = required_profiles(db)
+    for node in nodes:
+        proxy = node["proxy"]
+        if proxy["name"] in required:
             ensure(node)
-        except _ERRORS:
-            failed.append(name)
+        else:
+            model = profile_model(node)
+            ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix="validate-", dir=ROOT) as temp:
+                home = Path(temp)
+                _prepare(home, model, proxy)
+                _check_config(home)
+
+
+def _retire(name):
+    if instance := _INSTANCES.get(name):
+        _stop(instance)
+        _INSTANCES.pop(name)
+        shutil.rmtree(instance.home, ignore_errors=True)
+
+
+@contextmanager
+def _manual_slot(temporary):
+    # Bulk checks submit one request per row. Share a running check of the
+    # same profile, without keeping several idle cores alive at once.
+    with _MANUAL_SLOT:
+        _MANUAL_SLOT.wait_for(lambda: not temporary or not _MANUAL_TEMPORARY
+                              or temporary <= _MANUAL_TEMPORARY.keys())
+        _MANUAL_TEMPORARY.update(temporary)
+    try:
+        yield
+    finally:
+        with _MANUAL_SLOT:
+            for name in temporary:
+                _MANUAL_TEMPORARY[name] -= 1
+                if _MANUAL_TEMPORARY[name] == 0:
+                    del _MANUAL_TEMPORARY[name]
+            _MANUAL_SLOT.notify_all()
+
+
+@contextmanager
+def manual_check(names):
+    """Keep selected profiles alive for the duration of a manual check."""
+    from profile_requirements import required_profiles
+    from proxy_manager import read
+    from vpn_clients import LOCK as clients_lock
+
+    names = set(names)
+    with clients_lock:
+        db = read()
+        profiles = names.intersection(node["proxy"]["name"] for node in db["nodes"] if node.get("provider_profile"))
+        temporary = profiles - required_profiles(db) if profiles else set()
+    if not profiles:
+        yield
+        return
+
+    with _manual_slot(temporary), _pin_profiles(profiles):
+        yield
+
+
+@contextmanager
+def _pin_profiles(names):
+    from profile_requirements import required_profiles
+    from proxy_manager import read
+    from vpn_clients import LOCK as clients_lock
+
+    pinned = []
+    try:
+        with clients_lock, _LOCK:
+            for node in read()["nodes"]:
+                name = node["proxy"]["name"]
+                if name in names and node.get("provider_profile"):
+                    _MANUAL_CHECKS[name] += 1
+                    pinned.append(name)
+                    ensure(node)
+        yield
+    finally:
+        if pinned:
+            with clients_lock, _LOCK:
+                idle = []
+                for name in pinned:
+                    _MANUAL_CHECKS[name] -= 1
+                    if _MANUAL_CHECKS[name] == 0:
+                        del _MANUAL_CHECKS[name]
+                        idle.append(name)
+                if idle:
+                    try:
+                        required = required_profiles(read())
+                        for name in idle:
+                            if name not in required:
+                                _retire(name)
+                    except _ERRORS:
+                        _LOG.warning("Не удалось остановить профиль после ручной проверки Mihomo")
+
+
+def reconcile(db):
+    """Keep routes in use and profiles under manual check running."""
+    from profile_requirements import required_profiles
+
+    routes = {node["proxy"]["name"]: node for node in db["nodes"] if node.get("provider_profile")}
+    required = required_profiles(db) if routes else set()
+    failed = []
+    with _LOCK:
+        for name in set(_INSTANCES).difference(required, _MANUAL_CHECKS):
+            _retire(name)
+        for name, node in routes.items():
+            if name in required:
+                try:
+                    ensure(node)
+                except _ERRORS:
+                    failed.append(name)
     return failed
 
 

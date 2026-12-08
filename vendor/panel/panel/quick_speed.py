@@ -1,6 +1,6 @@
 """Bounded HTTPS tests via an isolated loopback-only Mihomo listener."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import http.client
 import json
 import os
@@ -301,7 +301,9 @@ def measure_pass(port, streams, tls_context):
 
 def measure(requested):
     from configuration_draft import preview
+    from provider_priority import active_profile
     from routing_panel import global_info, read_settings
+    from vpn_profile_runtime import manual_check
 
     if not LOCK.acquire(blocking=False):
         raise ValueError("Другой замер уже выполняется")
@@ -324,9 +326,12 @@ def measure(requested):
             route = candidate
         if route == "REJECT":
             raise ValueError("Сценарий блокирует адрес сервера теста")
+        profile_route = settings["main_proxy"] if scenario is not None else route
+        profile = active_profile({"main_proxy": profile_route})
+        profile_check = manual_check((profile["proxy"]["name"],)) if profile else nullcontext()
         results = []
         tls_context = ssl.create_default_context()
-        with listener(route, scenario, node_dns=settings.get("whitelist_node_dns")) as port:
+        with profile_check, listener(route, scenario, node_dns=settings.get("whitelist_node_dns")) as port:
             for streams in (1, 4):
                 passes = [measure_pass(port, streams, tls_context) for _ in range(2)]
                 results.append({"streams": streams, "passes": passes})

@@ -686,9 +686,8 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
                 if node_engine != "sing-box" or not clients.reload_sb():
                     clients.ensure_runtime(node_engine, force=True)
             if changed_profiles:
-                from vpn_profile_runtime import ensure
-                for node in changed_profiles:
-                    ensure(node)
+                from vpn_profile_runtime import apply_profile_updates
+                apply_profile_updates(new, changed_profiles)
             manager.save(new)
             if old["nodes"] != new["nodes"]:
                 manager.sync()

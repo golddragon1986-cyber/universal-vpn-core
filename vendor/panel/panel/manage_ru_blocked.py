@@ -423,7 +423,14 @@ def check_proxy_delay(name, *, url=DELAY_TEST_URL, timeout_ms=5000, expected=Non
     return int(delay)
 
 
-VPN_PROBE = VpnProbe(check_proxy_delay)
+def check_manual_proxy_delay(name):
+    from vpn_profile_runtime import manual_check
+
+    with manual_check((name,)):
+        return check_proxy_delay(name)
+
+
+VPN_PROBE = VpnProbe(check_manual_proxy_delay)
 
 
 _DOMAIN_COUNTS_LOCK = threading.Lock()
