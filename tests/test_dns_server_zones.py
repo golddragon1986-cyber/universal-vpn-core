@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 import sys
 import unittest
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 
@@ -9,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'vendor/panel/panel
 
 import dns_forwarder
 import dns_panel
+from ui_i18n import LANGUAGE
 
 
 def server(name, *, zones=None, enabled=True):
@@ -111,3 +113,54 @@ class DnsServerZonesTests(unittest.TestCase):
         self.assertEqual(dns_panel.list_values(applied, "nameserver"), dns_panel.list_values(base, "nameserver"))
         self.assertEqual(dns_panel.list_values(without_dns, "direct-nameserver"), dns_panel.list_values(base, "direct-nameserver"))
         self.assertNotIn("direct-nameserver-follow-policy: true", without_dns)
+
+    def test_tab_distinguishes_running_and_draft_profile_dns_from_shared_fakeip(self):
+        running = {"main_proxy": "CHANNEL-Active-profile", "quick_scenario": "blocked"}
+        drafted = {**running, "main_proxy": "CHANNEL-New-profile"}
+        current = {"proxy": {"name": "Active & profile"}, "source_label": "Plan VPN <current>",
+                   "provider_profile": {"dns": {"enable": True, "nameserver": ["https://8.8.8.8/dns-query"],
+                                                "nameserver-policy": {"+.ru": ["77.88.8.8"]}}}}
+        preview = {"proxy": {"name": "New profile"}, "source_label": "Other profile",
+                   "provider_profile": {"dns": {"enable": True, "nameserver": ["9.9.9.9"]}}}
+        incoming = {"fake_ip": True, "servers": [server("active", zones=["example.test"]), server("disabled", enabled=False)]}
+        incoming["servers"][1]["address"] = "192.0.2.77"
+        changed = {"fake_ip": True, "servers": [{**server("draft"), "address": "192.0.2.2"}]}
+        token = LANGUAGE.set("ru")
+        try:
+            with patch("routing_panel.read_settings", side_effect=[drafted, running]), \
+                    patch("proxy_manager.read", return_value={"nodes": [current, preview]}), \
+                    patch("local_dns_zones.render", return_value=""), \
+                    patch.object(dns_panel, "route_choices", return_value=["DIRECT"]), \
+                    patch.object(dns_panel, "SETTINGS", Path(__file__)), \
+                    patch.object(dns_panel, "read_settings", side_effect=[incoming, changed, changed]):
+                result = dns_panel.render()
+        finally:
+            LANGUAGE.reset(token)
+
+        active, planned = result.split("<h3>После применения</h3>", 1)
+        self.assertIn("Действует сейчас", active)
+        self.assertIn("Plan VPN &lt;current&gt;", active)
+        self.assertIn("tab=vpn&amp;profile_scenario=Active+%26+profile&amp;scenario_embed=1&amp;return_tab=dns", active)
+        self.assertIn("example.test", active)
+        self.assertIn("192.0.2.1", active)
+        self.assertIn("77.88.8.8", active)
+        self.assertIn("https://8.8.8.8/dns-query", active)
+        self.assertNotIn("192.0.2.77", active)
+        self.assertNotIn("9.9.9.9", active)
+        self.assertIn("Other profile", planned)
+        self.assertIn("9.9.9.9", planned)
+        self.assertIn("192.0.2.2", planned)
+        self.assertIn('name="fake_ip" value="1" checked> FakeIP (общая настройка)', planned)
+        self.assertIn("FakeIP отключён для этого профиля.", active)
+
+    def test_active_dns_without_saved_table_uses_real_incoming_nameservers(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "rules").mkdir()
+            config = "dns:\n  default-nameserver:\n    - 192.0.2.99\n  nameserver:\n    - {}\n"
+            (root / "default_config.yaml").write_text(config.format("192.0.2.10"), encoding="utf-8")
+            (root / "rules/panel-managed-template.yaml").write_text(config.format("192.0.2.20"), encoding="utf-8")
+            with patch.object(dns_panel, "ROOT", root), \
+                    patch.object(dns_panel, "SETTINGS", root / "rules/dns-settings.json"):
+                self.assertEqual(dns_panel._client_dns_rows({}), [("", ("192.0.2.10",))])
+                self.assertEqual(dns_panel._client_dns_rows({}, drafted=True), [("", ("192.0.2.20",))])

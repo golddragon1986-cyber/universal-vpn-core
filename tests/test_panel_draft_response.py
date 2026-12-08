@@ -13,6 +13,36 @@ import manage_ru_blocked
 
 
 class PanelDraftResponseTests(unittest.TestCase):
+    def test_rules_follow_reading_context_when_switching_profile_in_draft(self):
+        handler = object.__new__(manage_ru_blocked.Handler)
+        node = {"proxy": {"name": "provider"}, "provider_profile": {"proxies": {}},
+                "provider_scenario": {"name": "Subscription"}, "subscription": "sub"}
+        db = {"nodes": [node], "subscriptions": {"sub": {"name": "Example"}}}
+        profile_route, ordinary_route = "CHANNEL-provider", "DIRECT"
+        state = {"name": "Subscription"}
+        for selected, active in ((profile_route, profile_route), (profile_route, ordinary_route),
+                                 (ordinary_route, profile_route), (ordinary_route, ordinary_route)):
+            with (
+                self.subTest(selected=selected, active=active),
+                patch.object(configuration_draft, "load", return_value={"files": {}, "revision": 1}),
+                patch("routing_panel.read_settings", side_effect=lambda: {
+                    "main_proxy": selected if configuration_draft.VIEW.get() is not None else active}),
+                patch("proxy_manager.read", return_value=db),
+                patch("vpn_provider_scenario.editor_state", return_value=state) as editor_state,
+                patch("vpn_provider_scenario_ui.with_primary_rules", return_value="Profile") as render,
+                configuration_draft.preview(),
+            ):
+                page = handler._profile_rules_page("Ordinary")
+                if profile_route in (selected, active):
+                    self.assertEqual(page, "Profile")
+                    editor_state.assert_called_once_with(node, subscription_name="Example")
+                    render.assert_called_once_with("Ordinary", "provider", state, applied=active == profile_route,
+                                                   active_name=None, leaving=selected == ordinary_route)
+                else:
+                    self.assertEqual(page, "Ordinary")
+                    editor_state.assert_not_called()
+                    render.assert_not_called()
+
     def test_slow_rules_response_does_not_block_configuration_status(self):
         writing, release, status_read = Event(), Event(), Event()
         manifest = {"files": {"routing-settings.json": {"file": "data-route"}}, "revision": 17}

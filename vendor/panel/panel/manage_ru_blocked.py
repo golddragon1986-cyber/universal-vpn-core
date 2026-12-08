@@ -1219,7 +1219,7 @@ class Handler(BaseHTTPRequestHandler):
                                  if item["proxy"]["name"] == channel and item.get("provider_profile")), None)
                     subscription = db.get("subscriptions", {}).get(node.get("subscription"), {}) if node else {}
                     page = render(channel, editor_state(node, subscription_name=subscription.get("name") or ""),
-                                  return_to_scenarios=params.get("return_tab") == ["scenarios"])
+                                  return_tab=params.get("return_tab", [None])[0])
                     self.send_html(decorate_page(page, "scenarios", scenario_embedded=True),
                                    status=200 if node else 404, panel_events=False)
                     return
@@ -1259,6 +1259,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 targets = route_targets()
                 page = render_services(params, targets=targets)
+                page = self._profile_rules_page(page)
                 self.send_html(decorate_page(page, "services", embedded=params.get("wizard_embed") == ["1"]))
             except Exception as e:
                 self.send_html(_ui('<h1>Ошибка раздела правил</h1><pre>') + esc(_ui_message(e)) + "</pre>", 500)
@@ -1267,6 +1268,26 @@ class Handler(BaseHTTPRequestHandler):
             self.send_html(decorate_page("", "home"))
         else:
             self._dns_page(params)
+
+    def _profile_rules_page(self, page):
+        from configuration_draft import applied
+        from provider_priority import active_profile
+        from proxy_manager import read as read_proxies
+        from vpn_provider_scenario import editor_state, scenario_name
+        from vpn_provider_scenario_ui import with_primary_rules
+
+        db = read_proxies()
+        selected = active_profile(db=db)
+        with applied():
+            active = active_profile(db=db)
+        node = selected or active
+        if not node:
+            return page
+        subscription = db.get("subscriptions", {}).get(node.get("subscription"), {})
+        state = editor_state(node, subscription_name=subscription.get("name") or "")
+        return with_primary_rules(page, node["proxy"]["name"], state, applied=node is active,
+                                  active_name=scenario_name(active) if active and active is not node else None,
+                                  leaving=selected is None)
 
     def _dns_page(self, params, *, wizard=False):
         query = params.get("q", [""])[0].strip().lower()
@@ -1377,6 +1398,8 @@ class Handler(BaseHTTPRequestHandler):
                 actions = _ui('<form method="post" action="/action" class="inline" onsubmit="return confirm(\'Удалить {domain} из панели?\')">\n<input type="hidden" name="action" value="delete">\n<input type="hidden" name="old" value="{domain}">\n<button class="danger" type="submit">Удалить</button>\n</form>').format(
                     domain=esc(domain)
                 )
+                if selected_mode == "FakeIP" and dns_label == "RealIP" and dns_config and not fake_mode:
+                    status_control += f'<div class="hint">{_ui("Фактический ответ")} · RealIP</div>'
             rows.append("""
 <tr>
 <td class="domain">{domain}</td>
