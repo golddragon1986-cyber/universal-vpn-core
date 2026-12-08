@@ -357,11 +357,15 @@ class VpnProfileRuntimeTests(unittest.TestCase):
     def test_profile_waits_for_all_nonempty_rule_providers(self):
         home = Path('runtime')
         with patch.object(runtime, '_request', side_effect=[
+            {'providers': None},
+            {'providers': {'PROFILE-SITE': None}},
             {'providers': {'PROFILE-SITE': {'ruleCount': 3}, 'PROFILE-EXTRA': {'ruleCount': 0}}},
             {'providers': {'PROFILE-SITE': {'ruleCount': 3}, 'PROFILE-EXTRA': {'ruleCount': 1}}},
         ]) as request:
             self.assertTrue(runtime._rule_providers_ready(home, []))
             request.assert_not_called()
+            self.assertFalse(runtime._rule_providers_ready(home, ['PROFILE-SITE', 'PROFILE-EXTRA']))
+            self.assertFalse(runtime._rule_providers_ready(home, ['PROFILE-SITE', 'PROFILE-EXTRA']))
             self.assertFalse(runtime._rule_providers_ready(home, ['PROFILE-SITE', 'PROFILE-EXTRA']))
             self.assertTrue(runtime._rule_providers_ready(home, ['PROFILE-SITE', 'PROFILE-EXTRA']))
             request.assert_called_with(home, 'GET', '/providers/rules', timeout=0.25)

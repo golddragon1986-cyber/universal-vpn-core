@@ -546,8 +546,8 @@ def _socks_ready(port):
 def _rule_providers_ready(home, expected):
     if not expected:
         return True
-    providers = _request(home, "GET", "/providers/rules", timeout=0.25)["providers"]
-    return all(providers.get(name, {}).get("ruleCount", 0) > 0 for name in expected)
+    providers = _request(home, "GET", "/providers/rules", timeout=0.25).get("providers") or {}
+    return all((providers.get(name) or {}).get("ruleCount", 0) > 0 for name in expected)
 
 
 def _launch(home, name, model, port, *, bittorrent=False):
