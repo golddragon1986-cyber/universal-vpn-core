@@ -53,6 +53,38 @@ body .unified-main .service-condition-resolve{display:inline-flex;align-items:ce
 body .unified-main .service-condition-resolve input{width:auto}
 .service-condition-add{justify-self:start}
 body .unified-main .service-condition-remove{min-width:34px;padding-inline:8px}
+.service-condition-editor,.service-condition-children{container:condition-fields / inline-size}
+.service-condition-row.service-condition-qualified{
+ --condition-columns:minmax(0,1.05fr) minmax(0,1.2fr) minmax(0,.8fr) minmax(0,.95fr);
+ display:grid;grid-template-columns:var(--condition-columns);align-items:end;
+}
+.service-condition-row.service-condition-qualified:has(>.service-condition-remove){
+ grid-template-columns:var(--condition-columns) max-content;
+}
+body .unified-main .service-condition-qualified > .service-condition-kind,
+body .unified-main .service-condition-qualified :is(.service-condition-match,.service-condition-qualifier) :is(input,select){
+ box-sizing:border-box;width:100%;min-width:0;margin:0;
+}
+body .unified-main .service-condition-qualified > :is(.service-condition-match,.service-condition-qualifier){
+ display:grid;gap:4px;min-width:0;margin:0;
+}
+.service-condition-qualified .service-condition-qualifier > span{font-size:13px;line-height:1.25}
+.service-condition-qualified > .service-condition-controls{grid-column:1 / -1}
+.service-condition-qualified .service-condition-controls .service-condition-geo-file{white-space:normal;overflow-wrap:anywhere}
+@container condition-fields (max-width:600px){
+ .service-condition-row.service-condition-qualified{--condition-columns:repeat(2,minmax(0,1fr))}
+ .service-condition-qualified > .service-condition-kind{grid-column:1;grid-row:1}
+ .service-condition-qualified > .service-condition-match{grid-column:2;grid-row:1}
+ .service-condition-qualified > .service-condition-qualifier{grid-column:1;grid-row:2}
+ .service-condition-qualified > .service-condition-ports{grid-column:2}
+ .service-condition-qualified > .service-condition-remove{grid-column:3;grid-row:2}
+}
+@container condition-fields (max-width:320px){
+ .service-condition-row.service-condition-qualified,
+ .service-condition-row.service-condition-qualified:has(>.service-condition-remove){grid-template-columns:minmax(0,1fr)}
+ .service-condition-qualified > :is(.service-condition-kind,.service-condition-match,.service-condition-qualifier,.service-condition-remove){grid-column:1;grid-row:auto}
+ .service-condition-qualified > .service-condition-remove{justify-self:end}
+}
 .service-condition-summary{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 6px;min-width:0;font-size:13px;font-weight:400;text-align:start}
 .service-condition-summary-group{display:grid;gap:2px}
 .service-condition-summary-group > .service-condition-summary{padding-inline-start:10px}

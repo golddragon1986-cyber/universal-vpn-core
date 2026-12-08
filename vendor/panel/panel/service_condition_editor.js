@@ -21,6 +21,7 @@ window.serviceConditionEditor = (() => {
     ]);
     const resolveKinds = new Set(["GEOIP", "IP-CIDR", "IP-CIDR6"]);
     const portKinds = new Set(["DST-PORT", "SRC-PORT"]);
+    const qualifierKinds = new Set(["NETWORK", "DST-PORT"]);
     const maxDepth = 12;
     const label = value => window.uiText?.(value) || value;
 
@@ -65,6 +66,33 @@ window.serviceConditionEditor = (() => {
         return {kind: "DOMAIN-SUFFIX", value: "", no_resolve: false};
     }
 
+    function canFilter(kind) {
+        return leaves.has(kind) && !portKinds.has(kind) && !fixedValues.has(kind);
+    }
+
+    function filteredCondition(node) {
+        if (canFilter(node.kind)) return node;
+        if (node.kind !== "AND") return null;
+        const addresses = node.children.filter(child => canFilter(child.kind));
+        if (addresses.length !== 1) return null;
+        const filters = node.children.filter(child => child !== addresses[0]);
+        const valid = filters.every(child => qualifierKinds.has(child.kind) && !child.no_resolve
+            && (child.kind !== "NETWORK" || ["tcp", "udp"].includes(child.value)));
+        return valid && new Set(filters.map(child => child.kind)).size === filters.length ? addresses[0] : null;
+    }
+
+    function normalizePorts(value) {
+        return value.replace(/\s*-\s*/g, "-").split(/[/,;\s]+/).filter(Boolean).join("/");
+    }
+
+    function validPorts(value) {
+        return !value || value.split("/").every(part => {
+            const bounds = /^([0-9]{1,5})(?:-([0-9]{1,5}))?$/.exec(part);
+            return bounds && Number(bounds[1]) >= 1 && Number(bounds[1]) <= Number(bounds[2] ?? bounds[1])
+                && Number(bounds[2] ?? bounds[1]) <= 65535;
+        });
+    }
+
     function complete(tree, depth = 0) {
         if (!tree || depth > maxDepth) return false;
         if (groups.has(tree.kind)) {
@@ -76,7 +104,7 @@ window.serviceConditionEditor = (() => {
         return leaves.has(tree.kind) && typeof tree.value === "string" && Boolean(tree.value.trim());
     }
 
-    function mount(root, initialTree, {onChange = () => {}, kinds = leaves.keys()} = {}) {
+    function mount(root, initialTree, {onChange = () => {}, kinds = leaves.keys(), portFilters = false} = {}) {
         let tree = initialTree ? structuredClone(initialTree) : blankCondition();
         const allowed = new Set(kinds);
         const changed = () => onChange(tree);
@@ -90,7 +118,9 @@ window.serviceConditionEditor = (() => {
             return control;
         }
 
-        function render(node, update, remove, depth) {
+        function render(branch, update, remove, depth) {
+            const address = portFilters && depth < maxDepth ? filteredCondition(branch) : null;
+            const node = address || branch;
             const group = groups.has(node.kind);
             const view = element("div", "", group ? "service-condition-group" : "service-condition-row");
             const replace = next => {
@@ -136,24 +166,47 @@ window.serviceConditionEditor = (() => {
                 }
                 return view;
             }
+            const parts = branch === node ? [node] : [...branch.children];
+            const withFilters = replacement => parts.length === 1 ? replacement : {
+                kind: "AND",
+                children: parts.map(part => part === node ? replacement : part),
+            };
+            const setFilter = (kind, value) => {
+                const index = parts.findIndex(part => part.kind === kind);
+                if (value) {
+                    const filter = {kind, value, no_resolve: false};
+                    if (index < 0) parts.push(filter);
+                    else parts[index] = filter;
+                } else if (index >= 0) {
+                    parts.splice(index, 1);
+                }
+                update(withFilters(node));
+                changed();
+            };
             const options = [...leaves].filter(([kind]) => kind === node.kind || (allowed.has(kind) && (depth === 0 || kind !== "PROTOCOL")));
             if (!leaves.has(node.kind)) options.unshift([node.kind, node.kind]);
             if (node.kind !== "PROTOCOL" && depth < maxDepth) options.push(...groups);
-            view.append(select(options, node.kind, "Тип условия", kind => {
+            const kindControl = select(options, node.kind, "Тип условия", kind => {
                 if (groups.has(kind)) {
-                    replace({kind, children: kind === "NOT" ? [node] : [node, blankCondition()]});
+                    const current = withFilters(node);
+                    replace({kind, children: kind === "NOT" ? [current] : [current, blankCondition()]});
                 } else {
                     const value = fixedValues.get(kind)?.[0][0] ?? node.value;
-                    replace({kind, value, no_resolve: resolveKinds.has(kind) && Boolean(node.no_resolve)});
+                    const next = {kind, value, no_resolve: resolveKinds.has(kind) && Boolean(node.no_resolve)};
+                    replace(address && canFilter(kind) ? withFilters(next) : next);
                 }
-            }));
+            });
+            kindControl.classList.add("service-condition-kind");
+            view.append(kindControl);
             const setValue = value => {
-                node.value = portKinds.has(node.kind) ? value.replace(/\s*-\s*/g, "-").split(/[/,;\s]+/).filter(Boolean).join("/") : value;
+                node.value = portKinds.has(node.kind) ? normalizePorts(value) : value;
                 changed();
             };
             const values = fixedValues.get(node.kind);
+            const match = address ? element("div", "", "service-condition-match") : view;
+            if (address) view.append(match);
             if (values?.some(([value]) => value === node.value)) {
-                view.append(select(values, node.value, "Значение условия", setValue));
+                match.append(select(values, node.value, "Значение условия", setValue));
             } else {
                 const input = element("input");
                 input.value = node.value ?? "";
@@ -161,7 +214,29 @@ window.serviceConditionEditor = (() => {
                 input.autocomplete = "off";
                 input.setAttribute("aria-label", label("Значение условия"));
                 input.addEventListener("input", () => setValue(input.value));
-                view.append(input);
+                match.append(input);
+            }
+            if (address) {
+                view.classList.add("service-condition-qualified");
+                const protocol = element("label", "", "service-condition-qualifier");
+                protocol.append(element("span", label("Протокол")),
+                    select([["", "Любой"], ...fixedValues.get("NETWORK")],
+                        parts.find(part => part.kind === "NETWORK")?.value ?? "",
+                        "Протокол", value => setFilter("NETWORK", value)));
+                const portField = element("label", "", "service-condition-qualifier service-condition-ports");
+                const ports = element("input");
+                ports.value = (parts.find(part => part.kind === "DST-PORT")?.value ?? "").replaceAll("/", ", ");
+                ports.placeholder = label("Все порты");
+                ports.autocomplete = "off";
+                ports.setAttribute("aria-label", label("Порты назначения"));
+                ports.addEventListener("input", () => {
+                    const value = normalizePorts(ports.value);
+                    ports.setCustomValidity(validPorts(value) ? "" : label("Укажите порты от 1 до 65535. Диапазон задаётся через дефис."));
+                    setFilter("DST-PORT", value);
+                });
+                portField.append(element("span", label("Порты назначения")), ports);
+                view.append(protocol, portField);
+                if (remove) view.append(removeButton(remove));
             }
             const controls = element("div", "", "service-condition-controls");
             appendGeoFile(controls, node.kind, true);
@@ -177,7 +252,7 @@ window.serviceConditionEditor = (() => {
                 resolve.append(check, label("Без запроса DNS"));
                 controls.append(resolve);
             }
-            if (remove) controls.append(removeButton(remove));
+            if (remove && !address) controls.append(removeButton(remove));
             if (controls.childElementCount) view.append(controls);
             return view;
         }

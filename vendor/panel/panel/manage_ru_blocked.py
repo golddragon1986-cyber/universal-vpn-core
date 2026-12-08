@@ -1211,7 +1211,8 @@ class Handler(BaseHTTPRequestHandler):
                     node = next((item for item in db["nodes"]
                                  if item["proxy"]["name"] == channel and item.get("provider_profile")), None)
                     subscription = db.get("subscriptions", {}).get(node.get("subscription"), {}) if node else {}
-                    page = render(channel, editor_state(node, subscription_name=subscription.get("name") or ""))
+                    page = render(channel, editor_state(node, subscription_name=subscription.get("name") or ""),
+                                  return_to_scenarios=params.get("return_tab") == ["scenarios"])
                     self.send_html(decorate_page(page, "scenarios", scenario_embedded=True),
                                    status=200 if node else 404, panel_events=False)
                     return

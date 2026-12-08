@@ -109,7 +109,7 @@ body .unified-main .scenario-pair-bar .scenario-pair-toggle {
 body .unified-main .scenario-list .scenario-pair-bar .rule-name-link { font-size: 13px; }
 .scenario-new-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-block-start: 14px; }
 .scenario-list .scenario-pair .scenario-pair-note { text-align: start; color: var(--ui-muted); }
-.scenario-pair-role { display: block; margin-top: 2px; color: var(--ui-muted); }
+.scenario-list-note { display: block; margin-top: 2px; color: var(--ui-muted); }
 .scenario-list .scenario-actions { justify-content: flex-end; }
 .scenario-list tbody tr:hover { background: var(--ui-surface-alt); }
 .scenario-list tbody tr:has(.scenario-active) { background: color-mix(in srgb, var(--ui-success) 9%, var(--ui-surface)); }

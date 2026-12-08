@@ -3,6 +3,7 @@ import json
 import sys
 import tempfile
 import unittest
+from html import escape
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode
 from unittest.mock import Mock, patch
@@ -26,6 +27,60 @@ spec.loader.exec_module(dns_panel)
 
 
 class ScenarioProfilesTests(unittest.TestCase):
+    def test_scenario_list_includes_editable_subscription_profiles_with_status(self):
+        provider = {"proxies": {}, "default_target": "DIRECT", "rules": []}
+
+        def node(name, subscription, label, *, title=None):
+            value = {"proxy": {"name": name}, "subscription": subscription, "source_label": label,
+                     "provider_profile_key": name, "provider_profile": provider, "balance": True}
+            if title is not None:
+                value["provider_scenario"] = {"name": title}
+            return value
+
+        db = {
+            "subscriptions": {
+                "main": {"name": 'VPN & "Plus"', "provider_profiles": [{"name": "Metadata without an editor"}]},
+                "paused": {"name": "Paused VPN", "balance_paused": True},
+            },
+            "nodes": [
+                node("main & proxy", "main", "Original label", title="Edited <scenario>"),
+                node("reserve-proxy", "main", "Reserve profile"),
+                node("paused-proxy", "paused", "Paused profile"),
+                node("idle-proxy", "main", "Idle profile"),
+                {"proxy": {"name": "Shared connection without a scenario"}, "subscription": "main"},
+            ],
+        }
+        draft = {"main_proxy": "CHANNEL-reserve-proxy", "quick_scenario": "all"}
+        applied = {"main_proxy": "CHANNEL-main-proxy", "quick_scenario": "all"}
+        token = LANGUAGE.set("ru")
+        try:
+            with patch.object(configuration_draft, "active_bytes", return_value=json.dumps(applied).encode()):
+                page = scenario_panel.render_list(draft, [], str, pairs=(), db=db)
+        finally:
+            LANGUAGE.reset(token)
+
+        def profile_row(name):
+            query = urlencode({"tab": "vpn", "profile_scenario": name, "scenario_embed": 1, "return_tab": "scenarios"})
+            href = 'href="/?' + escape(query) + '"'
+            row = next(item for item in page.split("</tr>") if href in item)
+            self.assertIn("data-scenario-editor", row)
+            return row
+
+        main = profile_row("main & proxy")
+        self.assertIn("Edited &lt;scenario&gt;", main)
+        self.assertIn("Подписка · VPN &amp; &quot;Plus&quot;", main)
+        self.assertIn(">Основной</span>", main)
+        reserve = profile_row("reserve-proxy")
+        self.assertIn("Reserve profile", reserve)
+        self.assertIn("Выбран в черновике", reserve)
+        self.assertIn("Отключено", profile_row("paused-proxy"))
+        idle = profile_row("idle-proxy")
+        for status in ("Основной", "Выбран в черновике", "Отключено"):
+            self.assertNotIn(status, idle)
+        self.assertIn('href="/?tab=scenarios&amp;edit=all"', page)
+        self.assertNotIn("Metadata without an editor", page)
+        self.assertNotIn("Shared connection without a scenario", page)
+
     def test_scenario_delete_is_disabled_for_each_builtin(self):
         for key in ("all", "blocked", "outside-ru", "whitelist"):
             with self.subTest(key=key):

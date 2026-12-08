@@ -96,7 +96,7 @@ document.addEventListener("DOMContentLoaded", () => {
         if (!rule || rule.conditions) {
             activeConditions = conditionEditor.mount(conditionRoot, rule?.conditions ?? {
                 kind: "DOMAIN", value: "", no_resolve: false,
-            }, {onChange: () => { conditionError.hidden = true; }});
+            }, {portFilters: true, onChange: () => { conditionError.hidden = true; }});
         } else {
             conditionRoot.append(element("p", translate("Тип условия недоступен для редактирования."), "hint"),
                 element("code", rule.match));
@@ -217,7 +217,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 if (!job) throw new Error(translate("Задание не найдено."));
                 if (job.message) status.textContent = translate(job.message);
                 if (job.status === "done") {
-                    if (window.parent === window) location.replace("/?tab=vpn&view=subscriptions");
+                    if (window.parent === window) location.replace(form.querySelector("[data-scenario-dismiss]").href);
                     else window.parent.postMessage({type: "scenario-editor-saved", action: "subscription_scenario_save"}, location.origin);
                     return;
                 }

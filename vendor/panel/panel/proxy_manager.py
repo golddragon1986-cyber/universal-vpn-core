@@ -479,7 +479,8 @@ def render(navigation="", *, subscription_controls=None, subscription_groups=Non
   name_cell=(f'<button type="button" class="vpn-open-editor" data-vpn-editor="{e(editor_id)}" title="{e(name)}">{e(label)}</button>'
              if editor_id else f'<span title="{e(name)}">{e(label)}</span>')
   if subscriptions and synthetic:
-   url='/?'+urllib.parse.urlencode({'tab':'vpn','profile_scenario':name,'scenario_embed':1})
+   from vpn_provider_scenario_ui import editor_url
+   url=editor_url(name)
    toggle_members=''
    if balance_profile and balance_profile.get('members'):
     row_attrs+=f' data-vpn-profile-members="{e(json.dumps(balance_profile["members"],ensure_ascii=False))}"'

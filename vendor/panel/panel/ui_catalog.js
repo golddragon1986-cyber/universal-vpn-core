@@ -688,6 +688,8 @@ window.uiCatalog = {
   "Все уровни": "All levels",
   "Системные / без": "System / no",
   "Протокол": "Protocol",
+  "Любой": "Any",
+  "Все порты": "All ports",
   "Протоколы и порты назначения": "Protocols and destination ports",
   "Порты назначения": "Destination ports",
   "Добавить протокол и порты": "Add protocol and ports",

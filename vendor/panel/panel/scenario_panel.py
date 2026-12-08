@@ -480,7 +480,43 @@ def check_source(form):
         return probe_source_size(source, connect)
 
 
-def render_list(settings, items, label, pairs=None):
+def render_subscription_rows(settings, db):
+    from configuration_draft import active_bytes
+    from provider_priority import active_profile
+    from vpn_provider_scenario import scenario_summary
+    from vpn_provider_scenario_ui import editor_url, target_label
+
+    active_settings = json.loads(active_bytes("routing-settings.json") or b"{}")
+    active = active_profile(active_settings, db)
+    selected = active_profile(settings, db)
+    subscriptions = db.get("subscriptions", {})
+    overrides = db.get("balance_overrides", {})
+    rows = []
+    for node in db.get("nodes", ()):
+        subscription = subscriptions.get(node.get("subscription"))
+        if not node.get("provider_profile") or subscription is None:
+            continue
+        channel = node["proxy"]["name"]
+        subscription_name = subscription["name"]
+        name, target, fallback = scenario_summary(node, subscription_name=subscription_name)
+        if node is active:
+            status = f'<span class="scenario-active">{text("Основной")}</span>'
+        elif node is selected:
+            status = escape(text("Выбран в черновике"))
+        elif subscription.get("balance_paused") or not overrides.get(channel, node.get("balance", True)):
+            status = escape(text("Отключено"))
+        else:
+            status = ""
+        url = escape(editor_url(channel, return_to_scenarios=True), quote=True)
+        rows.append(
+            f'<tr><td><a class="rule-name-link" href="{url}" data-scenario-editor aria-haspopup="dialog">{escape(name)}</a>'
+            f'<small class="scenario-list-note">{text("Подписка")} · {escape(subscription_name)}</small></td>'
+            f'<td>{status}</td><td>{escape(target_label(target, fallback))}</td><td></td></tr>'
+        )
+    return '<tbody>' + "".join(rows) + '</tbody>' if rows else ""
+
+
+def render_list(settings, items, label, pairs=None, *, db=None):
     active, selected = selection(settings)
     pairs = configured_scenario_pairs() if pairs is None else pairs
     available = list_keys(settings, items, active, selected)
@@ -493,7 +529,7 @@ def render_list(settings, items, label, pairs=None):
         link = editor_link(key, scenario_name(settings, key))
         if group:
             role = text("Основной сценарий" if key == group.primary else "Резервный сценарий")
-            link += f'<small class="scenario-pair-role">{escape(role)}</small>'
+            link += f'<small class="scenario-list-note">{escape(role)}</small>'
         clone = ('<form method="post">' + field("action", "scenario_clone") + field("scenario", key)
                  + f'<button type="submit">{text("Клонировать")}</button></form>')
         route = fallback_target(settings, key)
@@ -524,6 +560,8 @@ def render_list(settings, items, label, pairs=None):
             f'<tbody id="{rows_id}" class="scenario-pair"{"" if expanded else " hidden"}>'
             + content + '</tbody>'
         )
+    if db is not None:
+        sections.append(render_subscription_rows(settings, db))
     actions = ('<div class="scenario-new-actions">'
                + editor_link("new", text("Новый сценарий"), button=True)
                + editor_link("failover-new", text("Новое автопереключение"), button=True) + '</div>')
@@ -727,13 +765,15 @@ def render_tasks(key):
 
 def render(params=None, *, embedded=False):
     from geodata_panel import entries
+    from proxy_manager import read as read_proxies
     from routing_panel import read_settings
     from scenario_failover_ui import render_editor as render_failover_editor
     from service_routes_panel import ROUTE_LABELS, read_services
     from vpn_balancers import route_labels
 
     settings, items, sources = read_settings(), read_services(), entries()
-    labels = route_labels()
+    db = read_proxies()
+    labels = route_labels(db)
     def label(route):
         return labels.get(route, text(ROUTE_LABELS.get(route, route.removeprefix("CHANNEL-"))))
 
@@ -750,7 +790,7 @@ def render(params=None, *, embedded=False):
         content = f'<p role="alert">{text("Сценарий не найден.")}</p>'
     else:
         help_text = text("Выбранный сценарий сохраняется в черновик. Для его включения нажмите «Применить конфигурацию».")
-        content = render_list(settings, items, label, pairs) + f'<p class="hint">{escape(help_text)}</p>'
+        content = render_list(settings, items, label, pairs, db=db) + f'<p class="hint">{escape(help_text)}</p>'
     open_editor = " data-open-scenario-editor" if (valid_edit or valid_failover) and not embedded else ""
     return (
         '<!doctype html><html lang="ru"><head><meta charset="utf-8">'

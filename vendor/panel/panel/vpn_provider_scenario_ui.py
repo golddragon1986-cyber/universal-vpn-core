@@ -3,12 +3,28 @@
 import json
 from html import escape
 from pathlib import Path
+from urllib.parse import urlencode
 
 from ui_i18n import asset, text
 from vpn_profile_config import POOL
 
 
 RETURN_URL = "/?tab=vpn&view=subscriptions"
+
+
+def editor_url(channel, *, return_to_scenarios=False):
+    params = {"tab": "vpn", "profile_scenario": channel, "scenario_embed": 1}
+    if return_to_scenarios:
+        params["return_tab"] = "scenarios"
+    return "/?" + urlencode(params)
+
+
+def target_label(target, label):
+    if target == POOL:
+        return text(label) if label == "Пул профиля" else label
+    if label.startswith("Недоступен: "):
+        return text("Недоступен:") + " " + label.removeprefix("Недоступен: ")
+    return label
 
 
 def _route_options(targets, selected=None):
@@ -35,12 +51,13 @@ def _asset_rows(assets):
     return "".join(rows)
 
 
-def render(channel, state):
+def render(channel, state, *, return_to_scenarios=False):
     title = text("Сценарий профиля подписки")
     head = ('<!doctype html><html lang="ru"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             f'<title>{escape(title)}</title><style></style></head><body>')
-    back = f'<a class="action-button" href="{escape(RETURN_URL, quote=True)}" data-scenario-dismiss>{text("Отмена")}</a>'
+    return_url = "/?tab=scenarios" if return_to_scenarios else RETURN_URL
+    back = f'<a class="action-button" href="{escape(return_url, quote=True)}" data-scenario-dismiss>{text("Отмена")}</a>'
     if state is None:
         return (head + '<section class="panel"><div class="scenario-toolbar">'
                 f'<h2>{escape(title)}</h2>{back}</div><p role="alert">{text("Профиль подписки не найден.")}</p>'
@@ -52,15 +69,7 @@ def render(channel, state):
         f'<input id="provider-scenario-name" name="name" value="{escape(state["name"], quote=True)}"'
         ' maxlength="100" required></section>'
     )
-    targets = []
-    for row in state["targets"]:
-        label = row["label"]
-        if row["id"] == POOL:
-            if label == "Пул профиля":
-                label = text(label)
-        elif label.startswith("Недоступен: "):
-            label = text("Недоступен:") + " " + label.removeprefix("Недоступен: ")
-        targets.append({**row, "label": label})
+    targets = [{**row, "label": target_label(row["id"], row["label"])} for row in state["targets"]]
     rules = text(
         '<section class="panel"><div class="scenario-toolbar"><h2>Правила</h2>'
         '<button type="button" data-provider-add-rule>Создать правило</button></div>'

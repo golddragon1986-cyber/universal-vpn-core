@@ -119,6 +119,28 @@ def _editable_rule(row):
     return {**row, "conditions": tree}
 
 
+def _target_labels(node, profile_name, subscription_name):
+    subscription_name = subscription_name.strip()
+    profile_name = profile_name.strip() or node["proxy"]["name"]
+    labels = dict(BUILTIN_TARGETS)
+    if subscription_name:
+        labels[POOL] = f"{subscription_name} - {profile_name}"
+    labels.update(("outbound:" + tag, tag) for tag in node["provider_profile"]["proxies"])
+    return labels
+
+
+def _unavailable_label(target):
+    return "Недоступен: " + target.removeprefix("outbound:")
+
+
+def scenario_summary(node, *, subscription_name):
+    provider = _baseline(node)
+    settings = {**provider, **node.get("provider_scenario", {})}
+    target = settings["fallback"]
+    labels = _target_labels(node, provider["name"], subscription_name)
+    return settings["name"], target, labels.get(target, _unavailable_label(target))
+
+
 def editor_state(node, *, subscription_name=""):
     from vpn_profile_runtime import geo_asset_details
 
@@ -128,16 +150,10 @@ def editor_state(node, *, subscription_name=""):
     provider = _baseline(node)
     edits = node.get("provider_scenario", {})
     settings = {**provider, **edits}
-    subscription_name = subscription_name.strip()
-    profile_name = provider["name"].strip() or node["proxy"]["name"]
-    pool_label = f"{subscription_name} - {profile_name}" if subscription_name else None
-    targets = [dict(id=target, label=(pool_label or label) if target == POOL else label)
-               for target, label in BUILTIN_TARGETS]
-    targets += [dict(id="outbound:" + tag, label=tag) for tag in source["proxies"]]
-    known = {row["id"] for row in targets}
+    labels = _target_labels(node, provider["name"], subscription_name)
     referenced = {settings["fallback"], *(row["target"] for row in settings["rules"])}
-    targets += [dict(id=target, label="Недоступен: " + target.removeprefix("outbound:"))
-                for target in sorted(referenced - known)]
+    labels.update((target, _unavailable_label(target)) for target in sorted(referenced - labels.keys()))
+    targets = [dict(id=target, label=label) for target, label in labels.items()]
     revision = sha256(json.dumps([provider, edits, list(source["proxies"])], sort_keys=True).encode()).hexdigest()
     return {**settings, "targets": targets, "revision": revision, "custom": bool(edits),
             "geodata": geo_asset_details(effective_model(node)),
@@ -154,18 +170,27 @@ def _text(value, limit, *, empty=False):
 
 
 def _submitted_match(row, previous_matches):
+    from service_rule_conditions import leaves, validate_native
+
     original = row.get("match")
     tree = row.get("conditions")
     limit = MAX_LENGTH
+    previous_tree = None
     if isinstance(original, str) and original in previous_matches:
-        if tree == previous_matches[original] or "conditions" not in row:
+        previous_tree = previous_matches[original]
+        if tree == previous_tree or "conditions" not in row:
             return original
         limit = max(limit, len(original))
     if tree is None:
         match = _text(original, MAX_LENGTH)
-        parse_condition(match)
-        return match
-    return condition_expression(tree, limit=limit)
+        tree = parse_condition(match)
+    else:
+        match = condition_expression(tree, limit=limit)
+    inherited = list(leaves(previous_tree)) if previous_tree is not None else []
+    for leaf in leaves(tree):
+        if leaf["kind"] in {"NETWORK", "DST-PORT", "SRC-PORT"} and leaf not in inherited:
+            validate_native(leaf)
+    return match
 
 
 def _validate_address(address):

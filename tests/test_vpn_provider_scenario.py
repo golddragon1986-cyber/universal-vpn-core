@@ -9,7 +9,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vendor/panel/panel"))
 
 import proxy_manager
-from service_rule_conditions import expression
+from service_rule_conditions import expression, parse
 import vpn_profile_runtime as runtime
 import vpn_provider_scenario as scenario
 
@@ -82,6 +82,49 @@ class ProviderScenarioTests(unittest.TestCase):
         saved = put.call_args.args[1]["nodes"][0]
         self.assertEqual(runtime.profile_rules(runtime.profile_model(saved), bittorrent=True)[0],
                          "AND,((DST-PORT,8443),(NETWORK,udp)),REJECT")
+
+    def test_address_transport_qualifiers_are_scoped_to_their_address(self):
+        node = profile()
+        state = scenario.editor_state(node)
+        first = parse("DOMAIN,tcp.example")
+        second = parse("DOMAIN,udp.example")
+        third = parse("DOMAIN,any.example")
+        qualified = {"kind": "OR", "children": [
+            {"kind": "AND", "children": [first, parse("NETWORK,tcp"), parse("DST-PORT,443/8000-8050")]},
+            {"kind": "AND", "children": [second, parse("NETWORK,udp")]},
+            third,
+        ]}
+        state["rules"][0] = {"conditions": qualified, "target": "REJECT", "enabled": True}
+        with patch.object(proxy_manager, "read", return_value={"nodes": [node]}), \
+                patch.object(proxy_manager, "put") as put, patch.object(proxy_manager, "sync"), \
+                patch.object(runtime, "ensure"):
+            scenario.save("profile-test", json.dumps(state))
+        saved = put.call_args.args[1]["nodes"][0]
+        self.assertEqual(runtime.profile_rules(runtime.profile_model(saved), bittorrent=True)[0],
+                         "OR,((AND,((DOMAIN,tcp.example),(NETWORK,tcp),(DST-PORT,443/8000-8050))),"
+                         "(AND,((DOMAIN,udp.example),(NETWORK,udp))),(DOMAIN,any.example)),REJECT")
+
+    def test_invalid_new_transport_qualifiers_are_rejected_before_applying(self):
+        node = profile()
+        state = scenario.editor_state(node)
+        with patch.object(proxy_manager, "read", return_value={"nodes": [node]}), \
+                patch.object(proxy_manager, "put") as put, patch.object(runtime, "ensure") as ensure:
+            for source in ("DST-PORT,0", "DST-PORT,65536", "DST-PORT,8443-443", "NETWORK,sctp"):
+                with self.subTest(source=source), self.assertRaises(ValueError):
+                    state["rules"][0]["conditions"] = {
+                        "kind": "AND", "children": [parse("DOMAIN,example.test"), parse(source)],
+                    }
+                    scenario.save("profile-test", json.dumps(state))
+        ensure.assert_not_called()
+        put.assert_not_called()
+
+    def test_transport_validation_leaves_inherited_provider_conditions_intact(self):
+        previous = "DST-PORT,0"
+        tree = parse(previous)
+        self.assertEqual(scenario._submitted_match({"match": previous, "conditions": tree}, {previous: tree}), previous)
+        qualified = {"kind": "AND", "children": [tree, parse("NETWORK,udp")]}
+        self.assertEqual(scenario._submitted_match({"match": previous, "conditions": qualified}, {previous: tree}),
+                         "AND,((DST-PORT,0),(NETWORK,udp))")
 
     def test_import_preserves_nested_match_order_and_distinct_default_and_pool_fallback(self):
         node = profile()
