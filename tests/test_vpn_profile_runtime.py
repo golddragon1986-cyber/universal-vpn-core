@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import io
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -328,6 +329,30 @@ class VpnProfileRuntimeTests(unittest.TestCase):
         self.assertTrue(runtime._config(profile, node()["proxy"], Path("/tmp/profile"))["geodata-mode"])
         self.assertEqual(runtime._geo_assets(model(rules=['SRC-GEOIP,private,DIRECT'])), {"GeoIP.dat"})
         self.assertEqual(runtime._geo_assets(model()), set())
+
+    def test_prepare_uses_shared_mrs_and_keeps_geoip_available_in_the_profile_home(self):
+        profile = model(rules=["GEOSITE,category-ru,DIRECT", "GEOIP,ru,DIRECT,no-resolve"],
+                        dns={"nameserver-policy": {"geosite:category-ru": "https://ru.example/dns-query"}})
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            home = root / "runtime"
+            site, ip, mrs = (root / name for name in ("GeoSite.dat", "geoip.dat", "ru.mrs"))
+            for path in (site, ip, mrs):
+                path.write_bytes(b"fixture")
+            provider = {"type": "file", "format": "mrs", "behavior": "domain", "path": str(mrs)}
+            with (patch.object(runtime, '_geo_asset', side_effect={"GeoSite.dat": site, "GeoIP.dat": ip}.__getitem__),
+                  patch.object(runtime, '_binary', return_value='mihomo'),
+                  patch('profile_geosite.export', return_value={'category-ru': {'PROFILE-RU': provider}}),
+                  patch.object(Path, 'symlink_to', autospec=True) as symlink):
+                runtime._prepare(home, profile, node()['proxy'])
+            config = json.loads((home / 'config.json').read_bytes())
+            self.assertIn('RULE-SET,PROFILE-RU,DIRECT', config['rules'])
+            self.assertIn('GEOIP,ru,DIRECT,no-resolve', config['rules'])
+            self.assertEqual(config['dns']['nameserver-policy'], {'rule-set:PROFILE-RU': 'https://ru.example/dns-query'})
+            self.assertEqual(Path(config['rule-providers']['PROFILE-RU']['path']), home / 'ru.mrs')
+            symlink.assert_any_call(home / 'ru.mrs', mrs.resolve())
+            symlink.assert_any_call(home / 'GeoIP.dat', ip.resolve())
+            self.assertEqual(symlink.call_count, 2)
 
     def test_geo_assets_reuse_global_data_and_cache_one_official_download(self):
         with tempfile.TemporaryDirectory() as temporary:

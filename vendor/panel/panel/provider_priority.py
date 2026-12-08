@@ -10,6 +10,8 @@ FALLBACK_BEGIN = "  # BEGIN SUBSCRIPTION PROFILE FALLBACK"
 FALLBACK_END = "  # END SUBSCRIPTION PROFILE FALLBACK"
 PROXIES_BEGIN = "# BEGIN SUBSCRIPTION PROFILE PROXIES"
 PROXIES_END = "# END SUBSCRIPTION PROFILE PROXIES"
+PROVIDERS_BEGIN = "  # BEGIN SUBSCRIPTION GEOSITE PROVIDERS"
+PROVIDERS_END = "  # END SUBSCRIPTION GEOSITE PROVIDERS"
 SAVED_MATCH = "  # SUBSCRIPTION PROFILE ORIGINAL MATCH "
 SAVED_OPTION = "# SUBSCRIPTION PROFILE ORIGINAL OPTION "
 OPTION = " # SUBSCRIPTION PROFILE OPTION"
@@ -67,7 +69,8 @@ def priority_rules(node, main_proxy):
 
 
 def strip(text):
-    for start, end in ((BEGIN, END), (FALLBACK_BEGIN, FALLBACK_END), (PROXIES_BEGIN, PROXIES_END)):
+    for start, end in ((BEGIN, END), (FALLBACK_BEGIN, FALLBACK_END), (PROXIES_BEGIN, PROXIES_END),
+                       (PROVIDERS_BEGIN, PROVIDERS_END)):
         pattern = rf"(?ms)^{re.escape(start)}\n.*?^{re.escape(end)}\n"
         text = re.sub(pattern, "", text)
     text = re.sub(rf"(?m)^[^\n]*{re.escape(OPTION)}\n", "", text)
@@ -87,6 +90,17 @@ def _insert_proxies(text, proxies):
             raise ValueError("Не удалось добавить выходы профиля в раздел прокси Mihomo.")
         return PROXIES_BEGIN + "\nproxies:\n" + lines + PROXIES_END + "\n" + text
     block = PROXIES_BEGIN + "\n" + lines + PROXIES_END + "\n"
+    return text[:section.end()] + block + text[section.end():]
+
+
+def _insert_rule_providers(text, providers):
+    if not providers:
+        return text
+    lines = "".join(f"  {json.dumps(name)}: {json.dumps(provider)}\n" for name, provider in providers.items())
+    block = PROVIDERS_BEGIN + "\n" + lines + PROVIDERS_END + "\n"
+    section = re.search(r"(?m)^rule-providers:[ \t]*(?:#.*)?\n", text)
+    if not section:
+        raise ValueError("Не найден раздел провайдеров правил Mihomo.")
     return text[:section.end()] + block + text[section.end():]
 
 
@@ -148,7 +162,10 @@ def compose(text, settings, *, native_rules=()):
     if not (node := active_profile(settings)):
         return with_rule_features(text, native_rules)
 
+    from vpn_profile_runtime import compile_geosite
+
     rules, proxies, fallback = priority_rules(node, settings["main_proxy"])
+    rules, _, _, providers = compile_geosite(rules)
     section = RULES.search(text)
     if section is None:
         raise ValueError("В конфигурации отсутствует раздел правил Mihomo.")
@@ -161,5 +178,5 @@ def compose(text, settings, *, native_rules=()):
     body = body.rstrip("\n") + "\n" if body else ""
     body += FALLBACK_BEGIN + "\n  - " + json.dumps(fallback, ensure_ascii=False) + "\n" + FALLBACK_END + "\n"
     text = text[:section.start("body")] + body + text[section.end("body"):]
-    text = _insert_proxies(text, proxies)
+    text = _insert_rule_providers(_insert_proxies(text, proxies), providers)
     return with_rule_features(text, [*native_rules, *rules])

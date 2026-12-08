@@ -55,14 +55,15 @@ _GEO_IP = "GeoIP.dat"
 def _geo_assets(model):
     assets = set()
     for rule in model.get("rules", ()):
-        if re.search(r"(?:^|[,(])(?:SRC-)?GEOIP,", rule):
+        if re.search(r"(?:^|[,(])(?:SRC-)?GEOIP,", rule, re.IGNORECASE):
             assets.add(_GEO_IP)
-        if re.search(r"(?:^|[,(])GEOSITE,", rule):
+        if re.search(r"(?:^|[,(])GEOSITE,", rule, re.IGNORECASE):
             assets.add(_GEO_SITE)
-    dns_policy = (model.get("dns") or {}).get("nameserver-policy", {})
+    dns = model.get("dns") or {}
     sniffer = model.get("sniffer") or {}
-    domains = [*dns_policy, *sniffer.get("force-domain", []), *sniffer.get("skip-domain", [])]
-    if any(domain.startswith("geosite:") for domain in domains):
+    domains = [*dns.get("nameserver-policy", {}), *dns.get("proxy-server-nameserver-policy", {}),
+               *sniffer.get("force-domain", []), *sniffer.get("skip-domain", [])]
+    if any(domain.lower().startswith("geosite:") for domain in domains):
         assets.add(_GEO_SITE)
     return assets
 
@@ -327,18 +328,54 @@ def _config(model, proxy, home, *, bittorrent=None):
     return cfg
 
 
+def compile_geosite(rules, dns=None, sniffer=None, *, home=None):
+    from profile_geosite_rules import collect, convert
+
+    selectors = collect(rules, dns, sniffer)
+    if not selectors:
+        return rules, dns, sniffer, {}
+
+    from profile_geosite import export
+
+    sources = export(selectors, source=_geo_asset(_GEO_SITE), directory=ROOT / "geosite-mrs", binary=_binary())
+    rules, dns, sniffer, providers = convert(rules, dns, sniffer, providers_by_selector=sources)
+    if home is not None:
+        # Mihomo requires a rule provider's path to be inside its config home.
+        providers = {name: {**provider, "path": str(_profile_geo_link(home, Path(provider["path"])))}
+                     for name, provider in providers.items()}
+    return rules, dns, sniffer, providers
+
+
+def _profile_geo_link(home, source, name=None):
+    local = home / (name or source.name)
+    target = source.resolve()
+    if not local.is_symlink() or local.resolve() != target:
+        local.unlink(missing_ok=True)
+        local.symlink_to(target)
+    return local
+
+
 def _prepare(home, model, proxy, *, bittorrent=None):
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     home.chmod(0o700)
-    # Mihomo resolves GeoDAT from its home; point each profile at the shared files.
-    for filename in sorted(_geo_assets(model)):
-        shared = _geo_asset(filename)
-        link = home / filename
-        if not link.is_symlink() or link.resolve() != shared.resolve():
-            link.unlink(missing_ok=True)
-            link.symlink_to(shared)
+    config = _config(model, proxy, home, bittorrent=bittorrent)
+    dns = config.get("dns")
+    if dns is not None:
+        # Preserve the order previously written by the sorted JSON serializer.
+        dns = {**dns, **{key: dict(sorted(dns[key].items())) for key in (
+            "nameserver-policy", "proxy-server-nameserver-policy") if key in dns}}
+    rules, dns, sniffer, providers = compile_geosite(config["rules"], dns, config.get("sniffer"), home=home)
+    config["rules"] = rules
+    for key, value in (("dns", dns), ("sniffer", sniffer)):
+        if value is not None:
+            config[key] = value
+    if providers:
+        config["rule-providers"] = providers
+    # GeoIP and any remaining native GeoSite matchers still use the shared DATs.
+    for filename in sorted(_geo_assets(config)):
+        _profile_geo_link(home, _geo_asset(filename), filename)
     _write(home / "pool.json", _bytes(_pool(model, ())))
-    _write(home / "config.json", _bytes(_config(model, proxy, home, bittorrent=bittorrent)))
+    _write(home / "config.json", (json.dumps(config, ensure_ascii=False) + "\n").encode())
 
 
 def _command(home):
@@ -543,8 +580,11 @@ def ensure(node):
     effective = dict(model)
     if not bittorrent:
         effective.pop("bittorrent_positions", None)
-    generation = _digest(_bytes({"profile": effective, "proxy": proxy,
-                                 "priority_ports": _priority_ports(proxy["port"])}))
+    snapshot = {"profile": effective, "proxy": proxy, "priority_ports": _priority_ports(proxy["port"])}
+    if _GEO_SITE in _geo_assets(model):
+        data = _geo_asset(_GEO_SITE).stat()
+        snapshot["geosite-mrs"] = [data.st_dev, data.st_ino, data.st_size, data.st_mtime_ns]
+    generation = _digest(_bytes(snapshot))
     with _LOCK:
         ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
         profile_home = ROOT / _digest(name.encode())

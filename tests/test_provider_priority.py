@@ -88,6 +88,24 @@ class ProviderPriorityTests(unittest.TestCase):
             self.assertNotIn(',DIRECT,no-resolve', config)
             self.assertEqual(router_routes.direct_networks(config), {'9.20.0.0/24'})
 
+    def test_subscription_mrs_provider_is_scoped_to_the_active_profile(self):
+        source = (PANEL / 'default-config.yaml').read_text(encoding='utf-8')
+        rule = 'GEOSITE,youtube,profile-egress-PROFILE-POOL'
+        provider = {'type': 'file', 'format': 'mrs', 'behavior': 'domain', 'path': '/etc/mihomo/youtube.mrs'}
+        with (patch.object(provider_priority, 'active_profile', return_value=NODE) as active,
+              patch.object(provider_priority, 'priority_rules', return_value=([rule], [], 'MATCH,DIRECT')),
+              patch.object(vpn_profile_runtime, '_geo_asset', return_value=Path('GeoSite.dat')) as geo_asset,
+              patch.object(vpn_profile_runtime, '_binary', return_value='mihomo'),
+              patch('profile_geosite.export', return_value={'youtube': {'PROFILE-SITE-YOUTUBE': provider}})):
+            config = provider_priority.compose(source, SETTINGS)
+            self.assertIn('RULE-SET,PROFILE-SITE-YOUTUBE,profile-egress-PROFILE-POOL', config)
+            self.assertIn('"PROFILE-SITE-YOUTUBE":', config)
+            self.assertNotIn(rule, config)
+            geo_asset.assert_called_once_with('GeoSite.dat')
+            self.assertEqual(provider_priority.compose(config, SETTINGS), config)
+            active.return_value = None
+            self.assertEqual(provider_priority.compose(config, SETTINGS), source)
+
     def test_selecting_or_leaving_profile_rebuilds_service_template(self):
         for before, after in (('LOADBALANCE', 'CHANNEL-profile'), ('CHANNEL-profile', 'LOADBALANCE')):
             with (self.subTest(before=before, after=after),
