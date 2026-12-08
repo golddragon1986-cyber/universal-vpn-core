@@ -354,6 +354,18 @@ class VpnProfileRuntimeTests(unittest.TestCase):
             symlink.assert_any_call(home / 'GeoIP.dat', ip.resolve())
             self.assertEqual(symlink.call_count, 2)
 
+    def test_profile_waits_for_all_nonempty_rule_providers(self):
+        home = Path('runtime')
+        with patch.object(runtime, '_request', side_effect=[
+            {'providers': {'PROFILE-SITE': {'ruleCount': 3}, 'PROFILE-EXTRA': {'ruleCount': 0}}},
+            {'providers': {'PROFILE-SITE': {'ruleCount': 3}, 'PROFILE-EXTRA': {'ruleCount': 1}}},
+        ]) as request:
+            self.assertTrue(runtime._rule_providers_ready(home, []))
+            request.assert_not_called()
+            self.assertFalse(runtime._rule_providers_ready(home, ['PROFILE-SITE', 'PROFILE-EXTRA']))
+            self.assertTrue(runtime._rule_providers_ready(home, ['PROFILE-SITE', 'PROFILE-EXTRA']))
+            request.assert_called_with(home, 'GET', '/providers/rules', timeout=0.25)
+
     def test_geo_assets_reuse_global_data_and_cache_one_official_download(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary)

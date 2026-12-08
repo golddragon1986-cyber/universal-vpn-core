@@ -50,6 +50,7 @@ _GEO_MIRROR = "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/"
 _GEO_MAX_BYTES = 128 * 1024 * 1024
 _GEO_SITE = "GeoSite.dat"
 _GEO_IP = "GeoIP.dat"
+_CORE_MEMORY = {"GOMEMLIMIT": "64MiB", "GOGC": "50"}
 
 
 def _geo_assets(model):
@@ -385,7 +386,7 @@ def _command(home):
 def _check_config(home):
     try:
         result = subprocess.run([*_command(home), "-t"], stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL, timeout=30)
+                                stderr=subprocess.DEVNULL, timeout=30, env={**os.environ, **_CORE_MEMORY})
     except subprocess.TimeoutExpired as error:
         raise ValueError("Mihomo не завершил проверку профиля подписки.") from error
     if result.returncode:
@@ -542,11 +543,21 @@ def _socks_ready(port):
             return stream.read(2) == b"\x05\x00"
 
 
+def _rule_providers_ready(home, expected):
+    if not expected:
+        return True
+    providers = _request(home, "GET", "/providers/rules", timeout=0.25)["providers"]
+    return all(providers.get(name, {}).get("ruleCount", 0) > 0 for name in expected)
+
+
 def _launch(home, name, model, port, *, bittorrent=False):
     (home / "controller.sock").unlink(missing_ok=True)
+    config = json.loads((home / "config.json").read_bytes())
+    # An empty attribute selection is valid and does not have any rules to load.
+    expected = [name for name, spec in config.get("rule-providers", {}).items() if Path(spec["path"]).stat().st_size]
     process = subprocess.Popen(_command(home), stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL,
-                               env={**os.environ, "GOMEMLIMIT": "64MiB", "GOGC": "50"})
+                               env={**os.environ, **_CORE_MEMORY})
     instance = _Instance(home, name, model, port, process, bittorrent=bittorrent)
     try:
         _write(home / "pid", str(process.pid).encode())
@@ -554,7 +565,8 @@ def _launch(home, name, model, port, *, bittorrent=False):
         while process.poll() is None and time.monotonic() < deadline:
             try:
                 _request(home, "GET", "/version", timeout=0.25)
-                if all(_socks_ready(candidate) for candidate in _profile_ports(port)):
+                if (_rule_providers_ready(home, expected)
+                        and all(_socks_ready(candidate) for candidate in _profile_ports(port))):
                     break
                 time.sleep(0.05)
             except _ERRORS:
