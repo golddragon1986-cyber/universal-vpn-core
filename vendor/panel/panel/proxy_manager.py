@@ -489,8 +489,8 @@ def render(navigation="", *, subscription_controls=None, subscription_groups=Non
    name_cell+=f'<small class="vpn-connection-meta">{e(details)}{stale}</small>'
    if address:name_cell+=f'<small class="vpn-connection-endpoint" title="{e(address)}">{e(address)}</small>'
    row=(f'<tr class="vpn-connection-row" hidden{row_attrs}>{selection}{country}'
-        f'<td class="vpn-name-cell">{name_cell}</td><td class="vpn-connection-state">{state}</td>'
-        f'<td class="vpn-connection-check">{health}</td>{traffic}</tr>')
+        f'<td class="vpn-name-cell">{name_cell}</td>{traffic}'
+        f'<td class="vpn-connection-check">{health}</td><td class="vpn-connection-state">{state}</td></tr>')
    grouped_rows.setdefault(subscription,[]).append(row)
   else:
    rows.append(f'<tr>{selection}{country}<td class="vpn-name-cell">{name_cell}</td>'
@@ -621,7 +621,7 @@ async function checkAllProxyRows(button, selectAvailable=false) {
   result=result.replace('<tbody>'+''.join(rows)+'</tbody>', ''.join(rows),1)
   result=result.replace('class="proxy-manager-table">','class="proxy-manager-table subscription-table vpn-connections-compact">'
     '<colgroup><col style="width:5%"><col style="width:5%"><col style="width:42%">'
-    '<col style="width:14%"><col style="width:16%"><col style="width:18%"></colgroup>',1)
+    '<col style="width:18%"><col style="width:16%"><col style="width:14%"></colgroup>',1)
   result+='''<style>.vpn-subscription-add{margin-bottom:16px}
 .vpn-subscription-add summary{cursor:pointer;font-weight:700;padding:6px 0}
 .vpn-subscription-form,.vpn-subscription-filters{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}

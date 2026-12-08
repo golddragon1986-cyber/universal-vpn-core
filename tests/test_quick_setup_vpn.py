@@ -113,6 +113,10 @@ class QuickSetupVpnTests(unittest.TestCase):
             with self.subTest(name=name):
                 checkbox = f'name="selected" value="{name}"'
                 row = next((item for item in rows if checkbox in item), "")
+                self.assertEqual(
+                    re.findall(r'<td\b[^>]*\bclass="([^"]+)"', row)[-4:],
+                    ["vpn-name-cell", "vpn-traffic", "vpn-connection-check", "vpn-connection-state"],
+                )
                 self.assertIn(escape(label), row)
                 self.assertNotIn(label, group)
                 self.assertNotIn(escape(label), standalone)
@@ -128,5 +132,6 @@ class QuickSetupVpnTests(unittest.TestCase):
                 self.assertRegex(visible, r'\bVLESS\b\s*.*?\bTCP\b\s*.*?\bREALITY\b\s*.*?\bJSON\b')
         self.assertIn('name="selected" value="local-node"', standalone)
         self.assertIn('data-node="local-node"', standalone)
+        self.assertLess(standalone.index('data-node="local-node"'), standalone.index('data-vpn-traffic="local-node"'))
         self.assertNotIn('class="vpn-profile-list"', standalone)
         self.assertNotIn('data-node="local-node"', group)

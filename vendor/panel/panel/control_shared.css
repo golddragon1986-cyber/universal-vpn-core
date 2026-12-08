@@ -345,7 +345,7 @@ body .proxy-manager .vpn-connections-compact .vpn-name-cell .vpn-open-editor{
 body .proxy-manager .vpn-connections-compact .vpn-name-cell :is(.vpn-connection-meta,.vpn-connection-endpoint){
  color:var(--ui-muted);font-size:12px;line-height:1.35;white-space:normal;overflow-wrap:anywhere;
 }
-body .proxy-manager .vpn-connections-compact .vpn-traffic{color:var(--ui-muted);font-size:12px}
+body .proxy-manager .vpn-connections-compact .vpn-traffic{text-align:center!important;color:var(--ui-muted);font-size:12px}
 @media(max-width:600px){
  body .proxy-manager .vpn-connections-compact,body .proxy-manager .vpn-connections-compact>tbody{display:block}
  body .proxy-manager .vpn-connections-compact>colgroup{display:none}
@@ -357,7 +357,7 @@ body .proxy-manager .vpn-connections-compact .vpn-traffic{color:var(--ui-muted);
  }
  body .proxy-manager .vpn-connections-compact .vpn-connection-row>td{width:auto;padding:0;border-bottom:0}
  body .proxy-manager .vpn-connections-compact .vpn-name-cell{grid-column:3/-1}
- body .proxy-manager .vpn-connections-compact .vpn-connection-state{grid-column:3}
+ body .proxy-manager .vpn-connections-compact .vpn-traffic{grid-column:3}
  body .proxy-manager .vpn-connections-compact .vpn-connection-state .vpn-status-button{
   font-size:12px;white-space:normal!important;line-height:1.15;
  }
