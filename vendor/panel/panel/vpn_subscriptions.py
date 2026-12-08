@@ -797,6 +797,9 @@ def handle(action, data, *, before_apply=None, report=None):
     if action == "subscription_edit":
         return edit_subscription(field("subscription"), field("name"), field("url"), field("profile"),
                                  field("usage_interval") if "usage_interval" in data else None)
+    if action == "subscription_scenario_save":
+        from vpn_provider_scenario import save
+        return save(field("channel"), field("payload"))
     if action == "subscription_info_refresh":
         return refresh_info(field("subscription"), automatic=field("automatic") == "1",
                             include_profiles=field("profiles") == "1")

@@ -18,6 +18,7 @@ LABELS = {
  "subscription_add":"Добавление VPN-подписки",
  "subscription_refresh":"Обновление VPN-подписки",
  "subscription_edit":"Настройки VPN-подписки",
+ "subscription_scenario_save":"Сохранение сценария подписки",
  "subscription_info_refresh":"Обновление данных VPN-подписки",
  "subscription_delete":"Удаление VPN-подписки",
  "subscription_automation":"Настройки автобалансировки подписки",

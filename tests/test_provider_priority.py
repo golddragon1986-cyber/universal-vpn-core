@@ -1,0 +1,105 @@
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+PANEL = Path(__file__).resolve().parents[1] / 'vendor' / 'panel'
+sys.path.insert(0, str(PANEL / 'panel'))
+
+import dns_panel
+import network_priority
+import provider_priority
+import quick_scenarios
+import router_routes
+import routing_panel
+import transit_mode
+import vpn_profile_runtime
+
+
+SETTINGS = {'main_proxy': 'CHANNEL-profile', 'quick_scenario': 'blocked', 'services_enabled': True}
+MODEL = {'rules': ['GEOIP,ru,DIRECT,no-resolve', 'SRC-PORT,50000,PROFILE-OUT-2',
+                   'DOMAIN-SUFFIX,blocked.example,REJECT', 'MATCH,PROFILE-POOL'], 'bittorrent_positions': [0]}
+NODE = {'proxy': {'name': 'profile'}, 'provider_profile': MODEL}
+DB = {'nodes': [NODE, {'proxy': {'name': 'ordinary'}}]}
+
+
+def egress(_node, target):
+    return {'name': 'profile-egress-' + target, 'type': 'socks5', 'server': '127.0.0.1', 'port': 18600}
+
+
+class ProviderPriorityTests(unittest.TestCase):
+    def test_only_directly_selected_profile_enables_main_capture_and_real_ip(self):
+        for route in ['LOADBALANCE', 'BAL-branch', 'CHANNEL-ordinary']:
+            self.assertIsNone(provider_priority.active_profile({'main_proxy': route}, DB))
+        self.assertIs(provider_priority.active_profile(SETTINGS, DB), NODE)
+        dotted = {**NODE, 'proxy': {'name': 'name.with.dots'}}
+        self.assertIs(provider_priority.active_profile({'main_proxy': 'CHANNEL-name-with-dots'}, {'nodes': [dotted]}), dotted)
+        with (patch('routing_panel.read_settings', return_value=SETTINGS),
+              patch('proxy_manager.read', return_value=DB)):
+            self.assertEqual(transit_mode.capture_mode(check_networks=False), 'main')
+            self.assertTrue(dns_panel.real_ip_default())
+            self.assertTrue(dns_panel.tunnel_mode())
+
+    def test_provider_rules_precede_ordinary_rules_and_use_exact_egress(self):
+        source = (PANEL / 'default-config.yaml').read_text(encoding='utf-8')
+        source = source.replace('rules:\n', 'rules:\n  # BEGIN CLIENT-POLICY\n'
+                                '  - SRC-IP-CIDR,192.0.2.1/32,DIRECT\n  # END CLIENT-POLICY\n')
+        source = source.replace('  # END SERVICE-ROUTES', '  - DOMAIN,ordinary.example,SELECTOR\n'
+                                '  # END SERVICE-ROUTES')
+        source += 'sniffer:\n  enable: true\n  bittorrent: false\n'
+        with (patch('proxy_manager.read', return_value=DB),
+              patch.object(vpn_profile_runtime, 'profile_model', return_value=MODEL, create=True),
+              patch.object(vpn_profile_runtime, 'priority_proxy', side_effect=egress, create=True),
+              patch.object(vpn_profile_runtime, '_use_bittorrent', return_value=True),
+              patch.object(vpn_profile_runtime, '_geo_asset', return_value=vpn_profile_runtime.ROOT.parent / 'GeoIP.dat')):
+            config = quick_scenarios.compose(source, SETTINGS)
+            self.assertEqual(quick_scenarios.compose(config, SETTINGS), config)
+            restored = quick_scenarios.compose(config, {**SETTINGS, 'main_proxy': 'LOADBALANCE'})
+            self.assertEqual(restored, quick_scenarios.compose(source, {**SETTINGS, 'main_proxy': 'LOADBALANCE'}))
+
+        ordered = ['SRC-IP-CIDR,192.0.2.1/32,DIRECT', 'PROTOCOL,bittorrent,profile-egress-DIRECT',
+                   'GEOIP,ru,profile-egress-DIRECT,no-resolve', 'SRC-PORT,50000,profile-egress-PROFILE-OUT-2',
+                   'DOMAIN-SUFFIX,blocked.example,REJECT', 'DOMAIN,ordinary.example,SELECTOR',
+                   'RULE-SET,TELEGRAM-IP,SELECTOR', 'MATCH,profile-egress-PROFILE-POOL']
+        positions = [config.index(rule) for rule in ordered]
+        self.assertEqual(positions, sorted(positions))
+        self.assertEqual(config.count('"name": "profile-egress-DIRECT"'), 1)
+        self.assertIn('geodata-mode: true', config)
+        self.assertIn('  bittorrent: true', config)
+        self.assertNotIn('\n  - MATCH,DIRECT', config)
+
+    def test_shared_direct_network_is_a_lower_priority_core_match_while_active(self):
+        rows = [{'name': 'Ordinary direct', 'target': 'DIRECT', 'networks': ['9.20.0.0/24']}]
+        with tempfile.TemporaryDirectory() as folder, \
+             patch('proxy_manager.read', return_value=DB), \
+             patch('routing_panel.read_settings', return_value=SETTINGS) as settings, \
+             patch('service_routes_panel.read_services', return_value=rows), \
+             patch('router_routes.read_targets', return_value={}), \
+             patch('vpn_balancers.labels', return_value={}), \
+             patch.object(network_priority, 'ROOT', Path(folder)), \
+             patch.object(network_priority, 'write', side_effect=lambda path, value: path.write_bytes(value)):
+            config = network_priority.apply('rule-providers:\nrules:\n  - MATCH,DIRECT\n')
+            self.assertIn(',DIRECT,no-resolve', config)
+            self.assertEqual(router_routes.direct_networks(config), set())
+            settings.return_value = {**SETTINGS, 'main_proxy': 'LOADBALANCE'}
+            config = network_priority.apply(config)
+            self.assertNotIn(',DIRECT,no-resolve', config)
+            self.assertEqual(router_routes.direct_networks(config), {'9.20.0.0/24'})
+
+    def test_selecting_or_leaving_profile_rebuilds_service_template(self):
+        for before, after in (('LOADBALANCE', 'CHANNEL-profile'), ('CHANNEL-profile', 'LOADBALANCE')):
+            with (self.subTest(before=before, after=after),
+                  patch('configuration_draft.staging', return_value=False),
+                  patch('proxy_manager.read', return_value=DB),
+                  patch.object(routing_panel, 'global_info', return_value={'now': before}),
+                  patch.object(routing_panel, 'available_main_routes', return_value=[before, after]),
+                  patch.object(routing_panel, 'read_settings', return_value={**SETTINGS, 'main_proxy': before}),
+                  patch.object(routing_panel, 'SETTINGS', '/unused/routing-settings.json'),
+                  patch.object(routing_panel, 'write_settings'),
+                  patch.object(routing_panel, 'set_global_proxy') as select,
+                  patch.object(routing_panel, 'apply_services', return_value='Applied.') as apply):
+                routing_panel.handle_routing_action({'main_proxy': [after]})
+                select.assert_called_once_with(after)
+                apply.assert_called_once_with(rebuild=True)

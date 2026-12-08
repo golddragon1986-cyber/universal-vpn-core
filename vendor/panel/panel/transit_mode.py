@@ -56,10 +56,11 @@ def with_fallback(text):
 
 
 def capture_mode(*, check_networks=True):
+    from provider_priority import active_profile
     from routing_panel import read_settings
     from quick_scenarios import VPN_EXCEPTIONS, fallback_override, scenario_kind, scenario_owner, service_rows
     settings = read_settings()
-    if (settings['main_proxy'] == 'TRANSIT' or scenario_kind(settings) in VPN_EXCEPTIONS | {'all'}
+    if (settings['main_proxy'] == 'TRANSIT' or active_profile(settings) or scenario_kind(settings) in VPN_EXCEPTIONS | {'all'}
             or fallback_override(settings) not in {None, 'DIRECT'}):
         return "main"
     if not settings['services_enabled']:

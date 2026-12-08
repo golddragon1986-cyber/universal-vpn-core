@@ -1182,6 +1182,18 @@ class Handler(BaseHTTPRequestHandler):
         vpn_tab = params.get("tab", [""])[0]
         if vpn_tab in ("proxies", "vpn", "balancers"):
             try:
+                if vpn_tab == "vpn" and params.get("profile_scenario"):
+                    import proxy_manager
+                    from vpn_provider_scenario import editor_state
+                    from vpn_provider_scenario_ui import render
+
+                    channel = params["profile_scenario"][0]
+                    node = next((item for item in proxy_manager.read()["nodes"]
+                                 if item["proxy"]["name"] == channel and item.get("provider_profile")), None)
+                    page = render(channel, editor_state(node) if node else None)
+                    self.send_html(decorate_page(page, "scenarios", scenario_embedded=True),
+                                   status=200 if node else 404, panel_events=False)
+                    return
                 default_view = "connections" if vpn_tab == "proxies" else "subscriptions"
                 view = params.get("view", [default_view])[0]
                 active = "balancers" if vpn_tab == "balancers" or view == "balancers" else "proxies"
@@ -1659,7 +1671,7 @@ class Handler(BaseHTTPRequestHandler):
                     after_commit(panel_updater.schedule_restart)
                 self.redirect_message(message,tab='components')
                 return
-            if action in ('subscription_add', 'subscription_refresh', 'subscription_info_refresh', 'subscription_delete', 'subscription_automation', 'subscription_edit'):
+            if action in ('subscription_add', 'subscription_refresh', 'subscription_info_refresh', 'subscription_delete', 'subscription_automation', 'subscription_edit', 'subscription_scenario_save'):
                 import vpn_subscriptions
                 try:
                     message = vpn_subscriptions.handle(action, data,

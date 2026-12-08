@@ -3,6 +3,7 @@
 import atexit
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from dataclasses import dataclass, field
 from functools import lru_cache
 import hashlib
@@ -32,6 +33,8 @@ ROOT = Path("/etc/mihomo/profile-runtime")
 PORTS = range(18600, 18900)
 POOL_GROUP = "PROFILE-POOL"
 POOL_PROVIDER = "profile-pool"
+# Keep these below the dynamic DNS diagnostic listeners, which start at 12000.
+_PRIORITY_OFFSETS = {"DIRECT": -7200, POOL_GROUP: -6900}
 _LOCK = threading.RLock()
 _GEO_LOCK = threading.Lock()
 _INSTANCES = {}
@@ -48,7 +51,7 @@ _GEO_IP = "GeoIP.dat"
 def _geo_assets(model):
     assets = set()
     for rule in model.get("rules", ()):
-        if re.search(r"(?:^|[,(])GEOIP,", rule):
+        if re.search(r"(?:^|[,(])(?:SRC-)?GEOIP,", rule):
             assets.add(_GEO_IP)
         if re.search(r"(?:^|[,(])GEOSITE,", rule):
             assets.add(_GEO_SITE)
@@ -126,6 +129,25 @@ def _geo_asset(filename):
         return found
 
 
+def _priority_ports(port):
+    return {target: port + offset for target, offset in _PRIORITY_OFFSETS.items()}
+
+
+def _profile_ports(port):
+    return (port, *_priority_ports(port).values())
+
+
+def _available_ports(ports):
+    for port in ports:
+        for transport in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
+            with socket.socket(socket.AF_INET, transport) as probe:
+                try:
+                    probe.bind(("127.0.0.1", port))
+                except OSError:
+                    return False
+    return True
+
+
 def profile_proxy(name, nodes):
     """Reserve a stable local SOCKS5 identity for an existing or new profile."""
     existing = None
@@ -133,29 +155,42 @@ def profile_proxy(name, nodes):
     for node in nodes:
         proxy = node.get("proxy", {})
         port = proxy.get("port")
-        if proxy.get("server") not in ("127.0.0.1", "::1", "localhost") or port not in PORTS:
+        if proxy.get("server") not in ("127.0.0.1", "::1", "localhost") or not isinstance(port, int):
             continue
-        if proxy.get("name") == name and node.get("provider_profile"):
+        if port in PORTS and proxy.get("name") == name and node.get("provider_profile"):
             existing = port
         else:
             used.add(port)
-    if existing is not None and existing not in used:
+            if port in PORTS and node.get("provider_profile"):
+                used.update(_priority_ports(port).values())
+    if existing is not None and used.isdisjoint(_profile_ports(existing)):
         port = existing
     else:
-        port = None
-        for candidate in PORTS:
-            if candidate in used:
-                continue
-            with socket.socket() as test:
-                try:
-                    test.bind(("127.0.0.1", candidate))
-                except OSError:
-                    continue
-            port = candidate
-            break
+        port = next((candidate for candidate in PORTS
+                     if used.isdisjoint(_profile_ports(candidate))
+                     and _available_ports(_profile_ports(candidate))), None)
     if port is None:
         raise ValueError("Нет свободных портов профилей Mihomo.")
     return {"name": name, "type": "socks5", "server": "127.0.0.1", "port": port, "udp": True}
+
+
+def profile_model(node):
+    from vpn_provider_scenario import effective_model
+
+    return effective_model(node)
+
+
+def priority_proxy(node, target):
+    """Return a main-core outbound that selects one target without re-running provider rules."""
+    proxy = node["proxy"]
+    name = "PROFILE-PRIORITY-" + _digest(proxy["name"].encode()) + "-" + target
+    if target in _PRIORITY_OFFSETS:
+        port = _priority_ports(proxy["port"])[target]
+        return {"name": name, "type": "socks5", "server": "127.0.0.1", "port": port, "udp": True}
+    for outbound in profile_model(node).get("proxies", {}).values():
+        if outbound["name"] == target:
+            return {**deepcopy(outbound), "name": name}
+    raise ValueError("Целевой канал профиля Mihomo недоступен.")
 
 
 def _bytes(value):
@@ -246,7 +281,7 @@ def running_profile_rules(node):
     if instance is not None and instance.process.poll() is None:
         model, bittorrent = instance.model, instance.bittorrent
     else:
-        model = node.get("provider_profile", {})
+        model = profile_model(node) or {}
         bittorrent = _use_bittorrent(model)
     return profile_rules(model, bittorrent=bittorrent), profile_omitted_rules(model, bittorrent=bittorrent)
 
@@ -271,6 +306,11 @@ def _config(model, proxy, home, *, bittorrent=None):
             "name": POOL_GROUP, "type": "load-balance",
             "strategy": "round-robin", "use": [POOL_PROVIDER],
         }],
+        "listeners": [
+            {"name": "priority-" + target.lower(), "type": "socks", "listen": "127.0.0.1",
+             "port": port, "udp": True, "proxy": target}
+            for target, port in _priority_ports(proxy["port"]).items()
+        ],
         "rules": profile_rules(model, bittorrent=enabled),
     }
     for key in ("dns", "hosts", "sniffer", "geodata-mode"):
@@ -454,6 +494,13 @@ def _reap_orphans():
                     _stop_orphan(home)
 
 
+def _socks_ready(port):
+    with socket.create_connection(("127.0.0.1", port), timeout=0.25) as socks:
+        socks.sendall(b"\x05\x01\x00")
+        with socks.makefile("rb") as stream:
+            return stream.read(2) == b"\x05\x00"
+
+
 def _launch(home, name, model, port, *, bittorrent=False):
     (home / "controller.sock").unlink(missing_ok=True)
     process = subprocess.Popen(_command(home), stdout=subprocess.DEVNULL,
@@ -466,11 +513,8 @@ def _launch(home, name, model, port, *, bittorrent=False):
         while process.poll() is None and time.monotonic() < deadline:
             try:
                 _request(home, "GET", "/version", timeout=0.25)
-                with socket.create_connection(("127.0.0.1", port), timeout=0.25) as socks:
-                    socks.sendall(b"\x05\x01\x00")
-                    with socks.makefile("rb") as stream:
-                        if stream.read(2) == b"\x05\x00":
-                            break
+                if all(_socks_ready(candidate) for candidate in _profile_ports(port)):
+                    break
                 time.sleep(0.05)
             except _ERRORS:
                 time.sleep(0.05)
@@ -486,7 +530,7 @@ def _launch(home, name, model, port, *, bittorrent=False):
 
 def ensure(node):
     """Make one saved profile reachable on its loopback SOCKS port."""
-    model = node.get("provider_profile")
+    model = profile_model(node)
     if not model:
         return False
     proxy = node["proxy"]
@@ -495,7 +539,8 @@ def ensure(node):
     effective = dict(model)
     if not bittorrent:
         effective.pop("bittorrent_positions", None)
-    generation = _digest(_bytes({"profile": effective, "proxy": proxy}))
+    generation = _digest(_bytes({"profile": effective, "proxy": proxy,
+                                 "priority_ports": _priority_ports(proxy["port"])}))
     with _LOCK:
         ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
         profile_home = ROOT / _digest(name.encode())

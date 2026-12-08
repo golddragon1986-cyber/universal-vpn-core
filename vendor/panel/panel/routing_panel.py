@@ -13,6 +13,7 @@ BASE = "/etc/mihomo/rules"
 SETTINGS = os.path.join(BASE, "routing-settings.json")
 API = "http://127.0.0.1:9090"
 APPLY = os.path.join(BASE, "apply-service-routes.py")
+BUILDER = os.path.join(BASE, "build-service-routes.py")
 
 
 def api_json(path):
@@ -126,16 +127,17 @@ def set_global_proxy(name):
         response.read()
 
 
-def apply_services():
-    result = subprocess.run(
-        ["python3", APPLY],
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    if result.returncode:
-        message = (result.stderr or result.stdout or "apply failed").strip()
-        raise RuntimeError(message[-1800:])
+def apply_services(*, rebuild=False):
+    for path in (BUILDER, APPLY) if rebuild else (APPLY,):
+        result = subprocess.run(
+            ["python3", path],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if result.returncode:
+            message = (result.stderr or result.stdout or "apply failed").strip()
+            raise RuntimeError(message[-1800:])
     return (result.stdout or "Service rules applied").strip()
 
 
@@ -236,6 +238,9 @@ def handle_routing_action(data):
         write_settings(new_settings)
         return "Основной маршрут и состояние правил сохранены в черновик"
 
+    from provider_priority import active_profile
+    rebuild = bool(active_profile(old_settings)) != bool(active_profile(new_settings))
+    apply_options = {"rebuild": True} if rebuild else {}
     existed = os.path.exists(SETTINGS)
     old_file = None
     if existed:
@@ -246,7 +251,7 @@ def handle_routing_action(data):
         write_settings(new_settings)
         if new_proxy != current:
             set_global_proxy(new_proxy)
-        output = apply_services()
+        output = apply_services(**apply_options)
         return "Настройки сохранены. " + output
     except Exception as error:
         try:
@@ -263,7 +268,7 @@ def handle_routing_action(data):
             now = global_info().get("now", "DIRECT")
             if now != old_settings["main_proxy"]:
                 set_global_proxy(old_settings["main_proxy"])
-            apply_services()
+            apply_services(**apply_options)
         except Exception as rollback_error:
             raise RuntimeError(
                 str(error) + "; rollback warning: " + str(rollback_error)

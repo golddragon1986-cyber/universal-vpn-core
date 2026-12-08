@@ -354,6 +354,14 @@ body .proxy-manager .vpn-connections-compact .vpn-connection-row>td{
 body .proxy-manager .vpn-connections-compact .vpn-name-cell .vpn-open-editor{
  min-height:0;margin:0;padding:0;overflow-wrap:anywhere;line-height:1.25;
 }
+body .proxy-manager .vpn-connections-compact .vpn-profile-link{display:flex;align-items:center;gap:4px;min-width:0}
+body .proxy-manager .vpn-connections-compact .vpn-profile-link a{
+ min-width:0;color:var(--ui-text);font-weight:700;white-space:normal;overflow-wrap:anywhere;text-decoration:none;
+}
+body .proxy-manager .vpn-connections-compact .vpn-profile-link a:is(:hover,:focus-visible){text-decoration:underline}
+body .proxy-manager .vpn-connections-compact .vpn-profile-link .vpn-balanced-profile-toggle{
+ flex:none;width:26px!important;min-height:26px;height:26px;margin:0;padding:0;border:0;background:transparent;
+}
 body .proxy-manager .vpn-connections-compact .vpn-name-cell .vpn-balanced-profile-toggle::before{
  content:"▸";display:inline-block;width:1em;color:var(--ui-muted);
 }

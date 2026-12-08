@@ -49,14 +49,13 @@ def replace_block(base, new_block, begin, end):
         raise RuntimeError("Could not replace exactly one marked block: " + begin)
     return result
 
+def domain_suffix_routes(block):
+    pattern = r"""(?m)^[ \t]*-[ \t]*["']?DOMAIN-SUFFIX,([^,\s"']+),([^,\s"']+)"""
+    return {(match[1].lower(), match[2]) for match in re.finditer(pattern, block)}
+
+
 def domains_in(block):
-    return {
-        m.group(1).strip().lower()
-        for m in re.finditer(
-            r"(?m)^[ \t]*-[ \t]*DOMAIN-SUFFIX,([^,\s]+),([^,\s]+)",
-            block
-        )
-    }
+    return {domain for domain, _ in domain_suffix_routes(block)}
 
 def dns_mode(text):
     matches = list(DNS_MODE_RE.finditer(text))
@@ -121,15 +120,12 @@ def verify(check_domains):
             actual.add((payload, proxy))
 
     text = open(CANDIDATE, encoding="utf-8").read()
-    block = get_block(text, RULE_BEGIN, RULE_END)
-    expected = set()
-    for line in block.splitlines():
-        m = re.match(
-            r"^\s*-\s*DOMAIN-SUFFIX,([^,\s]+),([^,\s]+)",
-            line
-        )
-        if m and m.group(1).lower() in check_domains:
-            expected.add((m.group(1).lower(), m.group(2)))
+    from provider_priority import RULES
+    section = RULES.search(text)
+    if section is None:
+        raise RuntimeError("The candidate has no routing rules section")
+    expected = {(domain, target) for domain, target in domain_suffix_routes(section["body"])
+                if domain in check_domains}
 
     if actual != expected:
         raise RuntimeError(
@@ -231,6 +227,9 @@ def main():
     new_text = apply_network_priority(new_text)
     from quick_scenarios import compose as scenario_compose
     new_text = scenario_compose(new_text, routing_settings)
+    from provider_priority import BEGIN as PROFILE_RULE_BEGIN, END as PROFILE_RULE_END
+    for candidate in (old_text, new_text):
+        check_domains.update(domains_in(candidate.partition(PROFILE_RULE_BEGIN)[2].partition(PROFILE_RULE_END)[0]))
     flush_dns_caches = flush_dns_caches or new_text != old_text
     new_networks = service_networks(new_text)
     new_text = with_service_tun_routes(new_text, template_text)

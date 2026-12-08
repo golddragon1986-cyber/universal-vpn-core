@@ -85,8 +85,11 @@ def read_settings(*, shared=False):
 
 def real_ip_default():
     from routing_panel import read_settings as routing_settings, resolve_target
+    from provider_priority import active_profile
     from quick_scenarios import VPN_EXCEPTIONS, profile, scenario_kind
     routing = routing_settings()
+    if active_profile(routing):
+        return True
     if values := profile(routing).get("dns"):
         return not values["fake_ip"]
     if scenario_kind(routing) in VPN_EXCEPTIONS: return False
@@ -98,10 +101,12 @@ def tunnel_mode():
         return False
     from quick_scenarios import service_rows
     from routing_panel import read_settings as routing_settings, resolve_target
+    from provider_priority import active_profile
     from service_network_policy import has_domains
     from service_routes_panel import read_services
 
-    return not routing_settings()["services_enabled"] or not any(
+    settings = routing_settings()
+    return bool(active_profile(settings)) or not settings["services_enabled"] or not any(
         row.get("enabled", True) and resolve_target(row["target"]) == "TRANSIT" and has_domains(row)
         for row in service_rows(read_services())
     )
@@ -276,10 +281,12 @@ def parse_settings(form):
 
 
 def apply_settings(text):
+    from provider_priority import strip as strip_provider_priority
     from transit_mode import with_group, with_sniffer, with_fallback
     from routing_panel import read_settings as routing_settings, resolve_target
     from quick_scenarios import profile, scenario_kind
 
+    text = strip_provider_priority(text)
     text = with_fallback(with_sniffer(with_group(text)))
     routing = routing_settings()
     whitelist = scenario_kind(routing) == "whitelist"

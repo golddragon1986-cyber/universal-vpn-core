@@ -131,6 +131,30 @@ body:has(.scenario-embedded) { min-width: 0; }
 body .unified-main.scenario-embedded { width: 100%; min-width: 0; max-width: none; margin: 0; padding: 12px; }
 .scenario-embedded > :first-child { margin-block-start: 0; }
 .scenario-embedded > :last-child { margin-block-end: 0; }
+#provider-scenario-form .panel { margin-block: 0 12px; }
+#provider-scenario-form :is(#provider-scenario-name,#provider-scenario-fallback) {
+  display: block; width: 100%; margin: 6px 0 0;
+}
+#provider-scenario-form .provider-rules-table { min-width: 590px; table-layout: fixed; }
+#provider-scenario-form .provider-dns-table { min-width: 640px; table-layout: fixed; }
+#provider-scenario-form :is(.provider-rules-table,.provider-dns-table) :is(td,th):first-child { width: 86px; }
+#provider-scenario-form :is(.provider-rules-table,.provider-dns-table) :is(td,th):nth-last-child(-n+2) { width: 105px; }
+#provider-scenario-form .provider-rules-table :is(td,th):nth-child(3) { width: 134px; }
+#provider-scenario-form .provider-dns-table input { width: 100%; min-width: 0; margin: 0; }
+#provider-scenario-form .provider-dns-table td:nth-child(2) { width: 28%; }
+#provider-scenario-form .rule-order { display: flex; align-items: center; gap: 4px; font-variant-numeric: tabular-nums; }
+#provider-scenario-form .rule-order button { min-width: 26px; min-height: 28px; padding: 3px 4px; }
+#provider-scenario-form .provider-rule-expression {
+  width: 100%; min-height: 0; padding: 4px 0; border: 0; background: transparent; text-align: start;
+  line-height: 1.4; white-space: normal; overflow-wrap: anywhere;
+}
+#provider-scenario-form .provider-rule-expression:hover { text-decoration: underline; }
+#provider-scenario-form .provider-geodata-table { min-width: 440px; }
+#provider-scenario-form .provider-scenario-footer { margin-block-end: 0; }
+#provider-scenario-form [data-provider-status] { margin: 0 0 8px; overflow-wrap: anywhere; }
+#provider-scenario-form [data-provider-status]:empty { display: none; }
+#provider-scenario-form .provider-scenario-footer button[type=submit] { background: var(--ui-primary); border-color: var(--ui-primary); color: #fff; }
+body .unified-main #provider-rule-dialog textarea { min-height: 90px; }
 #scenario-geodata-sources .geodata-sources-table { width: 100%; min-width: 790px; table-layout: fixed; }
 #scenario-geodata-sources .geodata-sources-table :is(th,td) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #scenario-geodata-sources :is(th,td):nth-child(n+2):nth-child(-n+4) { padding-inline: 8px; }

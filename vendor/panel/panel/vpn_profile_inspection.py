@@ -51,13 +51,13 @@ def source_policy_snapshot(profile):
 
 def inspect_subscription(subscription, nodes):
     """Combine the last provider snapshot with the saved operational routes."""
-    from vpn_profile_runtime import geo_asset_details, running_profile_rules
+    from vpn_profile_runtime import geo_asset_details, profile_model, running_profile_rules
 
     routes = {node["proxy"]["name"]: node for node in nodes if node.get("provider_profile")}
     profiles = []
 
     def item(name, source, node):
-        model = node.get("provider_profile", {})
+        model = profile_model(node) or {}
         effective_rules, omitted_rules = running_profile_rules(node)
         dns = model.get("dns", {})
         dns_rules = [{"domains": [domain], "servers": servers if isinstance(servers, list) else [servers]}

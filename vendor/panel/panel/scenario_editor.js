@@ -15,14 +15,19 @@
             });
             bindDialogBackdrop(deletion, dismiss);
         }
-        document.querySelector("[data-scenario-dismiss]")?.addEventListener("click", () => {
-            if (window.parent === window) location.replace("/?tab=scenarios");
+        const close = document.querySelector("[data-scenario-dismiss]");
+        const dismiss = () => {
+            if (window.parent === window) location.replace(close?.getAttribute("href") || "/?tab=scenarios");
             else notify({type: "scenario-editor-close"});
+        };
+        close?.addEventListener("click", event => {
+            event.preventDefault();
+            dismiss();
         });
         document.addEventListener("keydown", event => {
             if (event.key !== "Escape" || event.defaultPrevented || document.querySelector("dialog[open]")) return;
             event.preventDefault();
-            notify({type: "scenario-editor-close"});
+            dismiss();
         });
         document.addEventListener("configuration-draft-changed", event => {
             notify({type: "scenario-editor-saved", ...event.detail});
@@ -63,8 +68,10 @@
     });
 
     function open(url, link) {
+        const tab = url.searchParams.get("tab");
+        const profile = tab === "vpn" && url.searchParams.has("profile_scenario");
         if (dialog.open || url.origin !== location.origin || url.pathname !== "/" ||
-            url.searchParams.get("tab") !== "scenarios") return;
+            (tab !== "scenarios" && !profile)) return;
         opener = link;
         url.searchParams.set("scenario_embed", "1");
         dialog.setAttribute("aria-busy", "true");
@@ -119,6 +126,11 @@
             source.close();
             return;
         }
+        const providerRule = contents?.querySelector("#provider-rule-dialog[open]");
+        if (providerRule) {
+            providerRule.close();
+            return;
+        }
         const rule = contents?.querySelector("#service-editor[open]");
         if (!rule) dialog.close();
         else if (!contents.querySelector("dialog[open]:not(#service-editor)")) {
@@ -132,7 +144,7 @@
         if (message?.type === "scenario-editor-saved") {
             saved = true;
             if (message.status) window.configurationDraft.updateStatus(message.status);
-            if (["scenario_delete", "scenario_failover_save"].includes(message.action)) dialog.close();
+            if (["scenario_delete", "scenario_failover_save", "subscription_scenario_save"].includes(message.action)) dialog.close();
         }
     });
     dialog.addEventListener("close", () => {
@@ -148,7 +160,7 @@
         if (saved) {
             const tab = url.searchParams.get("tab");
             if (tab === "routes") window.refreshRouteResults().catch(() => location.reload());
-            else if (["dns", "geodata", "scenarios", "services"].includes(tab)) location.reload();
+            else if (["dns", "geodata", "scenarios", "services", "vpn"].includes(tab)) location.reload();
         }
         saved = false;
     });

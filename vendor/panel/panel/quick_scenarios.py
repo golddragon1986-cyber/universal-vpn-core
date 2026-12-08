@@ -382,4 +382,5 @@ def compose(text, settings):
         offset = max(text.index(marker) + len(marker) for marker in anchors if marker in text)
         content = "\n".join([block[0], *(indent + "- " + line for line in lines), block[1]]) + "\n"
         text = text[:offset] + content + text[offset:]
-    return text
+    from provider_priority import compose as compose_provider_priority
+    return compose_provider_priority(text, settings)

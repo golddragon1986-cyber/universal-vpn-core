@@ -84,6 +84,38 @@ class VpnProfileRuntimeTests(unittest.TestCase):
         self.assertEqual(new_proxy["port"], 18602)
         self.assertTrue(new_proxy["udp"])
 
+    def test_priority_targets_use_fixed_loopback_listeners_or_the_exact_native_proxy(self):
+        source = model()
+        source["proxies"]["a"] = {"name": "PROFILE-OUT-1", "type": "vless", "server": "test.example",
+                                   "reality-opts": {"public-key": "test-key"}, "udp": True}
+        saved = node(source)
+        config = runtime._config(source, saved["proxy"], Path("/tmp/profile"))
+        with patch.object(runtime, "profile_model", return_value=source):
+            direct = runtime.priority_proxy(saved, "DIRECT")
+            pool = runtime.priority_proxy(saved, "PROFILE-POOL")
+            native = runtime.priority_proxy(saved, "PROFILE-OUT-1")
+        for alias, target in ((direct, "DIRECT"), (pool, "PROFILE-POOL")):
+            listener = next(item for item in config["listeners"] if item["proxy"] == target)
+            self.assertEqual(listener["port"], alias["port"])
+            self.assertEqual(listener["listen"], alias["server"])
+            self.assertTrue(listener["udp"])
+            self.assertTrue(alias["udp"])
+            self.assertNotEqual(config["socks-port"], alias["port"])
+        self.assertEqual(len(config["listeners"]), 2)
+        self.assertEqual(len({direct["name"], pool["name"], native["name"]}), 3)
+        self.assertEqual({key: value for key, value in native.items() if key != "name"},
+                         {key: value for key, value in source["proxies"]["a"].items() if key != "name"})
+        native["reality-opts"]["public-key"] = "changed"
+        self.assertEqual(source["proxies"]["a"]["reality-opts"]["public-key"], "test-key")
+
+    def test_profile_allocation_avoids_ports_reserved_for_both_priority_listeners(self):
+        blocked_port = runtime._priority_ports(18600)["DIRECT"]
+        other = {"proxy": {"name": "another-local-service", "server": "127.0.0.1", "port": blocked_port}}
+        with patch.object(runtime, "_available_ports", return_value=True) as available:
+            profile = runtime.profile_proxy("selected-profile", [other])
+        self.assertEqual(profile["port"], 18601)
+        available.assert_called_once_with(runtime._profile_ports(18601))
+
     def test_completed_observations_replace_provider_pool_while_process_stays_up(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary)
@@ -120,6 +152,7 @@ class VpnProfileRuntimeTests(unittest.TestCase):
                         dns={"nameserver-policy": {"geosite:category-ru": "https://dns.test"}})
         self.assertEqual(runtime._geo_assets(profile), {"GeoIP.dat", "GeoSite.dat"})
         self.assertTrue(runtime._config(profile, node()["proxy"], Path("/tmp/profile"))["geodata-mode"])
+        self.assertEqual(runtime._geo_assets(model(rules=['SRC-GEOIP,private,DIRECT'])), {"GeoIP.dat"})
         self.assertEqual(runtime._geo_assets(model()), set())
 
     def test_geo_assets_reuse_global_data_and_cache_one_official_download(self):

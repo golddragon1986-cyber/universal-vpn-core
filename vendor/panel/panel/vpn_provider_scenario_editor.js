@@ -1,0 +1,226 @@
+document.addEventListener("DOMContentLoaded", () => {
+    const form = document.getElementById("provider-scenario-form");
+    const state = JSON.parse(document.getElementById("provider-scenario-data").textContent);
+    const ruleBody = form.querySelector("[data-provider-rules]");
+    const dnsBody = form.querySelector("[data-provider-dns]");
+    const addRule = form.querySelector("[data-provider-add-rule]");
+    const addDns = form.querySelector("[data-provider-add-dns]");
+    const status = form.querySelector("[data-provider-status]");
+    const dialog = document.getElementById("provider-rule-dialog");
+    const ruleForm = document.getElementById("provider-rule-form");
+    const targetLabels = new Map(state.targets.map(({id, label}) => [id, label]));
+    const translate = window.uiText || (value => value);
+    let ruleIndex = -1;
+
+    function element(tag, value = "", className = "") {
+        const node = document.createElement(tag);
+        node.textContent = value;
+        node.className = className;
+        return node;
+    }
+
+    function button(label, handler, className = "") {
+        const node = element("button", label, className);
+        node.type = "button";
+        node.addEventListener("click", handler);
+        return node;
+    }
+
+    function cell(row, child) {
+        row.appendChild(element("td")).append(child);
+    }
+
+    function focusAction(body, index, selector, fallback) {
+        const row = body.rows[index];
+        const current = row?.querySelector(selector);
+        (current && !current.disabled ? current : row?.querySelector("input, button:not([disabled])") || fallback).focus();
+    }
+
+    function position(list, index, body, redraw, fallback) {
+        const group = element("div", "", "rule-order");
+        group.append(element("span", String(index + 1)));
+        for (const [direction, step, arrow, label] of [
+            ["up", -1, "↑", "Переместить выше"],
+            ["down", 1, "↓", "Переместить ниже"],
+        ]) {
+            const next = index + step;
+            const move = button(arrow, () => {
+                [list[index], list[next]] = [list[next], list[index]];
+                redraw();
+                focusAction(body, next, `[data-provider-move="${direction}"]`, fallback);
+            });
+            move.dataset.providerMove = direction;
+            move.disabled = next < 0 || next >= list.length;
+            move.setAttribute("aria-label", translate(label));
+            group.append(move);
+        }
+        return group;
+    }
+
+    function stateButton(item, body, index, redraw, fallback) {
+        const node = button(translate(item.enabled ? "Включено" : "Отключено"), () => {
+            item.enabled = !item.enabled;
+            redraw();
+            focusAction(body, index, ".state-toggle", fallback);
+        }, "state-toggle " + (item.enabled ? "state-on" : "state-off"));
+        node.setAttribute("aria-pressed", String(item.enabled));
+        return node;
+    }
+
+    function removeButton(list, index, body, redraw, fallback) {
+        return button(translate("Удалить"), () => {
+            list.splice(index, 1);
+            redraw();
+            focusAction(body, Math.min(index, list.length - 1), ".danger", fallback);
+        }, "danger");
+    }
+
+    function emptyRow(body, message) {
+        const td = body.insertRow().insertCell();
+        td.colSpan = 5;
+        td.textContent = translate(message);
+        td.className = "hint";
+    }
+
+    function editRule(index) {
+        ruleIndex = index;
+        const rule = state.rules[index];
+        document.getElementById("provider-rule-title").textContent = translate(rule ? "Редактировать правило" : "Создать правило");
+        ruleForm.elements.match.value = rule?.match ?? "";
+        ruleForm.elements.target.value = rule?.target ?? form.elements.fallback.value;
+        dialog.showModal();
+        ruleForm.elements.match.focus();
+    }
+
+    function drawRules() {
+        ruleBody.replaceChildren();
+        if (!state.rules.length) emptyRow(ruleBody, "Правила не добавлены.");
+        for (const [index, rule] of state.rules.entries()) {
+            const row = ruleBody.insertRow();
+            const edit = button("", () => editRule(index), "provider-rule-expression");
+            edit.append(element("code", rule.match));
+            cell(row, position(state.rules, index, ruleBody, drawRules, addRule));
+            cell(row, edit);
+            cell(row, element("span", targetLabels.get(rule.target) ?? rule.target));
+            cell(row, stateButton(rule, ruleBody, index, drawRules, addRule));
+            cell(row, removeButton(state.rules, index, ruleBody, drawRules, addRule));
+        }
+    }
+
+    function dnsInput(rule, key, label, placeholder = "") {
+        const input = element("input");
+        input.value = rule[key];
+        input.placeholder = placeholder;
+        input.spellcheck = false;
+        input.required = key === "address";
+        input.setAttribute("aria-label", translate(label));
+        input.addEventListener("input", () => { rule[key] = input.value; });
+        return input;
+    }
+
+    function drawDns() {
+        dnsBody.replaceChildren();
+        if (!state.dns.length) emptyRow(dnsBody, "DNS-серверы не добавлены.");
+        for (const [index, rule] of state.dns.entries()) {
+            const row = dnsBody.insertRow();
+            cell(row, position(state.dns, index, dnsBody, drawDns, addDns));
+            cell(row, dnsInput(rule, "match", "Условие DNS", translate("По умолчанию")));
+            cell(row, dnsInput(rule, "address", "Адрес", "https://1.1.1.1/dns-query"));
+            cell(row, stateButton(rule, dnsBody, index, drawDns, addDns));
+            cell(row, removeButton(state.dns, index, dnsBody, drawDns, addDns));
+        }
+    }
+
+    addRule.addEventListener("click", () => editRule(-1));
+    const closeRule = () => dialog.close();
+    dialog.querySelector("[data-provider-rule-cancel]").addEventListener("click", closeRule);
+    if (typeof bindDialogBackdrop === "function") bindDialogBackdrop(dialog, closeRule);
+    ruleForm.addEventListener("submit", event => {
+        event.preventDefault();
+        const target = ruleForm.elements.target.value;
+        const match = ruleForm.elements.match.value;
+        if (ruleIndex === -1) {
+            ruleIndex = state.rules.length;
+            state.rules.push({match, target, enabled: true});
+        } else {
+            Object.assign(state.rules[ruleIndex], {match, target});
+        }
+        closeRule();
+        drawRules();
+        focusAction(ruleBody, ruleIndex, ".provider-rule-expression", addRule);
+    });
+    addDns.addEventListener("click", () => {
+        state.dns.push({match: "", address: "", enabled: true});
+        drawDns();
+        dnsBody.lastElementChild.querySelector('input[required]').focus();
+    });
+
+    async function request(url, body) {
+        const options = body ? {method: "POST", body} : {cache: "no-store"};
+        const response = await fetch(url, {...options, signal: AbortSignal.timeout(10000)});
+        const data = await response.json();
+        if (!response.ok || data.ok === false) throw new Error(data.message || translate("Не удалось сохранить изменения"));
+        return data;
+    }
+
+    async function save(payload) {
+        if (form.dataset.saving === "1") return;
+        form.dataset.saving = "1";
+        const controls = [...form.querySelectorAll("button,input,select")].filter(node => !node.disabled);
+        for (const control of controls) control.disabled = true;
+        status.textContent = translate("Сохранение сценария…");
+        try {
+            const body = new URLSearchParams({
+                action: "subscription_scenario_save",
+                channel: form.dataset.providerChannel,
+                payload: JSON.stringify({revision: state.revision, ...payload}),
+            });
+            const queued = await request(form.action, body);
+            if (!Number.isSafeInteger(queued.job_id)) throw new Error(translate("Не удалось сохранить изменения"));
+            const deadline = Date.now() + 180000;
+            while (Date.now() < deadline) {
+                await new Promise(resolve => setTimeout(resolve, 1200));
+                let history;
+                try {
+                    history = await request("/api/actions/history?before=" + (queued.job_id + 1));
+                } catch {
+                    status.textContent = translate("Ожидаем связь с панелью…");
+                    continue;
+                }
+                const job = history.jobs.find(row => row.id === queued.job_id);
+                if (!job) throw new Error(translate("Задание не найдено."));
+                if (job.message) status.textContent = translate(job.message);
+                if (job.status === "done") {
+                    if (window.parent === window) location.replace("/?tab=vpn&view=subscriptions");
+                    else window.parent.postMessage({type: "scenario-editor-saved", action: "subscription_scenario_save"}, location.origin);
+                    return;
+                }
+                if (["failed", "cancelled"].includes(job.status)) {
+                    throw new Error(job.message || translate("Не удалось сохранить изменения"));
+                }
+            }
+            status.textContent = translate("Задание ещё выполняется. Проверьте очередь.");
+        } catch (error) {
+            status.textContent = translate(error.message);
+        } finally {
+            delete form.dataset.saving;
+            for (const control of controls) control.disabled = false;
+        }
+    }
+
+    form.addEventListener("submit", event => {
+        event.preventDefault();
+        save({
+            name: form.elements.name.value,
+            rules: state.rules,
+            fallback: form.elements.fallback.value,
+            dns: state.dns,
+            ipv6: form.elements.ipv6.checked,
+        });
+    });
+    form.querySelector("[data-provider-reset]").addEventListener("click", () => {
+        if (window.confirm(translate("Вернуть правила и DNS провайдера?"))) save({reset: true});
+    });
+    drawRules();
+    drawDns();
+});

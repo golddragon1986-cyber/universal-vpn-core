@@ -101,10 +101,12 @@ geo_providers = []
 dns_policies = []
 
 from quick_scenarios import SCENARIO_SERVICE_START, scenario_owner, service_rows
+from provider_priority import active_profile
 from service_network_policy import dns_answer
 from service_port_rules import port_rules, qualified_rules
 from dns_panel import real_ip_default
 use_real_ip_by_default = real_ip_default()
+provider_selected = bool(active_profile())
 scenario_started = False
 for service_index, service in enumerate(service_rows(services)):
     if not isinstance(service, dict):
@@ -143,7 +145,7 @@ for service_index, service in enumerate(service_rows(services)):
     from routing_panel import resolve_target
     policy_target = resolve_target(actual_target)
     answer = dns_answer(service, policy_target, real_ip_default=use_real_ip_by_default)
-    dns_only = not owned and actual_target == "DIRECT" and answer == "real-ip"
+    dns_only = not provider_selected and not owned and actual_target == "DIRECT" and answer == "real-ip"
     if policy_target == "TRANSIT":
         policy_target = "DIRECT"
     inline_rules = []

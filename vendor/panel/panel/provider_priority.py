@@ -1,0 +1,145 @@
+"""Give an explicitly selected subscription profile first refusal in main routing."""
+
+import json
+import re
+
+
+BEGIN = "  # BEGIN SUBSCRIPTION PROFILE RULES"
+END = "  # END SUBSCRIPTION PROFILE RULES"
+FALLBACK_BEGIN = "  # BEGIN SUBSCRIPTION PROFILE FALLBACK"
+FALLBACK_END = "  # END SUBSCRIPTION PROFILE FALLBACK"
+PROXIES_BEGIN = "# BEGIN SUBSCRIPTION PROFILE PROXIES"
+PROXIES_END = "# END SUBSCRIPTION PROFILE PROXIES"
+SAVED_MATCH = "  # SUBSCRIPTION PROFILE ORIGINAL MATCH "
+SAVED_OPTION = "# SUBSCRIPTION PROFILE ORIGINAL OPTION "
+OPTION = " # SUBSCRIPTION PROFILE OPTION"
+CLIENT_END = "  # END CLIENT-POLICY\n"
+RULES = re.compile(r"(?m)^rules:[ \t]*\n(?P<body>(?:[ \t]+[^\n]*\n|\n)*)")
+MATCH = re.compile(r"^\s*-\s*[\"']?MATCH,", re.IGNORECASE)
+
+
+def active_profile(settings=None, db=None):
+    if settings is None:
+        from routing_panel import read_settings
+        settings = read_settings()
+    route = settings.get("main_proxy", "")
+    if not isinstance(route, str) or not route.startswith("CHANNEL-"):
+        return None
+    name = route.removeprefix("CHANNEL-")
+    if db is None:
+        from proxy_manager import read
+        db = read()
+    return next((node for node in db.get("nodes", ()) if node.get("provider_profile")
+                 and re.sub(r"[^A-Za-z0-9_-]+", "-", node["proxy"]["name"]).strip("-") == name), None)
+
+
+def priority_rules(node, main_proxy):
+    from vpn_profile_runtime import priority_proxy, profile_model, profile_rules
+
+    rules, proxies = [], {}
+    fallback = "MATCH," + main_proxy
+    for rule in profile_rules(profile_model(node)):
+        match, target = rule.removesuffix(",no-resolve").rsplit(",", 1)
+        if target != "REJECT":
+            if target not in proxies:
+                proxies[target] = priority_proxy(node, target)
+            target = proxies[target]["name"]
+        if match == "MATCH":
+            fallback = f"MATCH,{target}"
+            break
+        suffix = ",no-resolve" if rule.endswith(",no-resolve") else ""
+        rules.append(f"{match},{target}{suffix}")
+    return rules, list(proxies.values()), fallback
+
+
+def strip(text):
+    for start, end in ((BEGIN, END), (FALLBACK_BEGIN, FALLBACK_END), (PROXIES_BEGIN, PROXIES_END)):
+        pattern = rf"(?ms)^{re.escape(start)}\n.*?^{re.escape(end)}\n"
+        text = re.sub(pattern, "", text)
+    text = re.sub(rf"(?m)^[^\n]*{re.escape(OPTION)}\n", "", text)
+    return re.sub(rf"(?m)^(?:{re.escape(SAVED_MATCH)}|{re.escape(SAVED_OPTION)})", "", text)
+
+
+def _insert_proxies(text, proxies):
+    if not proxies:
+        return text
+    lines = "".join("  - " + json.dumps(proxy, ensure_ascii=False) + "\n" for proxy in proxies)
+    section = re.search(r"(?m)^proxies:[ \t]*(?:#.*)?\n", text)
+    if not section:
+        empty = re.search(r"(?m)^proxies:[ \t]*\[\][ \t]*(?:#.*)?\n", text)
+        if empty:
+            text = text[:empty.start()] + SAVED_OPTION + empty[0] + text[empty.end():]
+        elif re.search(r"(?m)^proxies:", text):
+            raise ValueError("Не удалось добавить выходы профиля в раздел прокси Mihomo.")
+        return PROXIES_BEGIN + "\nproxies:\n" + lines + PROXIES_END + "\n" + text
+    block = PROXIES_BEGIN + "\n" + lines + PROXIES_END + "\n"
+    return text[:section.end()] + block + text[section.end():]
+
+
+def _set_option(text, name, indent="", start=0, end=None):
+    end = len(text) if end is None else end
+    section = text[start:end]
+    match = re.search(rf"(?m)^{indent}{re.escape(name)}:[^\n]*\n", section)
+    line = f"{indent}{name}: true{OPTION}\n"
+    if match:
+        if re.fullmatch(r"\s*true(?:\s*#.*)?\s*", match[0].partition(":")[2], re.IGNORECASE):
+            return text
+        section = section[:match.start()] + SAVED_OPTION + match[0] + line + section[match.end():]
+    else:
+        section = line + section
+    return text[:start] + section + text[end:]
+
+
+def _with_bittorrent(text):
+    section = re.search(r"(?m)^sniffer:[ \t]*(?:#.*)?\n", text)
+    if not section:
+        empty = re.search(r"(?m)^sniffer:[ \t]*\{\}[ \t]*(?:#.*)?\n", text)
+        if empty:
+            text = text[:empty.start()] + SAVED_OPTION + empty[0] + text[empty.end():]
+        elif re.search(r"(?m)^sniffer:", text):
+            raise ValueError("Не удалось включить распознавание BitTorrent в конфигурации Mihomo.")
+        return text.rstrip("\n") + f"\nsniffer:{OPTION}\n  bittorrent: true{OPTION}\n"
+    end = re.search(r"(?m)^[^#\s]", text[section.end():])
+    return _set_option(text, "bittorrent", "  ", section.end(), section.end() + end.start() if end else None)
+
+
+def _with_geodata(text, rules):
+    from vpn_profile_runtime import ROOT, _GEO_IP, _geo_asset, _geo_assets
+
+    assets = _geo_assets({"rules": rules})
+    for filename in assets:
+        source = _geo_asset(filename)
+        if source.parent == ROOT.parent:
+            continue
+        target = ROOT.parent / filename
+        if not target.is_file():
+            try:
+                target.symlink_to(source)
+            except FileExistsError:
+                if not target.is_file():
+                    raise ValueError(f"Файл GeoDAT профиля недоступен: {filename}") from None
+    return _set_option(text, "geodata-mode") if _GEO_IP in assets else text
+
+
+def compose(text, settings):
+    text = strip(text)
+    if not (node := active_profile(settings)):
+        return text
+
+    rules, proxies, fallback = priority_rules(node, settings["main_proxy"])
+    section = RULES.search(text)
+    if section is None:
+        raise ValueError("В конфигурации отсутствует раздел правил Mihomo.")
+    body = section["body"]
+    body = "".join(SAVED_MATCH + line if MATCH.match(line) else line for line in body.splitlines(keepends=True))
+    if rules:
+        position = body.index(CLIENT_END) + len(CLIENT_END) if CLIENT_END in body else 0
+        block = "\n".join([BEGIN, *("  - " + json.dumps(rule, ensure_ascii=False) for rule in rules), END]) + "\n"
+        body = body[:position] + block + body[position:]
+    body = body.rstrip("\n") + "\n" if body else ""
+    body += FALLBACK_BEGIN + "\n  - " + json.dumps(fallback, ensure_ascii=False) + "\n" + FALLBACK_END + "\n"
+    text = text[:section.start("body")] + body + text[section.end("body"):]
+    text = _insert_proxies(text, proxies)
+    if any(rule.startswith("PROTOCOL,bittorrent,") for rule in rules):
+        text = _with_bittorrent(text)
+    return _with_geodata(text, rules)

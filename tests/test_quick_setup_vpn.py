@@ -86,7 +86,8 @@ class QuickSetupVpnTests(unittest.TestCase):
                 for name, label in connections.items()
             ] + [
                 {"proxy": {"name": route, "type": "socks5", "server": "127.0.0.1", "port": port},
-                 "subscription": "sub", "provider_profile_key": route, "source_label": label}
+                 "subscription": "sub", "provider_profile_key": route, "source_label": label,
+                 "provider_scenario": {"name": "My profile scenario"} if route == profiles[0] else {}}
                 for route, label, port in zip(profiles, labels, (18600, 18601))
             ] + [{"proxy": {"name": "local-node", "type": "http"}}],
             "subscriptions": {
@@ -119,7 +120,11 @@ class QuickSetupVpnTests(unittest.TestCase):
         for route in profiles:
             row = next(item for item in rows if f'name="selected" value="{route}"' in item)
             self.assertIn('data-vpn-profile-members=', row)
-            self.assertIn('class="vpn-open-editor vpn-balanced-profile-toggle"', row)
+            self.assertIn('class="vpn-balanced-profile-toggle"', row)
+            self.assertIn(f'href="/?tab=vpn&amp;profile_scenario={route}&amp;scenario_embed=1"', row)
+            self.assertIn('data-scenario-editor aria-haspopup="dialog"', row)
+            if route == profiles[0]:
+                self.assertIn('>My profile scenario</a>', row)
             self.assertNotIn('data-vpn-editor=', row)
             self.assertIn(f'data-node="{route}"', row)
             self.assertIn(f'data-vpn-traffic="{route}"', row)

@@ -475,12 +475,18 @@ def render(navigation="", *, subscription_controls=None, subscription_groups=Non
   if balance_profile:label=balance_profile.get('name') or label
   flag=re.match(r'^([\U0001F1E6-\U0001F1FF]{2})\s*(?=\S)',label) if subscriptions else None
   if flag:label=label[flag.end():]
+  if subscriptions and synthetic:label=n.get('provider_scenario',{}).get('name') or label
   name_cell=(f'<button type="button" class="vpn-open-editor" data-vpn-editor="{e(editor_id)}" title="{e(name)}">{e(label)}</button>'
              if editor_id else f'<span title="{e(name)}">{e(label)}</span>')
-  if balance_profile and balance_profile.get('members'):
-   row_attrs+=f' data-vpn-profile-members="{e(json.dumps(balance_profile["members"],ensure_ascii=False))}"'
-   name_cell=(f'<button type="button" class="vpn-open-editor vpn-balanced-profile-toggle" aria-expanded="false"'
-              f' title="{e(name)}">{e(label)}</button>')
+  if subscriptions and synthetic:
+   url='/?'+urllib.parse.urlencode({'tab':'vpn','profile_scenario':name,'scenario_embed':1})
+   toggle_members=''
+   if balance_profile and balance_profile.get('members'):
+    row_attrs+=f' data-vpn-profile-members="{e(json.dumps(balance_profile["members"],ensure_ascii=False))}"'
+    toggle_members=('<button type="button" class="vpn-balanced-profile-toggle" aria-expanded="false"'
+                    f' aria-label="{e(_ui("Соединения профиля"))}"></button>')
+   name_cell=(f'<div class="vpn-profile-link">{toggle_members}<a href="{e(url)}"'
+              f' data-scenario-editor aria-haspopup="dialog" title="{e(name)}">{e(label)}</a></div>')
   country_host=str((n.get('connection') or {}).get('server') or host).strip('[]') if n else str(host).strip('[]')
   if flag:
    code=''.join(chr(ord(letter)-0x1F1E6+ord('A')) for letter in flag[1])

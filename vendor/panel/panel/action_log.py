@@ -16,6 +16,7 @@ def describe(payload):
  if action=="dns_save":return "DNS-сервер","обновление адресов DNS"
  if action.startswith("subscription_"):
   if action=="subscription_edit":return "VPN-подписки", "Изменение настроек подписки"
+  if action=="subscription_scenario_save":return "VPN-подписки", "Изменение сценария профиля"
   return "VPN-подписки", {"subscription_add":"Добавление подписки","subscription_refresh":"Обновление подписки","subscription_info_refresh":"Обновление данных подписки","subscription_delete":"Удаление подписки","subscription_automation":"Настройки автобалансировки"}[action]
  if action=="vpn_client":return "VPN «"+value('name')+"»","выбор клиента "+value('client')
  if action=="vpn_edit":return "VPN «"+value('name')+"»","параметры соединения обновлены (секреты скрыты)"
