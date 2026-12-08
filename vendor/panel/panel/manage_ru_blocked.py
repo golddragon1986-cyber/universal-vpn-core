@@ -834,6 +834,12 @@ class Handler(BaseHTTPRequestHandler):
         script="<script id=configuration-state type=application/json>"+seed+"</script><script>"+events+"</script><script>"+_ui((ASSETS/"configuration_draft_ui.js").read_text(encoding="utf-8"))+"</script>"
         body=body.replace("</head>",script+"</head>",1) if "</head>" in body else script+body
         data = body.encode("utf-8")
+        if (pending := getattr(self, "_deferred_html", None)) is not None:
+            pending.append((data, status))
+            return
+        self._write_html(data, status)
+
+    def _write_html(self, data, status):
         self.send_response(status)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         # The whole UI, including its CSS and JavaScript, is embedded in this dynamic HTML.
@@ -844,8 +850,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Vary", "Cookie")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.end_headers()
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def send_json(self, payload, status=200):
         data = json.dumps(payload).encode("utf-8")
@@ -977,7 +986,17 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"ok":False,"message":str(error)},503)
             return
         if path.startswith("/api/") or "download=backup" in self.path:return self._get()
-        with preview():return self._get()
+        # Render against a consistent draft without making other requests wait
+        # for the client to receive the page.
+        pending = []
+        self._deferred_html = pending
+        try:
+            with preview():
+                self._get()
+        finally:
+            self._deferred_html = None
+        if pending:
+            self._write_html(*pending[0])
 
     def _get(self):
         params = parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
