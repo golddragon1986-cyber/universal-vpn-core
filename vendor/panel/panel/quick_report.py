@@ -79,7 +79,7 @@ def dns_report(router, settings, items):
     real_default = real_ip_default()
     if fake and scenario not in VPN_EXCEPTIONS | {"all"}:
         for item in service_rows(items if settings["services_enabled"] else []):
-            if not item.get("enabled", True) or item["target"] == "PASS":
+            if not item.get("enabled", True) or item.get("port_matches") or item["target"] == "PASS":
                 continue
             if dns_answer(item, resolve_target(item["target"]), real_ip_default=real_default) != "fake-ip":
                 continue
@@ -106,7 +106,7 @@ def dns_report(router, settings, items):
     if scenario in VPN_EXCEPTIONS:
         if scenario == "whitelist" or settings.get("outside_ru_geodata"):
             direct_sets = [row["name"] for row in service_rows(items) if
-                           settings["services_enabled"] and row.get("enabled", True)
+                           settings["services_enabled"] and row.get("enabled", True) and not row.get("port_matches")
                            and row["target"] in {"DIRECT", "TRANSIT"}]
         else:
             direct_sets = ["." + suffix for suffix in OUTSIDE_RU_TRANSIT_SUFFIXES]

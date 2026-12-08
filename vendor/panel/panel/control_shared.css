@@ -34,6 +34,18 @@ body .unified-main :is(.rule-editor-dialog,.rule-geo-picker,.rule-index-picker):
 body .unified-main .rule-editor-dialog{width:min(720px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto}
 body .unified-main .rule-editor-dialog h2{margin-bottom:10px}
 body .unified-main .rule-editor-dialog form>:is(input:not([type=hidden]),textarea,select){display:block;width:100%;margin:0 0 12px}
+body .unified-main .rule-port-options{display:grid;gap:8px;min-inline-size:0;margin:0 0 12px;padding:8px 10px 10px;border:1px solid var(--ui-border);border-radius:8px}
+body .unified-main .rule-port-options legend{padding:0 4px;font-size:14px;font-weight:600}
+body .unified-main .rule-port-options .hint{margin:0}
+body .unified-main .rule-port-options :is([data-rule-port-rows],.rule-port-row label){display:grid;gap:4px;min-width:0}
+body .unified-main .rule-port-options [data-rule-port-rows]:empty{display:none}
+body .unified-main .rule-port-row{display:grid;grid-template-columns:minmax(0,8em) minmax(0,1fr) max-content;gap:8px;align-items:end}
+body .unified-main .rule-port-row :is(input,select){width:100%;min-width:0;margin:0}
+body .unified-main .rule-port-options [data-add-rule-port]{justify-self:start}
+@media(max-width:420px){
+ body .unified-main .rule-port-row{grid-template-columns:minmax(0,1fr) minmax(0,2fr)}
+ body .unified-main .rule-port-row [data-remove-rule-port]{grid-column:2;justify-self:end}
+}
 body .unified-main .rule-routing-header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 12px;margin-block-end:6px}
 body .unified-main .rule-export-option{display:inline-flex;align-items:center;gap:6px}
 body .unified-main .rule-export-option input{width:auto;margin:0}

@@ -170,3 +170,70 @@ class DirectTransitTests(unittest.TestCase):
             self.assertEqual(router.rows[client_policy.ADDRESS_LIST][0]['address'], '9.20.0.0/24')
             with patch.object(router_routes, 'direct_networks', return_value={'9.20.0.0/24'}):
                 self.assertIsNone(client_policy.sync_transit(router))
+
+    def test_port_ingress_preserves_direct_precedence_and_scopes_fasttrack(self):
+        router = Router()
+        state = {'lists': {}}
+        direct = {'9.20.0.0/24'}
+        matches = (('tcp', '443'), ('udp', '8000-8050'))
+        with patch.object(router_routes, 'ensure_wan_route'), \
+                patch.object(router_routes, 'direct_networks', return_value=direct), \
+                patch('transit_mode.active', return_value=False), \
+                patch('transit_mode.active_port_matches', return_value=matches):
+            client_policy.apply(router, [], state, direct=direct)
+            scoped = [row for row in router.rows['ip/firewall/mangle']
+                      if row['action'] in {'mark-routing', 'mark-connection'}]
+            self.assertEqual(scoped[0]['dst-address-list'], client_policy.DIRECT_LIST)
+            self.assertEqual([(row['protocol'], row['dst-port']) for row in scoped[1:3]], list(matches))
+            mark = scoped[1]['new-connection-mark']
+            self.assertEqual(scoped[1]['connection-mark'], 'no-mark')
+            self.assertEqual(scoped[1]['connection-state'], 'new')
+            self.assertEqual(scoped[3]['connection-mark'], mark)
+            self.assertEqual(scoped[3]['new-routing-mark'], client_policy.TABLE)
+            self.assertFalse(router.rows['ip/firewall/nat'])
+            fasttrack = [row for row in router.rows['ip/firewall/filter']
+                         if 'connection-mark' in row]
+            self.assertEqual([row['connection-mark'] for row in fasttrack], [mark])
+            self.assertEqual(fasttrack[0]['connection-state'], 'established,related')
+            self.assertIsNone(client_policy.sync_transit(router))
+            snapshot = client_policy.owned_snapshot(router)
+            client_policy.clear(router)
+            client_policy.restore(router, snapshot)
+            self.assertIsNone(client_policy.sync_transit(router))
+
+    def test_sync_repairs_and_removes_scoped_ingress(self):
+        router = Router()
+        state = {'lists': {}}
+        with patch.object(router_routes, 'ensure_wan_route'), \
+                patch.object(router_routes, 'direct_networks', return_value=set()), \
+                patch.object(client_policy, 'read', return_value=[]), \
+                patch('client_panel.read_state', return_value=state), \
+                patch('transit_mode.active', return_value=False), \
+                patch('transit_mode.active_port_matches', return_value=(('tcp', '8443'),)) as ports:
+            self.assertIsNotNone(client_policy.sync_transit(router))
+            self.assertIsNone(client_policy.sync_transit(router))
+            router.rows['ip/firewall/filter'].clear()
+            self.assertIsNotNone(client_policy.sync_transit(router))
+            self.assertTrue(router.rows['ip/firewall/filter'])
+            ports.return_value = ()
+            router.rows['ip/firewall/mangle'].clear()
+            self.assertIsNotNone(client_policy.sync_transit(router))
+            self.assertTrue(all(not entries for entries in router.rows.values()))
+
+    def test_scoped_ingress_runtime_only_matches_forwarded_interface(self):
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            for name in ('veth', 'mihomo'):
+                (base / name).mkdir()
+            (base / 'veth/type').write_text('1')
+            (base / 'mihomo/tun_flags').touch()
+            output = Mock(returncode=0, stdout='', stderr='')
+            with patch.object(client_policy, 'Path', return_value=base), \
+                    patch.object(client_policy, 'read', return_value=[]), \
+                    patch.object(client_policy.subprocess, 'run', return_value=output) as commands, \
+                    patch('transit_mode.active', return_value=False), \
+                    patch('transit_mode.active_port_matches', return_value=(('udp', '443'),)):
+                client_policy.runtime()
+            actual = [call.args[0] for call in commands.call_args_list]
+            self.assertIn(['ip', '-4', 'route', 'replace', 'table', '206', 'default', 'dev', 'mihomo'], actual)
+            self.assertIn(['ip', '-4', 'rule', 'add', 'pref', '8099', 'iif', 'veth', 'lookup', '206'], actual)

@@ -58,7 +58,7 @@ def read_services(*, normalize=True):
 def service_rule_count(item):
     return item.get("geo_count", 0) + sum(
         1 if isinstance(value, str) else len(value)
-        for key in ("domains", "exact_domains", "keyword_domains", "regex_domains", "networks")
+        for key in ("domains", "exact_domains", "keyword_domains", "regex_domains", "networks", "port_matches")
         if (value := item.get(key))
     )
 
@@ -202,7 +202,8 @@ def effective_domain_rules(items, domains):
     for item in items:
         if not remaining:
             break
-        if not item.get("enabled", True) or item.get("target", "").upper() == "PASS":
+        if (not item.get("enabled", True) or item.get("port_matches")
+                or item.get("target", "").upper() == "PASS"):
             continue
         def collect(kind, value):
             if kind in {"DOMAIN-SUFFIX", "DOMAIN-SUFFIX-ONLY"}:
@@ -636,9 +637,13 @@ def handle_action(data, report=lambda _stage: None, after_commit=None):
     removed_providers = []
     checked_entry = None
     if action == "service_save":
+        from service_port_rules import parse_port_matches
+
         name = data.get("name", [""])[0].strip()
         target = data.get("target", ["SELECTOR"])[0].strip() or "SELECTOR"
         raw_domains = data.get("domains", [""])[0]
+        editing_ports = any(key in data for key in ("port_matches_present", "port_protocol", "destination_ports"))
+        port_matches = parse_port_matches(data.get("port_protocol", ()), data.get("destination_ports", ()))
         from router_routes import validate_destination
         domains, exact_domains, keyword_domains, regex_domains, networks = [], [], [], [], []
         for raw_line in raw_domains.splitlines():
@@ -716,6 +721,10 @@ def handle_action(data, report=lambda _stage: None, after_commit=None):
             if owner:
                 entry.update(quick_scenario=owner, scenario_custom=True)
             items.append(entry)
+        if index >= 0 and not editing_ports:
+            port_matches = original[index].get("port_matches", ())
+        if port_matches:
+            entry["port_matches"] = port_matches
         if any(data.get(field) == ["1"] for field in ("geo_files_present", "geo_categories_present")):
             from geodata_service_files import remove_providers
             try:
@@ -983,11 +992,13 @@ def handle_action(data, report=lambda _stage: None, after_commit=None):
             has_pending_sources = checked_entry.get("scenario_deferred") and geo_sources(checked_entry)
             if (action == "service_save" and not service_rule_count(checked_entry)
                     and not checked_entry.get("geo_sets") and not has_pending_sources):
-                raise ValueError("Добавьте домен, IPv4-сеть, файл или категорию GeoDAT.")
+                raise ValueError("Добавьте домен, IPv4-сеть, файл или категорию GeoDAT либо протокол и порты.")
             if action == "service_geodata_import" and requires_container(checked_entry):
                 checked_entry["target"] = target
             require_rule_target(checked_entry, read_settings()["main_proxy"])
-            if action == "service_save" and "export_routeros" in data:
+            if checked_entry.get("port_matches"):
+                checked_entry["routeros_export"] = False
+            elif action == "service_save" and "export_routeros" in data:
                 set_routeros_export(checked_entry, data["export_routeros"][0])
             elif checked_entry.get("routeros_export") is True and rule_network_count(checked_entry) >= ROUTEROS_RULE_LIMIT:
                 checked_entry["routeros_export"] = False
@@ -1171,6 +1182,32 @@ def rule_editor_scripts():
     return "<script>" + "\n".join(scripts) + "</script>"
 
 
+def render_rule_port_matches(current):
+    def row(protocol, ports):
+        options = "".join(
+            f'<option value="{value}"{" selected" if value == protocol else ""}>{value.upper()}</option>'
+            for value in ("tcp", "udp")
+        )
+        return (
+            '<div class="rule-port-row">'
+            f'<label>{_ui("Протокол")}<select name="port_protocol" required>{options}</select></label>'
+            f'<label>{_ui("Порты назначения")}<input type="text" name="destination_ports"'
+            f' value="{esc(ports)}" placeholder="80, 443, 8000-8050" autocomplete="off" spellcheck="false" required></label>'
+            f'<button type="button" data-remove-rule-port aria-label="{esc(_ui("Удалить строку"))}">'
+            f'{_ui("Удалить")}</button></div>'
+        )
+
+    rows = "".join(row(match["protocol"], match["ports"]) for match in current.get("port_matches", ()))
+    return (
+        f'<fieldset class="rule-port-options"><legend>{_ui("Протоколы и порты назначения")}</legend>'
+        '<input type="hidden" name="port_matches_present" value="1">'
+        f'<p class="hint">{_ui("В одной строке разделяйте порты запятыми, точками с запятой или пробелами.")} '
+        f'{_ui("Достаточно совпадения с одной строкой. Если заданы домены, сети или GeoDAT, адрес тоже должен подходить.")}</p>'
+        f'<div data-rule-port-rows>{rows}</div><template data-rule-port-template>{row("tcp", "")}</template>'
+        f'<button type="button" data-add-rule-port>{_ui("Добавить протокол и порты")}</button></fieldset>'
+    )
+
+
 def render_services(params, targets=None, *, editor_only=False):
     from quick_scenarios import (
         pending_exception_rules, profile, scenario_id, scenario_kind, scenario_owner, scenario_sources,
@@ -1277,6 +1314,8 @@ def render_services(params, targets=None, *, editor_only=False):
 
     options = target_options([selected_target, *targets], selected_target)
     selected_dns_answer = "fake-ip" if selected_target == "TRANSIT" else current.get("dns_answer", "auto")
+    port_qualified = bool(current.get("port_matches"))
+    dns_hint = "rule-dns-port-hint" if port_qualified else "rule-dns-answer-hint"
     dns_options = "".join(
         f'<option value="{value}"{" selected" if value == selected_dns_answer else ""}>{esc(_ui(label))}</option>'
         for value, label in (("auto", "Автоматически"), ("fake-ip", "FakeIP"), ("real-ip", "Реальный IP"))
@@ -1337,6 +1376,7 @@ def render_services(params, targets=None, *, editor_only=False):
         + _ui('<label for="rule-editor-domains">Домены и IPv4-сети. Разделяйте записи точкой с запятой или новой строкой.</label>')
         + '<textarea id="rule-editor-domains" name="domains" placeholder="youtube.com; googlevideo.com&#10;8.8.4.0/24">'
         + domains_value + '</textarea>'
+        + render_rule_port_matches(current)
         + _ui('<div class="rule-routing-header"><label for="rule-editor-target">Маршрутизация</label>'
               '<label class="rule-export-option" title="Только для IP/Network">')
         + f'<input type="checkbox" id="rule-routeros-export" name="export_routeros" value="1"{export_checked}>'
@@ -1344,11 +1384,15 @@ def render_services(params, targets=None, *, editor_only=False):
               '<input type="hidden" name="export_routeros" value="0">'
               '<select id="rule-editor-target" name="target" aria-label="Маршрут правила" required>')
         + options + '</select>'
-        + _ui('<label for="service-dns-answer">DNS-ответ для доменов</label>'
-              '<select id="service-dns-answer" name="dns_answer">')
+        + _ui('<label for="service-dns-answer">DNS-ответ для доменов</label>')
+        + f'<select id="service-dns-answer" name="dns_answer" aria-describedby="{dns_hint}"'
+          f'{" disabled" if port_qualified else ""}>'
         + dns_options + '</select>'
-        + _ui('<p class="hint">Транзит всегда использует FakeIP для доменов.</p>'
-              '<div class="rule-editor-actions"><button type="button" id="rule-editor-cancel">Отмена</button>'
+        + f'<p class="hint" id="rule-dns-answer-hint"{" hidden" if port_qualified else ""}>'
+          f'{_ui("Транзит всегда использует FakeIP для доменов.")}</p>'
+        + f'<p class="hint" id="rule-dns-port-hint"{"" if port_qualified else " hidden"}>'
+          f'{_ui("Для правила с портами используется DNS сценария.")}</p>'
+        + _ui('<div class="rule-editor-actions"><button type="button" id="rule-editor-cancel">Отмена</button>'
               '<button type="submit">Сохранить</button></div></form></dialog>')
         + geo_dialog + index_dialog
     )

@@ -1,4 +1,5 @@
 """Client aliases and source policies; no RouterOS comments are repurposed."""
+import hashlib
 import ipaddress
 import json
 import re
@@ -14,6 +15,7 @@ CHAIN='uvpn-main-clients'
 DNS_CHAIN='uvpn-main-client-dns'
 TABLE='uvpn-main-clients'
 DIRECT_LIST='uvpn-main-direct-destinations'
+PORT_MARK_PREFIX='uvpn-main-ports-'
 ADDRESS_LIST='ip/firewall/address-list'
 POLICY_PATHS=('ip/firewall/mangle','ip/firewall/nat','ip/firewall/filter','ip/route','routing/table',ADDRESS_LIST)
 
@@ -81,8 +83,8 @@ def compose(text):
 
 def runtime():
     """Only forwarded client packets enter TUN; container upstreams keep main."""
-    from transit_mode import active as transit_active
-    capture = transit_active()
+    from transit_mode import active as transit_active, active_port_matches
+    capture = transit_active() or bool(active_port_matches())
     rows=[(net,row) for net,row in effective(read()) if row.get('route','RULES') not in {'RULES','BYPASS'}]
     def run(args,check=True):
         p=subprocess.run(['ip',*args],capture_output=True,text=True,timeout=10)
@@ -126,23 +128,65 @@ def restore(router,saved):
     clear(router)
     allowed={'routing/table':{'name','fib','comment'},'ip/route':{'dst-address','gateway','routing-table','distance','comment','disabled'},
              ADDRESS_LIST:{'address','list','comment','disabled'}}
-    firewall={'chain','action','src-address','dst-address','src-address-list','dst-address-list','dst-address-type','in-interface-list','out-interface-list','connection-state','new-routing-mark','passthrough','jump-target','protocol','dst-port','to-addresses','to-ports','comment','disabled'}
+    firewall={'chain','action','src-address','dst-address','src-address-list','dst-address-list','dst-address-type','in-interface-list','out-interface-list','connection-state','connection-mark','new-connection-mark','new-routing-mark','passthrough','jump-target','protocol','dst-port','to-addresses','to-ports','comment','disabled'}
     for path in (ADDRESS_LIST,'routing/table','ip/route','ip/firewall/filter','ip/firewall/nat','ip/firewall/mangle'):
         for row in reversed(saved.get(path,[])):
             data={k:v for k,v in row.items() if k in allowed.get(path,firewall)}
             if path.startswith('ip/firewall/') and path != ADDRESS_LIST:prepend(router,path,data)
             else:router.call(path,'PUT',data)
 
+def _port_capture_rules(matches):
+    if not matches:
+        return [], None
+    generation = hashlib.sha256(json.dumps(matches).encode()).hexdigest()[:16]
+    mark = PORT_MARK_PREFIX + generation
+    rules = [
+        {'chain': CHAIN, 'protocol': protocol, 'dst-port': ports, 'action': 'mark-connection',
+         'connection-state': 'new', 'connection-mark': 'no-mark',
+         'new-connection-mark': mark, 'passthrough': True}
+        for protocol, ports in matches
+    ]
+    rules.append({'chain': CHAIN, 'action': 'mark-routing', 'connection-mark': mark,
+                  'new-routing-mark': TABLE, 'passthrough': False})
+    fasttrack = {'chain': 'forward', 'connection-state': 'established,related',
+                 'action': 'accept', 'connection-mark': mark}
+    return rules, fasttrack
+
+
+def _scoped_rule(row):
+    return row.get('comment') == TAG and any(
+        (row.get(field) or '').startswith(PORT_MARK_PREFIX)
+        for field in ('connection-mark', 'new-connection-mark'))
+
+
+def _same_rule(row, expected):
+    if rr.yes(row.get('disabled')):
+        return False
+    for key, value in expected.items():
+        actual = row.get(key)
+        if isinstance(value, bool):
+            if rr.yes(actual) != value:
+                return False
+        elif key in ('dst-port', 'connection-state'):
+            if set(str(actual).split(',')) != set(value.split(',')):
+                return False
+        elif actual != value:
+            return False
+    return True
+
+
 def sync_transit(router=None):
-    """Rebuild RouterOS ingress when capture or direct destinations change."""
-    from transit_mode import active as transit_active
+    """Rebuild RouterOS ingress when capture conditions or bypass destinations change."""
+    from transit_mode import active as transit_active, active_port_matches
     router=router or rr.Router()
     mangle=router.call('ip/firewall/mangle')
     nat=router.call('ip/firewall/nat')
+    capture = transit_active()
     installed=any(row.get('comment')==TAG and row.get('chain')==CHAIN
                   and row.get('action')=='mark-routing'
                   and row.get('src-address','') in {'','0.0.0.0/0'}
                   and not row.get('dst-address-list')
+                  and not row.get('connection-mark') and not row.get('protocol') and not row.get('dst-port')
                   and not rr.yes(row.get('disabled'))
                   for row in mangle)
     dns_ready=all(any(row.get('comment')==TAG and row.get('chain')==DNS_CHAIN
@@ -158,7 +202,15 @@ def sync_transit(router=None):
     if direct or any(row.get('comment') == TAG and row.get('dst-address-list') == DIRECT_LIST for row in mangle):
         observed = {str(ipaddress.ip_network(row['address'], strict=False)) for row in router.call(ADDRESS_LIST)
                     if row.get('comment') == TAG and row.get('list') == DIRECT_LIST and not rr.yes(row.get('disabled'))}
-    if installed == transit_active() and (not installed or dns_ready) and mark_ready == bool(direct) and observed == direct:
+    desired_ports, desired_filter = _port_capture_rules(() if capture else active_port_matches())
+    installed_ports = [row for row in mangle if _scoped_rule(row)]
+    ports_ready = len(installed_ports) == len(desired_ports) and all(
+        _same_rule(row, expected) for row, expected in zip(installed_ports, desired_ports))
+    filters = [row for row in router.call('ip/firewall/filter') if _scoped_rule(row)]
+    expected_filters = [desired_filter] if desired_filter else []
+    ports_ready = ports_ready and len(filters) == len(expected_filters) and all(
+        _same_rule(row, expected) for row, expected in zip(filters, expected_filters))
+    if installed == capture and (not installed or dns_ready) and mark_ready == bool(direct) and observed == direct and ports_ready:
         return None
     from client_panel import read_state
     previous=owned_snapshot(router)
@@ -170,15 +222,16 @@ def sync_transit(router=None):
 
 
 def apply(router,rows,state,*,direct=None):
-    from transit_mode import active as transit_active
+    from transit_mode import active as transit_active, active_port_matches
     from quick_report import require_safe_routes
     capture=transit_active()
+    port_rules, port_filter = _port_capture_rules(() if capture else active_port_matches())
     if direct is None:
         direct = rr.direct_networks()
     require_safe_routes(len(direct), 0)
     entries=effective(rows)
     has_client_overrides = any(row.get('route','RULES') != 'RULES' for _, row in entries)
-    if capture or direct or has_client_overrides:
+    if capture or direct or has_client_overrides or port_rules:
         rr.ensure_wan_route(router,router.routes())
     if direct:
         wan = router.cfg['bypass_table']
@@ -186,12 +239,12 @@ def apply(router,rows,state,*,direct=None):
                    and rr.yes(row.get('active')) for row in router.routes()):
             raise ValueError('Настройте активный маршрут по умолчанию в таблице обхода RouterOS')
     clear(router)
-    if not capture and not direct and not has_client_overrides:return
+    if not capture and not direct and not has_client_overrides and not port_rules:return
     def add(path,data):
         data={**data,'comment':TAG}
         if 'place-before' in data:prepend(router,path,data)
         else:router.call(path,'PUT',data)
-    forced=capture or any(row.get('route','RULES') not in {'RULES','BYPASS'} for _,row in entries)
+    forced=capture or port_rules or any(row.get('route','RULES') not in {'RULES','BYPASS'} for _,row in entries)
     if forced:
         add('routing/table',{'name':TABLE,'fib':True})
         add('ip/route',{'dst-address':'0.0.0.0/0','gateway':'172.31.41.2@main','routing-table':TABLE})
@@ -222,6 +275,10 @@ def apply(router,rows,state,*,direct=None):
             for direction, match in (('in-interface-list', 'dst-address-list'), ('out-interface-list', 'src-address-list')):
                 add('ip/firewall/filter', {'chain': 'forward', direction: 'LAN', match: DIRECT_LIST,
                                            'connection-state': 'established,related', 'action': 'accept', 'place-before': '0'})
+    if port_filter:
+        for rule in port_rules:
+            add('ip/firewall/mangle', rule)
+        add('ip/firewall/filter', {**port_filter, 'place-before': '0'})
     if capture:
         # Specific BYPASS clients above keep their WAN route. Unmatched LAN
         # sources enter the TUN, where the final DIRECT exits via RouterOS NAT.

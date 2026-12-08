@@ -75,7 +75,7 @@ def dns_answer(item, target, *, real_ip_default=False):
 
 def require_rule_target(item, main_proxy):
     target = item.get("target", "SELECTOR")
-    if target == "DIRECT" and rule_network_count(item) >= ROUTEROS_RULE_LIMIT:
+    if target == "DIRECT" and not item.get("port_matches") and rule_network_count(item) >= ROUTEROS_RULE_LIMIT:
         raise ValueError(EXPORT_LIMIT_MESSAGE)
     require_vpn_target(item, main_proxy)
 
@@ -90,11 +90,13 @@ def vpn_exception_rule(item):
 
 
 def requires_container(item):
-    return not vpn_exception_rule(item) and rule_network_count(item) > ROUTEROS_RULE_LIMIT
+    return (not item.get("port_matches") and not vpn_exception_rule(item)
+            and rule_network_count(item) > ROUTEROS_RULE_LIMIT)
 
 
 def can_export(item, count):
-    return item.get("target") not in {"PASS", "DIRECT"} and 0 < count < ROUTEROS_RULE_LIMIT
+    return (not item.get("port_matches") and item.get("target") not in {"PASS", "DIRECT"}
+            and 0 < count < ROUTEROS_RULE_LIMIT)
 
 
 def export_selected(item, capture_mode, count=None):
@@ -125,7 +127,7 @@ def draft_rules():
 
 
 def needs_capture(item):
-    if vpn_exception_rule(item) or item.get("target") in {"PASS", "DIRECT"}:
+    if item.get("port_matches") or vpn_exception_rule(item) or item.get("target") in {"PASS", "DIRECT"}:
         return False
     if item.get("routeros_export") is False:
         return rule_network_count(item) > 0

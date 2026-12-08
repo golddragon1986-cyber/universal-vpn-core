@@ -81,6 +81,8 @@ def apply(text):
     from service_network_policy import EXPORT_LIMIT_MESSAGE, ROUTEROS_RULE_LIMIT, export_selected, rule_network_count
     settings=read_settings()
     items=service_rows(read_services()) if settings.get('services_enabled',True) else []
+    # Port-qualified destinations are compiled together with the port filter in the service block.
+    items=[item for item in items if not item.get('port_matches')]
     capture=capture_mode(check_networks=False)
     manual=router_routes.read_targets()
     balancers=labels()

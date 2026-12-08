@@ -22,17 +22,46 @@ function bindRuleEditor(root, onClose) {
     const form = get("rule-editor-form");
     const target = get("rule-editor-target");
     const exportOption = get("rule-routeros-export");
+    const dnsAnswer = get("service-dns-answer");
+    const dnsAnswerHint = get("rule-dns-answer-hint");
+    const dnsPortHint = get("rule-dns-port-hint");
     const dialog = get("rule-geo-picker");
     const open = get("rule-geo-open");
     const choices = [...dialog.querySelectorAll('input[type="checkbox"]')];
+    const portRows = form.querySelector("[data-rule-port-rows]");
+    const portTemplate = form.querySelector("[data-rule-port-template]");
+    const addPort = form.querySelector("[data-add-rule-port]");
+    const initialPortRows = [...portRows.children].map(row => row.cloneNode(true));
 
-    function syncExportOption() {
-        exportOption.disabled = ["DIRECT", "PASS"].includes(target.value);
+    addPort.addEventListener("click", () => {
+        if (form.dataset.saving === "1") return;
+        const row = portTemplate.content.firstElementChild.cloneNode(true);
+        portRows.append(row);
+        row.querySelector("input").focus();
+    });
+    portRows.addEventListener("click", event => {
+        const remove = event.target.closest("[data-remove-rule-port]");
+        if (!remove || form.dataset.saving === "1") return;
+        const row = remove.closest(".rule-port-row");
+        const neighbor = row.nextElementSibling || row.previousElementSibling;
+        row.remove();
+        syncRoutingOptions();
+        (neighbor?.querySelector("[data-remove-rule-port]") || addPort).focus();
+    });
+
+    function syncRoutingOptions() {
+        const hasPorts = [...portRows.querySelectorAll('input[name="destination_ports"]')].some(input => input.value.trim());
+        exportOption.disabled = hasPorts || ["DIRECT", "PASS"].includes(target.value);
         if (exportOption.disabled) exportOption.checked = false;
+        dnsAnswer.disabled = hasPorts;
+        dnsAnswerHint.hidden = hasPorts;
+        dnsPortHint.hidden = !hasPorts;
+        dnsAnswer.setAttribute("aria-describedby", (hasPorts ? dnsPortHint : dnsAnswerHint).id);
     }
 
-    target.addEventListener("change", syncExportOption);
-    syncExportOption();
+    target.addEventListener("change", syncRoutingOptions);
+    portRows.addEventListener("input", syncRoutingOptions);
+    syncRoutingOptions();
 
     function bindAttachments(prefix, inputName) {
         const fields = get(prefix + "-fields");
@@ -121,7 +150,8 @@ function bindRuleEditor(root, onClose) {
             return;
         }
         form.reset();
-        syncExportOption();
+        portRows.replaceChildren(...initialPortRows.map(row => row.cloneNode(true)));
+        syncRoutingOptions();
         form.querySelector("[data-import-status]")?.remove();
         files.reset();
         categories.reset();

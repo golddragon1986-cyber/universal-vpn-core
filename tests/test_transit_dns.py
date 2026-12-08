@@ -172,6 +172,26 @@ class TransitTests(unittest.TestCase):
             rule['quick_scenario'] = 'outside-ru'
             self.assertFalse(transit.active())
 
+    def test_scoped_port_matches_do_not_enable_broad_capture(self):
+        settings = {'main_proxy': 'DIRECT', 'services_enabled': True, 'quick_scenario': 'blocked'}
+        routing = types.SimpleNamespace(read_settings=lambda: settings)
+        tcp = {'protocol': 'tcp', 'ports': '443'}
+        udp = {'protocol': 'udp', 'ports': '443,8000-8050'}
+        items = [
+            {'name': 'scoped', 'target': 'DIRECT', 'quick_scenario': 'blocked', 'port_matches': [tcp, udp]},
+            {'target': 'REJECT', 'port_matches': [tcp]},
+            {'target': 'PASS', 'port_matches': [{'protocol': 'tcp', 'ports': '8443'}]},
+            {'target': 'SELECTOR', 'enabled': False, 'port_matches': [{'protocol': 'tcp', 'ports': '25'}]},
+            {'name': 'inactive', 'target': 'DIRECT', 'quick_scenario': 'all', 'port_matches': [{'protocol': 'udp', 'ports': '123'}]},
+        ]
+        services = types.SimpleNamespace(read_services=lambda: items)
+        with patch.dict(sys.modules, routing_panel=routing, service_routes_panel=services,
+                        quick_scenarios=scenarios, service_network_policy=network_policy):
+            self.assertIsNone(transit.capture_mode())
+            self.assertEqual(transit.active_port_matches(), (('tcp', '443'), ('udp', '443,8000-8050')))
+            settings['services_enabled'] = False
+            self.assertEqual(transit.active_port_matches(), ())
+
     def test_explicit_export_is_independent_of_capture(self):
         rule = {'target': 'SELECTOR', 'networks': ['203.0.113.1/32']}
         self.assertTrue(network_policy.export_selected(rule, None))
@@ -197,7 +217,8 @@ class TransitTests(unittest.TestCase):
 
     def test_sniffer_only_when_transit_active(self):
         source = (PANEL / 'default-config.yaml').read_text(encoding='utf-8')
-        with patch.object(transit, 'sniffer_active', return_value=True):
+        with patch.object(transit, 'sniffer_active', return_value=True), \
+                patch.object(transit, '_domain_port_matches', return_value={'tcp': [], 'udp': []}):
             enabled = transit.with_sniffer(source)
             self.assertIn('force-dns-mapping: true', enabled)
             self.assertEqual(transit.with_sniffer(enabled), enabled)
@@ -210,6 +231,30 @@ class TransitTests(unittest.TestCase):
         with patch.object(transit, 'active', return_value=False), \
              patch.dict(sys.modules, client_policy=clients):
             self.assertTrue(transit.sniffer_active())
+
+    def test_domain_port_rules_extend_only_matching_managed_sniffers(self):
+        source = (PANEL / 'default-config.yaml').read_text(encoding='utf-8')
+        clients = types.SimpleNamespace(read=lambda: [])
+        rules = [
+            {'domains': ['example.net'], 'port_matches': [
+                {'protocol': 'tcp', 'ports': '443,10443'},
+                {'protocol': 'udp', 'ports': '8443,15443-15445'},
+            ]},
+            {'networks': ['203.0.113.1/32'], 'port_matches': [
+                {'protocol': 'tcp', 'ports': '2222'},
+            ]},
+        ]
+        with patch.object(transit, 'active', return_value=False), \
+                patch.object(transit, '_active_port_rules', return_value=rules), \
+                patch.dict(sys.modules, client_policy=clients, service_network_policy=network_policy):
+            enabled = transit.with_sniffer(source)
+            self.assertIn('HTTP:\n      ports: [80, 8080-8880, 10443, 443]', enabled)
+            self.assertIn('TLS:\n      ports: [443, 8443, 10443]', enabled)
+            self.assertIn('QUIC:\n      ports: [443, 8443, 15443-15445]', enabled)
+            self.assertNotIn('2222', enabled)
+            self.assertEqual(transit.with_sniffer(enabled), enabled)
+            custom = source + 'sniffer:\n  enable: false\n'
+            self.assertEqual(transit.with_sniffer(custom), custom)
 
     def test_mihomo_accepts_transit_config(self):
         candidate = Path('/etc/mihomo/default_config_candidate.yaml')

@@ -237,8 +237,9 @@ def main():
     routes_synced = False
     transit_snapshot = None
     settings_written = False
-    from transit_mode import active as transit_active
+    from transit_mode import active as transit_active, active_port_matches
     capture_desired = transit_active()
+    ingress_desired = capture_desired or bool(active_port_matches())
 
     directory = os.path.dirname(CANDIDATE)
     rollback_fd, backup = tempfile.mkstemp(prefix=".apply-rollback-", dir=directory)
@@ -258,7 +259,7 @@ def main():
         put_config()
         verified = verify(check_domains)
         from client_policy import sync_transit
-        if capture_desired:
+        if ingress_desired:
             transit_snapshot = sync_transit()
         if old_networks != new_networks or capture_desired:
             sync_service_routes(new_networks)
@@ -266,7 +267,7 @@ def main():
         if routing_settings != original_settings:
             write_routing_settings(routing_settings)
             settings_written = True
-        if not capture_desired:
+        if not ingress_desired:
             transit_snapshot = sync_transit()
         if flush_dns_caches:
             for cache_path in ("/cache/fakeip/flush", "/cache/dns/flush"):

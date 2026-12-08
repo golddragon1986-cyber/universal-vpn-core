@@ -29,6 +29,7 @@ def scenario_config(settings, choices):
     from geodata_service_files import provider_file
     from quick_scenarios import VPN_EXCEPTIONS, fallback_target, outside_ru_suffix_rules, scenario_kind, scenario_owner, service_rows
     from service_network_policy import dns_answer
+    from service_port_rules import port_rules, qualified_rules
     from service_routes_panel import read_services
 
     preset = scenario_kind(settings)
@@ -37,12 +38,13 @@ def scenario_config(settings, choices):
         raise ValueError("Основной маршрут теста отсутствует в активном ядре")
     providers, rules = {}, []
     items = service_rows(read_services(), settings) if settings["services_enabled"] else []
-    for row in items:
+    for index, row in enumerate(items):
         if not row.get("enabled", True) or row["target"] == "PASS":
             continue
         target = row["target"]
         owned = scenario_owner(row) is not None
-        if not owned and target == "DIRECT" and dns_answer(row, target) != "fake-ip":
+        transport_rules = port_rules(row.get("port_matches", []))
+        if not transport_rules and not owned and target == "DIRECT" and dns_answer(row, target) != "fake-ip":
             continue
         if target == "SELECTOR":
             target = selected
@@ -50,19 +52,33 @@ def scenario_config(settings, choices):
             target = "REJECT"
         elif target not in choices and target not in {"DIRECT", "REJECT", "TRANSIT"}:
             target = "CHANNEL-" + target
+        destinations, inline = [], []
         for provider in row.get("geo_sets", []):
             path, behavior, fmt = provider_file(provider)
-            if not owned and target == "DIRECT" and behavior == "ipcidr":
+            if not transport_rules and not owned and target == "DIRECT" and behavior == "ipcidr":
                 continue
             providers[provider] = {"type": "file", "path": str(path), "behavior": behavior, "format": fmt}
-            rules.append(f"RULE-SET,{provider},{target}" + (",no-resolve" if behavior == "ipcidr" else ""))
+            suffix = ",no-resolve" if behavior == "ipcidr" else ""
+            if transport_rules:
+                destinations.append(f"RULE-SET,{provider}{suffix}")
+            else:
+                rules.append(f"RULE-SET,{provider},{target}{suffix}")
         for field, rule in (("domains", "DOMAIN-SUFFIX"), ("exact_domains", "DOMAIN"),
                             ("keyword_domains", "DOMAIN-KEYWORD"), ("regex_domains", "DOMAIN-REGEX"),
                             ("networks", "IP-CIDR")):
-            if not owned and target == "DIRECT" and field == "networks":
+            if not transport_rules and not owned and target == "DIRECT" and field == "networks":
                 continue
             for value in row.get(field, []):
-                rules.append(f"{rule},{value},{target}" + (",no-resolve" if field == "networks" else ""))
+                suffix = ",no-resolve" if field == "networks" else ""
+                if transport_rules:
+                    inline.append(f"{rule},{value}{suffix}")
+                else:
+                    rules.append(f"{rule},{value},{target}{suffix}")
+        if inline:
+            provider = f"SERVICE-ORDER-{index}"
+            providers[provider] = {"type": "inline", "behavior": "classical", "payload": list(dict.fromkeys(inline))}
+            destinations.append(f"RULE-SET,{provider}")
+        rules.extend(qualified_rules(transport_rules, destinations, target))
     if preset not in VPN_EXCEPTIONS | {"blocked", "all"}:
         template = (ROOT / "default_config_candidate.yaml").read_text(encoding="utf-8")
         for name in ("RU-BLOCKED", "RU-BLOCKED-LOCAL"):

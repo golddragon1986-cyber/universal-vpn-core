@@ -102,6 +102,7 @@ dns_policies = []
 
 from quick_scenarios import SCENARIO_SERVICE_START, scenario_owner, service_rows
 from service_network_policy import dns_answer
+from service_port_rules import port_rules, qualified_rules
 from dns_panel import real_ip_default
 use_real_ip_by_default = real_ip_default()
 scenario_started = False
@@ -131,10 +132,11 @@ for service_index, service in enumerate(service_rows(services)):
     keyword_domains = service.get("keyword_domains", [])
     regex_domains = service.get("regex_domains", [])
     networks = service.get("networks", [])
+    transport_rules = port_rules(service.get("port_matches", []))
     if not all(isinstance(value, list) for value in (domains, exact_domains, keyword_domains, regex_domains, networks)):
         raise SystemExit("ERROR: service rule fields must be lists: " + name)
     geo_sets = service.get("geo_sets", [])
-    if not (domains or exact_domains or keyword_domains or regex_domains or networks or geo_sets):
+    if not (domains or exact_domains or keyword_domains or regex_domains or networks or geo_sets or transport_rules):
         raise SystemExit("ERROR: service has no valid rules: " + name)
 
     actual_target = group_names.get(target, target)
@@ -144,15 +146,20 @@ for service_index, service in enumerate(service_rows(services)):
     dns_only = not owned and actual_target == "DIRECT" and answer == "real-ip"
     if policy_target == "TRANSIT":
         policy_target = "DIRECT"
-    service_domains = []
+    inline_rules = []
     service_providers = []
+    transport_destinations = []
     for provider in geo_sets:
         path, behavior, fmt = provider_file(provider)
         if not path.is_file():
             raise ValueError("Отсутствует файл набора GeoDAT: " + path.name)
-        if behavior == "ipcidr":
+        if behavior == "ipcidr" and not transport_rules:
             continue  # Compiled by network_priority with metric and prefix ordering.
         geo_providers.append(f"  {provider}:\n    type: file\n    behavior: {behavior}\n    format: {fmt}\n    path: {path}\n")
+        if transport_rules:
+            suffix = ",no-resolve" if behavior == "ipcidr" else ""
+            transport_destinations.append(f"RULE-SET,{provider}{suffix}")
+            continue
         if not dns_only:
             rules.append(f"  - RULE-SET,{provider},{actual_target}")
         if actual_target != "PASS":
@@ -162,7 +169,9 @@ for service_index, service in enumerate(service_rows(services)):
         from router_routes import validate_destination
         for value in networks:
             network = validate_destination(value)
-            if actual_target != "DIRECT":
+            if transport_rules:
+                inline_rules.append(f"IP-CIDR,{network},no-resolve")
+            elif actual_target != "DIRECT":
                 rules.append(f"  - IP-CIDR,{network},{actual_target},no-resolve")
     typed_rules = (
         [(value, "DOMAIN-SUFFIX") for value in domains]
@@ -183,22 +192,33 @@ for service_index, service in enumerate(service_rows(services)):
         elif not value or len(value) > 1024 or "\n" in value or "\r" in value:
             raise SystemExit("ERROR: invalid domain regular expression in service " + name)
 
+        if transport_rules:
+            inline_rules.append(f"{rule_type},{value}")
+            continue
         key = (rule_type, value, actual_target)
         if not dns_only and key not in seen:
             seen.add(key)
             route_rule = f"{rule_type},{value},{actual_target}"
             rules.append("  - " + (json.dumps(route_rule, ensure_ascii=False) if rule_type in {"DOMAIN-KEYWORD", "DOMAIN-REGEX"} else route_rule))
         if actual_target != "PASS":
-            service_domains.append(f"{rule_type},{value}")
+            inline_rules.append(f"{rule_type},{value}")
             fake_rule = f"{rule_type},{value},{answer}"
             fake_ip_rules.append("    - " + (json.dumps(fake_rule, ensure_ascii=False) if rule_type in {"DOMAIN-KEYWORD", "DOMAIN-REGEX"} else fake_rule))
-    if service_domains:
+    if inline_rules:
         provider = f"SERVICE-ORDER-{service_index}"
         payload = "".join("      - " + json.dumps(rule, ensure_ascii=False) + "\n"
-                          for rule in dict.fromkeys(service_domains))
+                          for rule in dict.fromkeys(inline_rules))
         geo_providers.append(f"  {provider}:\n    type: inline\n    behavior: classical\n    payload:\n{payload}")
-        service_providers.append(provider)
-    dns_policies.extend((provider, policy_target) for provider in service_providers)
+        if transport_rules:
+            transport_destinations.append(f"RULE-SET,{provider}")
+        else:
+            service_providers.append(provider)
+    if transport_rules:
+        # DNS lookups cannot distinguish the destination port. Keep these matches in the routing rules.
+        rules.extend("  - " + json.dumps(rule, ensure_ascii=False)
+                     for rule in qualified_rules(transport_rules, transport_destinations, actual_target))
+    else:
+        dns_policies.extend((provider, policy_target) for provider in service_providers)
 
 group_lines = []
 for name, group in group_names.items():
@@ -282,7 +302,7 @@ finally:
     if os.path.exists(temp):
         os.unlink(temp)
 
-print("Service routes prepared:", len(rules), "domain and network rules")
+print("Service routes prepared:", len(rules), "rules")
 print("Channel groups prepared:", len(group_names))
 for name, group in group_names.items():
     print(" ", name, "->", group)

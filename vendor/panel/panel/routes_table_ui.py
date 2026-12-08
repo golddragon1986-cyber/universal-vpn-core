@@ -257,7 +257,8 @@ def render_routeros(params):
         capture = capture_mode(check_networks=False)
         for index,item in enumerate(draft_rules()):
             direct = item.get('target') == 'DIRECT'
-            if not item.get('enabled', True) or (not direct and not export_selected(item, capture)):
+            if (not item.get('enabled', True) or item.get('port_matches')
+                    or (not direct and not export_selected(item, capture))):
                 continue
             for raw in service_networks(item):
                 net=ipaddress.ip_network(raw,strict=False)
