@@ -2020,5 +2020,11 @@ window.uiCatalog = {
   "DNS профиля отключён. Для прямого выхода используются DNS основного ядра.": "Profile DNS is disabled. Direct traffic uses the main core DNS.",
   "Политики основного DNS и локальные зоны сохраняют приоритет.": "Main DNS policies and local zones keep priority.",
   "Общие DNS-серверы": "Shared DNS servers",
-  "FakeIP (общая настройка)": "FakeIP (shared setting)"
+  "FakeIP (общая настройка)": "FakeIP (shared setting)",
+  "Сначала выбирается самая точная зона. При ошибке используется следующий сервер в выбранном списке. DNS по умолчанию используются только без совпадения зоны.": "The most specific zone is selected first. On error, the next server in the selected list is tried. Default DNS is used only when no zone matches.",
+  "При совпадении используется список политики, иначе — DNS по умолчанию. Серверы выбранного списка опрашиваются параллельно.": "A match uses the policy’s list. Other queries use default DNS. Servers in the selected list are queried in parallel.",
+  "DNS по умолчанию опрашиваются параллельно.": "Default DNS servers are queried in parallel.",
+  "Параллельно": "In parallel",
+  "Найти в основных правилах": "Search base rules",
+  "Для сетевых правил учитываются метрика и длина префикса.": "Network rules use the metric and prefix length."
 };

@@ -29,19 +29,18 @@ class PanelDraftResponseTests(unittest.TestCase):
                     "main_proxy": selected if configuration_draft.VIEW.get() is not None else active}),
                 patch("proxy_manager.read", return_value=db),
                 patch("vpn_provider_scenario.editor_state", return_value=state) as editor_state,
-                patch("vpn_provider_scenario_ui.with_primary_rules", return_value="Profile") as render,
                 configuration_draft.preview(),
             ):
-                page = handler._profile_rules_page("Ordinary")
+                context = handler._profile_rules_context()
                 if profile_route in (selected, active):
-                    self.assertEqual(page, "Profile")
+                    self.assertEqual(context, {
+                        "channel": "provider", "state": state, "applied": active == profile_route,
+                        "active_name": None, "leaving": selected == ordinary_route,
+                    })
                     editor_state.assert_called_once_with(node, subscription_name="Example")
-                    render.assert_called_once_with("Ordinary", "provider", state, applied=active == profile_route,
-                                                   active_name=None, leaving=selected == ordinary_route)
                 else:
-                    self.assertEqual(page, "Ordinary")
+                    self.assertIsNone(context)
                     editor_state.assert_not_called()
-                    render.assert_not_called()
 
     def test_slow_rules_response_does_not_block_configuration_status(self):
         writing, release, status_read = Event(), Event(), Event()

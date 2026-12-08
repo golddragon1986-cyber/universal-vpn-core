@@ -1258,8 +1258,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             try:
                 targets = route_targets()
-                page = render_services(params, targets=targets)
-                page = self._profile_rules_page(page)
+                page = render_services(params, targets=targets, profile_rules=self._profile_rules_context())
                 self.send_html(decorate_page(page, "services", embedded=params.get("wizard_embed") == ["1"]))
             except Exception as e:
                 self.send_html(_ui('<h1>Ошибка раздела правил</h1><pre>') + esc(_ui_message(e)) + "</pre>", 500)
@@ -1269,12 +1268,11 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._dns_page(params)
 
-    def _profile_rules_page(self, page):
+    def _profile_rules_context(self):
         from configuration_draft import applied
         from provider_priority import active_profile
         from proxy_manager import read as read_proxies
         from vpn_provider_scenario import editor_state, scenario_name
-        from vpn_provider_scenario_ui import with_primary_rules
 
         db = read_proxies()
         selected = active_profile(db=db)
@@ -1282,12 +1280,16 @@ class Handler(BaseHTTPRequestHandler):
             active = active_profile(db=db)
         node = selected or active
         if not node:
-            return page
+            return None
         subscription = db.get("subscriptions", {}).get(node.get("subscription"), {})
         state = editor_state(node, subscription_name=subscription.get("name") or "")
-        return with_primary_rules(page, node["proxy"]["name"], state, applied=node is active,
-                                  active_name=scenario_name(active) if active and active is not node else None,
-                                  leaving=selected is None)
+        return {
+            "channel": node["proxy"]["name"],
+            "state": state,
+            "applied": node is active,
+            "active_name": scenario_name(active) if active and active is not node else None,
+            "leaving": selected is None,
+        }
 
     def _dns_page(self, params, *, wizard=False):
         query = params.get("q", [""])[0].strip().lower()

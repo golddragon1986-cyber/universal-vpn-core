@@ -11,7 +11,6 @@ from vpn_profile_config import POOL
 
 RETURN_URL = "/?tab=vpn&view=subscriptions"
 RETURN_TABS = ("scenarios", "services", "dns")
-NATIVE_RULES_HEADING = '<div class="panel"><div class="configured-services-header"><h2>'
 
 
 def editor_url(channel, *, return_to_scenarios=False, return_tab=None):
@@ -54,53 +53,52 @@ def _asset_rows(assets):
     return "".join(rows)
 
 
-def _primary_table(rules, targets):
+def _rule_row(position, match, route, *, enabled=True, fallback=False):
+    status = text("Включено" if enabled else "Отключено")
+    state = "state-on" if enabled else "state-off"
+    group = ' class="profile-rule-fallback"' if fallback else ''
+    return (f'<tr{group}><td><div class="rule-order"><span>{position}</span></div></td><td>{match}</td>'
+            f'<td>—</td><td>{escape(route)}</td><td>—</td>'
+            f'<td><span class="profile-rule-status {state}">{status}</span></td><td></td></tr>')
+
+
+def primary_rules_table(channel, state, *, native_count, searching=False, applied=True, active_name=None, leaving=False):
     from service_routes_panel import render_condition_summary
 
-    rows = []
-    for index, rule in enumerate(rules, 1):
-        match = (render_condition_summary(rule.get("conditions"))
-                 or f'<code>{escape(rule["match"])}</code>')
-        route = escape(targets.get(rule["target"], rule["target"]))
-        status = text("Включено" if rule["enabled"] else "Отключено")
-        rows.append(f'<tr><td>{index}</td><td>{match}</td><td>{route}</td><td>{status}</td></tr>')
-    if not rows:
-        rows.append(f'<tr><td colspan="4" class="hint">{text("Правила не добавлены.")}</td></tr>')
-    return (text('<table><thead><tr><th>Порядок</th><th>Правило</th><th>Маршрут</th><th>Состояние</th>'
-                 '</tr></thead><tbody>') + ''.join(rows) + '</tbody></table>')
+    url = escape(editor_url(channel, return_tab="services"), quote=True)
+    link = (f'<a class="action-button" href="{url}" data-scenario-editor aria-haspopup="dialog">'
+            f'{text("Открыть настройки профиля")}</a>')
+    name = escape(state["name"])
+    if leaving:
+        title = text("Действующий сценарий до применения черновика")
+        status = f'<p class="profile-rule-leaving"><strong>{title}</strong> · {name} {link}</p>'
+        return status, '', '', 0
 
-
-def with_primary_rules(page, channel, state, *, applied=True, active_name=None, leaving=False):
-    if state is None:
-        return page
-    before, marker, after = page.partition(NATIVE_RULES_HEADING)
-    if not marker:
-        raise ValueError("Rules page has no native rules section")
-    _, _, native_contents = after.partition('</h2>')
-
-    primary_title = text("Действующий сценарий до применения черновика" if leaving else "Правила профиля подписки")
-    description = text("После применения будет действовать сценарий из черновика." if leaving else
-                       "Правила профиля идут после правил клиентов и перед правилами основной конфигурации.")
+    description = text("Правила профиля идут после правил клиентов и перед правилами основной конфигурации.")
     status = f'<p class="hint">{description}</p>'
     if not applied:
         status += f'<p class="hint">{text("Правила профиля из черновика вступят в силу после применения.")}</p>'
     if active_name:
         status += f'<p class="hint">{text("Сейчас действует профиль")}: {escape(active_name)}</p>'
 
+    rules = state["rules"]
+    if searching:
+        return status, '', '', len(rules)
+
     targets = {row["id"]: target_label(row["id"], row["label"]) for row in state["targets"]}
     targets["DIRECT"] = "DIRECT (TRANSIT)"
-    route = escape(targets.get(state["fallback"], state["fallback"]))
-    fallback = (f'<p><strong>{text("Маршрут профиля, если правила не совпали")}</strong> · {route}</p>')
-    url = escape(editor_url(channel, return_tab="services"), quote=True)
-    link = (f'<a class="action-button" href="{url}" data-scenario-editor aria-haspopup="dialog">'
-            f'{text("Открыть настройки профиля")}</a>')
-    provider = ('<section class="panel primary-profile-rules"><div class="scenario-toolbar">'
-                f'<h2>{primary_title}</h2>{link}</div><p><strong>{escape(state["name"])}</strong></p>'
-                + status + _primary_table(state["rules"], targets) + (fallback if leaving else '') + '</section>')
-    native_title = text("Правила сценария из черновика" if leaving else "Правила основной конфигурации")
-    if not leaving:
-        native_contents = native_contents.replace('</html>', f'<section class="panel">{fallback}</section></html>', 1)
-    return before + provider + marker + native_title + '</h2>' + native_contents
+    title = text("Правила профиля подписки")
+    rows = [f'<tr class="rule-section"><th colspan="7" scope="rowgroup"><div><span>{title} · {name}</span>'
+            f'{link}</div></th></tr>']
+    for position, rule in enumerate(rules, 1):
+        match = (render_condition_summary(rule.get("conditions"))
+                 or f'<code>{escape(rule["match"])}</code>')
+        route = targets.get(rule["target"], rule["target"])
+        rows.append(_rule_row(position, match, route, enabled=rule["enabled"]))
+    fallback = state["fallback"]
+    match = '<strong>' + text("Маршрут профиля, если правила не совпали") + '</strong>'
+    last_row = _rule_row(len(rules) + native_count + 1, match, targets.get(fallback, fallback), fallback=True)
+    return status, '<tbody>' + ''.join(rows) + '</tbody>', '<tbody>' + last_row + '</tbody>', len(rules)
 
 
 def render(channel, state, *, return_to_scenarios=False, return_tab=None):

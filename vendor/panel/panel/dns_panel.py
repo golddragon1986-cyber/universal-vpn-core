@@ -675,14 +675,22 @@ def probe(params):
         PROBE_LOCK.release()
 
 
-def _client_dns_rows(routing, *, drafted=False):
+def _native_dns_rows(addresses):
+    rows = []
+    for address in addresses:
+        address, _, fragment = address.partition("#")
+        route = next((part for part in reversed(fragment.split("&")) if part and "=" not in part), "")
+        rows.append({"address": address, "route": route or "DIRECT"})
+    return rows
+
+
+def _client_dns_groups(routing, *, drafted=False):
     from configuration_draft import state_path
     from quick_scenarios import profile, scenario_kind
 
     override = profile(routing).get("dns")
-    if scenario_kind(routing) == "whitelist" and not override:
-        return [("", (address,)) for address in WHITELIST_CLIENT_DNS]
-    if not override and not state_path(SETTINGS).is_file():
+    whitelist = scenario_kind(routing) == "whitelist" and not override
+    if not override and not whitelist and not state_path(SETTINGS).is_file():
         configs = [ROOT / "default_config.yaml"]
         if drafted:
             configs.insert(0, ROOT / "rules/panel-managed-template.yaml")
@@ -692,32 +700,62 @@ def _client_dns_rows(routing, *, drafted=False):
             except (OSError, ValueError):
                 continue
             if addresses := list_values(text, "nameserver"):
-                return [("", (address,)) for address in addresses]
-    return [(", ".join(row.get("zones", ())), (row["address"],))
-            for row in read_settings()["servers"] if row["enabled"]]
+                return [("", False, _native_dns_rows(addresses))]
+    groups = {}
+    for row in read_settings()["servers"]:
+        if row["enabled"]:
+            for zone in row.get("zones") or ("",):
+                groups.setdefault(zone, []).append(row)
+    defaults = groups.pop("", [])
+    result = [(zone, True, rows) for zone, rows in groups.items()]
+    if whitelist:
+        result.append(("", False, _native_dns_rows(WHITELIST_CLIENT_DNS)))
+    elif defaults:
+        result.append(("", True, defaults))
+    return result
 
 
-def _dns_scope_table(rows):
-    if not rows:
+def _dns_scope_table(groups, route_labels):
+    if not groups:
         return ""
-    content = "".join(
-        f'<tr><td>{html.escape(zone or _ui("По умолчанию"))}</td>'
-        f'<td>{"<br>".join(html.escape(address) for address in addresses)}</td></tr>'
-        for zone, addresses in rows
-    )
-    return (_ui('<table><thead><tr><th>Зоны</th><th>Адрес</th></tr></thead><tbody>')
-            + content + '</tbody></table>')
+    builtin_routes = {"SELECTOR": _ui("Основной маршрут"), "DIRECT": _ui("Напрямую (DIRECT)")}
+    parallel = html.escape(_ui("Параллельно"))
+    bodies = []
+    for zone, ordered, rows in groups:
+        escaped_zone = html.escape(zone or _ui("По умолчанию"))
+        cells = []
+        for index, row in enumerate(rows, 1):
+            route = row.get("route", "")
+            label = builtin_routes.get(route) or route_labels.get(route) or route.removeprefix("CHANNEL-")
+            cells.append(f'<tr><td>{index if ordered else parallel}</td>'
+                         f'<td>{html.escape(row.get("name") or "—")}</td>'
+                         f'<td>{html.escape(row["address"])}</td><td>{escaped_zone}</td>'
+                         f'<td>{html.escape(label or "—")}</td></tr>')
+        bodies.append('<tbody>' + "".join(cells) + '</tbody>')
+    return (_ui('<div class="dns-table-scroll"><table class="dns-servers-table dns-scope-table"><thead><tr>'
+                '<th>Порядок</th><th>Название</th><th>Адрес</th><th>Зоны</th><th>Маршрут</th></tr></thead>')
+            + "".join(bodies) + '</table></div>')
 
 
-def _profile_dns_scope(title, node, client_rows):
+def _profile_dns_scope(title, node, client_groups, route_labels):
     from vpn_profile_runtime import profile_model
+    from vpn_profile_config import POOL
     from vpn_provider_scenario import scenario_name
     from vpn_provider_scenario_ui import editor_url
 
-    content = f'<h3>{_ui(title)}</h3><h4>{_ui("DNS для клиентов")}</h4>{_dns_scope_table(client_rows)}'
+    client_notes = []
+    if any(ordered for _, ordered, _ in client_groups):
+        client_notes.append(_ui("Сначала выбирается самая точная зона. При ошибке используется следующий сервер в выбранном списке. DNS по умолчанию используются только без совпадения зоны."))
+    if any(not ordered for _, ordered, _ in client_groups):
+        client_notes.append(_ui("DNS по умолчанию опрашиваются параллельно."))
+    content = f'<h3>{_ui(title)}</h3><h4>{_ui("DNS для клиентов")}</h4>'
+    if client_notes:
+        content += f'<p class="hint">{" ".join(client_notes)}</p>'
+    content += _dns_scope_table(client_groups, route_labels)
     if not node:
         return content
-    dns = (profile_model(node) or {}).get("dns") or {}
+    model = profile_model(node) or {}
+    dns = model.get("dns") or {}
     url = html.escape(editor_url(node["proxy"]["name"], return_tab="dns"), quote=True)
     content += (f'<h4>{_ui("DNS прямого выхода")}</h4>'
                 f'<p>{html.escape(scenario_name(node))} · '
@@ -726,10 +764,13 @@ def _profile_dns_scope(title, node, client_rows):
     if not dns.get("enable"):
         return content + f'<p class="hint">{_ui("DNS профиля отключён. Для прямого выхода используются DNS основного ядра.")}</p>'
     nameservers = [*sorted(dns.get("nameserver-policy", {}).items()), ("", dns.get("nameserver"))]
-    rows = [(zone, (servers,) if isinstance(servers, str) else tuple(servers))
-            for zone, servers in nameservers if servers]
-    return (content + _dns_scope_table(rows)
-            + f'<p class="hint">{_ui("Политики основного DNS и локальные зоны сохраняют приоритет.")}</p>')
+    groups = [(zone, False, _native_dns_rows([servers] if isinstance(servers, str) else servers))
+              for zone, servers in nameservers if servers]
+    profile_routes = {POOL: _ui("Пул профиля"),
+                      **{proxy["name"]: tag for tag, proxy in model.get("proxies", {}).items()}}
+    return (content + f'<p class="hint">{_ui("Политики основного DNS и локальные зоны сохраняют приоритет.")} '
+            f'{_ui("При совпадении используется список политики, иначе — DNS по умолчанию. Серверы выбранного списка опрашиваются параллельно.")}</p>'
+            + _dns_scope_table(groups, profile_routes))
 
 
 def _render_profile_dns(routing):
@@ -737,6 +778,7 @@ def _render_profile_dns(routing):
     from provider_priority import active_profile
     from proxy_manager import read as read_proxies
     from routing_panel import read_settings as routing_settings
+    from vpn_balancers import route_labels
 
     with applied():
         running = routing_settings()
@@ -747,14 +789,18 @@ def _render_profile_dns(routing):
         selected = active_profile(routing, db)
         if not current and not selected:
             return ""
-        client_rows = _client_dns_rows(running)
-    drafted_rows = _client_dns_rows(routing, drafted=routing != running)
-    current_scope = _profile_dns_scope("Действует сейчас", current, client_rows)
+        client_groups = _client_dns_groups(running)
+    labels = route_labels(db)
+    drafted_groups = _client_dns_groups(routing, drafted=routing != running)
+    current_scope = _profile_dns_scope("Действует сейчас", current, client_groups, labels)
     preview_scope = ""
-    if current is not selected or client_rows != drafted_rows:
-        preview_scope = _profile_dns_scope("После применения", selected, drafted_rows)
+    if current is not selected or client_groups != drafted_groups:
+        preview_scope = _profile_dns_scope("После применения", selected, drafted_groups, labels)
     return (f'<section class="panel dns-profile-panel"><h2>{_ui("DNS при маршрутизации через профиль")}</h2>'
-            f'{current_scope}{preview_scope}</section>')
+            f'{current_scope}{preview_scope}</section>'
+            '<style>.unified-main .dns-scope-table td{height:40px;overflow-wrap:anywhere}'
+            '.unified-main .dns-scope-table tbody+tbody tr:first-child td{border-top:1px solid var(--ui-border)}'
+            '</style>')
 
 
 def render(*, wizard=False):

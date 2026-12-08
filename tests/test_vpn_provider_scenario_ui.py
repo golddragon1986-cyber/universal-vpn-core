@@ -3,13 +3,15 @@ from pathlib import Path
 import re
 import sys
 import unittest
+from unittest.mock import patch
 
 
 PANEL = Path(__file__).resolve().parents[1] / "vendor" / "panel" / "panel"
 sys.path.insert(0, str(PANEL))
 import ui_i18n
+import service_routes_panel
 from vpn_profile_config import POOL
-from vpn_provider_scenario_ui import editor_url, render, with_primary_rules
+from vpn_provider_scenario_ui import editor_url, render
 
 
 class ProviderScenarioUiTests(unittest.TestCase):
@@ -59,8 +61,6 @@ class ProviderScenarioUiTests(unittest.TestCase):
         self.assertNotIn('id="provider-scenario-form"', page)
 
     def test_primary_profile_rules_keep_native_rules_and_last_fallback(self):
-        native = ('<!doctype html><html><div class="panel"><div class="configured-services-header">'
-                  '<h2>Правила</h2></div><table><tr><td>Native rule</td></tr></table></div></html>')
         profile = {
             "name": "Subscription <auto>",
             "targets": [{"id": POOL, "label": "planvpn - Auto"}, {"id": "DIRECT", "label": "DIRECT"}],
@@ -71,10 +71,24 @@ class ProviderScenarioUiTests(unittest.TestCase):
             ],
             "fallback": "DIRECT",
         }
+        native_rule = {"id": "ordinary", "name": "Native rule", "target": "DIRECT", "domains": ["test.example"]}
+        native_items = [native_rule, {"id": "second", "name": "Native after", "target": "SELECTOR"}]
+        settings = {"main_proxy": "CHANNEL-auto", "services_enabled": True}
+        context = {"channel": 'auto"channel', "state": profile, "applied": False, "active_name": "Other <profile>"}
         language = ui_i18n.LANGUAGE.set("ru")
         try:
-            page = with_primary_rules(native, 'auto"channel', profile, applied=False, active_name="Other <profile>")
-            leaving = with_primary_rules(native, "auto", profile, leaving=True)
+            with (
+                patch("routing_panel.read_settings", return_value=settings),
+                patch.object(service_routes_panel, "read_services", return_value=native_items),
+                patch("vpn_balancers.route_labels", return_value={}),
+                patch.object(service_routes_panel, "matching_services", return_value=[native_rule]),
+            ):
+                page = service_routes_panel.render_services({}, ["DIRECT"], profile_rules=context)
+                leaving = service_routes_panel.render_services({}, ["DIRECT"], profile_rules={
+                    **context, "leaving": True, "applied": True, "active_name": None,
+                })
+                found = service_routes_panel.render_services({"service_domain": ["test.example"]}, ["DIRECT"],
+                                                            profile_rules=context)
         finally:
             ui_i18n.LANGUAGE.reset(language)
 
@@ -85,14 +99,26 @@ class ProviderScenarioUiTests(unittest.TestCase):
         self.assertIn('data-scenario-editor aria-haspopup="dialog"', page)
         self.assertIn('profile_scenario=auto%22channel', page)
         self.assertIn('return_tab=services', page)
-        self.assertIn('<code>NEW-KIND,&lt;tag&gt;</code></td><td>DIRECT (TRANSIT)</td><td>Отключено</td>', page)
+        self.assertIn('<code>NEW-KIND,&lt;tag&gt;</code></td><td>—</td><td>DIRECT (TRANSIT)</td>', page)
+        self.assertIn('profile-rule-status state-off">Отключено', page)
         self.assertNotIn('id="provider-scenario-form"', page)
-        self.assertLess(page.index('value&quot;: &quot;github'), page.index('NEW-KIND'))
-        self.assertLess(page.index('NEW-KIND'), page.index('Native rule'))
-        self.assertLess(page.index('Native rule'), page.index('Маршрут профиля, если правила не совпали'))
+        table = page.split('<table class="configured-services">', 1)[1].split('</table>', 1)[0]
+        self.assertEqual(re.findall(r'<div class="rule-order"><span>(\d+)</span>', table), ['1', '2', '3', '4', '5'])
+        self.assertLess(table.index('value&quot;: &quot;github'), table.index('NEW-KIND'))
+        self.assertLess(table.index('NEW-KIND'), table.index('Native rule'))
+        self.assertLess(table.index('Native after'), table.index('Маршрут профиля, если правила не совпали'))
+        self.assertIn('id="configured-native-rules" data-order-offset="2"', table)
+        self.assertIn('name="order_before" value="[&quot;ordinary&quot;, &quot;second&quot;]"', page)
+        self.assertIn('getElementById("configured-native-rules")', page)
         self.assertIn('Действующий сценарий до применения черновика', leaving)
         self.assertIn('Правила сценария из черновика', leaving)
-        self.assertLess(leaving.index('Маршрут профиля, если правила не совпали'), leaving.index('Native rule'))
+        self.assertIn('id="configured-native-rules" data-order-offset="0"', leaving)
+        self.assertNotIn('class="profile-rule-fallback"', leaving)
+        found_table = found.split('<table class="configured-services">', 1)[1].split('</table>', 1)[0]
+        self.assertIn('Найти в основных правилах', found)
+        self.assertEqual(re.findall(r'<div class="rule-order"><span>(\d+)</span>', found_table), ['3'])
+        self.assertNotIn("github", found_table)
+        self.assertNotIn('class="profile-rule-fallback"', found_table)
 
     def test_profile_editor_preserves_rules_or_dns_as_return_tab(self):
         for tab in ("services", "dns"):
