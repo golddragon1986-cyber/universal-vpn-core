@@ -91,6 +91,19 @@ class GeoDataMirrorsTests(unittest.TestCase):
             self.assertEqual(geodata_panel.source_urls(routes["src"]), [PRIMARY + ".mrs", BACKUP])
             self.assertTrue(routes["src"]["scenario_created"])
 
+    def test_search_diagnostics_preserve_source_name_separately_from_message(self):
+        from geodata_search import search
+
+        name = "Напрямую — пользовательский источник"
+        message = "Истекло время чтения GeoDAT."
+        routes = {"src": {"name": name, "url": PRIMARY, "kind": "geodat"}}
+        with patch("geodata_search.entries", return_value=routes), \
+                patch("geodata_search.read_source", side_effect=ValueError(message)):
+            result = search("example.test", "src")
+
+        self.assertEqual(result["errors"], [f"{name} — {message}"])
+        self.assertEqual(result["error_details"], [{"source": name, "message": message}])
+
     def test_source_name_links_to_the_edit_dialog_with_escaped_values(self):
         mirror = BACKUP + '?a=1&b="quoted"'
         row = geodata_panel.source_row({"name": "Routes & mirrors", "url": PRIMARY, "mirrors": [mirror]},

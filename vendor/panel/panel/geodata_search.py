@@ -481,15 +481,16 @@ def search(query, source_id=None, *, route=None):
                     scanned[key] = read_source(source, lambda stream: scan(stream, query))
                 matches = scanned[key]
             except (OSError, http.client.HTTPException):
-                errors.append(f'{source["name"]} — не удалось прочитать источник.')
+                errors.append({"source": source["name"], "message": "не удалось прочитать источник."})
             except ValueError as error:
-                errors.append(f'{source["name"]} — {error}')
+                errors.append({"source": source["name"], "message": str(error)})
             else:
                 results.extend(dict(item, source=source["name"], source_id=sid) for item in matches)
     finally:
         SEARCH_LOCK.release()
     return {"results": sorted(results, key=lambda item: (not item["name_match"], item["name"], item["source"])),
-            "errors": errors}
+            "errors": [f'{item["source"]} — {item["message"]}' for item in errors],
+            "error_details": errors}
 
 
 def read_category_records(stream, name, *, allow_reverse):

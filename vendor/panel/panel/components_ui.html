@@ -44,7 +44,7 @@ function show(data){
    if(latest)update.querySelector('button').textContent='Обновить до '+latest.version;
   }
   const note=row.querySelector('.component-version-note');
-  note.textContent=data.errors[id]||(!versions.length?'Проверьте доступные версии':'');
+  note.textContent=window.uiText(data.errors[id])||(!versions.length?'Проверьте доступные версии':'');
   note.hidden=!note.textContent;
  }
  let total=0;
@@ -52,7 +52,7 @@ function show(data){
   const id=row.dataset.component,select=row.querySelector('select'),install=row.querySelector('.install-selected'),note=row.querySelector('.component-version-note'),old=select.value;
   select.replaceChildren(new Option('Выберите версию',''));
   const versions=data.items[id]||[];
-  for(const version of versions){const option=new Option(version.version+' · '+version.source+(version.note?' · '+version.note:''),version.id);option.disabled=!version.installable;select.add(option);}
+  for(const version of versions){const option=new Option(version.version+' · '+window.uiText(version.source)+(version.note?' · '+window.uiText(version.note):''),version.id);option.disabled=!version.installable;select.add(option);}
   select.disabled=!versions.length;
   if([...select.options].some(x=>x.value===old&&old))select.value=old;
   else if(versions.some(x=>x.newer))select.value=versions.find(x=>x.newer).id;
@@ -68,7 +68,8 @@ function show(data){
   }
   select.onchange=updateAction;
   updateAction();
-  note.textContent=data.errors[id]||((id==='openvpn'||id==='wireguard-tools')?data.errors.alpine:'')||(!versions.length?'Нет сборок для этой архитектуры':'');
+  note.textContent=window.uiText(data.errors[id]||((id==='openvpn'||id==='wireguard-tools')?data.errors.alpine:''))
+   ||(!versions.length?'Нет сборок для этой архитектуры':'');
   note.hidden=!note.textContent;
   total+=versions.length;
  }

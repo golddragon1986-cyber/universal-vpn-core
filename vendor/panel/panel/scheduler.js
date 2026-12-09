@@ -613,7 +613,8 @@
         for (const step of last.steps) {
             const {results, ...output} = step.output;
             if (!results) {
-                trace.append(element('div', step.step + ' · ' + JSON.stringify(output) + (step.error ? ' (' + step.error + ')' : ''), 'hint'));
+                trace.append(element('div', step.step + ' · ' + JSON.stringify(output)
+                    + (step.error ? ' (' + translate(step.error) + ')' : ''), 'hint'));
                 continue;
             }
             const counts = [

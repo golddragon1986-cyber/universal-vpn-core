@@ -35,6 +35,35 @@ def query():
 
 
 class DnsServerZonesTests(unittest.TestCase):
+    def test_dns_probe_distinguishes_system_labels_and_user_names(self):
+        domain = 'example.test'
+        owner = {'id': 'owner', 'name': 'Основной маршрут'}
+        reply = {'status': 'NOERROR', 'records': [{'type': 'A', 'value': '198.18.0.10'}]}
+        settings = {'servers': [server('DNS контейнера')]}
+
+        def exchange(address, *args, **kwargs):
+            if address == '172.31.41.1':
+                raise TimeoutError('No response')
+            return reply
+
+        with TemporaryDirectory() as tmp, \
+                patch.object(dns_panel, 'ROOT', Path(tmp)), \
+                patch.object(dns_panel, 'read_settings', return_value=settings), \
+                patch.object(dns_panel, 'exchange', side_effect=exchange), \
+                patch('service_routes_panel.read_services', return_value=[owner]), \
+                patch('quick_scenarios.service_rows', return_value=[owner]), \
+                patch('service_routes_panel.effective_domain_rules', return_value={domain: owner}):
+            container, router, custom = dns_panel.probe({'domain': [domain]})['results']
+
+        self.assertEqual((container['server'], container['server_builtin']), ('DNS контейнера', True))
+        self.assertEqual((container['via'], container['via_name'], container['status']),
+                         (owner['name'], True, 'FakeIP'))
+        self.assertIn('service_id=owner', container['via_url'])
+        self.assertEqual((router['server'], router['server_builtin'], router['error']),
+                         ('DNS RouterOS', True, 'No response'))
+        self.assertEqual((custom['server'], custom['server_builtin']), ('DNS контейнера — 192.0.2.1', False))
+        self.assertNotIn('via_name', custom)
+
     def test_explicit_groups_respect_display_order_and_exact_names(self):
         catchall = group('default', ['192.0.2.1'], fake_ip=False)
         scoped = group('exact', ['192.0.2.2'], zones=['full:example.test'], fake_ip=True)

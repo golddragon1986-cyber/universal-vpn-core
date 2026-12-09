@@ -168,10 +168,12 @@ function bindRuleCategorySearch(attachments, editorForm, get) {
             if (!response.ok) throw new Error(data.message);
             if (request !== current || current.signal.aborted) return;
             renderResults(data.results);
-            for (const error of data.errors) {
+            const errors = data.error_details || data.errors.map(message => ({message}));
+            for (const {source, message} of errors) {
                 const note = document.createElement("p");
                 note.className = "catalog-error";
-                note.textContent = error;
+                const label = window.uiText(message);
+                note.textContent = source ? source + " — " + label : label;
                 output.prepend(note);
             }
         } catch (error) {
