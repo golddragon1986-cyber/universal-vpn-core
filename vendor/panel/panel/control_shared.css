@@ -360,9 +360,8 @@ body .unified-topbar button.proxy-health-btn{
  white-space:nowrap;cursor:pointer;
 }
 body .unified-topbar button.proxy-health-btn .proxy-health-result{color:var(--ui-muted)}
-body .unified-topbar .unified-health-group{max-width:min(320px,calc(100vw - 24px))}
-body .unified-topbar .unified-health-group .proxy-health-btn{min-width:0}
-body .unified-topbar .proxy-health-label{min-width:0;overflow:hidden;text-overflow:ellipsis}
+body .unified-topbar .unified-health-group .proxy-health-btn{min-width:0;justify-content:space-between}
+body .unified-topbar .proxy-health-label{min-width:0;white-space:normal;overflow-wrap:anywhere;text-align:start}
 body .unified-topbar .proxy-health-result{flex:none}
 body .unified-topbar button.proxy-health-btn.health-ok{border-color:#35c58a;color:var(--ui-success)}
 body .unified-topbar button.proxy-health-btn.health-ok .proxy-health-result{color:var(--ui-success)}
@@ -372,7 +371,7 @@ body .unified-topbar .unified-api{
  min-height:40px;padding:8px 12px;box-sizing:border-box;border:1px solid var(--ui-border);border-radius:8px;
  background:var(--ui-surface-alt);color:var(--ui-muted);font-size:13px;line-height:20px;
 }
-body .unified-topbar .unified-status,body .unified-topbar .unified-health-group{width:auto}
+body .unified-topbar .unified-status{width:auto}
 
 /* Link from the API status to the built-in Mihomo dashboard. */
 body .unified-topbar a.unified-api{text-decoration:none;cursor:pointer}
