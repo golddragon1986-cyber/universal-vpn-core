@@ -517,7 +517,7 @@ def cached_domain_counts():
 def decorate_page(page, active_tab, *, embedded=False, scenario_embedded=False):
     _ui('Добавляет общую оболочку к существующей странице.')
     sidebar = active_tab != "quick-setup" and not (embedded or scenario_embedded)
-    active_proxies = get_active_proxy_nodes() if active_tab in {"home", "quick-setup"} else []
+    active_proxies = get_active_proxy_nodes() if active_tab == "home" else []
     health = SCHEDULER.vpn_health() if sidebar else {}
     proxy_buttons = "".join(
         '<button type="button" class="proxy-health-btn ' + ('health-ok' if delay > 0 else 'health-error') + '" '
@@ -631,7 +631,6 @@ if (document.querySelector(".unified-topbar .unified-health-group")) {
                      .replace("<!--QUEUE_SUMMARY_STATUS-->", "" if sidebar else queue_status)
                      .replace("<!--QUEUE_PANEL_STATUS-->", queue_status if sidebar else ""))
     if active_tab == "quick-setup":
-        page = page.replace("<!--QUICK_ACTIVE_VPN-->", str(len(active_proxies)), 1)
         shell = '<main class="unified-main">' + queue_html
     elif scenario_embedded:
         shell = '<main class="unified-main scenario-embedded">'
@@ -742,6 +741,9 @@ document.addEventListener("click",event=>{
         page = page.replace("</body>", embed_script + "</body>", 1)
     from interaction_ui import render as render_interaction
     page = re.sub(r'(<body\b[^>]*>)',lambda match:match[1]+render_interaction(BASE),page,count=1,flags=re.I)
+    if active_tab in {"quick-setup", "backup"} or scenario_embedded:
+        script = _ui((ASSETS / "queue_wait.js").read_text(encoding="utf-8"))
+        page = page.replace("</head>", "<script>" + script + "</script></head>", 1)
     page = page.replace("</body>", '<style id="control-shared-style">' + common_css + '</style></body>', 1)
     # The router panel uses the dark palette regardless of the browser theme.
     return re.sub(
@@ -840,7 +842,7 @@ class Handler(BaseHTTPRequestHandler):
         body = body.replace('<head>', '<head>' + init, 1) if '<head>' in body else init + body
         from configuration_draft import status as draft_status
         seed=json.dumps(draft_status()).replace("<","\\u003c")
-        scripts = (["panel_events.js"] if panel_events else []) + ["queue_wait.js", "configuration_draft_ui.js"]
+        scripts = (["panel_events.js"] if panel_events else []) + ["configuration_draft_ui.js"]
         script = "<script id=configuration-state type=application/json>" + seed + "</script>"
         script += "".join("<script>" + _ui((ASSETS / name).read_text(encoding="utf-8")) + "</script>"
                           for name in scripts)

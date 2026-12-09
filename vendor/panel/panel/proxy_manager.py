@@ -389,6 +389,7 @@ class RenderSnapshot:
  names: list
  hosts: dict
  bridges: dict
+ active_count: int
 
 
 def render_snapshot():
@@ -411,9 +412,12 @@ def render_snapshot():
  try:
   with urllib.request.urlopen(API+'/proxies',timeout=5) as response:
    px=json.load(response)['proxies']
-  names=list(dict.fromkeys([x[len('CHANNEL-'):] for x in px if x.startswith('CHANNEL-')]+list(managed)))
- except Exception: names=list(managed)
- return RenderSnapshot(db, managed, names, hosts, client_endpoints())
+  live_names=[name.removeprefix('CHANNEL-') for name in px if name.startswith('CHANNEL-')]
+ except Exception: live_names=[]
+ names=list(dict.fromkeys([*live_names, *managed]))
+ overrides=db.get('balance_overrides',{})
+ active_count=sum(bool(overrides.get(name,managed.get(name,{}).get('balance',True))) for name in live_names)
+ return RenderSnapshot(db, managed, names, hosts, client_endpoints(), active_count)
 
 
 def render(navigation="", *, subscription_controls=None, subscription_groups=None, shared_assets=True, snapshot=None):

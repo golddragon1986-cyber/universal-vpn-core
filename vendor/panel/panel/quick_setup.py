@@ -151,4 +151,5 @@ def render(view="subscriptions", *, dns="", clients=""):
             .replace('<!--QUICK_RESERVE_ROUTES-->', reserve_routes, 1)
             .replace('<!--QUICK_DNS_PANEL-->', dns, 1)
             .replace('<!--QUICK_CLIENTS_PANEL-->', clients, 1)
+            .replace('<!--QUICK_ACTIVE_VPN-->', str(snapshot.active_count), 1)
             .replace('<!--QUICK_VPN_PANEL-->', vpn, 1))

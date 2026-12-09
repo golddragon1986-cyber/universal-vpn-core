@@ -4,7 +4,7 @@ import re
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import mock_open, patch
 
 
 PANEL = Path(__file__).resolve().parents[1] / "vendor" / "panel" / "panel"
@@ -93,7 +93,9 @@ class QuickSetupVpnTests(unittest.TestCase):
         with patch("routing_panel.global_info", return_value={"now": "DIRECT"}), \
                 patch("routing_panel.read_settings", return_value={"main_proxy": "DIRECT"}), \
                 patch("proxy_manager.read", return_value=stored), \
-                patch("proxy_manager.urllib.request.urlopen", side_effect=OSError) as request, \
+                patch("proxy_manager.urllib.request.urlopen", mock_open(read_data=(
+                    '{"proxies":{"CHANNEL-sub-node":{},"CHANNEL-local-node":{},"SELECTOR":{}}}'
+                ))) as request, \
                 patch("proxy_manager.client_endpoints", return_value={}) as endpoints, \
                 patch("vpn_geoip.countries", return_value={}), \
                 patch("vpn_clients.binary", return_value=False):
@@ -101,6 +103,7 @@ class QuickSetupVpnTests(unittest.TestCase):
 
         request.assert_called_once_with("http://127.0.0.1:9090/proxies", timeout=5)
         endpoints.assert_called_once_with()
+        self.assertIn('data-active-count="2"', page)
         self.assertEqual(re.findall(r'data-vpn-section="([^"]+)"( open)?>', page),
                          [("subscriptions", ""), ("connections", " open"), ("balancers", "")])
         self.assertNotIn('class="unified-tabs vpn-subnav"', page)

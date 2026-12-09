@@ -42,7 +42,8 @@
                 onUpdate?.(job);
                 if (job.status === "done") settle(resolve, job);
                 else if (job.status === "failed" || job.status === "cancelled") {
-                    settle(reject, new Error(window.uiText(job.message) || failureMessage));
+                    const {message} = job;
+                    settle(reject, new Error(window.uiText(message) || failureMessage));
                 }
             }
 
