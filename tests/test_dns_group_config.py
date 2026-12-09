@@ -1,5 +1,6 @@
 import sys
 import unittest
+from itertools import product
 from pathlib import Path
 from unittest.mock import patch
 
@@ -7,6 +8,8 @@ from unittest.mock import patch
 PACKAGE = Path(__file__).resolve().parents[1] / "vendor" / "panel"
 sys.path.insert(0, str(PACKAGE / "panel"))
 import dns_panel
+import quick_scenarios
+from service_network_policy import dns_answer
 
 
 class DNSGroupConfigurationTests(unittest.TestCase):
@@ -37,9 +40,67 @@ class DNSGroupConfigurationTests(unittest.TestCase):
         self.assertIn("  enhanced-mode: fake-ip\n", updated)
         self.assertIn("DOMAIN,video.example,fake-ip", block)
         self.assertIn("DOMAIN-SUFFIX,media.example,fake-ip", block)
-        self.assertIn("MATCH,real-ip", block)
+        self.assertIn("    - MATCH,real-ip", updated)
         self.assertLess(updated.index("DOMAIN,blocked.example,real-ip"), updated.index("DOMAIN,video.example,fake-ip"))
         self.assertEqual(dns_panel._with_group_fake_ip(updated, routing, None, values, profile_upstream=None), updated)
+
+    def test_domain_routing_presets_inherit_fake_ip_without_overriding_domain_rules(self):
+        legacy = {"version": 2, "fake_ip": True, "groups": []}
+        grouped = {"version": 3, "fake_ip": True, "groups": [
+            {"enabled": True, "fake_ip": True, "zones": ["full:scoped.example"]},
+            {"enabled": True, "fake_ip": True, "zones": []},
+        ]}
+        for kind, cloned, common in product(("blocked", "outside-ru"), (False, True), (legacy, grouped)):
+            with self.subTest(kind=kind, cloned=cloned, dns_version=common["version"]):
+                scenario = "scenario-1" if cloned else kind
+                routing = {"main_proxy": "LOADBALANCE", "quick_scenario": scenario, "outside_ru_geodata": True}
+                if cloned:
+                    routing["scenario_profiles"] = {scenario: {"base": kind}}
+                with patch("routing_panel.read_settings", return_value=routing), \
+                        patch("provider_priority.active_profile", return_value=None), \
+                        patch.object(dns_panel, "read_settings", return_value=common):
+                    self.assertFalse(dns_panel.tunnel_mode())
+                    real_ip = dns_panel.real_ip_default()
+                    self.assertFalse(real_ip)
+                    direct = dns_answer({}, "DIRECT", real_ip_default=real_ip)
+                    vpn = dns_answer({}, "LOADBALANCE", real_ip_default=real_ip)
+                    template = self.template.replace(
+                        "    # END SERVICE-FAKE-IP",
+                        f"    - DOMAIN,lan.example,{direct}\n"
+                        f"    - RULE-SET,VPN-GEODAT,{vpn}\n"
+                        "    # END SERVICE-FAKE-IP",
+                    )
+                    updated = dns_panel._with_group_fake_ip(template, routing, None, common, profile_upstream=None)
+                    with patch("service_rule_conditions.applied_conditions", return_value=[]), \
+                            patch("provider_priority.compose", side_effect=lambda text, *_args, **_kwargs: text):
+                        result = quick_scenarios.compose(updated, routing)
+                    dns = dns_panel.dns_section(result)[0]
+
+                self.assertIn("  enhanced-mode: fake-ip\n", dns)
+                if common["groups"]:
+                    self.assertIn("DOMAIN,scoped.example,fake-ip", dns)
+                self.assertNotIn("MATCH,fake-ip", dns)
+                fallback = dns.index("MATCH,real-ip")
+                self.assertLess(dns.index("DOMAIN,lan.example,real-ip"), fallback)
+                self.assertLess(dns.index("RULE-SET,VPN-GEODAT,fake-ip"), fallback)
+
+    def test_domain_routing_presets_respect_scenario_fake_ip_disabled(self):
+        common = {"version": 2, "fake_ip": True, "groups": []}
+        override = {"version": 2, "fake_ip": False, "groups": []}
+        for kind in ("blocked", "outside-ru"):
+            with self.subTest(kind=kind):
+                routing = {"main_proxy": "LOADBALANCE", "quick_scenario": kind,
+                           "scenario_profiles": {kind: {"dns": override}}}
+                with patch("routing_panel.read_settings", return_value=routing), \
+                        patch("provider_priority.active_profile", return_value=None), \
+                        patch.object(dns_panel, "read_settings",
+                                     side_effect=lambda *, shared=False: common if shared else override):
+                    self.assertTrue(dns_panel.tunnel_mode())
+                    self.assertTrue(dns_panel.real_ip_default())
+                    updated = dns_panel._with_group_fake_ip(self.template, routing, None, override,
+                                                            profile_upstream=None)
+                self.assertIn("  enhanced-mode: redir-host\n", updated)
+                self.assertNotIn("MATCH,fake-ip", updated)
 
     def test_legacy_profile_does_not_inherit_the_common_fake_ip_switch(self):
         common = {"version": 3, "fake_ip": True, "groups": [

@@ -780,7 +780,7 @@ def scenario_header(settings, key, *, part_of_failover=False):
 
 
 def render_editor(key, settings, items, sources, label, *, part_of_failover=False):
-    from dns_panel import read_settings as read_dns, route_choices
+    from dns_panel import read_settings as read_dns, route_choices, scenario_fake_ip
     from dns_table_ui import render_settings
 
     values = profile(settings, key)
@@ -795,7 +795,8 @@ def render_editor(key, settings, items, sources, label, *, part_of_failover=Fals
     dns = values.get("dns")
     reset = ('<form method="post">' + field("action", "scenario_dns_reset") + field("scenario", key)
              + f'<button type="submit">{text("Использовать общие DNS")}</button></form>') if dns else ""
-    inherited_dns = {**read_dns(shared=True), "fake_ip": False}
+    inherited_dns = read_dns(shared=True)
+    inherited_dns = {**inherited_dns, "fake_ip": scenario_fake_ip(settings, inherited_dns, scenario=key)}
     if not dns and kind == "whitelist":
         inherited_dns.pop("groups", None)
         inherited_dns["servers"] = [

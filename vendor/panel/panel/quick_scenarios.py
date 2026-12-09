@@ -3,6 +3,7 @@ import re
 
 BLOCKED = {"blocked-from-ru": "domain", "blocked-for-ru": "domain", "telegram-ip": "ipcidr"}
 VPN_EXCEPTIONS = {"outside-ru", "whitelist"}
+SELECTIVE_FAKE_IP_PRESETS = {"blocked", "outside-ru"}
 PRESETS = {"all", "blocked", "custom"} | VPN_EXCEPTIONS
 USER_SCENARIO = re.compile(r"scenario-([1-9][0-9]{0,8})")
 FALLBACK_ROUTES = ("SELECTOR", "DIRECT", "TRANSIT", "REJECT")

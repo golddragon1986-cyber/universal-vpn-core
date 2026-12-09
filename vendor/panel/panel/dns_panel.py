@@ -102,18 +102,28 @@ def read_settings(*, shared=False):
     return settings_from_template((ROOT / "default_config.yaml").read_text(encoding="utf-8"))
 
 
+def scenario_fake_ip(routing, shared=None, *, scenario=None):
+    from quick_scenarios import SELECTIVE_FAKE_IP_PRESETS, profile, scenario_kind
+
+    key = scenario if scenario is not None else routing.get("quick_scenario")
+    if values := profile(routing, key).get("dns"):
+        return bool(values.get("fake_ip"))
+    if routing.get("main_proxy") == "TRANSIT" or (key and scenario_kind(routing, key) not in SELECTIVE_FAKE_IP_PRESETS):
+        return False
+    if shared is None:
+        shared = read_settings(shared=True)
+    return bool(shared.get("fake_ip"))
+
+
 def real_ip_default():
-    from routing_panel import read_settings as routing_settings, resolve_target
+    from routing_panel import read_settings as routing_settings
     from provider_priority import active_profile
-    from quick_scenarios import profile
     from vpn_profile_runtime import profile_model
 
     routing = routing_settings()
     if node := active_profile(routing):
         return not (profile_model(node) or {}).get("fake_ip", False)
-    if routing.get("quick_scenario"):
-        return not (profile(routing).get("dns") or {}).get("fake_ip", False)
-    return not read_settings()["fake_ip"] or resolve_target() == "TRANSIT"
+    return not scenario_fake_ip(routing)
 
 
 def tunnel_mode():
@@ -404,9 +414,10 @@ def with_server_zones(section, servers):
 
 def _group_fake_ip(routing, node, values, *, profile_upstream):
     from dns_groups import fake_ip_policy
-    from quick_scenarios import profile
+    from quick_scenarios import SELECTIVE_FAKE_IP_PRESETS, profile, scenario_kind
     from vpn_profile_runtime import profile_model
 
+    selective = False
     if node:
         model = profile_model(node) or {}
         default = model.get("fake_ip", False)
@@ -417,13 +428,17 @@ def _group_fake_ip(routing, node, values, *, profile_upstream):
         sources = model.get("geo_sources")
     else:
         scenario = profile(routing).get("dns") or {}
-        default = scenario.get("fake_ip", False) if routing.get("quick_scenario") else values.get("fake_ip", False)
+        default = scenario_fake_ip(routing, values)
+        selective = not scenario and scenario_kind(routing) in SELECTIVE_FAKE_IP_PRESETS
         groups = values.get("groups", ())
         if scenario.get("version") == 3:
             groups = [*groups, *read_settings(shared=True).get("groups", ())]
         managed = bool(routing.get("quick_scenario")) or values.get("version") == 3
         sources = None
     selectors, fallback = fake_ip_policy(groups, default)
+    if selective:
+        # Without a DNS override, services choose which domains get FakeIP.
+        return default or any(value for _, _, value in selectors), None, selectors, sources, bool(selectors)
     enabled = fallback or any(value for _, _, value in selectors)
     return enabled, fallback, selectors, sources, managed
 
@@ -455,7 +470,9 @@ def _with_group_fake_ip(text, routing, node, values, *, profile_upstream):
                                   for name, spec in providers.items())
             text = text.replace("rule-providers:\n", "rule-providers:\n  # BEGIN " + markers[1] + "\n"
                                 + definitions + "  # END " + markers[1] + "\n", 1)
-    rules = ["DOMAIN-SUFFIX,lan,real-ip", "DOMAIN-SUFFIX,local,real-ip", *rules, "MATCH," + answer(fallback)]
+    rules = ["DOMAIN-SUFFIX,lan,real-ip", "DOMAIN-SUFFIX,local,real-ip", *rules]
+    if fallback is not None:
+        rules.append("MATCH," + answer(fallback))
     block = "    # BEGIN " + markers[0] + "\n" + "".join("    - " + json.dumps(rule) + "\n" for rule in rules)
     anchor = "    # SERVICE REJECT DNS fake-ip-filter END\n"
     if anchor not in text:
