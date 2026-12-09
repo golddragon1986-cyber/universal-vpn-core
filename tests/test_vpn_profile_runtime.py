@@ -98,6 +98,29 @@ class VpnProfileLifecycleTests(unittest.TestCase):
         self.assertEqual(runtime.reconcile(self.db), [])
         self.assertEqual(self.launch.call_count, 2)
 
+    def test_running_profile_uses_provider_dns_only_with_explicit_scenario(self):
+        state = self.add_profile("chosen", enabled=True)
+        state["provider_profile"]["dns"] = {"enable": True, "nameserver": ["1.1.1.1"]}
+        self.required.return_value = {"chosen"}
+        settings = {"main_proxy": "CHANNEL-chosen"}
+        with patch("routing_panel.read_settings", return_value=settings):
+            self.assertEqual(runtime.reconcile(self.db), [])
+            ordinary = runtime._INSTANCES["chosen"]
+            plain_config = json.loads((ordinary.home / "config.json").read_bytes())
+            self.assertNotIn("dns", plain_config)
+            self.assertEqual(plain_config["rules"], ["MATCH,PROFILE-POOL"])
+            settings["subscription_scenario"] = "subscription:chosen"
+            self.assertEqual(runtime.reconcile(self.db), [])
+            explicit = runtime._INSTANCES["chosen"]
+            provider_config = json.loads((explicit.home / "config.json").read_bytes())
+            self.assertIn("dns", provider_config)
+            self.assertIn("DOMAIN,example.test,PROFILE-POOL", provider_config["rules"])
+            self.stop.assert_called_once_with(ordinary)
+            settings.pop("subscription_scenario")
+            self.assertEqual(runtime.reconcile(self.db), [])
+            self.assertEqual(runtime._INSTANCES["chosen"].home, ordinary.home)
+            self.assertEqual(self.stop.call_args_list, [call(ordinary), call(explicit)])
+
     def test_unbound_manual_profile_stops_when_probe_raises(self):
         self.add_profile("temporary")
         with self.assertRaisesRegex(RuntimeError, "probe failed"):
@@ -234,7 +257,9 @@ class VpnProfileRuntimeTests(unittest.TestCase):
         self.assertEqual(config["hosts"], profile["hosts"])
         self.assertEqual(config["proxy-providers"][runtime.POOL_PROVIDER]["type"], "file")
         self.assertEqual(config["proxy-groups"][0]["strategy"], "round-robin")
-        self.assertEqual(config["socks-port"], 18601)
+        connection = next(listener for listener in config["listeners"] if listener["name"] == "profile-connection")
+        self.assertEqual(connection["port"], 18601)
+        self.assertEqual(connection["proxy"], "PROFILE-POOL")
         self.assertFalse(config["allow-lan"])
         self.assertNotIn("external-controller", config)
 
@@ -269,13 +294,13 @@ class VpnProfileRuntimeTests(unittest.TestCase):
         with patch.object(runtime, "profile_model", return_value=source):
             pool = runtime.priority_proxy(saved, "PROFILE-POOL")
             native = runtime.priority_proxy(saved, "PROFILE-OUT-1")
-        listener, = config["listeners"]
+        listener, connection = config["listeners"]
         self.assertEqual(listener["proxy"], "PROFILE-POOL")
         self.assertEqual(listener["port"], pool["port"])
         self.assertEqual(listener["listen"], pool["server"])
         self.assertTrue(listener["udp"])
         self.assertTrue(pool["udp"])
-        self.assertNotEqual(config["socks-port"], pool["port"])
+        self.assertNotEqual(connection["port"], pool["port"])
         self.assertNotEqual(pool["name"], native["name"])
         self.assertEqual({key: value for key, value in native.items() if key != "name"},
                          {key: value for key, value in source["proxies"]["a"].items() if key != "name"})
@@ -292,12 +317,25 @@ class VpnProfileRuntimeTests(unittest.TestCase):
 
         self.assertEqual(config["dns"], {**dns, "listen": "127.0.0.1:11401"})
         self.assertEqual(dns["listen"], "0.0.0.0:53")
-        self.assertEqual([listener["proxy"] for listener in config["listeners"]], ["PROFILE-POOL"])
-        self.assertNotIn(11401, [config["socks-port"], *(item["port"] for item in config["listeners"])])
+        self.assertEqual({listener["proxy"] for listener in config["listeners"]}, {"PROFILE-POOL"})
+        self.assertNotIn(11401, [item["port"] for item in config["listeners"]])
         self.assertEqual(runtime.profile_direct_dns(saved), "udp://127.0.0.1:11401")
         self.assertIsNone(runtime.profile_direct_dns(node()))
         disabled = {**saved, "provider_scenario": {"dns": []}}
         self.assertIsNone(runtime.profile_direct_dns(disabled))
+
+    def test_transport_only_uses_the_pool_with_no_provider_routing_or_dns(self):
+        source = model(dns={"enable": True}, hosts={"router.test": "192.0.2.1"},
+                       rules=["GEOIP,ru,REJECT"], geo_sources={"GeoIP.dat": "mirror"},
+                       default_target="REJECT")
+        saved = node(source)
+        transport = runtime.connection_model(saved)
+        config = runtime._config(transport, saved["proxy"], Path("/tmp/profile"), bittorrent=False)
+        self.assertEqual(config["rules"], ["MATCH,PROFILE-POOL"])
+        self.assertNotIn("dns", config)
+        self.assertNotIn("hosts", config)
+        self.assertEqual(runtime._geo_assets(transport), set())
+        self.assertEqual(config["proxies"], list(source["proxies"].values()))
 
     def test_profile_allocation_reserves_private_dns_port(self):
         blocked_port = 11400

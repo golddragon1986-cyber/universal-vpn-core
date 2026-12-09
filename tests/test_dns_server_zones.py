@@ -61,7 +61,8 @@ class DnsServerZonesTests(unittest.TestCase):
 
     def test_selected_profile_replaces_client_and_direct_resolvers_and_can_switch_back(self):
         native = {"fake_ip": False, "servers": [{**server("native", zones=["old.example"]), "address": "192.0.2.3"}]}
-        routing = {"main_proxy": "CHANNEL-Plan-VPN", "quick_scenario": "whitelist", "services_enabled": True,
+        routing = {"main_proxy": "CHANNEL-Plan-VPN", "subscription_scenario": "subscription:Plan VPN",
+                   "quick_scenario": "whitelist", "services_enabled": True,
                    "whitelist_node_dns": {"bootstrap": ["192.0.2.4"], "servers": ["192.0.2.4"]},
                    "scenario_profiles": {"whitelist": {"dns": native}}}
         db = {"nodes": [{"proxy": {"name": "Plan VPN", "port": 18600},
@@ -104,7 +105,8 @@ class DnsServerZonesTests(unittest.TestCase):
             self.assertNotIn("udp://127.0.0.1:11400", restored)
 
     def test_profile_direct_dns_works_before_saving_main_dns_settings(self):
-        route = {"main_proxy": "CHANNEL-Plan-VPN", "quick_scenario": "blocked", "services_enabled": True}
+        route = {"main_proxy": "CHANNEL-Plan-VPN", "subscription_scenario": "subscription:Plan VPN",
+                 "quick_scenario": "blocked", "services_enabled": True}
         profile = {"proxy": {"name": "Plan VPN", "port": 18601}, "provider_profile": {"dns": {"enable": True}}}
         base = (Path(dns_panel.__file__).resolve().parents[1] / "default-config.yaml").read_text(encoding="utf-8")
         with patch("routing_panel.read_settings", return_value=route), \
@@ -126,7 +128,8 @@ class DnsServerZonesTests(unittest.TestCase):
         self.assertNotIn("direct-nameserver-follow-policy: true", without_dns)
 
     def test_tab_shows_selected_profile_in_standard_dns_table_and_discloses_shared_settings(self):
-        routing = {"main_proxy": "CHANNEL-Plan-VPN", "quick_scenario": "blocked"}
+        routing = {"main_proxy": "CHANNEL-Plan-VPN", "subscription_scenario": "subscription:Plan VPN",
+                   "quick_scenario": "blocked"}
         current = {"proxy": {"name": "Plan VPN"}, "source_label": "Plan VPN <current>",
                    "provider_profile": {"dns": {"enable": True, "nameserver": ["https://8.8.8.8/dns-query#PROFILE-POOL"],
                                                 "nameserver-policy": {"+.ru": ["77.88.8.8", "77.88.8.1#PROFILE-OUT-1"]}},
@@ -168,7 +171,8 @@ class DnsServerZonesTests(unittest.TestCase):
     def test_profile_without_dns_uses_shared_settings_without_old_scenario_override(self):
         old = {"version": 2, "fake_ip": True, "servers": [server("old scenario DNS")]}
         shared = {"version": 2, "fake_ip": False, "servers": [server("shared DNS")]}
-        routing = {"main_proxy": "CHANNEL-Plan-VPN", "quick_scenario": "blocked",
+        routing = {"main_proxy": "CHANNEL-Plan-VPN", "subscription_scenario": "subscription:Plan VPN",
+                   "quick_scenario": "blocked",
                    "scenario_profiles": {"blocked": {"dns": old}}}
         db = {"nodes": [{"proxy": {"name": "Plan VPN"}, "provider_profile": {"dns": {"enable": False}}}]}
         with TemporaryDirectory() as temp:

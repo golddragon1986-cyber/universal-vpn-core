@@ -1187,6 +1187,7 @@ window.uiCatalog = {
   "Название сценария": "Scenario name",
   "Сценарий профиля подписки": "Subscription profile scenario",
   "Профиль подписки не найден.": "Subscription profile not found.",
+  "Этот сценарий доступен только для своего VPN-профиля.": "This scenario is available with its own VPN profile.",
   "Пул профиля": "Profile pool",
   "Условие DNS": "DNS match",
   "Зоны": "Zones",

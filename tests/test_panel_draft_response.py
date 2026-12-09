@@ -20,13 +20,15 @@ class PanelDraftResponseTests(unittest.TestCase):
         db = {"nodes": [node], "subscriptions": {"sub": {"name": "Example"}}}
         profile_route, ordinary_route = "CHANNEL-provider", "DIRECT"
         state = {"name": "Subscription"}
+        settings = {ordinary_route: {"main_proxy": profile_route},
+                    profile_route: {"main_proxy": profile_route, "subscription_scenario": "subscription:provider"}}
         for selected, active in ((profile_route, profile_route), (profile_route, ordinary_route),
                                  (ordinary_route, profile_route), (ordinary_route, ordinary_route)):
             with (
                 self.subTest(selected=selected, active=active),
                 patch.object(configuration_draft, "load", return_value={"files": {}, "revision": 1}),
-                patch("routing_panel.read_settings", side_effect=lambda: {
-                    "main_proxy": selected if configuration_draft.VIEW.get() is not None else active}),
+                patch("routing_panel.read_settings", side_effect=lambda:
+                      settings[selected if configuration_draft.VIEW.get() is not None else active]),
                 patch("proxy_manager.read", return_value=db),
                 patch("vpn_provider_scenario.editor_state", return_value=state) as editor_state,
                 configuration_draft.preview(),

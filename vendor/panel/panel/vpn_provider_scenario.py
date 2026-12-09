@@ -310,7 +310,7 @@ def save(channel, raw):
             node["provider_scenario"] = edits
         else:
             node.pop("provider_scenario", None)
-        apply_profile_updates(db, (node,))
+        apply_profile_updates(db, (node,), validate_scenario=True)
         try:
             manager.put(manager.DB, db)
             manager.sync()

@@ -152,9 +152,12 @@ def apply(data, report=lambda _stage:None, after_commit=None, job_id=None, *, pr
             new_networks=rr.service_networks(compiled)
             report('Реконфигурация Mihomo')
             import boot_config
-            module=boot_config.apply_module();module.put_config()
             from routing_panel import read_settings,set_global_proxy
-            set_global_proxy(read_settings()['main_proxy'])
+            from vpn_profile_runtime import ensure_primary
+            settings = read_settings()
+            ensure_primary(settings)
+            module=boot_config.apply_module();module.put_config()
+            set_global_proxy(settings['main_proxy'])
             from transit_mode import active as transit_active
             capture_desired=transit_active()
             if not client_plan and capture_desired:client_policy.sync_transit(router)

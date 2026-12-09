@@ -78,6 +78,10 @@ def normalize_settings(data, current="DIRECT"):
     selected = data.get("quick_scenario")
     if isinstance(selected, str) and (selected in PRESETS or selected in result.get("scenario_profiles", {})):
         result["quick_scenario"] = selected
+    from provider_priority import selected_subscription
+    if subscription := selected_subscription({"main_proxy": result["main_proxy"],
+                                               "subscription_scenario": data.get("subscription_scenario")}):
+        result["subscription_scenario"] = subscription
     kind = scenario_kind(result)
     if kind == "outside-ru" and data.get("outside_ru_geodata") is True:
         result["outside_ru_geodata"] = True
@@ -224,6 +228,8 @@ def handle_routing_action(data):
         raise RuntimeError("Маршрут недоступен: прокси выключен в балансировке или отсутствует")
 
     new_settings = {**old_settings, "main_proxy": new_proxy, "services_enabled": new_enabled}
+    if new_proxy != old_settings["main_proxy"]:
+        new_settings.pop("subscription_scenario", None)
     if new_enabled and new_proxy != old_settings["main_proxy"]:
         from quick_scenarios import service_rows
         from service_network_policy import require_vpn_target, vpn_target
@@ -251,6 +257,8 @@ def handle_routing_action(data):
     try:
         write_settings(new_settings)
         if new_proxy != current:
+            from vpn_profile_runtime import ensure_primary
+            ensure_primary(new_settings)
             set_global_proxy(new_proxy)
         output = apply_services(**apply_options)
         return "Настройки сохранены. " + output
@@ -269,6 +277,9 @@ def handle_routing_action(data):
             now = global_info().get("now", "DIRECT")
             if now != old_settings["main_proxy"]:
                 set_global_proxy(old_settings["main_proxy"])
+            if rebuild:
+                from vpn_profile_runtime import ensure_primary
+                ensure_primary(old_settings)
             apply_services(**apply_options)
         except Exception as rollback_error:
             raise RuntimeError(

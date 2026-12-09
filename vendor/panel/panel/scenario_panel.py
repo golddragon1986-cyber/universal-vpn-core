@@ -100,7 +100,7 @@ def render_scenario_options(choices, pairs=(), *, active=None, selected=None, gr
 
 
 def render_picker():
-    from provider_priority import SCENARIO_PREFIX, channel_route, scenario_id as profile_scenario_id
+    from provider_priority import channel_route, scenario_id as profile_scenario_id
     from proxy_manager import read as read_proxies
     from routing_panel import read_settings
     from service_routes_panel import read_services
@@ -121,16 +121,20 @@ def render_picker():
         if not node.get("provider_profile"):
             continue
         key = profile_scenario_id(node)
-        attributes = (' selected' if key == selected else ' hidden') + (' class="current-route"' if key == active else '')
-        options += (f'<option value="{escape(key, quote=True)}" data-profile-route="{escape(channel_route(node), quote=True)}"'
-                    f' disabled{attributes}>{escape(provider_name(node))}</option>')
-    disabled = ' disabled' if selected.startswith(SCENARIO_PREFIX) else ''
+        route = channel_route(node)
+        attributes = ' selected' if key == selected else ''
+        if route != settings["main_proxy"]:
+            attributes += ' hidden disabled'
+        if key == active:
+            attributes += ' class="current-route"'
+        options += (f'<option value="{escape(key, quote=True)}" data-profile-route="{escape(route, quote=True)}"'
+                    f'{attributes}>{escape(provider_name(node))}</option>')
     return (
         '<form method="post" action="/action" data-scenario-picker>'
         '<input type="hidden" name="action" value="quick_scenario">'
         f'<label for="scenario-choice">{text("Сценарий")}</label>'
         f'<select class="route-select" id="scenario-choice" name="scenario"'
-        f' data-normal-scenario="{escape(ordinary_choice, quote=True)}"{disabled}>'
+        f' data-normal-scenario="{escape(ordinary_choice, quote=True)}">'
         '<button type="button"><selectedcontent></selectedcontent></button>'
         + options + '</select></form>'
     )

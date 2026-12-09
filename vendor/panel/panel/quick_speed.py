@@ -301,7 +301,7 @@ def measure_pass(port, streams, tls_context):
 
 def measure(requested):
     from configuration_draft import preview
-    from provider_priority import active_profile
+    from provider_priority import profile_for_route
     from routing_panel import global_info, read_settings
     from vpn_profile_runtime import manual_check
 
@@ -327,7 +327,7 @@ def measure(requested):
         if route == "REJECT":
             raise ValueError("Сценарий блокирует адрес сервера теста")
         profile_route = settings["main_proxy"] if scenario is not None else route
-        profile = active_profile({"main_proxy": profile_route})
+        profile = profile_for_route(profile_route)
         profile_check = manual_check((profile["proxy"]["name"],)) if profile else nullcontext()
         results = []
         tls_context = ssl.create_default_context()

@@ -1,4 +1,4 @@
-"""Give an explicitly selected subscription profile first refusal in main routing."""
+"""Apply the explicitly selected subscription scenario to main routing."""
 
 import json
 import re
@@ -21,30 +21,49 @@ MATCH = re.compile(r"^\s*-\s*[\"']?MATCH,", re.IGNORECASE)
 SCENARIO_PREFIX = "subscription:"
 
 
-def channel_route(node):
-    name = re.sub(r"[^A-Za-z0-9_-]+", "-", node["proxy"]["name"]).strip("-")
+def _channel_route(name):
+    name = re.sub(r"[^A-Za-z0-9_-]+", "-", name).strip("-")
     return "CHANNEL-" + name
+
+
+def channel_route(node):
+    return _channel_route(node["proxy"]["name"])
 
 
 def scenario_id(node):
     return SCENARIO_PREFIX + node["proxy"]["name"]
 
 
-def active_profile(settings=None, db=None):
-    if settings is None:
-        from routing_panel import read_settings
-        settings = read_settings()
-    route = settings.get("main_proxy", "")
+def selected_subscription(settings):
+    key = settings.get("subscription_scenario")
+    if isinstance(key, str) and key.startswith(SCENARIO_PREFIX):
+        name = key.removeprefix(SCENARIO_PREFIX)
+        if name and _channel_route(name) == settings.get("main_proxy"):
+            return key
+    return None
+
+
+def profile_for_route(route, db=None, *, scenario=None):
     if not isinstance(route, str) or not route.startswith("CHANNEL-"):
         return None
     if db is None:
         from proxy_manager import read
         db = read()
-    return next((node for node in db.get("nodes", ()) if node.get("provider_profile") and channel_route(node) == route), None)
+    return next((node for node in db.get("nodes", ()) if node.get("provider_profile")
+                 and channel_route(node) == route and (scenario is None or scenario_id(node) == scenario)), None)
+
+
+def active_profile(settings=None, db=None):
+    if settings is None:
+        from routing_panel import read_settings
+        settings = read_settings()
+    if key := selected_subscription(settings):
+        return profile_for_route(settings["main_proxy"], db, scenario=key)
+    return None
 
 
 def primary_scenario(settings, db=None):
-    """Report the scenario selected by the main route, with the saved scenario as fallback."""
+    """Report the chosen subscription scenario or the saved ordinary scenario."""
     node = active_profile(settings, db)
     return scenario_id(node) if node else settings.get("quick_scenario") or "custom"
 

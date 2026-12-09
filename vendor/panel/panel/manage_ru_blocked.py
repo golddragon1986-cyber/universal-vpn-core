@@ -1862,10 +1862,9 @@ if __name__ == "__main__":
     import dns_forwarder
     dns_forwarder.start()
     import vpn_profile_runtime
-    from provider_priority import active_profile
+    from routing_panel import read_settings
     try:
-        if node := active_profile():
-            vpn_profile_runtime.ensure(node)
+        vpn_profile_runtime.ensure_primary(read_settings())
     except (OSError, ValueError, subprocess.SubprocessError):
         print("Primary subscription profile is not ready; the supervisor will retry", flush=True)
     from boot_config import ready

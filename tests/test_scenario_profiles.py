@@ -50,8 +50,10 @@ class ScenarioProfilesTests(unittest.TestCase):
                 {"proxy": {"name": "Shared connection without a scenario"}, "subscription": "main"},
             ],
         }
-        draft = {"main_proxy": "CHANNEL-reserve-proxy", "quick_scenario": "all"}
-        applied = {"main_proxy": "CHANNEL-main-proxy", "quick_scenario": "all"}
+        draft = {"main_proxy": "CHANNEL-reserve-proxy", "quick_scenario": "all",
+                 "subscription_scenario": "subscription:reserve-proxy"}
+        applied = {"main_proxy": "CHANNEL-main-proxy", "quick_scenario": "all",
+                   "subscription_scenario": "subscription:main & proxy"}
         token = LANGUAGE.set("ru")
         try:
             with patch.object(configuration_draft, "active_bytes", return_value=json.dumps(applied).encode()):
@@ -82,25 +84,27 @@ class ScenarioProfilesTests(unittest.TestCase):
         self.assertNotIn("Metadata without an editor", page)
         self.assertNotIn("Shared connection without a scenario", page)
 
-    def test_scenario_picker_links_profile_to_main_route_and_reveals_saved_scenario_on_return(self):
-        active = {"main_proxy": "CHANNEL-Plan-VPN", "quick_scenario": "blocked"}
-        normal = {**active, "main_proxy": "LOADBALANCE"}
+    def test_scenario_picker_can_choose_ordinary_or_subscription_for_the_same_route(self):
+        normal = {"main_proxy": "CHANNEL-Plan-VPN", "quick_scenario": "blocked"}
+        active = {**normal, "subscription_scenario": "subscription:Plan VPN"}
         node = {"proxy": {"name": "Plan VPN"}, "provider_profile": {"rules": []},
                 "provider_scenario": {"name": "Edited plan & rules"}}
         with patch.object(configuration_draft, "active_bytes", return_value=json.dumps(active).encode()), \
-                patch.object(routing_panel, "read_settings", side_effect=[active, normal]), \
+                patch.object(routing_panel, "read_settings", side_effect=[active, normal, {**normal, "main_proxy": "LOADBALANCE"}]), \
                 patch.object(service_routes_panel, "read_services", return_value=[]), \
                 patch.object(scenario_panel, "configured_scenario_pairs", return_value=()), \
                 patch("proxy_manager.read", return_value={"nodes": [node]}):
             linked = scenario_panel.render_picker()
             restored = scenario_panel.render_picker()
+            other_route = scenario_panel.render_picker()
 
-        option = 'value="subscription:Plan VPN" data-profile-route="CHANNEL-Plan-VPN" disabled'
-        self.assertIn('data-normal-scenario="blocked" disabled>', linked)
+        option = 'value="subscription:Plan VPN" data-profile-route="CHANNEL-Plan-VPN"'
+        self.assertIn('data-normal-scenario="blocked">', linked)
         self.assertIn(option + ' selected class="current-route">Edited plan &amp; rules', linked)
         self.assertNotIn('value="blocked" selected', linked)
         self.assertIn('data-normal-scenario="blocked">', restored)
-        self.assertIn(option + ' hidden', restored)
+        self.assertIn(option + ' class="current-route"', restored)
+        self.assertIn(option + ' hidden disabled', other_route)
         self.assertIn('value="blocked" selected', restored)
 
     def test_scenario_delete_is_disabled_for_each_builtin(self):

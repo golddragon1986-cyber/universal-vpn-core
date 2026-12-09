@@ -24,7 +24,8 @@ def change_main_route(target):
 
 
 def scenario_matches(settings, scenario, route):
-    if (settings.get('quick_scenario') or 'custom') != scenario:
+    from provider_priority import primary_scenario
+    if primary_scenario(settings) != scenario:
         return False
     if route is None:
         return True
@@ -58,6 +59,7 @@ def change_scenario(scenario, *, queue, route=None, source_scenario=None):
 def apply_scenario(scenario, report, *, job_id, before_apply, after_commit, route=None, source_scenario=None):
     """Run within the action queue's recovery transaction."""
     import configuration_draft as draft
+    from provider_priority import primary_scenario
     from quick_scenarios import scenario_id, stage as prepare
     from routing_panel import handle_routing_action, read_settings
 
@@ -66,7 +68,7 @@ def apply_scenario(scenario, report, *, job_id, before_apply, after_commit, rout
         scenario_id(scenario, settings)
         if scenario_matches(settings, scenario, route):
             return 'Сценарий уже активен.'
-        if route is not None and (settings.get('quick_scenario') or 'custom') != source_scenario:
+        if route is not None and primary_scenario(settings) != source_scenario:
             raise ValueError('Автопереключение пропущено: активный сценарий уже изменился.')
         if draft.status()['pending']:
             raise ValueError('Смена сценария прервана из-за черновика конфигурации.')

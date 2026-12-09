@@ -76,7 +76,7 @@ class DashboardTests(unittest.TestCase):
                 'scenario': {'active': 'failover:group-id', 'selected': 'failover:group-id'},
             })
 
-    def test_dashboard_links_primary_scenario_to_profile_and_restores_saved_choice(self):
+    def test_dashboard_reports_explicit_subscription_selection_independently_of_route(self):
         profiles = {'scenario-1': {}, 'scenario-2': {}}
         pair = ScenarioPair('scenario-1', 'scenario-2', True, 'group-id', 'Group', True)
         db = {'nodes': [
@@ -88,12 +88,18 @@ class DashboardTests(unittest.TestCase):
         first = 'subscription:Plan VPN'
         second = 'subscription:Second & profile'
         for active_route, draft_route, active_id, draft_id in (
+            ('LOADBALANCE', 'CHANNEL-Plan-VPN', normal, normal),
             ('LOADBALANCE', 'CHANNEL-Plan-VPN', normal, first),
+            ('CHANNEL-Plan-VPN', 'CHANNEL-Plan-VPN', first, normal),
             ('CHANNEL-Plan-VPN', 'CHANNEL-Second-profile', first, second),
             ('CHANNEL-Second-profile', 'LOADBALANCE', second, normal),
         ):
             active = {**saved, 'main_proxy': active_route}
             draft = {**saved, 'main_proxy': draft_route}
+            if active_id != normal:
+                active['subscription_scenario'] = active_id
+            if draft_id != normal:
+                draft['subscription_scenario'] = draft_id
             with self.subTest(active=active_route, draft=draft_route), \
                     patch('configuration_draft.preview', return_value=nullcontext()), \
                     patch('configuration_draft.applied', return_value=nullcontext()), \

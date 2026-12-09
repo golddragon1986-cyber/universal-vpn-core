@@ -18,7 +18,8 @@ import transit_mode
 import vpn_profile_runtime
 
 
-SETTINGS = {'main_proxy': 'CHANNEL-profile', 'quick_scenario': 'blocked', 'services_enabled': True}
+SETTINGS = {'main_proxy': 'CHANNEL-profile', 'quick_scenario': 'blocked', 'services_enabled': True,
+            'subscription_scenario': 'subscription:profile'}
 MODEL = {'rules': ['GEOIP,ru,DIRECT,no-resolve', 'SRC-PORT,50000,PROFILE-OUT-2',
                    'DOMAIN-SUFFIX,blocked.example,REJECT', 'MATCH,PROFILE-POOL'], 'bittorrent_positions': [0]}
 NODE = {'proxy': {'name': 'profile'}, 'provider_profile': MODEL}
@@ -34,13 +35,37 @@ class ProviderPriorityTests(unittest.TestCase):
         for route in ['LOADBALANCE', 'BAL-branch', 'CHANNEL-ordinary']:
             self.assertIsNone(provider_priority.active_profile({'main_proxy': route}, DB))
         self.assertIs(provider_priority.active_profile(SETTINGS, DB), NODE)
+        ordinary = {key: value for key, value in SETTINGS.items() if key != 'subscription_scenario'}
+        self.assertIsNone(provider_priority.active_profile(ordinary, DB))
+        self.assertIs(provider_priority.profile_for_route(ordinary['main_proxy'], DB), NODE)
+        self.assertEqual(provider_priority.primary_scenario(ordinary, DB), 'blocked')
         dotted = {**NODE, 'proxy': {'name': 'name.with.dots'}}
-        self.assertIs(provider_priority.active_profile({'main_proxy': 'CHANNEL-name-with-dots'}, {'nodes': [dotted]}), dotted)
+        self.assertIs(provider_priority.active_profile(
+            {'main_proxy': 'CHANNEL-name-with-dots', 'subscription_scenario': 'subscription:name.with.dots'},
+            {'nodes': [dotted]}), dotted)
         with (patch('routing_panel.read_settings', return_value=SETTINGS),
               patch('proxy_manager.read', return_value=DB)):
             self.assertEqual(transit_mode.capture_mode(check_networks=False), 'main')
             self.assertTrue(dns_panel.real_ip_default())
             self.assertTrue(dns_panel.tunnel_mode())
+
+    def test_selects_optional_profile_and_returns_to_ordinary_scenario_on_the_same_route(self):
+        stored = {key: value for key, value in SETTINGS.items() if key != 'subscription_scenario'}
+        with (patch('routing_panel.read_settings', side_effect=lambda: dict(stored)),
+              patch('routing_panel.write_settings', side_effect=stored.update) as write,
+              patch('proxy_manager.read', return_value=DB),
+              patch('quick_scenarios.prepare_blocked')):
+            quick_scenarios.stage('subscription:profile', lambda _: None)
+            self.assertEqual(routing_panel.normalize_settings(stored), SETTINGS)
+            self.assertEqual(provider_priority.primary_scenario(stored), 'subscription:profile')
+            self.assertEqual(stored['main_proxy'], 'CHANNEL-profile')
+            with self.assertRaises(ValueError):
+                quick_scenarios.stage('subscription:ordinary', lambda _: None)
+            quick_scenarios.stage('blocked', lambda _: None)
+            replacement = write.call_args.args[0]
+            self.assertEqual(replacement['main_proxy'], stored['main_proxy'])
+            self.assertNotIn('subscription_scenario', replacement)
+            self.assertEqual(provider_priority.primary_scenario(replacement), 'blocked')
 
     def test_provider_rules_precede_ordinary_rules_and_use_exact_egress(self):
         source = (PANEL / 'default-config.yaml').read_text(encoding='utf-8')
@@ -103,7 +128,8 @@ class ProviderPriorityTests(unittest.TestCase):
             self.assertEqual(quick_scenarios.service_rows(shared, {**ordinary, 'outside_ru_geodata': True}), shared)
             compiled = native
             for name in ('auto', 'riga'):
-                settings = {**ordinary, 'main_proxy': 'CHANNEL-' + name, 'outside_ru_geodata': True}
+                settings = {**ordinary, 'main_proxy': 'CHANNEL-' + name, 'outside_ru_geodata': True,
+                            'subscription_scenario': 'subscription:' + name}
                 compiled = quick_scenarios.compose(compiled, settings)
                 self.assertEqual(quick_scenarios.service_rows(shared, settings), [common])
                 self.assertEqual(quick_scenarios.service_rows(shared, settings, scenario='scenario-1'), shared)
@@ -116,6 +142,7 @@ class ProviderPriorityTests(unittest.TestCase):
                 self.assertIn('RULE-SET,RU-BLOCKED,SELECTOR', compiled)
             self.assertNotIn('DOMAIN,auto.profile', compiled)
             self.assertEqual(quick_scenarios.compose(compiled, ordinary), native)
+            self.assertEqual(quick_scenarios.compose(compiled, {**ordinary, 'main_proxy': 'CHANNEL-riga'}), native)
 
     def test_shared_direct_network_is_a_lower_priority_core_match_while_active(self):
         rows = [{'name': 'Ordinary direct', 'target': 'DIRECT', 'networks': ['9.20.0.0/24']}]
@@ -153,8 +180,9 @@ class ProviderPriorityTests(unittest.TestCase):
             active.return_value = None
             self.assertEqual(provider_priority.compose(config, SETTINGS), source)
 
-    def test_selecting_or_leaving_profile_rebuilds_service_template(self):
-        for before, after in (('LOADBALANCE', 'CHANNEL-profile'), ('CHANNEL-profile', 'LOADBALANCE')):
+    def test_route_change_rebuilds_only_when_it_leaves_an_explicit_profile_scenario(self):
+        for before, after, options in (('LOADBALANCE', 'CHANNEL-profile', {}),
+                                       ('CHANNEL-profile', 'LOADBALANCE', {'rebuild': True})):
             with (self.subTest(before=before, after=after),
                   patch('configuration_draft.staging', return_value=False),
                   patch('proxy_manager.read', return_value=DB),
@@ -162,9 +190,11 @@ class ProviderPriorityTests(unittest.TestCase):
                   patch.object(routing_panel, 'available_main_routes', return_value=[before, after]),
                   patch.object(routing_panel, 'read_settings', return_value={**SETTINGS, 'main_proxy': before}),
                   patch.object(routing_panel, 'SETTINGS', '/unused/routing-settings.json'),
-                  patch.object(routing_panel, 'write_settings'),
+                  patch.object(routing_panel, 'write_settings') as write,
                   patch.object(routing_panel, 'set_global_proxy') as select,
+                  patch.object(vpn_profile_runtime, 'ensure_primary'),
                   patch.object(routing_panel, 'apply_services', return_value='Applied.') as apply):
                 routing_panel.handle_routing_action({'main_proxy': [after]})
                 select.assert_called_once_with(after)
-                apply.assert_called_once_with(rebuild=True)
+                apply.assert_called_once_with(**options)
+                self.assertNotIn('subscription_scenario', write.call_args.args[0])

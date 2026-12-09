@@ -166,8 +166,15 @@ def download_route(sid, sources, scenario=None):
 
 
 def stage(scenario, report):
+    from provider_priority import SCENARIO_PREFIX, active_profile
     from routing_panel import read_settings, write_settings
     settings = read_settings()
+    if scenario.startswith(SCENARIO_PREFIX):
+        settings["subscription_scenario"] = scenario
+        if not active_profile(settings):
+            raise ValueError("Этот сценарий доступен только для своего VPN-профиля.")
+        write_settings(settings)
+        return "Сценарий сохранён в черновик"
     scenario_id(scenario, settings)
     kind = scenario_kind(settings, scenario)
     report("Подготовка сценария")
@@ -190,6 +197,7 @@ def stage(scenario, report):
     if kind != "whitelist":
         settings.pop("whitelist_node_dns", None)
     report("Сохранение сценария в черновик")
+    settings.pop("subscription_scenario", None)
     settings["quick_scenario"] = scenario
     write_settings(settings)
     return "Сценарий сохранён в черновик"

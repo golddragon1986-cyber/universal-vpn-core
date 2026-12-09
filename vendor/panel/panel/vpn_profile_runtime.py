@@ -249,6 +249,15 @@ def profile_model(node):
     return effective_model(node)
 
 
+def connection_model(node):
+    source = node.get("provider_profile")
+    if not source:
+        return None
+    return {"policy": source["policy"], "proxies": source["proxies"],
+            "fallback_target": source.get("fallback_target", "REJECT"),
+            "default_target": POOL_GROUP}
+
+
 def profile_direct_dns(node):
     """Use the profile DNS for native egress without relaying the TCP stream."""
     dns = (profile_model(node) or {}).get("dns") or {}
@@ -353,7 +362,7 @@ def profile_omitted_rules(model, *, bittorrent=None):
 def running_profile_rules(node):
     """Return rules from the running generation when the route has started."""
     instance = _INSTANCES.get(node.get("proxy", {}).get("name"))
-    if instance is not None and instance.process.poll() is None:
+    if instance is not None and "rules" in instance.model and instance.process.poll() is None:
         model, bittorrent = instance.model, instance.bittorrent
     else:
         model = profile_model(node) or {}
@@ -365,7 +374,6 @@ def _config(model, proxy, home, *, bittorrent=None):
     enabled = _use_bittorrent(model) if bittorrent is None else bittorrent
     cfg = {
         "external-controller-unix": str(home / "controller.sock"),
-        "socks-port": proxy["port"],
         "allow-lan": False,
         "bind-address": "127.0.0.1",
         "mode": "rule",
@@ -385,6 +393,9 @@ def _config(model, proxy, home, *, bittorrent=None):
             {"name": "priority-" + target.lower(), "type": "socks", "listen": "127.0.0.1",
              "port": port, "udp": True, "proxy": target}
             for target, port in _priority_ports(proxy["port"]).items()
+        ] + [
+            {"name": "profile-connection", "type": "socks", "listen": "127.0.0.1",
+             "port": proxy["port"], "udp": True, "proxy": POOL_GROUP}
         ],
         "rules": profile_rules(model, bittorrent=enabled),
     }
@@ -673,9 +684,9 @@ def _launch(home, name, model, port, *, bittorrent=False):
     return instance
 
 
-def ensure(node):
+def ensure(node, *, include_scenario=True):
     """Make one saved profile reachable on its loopback SOCKS port."""
-    model = profile_model(node)
+    model = profile_model(node) if include_scenario else connection_model(node)
     if not model:
         return False
     proxy = node["proxy"]
@@ -734,22 +745,33 @@ def ensure(node):
         return True
 
 
-def apply_profile_updates(db, nodes):
+def ensure_primary(settings):
+    from provider_priority import active_profile, profile_for_route
+
+    scenario = active_profile(settings)
+    if node := scenario or profile_for_route(settings["main_proxy"]):
+        ensure(node, include_scenario=scenario is not None)
+
+
+def apply_profile_updates(db, nodes, *, validate_scenario=False):
     """Validate edited profiles before saving, starting only routes in use."""
     from profile_requirements import required_profiles
+    from provider_priority import active_profile
 
     required = required_profiles(db)
+    selected = active_profile(db=db)
     for node in nodes:
         proxy = node["proxy"]
-        if proxy["name"] in required:
-            ensure(node)
-        else:
-            model = profile_model(node)
+        include_scenario = node is selected
+        if not include_scenario and (validate_scenario or proxy["name"] not in required):
+            model = profile_model(node) if validate_scenario else connection_model(node)
             ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(prefix="validate-", dir=ROOT) as temp:
                 home = Path(temp)
                 _prepare(home, model, proxy)
                 _check_config(home)
+        if proxy["name"] in required:
+            ensure(node, include_scenario=include_scenario)
 
 
 def _retire(name):
@@ -801,18 +823,21 @@ def manual_check(names):
 @contextmanager
 def _pin_profiles(names):
     from profile_requirements import required_profiles
+    from provider_priority import active_profile
     from proxy_manager import read
     from vpn_clients import LOCK as clients_lock
 
     pinned = []
     try:
         with clients_lock, _LOCK:
-            for node in read()["nodes"]:
+            db = read()
+            selected = active_profile(db=db)
+            for node in db["nodes"]:
                 name = node["proxy"]["name"]
                 if name in names and node.get("provider_profile"):
                     _MANUAL_CHECKS[name] += 1
                     pinned.append(name)
-                    ensure(node)
+                    ensure(node, include_scenario=node is selected)
         yield
     finally:
         if pinned:
@@ -836,9 +861,11 @@ def _pin_profiles(names):
 def reconcile(db):
     """Keep routes in use and profiles under manual check running."""
     from profile_requirements import required_profiles
+    from provider_priority import active_profile
 
     routes = {node["proxy"]["name"]: node for node in db["nodes"] if node.get("provider_profile")}
     required = required_profiles(db) if routes else set()
+    selected = active_profile(db=db) if routes else None
     failed = []
     with _LOCK:
         for name in set(_INSTANCES).difference(required, _MANUAL_CHECKS):
@@ -846,7 +873,7 @@ def reconcile(db):
         for name, node in routes.items():
             if name in required:
                 try:
-                    ensure(node)
+                    ensure(node, include_scenario=node is selected)
                 except _ERRORS:
                     failed.append(name)
     return failed

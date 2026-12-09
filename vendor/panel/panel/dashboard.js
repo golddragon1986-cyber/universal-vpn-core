@@ -26,7 +26,7 @@
     const mainRoute = root.querySelector("#main_proxy");
     const scenarioChoice = root.querySelector("#scenario-choice");
     let committedRoute = mainRoute?.value;
-    let committedScenario = scenarioChoice?.dataset.normalScenario ?? scenarioChoice?.value;
+    let committedScenario = scenarioChoice?.value;
 
     function svg(tag, attributes = {}, value) {
         const element = document.createElementNS(svgNS, tag);
@@ -223,23 +223,25 @@
         if (!scenarioChoice || !mainRoute) return;
         if (state && (scenarioChoice.form?.inert || scenarioChoice.contains(document.activeElement))) return;
         const options = Array.from(scenarioChoice.options);
-        const profile = options.find(option => option.dataset.profileRoute === mainRoute.value);
+        const available = option => !option?.dataset.profileRoute || option.dataset.profileRoute === mainRoute.value;
         const selected = scenarioChoice.selectedOptions[0];
-        let ordinary = selected && !selected.dataset.profileRoute ? selected : null;
-        const incoming = options.find(option => !option.dataset.profileRoute && option.value === (state?.normal ?? state?.selected));
-        if (incoming && (!ordinary || ordinary.value === committedScenario || ordinary === incoming)) {
+        const incoming = options.find(option => option.value === state?.selected);
+        const normal = options.find(option => !option.dataset.profileRoute &&
+            option.value === (state?.normal ?? state?.selected))?.value;
+        if (normal) scenarioChoice.dataset.normalScenario = normal;
+        let effective = selected;
+        if (incoming && (!selected || selected.value === committedScenario || selected === incoming)) {
             committedScenario = incoming.value;
-            scenarioChoice.dataset.normalScenario = incoming.value;
-            ordinary = incoming;
+            effective = incoming;
         }
-        const fallback = profile || options.find(option => !option.dataset.profileRoute && option.value === committedScenario);
-        const effective = profile || ordinary || fallback;
+        const fallback = options.find(option => option.value === scenarioChoice.dataset.normalScenario);
+        const saved = options.find(option => option.value === committedScenario && available(option)) || fallback;
+        if (!effective || !available(effective)) effective = saved;
         for (const option of options) {
-            if (option.dataset.profileRoute) option.hidden = option !== profile;
-            if (fallback) option.defaultSelected = option === fallback;
+            if (option.dataset.profileRoute) option.hidden = option.disabled = !available(option);
+            if (saved) option.defaultSelected = option === saved;
             if (state?.active) option.classList.toggle("current-route", option.value === state.active);
         }
-        scenarioChoice.disabled = Boolean(profile);
         if (effective) {
             scenarioChoice.value = effective.value;
             scenarioChoice.title = effective.label;
@@ -331,10 +333,6 @@
     });
     window.panelEvents?.addEventListener("disconnected", update);
     mainRoute?.addEventListener("change", () => syncScenarioChoice());
-    scenarioChoice?.form?.addEventListener("submit", event => {
-        // A queued ordinary selection can outlive a rapid switch to a profile route.
-        if (scenarioChoice.disabled) event.preventDefault();
-    });
     root.querySelector(".dashboard-routing")?.addEventListener("focusout", () => {
         queueMicrotask(() => renderRouting(response?.routing));
     });

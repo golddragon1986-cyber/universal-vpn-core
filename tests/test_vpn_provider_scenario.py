@@ -106,7 +106,7 @@ class ProviderScenarioTests(unittest.TestCase):
         state["rules"][0]["conditions"]["children"][0]["value"] = "8443"
         with patch.object(proxy_manager, "read", return_value={"nodes": [node]}), \
                 patch.object(proxy_manager, "put") as put, patch.object(proxy_manager, "sync"), \
-                patch.object(runtime, "ensure"):
+                patch.object(runtime, "apply_profile_updates"):
             scenario.save("profile-test", json.dumps(state))
         saved = put.call_args.args[1]["nodes"][0]
         self.assertEqual(runtime.profile_rules(runtime.profile_model(saved), bittorrent=True)[0],
@@ -126,7 +126,7 @@ class ProviderScenarioTests(unittest.TestCase):
         state["rules"][0] = {"conditions": qualified, "target": "REJECT", "enabled": True}
         with patch.object(proxy_manager, "read", return_value={"nodes": [node]}), \
                 patch.object(proxy_manager, "put") as put, patch.object(proxy_manager, "sync"), \
-                patch.object(runtime, "ensure"):
+                patch.object(runtime, "apply_profile_updates"):
             scenario.save("profile-test", json.dumps(state))
         saved = put.call_args.args[1]["nodes"][0]
         self.assertEqual(runtime.profile_rules(runtime.profile_model(saved), bittorrent=True)[0],
@@ -189,7 +189,7 @@ class ProviderScenarioTests(unittest.TestCase):
 
         with patch.object(proxy_manager, "read", return_value=saved), \
                 patch.object(proxy_manager, "put", side_effect=persist), \
-                patch.object(proxy_manager, "sync"), patch.object(runtime, "ensure"):
+                patch.object(proxy_manager, "sync"), patch.object(runtime, "apply_profile_updates"):
             state = scenario.editor_state(saved["nodes"][0])
             scenario.save("profile-test", json.dumps({**state, "name": "My scenario"}))
             self.assertEqual(saved["nodes"][0]["provider_scenario"], {"name": "My scenario"})
@@ -217,7 +217,7 @@ class ProviderScenarioTests(unittest.TestCase):
         state = scenario.editor_state(old["nodes"][0])
         payload = {**state, "fallback": "DIRECT"}
         with patch.object(proxy_manager, "read", return_value=old), \
-                patch.object(proxy_manager, "put") as put, patch.object(runtime, "ensure"), \
+                patch.object(proxy_manager, "put") as put, patch.object(runtime, "apply_profile_updates"), \
                 patch.object(proxy_manager, "sync", side_effect=[RuntimeError(), None]):
             with self.assertRaisesRegex(ValueError, "Не удалось применить"):
                 scenario.save("profile-test", json.dumps(payload))

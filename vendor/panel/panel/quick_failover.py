@@ -132,6 +132,7 @@ def group_options(task_id):
 def stage_group_selection(task_id, report):
     """Stage a group member and its route in the current configuration draft."""
     from configuration_draft import applied, staging
+    from provider_priority import primary_scenario
     from quick_scenarios import USER_SCENARIO, scenario_id, stage as select_scenario
     from routing_panel import handle_routing_action, read_settings
 
@@ -149,7 +150,7 @@ def stage_group_selection(task_id, report):
     for scenario in members:
         scenario_id(scenario, settings)
 
-    selected = settings.get("quick_scenario")
+    selected = primary_scenario(settings)
     if selected in members:
         if options["enabled"] and settings["main_proxy"] != members[selected]:
             return handle_routing_action({"main_proxy": [members[selected]]})
@@ -158,7 +159,7 @@ def stage_group_selection(task_id, report):
         raise ValueError("Группа автопереключения отключена.")
 
     with applied():
-        active = read_settings().get("quick_scenario")
+        active = primary_scenario(read_settings())
     target = active if active in members else options["primary_scenario"]
     handle_routing_action({"main_proxy": [members[target]]})
     return select_scenario(target, report)

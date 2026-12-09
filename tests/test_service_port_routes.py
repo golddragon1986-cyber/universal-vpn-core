@@ -84,7 +84,8 @@ class PortRouteTests(unittest.TestCase):
 
                 for route in ('CHANNEL-auto', 'CHANNEL-riga'):
                     with self.subTest(route=route):
-                        settings.return_value = {**self.settings, 'main_proxy': route}
+                        settings.return_value = {**self.settings, 'main_proxy': route,
+                                                 'subscription_scenario': 'subscription:' + route.removeprefix('CHANNEL-')}
                         runpy.run_path(builder)
                         profile = template.read_text(encoding='utf-8')
                         self.assertIn(self.port_only_rule, profile)

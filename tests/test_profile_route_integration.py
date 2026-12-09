@@ -20,7 +20,8 @@ class ProfileRouteContextTests(unittest.TestCase):
                 'provider_profile': {'rules': ['GEOIP,ru,DIRECT,no-resolve']}}
         db = {'nodes': [node], 'subscriptions': {'subscription': {'name': 'Plan VPN'}}}
         rows = [{'position': 1, 'match': 'GEOIP,ru,no-resolve', 'target': 'TRANSIT'}]
-        settings = {'main_proxy': 'CHANNEL-example-riga'}
+        connection = {'main_proxy': 'CHANNEL-example-riga'}
+        settings = {**connection, 'subscription_scenario': 'subscription:example.riga'}
         with (patch('proxy_manager.read', return_value=db),
               patch('routing_panel.read_settings', return_value=settings) as read_settings,
               patch('vpn_provider_scenario.route_rows', return_value=rows) as route_rows,
@@ -32,7 +33,7 @@ class ProfileRouteContextTests(unittest.TestCase):
 
             def read_outside_preview():
                 self.assertIsNone(VIEW.get())
-                return {'main_proxy': 'CHANNEL-other'}
+                return connection
 
             read_settings.side_effect = read_outside_preview
             preview = {'files': {}, 'revision': 1}

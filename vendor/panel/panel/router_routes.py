@@ -574,12 +574,11 @@ def migrate_telegram():
 def profile_match_routes(routing):
     """Describe profile matches for display without expanding them into IPv4 routes."""
     from configuration_draft import applied
-    from provider_priority import active_profile
+    from provider_priority import active_profile, selected_subscription
     from proxy_manager import read as read_proxies
     from routing_panel import read_settings
 
-    route = routing.get('main_proxy', '')
-    if not isinstance(route, str) or not route.startswith('CHANNEL-'):
+    if not selected_subscription(routing):
         return None
     db = read_proxies()
     node = active_profile(routing, db)
@@ -588,7 +587,7 @@ def profile_match_routes(routing):
     from vpn_provider_scenario import route_rows, scenario_name
 
     with applied():
-        is_applied = read_settings().get('main_proxy') == route
+        is_applied = active_profile(read_settings(), db) is node
     subscription = db.get('subscriptions', {}).get(node.get('subscription'), {})
     return {'channel': node['proxy']['name'], 'name': scenario_name(node), 'applied': is_applied,
             'rows': route_rows(node, subscription_name=subscription.get('name') or '', applied=is_applied)}
