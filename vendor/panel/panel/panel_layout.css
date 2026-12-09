@@ -220,6 +220,8 @@ body .unified-main #scenario-rule-results button.rule-name-link:is(:hover,:focus
   text-decoration: underline; text-underline-offset: 3px;
 }
 body .unified-main #scenario-rule-results tfoot select { display: block; width: 100%; margin: 0; }
+body .unified-main #scenario-rule-results .scenario-fallback-capture { display: block; margin-top: 4px; color: var(--ui-muted); }
+body .unified-main #scenario-rule-results tfoot tr:has(select option[value="DIRECT"]:checked) .scenario-fallback-capture { display: none; }
 body .unified-main .configured-services span.state-toggle { border-radius: 8px; padding: 0 10px; white-space: nowrap; }
 body .unified-main :is([data-scenario-picker] > label, .dashboard-routing form > label, .dashboard-subscriptions h2) {
   margin: 0; color: var(--ui-text); font-size: 15px; font-weight: 700; line-height: 1.5;

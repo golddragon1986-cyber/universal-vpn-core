@@ -161,6 +161,47 @@ class GeoDataRoutesTests(unittest.TestCase):
         self.assertNotIn("draft-rule-source", page)
         self.assertNotIn("inactive-scenario-source", page)
 
+    def test_subscription_scenario_replaces_ordinary_sources_but_keeps_shared_and_global(self):
+        sources = {
+            sid: {"name": sid, "url": f"https://example.test/{sid}.mrs", "scenario_created": True,
+                  "route": "DIRECT"}
+            for sid in ("ordinary-source", "other-source", "common-source")
+        }
+        sources["registered-source"] = {"name": "registered-source", "url": "https://example.test/global.mrs"}
+        items = [
+            {"name": "Ordinary owned rule", "quick_scenario": "blocked",
+             "geo_sources": [{"id": "ordinary-source"}, {"id": "common-source"}]},
+            {"name": "Other scenario rule", "quick_scenario": "whitelist",
+             "geo_sources": [{"id": "other-source"}, {"id": "registered-source"}]},
+            {"name": "Common rule", "geo_sources": [{"id": "common-source"}]},
+        ]
+        node = {"proxy": {"name": "profile-sweden"}, "provider_profile": {"rules": ["MATCH,PROFILE-POOL"]}}
+        settings = {"quick_scenario": "blocked", "main_proxy": "CHANNEL-profile-sweden",
+                    "scenario_profiles": {"blocked": {"geodata": {"route": "SELECTOR"}}}}
+        with patch.object(geodata_panel, "entries", return_value=sources), \
+                patch.object(geodata_panel, "routes", return_value=[]), \
+                patch.object(geodata_panel, "source_rule_usage", return_value={"common-source": "Common rule"}), \
+                patch("routing_panel.read_settings", return_value=settings), \
+                patch("vpn_balancers.route_labels", return_value={}), \
+                patch("proxy_manager.read", return_value={"nodes": [node]}), \
+                patch("service_routes_panel.read_services", return_value=items):
+            ordinary_page = geodata_panel.render()
+            settings["subscription_scenario"] = "subscription:profile-sweden"
+            subscription_page = geodata_panel.render()
+
+        self.assertIn('href="/?tab=scenarios&amp;edit=blocked"', ordinary_page)
+        self.assertIn("ordinary-source", ordinary_page)
+        self.assertNotIn("ordinary-source", subscription_page)
+        self.assertNotIn("other-source", subscription_page)
+        self.assertIn("registered-source", subscription_page)
+        self.assertIn("catalog-index", subscription_page)
+        shared_row = next(row for row in re.findall(r"<tr\b.*?</tr>", subscription_page, re.S)
+                          if "common-source" in row)
+        self.assertNotIn("data-scenario-editor", shared_row)
+        self.assertNotIn("geodata-action-remove", shared_row)
+        direct = geodata_panel._ui("Напрямую (DIRECT)")
+        self.assertIn(f'title="{direct}">{direct}</span>', shared_row)
+
     def test_registering_a_source_in_a_scenario_protects_only_new_sources(self):
         url = "https://example.test/manual.mrs"
         sources = {"manual": {"name": "Manual source", "url": url}}

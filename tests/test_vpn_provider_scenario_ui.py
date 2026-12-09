@@ -125,7 +125,7 @@ class ProviderScenarioUiTests(unittest.TestCase):
         self.assertNotIn('github', table)
         self.assertNotIn('NEW-KIND', table)
         self.assertNotIn('42424', table)
-        self.assertLess(table.index('Native after'), table.index('Маршрут профиля, если правила не совпали'))
+        self.assertLess(table.index('Native after'), table.index('0.0.0.0/0'))
         self.assertIn('id="configured-native-rules"', table)
         self.assertIn('name="order_before" value="[&quot;ordinary&quot;, &quot;second&quot;]"', page)
         self.assertIn('getElementById("configured-native-rules")', page)

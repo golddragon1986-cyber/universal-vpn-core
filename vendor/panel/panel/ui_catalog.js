@@ -1806,6 +1806,7 @@ window.uiCatalog = {
   "Недопустимое состояние экспорта": "Invalid export setting",
   "Сеть из правила": "Network from a rule",
   "Маршрут перехвата трафика": "Traffic capture route",
+  "Через контейнер": "Via container",
   "Ожидает удаления": "Pending removal",
   "Транзит через контейнер (TRANSIT)": "Via the container (TRANSIT)",
   "Через RouterOS / реальный IP (DIRECT)": "Via RouterOS / real IP (DIRECT)",

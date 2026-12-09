@@ -530,10 +530,10 @@ def render(message=""):
                      f'<button type="submit">{submit}</button></form></details>')
     from configuration_draft import applied
     from geodata_catalog import INDEX_DISABLED
-    from quick_scenarios import source_route, sources_for
+    from quick_scenarios import runtime_scenario, scenario_owner, source_route, sources_for
     from routing_panel import read_settings
     from scenario_panel import editor_link, scenario_name
-    from service_routes_panel import read_services
+    from service_routes_panel import geo_sources, read_services
 
     rows = []
     index_disabled = INDEX_DISABLED.exists()
@@ -546,12 +546,13 @@ def render(message=""):
             service_rows = read_services()
         except FileNotFoundError:
             service_rows = []
-    active_scenario = settings.get("quick_scenario") or "custom"
-    active_ids = sources_for(active_scenario, sources, service_rows, settings)
-    scenario_link = editor_link(active_scenario, scenario_name(settings, active_scenario))
+        active_scenario = runtime_scenario(settings)
+    active_ids = sources_for(active_scenario, sources, service_rows, settings) if active_scenario else set()
+    shared_ids = {ref["id"] for rule in service_rows if scenario_owner(rule) is None for ref in geo_sources(rule)}
+    scenario_link = editor_link(active_scenario, scenario_name(settings, active_scenario)) if active_ids else ""
     for sid, item in [("catalog-index", index_source()), *sources.items()]:
         managed = sid in managed_ids
-        if managed and sid not in active_ids:
+        if managed and sid != "catalog-index" and sid not in active_ids and sid not in shared_ids:
             continue
         url = item.get("url") or ""
         geodat = item.get("kind") == "geodat" and not is_mrs_url(url)
@@ -584,13 +585,16 @@ def render(message=""):
         if sid == "catalog-index":
             actions += button("enable" if index_disabled else "disable", _ui("Включить" if index_disabled else "Отключить"))
         elif managed:
-            actions += f'<span class="geodata-scenario-link">{scenario_link}</span>'
+            if sid in active_ids:
+                actions += f'<span class="geodata-scenario-link">{scenario_link}</span>'
         else:
             actions += button("remove", _ui('Удалить'),
                               _ui('onsubmit="return confirm(\'Удалить этот источник?\')" '), blocked=blocked)
         route_form = "—"
         if url and managed:
-            selected = source_route(sid, sources, settings, active_scenario) or item.get("route", "DIRECT")
+            selected = item.get("route", "DIRECT")
+            if sid in active_ids:
+                selected = source_route(sid, sources, settings, active_scenario) or selected
             label = choices.get(selected, _ui("Недоступно") + " · " + selected)
             route_form = f'<span title="{escape(label)}">{escape(label)}</span>'
         elif url:

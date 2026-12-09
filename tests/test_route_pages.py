@@ -84,8 +84,47 @@ class RoutePageTests(unittest.TestCase):
         domain_rows = domain_search.split('<tbody>', 1)[1].split('</tbody>', 1)[0]
         self.assertFalse(displayed_networks(domain_rows))
         self.assertEqual(displayed_networks(ip_search), ['172.16.0.0/12'])
-        self.assertIn(text('Маршруты профиля проверяются внутри контейнера.'), routeros)
+        self.assertNotIn(text('Маршруты профиля проверяются внутри контейнера.'), routeros)
         self.assertNotIn('profile_scenario=', routeros)
+
+    def test_routeros_labels_only_the_managed_capture_route_with_the_applied_scenario(self):
+        from client_policy import TABLE, TAG
+        from configuration_draft import applied as applied_scope
+
+        capture = {'dst-address': '0.0.0.0/0', 'comment': TAG, 'routing-table': TABLE, 'active': True}
+        main_default = {'dst-address': '0.0.0.0/0', 'routing-table': 'main', 'active': True}
+        active = {'proxy': {'name': 'Sweden'}, 'source_label': 'Sweden', 'provider_profile': {'rules': []}}
+        settings = {'main_proxy': 'CHANNEL-Sweden'}
+        snapshot = {'live': True, 'routes': [capture, main_default]}
+        with patch.object(router_routes, 'snapshot', return_value=snapshot), \
+                patch.object(router_routes, 'target_choices', return_value=['SELECTOR']), \
+                patch.object(router_routes, 'read_targets', return_value={}), \
+                patch('configuration_draft.applied', wraps=applied_scope) as applied, \
+                patch('routing_panel.read_settings', return_value=settings), \
+                patch('provider_priority.active_profile', return_value=active), \
+                patch.object(service_network_policy, 'draft_rules', return_value=[]), \
+                patch('transit_mode.capture_mode', return_value='main'), \
+                patch('route_draft_ui.render', return_value=('', '')):
+            page = routes.render_table({})
+            applied.assert_called_once()
+        row = page.split('<td>0.0.0.0/0</td>', 1)[1].split('</tr>', 1)[0]
+        self.assertIn('profile_scenario=Sweden', row)
+        self.assertIn(f'<td>{text("Через контейнер")}</td>', row)
+        self.assertIn(f'<td data-route-state>{text("Активен")}</td>', row)
+        self.assertIn(f'<td>{text("Защищён")}</td>', row)
+
+    def test_container_shows_an_ordinary_non_direct_default_route(self):
+        settings = {'quick_scenario': 'scenario-4', 'scenario_profiles': {
+            'scenario-4': {'name': 'Custom & routing', 'fallback': 'REJECT'},
+        }}
+        with patch('routing_panel.read_settings', return_value=settings), \
+                patch.object(router_routes, 'profile_match_routes', return_value=None), \
+                patch.object(service_network_policy, 'draft_rules', return_value=[]):
+            page = routes.render_table({'route_view': ['container'], 'q': ['0.0.0.0/0']})
+        self.assertIn('<td>0.0.0.0/0</td>', page)
+        self.assertIn('edit=scenario-4', page)
+        self.assertIn('Custom &amp; routing</a>', page)
+        self.assertIn(f'<td>{text("Блокировать (REJECT)")}</td>', page)
 
     def test_conditional_route_keeps_restrictions_and_source_only_rules_have_no_destination(self):
         from service_rule_conditions import parse

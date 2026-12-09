@@ -1186,6 +1186,14 @@ def readonly_rule_state(enabled):
     return f'<span class="state-toggle {style}">{status}</span>'
 
 
+def scenario_fallback_row(position, scenario, route, *, capture):
+    title = esc(_ui("Маршрут по умолчанию"))
+    routeros = (f'<span title="{esc(_ui("Через контейнер"))}">{_ui("Вкл.")}</span>' if capture else '—')
+    return (f'<tr class="profile-rule-fallback"><td><div class="rule-order"><span>{position}</span></div></td>'
+            f'<td><strong class="rule-title" title="{title}">0.0.0.0/0</strong></td><td>{scenario}</td>'
+            f'<td>—</td><td>{esc(route)}</td><td>{routeros}</td><td>—</td><td>{readonly_rule_state(True)}</td></tr>')
+
+
 def render_rule_port_matches(current):
     def row(protocol, ports):
         options = "".join(
@@ -1214,8 +1222,8 @@ def render_rule_port_matches(current):
 
 def render_services(params, targets=None, *, editor_only=False, profile_rules=None):
     from quick_scenarios import (
-        pending_exception_rules, profile, scenario_id, scenario_kind, scenario_owner, scenario_sources,
-        service_rows, source_key, sources_for,
+        fallback_target, pending_exception_rules, profile, runtime_scenario, scenario_id, scenario_kind,
+        scenario_owner, scenario_sources, service_rows, source_key, sources_for,
     )
     from routing_panel import read_settings
     from scenario_panel import editor_link, scenario_name
@@ -1438,6 +1446,12 @@ def render_services(params, targets=None, *, editor_only=False, profile_rules=No
         else:
             search_label = _ui("Найти в общих правилах")
             rules_hint += _ui('<p class="hint">Для сетевых правил учитываются метрика и длина префикса.</p>')
+    if not lookup and (not profile_rules or profile_rules.get("leaving")):
+        key = runtime_scenario(settings)
+        if key and (fallback := fallback_target(settings, key)) != "DIRECT":
+            link = editor_link(key, scenario_name(settings, key))
+            profile_rows += '<tbody>' + scenario_fallback_row(len(indexed_items) + 1, link, route_label(fallback),
+                                                             capture=True) + '</tbody>'
 
     lookup_error = ""
     visible_items = None

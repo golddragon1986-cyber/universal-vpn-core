@@ -259,24 +259,29 @@ body .unified-main input[type=file]::file-selector-button{
  margin-right:12px;padding:5px 10px;border:1px solid var(--ui-border);border-radius:6px;background:var(--ui-button);color:var(--ui-text);font:inherit;cursor:pointer;
 }
 body .unified-main .ui-table-scroll{width:100%;overflow-x:auto;box-sizing:border-box}
+body .unified-main .configured-services-header :is(.rules-toolbar,.service-domain-search){min-width:0}
 body .unified-main .configured-services{width:100%;min-width:930px;table-layout:fixed}
 body .unified-main .configured-services :is(th,td){box-sizing:border-box;min-width:0;padding:10px 6px!important;overflow-wrap:anywhere}
 body .unified-main .configured-services th:nth-child(1){width:96px}
 body .unified-main .configured-services th:nth-child(3){width:142px}
 body .unified-main .configured-services th:nth-child(4){width:62px}
 body .unified-main .configured-services th:nth-child(5){width:165px}
-body .unified-main .configured-services th:nth-child(6){width:70px;white-space:nowrap}
-body .unified-main .configured-services th:nth-child(7){width:158px}
-body .unified-main .configured-services th:nth-child(8){width:100px}
+body .unified-main .configured-services th:nth-child(6){width:76px}
+body .unified-main .configured-services th:nth-child(7){width:174px}
+body .unified-main .configured-services th:nth-child(8){width:108px}
+body .unified-main .configured-services :is(th,td):nth-child(n+6){text-align:center;white-space:nowrap}
 body .unified-main .configured-services .rule-order{white-space:nowrap}
 body .unified-main .configured-services :is(.rule-name-link,.rule-title){
  display:block;padding-block:2px;text-decoration:none;
  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
 }
 body .unified-main .configured-services .rule-name-link:is(:hover,:focus-visible){text-decoration:underline}
-body .unified-main .configured-services .rule-routeros-export{box-sizing:border-box;width:100%;min-width:0;padding-inline:4px;font-size:13px;white-space:nowrap}
+body .unified-main .configured-services .rule-routeros-export{box-sizing:border-box;width:100%;min-width:0;height:40px;padding-inline:4px;font-size:13px;white-space:nowrap}
 body .unified-main .configured-services .rule-routeros-export[aria-pressed=true]{color:var(--ui-green,#65df8d);font-weight:700}
-body .unified-main .configured-services .rule-toggle{box-sizing:border-box;width:100%;min-width:0;max-width:100%;margin:0;padding:0 6px;font-size:13px;white-space:nowrap;font-weight:700}
+body .unified-main .configured-services :is(.rule-toggle,span.state-toggle){
+ display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;
+ width:100%;min-width:0;height:40px;margin:0;padding:0 6px;font-size:13px;white-space:nowrap;font-weight:700;
+}
 body .unified-main .configured-services .rule-toggle small{white-space:normal}
 body[data-page=services] .unified-main .panel .configured-services .service-route-form>select{width:100%;min-width:0!important;max-width:100%}
 body .unified-main .configured-services .service-route-form{position:relative}
@@ -286,8 +291,12 @@ body .unified-main .configured-services .service-route-form{position:relative}
 }
 .service-route-form > select.chosen-route + .rule-group-label{color:var(--ui-success);font-weight:700}
 body .unified-main .service-route-form.has-rule-group-label > select{color:transparent!important}
-body .unified-main .configured-services .service-row-actions{gap:4px!important;flex-wrap:nowrap;min-width:0}
-body .unified-main .configured-services .service-row-actions :is(button,.action-button){padding:8px 6px;min-width:0}
+body .unified-main .configured-services .service-row-actions{
+ display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:center;gap:6px;
+}
+body .unified-main .configured-services .service-row-actions :is(button,.action-button){
+ box-sizing:border-box;width:100%;min-width:0;padding:8px 6px;font-size:13px;
+}
 body .unified-main .proxy-table-wrap{margin-top:16px;padding:8px;border:1px solid var(--ui-border);border-radius:10px}
 body .unified-main table{width:100%;min-width:760px;border-collapse:collapse;background:var(--ui-surface);font-size:15px}
 body .unified-main :is(th,td){

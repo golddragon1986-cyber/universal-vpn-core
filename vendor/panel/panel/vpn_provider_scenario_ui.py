@@ -55,17 +55,16 @@ def _asset_rows(assets):
     return "".join(rows)
 
 
-def _rule_row(position, match, scenario, route, *, count="—", enabled=True, fallback=False):
+def _rule_row(position, match, scenario, route, *, count="—", enabled=True):
     from service_routes_panel import readonly_rule_state
 
-    group = ' class="profile-rule-fallback"' if fallback else ''
-    return (f'<tr{group}><td><div class="rule-order"><span>{position}</span></div></td><td>{match}</td>'
+    return (f'<tr><td><div class="rule-order"><span>{position}</span></div></td><td>{match}</td>'
             f'<td>{scenario}</td><td>{count}</td><td>{escape(route)}</td><td>—</td><td>—</td>'
             f'<td>{readonly_rule_state(enabled)}</td></tr>')
 
 
 def primary_rules_table(channel, state, *, native_count, searching=False, applied=True, active_name=None, leaving=False):
-    from service_routes_panel import service_rule_count
+    from service_routes_panel import scenario_fallback_row, service_rule_count
 
     url = escape(editor_url(channel, return_tab="services"), quote=True)
     name = escape(state["name"])
@@ -101,9 +100,8 @@ def primary_rules_table(channel, state, *, native_count, searching=False, applie
         count = service_rule_count(rule) if rule.get("conditions") else "—"
         rows.append(_rule_row(native_count + position, name_link, link, route, count=count, enabled=rule["enabled"]))
     fallback = state["fallback"]
-    title = escape(text("Маршрут профиля, если правила не совпали"))
-    match = f'<strong class="rule-title" title="{title}">{title}</strong>'
-    rows.append(_rule_row(len(rules) + native_count + 1, match, link, targets.get(fallback, fallback), fallback=True))
+    rows.append(scenario_fallback_row(len(rules) + native_count + 1, link, targets.get(fallback, fallback),
+                                      capture=fallback != "DIRECT"))
     return status, '<tbody>' + ''.join(rows) + '</tbody>'
 
 

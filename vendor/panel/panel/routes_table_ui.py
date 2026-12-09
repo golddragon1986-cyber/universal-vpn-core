@@ -40,19 +40,6 @@ def route_tabs(container):
     )
 
 
-def profile_container_hint(settings):
-    from router_routes import profile_match_routes
-
-    try:
-        profile = profile_match_routes(settings)
-    except (OSError, ValueError):
-        return ''
-    if not profile:
-        return ''
-    return ('<p class="hint">' + _ui('Маршруты профиля проверяются внутри контейнера.') + ' '
-            + f'<a href="{route_url(route_view="container")}">{_ui("Внутри контейнера")}</a></p>')
-
-
 def route_label(route):
     from service_routes_panel import ROUTE_LABELS
 
@@ -202,10 +189,27 @@ def profile_scenario_link(profile, label, *, rule=None):
     return f'<a href="{url}" data-scenario-editor aria-haspopup="dialog">{escape(label)}</a>'
 
 
+def applied_capture_link():
+    from configuration_draft import applied
+    from provider_priority import active_profile
+    from routing_panel import read_settings
+    from transit_mode import capture_mode
+    from vpn_provider_scenario import scenario_name
+
+    with applied():
+        if capture_mode(check_networks=False) != "main":
+            return None
+        settings = read_settings()
+        node = active_profile(settings)
+        if node:
+            return profile_scenario_link({"channel": node["proxy"]["name"]}, scenario_name(node))
+        return scenario_link(settings, settings.get("quick_scenario") or "custom")
+
+
 def render_container(params):
     import router_routes as rr
     from quick_report import service_destinations
-    from quick_scenarios import scenario_owner
+    from quick_scenarios import fallback_target, scenario_owner
     from routing_panel import read_settings
     from service_network_policy import draft_rules, has_networks
     from service_rule_conditions import available
@@ -269,6 +273,12 @@ def render_container(params):
     records = container_networks(sources, exported, query, errors, profile)
     if fallback and not selected and query in ("", "0.0.0.0/0"):
         records = chain(records, (("0.0.0.0/0", None, "", fallback["target_label"], fallback, True),))
+    elif not profile and not selected and query in ("", "0.0.0.0/0"):
+        owner = settings.get("quick_scenario") or "custom"
+        fallback_route = fallback_target(settings, owner)
+        if fallback_route != "DIRECT":
+            records = chain(records, (("0.0.0.0/0", None, "", route_label(fallback_route),
+                                       {"quick_scenario": owner}, False),))
     offset = (page - 1) * PAGE_SIZE
     matches = list(islice(records, offset, offset + PAGE_SIZE + 1))
     rows = []
@@ -279,7 +289,7 @@ def render_container(params):
         else:
             owner = scenario_owner(item)
             scenario = scenario_link(settings, owner)
-            source = rule_link(item, name, owner)
+            source = rule_link(item, name, owner) if name else '—'
         condition = render_condition_summary(restriction)
         rows.append(f'<tr><td>{net}{condition}</td><td>{scenario}</td><td>{source}</td><td>{escape(target)}</td></tr>')
     alert = ''.join('<p role="alert">' + escape(_ui_message(error)) + '</p>' for error in dict.fromkeys(errors))
@@ -341,7 +351,7 @@ def render_table(params):
 
 def render_routeros(params):
     import router_routes as rr
-    from client_policy import TAG as CLIENT_TAG
+    from client_policy import TABLE as CLIENT_TABLE, TAG as CLIENT_TAG
     from quick_scenarios import scenario_owner
     from routing_panel import read_settings
     from service_network_policy import draft_rules, export_selected
@@ -368,6 +378,17 @@ def render_routeros(params):
             record.update(source='service', name=_ui('Сеть из правила'))
         elif record['router'].get('comment') == CLIENT_TAG:
             record.update(source='protected', name=_ui('Маршрут перехвата трафика'))
+    capture_route = next((route for route in data['routes'] if route.get('dst-address') == '0.0.0.0/0'
+                          and route.get('comment') == CLIENT_TAG and route.get('routing-table') == CLIENT_TABLE), None)
+    if capture_route:
+        record = {'net': '0.0.0.0/0', 'router': capture_route, 'owner': None,
+                  'source': 'protected', 'name': _ui('Маршрут перехвата трафика')}
+        try:
+            if link := applied_capture_link():
+                record.update(scenario=link, name=_ui('Маршрут по умолчанию'))
+        except (OSError, ValueError) as exc:
+            error = (error + ' ' + str(exc)).strip()
+        records['0.0.0.0/0'] = record
     owner_index={}
     direct_records = {}
     try:
@@ -422,8 +443,8 @@ def render_routeros(params):
     for record in found[(page-1)*PAGE_SIZE:page*PAGE_SIZE]:
         net=record['net'];route=record['router'];owner=record['owner'];name=e(record['name'])
         action='';control='—'
-        editable = record.get('manual') or (route and rr.mutable(route))
-        scenario='—'
+        editable = record['source'] != 'protected' and (record.get('manual') or (route and rr.mutable(route)))
+        scenario=record.get('scenario', '—')
         if owner:
             key=scenario_owner(owner)
             scenario=scenario_link(settings, key)
@@ -433,7 +454,10 @@ def render_routeros(params):
         elif editable:
             value=record.get('manual') or {'target':fallback,'metric':100}
             control=e(balancer_labels.get(value['target'], route_label(value['target'])))
-        elif record['source']=='protected': action=_ui('Защищён')
+        elif record['source']=='protected':
+            action=_ui('Защищён')
+            if route is capture_route and capture_route is not None:
+                control = e(_ui('Через контейнер'))
         status=_ui('Активен') if record['enabled'] and route and rr.yes(route.get('active')) else _ui('Ожидает применения') if record['enabled'] and not route else _ui('Неактивен') if record['enabled'] else _ui('Отключён')
         override = targets.get(net, {})
         if not error and route and route.get('comment') == rr.SERVICE_ROUTE and not record.get('planned') and not (override.get('override') and override.get('enabled', True)):
@@ -470,4 +494,4 @@ window.refreshRouteRows=async function(_context,job){
  document.getElementById('route-inline-status').textContent=status;
 };
 </script>""")
-    return _ui('<section class="routing-panel"><h2>Маршруты RouterOS</h2><p>')+e(state)+'</p>'+profile_container_hint(settings)+'<p role="alert">'+e(_ui_message(error))+_ui('</p><details><summary>Добавить маршрут</summary><form class="route-add-form" inert><input name="destination" required placeholder="IPv4-сеть/маска" aria-label="IPv4-сеть"><input name="label" maxlength="80" placeholder="Название" aria-label="Название маршрута"><input type="number" name="metric" value="100" min="1" max="254" aria-label="Метрика нового маршрута"><select name="target" aria-label="Маршрут новой сети">')+options(fallback)+'</select><button'+disabled+_ui('>Добавить</button></form><p id="route-inline-status" role="status"></p></details>')+draft_toolbar+route_search(query, filters)+_ui('<div id="route-results"><p>Найдено: ')+str(count)+_ui('</p><div class="routes-scroll"><table class="routes-table"><thead><tr><th>Сеть</th><th>Сценарий</th><th>Источник / название</th><th>Маршрут</th><th>Метрика</th><th>Состояние</th><th>Действия</th></tr></thead><tbody>')+(''.join(rows) or _ui('<tr><td colspan="7">Нет маршрутов по заданному запросу</td></tr>'))+_ui('</tbody></table></div>')+pagination+_ui('</div><p class="hint">Метрика правил — 100. Меньшая метрика имеет приоритет, при равенстве — более узкая сеть. Сети правил редактируются в соответствующем правиле. Локальные и служебные сети, VPN-серверы и DNS защищены. Маршрут Fake IP удалить нельзя.</p></section>')+refresh_script+draft_script
+    return _ui('<section class="routing-panel"><h2>Маршруты RouterOS</h2><p>')+e(state)+'</p>'+'<p role="alert">'+e(_ui_message(error))+_ui('</p><details><summary>Добавить маршрут</summary><form class="route-add-form" inert><input name="destination" required placeholder="IPv4-сеть/маска" aria-label="IPv4-сеть"><input name="label" maxlength="80" placeholder="Название" aria-label="Название маршрута"><input type="number" name="metric" value="100" min="1" max="254" aria-label="Метрика нового маршрута"><select name="target" aria-label="Маршрут новой сети">')+options(fallback)+'</select><button'+disabled+_ui('>Добавить</button></form><p id="route-inline-status" role="status"></p></details>')+draft_toolbar+route_search(query, filters)+_ui('<div id="route-results"><p>Найдено: ')+str(count)+_ui('</p><div class="routes-scroll"><table class="routes-table"><thead><tr><th>Сеть</th><th>Сценарий</th><th>Источник / название</th><th>Маршрут</th><th>Метрика</th><th>Состояние</th><th>Действия</th></tr></thead><tbody>')+(''.join(rows) or _ui('<tr><td colspan="7">Нет маршрутов по заданному запросу</td></tr>'))+_ui('</tbody></table></div>')+pagination+_ui('</div><p class="hint">Метрика правил — 100. Меньшая метрика имеет приоритет, при равенстве — более узкая сеть. Сети правил редактируются в соответствующем правиле. Локальные и служебные сети, VPN-серверы и DNS защищены. Маршрут Fake IP удалить нельзя.</p></section>')+refresh_script+draft_script

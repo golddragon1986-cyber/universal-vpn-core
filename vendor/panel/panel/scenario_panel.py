@@ -635,11 +635,14 @@ def render_list(settings, items, label, pairs=None, *, db=None):
 
 def render_rules_table(rows, fallback, fallback_order, add_action, *, body_id=""):
     body = f'<tbody id="{escape(body_id, quote=True)}">' if body_id else '<tbody>'
+    caption = escape(text("Маршрут по умолчанию"), quote=True)
+    via = escape(text("Через контейнер"))
     return ('<div id="scenario-rule-results" class="panel">'
             + f'<div class="scenario-toolbar"><h2>{text("Правила")}</h2>{add_action}</div>'
             + text('<table><thead><tr><th>Порядок</th><th>Правило</th><th>Записей</th><th>Маршрут</th><th>Состояние</th><th>Действия</th></tr></thead>')
             + body + "".join(rows) + '</tbody><tfoot>'
-            + f'<tr><td>{fallback_order}</td><td colspan="2">{text("Маршрут по умолчанию")}</td><td colspan="3">{fallback}</td></tr>'
+            + f'<tr><td>{fallback_order}</td><td colspan="2"><strong title="{caption}">0.0.0.0/0</strong>'
+            f'<small class="scenario-fallback-capture">RouterOS · {via}</small></td><td colspan="3">{fallback}</td></tr>'
             + '</tfoot></table></div>')
 
 
