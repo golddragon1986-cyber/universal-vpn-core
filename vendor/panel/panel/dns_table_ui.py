@@ -118,7 +118,8 @@ def render_settings(values, choices, *, wizard=False, scenario=None, shared=Fals
                   '<input type="hidden" name="action" value="dns_flush"></form>') if not scenario else ''
     title = _ui("DNS-группы")
     if collapsible:
-        panel_start = f'<details class="panel panel-spoiler dns-table-panel"><summary>{title}</summary>'
+        opened = ' open' if wizard else ''
+        panel_start = f'<details class="panel panel-spoiler dns-table-panel"{opened}><summary>{title}</summary>'
         panel_end = '</details>'
         heading = ""
     else:
@@ -130,7 +131,8 @@ def render_settings(values, choices, *, wizard=False, scenario=None, shared=Fals
         + f'<form method="post" action="/action" id="dns-table-form"{attrs}>'
         f'<input type="hidden" name="action" value="{action}"><input type="hidden" name="groups" value="">{scope}'
         f'<div class="dns-table-toolbar">{heading}'
-        f'<label class="dns-fake-toggle"><input type="checkbox" name="fake_ip" value="1"{checked}> {fake_label}</label>'
+        f'<label class="dns-fake-toggle"><input type="checkbox" name="fake_ip" value="1"{checked}> '
+        f'<span data-dns-fake-label>{fake_label}</span></label>'
         f'{submit}<span id="dns-dirty" role="status"></span></div>'
         + groups_table(body_id="dns-table-body")
         + _ui('<div class="dns-actions"><button type="button" data-dns-group-add aria-haspopup="dialog">Добавить DNS-группу</button>')
@@ -165,6 +167,37 @@ def render_settings(values, choices, *, wizard=False, scenario=None, shared=Fals
     }
 
     fake.addEventListener("change", dirty);
+    if (wizard) {
+        const status = form.querySelector("[data-dns-step-status]");
+        const fakeLabel = form.querySelector("[data-dns-fake-label]");
+        async function refreshScenarioGroups() {
+            if (form.inert || apply.disabled) return;
+            apply.disabled = true;
+            status.textContent = "Загружаем DNS-группы сценария…";
+            try {
+                const response = await fetch("/api/quick-setup/dns-groups", {
+                    cache: "no-store", signal: AbortSignal.timeout(10000),
+                });
+                if (!response.ok) throw new Error();
+                const {groups: current} = await response.json();
+                editor.setSceneGroups(current);
+                fakeLabel.textContent = current.length ? "FakeIP (общая настройка)" : "FakeIP";
+                status.textContent = "";
+            } catch {
+                editor.setSceneGroups([]);
+                fakeLabel.textContent = "FakeIP";
+                const retry = document.createElement("button");
+                retry.type = "button";
+                retry.textContent = "Повторить";
+                retry.addEventListener("click", refreshScenarioGroups);
+                status.replaceChildren("Не удалось загрузить DNS-группы сценария.", " ", retry);
+            } finally {
+                apply.disabled = false;
+            }
+        }
+        form.closest("#quick-dns").addEventListener("wizard-dns-open", refreshScenarioGroups);
+    }
+
     form.addEventListener("submit", async event => {
         const snapshot = signature();
         if (!wizard) {

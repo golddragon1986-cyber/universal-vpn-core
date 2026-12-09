@@ -183,7 +183,11 @@
         if (saved) {
             const tab = url.searchParams.get("tab");
             if (tab === "routes") window.refreshRouteResults().catch(() => location.reload());
-            else if (tab === "quick-setup") window.reloadPanelView();
+            else if (tab === "quick-setup") {
+                const dnsStep = opener?.closest("#quick-dns");
+                if (dnsStep) dnsStep.dispatchEvent(new Event("wizard-dns-open"));
+                else window.reloadPanelView();
+            }
             else if (["dns", "geodata", "scenarios", "services", "vpn"].includes(tab)) location.reload();
         }
         saved = false;

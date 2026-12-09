@@ -949,7 +949,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         from ui_i18n import select_language
-        localized_api = path in ("/api/subscription-usage", "/api/subscription-rules")
+        localized_api = path in ("/api/subscription-usage", "/api/subscription-rules", "/api/quick-setup/dns-groups")
         select_language('ui_language=ru' if (path.startswith('/api/') and not localized_api) or 'download=backup' in self.path else self.headers.get('Cookie', ''))
         from configuration_draft import preview, status
         if path == "/api/panel-events":
@@ -1006,6 +1006,15 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"scenario": scenario})
             except (OSError, ValueError, RuntimeError):
                 self.send_json({"message": "Не удалось проверить сохранённый сценарий"}, 503)
+            return
+        if path == "/api/quick-setup/dns-groups":
+            from dns_panel import scenario_dns_groups
+            try:
+                with preview():
+                    groups, _ = scenario_dns_groups()
+                self.send_json({"groups": groups})
+            except (OSError, ValueError, RuntimeError):
+                self.send_json({"message": _ui("Не удалось загрузить DNS-группы сценария.")}, 503)
             return
         if path == "/api/dashboard":
             from dashboard import snapshot

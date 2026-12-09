@@ -7,7 +7,7 @@ import unittest
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from threading import Event
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'vendor/panel/panel'))
@@ -252,9 +252,10 @@ class DnsServerZonesTests(unittest.TestCase):
                        {"match": "", "address": "https://8.8.8.8/dns-query#PROFILE-POOL", "enabled": True},
                    ]}}
         shared = {"fake_ip": True, "servers": [{**server("shared"), "address": "192.0.2.2"}]}
+        applied = {"main_proxy": routing["main_proxy"], "quick_scenario": "blocked"}
         token = LANGUAGE.set("ru")
         try:
-            with patch("routing_panel.read_settings", side_effect=[routing, {**routing, "main_proxy": "DIRECT"}]), \
+            with patch("routing_panel.read_settings", side_effect=[routing, applied]), \
                     patch("proxy_manager.read", return_value={"nodes": [current]}), \
                     patch("local_dns_zones.render", return_value=""), \
                     patch.object(dns_panel, "route_choices", return_value=["DIRECT"]), \
@@ -284,7 +285,43 @@ class DnsServerZonesTests(unittest.TestCase):
             (["https://8.8.8.8/dns-query"], [], "Пул профиля", True),
         ])
         self.assertEqual(seed["groups"][0]["addresses"], ["192.0.2.2"])
-        self.assertIn('name="fake_ip" value="1" checked> FakeIP (общая настройка)', result)
+        self.assertIn('name="fake_ip" value="1" checked> <span data-dns-fake-label>FakeIP (общая настройка)</span>',
+                      result)
+
+    def test_wizard_loads_scenario_dns_from_the_current_draft(self):
+        from manage_ru_blocked import Handler
+
+        scenario = "scenario-1"
+        scoped = group("scenario", ["192.0.2.9"])
+        shared = group("shared", ["192.0.2.12"])
+        settings = {"quick_scenario": scenario, "scenario_profiles": {scenario: {
+            "name": "Office", "dns": {"version": 3, "groups": [scoped]},
+        }}}
+        handler = Handler.__new__(Handler)
+        handler.path = "/api/quick-setup/dns-groups"
+        handler.headers = {"Cookie": "ui_language=ru"}
+        handler.send_json = Mock()
+        token = LANGUAGE.set("ru")
+        try:
+            with patch("routing_panel.read_settings", return_value=settings), \
+                    patch("local_dns_zones.render", return_value=""), \
+                    patch.object(dns_panel, "route_choices", return_value=["DIRECT"]), \
+                    patch.object(dns_panel, "read_settings", return_value={"fake_ip": True, "groups": [shared]}) as read:
+                wizard = dns_panel.render(wizard=True)
+                handler.do_GET()
+                read.assert_called_once_with(shared=True)
+                settings["quick_scenario"] = "custom"
+                handler.do_GET()
+        finally:
+            LANGUAGE.reset(token)
+
+        seed = json.loads(wizard.split('id="dns-table-data">', 1)[1].split("</script>", 1)[0])
+        self.assertIn('<details class="panel panel-spoiler dns-table-panel" open><summary>DNS-группы</summary>', wizard)
+        self.assertEqual(seed["groups"], [shared])
+        self.assertEqual(seed["sceneGroups"], [])
+        self.assertEqual([call.args[0]["groups"] for call in handler.send_json.call_args_list], [
+            [{**scoped, "scenario_name": "Office", "scenario_href": "/?tab=scenarios&edit=scenario-1"}], [],
+        ])
 
     def test_wizard_and_scenario_dns_keep_visible_editor_forms(self):
         from dns_table_ui import render_settings

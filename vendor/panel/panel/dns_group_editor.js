@@ -37,7 +37,7 @@ window.dnsGroupEditor = (() => {
         const dialog = document.getElementById(options.dialog);
         const form = dialog.querySelector("form");
         const groups = options.groups.map(group => ({...group}));
-        const sceneGroups = options.sceneGroups || [];
+        let sceneGroups = options.sceneGroups || [];
         const labelRoute = options.labelRoute || (group => group.display_route || options.routes[group.route] || group.route);
         const changed = options.onChange || (() => {});
         let editing = -1;
@@ -198,7 +198,11 @@ window.dnsGroupEditor = (() => {
             edit(index, trigger);
             return true;
         }
-        return {groups, draw, openGroup};
+        function setSceneGroups(next) {
+            sceneGroups = next;
+            draw();
+        }
+        return {groups, draw, openGroup, setSceneGroups};
     }
 
     return {mount};

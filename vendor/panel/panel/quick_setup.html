@@ -407,6 +407,7 @@
     current = index;
     steps[current].setAttribute('aria-current', 'step');
     panels[current].hidden = false;
+    if (current === 4) dnsPanel.dispatchEvent(new Event("wizard-dns-open"));
     if (current === 5) panels[current].dispatchEvent(new Event("wizard-clients-open"));
     if (current === 6) panels[current].dispatchEvent(new Event("wizard-report-open"));
     const heading = panels[current].querySelector('h2');
