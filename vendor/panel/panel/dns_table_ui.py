@@ -26,7 +26,7 @@ body .unified-main .dns-servers-table input[data-key=name]{min-width:110px}
 body .unified-main .dns-servers-table input[data-key=address]{min-width:110px}
 body .unified-main .dns-servers-table input[data-key=zones]{min-width:120px}
 body .unified-main .dns-servers-table select{min-width:0}
-body .unified-main #dns-table-body select{min-width:180px}
+body .unified-main #dns-table-body select{min-width:200px}
 body .unified-main .dns-order{display:flex;align-items:center;gap:4px;white-space:nowrap}
 body .unified-main .dns-order button{padding:0;width:28px;height:36px;min-width:28px}
 body .unified-main .dns-servers-table button{white-space:nowrap;margin:0}
