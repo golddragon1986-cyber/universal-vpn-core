@@ -1130,7 +1130,7 @@ def edit_dialog(sid, sub):
         f' value="{e(usage_interval(sub))}" required></label></div>'
         f'{metadata}'
         f'<details class="vpn-subscription-inspection" data-vpn-inspection="{e(sid)}">'
-        f'<summary>{_ui("Правила и GeoDAT")}</summary><div data-vpn-inspection-content>'
+        f'<summary>{_ui("Сценарии подписки")}</summary><div data-vpn-inspection-content>'
         f'<p class="hint" role="status">{_ui("Загрузка…")}</p></div></details>'
         f'<div class="vpn-auto-actions"><button type="submit">{_ui("Сохранить")}</button>'
         f'<button type="button" data-vpn-auto-close>{_ui("Отмена")}</button></div></form></dialog>')

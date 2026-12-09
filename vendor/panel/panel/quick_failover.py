@@ -166,6 +166,7 @@ def stage_group_selection(task_id, report):
 
 
 def build_task(settings, routes, options, *, wizard=True, previous=None):
+    from provider_priority import SCENARIO_PREFIX
     from quick_scenarios import scenario_id
     from scheduler import validate
 
@@ -178,6 +179,8 @@ def build_task(settings, routes, options, *, wizard=True, previous=None):
     reserve = options.get("reserve_scenario")
     primary_route = options.get("primary_route")
     reserve_route = options.get("reserve_route")
+    if wizard and isinstance(primary, str) and primary.startswith(SCENARIO_PREFIX):
+        raise ValueError("Автопереключение недоступно для сценария подписки. Отключите автопереключение или выберите другой основной сценарий.")
     if wizard and (primary != (settings.get("quick_scenario") or "custom") or primary_route != settings["main_proxy"]):
         raise ValueError("Основной сценарий или маршрут изменился. Вернитесь к шагу «Сценарии».")
     if not isinstance(primary, str) or not isinstance(reserve, str) or reserve == primary:

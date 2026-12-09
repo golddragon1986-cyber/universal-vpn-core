@@ -72,11 +72,15 @@ def assess():
             'missing': missing, 'limited': limited}
 
 
-def confirmed_scenario():
+def confirmed_scenario(*, settings=None, db=None):
+    from provider_priority import active_profile, scenario_id
     from quick_scenarios import scenario_kind
     from routing_panel import read_settings
 
-    settings = read_settings()
+    if settings is None:
+        settings = read_settings()
+    if node := active_profile(settings, db):
+        return scenario_id(node)
     scenario = settings.get("quick_scenario", "")
     if scenario and scenario_kind(settings, scenario) == "outside-ru" and not settings.get("outside_ru_geodata"):
         return ""
@@ -91,7 +95,10 @@ def render(view="subscriptions", *, dns="", clients=""):
     from connection_template import MAX_TIMEOUT_SECONDS
     from quick_failover import FAILOVER_DEFAULTS, FAILOVER_NAME_LIMIT
     from routing_panel import available_main_routes, global_info, main_route_options, read_settings
-    from scenario_panel import SCENARIOS, configured_scenario_pairs, render_scenario_options, scenario_name, user_scenarios
+    from scenario_panel import (
+        SCENARIOS, configured_scenario_pairs, render_scenario_options, scenario_name,
+        subscription_scenario_options, user_scenarios,
+    )
     from scheduler import QUICK_SETUP_FAILOVER_TASK_ID
     from ui_i18n import language_button, text
 
@@ -110,9 +117,10 @@ def render(view="subscriptions", *, dns="", clients=""):
     if not options:
         options = '<option value="" selected disabled>' + escape(text('Маршруты недоступны')) + '</option>'
 
+    snapshot = proxy_manager.render_snapshot()
     try:
-        scenario = confirmed_scenario()
         settings = read_settings()
+        scenario = confirmed_scenario(settings=settings, db=snapshot.db)
         user_options = [(key, scenario_name(settings, key)) for _, key in user_scenarios(settings)]
     except (OSError, ValueError, RuntimeError):
         scenario = ""
@@ -120,13 +128,13 @@ def render(view="subscriptions", *, dns="", clients=""):
     pairs = configured_scenario_pairs()
     failover_name = next((pair.name for pair in pairs if pair.task_id == QUICK_SETUP_FAILOVER_TASK_ID), "")
     presets = [(key, text(label)) for key, label in SCENARIOS if key != "custom"]
-    scenario_options = render_scenario_options([*presets, ("custom", text("Настроить")), *user_options], pairs)
+    scenario_options = render_scenario_options([*presets, ("custom", text("Настроить позже")), *user_options], pairs)
+    scenario_options += subscription_scenario_options(snapshot.db, saved_route)
     reserve_scenarios = render_scenario_options([*presets, *user_options], pairs)
     template = text(Path(__file__).with_name('quick_setup.html').read_text(encoding='utf-8'))
     defaults = {**FAILOVER_DEFAULTS, "max_timeout": MAX_TIMEOUT_SECONDS, "max_name": FAILOVER_NAME_LIMIT}
     for key, value in defaults.items():
         template = template.replace(f'<!--QUICK_FAILOVER_{key.upper()}-->', escape(str(value), quote=True), 1)
-    snapshot = proxy_manager.render_snapshot()
     vpn_sections = (
         ("subscriptions", "Подписки", vpn_subscriptions.render(wizard=True, snapshot=snapshot)),
         ("connections", "Соединения", proxy_manager.render(shared_assets=False, snapshot=snapshot)),

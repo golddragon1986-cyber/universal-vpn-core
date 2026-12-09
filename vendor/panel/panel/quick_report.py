@@ -120,11 +120,13 @@ def dns_report(router, settings, items):
 
 def report(client):
     from configuration_draft import load, preview
+    from provider_priority import active_profile, scenario_id
     from route_batch import snapshot
     from routing_panel import global_info, read_settings
     from quick_scenarios import USER_SCENARIO
     from scenario_panel import scenario_name
     from service_routes_panel import read_services
+    from vpn_provider_scenario import scenario_name as provider_name
 
     with preview():
         router = rr.Router()
@@ -133,9 +135,12 @@ def report(client):
         manifest = load()
         desired = (manifest.get("routes") or {}).get("rows", current)
         settings = read_settings()
-        selected = settings.get("quick_scenario", "custom")
-        return dict(client=client, scenario=selected,
-                    scenario_name=scenario_name(settings, selected) if USER_SCENARIO.fullmatch(selected) else None,
+        if node := active_profile(settings):
+            selected, name = scenario_id(node), provider_name(node)
+        else:
+            selected = settings.get("quick_scenario", "custom")
+            name = scenario_name(settings, selected) if USER_SCENARIO.fullmatch(selected) else None
+        return dict(client=client, scenario=selected, scenario_name=name,
                     main_route=settings["main_proxy"], revision=manifest["revision"],
                     channels=[name for name in global_info().get("all", []) if name.startswith("CHANNEL-")],
                     routes=route_plan(router, routes, current, desired, include_draft_count=True),

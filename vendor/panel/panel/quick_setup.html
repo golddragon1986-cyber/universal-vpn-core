@@ -193,10 +193,10 @@
     </form>
     <div id="quick-scenario-custom" hidden>
       <nav class="quick-controls" aria-label="Ручная настройка">
-        <button type="button" data-manual-tab="geodata" aria-pressed="true">GeoDAT</button>
+        <button type="button" data-manual-tab="geodata" aria-pressed="false">GeoDAT</button>
         <button type="button" data-manual-tab="services" aria-pressed="false">Правила</button>
       </nav>
-      <iframe class="quick-embedded-frame" title="GeoDAT" data-manual-frame="geodata"></iframe>
+      <iframe class="quick-embedded-frame" title="GeoDAT" data-manual-frame="geodata" hidden></iframe>
       <iframe class="quick-embedded-frame" title="Правила" data-manual-frame="services" hidden></iframe>
     </div>
     <p id="quick-scenario-status" role="status" hidden></p>
@@ -439,6 +439,7 @@
         if (!response.ok || !result.ok) throw new Error(result.message || "Не удалось сохранить маршрут");
       }
       savedRoute = confirmedRoute = route;
+      updateProfileScenarioOptions(route);
       for (const option of routeSelect.options) option.classList.toggle("current-route", option.value === savedRoute);
       routeStatus.textContent = "";
     } catch (error) {
@@ -446,7 +447,7 @@
       return;
     } finally {
       routeSaving = routeSelect.disabled = false;
-      updateSteps();
+      updateScenario();
     }
     if (panels[current].contains(routeForm)) openStep(3);
     else saveProgress();
@@ -462,10 +463,20 @@
   });
   const scenarioForm = wizard.querySelector("#quick-scenario");
   const scenario = scenarioForm.elements.scenario;
-  const scenarioOptions = [...scenario.options].filter(option => option.value).map(option => option.value);
+  const profileScenarioOptions = [...scenario.querySelectorAll("option[data-profile-route]")];
+  const scenarioAvailable = value => Boolean(value)
+    && [...scenario.options].some(option => option.value === value && !option.disabled && !option.hidden);
+  const isProfileScenario = value => profileScenarioOptions.some(option => option.value === value);
   let confirmedScenario = scenarioForm.dataset.confirmedScenario;
-  if (scenarioOptions.includes(confirmedScenario)) scenario.value = confirmedScenario;
-  else confirmedScenario = "";
+  function updateProfileScenarioOptions(route) {
+    for (const option of profileScenarioOptions) {
+      option.hidden = option.disabled = option.dataset.profileRoute !== route;
+    }
+    if (!scenarioAvailable(scenario.value)) scenario.value = "";
+    if (!scenarioAvailable(confirmedScenario)) confirmedScenario = "";
+  }
+  updateProfileScenarioOptions(savedRoute);
+  if (confirmedScenario) scenario.value = confirmedScenario;
   const scenarioConfirmed = () => Boolean(confirmedScenario) && scenario.value === confirmedScenario;
   const scenarioChoose = scenarioForm.querySelector('button[type="submit"]');
   const scenarioNext = wizard.querySelector("#quick-scenario-next");
@@ -474,7 +485,7 @@
   const scenarioStatus = wizard.querySelector("#quick-scenario-status");
   const manualButtons = [...scenarioCustom.querySelectorAll("[data-manual-tab]")];
   const manualFrames = [...scenarioCustom.querySelectorAll("[data-manual-frame]")];
-  let manualTab = "geodata";
+  let manualTab = "";
   function openManualTab(tab) {
     manualTab = tab;
     manualButtons.forEach(button => button.setAttribute("aria-pressed", String(button.dataset.manualTab === tab)));
@@ -568,6 +579,8 @@
   }
 
   function failoverError() {
+    if (isProfileScenario(scenario.value) || isProfileScenario(confirmedScenario))
+      return "Автопереключение недоступно для сценария подписки. Отключите автопереключение или выберите другой основной сценарий.";
     if (!routeConfirmed() || routeSaving || !scenarioConfirmed() || scenarioBusy || replacing)
       return "Подтвердите основной сценарий и маршрут.";
     if (confirmedRoute !== "LOADBALANCE" && !/^(?:BAL|CHANNEL)-/.test(confirmedRoute))
@@ -614,7 +627,7 @@
       ? !scenarioJob || scenarioJobChoice === scenario.value
       : !scenarioJob && scenarioConfirmed());
     scenarioCustom.hidden = scenario.value !== "custom";
-    if (!scenarioCustom.hidden) openManualTab(manualTab);
+    if (!scenarioCustom.hidden && manualTab) openManualTab(manualTab);
     scenarioStatus.hidden = !scenarioStatus.textContent;
     updateSteps();
   }
@@ -648,7 +661,8 @@
       scenarioJob = null;
       const response = await fetch("/api/quick-setup/scenario", {cache: "no-store"});
       if (!response.ok) throw new Error("Не удалось проверить сохранённый сценарий");
-      confirmedScenario = (await response.json()).scenario;
+      const {scenario: savedScenario} = await response.json();
+      confirmedScenario = scenarioAvailable(savedScenario) ? savedScenario : "";
       if (confirmedScenario !== scenarioJobChoice) {
         throw new Error("Сценарий не сохранён. Нажмите «Выбрать» ещё раз.");
       }
@@ -846,15 +860,17 @@
           routeSelect.value = confirmedRoute = savedRoute;
         }
         dnsConfirmed = saved?.dnsConfirmed === true;
-        if (scenarioOptions.includes(saved?.scenario)) {
+        if (scenarioAvailable(saved?.scenario)) {
           scenario.value = saved.scenario;
         }
         scenarioJob = Number.isSafeInteger(saved?.scenarioJob) && saved.scenarioJob > 0 ? saved.scenarioJob : null;
         confirmedClients = saved?.confirmedClients ?? (saved?.clientsConfirmed === true ? currentClients : null);
-        if (scenarioJob && scenario.value) {
-          scenarioJobChoice = saved.scenarioJobChoice || scenario.value;
+        const savedScenarioJobChoice = saved?.scenarioJobChoice || scenario.value;
+        if (scenarioJob && scenario.value && scenarioAvailable(savedScenarioJobChoice)) {
+          scenarioJobChoice = savedScenarioJobChoice;
           scenarioTask = prepareScenario(true);
         } else {
+          scenarioJob = null;
           updateScenario();
         }
         let step = steps.findIndex(item => item.dataset.step === saved?.step);

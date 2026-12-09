@@ -99,12 +99,30 @@ def render_scenario_options(choices, pairs=(), *, active=None, selected=None, gr
     return "".join(options)
 
 
-def render_picker():
+def subscription_scenario_options(db, main_route, *, active=None, selected=None):
     from provider_priority import channel_route, scenario_id as profile_scenario_id
+    from vpn_provider_scenario import scenario_name as provider_name
+
+    options = []
+    for node in db.get("nodes", ()):
+        if not node.get("provider_profile"):
+            continue
+        key = profile_scenario_id(node)
+        route = channel_route(node)
+        attributes = ' selected' if key == selected else ''
+        if route != main_route:
+            attributes += ' hidden disabled'
+        if key == active:
+            attributes += ' class="current-route"'
+        options.append(f'<option value="{escape(key, quote=True)}" data-profile-route="{escape(route, quote=True)}"'
+                       f'{attributes}>{escape(provider_name(node))}</option>')
+    return ''.join(options)
+
+
+def render_picker():
     from proxy_manager import read as read_proxies
     from routing_panel import read_settings
     from service_routes_panel import read_services
-    from vpn_provider_scenario import scenario_name as provider_name
 
     settings = read_settings()
     db = read_proxies()
@@ -117,18 +135,7 @@ def render_picker():
     ordinary_choice = next((FAILOVER_CHOICE_PREFIX + pair.task_id for pair in pairs
                             if pair.owned and pair.primary in keys and pair.reserve in keys
                             and ordinary in (pair.primary, pair.reserve)), ordinary)
-    for node in db.get("nodes", ()):
-        if not node.get("provider_profile"):
-            continue
-        key = profile_scenario_id(node)
-        route = channel_route(node)
-        attributes = ' selected' if key == selected else ''
-        if route != settings["main_proxy"]:
-            attributes += ' hidden disabled'
-        if key == active:
-            attributes += ' class="current-route"'
-        options += (f'<option value="{escape(key, quote=True)}" data-profile-route="{escape(route, quote=True)}"'
-                    f'{attributes}>{escape(provider_name(node))}</option>')
+    options += subscription_scenario_options(db, settings["main_proxy"], active=active, selected=selected)
     return (
         '<form method="post" action="/action" data-scenario-picker>'
         '<input type="hidden" name="action" value="quick_scenario">'

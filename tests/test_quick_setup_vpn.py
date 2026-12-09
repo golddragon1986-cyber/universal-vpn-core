@@ -11,6 +11,9 @@ PANEL = Path(__file__).resolve().parents[1] / "vendor" / "panel" / "panel"
 sys.path.insert(0, str(PANEL))
 import quick_setup
 import quick_speed
+from quick_report import report
+from quick_scenarios import stage as stage_scenario
+from ui_i18n import text
 
 
 class QuickSetupVpnTests(unittest.TestCase):
@@ -79,6 +82,63 @@ class QuickSetupVpnTests(unittest.TestCase):
             self.assertEqual(re.findall(r'data-step="([^"]+)"', page),
                              ["quick-resources", "quick-vpn", "quick-balance", "quick-rules",
                               "quick-dns", "quick-clients", "quick-apply"])
+
+    def test_subscription_scenario_is_available_for_its_route_in_the_wizard(self):
+        routes = ["DIRECT", "CHANNEL-Sweden", "CHANNEL-Riga"]
+        profile = {"rules": ["MATCH,proxy"]}
+        db = {"nodes": [
+            {"proxy": {"name": "Sweden"}, "provider_profile": profile, "source_label": "Sweden & Plan VPN"},
+            {"proxy": {"name": "Riga"}, "provider_profile": profile},
+            {"proxy": {"name": "Manual"}},
+        ]}
+        settings = {"main_proxy": "CHANNEL-Sweden", "quick_scenario": "blocked"}
+        with patch("routing_panel.global_info", return_value={"all": routes, "now": "DIRECT"}), \
+                patch("routing_panel.read_settings", side_effect=lambda *_: dict(settings)), \
+                patch("routing_panel.write_settings", side_effect=settings.update), \
+                patch("proxy_manager.read", return_value=db), \
+                patch("proxy_manager.urllib.request.urlopen", side_effect=OSError), \
+                patch("proxy_manager.render", return_value=""), \
+                patch("vpn_subscriptions.render", return_value=""), \
+                patch("vpn_balancers.render", return_value=""):
+            self.assertEqual(quick_setup.confirmed_scenario(), "blocked")
+            with self.assertRaises(ValueError):
+                stage_scenario("subscription:Riga", lambda _message: None)
+            stage_scenario("subscription:Sweden", lambda _message: None)
+            page = quick_setup.render()
+            self.assertEqual(quick_setup.confirmed_scenario(), "subscription:Sweden")
+            with patch.dict(settings, main_proxy="CHANNEL-Riga"):
+                self.assertEqual(quick_setup.confirmed_scenario(), "blocked")
+
+        scenario_form = re.search(r'<form id="quick-scenario"(.*?)</form>', page, re.S)[1]
+        self.assertIn('data-confirmed-scenario="subscription:Sweden"', scenario_form)
+        self.assertIn('<option value="subscription:Sweden" data-profile-route="CHANNEL-Sweden">'
+                      'Sweden &amp; Plan VPN</option>', scenario_form)
+        self.assertIn('<option value="subscription:Riga" data-profile-route="CHANNEL-Riga" hidden disabled>',
+                      scenario_form)
+        self.assertNotIn("subscription:Manual", page)
+        self.assertIn(f'<option value="custom">{text("Настроить позже")}</option>', scenario_form)
+        reserve = re.search(r'<select name="reserve_scenario".*?</select>', page, re.S)[0]
+        self.assertNotIn("subscription:", reserve)
+
+    def test_wizard_report_names_the_subscription_scenario_from_the_draft(self):
+        settings = {"main_proxy": "CHANNEL-Riga", "quick_scenario": "blocked",
+                    "subscription_scenario": "subscription:Riga"}
+        db = {"nodes": [{"proxy": {"name": "Riga"}, "provider_profile": {"rules": ["MATCH,proxy"]},
+                         "provider_scenario": {"name": "Riga & Lab"}}]}
+        with patch("configuration_draft.preview", return_value=nullcontext()), \
+                patch("configuration_draft.load", return_value={"revision": 8}), \
+                patch("route_batch.snapshot", return_value=[]), \
+                patch("routing_panel.read_settings", return_value=settings), \
+                patch("routing_panel.global_info", return_value={"all": ["CHANNEL-Riga"]}), \
+                patch("proxy_manager.read", return_value=db), \
+                patch("quick_report.rr.Router"), \
+                patch("quick_report.route_plan", return_value={}), \
+                patch("quick_report.dns_report", return_value={}), \
+                patch("service_routes_panel.read_services", return_value=[]):
+            preview = report("192.0.2.1")
+
+        self.assertEqual(preview["scenario"], "subscription:Riga")
+        self.assertEqual(preview["scenario_name"], "Riga & Lab")
 
     def test_vpn_spoilers_use_distinct_bulk_forms_and_share_scripts(self):
         stored = {
