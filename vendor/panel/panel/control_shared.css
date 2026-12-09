@@ -360,6 +360,10 @@ body .unified-topbar button.proxy-health-btn{
  white-space:nowrap;cursor:pointer;
 }
 body .unified-topbar button.proxy-health-btn .proxy-health-result{color:var(--ui-muted)}
+body .unified-topbar .unified-health-group{max-width:min(320px,calc(100vw - 24px))}
+body .unified-topbar .unified-health-group .proxy-health-btn{min-width:0}
+body .unified-topbar .proxy-health-label{min-width:0;overflow:hidden;text-overflow:ellipsis}
+body .unified-topbar .proxy-health-result{flex:none}
 body .unified-topbar button.proxy-health-btn.health-ok{border-color:#35c58a;color:var(--ui-success)}
 body .unified-topbar button.proxy-health-btn.health-ok .proxy-health-result{color:var(--ui-success)}
 body .unified-topbar button.proxy-health-btn.health-error{border-color:#ef626c;color:var(--ui-danger)}

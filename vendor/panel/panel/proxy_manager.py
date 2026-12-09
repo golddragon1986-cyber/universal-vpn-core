@@ -420,6 +420,45 @@ def render_snapshot():
  return RenderSnapshot(db, managed, names, hosts, client_endpoints(), active_count)
 
 
+def subscription_profiles(db, managed):
+ for subscription, sub in db.get('subscriptions', {}).items():
+  for profile in sub.get('provider_profiles', []):
+   name = profile.get('route')
+   node = managed.get(name, {})
+   if (node.get('subscription') == subscription and node.get('provider_profile_key')
+       and not node.get('stale') and not node.get('replacement_for')):
+    yield subscription, name, profile
+
+
+def connection_label(name, node, *, subscription=False, profile=None):
+ synthetic = bool(node.get('provider_profile_key'))
+ label = (node.get('source_label') or name) if subscription or synthetic else name
+ if profile:
+  label = profile.get('name') or label
+ country = re.match(r'^([\U0001F1E6-\U0001F1FF]{2})\s*(?=\S)', label) if subscription else None
+ if country:
+  label = label[country.end():]
+ if subscription and synthetic:
+  label = node.get('provider_scenario', {}).get('name') or label
+ return label, country[1] if country else None
+
+
+def health_labels(names):
+ """Resolve health-check IDs to the labels shown in the VPN table."""
+ names = set(names) - {'DIRECT'}
+ if not names:
+  return {}
+ try:
+  db = read()
+ except (OSError, ValueError):
+  return {}
+ managed = {node['proxy']['name']: node for node in db['nodes'] if node['proxy']['name'] in names}
+ profiles = {name: profile for _, name, profile in subscription_profiles(db, managed)}
+ return {name: connection_label(name, node, subscription=bool(node.get('subscription')),
+                                profile=profiles.get(name))[0]
+         for name, node in managed.items()}
+
+
 def render(navigation="", *, subscription_controls=None, subscription_groups=None, shared_assets=True, snapshot=None):
  import html
  import vpn_editor
@@ -432,14 +471,9 @@ def render(navigation="", *, subscription_controls=None, subscription_groups=Non
   from vpn_subscriptions import connection_details
   balanced_profiles={}
   profile_members={}
-  for sid,sub in db.get('subscriptions',{}).items():
-   for profile in sub.get('provider_profiles',[]):
-    profile_name=profile.get('route')
-    node=managed.get(profile_name,{})
-    if node.get('subscription')!=sid or not node.get('provider_profile_key') or node.get('stale') or node.get('replacement_for'):
-     continue
-    balanced_profiles[profile_name]=profile
-    profile_members.setdefault(sid,set()).update(profile.get('members',[]))
+  for sid, profile_name, profile in subscription_profiles(db, managed):
+   balanced_profiles[profile_name] = profile
+   profile_members.setdefault(sid, set()).update(profile.get('members', []))
  rows=[];dialogs=[]
  grouped_rows={sid:[] for sid in (subscription_groups or {})}
  group_counts={}
@@ -487,11 +521,7 @@ def render(navigation="", *, subscription_controls=None, subscription_groups=Non
          _ui(' · Исчез из ответа') if legacy else '')
   editor_id=vpn_editor.dialog_id(name) if n and not synthetic else ''
   if editor_id:dialogs.append(vpn_editor.render(n))
-  label=(n.get('source_label') or name) if subscriptions or synthetic else name
-  if balance_profile:label=balance_profile.get('name') or label
-  flag=re.match(r'^([\U0001F1E6-\U0001F1FF]{2})\s*(?=\S)',label) if subscriptions else None
-  if flag:label=label[flag.end():]
-  if subscriptions and synthetic:label=n.get('provider_scenario',{}).get('name') or label
+  label,flag=connection_label(name,n or {},subscription=subscriptions,profile=balance_profile)
   name_cell=(f'<button type="button" class="vpn-open-editor" data-vpn-editor="{e(editor_id)}" title="{e(name)}">{e(label)}</button>'
              if editor_id else f'<span title="{e(name)}">{e(label)}</span>')
   if subscriptions and synthetic:
@@ -506,8 +536,8 @@ def render(navigation="", *, subscription_controls=None, subscription_groups=Non
               f' data-scenario-editor aria-haspopup="dialog" title="{e(name)}">{e(label)}</a></div>')
   country_host=str((n.get('connection') or {}).get('server') or host).strip('[]') if n else str(host).strip('[]')
   if flag:
-   code=''.join(chr(ord(letter)-0x1F1E6+ord('A')) for letter in flag[1])
-   country=f'<td class="vpn-country" title="{code}"><span class="vpn-connection-flag" data-vpn-flag="{code}">{flag[1]}</span></td>'
+   code=''.join(chr(ord(letter)-0x1F1E6+ord('A')) for letter in flag)
+   country=f'<td class="vpn-country" title="{code}"><span class="vpn-connection-flag" data-vpn-flag="{code}">{flag}</span></td>'
   elif synthetic:
    country='<td class="vpn-country">🌐</td>'
   else:

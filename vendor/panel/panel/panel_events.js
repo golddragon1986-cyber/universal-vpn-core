@@ -5,7 +5,7 @@
     if (!window.EventSource) return;
 
     let source, retry, watchdog;
-    let url = "/api/panel-events";
+    let url = "/api/panel-events?vpn_labels=1";
     let retryDelay = 5000;
 
     function connection(connected) {
@@ -56,6 +56,7 @@
 
     events.setDashboard = query => {
         query.set("dashboard", "1");
+        query.set("vpn_labels", "1");
         const next = "/api/panel-events?" + query;
         if (next === url) return;
         url = next;

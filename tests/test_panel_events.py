@@ -5,17 +5,61 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 PANEL = Path(__file__).resolve().parents[1] / "vendor" / "panel" / "panel"
 sys.path.insert(0, str(PANEL))
 import action_queue
 import dashboard
+import manage_ru_blocked
 import panel_events
+import proxy_manager
+from ui_i18n import LANGUAGE
 
 
 class PanelEventsTests(unittest.TestCase):
+    def test_vpn_health_labels_preserve_names_and_keep_probe_ids(self):
+        db = {
+            "subscriptions": {"feed": {"provider_profiles": [
+                {"route": "profile-draft", "name": "🇳🇱 Provider pool"},
+                {"route": "profile-direct", "name": "🇸🇪 Sweden"},
+            ]}},
+            "nodes": [
+                {"proxy": {"name": "feed-FL"}, "subscription": "feed", "source_label": "🇫🇮 FL"},
+                {"proxy": {"name": "profile-draft"}, "subscription": "feed", "provider_profile_key": "draft",
+                 "source_label": "🇳🇱 Initial name", "provider_scenario": {"name": "Редактировать & VPN"}},
+                {"proxy": {"name": "profile-direct"}, "subscription": "feed", "provider_profile_key": "direct"},
+                {"proxy": {"name": "local"}, "source_label": "Not the name of the manual connection"},
+                {"proxy": {"name": "unused"}, "subscription": "feed", "source_label": "Unused"},
+            ],
+        }
+        delays = {"DIRECT": 10, "feed-FL": 20, "profile-draft": -1, "profile-direct": 35, "local": 25, "unknown": 15}
+        expected = {"delays": delays, "labels": {
+            "feed-FL": "FL", "profile-draft": "Редактировать & VPN", "profile-direct": "Sweden", "local": "local",
+        }}
+        with patch.object(proxy_manager, "read", return_value=db), \
+                patch.object(manage_ru_blocked.SCHEDULER, "vpn_health", return_value=delays), \
+                patch.object(manage_ru_blocked, "QUEUE", Mock()), \
+                patch.object(manage_ru_blocked, "send_stream") as stream:
+            for path, formatted in (("/api/vpn-health", delays), ("/api/vpn-health?labels=1", expected),
+                                    ("/api/panel-events", delays),
+                                    ("/api/panel-events?vpn_labels=1", expected)):
+                with self.subTest(path=path):
+                    handler = manage_ru_blocked.Handler.__new__(manage_ru_blocked.Handler)
+                    handler.path = path
+                    handler.headers = {}
+                    handler.send_json = Mock()
+                    token = LANGUAGE.set("en")
+                    try:
+                        handler.do_GET()
+                    finally:
+                        LANGUAGE.reset(token)
+                    if path.startswith("/api/panel-events"):
+                        self.assertEqual(stream.call_args.args[1]["vpn"](), formatted)
+                    else:
+                        handler.send_json.assert_called_once_with(formatted)
+
     def test_queue_notifies_after_changes_are_visible_to_other_connections(self):
         observed = []
         with tempfile.TemporaryDirectory() as work:

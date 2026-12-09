@@ -514,23 +514,33 @@ def cached_domain_counts():
         return cached[1] if cached is not None else (None, None)
 
 
+def vpn_health_display():
+    from proxy_manager import health_labels
+
+    delays = SCHEDULER.vpn_health()
+    return {"delays": delays, "labels": health_labels(delays)}
+
+
 def decorate_page(page, active_tab, *, embedded=False, scenario_embedded=False):
     _ui('Добавляет общую оболочку к существующей странице.')
     sidebar = active_tab != "quick-setup" and not (embedded or scenario_embedded)
     active_proxies = get_active_proxy_nodes() if active_tab == "home" else []
-    health = SCHEDULER.vpn_health() if sidebar else {}
-    proxy_buttons = "".join(
-        '<button type="button" class="proxy-health-btn ' + ('health-ok' if delay > 0 else 'health-error') + '" '
-        'data-node="' + html.escape(name, quote=True) + '" '
-        'onclick="checkProxyHealth(this)">'
-        + html.escape(name)
-        + '<span class="proxy-health-result">' + (str(delay) + ' ms' if delay > 0 else '−1') + '</span></button>'
-        for name, delay in health.items()
-    )
+    health = vpn_health_display() if sidebar else {"delays": {}, "labels": {}}
+    proxy_buttons = []
+    for name, delay in health["delays"].items():
+        label = health["labels"].get(name, name)
+        status = "health-ok" if delay > 0 else "health-error"
+        result = f"{delay} ms" if delay > 0 else "−1"
+        proxy_buttons.append(
+            f'<button type="button" class="proxy-health-btn {status}" data-node="{esc(name)}"'
+            f' title="{esc(label)}" onclick="checkProxyHealth(this)">'
+            f'<span class="proxy-health-label">{esc(label)}</span>'
+            f'<span class="proxy-health-result">{result}</span></button>'
+        )
 
     health_script = """
 <script>
-let proxyHealthResults = {}, healthRequest = false;
+let proxyHealth = {delays: {}, labels: {}}, healthRequest = false;
 function renderProxyHealth(button, value) {
   const result = button.querySelector(".proxy-health-result");
   button.classList.remove("health-ok", "health-error");
@@ -544,29 +554,39 @@ function renderProxyHealth(button, value) {
 }
 function restoreProxyHealth() {
   const toolbar = document.getElementById("panel-vpn-health-results");
+  const {delays, labels} = proxyHealth;
   if (toolbar) {
     const buttons = new Map(Array.from(toolbar.querySelectorAll("button[data-node]"),
       button => [button.dataset.node, button]));
     let active = 0;
-    for (const name of Object.keys(proxyHealthResults)) {
+    for (const name of Object.keys(delays)) {
       if (name !== "DIRECT") active += 1;
-      if (buttons.delete(name)) continue;
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "proxy-health-btn";
-      button.dataset.node = name;
-      const result = document.createElement("span");
-      result.className = "proxy-health-result";
-      button.append(document.createTextNode(name), result);
-      button.addEventListener("click", () => checkProxyHealth(button));
-      toolbar.append(button);
+      let button = buttons.get(name);
+      if (button) {
+        buttons.delete(name);
+      } else {
+        button = document.createElement("button");
+        button.type = "button";
+        button.className = "proxy-health-btn";
+        button.dataset.node = name;
+        const label = document.createElement("span");
+        label.className = "proxy-health-label";
+        const result = document.createElement("span");
+        result.className = "proxy-health-result";
+        button.append(label, result);
+        button.addEventListener("click", () => checkProxyHealth(button));
+        toolbar.append(button);
+      }
+      const label = Object.hasOwn(labels, name) ? labels[name] : name;
+      button.querySelector(".proxy-health-label").textContent = label;
+      button.title = label;
     }
     for (const button of buttons.values()) button.remove();
-    toolbar.querySelector(".health-empty").hidden = Object.keys(proxyHealthResults).length > 0;
+    toolbar.querySelector(".health-empty").hidden = Object.keys(delays).length > 0;
     document.getElementById("panel-vpn-health-count").textContent = String(active);
   }
   for (const button of document.querySelectorAll(".proxy-health-btn[data-node]")) {
-    const delay = proxyHealthResults[button.dataset.node];
+    const delay = delays[button.dataset.node];
     if (Number.isFinite(delay) && button.dataset.checking !== "1") renderProxyHealth(button, delay);
   }
 }
@@ -599,11 +619,11 @@ async function refreshProxyHealth() {
   if (document.hidden || healthRequest || window.panelEvents?.connected) return;
   healthRequest = true;
   try {
-    const response = await fetch("/api/vpn-health", {cache: "no-store"});
+    const response = await fetch("/api/vpn-health?labels=1", {cache: "no-store"});
     if (!response.ok) return;
     const results = await response.json();
     if (!window.panelEvents?.connected) {
-      proxyHealthResults = results;
+      proxyHealth = results;
       restoreProxyHealth();
     }
   } catch (error) {
@@ -612,7 +632,7 @@ async function refreshProxyHealth() {
   }
 }
 window.panelEvents?.addEventListener("vpn", event => {
-  proxyHealthResults = event.detail;
+  proxyHealth = event.detail;
   restoreProxyHealth();
 });
 window.panelEvents?.addEventListener("disconnected", refreshProxyHealth);
@@ -660,8 +680,8 @@ if (document.querySelector(".unified-topbar .unified-health-group")) {
                            '<input type="hidden" name="action" value="core_restart">'
                            '<button type="submit" form="core-restart-form">Перезапустить ядро</button>'
                            '</form></div>')
-        vpn_count = sum(name != DIRECT_CONNECTION for name in health)
-        shell = ('<div class="panel-shell">' + toolbar(proxy_buttons, vpn_count, queue_html)
+        vpn_count = sum(name != DIRECT_CONNECTION for name in health["delays"])
+        shell = ('<div class="panel-shell">' + toolbar("".join(proxy_buttons), vpn_count, queue_html)
                  + navigation(active_tab) + health_script + NAV_SCRIPT
                  + '<main class="unified-main panel-content">' + _ui(DRAFT_BAR) + routing)
     # Общие стили макета поверх прежних стилей страниц.
@@ -930,7 +950,8 @@ class Handler(BaseHTTPRequestHandler):
         from configuration_draft import preview, status
         if path == "/api/panel-events":
             params = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
-            readers = {"queue": QUEUE.status, "vpn": SCHEDULER.vpn_health}
+            readers = {"queue": QUEUE.status,
+                       "vpn": vpn_health_display if params.get("vpn_labels") == ["1"] else SCHEDULER.vpn_health}
             if params.get("dashboard") == ["1"]:
                 from dashboard import snapshot
                 minutes = 60 if params.get("minutes") == ["60"] else 15
@@ -952,7 +973,8 @@ class Handler(BaseHTTPRequestHandler):
             send_stream(self, readers)
             return
         if path == "/api/vpn-health":
-            self.send_json(SCHEDULER.vpn_health())
+            params = parse_qs(urlsplit(self.path).query)
+            self.send_json(vpn_health_display() if params.get("labels") == ["1"] else SCHEDULER.vpn_health())
             return
         if path == "/api/scheduler":
             try:
