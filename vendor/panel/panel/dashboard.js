@@ -254,7 +254,7 @@
     function renderRouting(routing) {
         if (!routing || document.documentElement.hasAttribute("data-panel-preview")) return;
         const state = routing.route;
-        if (state && mainRoute && !mainRoute.form?.inert && !mainRoute.contains(document.activeElement)) {
+        if (state && mainRoute && !mainRoute.form?.inert) {
             const options = Array.from(mainRoute.options);
             if (state.active) {
                 if (window.activeRouteStates) window.activeRouteStates.mainRoute = state.active;
@@ -262,7 +262,9 @@
             }
             const selected = options.find(option => option.value === state.selected);
             // A different local value can be awaiting submission or a draft acknowledgment.
-            if (selected && state.selected !== committedRoute && (mainRoute.value === committedRoute || mainRoute.value === state.selected)) {
+            const canFollow = mainRoute.value === state.selected
+                || (mainRoute.value === committedRoute && !mainRoute.contains(document.activeElement));
+            if (selected && state.selected !== committedRoute && canFollow) {
                 for (const option of options) option.defaultSelected = option === selected;
                 mainRoute.value = state.selected;
                 mainRoute.title = selected.label;
