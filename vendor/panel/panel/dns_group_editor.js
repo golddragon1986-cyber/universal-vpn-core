@@ -68,10 +68,14 @@ window.dnsGroupEditor = (() => {
             form.elements.name.focus();
         }
 
-        function scenarioCell(group) {
-            if (!group.scenario_href) return group.scenario_name || options.ownScope || text("Общие");
-            const link = element("a", group.scenario_name);
-            link.href = group.scenario_href;
+        function scenarioLink(group, openGroup = false) {
+            const link = element("a", openGroup ? group.name : group.scenario_name, openGroup ? "rule-name-link" : "");
+            const url = new URL(group.scenario_href, location.href);
+            if (openGroup) {
+                url.searchParams.set("dns_group", group.id);
+                if (group.scenario_revision) url.searchParams.set("profile_revision", group.scenario_revision);
+            }
+            link.href = url.href;
             link.dataset.scenarioEditor = "";
             link.setAttribute("aria-haspopup", "dialog");
             return link;
@@ -119,14 +123,14 @@ window.dnsGroupEditor = (() => {
                     name.textContent = group.name;
                     name.dataset.dnsGroupEdit = "";
                     name.setAttribute("aria-haspopup", "dialog");
-                }
+                } else if (group.scenario_href) name = scenarioLink(group, true);
                 appendCell(row, name);
-                appendCell(row, text(group.mode === "parallel" ? "Параллельно" : "Последовательно"));
                 appendCell(row, listing(group.addresses));
-                appendCell(row, listing(group.zones, text("По умолчанию")));
-                appendCell(row, scenarioCell(group));
+                appendCell(row, group.scenario_href ? scenarioLink(group) : group.scenario_name || options.ownScope || text("Общие"));
                 appendCell(row, labelRoute(group));
-                appendCell(row, text(group.fake_ip == null ? "Наследовать" : group.fake_ip ? "Включено" : "Отключено"));
+                const fakeIp = group.fake_ip == null && group.scenario_href ? scenarioLink(group)
+                    : text(group.fake_ip == null ? "Наследовать" : group.fake_ip ? "Включено" : "Отключено");
+                appendCell(row, fakeIp);
                 const state = group.enabled ? "Включено" : "Отключено";
                 if (editable) {
                     const toggle = button(state, () => {
@@ -187,7 +191,14 @@ window.dnsGroupEditor = (() => {
             form.elements[key].addEventListener("input", event => event.target.setCustomValidity(""));
         }
         draw();
-        return {groups, draw};
+        function openGroup(id) {
+            const index = groups.findIndex(group => group.id === id);
+            if (index < 0) return false;
+            const trigger = body.rows[sceneGroups.length + index].querySelector("[data-dns-group-edit]");
+            edit(index, trigger);
+            return true;
+        }
+        return {groups, draw, openGroup};
     }
 
     return {mount};

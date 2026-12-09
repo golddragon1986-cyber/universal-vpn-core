@@ -239,9 +239,12 @@ class DnsServerZonesTests(unittest.TestCase):
         seed = json.loads(raw_seed)
         profile_groups = seed["sceneGroups"]
         self.assertEqual(result.count('<table class="dns-servers-table">'), 1)
-        self.assertIn("<th>Зоны</th><th>Сценарий</th><th>Маршрут</th><th>FakeIP</th>", result)
+        self.assertIn('<th class="dns-scenario">Сценарий</th><th class="dns-route">Маршрут</th><th>FakeIP</th>', result)
+        self.assertNotIn("<th>Зоны</th>", result)
+        self.assertNotIn("<th>Режим</th>", result)
         self.assertIn("Plan VPN <current> · После применения", profile_groups[0]["scenario_name"])
         self.assertIn("tab=vpn&profile_scenario=Plan+VPN&scenario_embed=1&return_tab=dns", profile_groups[0]["scenario_href"])
+        self.assertTrue(profile_groups[0]["scenario_revision"])
         self.assertEqual([(group["addresses"], group["zones"], group["display_route"], group["enabled"])
                           for group in profile_groups], [
             (["77.88.8.8"], ["ru"], "Напрямую (DIRECT)", True),
@@ -253,7 +256,7 @@ class DnsServerZonesTests(unittest.TestCase):
         self.assertIn('name="fake_ip" value="1" checked> FakeIP (общая настройка)', result)
 
     def test_profile_dns_group_labels_show_inheritance_and_explicit_routes(self):
-        state = {"name": "Profile", "fallback": "outbound:regional",
+        state = {"name": "Profile", "fallback": "outbound:regional", "revision": "current",
                  "targets": [{"id": "outbound:regional", "label": "Regional <relay>"}],
                  "dns_groups": [{"addresses": [address], "route": route} for address, route in [
                      ("8.8.8.8", "INHERIT"), ("9.9.9.9", "DIRECT"), ("1.1.1.1", "outbound:regional"),

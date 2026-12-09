@@ -17,8 +17,9 @@ def settings_groups(values):
 
 def groups_table(*, body_id):
     table_head = _ui(
-        '<th>Порядок</th><th>Название</th><th>Режим</th><th>Адреса</th><th>Зоны</th>'
-        '<th>Сценарий</th><th>Маршрут</th><th>FakeIP</th><th>Состояние</th><th>Действия</th>'
+        '<th>Порядок</th><th class="dns-name">Название</th><th class="dns-addresses">Адреса</th>'
+        '<th class="dns-scenario">Сценарий</th><th class="dns-route">Маршрут</th>'
+        '<th>FakeIP</th><th>Состояние</th><th>Действия</th>'
     )
     return ('<div class="dns-table-scroll"><table class="dns-servers-table"><thead><tr>'
             f'{table_head}</tr></thead><tbody id="{html.escape(body_id, quote=True)}" data-dns-group-rows>'
@@ -56,9 +57,11 @@ def table_styles():
     return """
 <style>
 body .unified-main .dns-table-scroll{overflow:auto;margin:12px 0}
-body .unified-main .dns-servers-table{width:100%;min-width:880px;table-layout:auto}
+body .unified-main .dns-servers-table{width:100%;min-width:760px;table-layout:auto}
 body .unified-main .dns-servers-table td,body .unified-main .dns-servers-table th{padding:8px;vertical-align:middle}
-body .unified-main .dns-servers-table th:nth-child(4),body .unified-main .dns-servers-table th:nth-child(5){min-width:110px}
+body .unified-main .dns-servers-table th{white-space:nowrap}
+body .unified-main .dns-servers-table :is(.dns-name,.dns-scenario,.dns-route){min-width:110px}
+body .unified-main .dns-servers-table .dns-addresses{min-width:100px}
 body .unified-main .dns-servers-table td{overflow-wrap:anywhere}
 body .unified-main .dns-order{display:flex;align-items:center;gap:4px;white-space:nowrap}
 body .unified-main .dns-order button{padding:0;width:28px;height:36px;min-width:28px}
@@ -66,10 +69,12 @@ body .unified-main .dns-servers-table button{white-space:nowrap;margin:0}
 body .unified-main .dns-servers-table button.rule-name-link{background:transparent;border:0;padding:0;min-height:0;
   white-space:normal;text-align:start}
 body .unified-main .dns-servers-table button.rule-name-link:is(:hover,:focus-visible){text-decoration:underline}
+body .unified-main .dns-servers-table a.rule-name-link{font-weight:600}
 .dns-group-list{margin:0;padding:0;list-style:none}
 .dns-group-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 body .unified-main .dns-group-fields label{display:grid;align-content:start;gap:4px;min-width:0;margin:0}
 body .unified-main .dns-group-fields :is(input,textarea,select){width:100%;min-width:0;box-sizing:border-box;margin:0}
+body .unified-main .dns-group-editor .rule-editor-actions{margin-top:16px}
 .dns-group-fields small{color:var(--ui-muted)}
 @media(max-width:560px){.dns-group-fields{grid-template-columns:minmax(0,1fr)}}
 body .unified-main .dns-actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
@@ -127,9 +132,10 @@ def render_settings(values, choices, *, wizard=False, scenario=None, shared=Fals
     const wizard = form.hasAttribute("data-dns-wizard");
     const apply = wizard ? document.getElementById("quick-dns-next") : form.querySelector("button[type=submit]");
     const fake = form.elements.fake_ip;
-    const groups = window.dnsGroupEditor.mount(form, {
+    const editor = window.dnsGroupEditor.mount(form, {
         ...data, dialog: "dns-group-dialog", defaultRoute: "SELECTOR", onChange: dirty,
-    }).groups;
+    });
+    const {groups} = editor;
     const signature = () => JSON.stringify([fake.checked, groups]);
     let baseline = signature();
 
@@ -178,5 +184,14 @@ def render_settings(values, choices, *, wizard=False, scenario=None, shared=Fals
             apply.disabled = false;
         }
     });
+    if (form.dataset.dnsScenario) {
+        const url = new URL(location.href);
+        const groupId = url.searchParams.get("dns_group");
+        if (groupId !== null) {
+            url.searchParams.delete("dns_group");
+            history.replaceState(history.state, "", url);
+            editor.openGroup(groupId);
+        }
+    }
 })();</script>""")
     )

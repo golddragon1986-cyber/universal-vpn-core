@@ -60,6 +60,7 @@
             const link = [...document.querySelectorAll("#scenario-rule-results a[href$='#service-editor']")]
                 .find(item => new URL(item.href).searchParams.get("service_id") === serviceId);
             url.searchParams.delete("service_id");
+            url.searchParams.delete("dns_group");
             history.replaceState(history.state, "", url);
             link?.click();
         }

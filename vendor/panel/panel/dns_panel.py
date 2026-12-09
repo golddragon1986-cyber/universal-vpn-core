@@ -863,7 +863,8 @@ def _profile_dns_groups(node, *, drafted=False):
             result = "REJECT" if inherited else result + " · REJECT"
         return _ui("По умолчанию") + " · " + result if inherited else result
 
-    return [dict(group, scenario_name=name, scenario_href=href, display_route=label(group))
+    return [dict(group, scenario_name=name, scenario_href=href, scenario_revision=state["revision"],
+                 display_route=label(group))
             for group in state["dns_groups"]]
 
 

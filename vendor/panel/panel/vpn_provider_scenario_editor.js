@@ -225,6 +225,7 @@ document.addEventListener("DOMContentLoaded", () => {
     });
     drawRules();
     const params = new URLSearchParams(location.search);
+    if (params.get("profile_revision") === state.revision && dns.openGroup(params.get("dns_group"))) return;
     const selectedRule = params.get("profile_rule");
     if (selectedRule !== null && /^\d+$/.test(selectedRule) && params.get("profile_revision") === state.revision) {
         const index = Number(selectedRule);
