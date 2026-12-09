@@ -385,17 +385,16 @@ def compose(text, settings):
     rules, dns = [], []
     if scenario == "all":
         rules = ["MATCH,SELECTOR"]
-        dns = []
     elif scenario == "outside-ru" and not settings.get("outside_ru_geodata"):
         rules = [*outside_ru_suffix_rules("TRANSIT"), "MATCH,SELECTOR"]
-        dns = ["MATCH,fake-ip"]
-    elif scenario == "blocked" or scenario in VPN_EXCEPTIONS:
-        rules, dns = (["MATCH,DIRECT"], ["MATCH,real-ip"]) if scenario == "blocked" else (
-            ["MATCH,SELECTOR"], ["MATCH,fake-ip"])
+    elif scenario == "blocked":
+        rules, dns = ["MATCH,DIRECT"], ["MATCH,real-ip"]
+    elif scenario in VPN_EXCEPTIONS:
+        rules = ["MATCH,SELECTOR"]
     if selected is not None and (target := fallback_override(settings, selected)):
         rules = [line for line in rules if not line.startswith("MATCH,")] + ["MATCH," + target]
     if "dns" in overrides:
-        dns = ["MATCH," + ("fake-ip" if overrides["dns"]["fake_ip"] else "real-ip")]
+        dns = ["MATCH," + ("fake-ip" if overrides["dns"].get("fake_ip") else "real-ip")]
     for anchors, block, lines, indent in (
         (("  # END SERVICE-ROUTES\n", "  # END NETWORK-PRIORITY\n",
           "  # END SCENARIO-NETWORK-PRIORITY\n"), RULES, rules, "  "),

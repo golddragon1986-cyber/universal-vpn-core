@@ -111,11 +111,11 @@ class TransitTests(unittest.TestCase):
         composed = scenarios.compose(source, settings)
         self.assertLess(composed.index('DOMAIN,example.org,TRANSIT'), composed.index('IP-CIDR,203.0.113.0/24,TRANSIT'))
         self.assertLess(composed.index('IP-CIDR,203.0.113.0/24,TRANSIT'), composed.index('MATCH,SELECTOR'))
-        self.assertIn('    - MATCH,fake-ip\n', composed)
+        self.assertNotIn('    - MATCH,fake-ip\n', composed)
         self.assertEqual(scenarios.compose(composed, settings), composed)
         legacy = scenarios.compose(source, {'quick_scenario': 'outside-ru'})
         self.assertIn('  - DOMAIN-SUFFIX,ru,TRANSIT\n', legacy)
-        self.assertIn('    - MATCH,fake-ip\n', legacy)
+        self.assertNotIn('    - MATCH,fake-ip\n', legacy)
 
     def test_domain_transit_uses_fake_ip_with_real_ip_default(self):
         manual = {'dns_answer': 'real-ip', 'domains': ['example.org']}

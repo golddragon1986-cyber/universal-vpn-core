@@ -14,6 +14,29 @@ from configuration_draft import VIEW
 
 
 class ProfileRouteContextTests(unittest.TestCase):
+    def test_route_deep_link_uses_enabled_editor_match_and_target(self):
+        stored = {'proxies': {'alternate': {'name': 'PROFILE-OUT-2'}}}
+        node = {'proxy': {'name': 'riga'}, 'provider_profile': stored}
+        settings = {'main_proxy': 'CHANNEL-riga', 'subscription_scenario': 'subscription:riga'}
+        match = 'GEOIP,private,no-resolve'
+        runtime = [
+            {'match': match, 'target': 'TRANSIT'},
+            {'match': match, 'target': 'PROFILE-OUT-2'},
+            {'match': 'MATCH', 'target': 'PROFILE-OUT-2'},
+        ]
+        state = {'revision': 'rules-revision', 'rules': [
+            {'match': match, 'target': 'DIRECT', 'enabled': False},
+            {'match': match, 'target': 'outbound:alternate', 'enabled': True},
+            {'match': match, 'target': 'DIRECT', 'enabled': True},
+        ]}
+        with (patch('proxy_manager.read', return_value={'nodes': [node]}),
+              patch('routing_panel.read_settings', return_value=settings),
+              patch('vpn_provider_scenario.route_rows', return_value=runtime),
+              patch('vpn_provider_scenario.editor_state', return_value=state)):
+            rows = router_routes.profile_match_routes(settings, editor_links=True)['rows']
+        self.assertEqual([row.get('editor_index') for row in rows], [2, 1, None])
+        self.assertEqual(rows[1]['editor_revision'], 'rules-revision')
+
     def test_selects_profile_context_and_separates_draft_from_applied(self):
         geo_sources = {'GeoIP.dat': {'url': 'https://example.test/geoip.dat'}}
         node = {'proxy': {'name': 'example.riga'}, 'source_label': 'Provider profile',

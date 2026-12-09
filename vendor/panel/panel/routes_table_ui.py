@@ -193,10 +193,12 @@ def profile_rule_name(row):
     return f'{_ui("Правило")} {row["position"]}'
 
 
-def profile_scenario_link(profile, label):
+def profile_scenario_link(profile, label, *, rule=None):
     from vpn_provider_scenario_ui import editor_url
 
-    url = escape(editor_url(profile["channel"], return_tab="routes"))
+    rule = rule or {}
+    url = escape(editor_url(profile["channel"], return_tab="routes", rule_index=rule.get("editor_index"),
+                            revision=rule.get("editor_revision")))
     return f'<a href="{url}" data-scenario-editor aria-haspopup="dialog">{escape(label)}</a>'
 
 
@@ -212,7 +214,7 @@ def render_container(params):
     settings = read_settings()
     errors = []
     try:
-        profile = rr.profile_match_routes(settings)
+        profile = rr.profile_match_routes(settings, editor_links=True)
     except (ValueError, OSError) as exc:
         profile = None
         errors.append(str(exc))
@@ -263,15 +265,17 @@ def render_container(params):
             exported.update(net for net, value in rr.read_targets().items() if value.get('enabled', True))
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
             errors.append(str(exc))
-    sources = chain(((row, True) for row in profile_matches), ((item, False) for item in native))
+    sources = chain(((item, False) for item in native), ((row, True) for row in profile_matches))
     records = container_networks(sources, exported, query, errors, profile)
+    if fallback and not selected and query in ("", "0.0.0.0/0"):
+        records = chain(records, (("0.0.0.0/0", None, "", fallback["target_label"], fallback, True),))
     offset = (page - 1) * PAGE_SIZE
     matches = list(islice(records, offset, offset + PAGE_SIZE + 1))
     rows = []
     for net, restriction, name, target, item, from_profile in matches[:PAGE_SIZE]:
         if from_profile:
             scenario = profile_scenario_link(profile, profile["name"])
-            source = profile_scenario_link(profile, name)
+            source = profile_scenario_link(profile, name, rule=item) if name else '—'
         else:
             owner = scenario_owner(item)
             scenario = scenario_link(settings, owner)
@@ -280,11 +284,6 @@ def render_container(params):
         rows.append(f'<tr><td>{net}{condition}</td><td>{scenario}</td><td>{source}</td><td>{escape(target)}</td></tr>')
     alert = ''.join('<p role="alert">' + escape(_ui_message(error)) + '</p>' for error in dict.fromkeys(errors))
     empty = _ui('Нет маршрутов по заданному запросу') if rules or profile_rows else _ui('Нет включённых правил с IP-сетями.')
-    footer = ''
-    if fallback and not selected and not query:
-        scenario = profile_scenario_link(profile, profile["name"])
-        footer = (f'<tfoot><tr><th scope="row">{_ui("Маршрут по умолчанию")}</th>'
-                  f'<td>{scenario}</td><td>—</td><td>{escape(fallback["target_label"])}</td></tr></tfoot>')
     status = ('<p class="hint">' + _ui("Маршруты профиля из черновика вступят в силу после применения.") + '</p>'
               if profile and not profile["applied"] else '')
     note = ('<p class="hint">' + _ui("Доменные и протокольные правила доступны в редакторе сценария.") + '</p>'
@@ -292,7 +291,7 @@ def render_container(params):
     content = (
         _ui('<div class="routes-scroll"><table class="routes-table"><thead><tr><th>Сеть</th>'
             '<th>Сценарий</th><th>Источник</th><th>Маршрут</th></tr></thead><tbody>')
-        + (''.join(rows) or f'<tr><td colspan="4">{empty}</td></tr>') + '</tbody>' + footer + '</table></div>'
+        + (''.join(rows) or f'<tr><td colspan="4">{empty}</td></tr>') + '</tbody></table></div>'
     )
     pagination = route_pagination(page, has_next=len(matches) > PAGE_SIZE, route_view='container', rule=selected, q=query)
     return (

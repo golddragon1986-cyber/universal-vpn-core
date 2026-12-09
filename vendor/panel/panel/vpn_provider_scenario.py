@@ -55,6 +55,31 @@ def baseline_fallback(model):
                  if proxy["name"] == match), match)
 
 
+def _groups_from_dns_rows(rows):
+    groups = []
+    previous = None
+    for row in sorted(rows, key=lambda row: bool(row["match"]), reverse=True):
+        if not isinstance(row["address"], str):
+            continue
+        address, _, route = row["address"].partition("#")
+        if not route:
+            route = "REJECT" if address.startswith("rcode://") else "DIRECT"
+        match = row["match"]
+        scope = (match.removeprefix("+.") if not match or match.startswith(("+.", "geosite:"))
+                 else "full:" + match)
+        kind = address if address == "system" or address.startswith("rcode://") else None
+        key = (scope, route, row["enabled"], kind)
+        if key != previous:
+            index = len(groups) + 1
+            groups.append({"id": f"dns-{index}", "name": f"DNS {index}", "mode": "parallel", "addresses": [],
+                           "zones": [scope] if scope else [], "route": route,
+                           "enabled": row["enabled"], "fake_ip": None})
+            previous = key
+        if address not in groups[-1]["addresses"]:
+            groups[-1]["addresses"].append(address)
+    return groups
+
+
 def _baseline(node, model):
     from vpn_profile_runtime import profile_rules
 
@@ -73,7 +98,8 @@ def _baseline(node, model):
                                          *dns.get("nameserver-policy", {}).items()]
                for address in ([addresses] if isinstance(addresses, str) else addresses)]
     return {"name": node.get("source_label") or node["proxy"]["name"],
-            "rules": rules, "fallback": fallback, "dns": servers, "ipv6": bool(dns.get("ipv6"))}
+            "rules": rules, "fallback": fallback, "dns": servers, "ipv6": bool(dns.get("ipv6")),
+            "dns_groups": _groups_from_dns_rows(servers), "fake_ip": model.get("fake_ip", False)}
 
 
 def effective_model(node):
@@ -82,6 +108,10 @@ def effective_model(node):
         return source
     model = dict(source)
     targets = _targets(source)
+    if "fake_ip" in edits:
+        model["fake_ip"] = edits["fake_ip"]
+    if "dns_groups" in edits:
+        model["dns_groups"] = edits["dns_groups"]
     if "rules" in edits or "fallback" in edits:
         provider = _baseline(node, source)
         settings = {**provider, **edits}
@@ -101,7 +131,7 @@ def effective_model(node):
             omitted.append("bittorrent")
         model.update(rules=rules, default_target=fallback, bittorrent_positions=bittorrent,
                      omitted_rules=omitted)
-    if "dns" in edits or "ipv6" in edits:
+    if "dns" in edits or "ipv6" in edits or "dns_groups" in edits:
         dns = dict(source.get("dns") or {})
         if "dns" in edits:
             servers, policy = [], {}
@@ -120,6 +150,8 @@ def effective_model(node):
                 dns.pop("nameserver-policy", None)
         if "ipv6" in edits:
             dns["ipv6"] = edits["ipv6"]
+        if "dns_groups" in edits:
+            dns["enable"] = any(group["enabled"] for group in edits["dns_groups"])
         model["dns"] = dns
     return model
 
@@ -193,6 +225,8 @@ def editor_state(node, *, subscription_name=""):
     settings = {**provider, **edits}
     if "dns" in edits:
         settings["dns"] = [{**row, "address": _legacy_dns_address(row["address"])} for row in edits["dns"]]
+        if "dns_groups" not in edits:
+            settings["dns_groups"] = _groups_from_dns_rows(settings["dns"])
     labels = _target_labels(node, provider["name"], subscription_name)
     referenced = {settings["fallback"], *(row["target"] for row in settings["rules"])}
     labels.update((target, _unavailable_label(target)) for target in sorted(referenced - labels.keys()))
@@ -259,7 +293,7 @@ def _validate_address(address):
 def _validate(payload, current, source):
     name = _text(payload.get("name"), 100)
     rules = payload.get("rules")
-    dns = payload.get("dns")
+    dns = payload.get("dns", current["dns"] if "dns_groups" in payload else None)
     ipv6 = payload.get("ipv6")
     fallback = payload.get("fallback")
     targets = _targets(source)
@@ -292,7 +326,30 @@ def _validate(payload, current, source):
                 raise ValueError("Укажите доступный маршрут DNS-сервера.")
             _validate_address(address)
         checked_dns.append(checked)
-    return {"name": name, "rules": checked_rules, "fallback": fallback, "dns": checked_dns, "ipv6": ipv6}
+    result = {"name": name, "rules": checked_rules, "fallback": fallback, "dns": checked_dns, "ipv6": ipv6}
+    if "dns_groups" in payload and payload["dns_groups"] != current["dns_groups"]:
+        from dns_groups import parse_groups
+        from dns_panel import _check_dns_address, parse_group_zones
+
+        def check_route(route):
+            if route != DNS_INHERIT and route not in targets:
+                raise ValueError("Укажите доступный маршрут группы DNS.")
+
+        def check_address(address):
+            if address in {"system", DNS_REJECT, DNS_FAILURE, "rcode://name_error"}:
+                return
+            if address.startswith("quic://"):
+                raise ValueError("DNS-over-QUIC поддерживается только в исходных настройках подписки.")
+            _check_dns_address(address)
+
+        result["dns_groups"] = parse_groups(payload["dns_groups"], address_check=check_address,
+                                            route_check=check_route,
+                                            zone_check=lambda zones: parse_group_zones(zones, allow_geosite=True))
+    if "fake_ip" in payload:
+        if type(payload["fake_ip"]) is not bool:
+            raise ValueError("Проверьте настройку FakeIP.")
+        result["fake_ip"] = payload["fake_ip"]
+    return result
 
 
 def save(channel, raw):
@@ -323,6 +380,8 @@ def save(channel, raw):
             baseline = _baseline(node, node["provider_profile"])
             edited = _validate(payload, current, node["provider_profile"])
             edits = {key: value for key, value in edited.items() if value != baseline[key]}
+            if "dns_groups" not in edited and "dns_groups" in node.get("provider_scenario", {}):
+                edits["dns_groups"] = current["dns_groups"]
         if edits == node.get("provider_scenario", {}):
             return "Сценарий подписки уже сохранён."
         if edits:

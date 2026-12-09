@@ -217,6 +217,23 @@ class ProviderScenarioTests(unittest.TestCase):
             scenario.save("profile-test", json.dumps({"revision": state["revision"], "reset": True}))
             self.assertNotIn("provider_scenario", saved["nodes"][0])
 
+    def test_renaming_preserves_legacy_dns_override_and_listener(self):
+        node = profile()
+        node["provider_scenario"] = {"dns": [
+            {"match": "+.test", "address": "8.8.8.8#DIRECT", "enabled": True},
+        ]}
+        state = scenario.editor_state(node)
+        self.assertEqual(state["dns_groups"][0]["zones"], ["test"])
+        payload = {key: value for key, value in state.items() if key != "dns"}
+        with patch.object(proxy_manager, "read", return_value={"nodes": [node]}), \
+                patch.object(proxy_manager, "put") as put, patch.object(proxy_manager, "sync"), \
+                patch.object(runtime, "apply_profile_updates"):
+            scenario.save("profile-test", json.dumps({**payload, "name": "Renamed"}))
+        saved = put.call_args.args[1]["nodes"][0]
+        self.assertNotIn("dns_groups", saved["provider_scenario"])
+        self.assertEqual(saved["provider_scenario"]["dns"], node["provider_scenario"]["dns"])
+        self.assertEqual(runtime.profile_direct_dns(saved), "udp://127.0.0.1:11401")
+
     def test_stale_and_unsupported_edits_do_not_apply(self):
         node = profile()
         state = scenario.editor_state(node)

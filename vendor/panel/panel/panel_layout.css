@@ -116,7 +116,6 @@ body .unified-main .scenario-list .scenario-pair-bar .rule-name-link { font-size
 .scenario-list tbody tr:has(.scenario-active) { background: color-mix(in srgb, var(--ui-success) 9%, var(--ui-surface)); }
 body .unified-main .scenario-list .rule-name-link { color: var(--ui-text); font-size: 17px; font-weight: 650; text-decoration: none; }
 body .unified-main .scenario-list .rule-name-link:is(:hover,:focus-visible) { text-decoration: underline; text-underline-offset: 3px; }
-body .unified-main .configured-services .scenario-managed-rule .rule-name-link { display: inline; white-space: normal; }
 #scenario-editor {
   box-sizing: border-box; width: min(1120px, calc(100vw - 32px)); max-width: none;
   height: min(var(--scenario-editor-height, 1120px), 1120px, calc(100dvh - 32px));

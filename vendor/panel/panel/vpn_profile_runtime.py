@@ -35,14 +35,17 @@ ROOT = Path("/etc/mihomo/profile-runtime")
 PORTS = range(18600, 18900)
 POOL_GROUP = "PROFILE-POOL"
 POOL_PROVIDER = "profile-pool"
+DNS_GROUP_LISTENER_PREFIX = "dns-group-"
 # Keep these below the dynamic DNS diagnostic listeners, which start at 12000.
 _DIRECT_DNS_OFFSET = -7200
+PROFILE_DNS_PORTS = range(PORTS.start - 8400, PORTS.stop - 8400)
 _PRIORITY_OFFSETS = {POOL_GROUP: -6900}
 _LOCK = threading.RLock()
 _GEO_LOCK = threading.Lock()
 _MANUAL_SLOT = threading.Condition()
 _MANUAL_TEMPORARY = Counter()
 _INSTANCES = {}
+_DNS_INSTANCES = {}
 _MANUAL_CHECKS = Counter()
 _SUPERVISOR = None
 _LOG = logging.getLogger(__name__)
@@ -66,6 +69,7 @@ def _geo_assets(model):
     sniffer = model.get("sniffer") or {}
     domains = [*dns.get("nameserver-policy", {}), *dns.get("proxy-server-nameserver-policy", {}),
                *sniffer.get("force-domain", []), *sniffer.get("skip-domain", [])]
+    domains.extend(zone for group in model.get("dns_groups", ()) if group["enabled"] for zone in group["zones"])
     if any(domain.lower().startswith("geosite:") for domain in domains):
         assets.add(_GEO_SITE)
     return assets
@@ -273,7 +277,11 @@ def _priority_ports(port):
 
 
 def _profile_ports(port):
-    return (port, port + _DIRECT_DNS_OFFSET, *_priority_ports(port).values())
+    return (port, port + _DIRECT_DNS_OFFSET, _group_dns_port(port), *_priority_ports(port).values())
+
+
+def _group_dns_port(port):
+    return PROFILE_DNS_PORTS.start + port - PORTS.start
 
 
 def _available_ports(ports):
@@ -330,8 +338,94 @@ def connection_model(node):
 
 def profile_direct_dns(node):
     """Use the profile DNS for native egress without relaying the TCP stream."""
-    dns = (profile_model(node) or {}).get("dns") or {}
+    model = profile_model(node) or {}
+    dns = model.get("dns") or {}
+    if "dns_groups" in model and dns.get("enable"):
+        return f'tcp://127.0.0.1:{_group_dns_port(node["proxy"]["port"])}'
     return f'udp://127.0.0.1:{node["proxy"]["port"] + _DIRECT_DNS_OFFSET}' if dns.get("enable") else None
+
+
+def dns_group_target(model, route):
+    if route == DNS_INHERIT:
+        route = profile_default_target(model)
+    if route.startswith("outbound:"):
+        route = model.get("proxies", {}).get(route.removeprefix("outbound:"), {}).get("name")
+    return route
+
+
+def group_dns_profile(port):
+    instance = _DNS_INSTANCES.get(port)
+    if instance is None or instance.stopped.is_set() or instance.process.poll() is not None:
+        return None
+    return instance
+
+
+@lru_cache(maxsize=24)
+def _dns_geosite_span(path, stamp, category):
+    from profile_geosite import _stamp
+    from vpn_happ_geoip import _category_streams
+
+    with path.open("rb") as stream:
+        if _stamp(os.fstat(stream.fileno())) != stamp:
+            raise OSError("GeoSite data changed")
+        _, block = next(_category_streams(stream, {category}, stamp[2]))
+        return stream.tell(), block.remaining
+
+
+@lru_cache(maxsize=512)
+def _match_dns_geosite(path, stamp, selector, name):
+    from geodata_search import LimitedStream, category_records
+    from profile_geosite import _domain, _selector, _stamp
+
+    category, attributes = _selector(selector)
+    offset, size = _dns_geosite_span(path, stamp, category)
+    with path.open("rb") as stream:
+        if _stamp(os.fstat(stream.fileno())) != stamp:
+            raise OSError("GeoSite data changed")
+        stream.seek(offset)
+        records = LimitedStream(stream, size, time.monotonic() + 0.75)
+        for record in category_records(records):
+            kind, value, actual = _domain(record, bool(attributes))
+            if not attributes.issubset(actual):
+                continue
+            value = value.lower() if kind != 1 else value
+            if name == value or (kind == 2 and name.endswith("." + value)) or (kind == 0 and value in name):
+                return True
+            if kind == 1 and re.search(value, name):
+                return True
+    return False
+
+
+def match_profile_dns_geosite(instance, category, name):
+    if instance.dns_geosite is None:
+        raise ValueError("Нет локального файла GeoSite для группы DNS.")
+    try:
+        return _match_dns_geosite(*instance.dns_geosite, category, name)
+    except re.error as error:
+        raise ValueError("Некорректное условие GeoSite в DNS профиля.") from error
+
+
+def _dns_group_listeners(model):
+    candidates = {proxy["name"] for proxy in model.get("proxies", {}).values()} | {POOL_GROUP}
+    targets = {dns_group_target(model, group["route"]) for group in model.get("dns_groups", ()) if group["enabled"]}
+    listeners = []
+    ports = set()
+    for target in sorted(targets & candidates):
+        while True:
+            with socket.socket() as test:
+                test.bind(("127.0.0.1", 0))
+                port = test.getsockname()[1]
+                if port not in ports:
+                    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+                        try:
+                            udp.bind(("127.0.0.1", port))
+                        except OSError:
+                            continue
+                    ports.add(port)
+                    break
+        listeners.append({"name": DNS_GROUP_LISTENER_PREFIX + str(port), "type": "socks", "listen": "127.0.0.1",
+                          "port": port, "proxy": target, "udp": True})
+    return listeners
 
 
 def priority_proxy(node, target):
@@ -504,7 +598,7 @@ def _config(model, proxy, home, *, bittorrent=None):
         ] + [
             {"name": "profile-connection", "type": "socks", "listen": "127.0.0.1",
              "port": proxy["port"], "udp": True, "proxy": POOL_GROUP}
-        ],
+        ] + _dns_group_listeners(model),
         "rules": profile_rules(model, bittorrent=enabled),
     }
     for key in ("hosts", "sniffer", "geodata-mode"):
@@ -583,6 +677,9 @@ def _prepare(home, model, proxy, *, bittorrent=None):
         config["rule-providers"] = {**providers, **ip_providers}
     # GeoIP and any remaining native GeoSite matchers still use the shared DATs.
     remaining = _geo_assets(config)
+    if any(zone.startswith("geosite:") for group in model.get("dns_groups", ()) if group["enabled"]
+           for zone in group["zones"]):
+        remaining.add(_GEO_SITE)
     if ip_providers and _GEO_IP not in remaining:
         config.pop("geodata-mode", None)
     for filename in sorted(remaining):
@@ -652,6 +749,9 @@ class _Instance:
     bittorrent: bool = False
     stopped: threading.Event = field(default_factory=threading.Event)
     pool_lock: threading.Lock = field(default_factory=threading.Lock)
+    dns_group_ports: dict = field(default_factory=dict)
+    dns_server: object = None
+    dns_geosite: tuple | None = None
 
 
 def _observe(instance):
@@ -708,6 +808,10 @@ def _observe(instance):
 
 def _stop(instance):
     instance.stopped.set()
+    if instance.dns_server:
+        _DNS_INSTANCES.pop(_group_dns_port(instance.port), None)
+        instance.dns_server.shutdown()
+        instance.dns_server.server_close()
     with instance.pool_lock:
         process = instance.process
         if process.poll() is None:
@@ -772,6 +876,8 @@ def _launch(home, name, model, port, *, bittorrent=False):
                                stderr=subprocess.DEVNULL,
                                env={**os.environ, **_CORE_MEMORY})
     instance = _Instance(home, name, model, port, process, bittorrent=bittorrent)
+    instance.dns_group_ports = {row["proxy"]: row["port"] for row in config.get("listeners", ())
+                                if row["name"].startswith(DNS_GROUP_LISTENER_PREFIX)}
     try:
         _write(home / "pid", str(process.pid).encode())
         deadline = time.monotonic() + 5
@@ -779,13 +885,32 @@ def _launch(home, name, model, port, *, bittorrent=False):
             try:
                 _request(home, "GET", "/version", timeout=0.25)
                 if (_rule_providers_ready(home, expected)
-                        and all(_socks_ready(candidate) for candidate in (port, *_priority_ports(port).values()))):
+                        and all(_socks_ready(candidate) for candidate in
+                                (port, *_priority_ports(port).values(), *instance.dns_group_ports.values()))):
                     break
                 time.sleep(0.05)
             except _ERRORS:
                 time.sleep(0.05)
         else:
             raise ValueError("Локальный профиль Mihomo не запустился.")
+        if "dns_groups" in model and (model.get("dns") or {}).get("enable"):
+            from dns_forwarder import start_profile_dns
+            from profile_geosite import _stamp
+
+            path = home / _GEO_SITE
+            if path.is_file():
+                instance.dns_geosite = path, _stamp(path.stat())
+                for group in model["dns_groups"]:
+                    if group["enabled"]:
+                        for zone in group["zones"]:
+                            if zone.startswith("geosite:"):
+                                from profile_geosite import _selector
+
+                                category, _ = _selector(zone.removeprefix("geosite:"))
+                                _dns_geosite_span(*instance.dns_geosite, category)
+            dns_port = _group_dns_port(port)
+            instance.dns_server = start_profile_dns(dns_port)
+            _DNS_INSTANCES[dns_port] = instance
     except BaseException:
         _stop(instance)
         raise

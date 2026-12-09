@@ -16,6 +16,7 @@ SAVED_MATCH = "  # SUBSCRIPTION PROFILE ORIGINAL MATCH "
 SAVED_OPTION = "# SUBSCRIPTION PROFILE ORIGINAL OPTION "
 OPTION = " # SUBSCRIPTION PROFILE OPTION"
 CLIENT_END = "  # END CLIENT-POLICY\n"
+MANUAL_RULE_ENDS = (CLIENT_END, "  # END NETWORK-PRIORITY\n", "  # END SERVICE-ROUTES\n")
 RULES = re.compile(r"(?m)^rules:[ \t]*\n(?P<body>(?:[ \t]+[^\n]*\n|\n)*)")
 MATCH = re.compile(r"^\s*-\s*[\"']?MATCH,", re.IGNORECASE)
 SCENARIO_PREFIX = "subscription:"
@@ -195,7 +196,7 @@ def compose(text, settings, *, native_rules=()):
     body = section["body"]
     body = "".join(SAVED_MATCH + line if MATCH.match(line) else line for line in body.splitlines(keepends=True))
     if rules:
-        position = body.index(CLIENT_END) + len(CLIENT_END) if CLIENT_END in body else 0
+        position = max((body.index(marker) + len(marker) for marker in MANUAL_RULE_ENDS if marker in body), default=0)
         block = "\n".join([BEGIN, *("  - " + json.dumps(rule, ensure_ascii=False) for rule in rules), END]) + "\n"
         body = body[:position] + block + body[position:]
     body = body.rstrip("\n") + "\n" if body else ""

@@ -67,12 +67,15 @@ class ProviderPriorityTests(unittest.TestCase):
             self.assertNotIn('subscription_scenario', replacement)
             self.assertEqual(provider_priority.primary_scenario(replacement), 'blocked')
 
-    def test_provider_rules_precede_ordinary_rules_and_use_exact_egress(self):
+    def test_manual_rules_precede_provider_rules_and_profile_uses_exact_egress(self):
         source = (PANEL / 'default-config.yaml').read_text(encoding='utf-8')
         source = source.replace('rules:\n', 'rules:\n  # BEGIN CLIENT-POLICY\n'
                                 '  - SRC-IP-CIDR,192.0.2.1/32,DIRECT\n  # END CLIENT-POLICY\n')
         source = source.replace('  # END SERVICE-ROUTES', '  - DOMAIN,ordinary.example,SELECTOR\n'
                                 '  # END SERVICE-ROUTES')
+        source = source.replace('  # BEGIN SERVICE-ROUTES', '  # BEGIN NETWORK-PRIORITY\n'
+                                '  - IP-CIDR,203.0.113.0/24,REJECT,no-resolve\n'
+                                '  # END NETWORK-PRIORITY\n  # BEGIN SERVICE-ROUTES')
         source += 'sniffer:\n  enable: true\n  bittorrent: false\n'
         with (patch('proxy_manager.read', return_value=DB),
               patch.object(vpn_profile_runtime, 'profile_model', return_value=MODEL, create=True),
@@ -84,9 +87,10 @@ class ProviderPriorityTests(unittest.TestCase):
             restored = quick_scenarios.compose(config, {**SETTINGS, 'main_proxy': 'LOADBALANCE'})
             self.assertEqual(restored, quick_scenarios.compose(source, {**SETTINGS, 'main_proxy': 'LOADBALANCE'}))
 
-        ordered = ['SRC-IP-CIDR,192.0.2.1/32,DIRECT', 'PROTOCOL,bittorrent,TRANSIT',
+        ordered = ['SRC-IP-CIDR,192.0.2.1/32,DIRECT', 'IP-CIDR,203.0.113.0/24,REJECT,no-resolve',
+                   'DOMAIN,ordinary.example,SELECTOR', 'PROTOCOL,bittorrent,TRANSIT',
                    'GEOIP,ru,TRANSIT,no-resolve', 'SRC-PORT,50000,profile-egress-PROFILE-OUT-2',
-                   'DOMAIN-SUFFIX,blocked.example,REJECT', 'DOMAIN,ordinary.example,SELECTOR',
+                   'DOMAIN-SUFFIX,blocked.example,REJECT',
                    'RULE-SET,TELEGRAM-IP,SELECTOR', 'MATCH,profile-egress-PROFILE-POOL']
         positions = [config.index(rule) for rule in ordered]
         self.assertEqual(positions, sorted(positions))

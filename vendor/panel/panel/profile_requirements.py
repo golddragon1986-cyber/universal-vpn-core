@@ -62,6 +62,10 @@ def _references(filename, data):
         for index, row in enumerate(servers):
             yield field(row, "route", (*path, index), f"{label} «{row.get('name') or row.get('address', '')}»")
 
+    def dns_references(values, path, label):
+        key = "groups" if values.get("version") == 3 else "servers"
+        yield from dns_rows(values.get(key, []), (*path, key), label)
+
     if filename == "client-settings.json":
         for index, row in enumerate(data):
             yield field(row, "route", (index,), f"Клиент или сеть {row.get('address', '')}")
@@ -76,14 +80,14 @@ def _references(filename, data):
             else:
                 yield field(row, "target", (net,), label)
     elif filename == "dns-settings.json":
-        yield from dns_rows(data.get("servers", []), ("servers",), "DNS")
+        yield from dns_references(data, (), "DNS")
     elif filename == "routing-settings.json":
         yield field(data, "main_proxy", (), "Основной маршрут")
         for scenario, profile in data.get("scenario_profiles", {}).items():
             path = ("scenario_profiles", scenario)
             label = f"Сценарий «{profile.get('name') or scenario}»"
             yield field(profile, "fallback", path, label)
-            yield from dns_rows(profile.get("dns", {}).get("servers", []), (*path, "dns", "servers"), label + " · DNS")
+            yield from dns_references(profile.get("dns", {}), (*path, "dns"), label + " · DNS")
             geodata = profile.get("geodata", {})
             yield field(geodata, "route", (*path, "geodata"), label + " · GeoDAT")
             for source, route in geodata.get("sources", {}).items():

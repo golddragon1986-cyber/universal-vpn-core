@@ -261,14 +261,15 @@ body .unified-main input[type=file]::file-selector-button{
 body .unified-main .ui-table-scroll{width:100%;overflow-x:auto;box-sizing:border-box}
 body .unified-main .configured-services{width:100%;min-width:930px;table-layout:fixed}
 body .unified-main .configured-services :is(th,td){box-sizing:border-box;min-width:0;padding:10px 6px!important;overflow-wrap:anywhere}
-body .unified-main .configured-services th:nth-child(1){width:104px}
-body .unified-main .configured-services th:nth-child(3){width:68px}
-body .unified-main .configured-services th:nth-child(4){width:256px}
-body .unified-main .configured-services th:nth-child(5){width:72px;white-space:nowrap}
-body .unified-main .configured-services th:nth-child(6){width:108px}
-body .unified-main .configured-services th:nth-child(7){width:184px}
+body .unified-main .configured-services th:nth-child(1){width:96px}
+body .unified-main .configured-services th:nth-child(3){width:142px}
+body .unified-main .configured-services th:nth-child(4){width:62px}
+body .unified-main .configured-services th:nth-child(5){width:165px}
+body .unified-main .configured-services th:nth-child(6){width:70px;white-space:nowrap}
+body .unified-main .configured-services th:nth-child(7){width:158px}
+body .unified-main .configured-services th:nth-child(8){width:100px}
 body .unified-main .configured-services .rule-order{white-space:nowrap}
-body .unified-main .configured-services .rule-name-link{
+body .unified-main .configured-services :is(.rule-name-link,.rule-title){
  display:block;padding-block:2px;text-decoration:none;
  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
 }

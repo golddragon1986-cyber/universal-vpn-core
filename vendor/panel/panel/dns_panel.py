@@ -49,8 +49,15 @@ def list_values(text, key, indent=2):
 
 
 def normalize(saved):
-    if saved.get("version") == 2:
-        return ensure_service_dns({**saved, "servers": [{**row, "route":row.get("route") or "SELECTOR"} for row in saved["servers"]]})
+    from dns_groups import groups_from_servers, servers_from_groups
+
+    if saved.get("version") == 3:
+        return ensure_service_dns({**saved, "servers": list(servers_from_groups(saved["groups"]))})
+    if "servers" in saved:
+        result = ensure_service_dns({**saved, "version": 2, "servers": [
+            {**row, "route": row.get("route") or "SELECTOR"} for row in saved["servers"]
+        ]})
+        return {**result, "groups": groups_from_servers(result["servers"])}
     bootstrap = saved.get("default-nameserver", [])
     routed = saved.get("routed-enabled", saved.get("mode") == "tunnel-real-ip")
     rows = []
@@ -61,7 +68,9 @@ def normalize(saved):
     for address in reversed(bootstrap):
         if not any(row["address"] == address and row["route"] == "DIRECT" for row in rows):
             rows.insert(0, {"id": "routeros-" + str(len(rows)), "name": "RouterOS DNS", "address": address, "route": "DIRECT", "enabled": True})
-    return ensure_service_dns({"version": 2, "fake_ip": saved.get("mode", "fake-ip") != "tunnel-real-ip", "servers": rows})
+    result = ensure_service_dns({"version": 2, "fake_ip": saved.get("mode", "fake-ip") != "tunnel-real-ip",
+                                 "servers": rows})
+    return {**result, "groups": groups_from_servers(result["servers"])}
 
 
 def settings_from_template(template):
@@ -83,7 +92,11 @@ def read_settings(*, shared=False):
     path = state_path(SETTINGS)
     if path.exists():
         saved = json.loads(path.read_text(encoding="utf-8"))
-        if path != SETTINGS: return saved
+        if path != SETTINGS:
+            from dns_groups import groups_from_servers, servers_from_groups
+            if saved.get("version") == 3:
+                return {**saved, "servers": list(servers_from_groups(saved["groups"]))}
+            return {**saved, "groups": groups_from_servers(saved["servers"])}
         values = normalize(saved)
         return values
     return settings_from_template((ROOT / "default_config.yaml").read_text(encoding="utf-8"))
@@ -92,36 +105,44 @@ def read_settings(*, shared=False):
 def real_ip_default():
     from routing_panel import read_settings as routing_settings, resolve_target
     from provider_priority import active_profile
-    from quick_scenarios import VPN_EXCEPTIONS, profile, scenario_kind
+    from quick_scenarios import profile
+    from vpn_profile_runtime import profile_model
+
     routing = routing_settings()
-    if active_profile(routing):
-        return True
-    if values := profile(routing).get("dns"):
-        return not values["fake_ip"]
-    if scenario_kind(routing) in VPN_EXCEPTIONS: return False
+    if node := active_profile(routing):
+        return not (profile_model(node) or {}).get("fake_ip", False)
+    if routing.get("quick_scenario"):
+        return not (profile(routing).get("dns") or {}).get("fake_ip", False)
     return not read_settings()["fake_ip"] or resolve_target() == "TRANSIT"
 
 
 def tunnel_mode():
-    if not real_ip_default():
-        return False
-    from quick_scenarios import service_rows
-    from routing_panel import read_settings as routing_settings, resolve_target
+    from routing_panel import read_settings as routing_settings
     from provider_priority import active_profile
-    from service_network_policy import has_domains
-    from service_routes_panel import read_services
+    from vpn_profile_runtime import profile_direct_dns, profile_model
 
-    settings = routing_settings()
-    return bool(active_profile(settings)) or not settings["services_enabled"] or not any(
-        row.get("enabled", True) and resolve_target(row["target"]) == "TRANSIT" and has_domains(row)
-        for row in service_rows(read_services())
-    )
+    routing = routing_settings()
+    node = active_profile(routing)
+    if node and "dns_groups" not in (profile_model(node) or {}):
+        return real_ip_default()
+    enabled, *_ = _group_fake_ip(routing, node, read_settings(shared=bool(node)),
+                                  profile_upstream=node and profile_direct_dns(node))
+    return not enabled
 
 
 def route_ports(values=None):
     import zlib
+
     values = values or read_settings()
-    routes = {row["route"] for row in values["servers"] if row["route"] != "DIRECT"} | {"SELECTOR"}
+    servers = values["servers"]
+    if values.get("version") == 3:
+        from quick_scenarios import profile
+        from routing_panel import read_settings as routing_settings
+
+        scenario = profile(routing_settings()).get("dns") or {}
+        if scenario.get("version") == 3:
+            servers = [*servers, *read_settings(shared=True)["servers"]]
+    routes = {row["route"] for row in servers if row["route"] != "DIRECT"} | {"SELECTOR"}
     from client_policy import read as client_settings
     routes.update(row['route'] for row in client_settings() if row.get('enabled') and row.get('route','RULES') not in {'RULES','BYPASS'})
     return {route: 11080 if route == "SELECTOR" else 12000 + zlib.crc32(route.encode()) % 40000 for route in sorted(routes)}
@@ -265,7 +286,61 @@ def parse_zones(zones):
     return list(dict.fromkeys(domains))
 
 
+def parse_group_zones(zones, *, allow_geosite=False):
+    if not isinstance(zones, list) or len(zones) > 64:
+        raise ValueError("Допустимо до 64 DNS-зон на группу.")
+    result = []
+    for zone in zones:
+        if not isinstance(zone, str):
+            raise ValueError("Укажите доменные имена DNS-зон.")
+        zone = zone.strip().lower()
+        if allow_geosite and re.fullmatch(r"geosite:[a-z0-9_!@.-]{1,253}", zone):
+            result.append(zone)
+        elif zone.startswith("full:"):
+            result.append("full:" + parse_zones([zone[5:]])[0])
+        else:
+            result.extend(parse_zones([zone]))
+    return list(dict.fromkeys(result))
+
+
+def _check_dns_address(address):
+    parsed, port = endpoint(address)
+    from vpn_profile_runtime import PROFILE_DNS_PORTS
+
+    if parsed.fragment or (parsed.hostname in {"127.0.0.1", "localhost", "::1"}
+                           and (port in {53, 1054, 1055} or port in PROFILE_DNS_PORTS
+                                or 11400 <= port < 11700)):
+        raise ValueError("DNS не должен ссылаться обратно на DNS контейнера или содержать #маршрут.")
+
+
+def _parse_dns_groups(form):
+    from dns_groups import parse_groups
+
+    choices = None
+
+    def check_route(route):
+        nonlocal choices
+        if route in {"SELECTOR", "DIRECT", "LOADBALANCE"}:
+            return
+        if choices is None:
+            choices = route_choices()
+        if route not in choices:
+            raise ValueError("Маршрут DNS недоступен: " + route)
+
+    groups = parse_groups(json.loads(form["groups"][0]), address_check=_check_dns_address, route_check=check_route,
+                          zone_check=parse_group_zones)
+    if not any(group["enabled"] for group in groups):
+        raise ValueError("Оставьте хотя бы одну включённую группу DNS.")
+    result = normalize({"version": 3, "fake_ip": form.get("fake_ip", ["0"])[-1] == "1", "groups": groups})
+    ports = list(route_ports(result).values())
+    if len(set(ports)) != len(ports):
+        raise ValueError("Конфликт диагностических портов маршрутов DNS.")
+    return result
+
+
 def parse_settings(form):
+    if "groups" in form:
+        return _parse_dns_groups(form)
     # Installer compatibility. New panel submissions use the table schema.
     if "servers" not in form:
         legacy = {key: [v.strip() for v in re.split(r"[;\r\n]+", form.get(key, [""])[0]) if v.strip()]
@@ -286,9 +361,7 @@ def parse_settings(form):
         row["name"] = row["name"].strip(); row["address"] = row["address"].strip()
         if not 1 <= len(row["name"]) <= 100 or type(row.get("enabled")) is not bool:
             raise ValueError("Укажите название и состояние DNS.")
-        parsed, port = endpoint(row["address"])
-        if parsed.fragment or (parsed.hostname in {"127.0.0.1", "localhost", "::1"} and port in {53, 1054}):
-            raise ValueError("DNS не должен ссылаться обратно на DNS контейнера или содержать #маршрут.")
+        _check_dns_address(row["address"])
         if "zones" in row:
             zones = parse_zones(row.pop("zones"))
             if zones:
@@ -307,6 +380,8 @@ def parse_settings(form):
 
 
 def with_server_zones(section, servers):
+    from dns_groups import selector
+
     begin = "    # BEGIN DNS SERVER ZONES\n"
     end = "    # END DNS SERVER ZONES\n"
     section = re.sub(re.escape(begin) + r".*?" + re.escape(end), "", section, flags=re.S)
@@ -321,8 +396,71 @@ def with_server_zones(section, servers):
     anchor = "    # SERVICE REJECT DNS nameserver-policy END\n"
     if anchor not in section:
         anchor = header
-    lines = "".join("    " + json.dumps("+." + zone) + ': "tcp://127.0.0.1:1054"\n' for zone in zones)
+    selectors = (selector(zone) for zone in zones)
+    lines = "".join("    " + json.dumps(value if kind == "DOMAIN" else "+." + value)
+                    + ': "tcp://127.0.0.1:1054"\n' for kind, value in selectors if kind != "GEOSITE")
     return section.replace(anchor, anchor + begin + lines + end, 1)
+
+
+def _group_fake_ip(routing, node, values, *, profile_upstream):
+    from dns_groups import fake_ip_policy
+    from quick_scenarios import profile
+    from vpn_profile_runtime import profile_model
+
+    if node:
+        model = profile_model(node) or {}
+        default = model.get("fake_ip", False)
+        if profile_upstream and "dns_groups" not in model:
+            return default, default, [], model.get("geo_sources"), bool(default)
+        groups = [*model.get("dns_groups", ()), *values.get("groups", ())]
+        managed = "dns_groups" in model or values.get("version") == 3
+        sources = model.get("geo_sources")
+    else:
+        scenario = profile(routing).get("dns") or {}
+        default = scenario.get("fake_ip", False) if routing.get("quick_scenario") else values.get("fake_ip", False)
+        groups = values.get("groups", ())
+        if scenario.get("version") == 3:
+            groups = [*groups, *read_settings(shared=True).get("groups", ())]
+        managed = bool(routing.get("quick_scenario")) or values.get("version") == 3
+        sources = None
+    selectors, fallback = fake_ip_policy(groups, default)
+    enabled = fallback or any(value for _, _, value in selectors)
+    return enabled, fallback, selectors, sources, managed
+
+
+def _with_group_fake_ip(text, routing, node, values, *, profile_upstream):
+    markers = ("DNS GROUP FAKE-IP", "DNS GROUP GEOSITE PROVIDERS")
+    for label in markers:
+        text = re.sub(r"(?ms)^ +# BEGIN " + label + r"\n.*?^ +# END " + label + r"\n", "", text)
+    enabled, fallback, selectors, geo_sources, managed = _group_fake_ip(
+        routing, node, values, profile_upstream=profile_upstream)
+    mode = "fake-ip" if enabled else "redir-host"
+    text = re.sub(r"(?m)^(  enhanced-mode:)[^\n]*$", r"\1 " + mode, text)
+    if not enabled or not managed:
+        return text
+
+    def answer(value):
+        return "fake-ip" if value else "real-ip"
+
+    rules = [f"{kind},{value},{answer(fake_ip)}" for kind, value, fake_ip in selectors]
+    if any(kind == "GEOSITE" for kind, _, _ in selectors):
+        from vpn_profile_runtime import compile_geosite
+
+        rules, _, _, providers = compile_geosite(rules, geo_sources=geo_sources)
+        aliases = {name: "DNS-GROUP-" + name for name in providers}
+        rules = [re.sub(r"(?<=RULE-SET,)[^,)]+", lambda match: aliases.get(match[0], match[0]), rule)
+                 for rule in rules]
+        if providers:
+            definitions = "".join(f"  {json.dumps(aliases[name])}: {json.dumps(spec)}\n"
+                                  for name, spec in providers.items())
+            text = text.replace("rule-providers:\n", "rule-providers:\n  # BEGIN " + markers[1] + "\n"
+                                + definitions + "  # END " + markers[1] + "\n", 1)
+    rules = ["DOMAIN-SUFFIX,lan,real-ip", "DOMAIN-SUFFIX,local,real-ip", *rules, "MATCH," + answer(fallback)]
+    block = "    # BEGIN " + markers[0] + "\n" + "".join("    - " + json.dumps(rule) + "\n" for rule in rules)
+    anchor = "    # SERVICE REJECT DNS fake-ip-filter END\n"
+    if anchor not in text:
+        anchor = "  fake-ip-filter:\n"
+    return text.replace(anchor, anchor + block + "    # END " + markers[0] + "\n", 1)
 
 
 def _strip_profile_direct_dns(text):
@@ -373,8 +511,8 @@ def apply_settings(text):
     from local_dns_zones import configure
 
     if not SETTINGS.exists() and not whitelist and not override:
-        if tunnel_mode():
-            text = re.sub(r"(?m)^(  enhanced-mode:)\s*[^\n]+", r"\1 redir-host", text)
+        values = settings_from_template(text)
+        text = _with_group_fake_ip(text, routing, node, values, profile_upstream=profile_dns)
         if node:
             original = dns_section(text)
             section = with_server_zones(original[0], [])
@@ -388,7 +526,7 @@ def apply_settings(text):
                    "nameserver": ["tcp://127.0.0.1:1054"], "direct-nameserver": ["tcp://127.0.0.1:1054"]}
     if whitelist:
         nameservers.update(whitelist_node_nameservers(routing.get("whitelist_node_dns")))
-        if not override:
+        if not override and values.get("version") != 3:
             nameservers["direct-nameserver"] = nameservers["proxy-server-nameserver"]
             nameservers["nameserver"] = WHITELIST_CLIENT_DNS
     for key, servers in nameservers.items():
@@ -403,7 +541,7 @@ def apply_settings(text):
     section = re.sub(r"(?m)^(    - RULE-SET,RU-BLOCKED(?:-LOCAL)?,)(?:fake-ip|real-ip)$",lambda m:m[1]+inherited_answer,section)
     section = with_server_zones(section, () if profile_dns else values["servers"])
     text = text[:original.start()] + section + text[original.end():]
-    text = re.sub(r"(?m)^(  enhanced-mode:)\s*[^\n]+", lambda m: m[1] + (" redir-host" if tunnel_mode() else " fake-ip"), text)
+    text = _with_group_fake_ip(text, routing, node, values, profile_upstream=profile_dns)
     # The new FakeIP control only changes DNS; restore the old mode's traffic fallback.
     text = re.sub(r"(?m)^  - MATCH,SELECTOR # DNS-TUNNEL-DEFAULT:([^\s]+)$", r"  - MATCH,\1", text)
     return with_probe_listener(_with_profile_dns(configure(text), profile_dns))
@@ -422,8 +560,13 @@ def with_probe_listener(text):
     return text.rstrip() + '\nlisteners:\n' + block
 
 
+def persistable(values):
+    redundant = {"servers"} if values.get("version") == 3 else {"groups"}
+    return {key: value for key, value in values.items() if key not in redundant}
+
+
 def save(form):
-    values = parse_settings(form)
+    values = persistable(parse_settings(form))
     previous = SETTINGS.read_bytes() if SETTINGS.exists() else None
     write(SETTINGS, json.dumps(values, ensure_ascii=False).encode())
     try:
@@ -545,7 +688,8 @@ def route_socket(address, port, *, udp=False, route="SELECTOR", timeout=5, liste
         raise
 
 
-def exchange(server, name, qtype, *, bootstrap, routed=False, raw=False, request=None, timeout=4):
+def exchange(server, name, qtype, *, bootstrap, routed=False, raw=False, request=None, timeout=4,
+             listener_port=None):
     parsed, port = endpoint(server)
     transaction = secrets.randbelow(65536)
     question = b"".join(bytes([len(label)]) + label.encode() for label in name.split(".")) + b"\0"
@@ -570,11 +714,14 @@ def exchange(server, name, qtype, *, bootstrap, routed=False, raw=False, request
         if not address:
             raise ValueError("Начальные DNS не разрешили адрес сервера.")
     family = socket.AF_INET6 if ":" in address else socket.AF_INET
+    via_socks = bool(routed or listener_port is not None)
+    route = "SELECTOR" if routed is True else routed
     if parsed.scheme == "https":
         context = ssl.create_default_context()
         connection = http.client.HTTPSConnection(host, port, timeout=timeout, context=context)
         try:
-            connection.sock = route_socket(address, port, route="SELECTOR" if routed is True else routed, timeout=timeout)[0] if routed else socket.create_connection((address, port), timeout=timeout)
+            connection.sock = (route_socket(address, port, route=route, timeout=timeout, listener_port=listener_port)[0]
+                               if via_socks else socket.create_connection((address, port), timeout=timeout))
             connection.sock = context.wrap_socket(connection.sock, server_hostname=host)
             connection.request("POST", urlunsplit(("", "", parsed.path, parsed.query, "")), body=packet,
                                headers={"Content-Type": "application/dns-message", "Accept": "application/dns-message"})
@@ -590,16 +737,17 @@ def exchange(server, name, qtype, *, bootstrap, routed=False, raw=False, request
         control = None
         try:
             relay = None
-            if routed:
-                control, relay = route_socket(address, port, udp=True, route="SELECTOR" if routed is True else routed, timeout=timeout)
+            if via_socks:
+                control, relay = route_socket(address, port, udp=True, route=route, timeout=timeout,
+                                              listener_port=listener_port)
                 if relay[0] in {'0.0.0.0', '::'}:
                     relay = ('127.0.0.1', relay[1])
             with socket.socket(socket.AF_INET6 if relay and ':' in relay[0] else socket.AF_INET if relay else family, socket.SOCK_DGRAM) as sock:
                 sock.settimeout(timeout)
                 sock.connect(relay or (address, port))
-                sock.send(b'\0\0\0' + socks_address(address, port) + packet if routed else packet)
+                sock.send(b'\0\0\0' + socks_address(address, port) + packet if via_socks else packet)
                 data = sock.recv(65535)
-                if routed:
+                if via_socks:
                     import io
                     if data[:3] != b'\0\0\0':
                         raise ValueError('Некорректный ответ UDP через основной маршрут.')
@@ -615,10 +763,12 @@ def exchange(server, name, qtype, *, bootstrap, routed=False, raw=False, request
         result = decode_response(data, transaction, name, qtype)
         if result["truncated"]:
             return exchange("tcp://[" + address + "]:" + str(port) if family == socket.AF_INET6
-                            else "tcp://" + address + ":" + str(port), name, qtype, bootstrap=[], routed=routed, raw=raw, timeout=timeout)
+                            else "tcp://" + address + ":" + str(port), name, qtype, bootstrap=[], routed=routed,
+                            raw=raw, request=packet, timeout=timeout, listener_port=listener_port)
         return data if raw else result
     else:
-        with (route_socket(address, port, route="SELECTOR" if routed is True else routed, timeout=timeout)[0] if routed else socket.create_connection((address, port), timeout=timeout)) as stream:
+        with (route_socket(address, port, route=route, timeout=timeout, listener_port=listener_port)[0]
+              if via_socks else socket.create_connection((address, port), timeout=timeout)) as stream:
             sock = ssl.create_default_context().wrap_socket(stream, server_hostname=host) if parsed.scheme == "tls" else stream
             try:
                 sock.sendall(struct.pack("!H", len(packet)) + packet)
@@ -689,115 +839,66 @@ def probe(params):
         PROBE_LOCK.release()
 
 
-def _native_dns_row(address):
-    address, _, fragment = address.partition("#")
-    if address.startswith("rcode://"):
-        return address, "REJECT"
-    route = next((part for part in reversed(fragment.split("&")) if part and "=" not in part), "")
-    return address, route or "DIRECT"
+def _profile_dns_groups(node, *, drafted=False):
+    from vpn_provider_scenario import editor_state
+    from vpn_provider_scenario_ui import editor_url, target_label
 
-
-def _profile_dns_table(node, model):
-    from dns_table_ui import servers_table
-    from profile_scenario_store import policies
-    from vpn_profile_config import DNS_INHERIT, POOL, profile_default_target
-
-    dns = model["dns"]
-    route_labels = {"DIRECT": _ui("Напрямую (DIRECT)"), POOL: _ui("Пул профиля"),
-                    **{proxy["name"]: tag for tag, proxy in model.get("proxies", {}).items()}}
-    fallback = profile_default_target(model)
-    if fallback not in route_labels and fallback != "REJECT":
-        fallback = "REJECT"
-
-    def route_label(address, route):
-        inherited = route == DNS_INHERIT
-        target = fallback if inherited else route
-        label = route_labels.get(target, target.removeprefix("outbound:"))
-        if address == "system" and target not in ("DIRECT", "REJECT"):
-            label = "REJECT" if inherited else label + " · REJECT"
-        return _ui("По умолчанию") + " · " + label if inherited else label
-
-    _, edits = policies(node)
-    saved = edits.get("dns", ())
-    plans = {}
-    for zone, addresses in [*dns.get("nameserver-policy", {}).items(), ("", dns.get("nameserver"))]:
-        if addresses:
-            plans[zone] = [(address, True) for address in ([addresses] if isinstance(addresses, str) else addresses)]
-    for row in saved:
-        if not row["enabled"]:
-            plans.setdefault(row["match"], []).append((row["address"], False))
-    default = plans.pop("", ())
-    parallel = html.escape(_ui("Параллельно"))
-    enabled = html.escape(_ui("Включено"))
-    disabled = html.escape(_ui("Отключено"))
-    rows = []
-    for zone, addresses in [*sorted(plans.items()), ("", default)]:
-        label = html.escape(zone or _ui("По умолчанию"))
-        for index, (server, active) in enumerate(addresses):
-            address, route = _native_dns_row(server)
-            route = html.escape(route_label(address, route))
-            marker = ' class="dns-zone-start"' if rows and index == 0 else ""
-            rows.append(f'<tr{marker}><td>{parallel if active else "—"}</td><td>—</td>'
-                        f'<td>{html.escape(address)}</td><td>{label}</td>'
-                        f'<td>{route}</td><td>{enabled if active else disabled}</td></tr>')
-    return servers_table(rows="".join(rows), readonly=True)
-
-
-def _profile_dns_panel(node, model, *, drafted=False):
-    from vpn_provider_scenario import scenario_name
-    from vpn_provider_scenario_ui import editor_url
-
-    url = html.escape(editor_url(node["proxy"]["name"], return_tab="dns"), quote=True)
-    name = html.escape(scenario_name(node))
+    state = editor_state(node)
+    if not state:
+        return []
+    name = state["name"]
     if drafted:
-        name += f' · {_ui("После применения")}'
-    editor = f'<a href="{url}" data-scenario-editor aria-haspopup="dialog">{_ui("Открыть настройки профиля")}</a>'
-    if not (model.get("dns") or {}).get("enable"):
-        note = _ui("DNS профиля отключён. Используются общие DNS-серверы.")
-        return f'<p class="hint">{name} · {note} {editor}</p>'
-    return (
-        f'<section class="panel dns-profile-panel"><div class="dns-table-toolbar">'
-        f'<h2>{_ui("DNS-серверы")}</h2>{editor}</div><p>{name}</p>'
-        f'<p class="hint">{_ui("Используются реальные IP-адреса. FakeIP отключён для этого профиля.")} '
-        f'{_ui("При совпадении используется список политики, иначе — DNS по умолчанию. Серверы выбранного списка опрашиваются параллельно.")}</p>'
-        + _profile_dns_table(node, model) + '</section>'
-    )
+        name += " · " + _ui("После применения")
+    href = editor_url(node["proxy"]["name"], return_tab="dns")
+    labels = {item["id"]: target_label(item["id"], item["label"]) for item in state["targets"]}
+    labels["DIRECT"] = _ui("Напрямую (DIRECT)")
+
+    def label(group):
+        if all(address.startswith("rcode://") for address in group["addresses"]):
+            return "REJECT"
+        inherited = group["route"] == "INHERIT"
+        target = state["fallback"] if inherited else group["route"]
+        result = labels.get(target, target.removeprefix("outbound:"))
+        if all(address == "system" for address in group["addresses"]) and target not in ("DIRECT", "REJECT"):
+            result = "REJECT" if inherited else result + " · REJECT"
+        return _ui("По умолчанию") + " · " + result if inherited else result
+
+    return [dict(group, scenario_name=name, scenario_href=href, display_route=label(group))
+            for group in state["dns_groups"]]
 
 
 def render(*, wizard=False):
     from configuration_draft import applied
-    from dns_table_ui import render_settings
+    from dns_table_ui import render_settings, settings_groups
     from local_dns_zones import render as render_local_zones
     from provider_priority import active_profile
     from quick_scenarios import profile
     from routing_panel import read_settings as routing_settings
-    from scenario_panel import editor_link
-    from vpn_profile_runtime import profile_model
+    from scenario_panel import scenario_name
 
     routing = routing_settings()
     scenario = routing.get("quick_scenario") or "custom"
     node = None if wizard else active_profile(routing)
-    model = (profile_model(node) or {}) if node else {}
-    profile_dns = bool((model.get("dns") or {}).get("enable"))
-    override_note = ""
+    groups = []
     if node:
         with applied():
             drafted = routing.get("main_proxy") != routing_settings().get("main_proxy")
-        override_note = _profile_dns_panel(node, model, drafted=drafted)
-    if not wizard and not node and profile(routing).get("dns"):
-        override_note = (_ui('<p class="hint">Используются DNS выбранного сценария. ')
-                         + editor_link(scenario, _ui("Открыть настройки сценария")) + '</p>')
+        groups = _profile_dns_groups(node, drafted=drafted)
+    elif not wizard and (override := profile(routing).get("dns")):
+        name = scenario_name(routing, scenario)
+        href = "/?" + urlencode({"tab": "scenarios", "edit": scenario})
+        groups = [dict(group, scenario_name=name, scenario_href=href) for group in settings_groups(override)]
+
     values = read_settings(shared=True)
-    try: choices = route_choices()
-    except Exception: choices = ['DIRECT', 'LOADBALANCE']
-    shared = render_settings(values, choices, wizard=wizard, shared=profile_dns)
-    if profile_dns:
-        shared = ('<section class="panel"><details class="panel-spoiler"><summary>'
-                  + _ui("Общие DNS-серверы") + '</summary>' + shared + '</details></section>')
+    try:
+        choices = route_choices()
+    except Exception:
+        choices = ["DIRECT", "LOADBALANCE"]
+    shared = render_settings(values, choices, wizard=wizard, shared=bool(groups), scene_groups=groups)
     probe_scope = _ui(
-        "Проверяются DNS контейнера, DNS RouterOS и DNS из общих настроек." if profile_dns else
+        "Проверяются DNS контейнера, DNS RouterOS и DNS из общих настроек." if node else
         "Проверяются DNS контейнера, DNS RouterOS и каждый DNS из таблицы по заданному маршруту, включая отключённые строки."
     )
-    return (override_note + shared + render_local_zones() +
+    return (shared + render_local_zones() +
         _ui('<div class="panel"><details class="panel-spoiler"><summary>Проверка DNS</summary><form id="dns-probe-form"><input name="domain" aria-label="Домен для проверки DNS" placeholder="Домен, например example.com" required maxlength="253"><button type="submit">Проверить</button><p class="hint">') + probe_scope + _ui(' DNS контейнера и RouterOS учитывают свой кеш. Время включает соединение и получение ответа.</p></form><div id="dns-probe-result" role="status"></div></details></div><style>body .unified-main .dns-settings-form{display:grid;grid-template-columns:minmax(0,560px);gap:16px;justify-content:start}body .unified-main .dns-settings-form>p{grid-column:1/-1}body .unified-main .dns-settings-form>label{display:block;margin:0;width:100%}body .unified-main .dns-settings-form textarea{width:100%;box-sizing:border-box;resize:vertical;min-height:70px;margin:6px 0}body .unified-main .dns-routed-field>label:first-child{display:block;margin:0}body .unified-main .dns-routed-toggle{display:flex;align-items:center;gap:8px;margin:4px 0 8px}body .unified-main .dns-routed-toggle input{width:18px;height:18px;margin:0}body .unified-main #dns-probe-form textarea{min-height:70px;margin:6px 0}body .unified-main .dns-settings-form small{display:block;color:var(--ui-muted);font-weight:400}body .unified-main .dns-settings-form>button{justify-self:start}body .unified-main #dns-probe-form{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;margin-top:16px;align-items:center}body .unified-main #dns-probe-form>textarea,body .unified-main #dns-probe-form>p{grid-column:1/-1}body .unified-main #dns-probe-form>input,body .unified-main #dns-probe-form>select,body .unified-main #dns-probe-form>button{height:40px;box-sizing:border-box;margin:0;min-width:0}body .unified-main #dns-probe-form>button{white-space:nowrap}body .unified-main #dns-probe-result{overflow:auto}body .unified-main #dns-probe-result a,body .unified-main #dns-probe-result a:visited{color:#b8d5ff}@media(max-width:650px){body .unified-main .dns-settings-form{grid-template-columns:minmax(0,1fr);width:100%}}</style><script>(()=>{const form=document.getElementById("dns-probe-form"),out=document.getElementById("dns-probe-result");form.addEventListener("submit",async event=>{event.preventDefault();const button=form.querySelector(":scope > button");if(button.disabled)return;button.disabled=true;out.textContent="Проверяем DNS…";try{const response=await fetch("/api/dns/probe?"+new URLSearchParams(new FormData(form)),{cache:"no-store"});const data=await response.json();if(!response.ok)throw new Error(data.message||"Ошибка проверки DNS");out.replaceChildren();const table=document.createElement("table"),head=table.createTHead().insertRow();for(const title of ["DNS","Путь","Время, мс","Ответ","Записи / TTL, сек."]){const th=document.createElement("th");th.textContent=title;head.append(th);}const body=table.createTBody();for(const item of data.results){const row=body.insertRow();let col=0;for(const value of [item.server,item.via,item.ms,item.error||item.status,(item.records||[]).map(r=>r.type+" "+r.value+" / "+r.ttl).join("\\n")||"—"]){const td=row.insertCell();if(col===1&&item.via_url){const link=document.createElement("a");link.href=item.via_url;if(form.closest("#quick-dns")){link.target="_blank";link.rel="noopener";}link.textContent=value;td.append(link);}else td.textContent=value;col++;td.style.whiteSpace="pre-wrap";}}out.append(table);}catch(error){out.textContent=error.message;}finally{button.disabled=false;}});})();</script>')
     )

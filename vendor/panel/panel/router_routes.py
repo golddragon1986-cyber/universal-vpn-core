@@ -451,7 +451,7 @@ def migrate_telegram():
         sync_container(router.routes())
 
 
-def profile_match_routes(routing):
+def profile_match_routes(routing, *, editor_links=False):
     """Provide the selected profile's routing rules and their GeoIP source."""
     from configuration_draft import applied
     from provider_priority import active_profile, selected_subscription
@@ -470,10 +470,25 @@ def profile_match_routes(routing):
     with applied():
         is_applied = active_profile(read_settings(), db) is node
     subscription = db.get('subscriptions', {}).get(node.get('subscription'), {})
+    subscription_name = subscription.get('name') or ''
     model, _ = policies(node)
+    rows = route_rows(node, subscription_name=subscription_name, applied=is_applied)
+    if editor_links:
+        from vpn_provider_scenario import _targets, editor_state
+
+        state = editor_state(node, subscription_name=subscription_name)
+        targets = {**_targets(model), 'DIRECT': 'TRANSIT'}
+        editor_indices = {}
+        for index, rule in enumerate(state['rules']):
+            if rule['enabled']:
+                target = targets.get(rule['target'], rule['target'])
+                editor_indices.setdefault((rule['match'], target), index)
+        for row in rows:
+            index = editor_indices.get((row['match'], row['target']))
+            if index is not None:
+                row.update(editor_index=index, editor_revision=state['revision'])
     return {'channel': node['proxy']['name'], 'name': scenario_name(node), 'applied': is_applied,
-            'geo_sources': model.get('geo_sources'),
-            'rows': route_rows(node, subscription_name=subscription.get('name') or '', applied=is_applied)}
+            'geo_sources': model.get('geo_sources'), 'rows': rows}
 
 
 def render(params=None):

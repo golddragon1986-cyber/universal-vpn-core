@@ -55,29 +55,28 @@ def _asset_rows(assets):
     return "".join(rows)
 
 
-def _rule_row(position, match, route, *, count="—", enabled=True, fallback=False):
-    status = text("Включено" if enabled else "Отключено")
-    state = "state-on" if enabled else "state-off"
+def _rule_row(position, match, scenario, route, *, count="—", enabled=True, fallback=False):
+    from service_routes_panel import readonly_rule_state
+
     group = ' class="profile-rule-fallback"' if fallback else ''
     return (f'<tr{group}><td><div class="rule-order"><span>{position}</span></div></td><td>{match}</td>'
-            f'<td>{count}</td><td>{escape(route)}</td><td>—</td>'
-            f'<td><span class="state-toggle {state}">{status}</span></td><td></td></tr>')
+            f'<td>{scenario}</td><td>{count}</td><td>{escape(route)}</td><td>—</td><td>—</td>'
+            f'<td>{readonly_rule_state(enabled)}</td></tr>')
 
 
 def primary_rules_table(channel, state, *, native_count, searching=False, applied=True, active_name=None, leaving=False):
     from service_routes_panel import service_rule_count
 
     url = escape(editor_url(channel, return_tab="services"), quote=True)
-    link = (f'<a class="action-button" href="{url}" data-scenario-editor aria-haspopup="dialog">'
-            f'{text("Открыть настройки профиля")}</a>')
     name = escape(state["name"])
+    link = (f'<a class="rule-name-link" href="{url}" title="{name}" data-scenario-editor'
+            f' aria-haspopup="dialog">{name}</a>')
     if leaving:
         title = text("Действующий сценарий до применения черновика")
-        status = f'<p class="profile-rule-leaving"><strong>{title}</strong> · {name} {link}</p>'
-        return status, '', '', 0
+        status = f'<p class="profile-rule-leaving"><strong>{title}</strong> · {link}</p>'
+        return status, ''
 
-    description = text("Правила выбранного профиля действуют после правил клиентов. Общие правила проверяются после правил профиля.")
-    status = f'<p class="hint">{description}</p>'
+    status = ""
     if not applied:
         status += f'<p class="hint">{text("Правила профиля из черновика вступят в силу после применения.")}</p>'
     if active_name:
@@ -85,31 +84,31 @@ def primary_rules_table(channel, state, *, native_count, searching=False, applie
 
     rules = state["rules"]
     if searching:
-        return status, '', '', len(rules)
+        return status, ''
 
     targets = {row["id"]: target_label(row["id"], row["label"]) for row in state["targets"]}
     targets["DIRECT"] = "DIRECT (TRANSIT)"
-    title = text("Правила профиля подписки")
-    rows = [f'<tr class="rule-section"><th colspan="7" scope="rowgroup"><div><span>{title} · {name}</span>'
-            f'{link}</div></th></tr>']
+    rows = []
     for position, rule in enumerate(rules, 1):
         rule_name = rule.get("name")
         rule_name = (rule_name.strip() if isinstance(rule_name, str) else "") or f'{text("Правило")} {position}'
         rule_url = escape(editor_url(channel, return_tab="services", rule_index=position - 1,
                                      revision=state.get("revision")), quote=True)
-        name_link = (f'<a class="rule-name-link" href="{rule_url}" data-scenario-editor aria-haspopup="dialog">'
-                     f'{escape(rule_name)}</a>')
+        rule_name = escape(rule_name)
+        name_link = (f'<a class="rule-name-link" href="{rule_url}" title="{rule_name}"'
+                     f' data-scenario-editor aria-haspopup="dialog">{rule_name}</a>')
         route = targets.get(rule["target"], rule["target"])
         count = service_rule_count(rule) if rule.get("conditions") else "—"
-        rows.append(_rule_row(position, name_link, route, count=count, enabled=rule["enabled"]))
+        rows.append(_rule_row(native_count + position, name_link, link, route, count=count, enabled=rule["enabled"]))
     fallback = state["fallback"]
-    match = '<strong>' + text("Маршрут профиля, если правила не совпали") + '</strong>'
-    last_row = _rule_row(len(rules) + native_count + 1, match, targets.get(fallback, fallback), fallback=True)
-    return status, '<tbody>' + ''.join(rows) + '</tbody>', '<tbody>' + last_row + '</tbody>', len(rules)
+    title = escape(text("Маршрут профиля, если правила не совпали"))
+    match = f'<strong class="rule-title" title="{title}">{title}</strong>'
+    rows.append(_rule_row(len(rules) + native_count + 1, match, link, targets.get(fallback, fallback), fallback=True))
+    return status, '<tbody>' + ''.join(rows) + '</tbody>'
 
 
 def render(channel, state, *, return_to_scenarios=False, return_tab=None):
-    from dns_table_ui import servers_table, table_styles
+    from dns_table_ui import group_dialog, group_editor_script, groups_table, table_styles
     from scenario_panel import render_rules_table
 
     title = text("Сценарий профиля подписки")
@@ -143,14 +142,17 @@ def render(channel, state, *, return_to_scenarios=False, return_tab=None):
                 + _route_options(targets, state["fallback"]) + '</select>')
     add_rule = f'<button type="button" data-provider-add-rule aria-haspopup="dialog">{text("Создать правило")}</button>'
     rules = render_rules_table([], fallback, len(state["rules"]) + 1, add_rule, body_id="provider-rule-rows")
+    checked_ipv6 = ' checked' if state["ipv6"] else ''
+    checked_fakeip = ' checked' if state.get("fake_ip") else ''
     dns = (
-        text('<section class="panel"><div class="scenario-toolbar"><h2>DNS-серверы</h2><div class="scenario-actions">'
-             '<label><input type="checkbox" name="ipv6"')
-        + (' checked' if state["ipv6"] else '')
-        + text('> IPv6</label></div></div><p class="hint">Пустое условие использует DNS-сервер по умолчанию.</p>')
-        + servers_table(body_id="provider-dns-rows")
-        + text('<button type="button" data-provider-add-dns>Добавить DNS</button></section>')
-        + table_styles()
+        '<section class="panel" data-provider-dns-groups><div class="dns-table-toolbar">'
+        f'<h2>{text("DNS-группы")}</h2><div class="scenario-actions">'
+        f'<label class="dns-fake-toggle"><input type="checkbox" name="ipv6"{checked_ipv6}> IPv6</label>'
+        f'<label class="dns-fake-toggle"><input type="checkbox" name="fake_ip"{checked_fakeip}> FakeIP</label>'
+        '</div></div>'
+        + groups_table(body_id="provider-dns-rows")
+        + text('<div class="dns-actions"><button type="button" data-dns-group-add aria-haspopup="dialog">'
+               'Добавить DNS-группу</button></div></section>')
     )
     if state["geodata"]:
         geo_contents = (text('<table class="provider-geodata-table"><thead><tr><th>Источник</th><th>Размер</th>'
@@ -177,5 +179,6 @@ def render(channel, state, *, return_to_scenarios=False, return_tab=None):
     return (
         head + f'<form id="provider-scenario-form" method="post" action="/api/actions/queue" data-provider-channel="{escape(channel, quote=True)}">'
         + heading + geodata + rules + dns + '</form>' + rule_dialog
+        + group_dialog("provider-dns-group-dialog") + table_styles() + group_editor_script()
         + f'<script type="application/json" id="provider-scenario-data">{payload}</script><script>{script}</script></body></html>'
     )

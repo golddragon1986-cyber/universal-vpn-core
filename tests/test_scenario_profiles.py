@@ -481,7 +481,7 @@ class ScenarioProfilesTests(unittest.TestCase):
         template = (PACKAGE / "default-config.yaml").read_text(encoding="utf-8")
         runtime = quick_scenarios.compose(template, settings)
         self.assertIn("  - MATCH,SELECTOR\n  # END QUICK SCENARIO", runtime)
-        self.assertIn("    - MATCH,fake-ip\n", runtime)
+        self.assertNotIn("    - MATCH,fake-ip\n", runtime)
         pending = quick_scenarios.pending_exception_rules("scenario-1", [], {}, settings)
         self.assertTrue(all(row["id"].startswith("preset:scenario-1:") for row in pending))
 
@@ -511,6 +511,24 @@ class ScenarioProfilesTests(unittest.TestCase):
             self.assertIn('aria-pressed="false">Отключено', page)
         finally:
             LANGUAGE.reset(token)
+
+    def test_toggle_requires_scope_for_scenario_rules(self):
+        settings = {"quick_scenario": "scenario-1", "main_proxy": "DIRECT",
+                    "scenario_profiles": {"scenario-1": {"base": "custom"}}}
+        owned = {"id": "owned", "name": "Office rule", "quick_scenario": "scenario-1", "enabled": True}
+        shared = {"id": "shared", "name": "Shared rule", "enabled": True}
+        action = {"action": ["service_toggle"], "service_id": ["owned"]}
+        with patch.object(routing_panel, "read_settings", return_value=settings), \
+                patch.object(service_routes_panel, "read_services", return_value=[owned, shared]), \
+                patch.object(service_routes_panel, "apply_services") as apply:
+            with self.assertRaisesRegex(ValueError, "в редакторе сценария"):
+                service_routes_panel.handle_action(action)
+            apply.assert_not_called()
+            service_routes_panel.handle_action({**action, "owner_scenario": ["scenario-1"]})
+            service_routes_panel.handle_action({**action, "service_id": ["shared"]})
+        self.assertEqual(apply.call_count, 2)
+        self.assertFalse(owned["enabled"])
+        self.assertFalse(shared["enabled"])
 
     def test_edit_move_delete_virtual_rules_in_inactive_whitelist(self):
         settings = {"quick_scenario": "outside-ru", "main_proxy": "LOADBALANCE"}

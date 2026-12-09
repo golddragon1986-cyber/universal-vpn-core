@@ -187,8 +187,8 @@ def save(action, data):
     profiles = settings.setdefault("scenario_profiles", {})
     values = profiles.setdefault(key, {})
     if action == "scenario_dns_save":
-        from dns_panel import parse_settings
-        values["dns"] = parse_settings(data)
+        from dns_panel import parse_settings, persistable
+        values["dns"] = persistable(parse_settings(data))
     elif action == "scenario_dns_reset":
         values.pop("dns", None)
     else:
@@ -785,15 +785,16 @@ def render_editor(key, settings, items, sources, label, *, part_of_failover=Fals
     dns = values.get("dns")
     reset = ('<form method="post">' + field("action", "scenario_dns_reset") + field("scenario", key)
              + f'<button type="submit">{text("Использовать общие DNS")}</button></form>') if dns else ""
-    inherited_dns = read_dns(shared=True)
-    if not dns and kind in VPN_EXCEPTIONS:
-        inherited_dns = {**inherited_dns, "fake_ip": True}
+    inherited_dns = {**read_dns(shared=True), "fake_ip": False}
     if not dns and kind == "whitelist":
+        inherited_dns.pop("groups", None)
         inherited_dns["servers"] = [
             {"id": "whitelist-" + host, "name": label, "address": f"https://{host}/dns-query", "route": "SELECTOR", "enabled": True}
             for host, label in (("1.1.1.1", "Cloudflare"), ("8.8.8.8", "Google"))
         ]
-    return (settings_form + geodata + rules + render_settings(dns or inherited_dns, route_choices(), scenario=key)
+    name = text("Новый сценарий") if key == "new" else scenario_name(settings, key)
+    return (settings_form + geodata + rules + render_settings(dns or inherited_dns, route_choices(), scenario=key,
+                                                               scenario_name=name)
             + reset + render_tasks(key))
 
 

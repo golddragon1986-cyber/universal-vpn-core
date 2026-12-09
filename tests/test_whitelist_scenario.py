@@ -167,5 +167,5 @@ class WhitelistScenarioTests(unittest.TestCase):
         self.assertEqual(dns.list_values(config, "proxy-server-nameserver"), snapshot["servers"])
         self.assertEqual(dns.list_values(config, "direct-nameserver"), snapshot["servers"])
         self.assertTrue(all(server.endswith("#SELECTOR") for server in dns.list_values(config, "nameserver")))
-        self.assertIn("    - MATCH,fake-ip\n", config)
+        self.assertNotIn("    - MATCH,fake-ip\n", config)
         self.assertIn("  - MATCH,SELECTOR\n  # END QUICK SCENARIO", config)

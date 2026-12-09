@@ -29,7 +29,8 @@ class RoutePageTests(unittest.TestCase):
                  'target_label': 'Provider pool', 'fallback': False},
                 {'position': 2, 'conditions': {'kind': 'IP-CIDR', 'value': '198.51.100.0/24', 'no_resolve': True},
                  'target_label': 'TRANSIT', 'fallback': False},
-                {'position': 3, 'conditions': private, 'target_label': 'TRANSIT', 'fallback': False},
+                {'position': 3, 'conditions': private, 'target_label': 'TRANSIT', 'fallback': False,
+                 'editor_index': 4, 'editor_revision': 'profile-rev'},
                 {'position': 4, 'conditions': private, 'target_label': 'TRANSIT', 'fallback': False},
                 {'position': 5, 'conditions': None, 'target_label': 'Provider pool', 'fallback': True},
             ],
@@ -66,14 +67,15 @@ class RoutePageTests(unittest.TestCase):
         self.assertIn(text('Маршруты профиля из черновика вступят в силу после применения.'), page)
         self.assertNotIn('name="route_id"', page)
         first_rows = page.split('<tbody>', 1)[1].split('</tbody>', 1)[0]
-        self.assertEqual(displayed_networks(first_rows), ['198.51.100.0/24', '10.0.0.0/8', '172.16.0.0/12'])
+        self.assertEqual(displayed_networks(first_rows), ['203.0.113.8/32', '198.51.100.0/24', '10.0.0.0/8'])
         self.assertNotIn('youtube', first_rows)
         self.assertIn('GeoIP · private', first_rows)
-        self.assertNotIn(text('Маршрут по умолчанию'), first_rows)
-        self.assertIn(text('Маршрут по умолчанию'), page.split('<tfoot>', 1)[1])
+        self.assertIn('return_tab=routes&amp;profile_rule=4&amp;profile_revision=profile-rev', first_rows)
+        self.assertNotIn('0.0.0.0/0', first_rows)
         later_rows = next_page.split('<tbody>', 1)[1].split('</tbody>', 1)[0]
-        self.assertIn('Regular', later_rows)
-        self.assertNotIn('GeoIP', later_rows)
+        self.assertEqual(displayed_networks(later_rows), ['172.16.0.0/12', '0.0.0.0/0'])
+        self.assertNotIn('Regular', later_rows)
+        self.assertNotIn('<tfoot>', page)
         self.assertNotIn('Old scenario route', later_rows)
         filtered = selected.split('<tbody>', 1)[1].split('</tbody>', 1)[0]
         self.assertIn('198.51.100.0/24', filtered)

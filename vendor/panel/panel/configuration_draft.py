@@ -399,20 +399,28 @@ def stage(raw, execute, *, scenario=False):
             message = 'Маршруты сохранены в черновик'
         elif action == 'dns_save':
             # Keep unfinished table rows too; full validation belongs to Apply.
-            rows = json.loads(data.get('servers', ['[]'])[0])
-            if not isinstance(rows, list) or len(rows) > 32: raise ValueError('Допустимо до 32 DNS-серверов')
-            for row in rows:
-                if (not isinstance(row,dict) or not all(isinstance(row.get(key),str) for key in ('id','name','address','route'))
-                        or type(row.get('enabled')) is not bool or any(len(row[key])>2048 for key in ('id','name','address','route'))):
-                    raise ValueError('Некорректная строка DNS')
-                zones = row.get('zones', [])
-                if (not isinstance(zones, list) or len(zones) > 64
-                        or any(not isinstance(zone, str) or len(zone) > 253 for zone in zones)):
-                    raise ValueError('Укажите доменные имена DNS-зон.')
+            fake_ip = data.get('fake_ip', ['0'])[-1] == '1'
+            if 'groups' in data:
+                from dns_groups import draft_groups
+
+                groups = draft_groups(json.loads(data['groups'][0]))
+                dns = {'version': 3, 'fake_ip': fake_ip, 'groups': groups}
+            else:
+                rows = json.loads(data.get('servers', ['[]'])[0])
+                if not isinstance(rows, list) or len(rows) > 32: raise ValueError('Допустимо до 32 DNS-серверов')
+                for row in rows:
+                    if (not isinstance(row,dict) or not all(isinstance(row.get(key),str) for key in ('id','name','address','route'))
+                            or type(row.get('enabled')) is not bool or any(len(row[key])>2048 for key in ('id','name','address','route'))):
+                        raise ValueError('Некорректная строка DNS')
+                    zones = row.get('zones', [])
+                    if (not isinstance(zones, list) or len(zones) > 64
+                            or any(not isinstance(zone, str) or len(zone) > 253 for zone in zones)):
+                        raise ValueError('Укажите доменные имена DNS-зон.')
+                dns = {'version': 2, 'fake_ip': fake_ip, 'servers': rows}
             manifest['writing'] = True
             token = VIEW.set(manifest)
             try:
-                capture_write(ROOT/'rules/dns-settings.json', json.dumps({'version':2, 'fake_ip':data.get('fake_ip',['0'])[-1]=='1', 'servers':rows},ensure_ascii=False).encode())
+                capture_write(ROOT/'rules/dns-settings.json', json.dumps(dns, ensure_ascii=False).encode())
             finally: VIEW.reset(token)
             message = 'DNS сохранены в черновик'
         elif action.startswith('route_'):
@@ -493,9 +501,11 @@ def apply(report=lambda _: None, after_commit=None, job_id=None, revision=None, 
                                           lease_actions=manifest['clients'].get('lease_actions',[]))
         normalized_dns = None
         if 'dns-settings.json' in manifest['files']:
-            from dns_panel import parse_settings
+            from dns_panel import parse_settings, persistable
             dns = json.loads((directory()/manifest['files']['dns-settings.json'].get('file','dns-settings.json')).read_bytes())
-            normalized_dns = parse_settings({'servers':[json.dumps(dns['servers'])], 'fake_ip':['1' if dns['fake_ip'] else '0']})
+            field = 'groups' if dns.get('version') == 3 else 'servers'
+            normalized_dns = persistable(parse_settings(
+                {field: [json.dumps(dns[field])], 'fake_ip': ['1' if dns['fake_ip'] else '0']}))
         if job_id is not None:
             manifest['applying_job'] = job_id
             if discard_on_failure:

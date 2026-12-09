@@ -107,31 +107,62 @@ class ProviderScenarioUiTests(unittest.TestCase):
         self.assertIn('profile_scenario=auto%22channel', page)
         self.assertIn('return_tab=services', page)
         self.assertIn('profile_rule=1&amp;profile_revision=current', page)
-        self.assertIn('>Правило 2</a></td><td>—</td><td>DIRECT (TRANSIT)</td>', page)
-        self.assertIn('>Imported &lt;rule&gt;</a></td><td>1</td>', page)
+        self.assertRegex(page, r'>Правило 2</a></td><td><a [^>]+>Subscription &lt;auto&gt;</a></td>'
+                               r'<td>—</td><td>DIRECT \(TRANSIT\)</td><td>—</td><td>—</td>'
+                               r'<td><span class="state-toggle state-off">Отключено</span></td>')
+        self.assertRegex(page, r'>Imported &lt;rule&gt;</a></td><td><a [^>]+>Subscription &lt;auto&gt;</a></td><td>1</td>')
         self.assertIn('state-toggle state-off">Отключено', page)
-        self.assertIn('Общие правила</th>', page)
+        self.assertNotIn('Открыть настройки профиля', page)
         self.assertNotIn('id="provider-scenario-form"', page)
         table = page.split('<table class="configured-services">', 1)[1].split('</table>', 1)[0]
+        self.assertIn('<th>Правило</th><th>Сценарий</th>', table)
+        self.assertIn('<th>Действия</th><th>Состояние</th>', table)
+        self.assertNotIn('rule-section', table)
         self.assertEqual(re.findall(r'<div class="rule-order"><span>(\d+)</span>', table), ['1', '2', '3', '4', '5'])
         self.assertLess(table.index('Imported &lt;rule&gt;'), table.index('Правило 2'))
-        self.assertLess(table.index('Правило 2'), table.index('Native rule'))
+        self.assertLess(table.index('Native rule'), table.index('Imported &lt;rule&gt;'))
+        self.assertLess(table.index('Native after'), table.index('Imported &lt;rule&gt;'))
         self.assertNotIn('github', table)
         self.assertNotIn('NEW-KIND', table)
         self.assertNotIn('42424', table)
         self.assertLess(table.index('Native after'), table.index('Маршрут профиля, если правила не совпали'))
-        self.assertIn('id="configured-native-rules" data-order-offset="2"', table)
+        self.assertIn('id="configured-native-rules"', table)
         self.assertIn('name="order_before" value="[&quot;ordinary&quot;, &quot;second&quot;]"', page)
         self.assertIn('getElementById("configured-native-rules")', page)
         self.assertIn('Действующий сценарий до применения черновика', leaving)
         self.assertIn('Правила сценария из черновика', leaving)
-        self.assertIn('id="configured-native-rules" data-order-offset="0"', leaving)
+        self.assertIn('id="configured-native-rules"', leaving)
         self.assertNotIn('class="profile-rule-fallback"', leaving)
         found_table = found.split('<table class="configured-services">', 1)[1].split('</table>', 1)[0]
         self.assertIn('Найти в общих правилах', found)
-        self.assertEqual(re.findall(r'<div class="rule-order"><span>(\d+)</span>', found_table), ['3'])
+        self.assertEqual(re.findall(r'<div class="rule-order"><span>(\d+)</span>', found_table), ['1'])
         self.assertNotIn("github", found_table)
         self.assertNotIn('class="profile-rule-fallback"', found_table)
+
+    def test_ordinary_scenario_rows_are_read_only_after_shared_rules(self):
+        settings = {"main_proxy": "DIRECT", "quick_scenario": "scenario-1", "services_enabled": True,
+                    "scenario_profiles": {"scenario-1": {"name": "Office", "base": "custom"}}}
+        shared = {"id": "shared", "name": "Shared rule", "target": "DIRECT", "domains": ["shared.test"]}
+        owned = {"id": "owned", "name": "Office rule", "quick_scenario": "scenario-1", "target": "DIRECT",
+                 "domains": ["office.test"], "enabled": False}
+        token = ui_i18n.LANGUAGE.set("ru")
+        try:
+            with patch("routing_panel.read_settings", return_value=settings), \
+                    patch.object(service_routes_panel, "read_services", return_value=[owned, shared]), \
+                    patch("vpn_balancers.route_labels", return_value={}):
+                page = service_routes_panel.render_services({}, ["DIRECT"])
+        finally:
+            ui_i18n.LANGUAGE.reset(token)
+
+        table = page.split('<table class="configured-services">', 1)[1].split('</table>', 1)[0]
+        self.assertLess(table.index('data-rule-id="shared"'), table.index('data-rule-id="owned"'))
+        shared_row, owned_row = table.split('data-rule-id="shared"', 1)[1].split('data-rule-id="owned"', 1)
+        self.assertLess(shared_row.index('value="service_delete"'), shared_row.index('value="service_toggle"'))
+        self.assertIn('tab=scenarios&amp;edit=scenario-1&amp;service_id=owned', owned_row)
+        self.assertIn('tab=scenarios&amp;edit=scenario-1"', owned_row)
+        self.assertIn('>Office</a>', owned_row)
+        self.assertIn('<td>—</td><td><span class="state-toggle state-off">Отключено</span></td>', owned_row)
+        self.assertNotIn('<form', owned_row)
 
     def test_profile_editor_preserves_rules_or_dns_as_return_tab(self):
         for tab in ("services", "dns"):

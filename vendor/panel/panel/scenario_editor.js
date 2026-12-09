@@ -148,9 +148,9 @@
             source.close();
             return;
         }
-        const providerRule = contents?.querySelector("#provider-rule-dialog[open]");
-        if (providerRule) {
-            providerRule.close();
+        const editor = contents?.querySelector("#provider-rule-dialog[open], .dns-group-editor[open]");
+        if (editor) {
+            editor.close();
             return;
         }
         const rule = contents?.querySelector("#service-editor[open]");
