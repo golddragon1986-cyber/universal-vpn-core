@@ -292,6 +292,7 @@ document.addEventListener("DOMContentLoaded",()=>{
  }catch(e){}
 });
 function reloadView(){if(reloading)return;reloading=true;try{sessionStorage.removeItem("mihomo-actions-pending");saveSubscriptionView();}catch(e){}location.reload();}
+window.reloadPanelView=reloadView;
 refresh.addEventListener("click",reloadView);
 for(const kind of ["input","change"])document.addEventListener(kind,e=>{const f=e.target.form;if(f)f.dataset.queueDirty="1";});
 function queued(){wasPending=true;box.hidden=false;title.textContent="Действие добавлено в очередь";queueCount.hidden=false;queueCount.textContent="…";try{sessionStorage.setItem("mihomo-actions-pending","1");}catch(e){}}

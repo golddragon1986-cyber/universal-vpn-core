@@ -726,9 +726,10 @@ if (document.querySelector(".unified-topbar .unified-health-group")) {
                       else '<div class="ui-table-scroll">' + match[0] + '</div>', page, flags=re.S | re.I)
     page = re.sub(r"<body\b([^>]*)>", lambda match: '<body' + match.group(1) + ' data-page="' + html.escape(active_tab, quote=True) + '">', page, count=1, flags=re.I)
     common_css = (ASSETS / "control_shared.css").read_text(encoding="utf-8")
-    if sidebar or scenario_embedded:
+    scenario_host = sidebar or active_tab == "quick-setup"
+    if scenario_host or scenario_embedded:
         page = page.replace('</body>', '<style>' + (ASSETS / "panel_layout.css").read_text(encoding="utf-8") + '</style></body>', 1)
-        if sidebar:
+        if scenario_host:
             title = html.escape(_ui("Редактор сценария"), quote=True)
             page = page.replace("</body>", (
                 f'<dialog id="scenario-editor" aria-label="{title}"><iframe title="{title}"></iframe></dialog></body>'

@@ -17,6 +17,19 @@ from ui_i18n import text
 
 
 class QuickSetupVpnTests(unittest.TestCase):
+    def test_quick_setup_hosts_the_shared_scenario_dialog_without_sidebar(self):
+        from manage_ru_blocked import decorate_page
+
+        page = decorate_page(
+            '<html><head></head><body><section id="quick-vpn"></section></body></html>', "quick-setup",
+        )
+
+        self.assertIn('<body data-page="quick-setup">', page)
+        self.assertIn('<dialog id="scenario-editor"', page)
+        self.assertIn('window.reloadPanelView=reloadView;', page)
+        self.assertIn('else if (tab === "quick-setup") window.reloadPanelView();', page)
+        self.assertNotIn('<div class="panel-shell">', page)
+
     def test_explicit_speed_checks_pin_only_the_tested_profile_until_the_listener_closes(self):
         profile_route = "CHANNEL-Plan-VPN"
         db = {"nodes": [{"proxy": {"name": "Plan VPN"}, "provider_profile": {"rules": []}}]}

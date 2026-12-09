@@ -183,6 +183,7 @@
         if (saved) {
             const tab = url.searchParams.get("tab");
             if (tab === "routes") window.refreshRouteResults().catch(() => location.reload());
+            else if (tab === "quick-setup") window.reloadPanelView();
             else if (["dns", "geodata", "scenarios", "services", "vpn"].includes(tab)) location.reload();
         }
         saved = false;
