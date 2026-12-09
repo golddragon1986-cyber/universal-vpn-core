@@ -117,68 +117,87 @@ def route_pagination(page, *, has_next, total=None, **params):
     return '<p>' + ' · '.join(links) + '</p>'
 
 
-def container_networks(items, exported, query, errors):
-    """Stream distinct IPv4 network matches in rule order."""
+DESTINATION_NETWORK = {"IP-CIDR", "GEOIP"}
+
+
+def network_conditions(tree):
+    """Find explicit IPv4 destinations and keep any restrictions attached to them."""
+    kind = tree["kind"]
+    if kind in DESTINATION_NETWORK:
+        yield tree, None
+    elif kind == "OR":
+        for child in tree["children"]:
+            yield from network_conditions(child)
+    elif kind == "AND":
+        # A required destination bounds the entire conjunction; display its other
+        # conditions alongside the prefix instead of treating it as unconditional.
+        for child in tree["children"]:
+            if child["kind"] in DESTINATION_NETWORK:
+                yield child, tree
+                break
+
+
+def destination_networks(item, geo_sources):
+    from vpn_profile_runtime import cached_geoip_networks
+
+    tree = item.get("conditions")
+    if not tree:
+        for value in service_networks(item):
+            yield value, None
+        return
+    for leaf, restriction in network_conditions(tree):
+        if leaf["kind"] == "GEOIP":
+            for value in cached_geoip_networks(leaf["value"], geo_sources=geo_sources):
+                yield value, restriction
+        else:
+            yield leaf["value"], restriction
+
+
+def container_networks(items, exported, query, errors, profile):
+    """Stream destination rows in rule order, including GeoIP prefixes on demand."""
+    from service_rule_conditions import expression
+
     search = route_query(query)
+    if search is not None and search.version != 4:
+        return
     seen = set()
-    for item in items:
-        name_matches = query in item['name'].lower()
+    for row, from_profile in items:
+        name = profile_rule_name(row) if from_profile else row["name"]
+        target = row["target_label"] if from_profile else route_label(row.get("target") or "SELECTOR")
+        labels = (name, target, profile["name"]) if from_profile else (name, target)
+        name_matches = any(query in label.casefold() for label in labels)
+        sources = profile.get("geo_sources") if from_profile else None
         try:
-            for value in service_networks(item):
+            for value, restriction in destination_networks(row, sources):
                 net = ipaddress.ip_network(value, strict=False)
-                if net.version != 4 or net in seen or str(net) in exported:
+                if net.version != 4 or (not from_profile and not restriction and str(net) in exported):
                     continue
-                if search is not None and (search.version != 4 or not net.overlaps(search)):
+                if search is not None and not net.overlaps(search):
                     continue
                 if search is None and not name_matches and query not in str(net):
                     continue
-                seen.add(net)
-                yield net, item
+                key = (net, expression(restriction, limit=None) if restriction else None)
+                if key in seen:
+                    continue
+                seen.add(key)
+                yield net, restriction, name, target, row, from_profile
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
             errors.append(str(exc))
 
 
-def has_network_condition(item):
-    from service_rule_conditions import NETWORK_KINDS, leaves
-
-    tree = item.get("conditions")
-    return bool(tree) and any(leaf["kind"] in NETWORK_KINDS or leaf["kind"] in {"GEOIP", "SRC-GEOIP"}
-                              for leaf in leaves(tree))
-
-
-def condition_matches(tree, query, labels):
-    from service_rule_conditions import condition_matches_query
-
-    if not query:
-        return True
-    network = route_query(query)
-    if network is None and any(query in value.casefold() for value in labels):
-        return True
-    return condition_matches_query(tree, query, network=network)
-
-
-def condition_network(tree):
-    if tree and tree["kind"] in {"IP-CIDR", "IP-CIDR6"}:
-        return escape(tree["value"])
-    return '—'
-
-
 def profile_rule_name(row):
-    if row["fallback"]:
-        return _ui("Маршрут по умолчанию")
+    categories = [leaf["value"] for leaf, _ in network_conditions(row["conditions"])
+                  if leaf["kind"] == "GEOIP"]
+    if categories:
+        return "GeoIP · " + ", ".join(dict.fromkeys(categories))
     return f'{_ui("Правило")} {row["position"]}'
 
 
-def profile_route_row(profile, row):
+def profile_scenario_link(profile, label):
     from vpn_provider_scenario_ui import editor_url
 
     url = escape(editor_url(profile["channel"], return_tab="routes"))
-    link = f'<a href="{url}" data-scenario-editor aria-haspopup="dialog">'
-    tree = row.get("conditions")
-    condition = _ui("Маршрут по умолчанию") if row["fallback"] else condition_network(tree)
-    rule = '—' if row["fallback"] else link + escape(profile_rule_name(row)) + '</a>'
-    return (f'<tr><td>{condition}</td><td>{link}{escape(profile["name"])}</a></td>'
-            f'<td>{rule}</td><td>{escape(row["target_label"])}</td></tr>')
+    return f'<a href="{url}" data-scenario-editor aria-haspopup="dialog">{escape(label)}</a>'
 
 
 def render_container(params):
@@ -188,30 +207,40 @@ def render_container(params):
     from routing_panel import read_settings
     from service_network_policy import draft_rules, has_networks
     from service_rule_conditions import available
+    from service_routes_panel import render_condition_summary
 
     settings = read_settings()
-    rules = {}
     errors = []
+    try:
+        profile = rr.profile_match_routes(settings)
+    except (ValueError, OSError) as exc:
+        profile = None
+        errors.append(str(exc))
+    rules = {}
     for item in draft_rules():
         try:
-            if not item.get('enabled', True) or item.get('target') == 'PASS':
+            if (not item.get('enabled', True) or item.get('target') == 'PASS'
+                    or (profile and scenario_owner(item))):
                 continue
             if tree := item.get('conditions'):
-                display = has_network_condition(item) and available(tree)
+                display = available(tree) and any(network_conditions(tree))
             else:
                 display = item.get('target') != 'DIRECT' and has_networks(item)
             if display:
                 rules[item.get('id') or 'name:' + item['name']] = item
         except (ValueError, OSError) as exc:
             errors.append(str(exc))
-    try:
-        profile = rr.profile_match_routes(settings)
-    except (ValueError, OSError) as exc:
-        profile = None
-        errors.append(str(exc))
-    profile_rows = {
-        f'profile:{profile["channel"]}:{row["position"]}': row for row in profile["rows"]
-    } if profile else {}
+    profile_rows = {}
+    fallback = None
+    seen_matches = set()
+    for row in profile["rows"] if profile else ():
+        if row["fallback"]:
+            fallback = row
+        elif row.get("conditions") and any(network_conditions(row["conditions"])):
+            match = row.get("match") or json.dumps(row["conditions"], sort_keys=True)
+            if match not in seen_matches:
+                seen_matches.add(match)
+                profile_rows[f'profile:{profile["channel"]}:{row["position"]}'] = row
     selected = params.get('rule', [''])[0]
     if selected not in rules and selected not in profile_rows:
         selected = ''
@@ -219,64 +248,57 @@ def render_container(params):
     page = route_page(params)
     profile_options = ((key, f'{profile["name"]} · {profile_rule_name(row)}') for key, row in profile_rows.items())
     native_options = ((key, item["name"]) for key, item in rules.items())
-    options = '<option value="">' + _ui('Все правила') + '</option>'
+    options = '<option value="">' + _ui('Все источники') + '</option>'
     options += ''.join(
         f'<option value="{escape(key)}"{" selected" if key == selected else ""}>{escape(name)}</option>'
         for key, name in chain(profile_options, native_options)
     )
-    filters = _ui('<select name="rule" aria-label="Правило">') + options + '</select>'
-    items = [item for key, item in rules.items() if not selected or key == selected]
-    profile_matches = [
-        row for key, row in profile_rows.items() if (not selected or key == selected)
-        and condition_matches(row.get("conditions"), query, (profile["name"], profile_rule_name(row), row["target_label"]))
-    ]
-    network_items = [item for item in items if not item.get("conditions")]
-    condition_items = [
-        item for item in items if item.get("conditions")
-        and condition_matches(item["conditions"], query, (item["name"],))
-    ]
-    native_matches = ()
-    if network_items:
+    filters = _ui('<select name="rule" aria-label="Источник">') + options + '</select>'
+    native = [item for key, item in rules.items() if not selected or key == selected]
+    profile_matches = (row for key, row in profile_rows.items() if not selected or key == selected)
+    exported = set()
+    if any(not item.get("conditions") for item in native):
         try:
             exported = service_destinations() | {str(rr.FAKE)}
             exported.update(net for net, value in rr.read_targets().items() if value.get('enabled', True))
-            native_matches = container_networks(network_items, exported, query, errors)
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
             errors.append(str(exc))
-    records = chain(
-        (("profile", row) for row in profile_matches if not row["fallback"]),
-        native_matches,
-        ((None, item) for item in condition_items),
-        (("profile", row) for row in profile_matches if row["fallback"]),
-    )
+    sources = chain(((row, True) for row in profile_matches), ((item, False) for item in native))
+    records = container_networks(sources, exported, query, errors, profile)
     offset = (page - 1) * PAGE_SIZE
     matches = list(islice(records, offset, offset + PAGE_SIZE + 1))
     rows = []
-    for net, item in matches[:PAGE_SIZE]:
-        if net == "profile":
-            rows.append(profile_route_row(profile, item))
-            continue
-        owner = scenario_owner(item)
-        scenario = scenario_link(settings, owner)
-        rule = rule_link(item, item['name'], owner)
-        target = escape(route_label(item.get('target') or 'SELECTOR'))
-        network = condition_network(item["conditions"]) if net is None else str(net)
-        rows.append(f'<tr><td>{network}</td><td>{scenario}</td><td>{rule}</td><td>{target}</td></tr>')
+    for net, restriction, name, target, item, from_profile in matches[:PAGE_SIZE]:
+        if from_profile:
+            scenario = profile_scenario_link(profile, profile["name"])
+            source = profile_scenario_link(profile, name)
+        else:
+            owner = scenario_owner(item)
+            scenario = scenario_link(settings, owner)
+            source = rule_link(item, name, owner)
+        condition = render_condition_summary(restriction)
+        rows.append(f'<tr><td>{net}{condition}</td><td>{scenario}</td><td>{source}</td><td>{escape(target)}</td></tr>')
     alert = ''.join('<p role="alert">' + escape(_ui_message(error)) + '</p>' for error in dict.fromkeys(errors))
     empty = _ui('Нет маршрутов по заданному запросу') if rules or profile_rows else _ui('Нет включённых правил с IP-сетями.')
-    heading = _ui('Сеть / условие') if profile_rows or any(item.get("conditions") for item in rules.values()) else _ui('Сеть')
+    footer = ''
+    if fallback and not selected and not query:
+        scenario = profile_scenario_link(profile, profile["name"])
+        footer = (f'<tfoot><tr><th scope="row">{_ui("Маршрут по умолчанию")}</th>'
+                  f'<td>{scenario}</td><td>—</td><td>{escape(fallback["target_label"])}</td></tr></tfoot>')
     status = ('<p class="hint">' + _ui("Маршруты профиля из черновика вступят в силу после применения.") + '</p>'
               if profile and not profile["applied"] else '')
+    note = ('<p class="hint">' + _ui("Доменные и протокольные правила доступны в редакторе сценария.") + '</p>'
+            if profile else '')
     content = (
-        f'<div class="routes-scroll"><table class="routes-table"><thead><tr><th>{heading}</th>'
-        + _ui('<th>Сценарий</th><th>Правило</th><th>Маршрут</th></tr></thead><tbody>')
-        + (''.join(rows) or f'<tr><td colspan="4">{empty}</td></tr>') + '</tbody></table></div>'
+        _ui('<div class="routes-scroll"><table class="routes-table"><thead><tr><th>Сеть</th>'
+            '<th>Сценарий</th><th>Источник</th><th>Маршрут</th></tr></thead><tbody>')
+        + (''.join(rows) or f'<tr><td colspan="4">{empty}</td></tr>') + '</tbody>' + footer + '</table></div>'
     )
     pagination = route_pagination(page, has_next=len(matches) > PAGE_SIZE, route_view='container', rule=selected, q=query)
     return (
         _ui('<section class="routing-panel"><h2>Маршруты внутри контейнера</h2>')
         + '<div id="route-results">' + route_search(query, filters, container=True)
-        + status + alert + content + pagination + '</div></section>'
+        + status + alert + content + pagination + note + '</div></section>'
     )
 
 

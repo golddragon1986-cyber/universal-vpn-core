@@ -1790,6 +1790,7 @@ window.uiCatalog = {
   "Сеть / условие": "Network / condition",
   "Маршруты профиля проверяются внутри контейнера.": "Profile routes are evaluated inside the container.",
   "Маршруты профиля из черновика вступят в силу после применения.": "The draft profile routes take effect after applying.",
+  "Доменные и протокольные правила доступны в редакторе сценария.": "Domain and protocol rules are available in the scenario editor.",
   "Условие этого типа отображается в редакторе сценария.": "This type of condition is shown in the scenario editor.",
   "Показать маршруты": "Show routes",
   "Выберите правило": "Select a rule",

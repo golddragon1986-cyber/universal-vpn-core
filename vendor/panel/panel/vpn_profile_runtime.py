@@ -2,6 +2,7 @@
 
 import atexit
 from collections import Counter, deque
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from copy import deepcopy
@@ -133,6 +134,80 @@ def _provider_geo_path(source, filename):
     return ROOT / "geodata" / _digest(source["url"].encode()) / filename
 
 
+def _saved_geo_revision(path):
+    try:
+        return int(path.with_suffix(".revision").read_text(encoding="ascii"))
+    except (OSError, ValueError):
+        return -1
+
+
+def _geoip_records(category):
+    from geodata_search import category_records, decode_rule
+
+    for record in category_records(category, allow_reverse=False):
+        kind, value = decode_rule(record)
+        if kind == "networks":
+            yield value
+        elif kind != "ipv6":
+            raise ValueError("Категория GeoIP содержит записи другого типа.")
+
+
+@lru_cache(maxsize=32)
+def _cached_geoip_span(path, stamp, category):
+    from profile_geosite import _stamp
+    from vpn_happ_geoip import _category_streams
+
+    with path.open("rb") as stream:
+        if _stamp(os.fstat(stream.fileno())) != stamp:
+            raise ValueError("Файл GeoIP изменился. Повторите запрос.")
+        _, block = next(_category_streams(stream, {category}, stamp[2]))
+        offset, size = stream.tell(), block.remaining
+        # An inverted category can be marked after its last CIDR. Validate the
+        # full block before exposing even the first network to the caller.
+        block.deadline = time.monotonic() + 8
+        for _ in _geoip_records(block):
+            pass
+        return offset, size
+
+
+def _stream_geoip_networks(path, stamp, offset, size):
+    from geodata_search import LimitedStream
+    from profile_geosite import _stamp
+
+    with path.open("rb") as stream:
+        if _stamp(os.fstat(stream.fileno())) != stamp:
+            raise ValueError("Файл GeoIP изменился. Повторите запрос.")
+        stream.seek(offset)
+        yield from _geoip_records(LimitedStream(stream, size, time.monotonic() + 8))
+
+
+def cached_geoip_networks(category, *, geo_sources=None) -> Iterator[str]:
+    """Stream IPv4 CIDRs from an already cached GeoIP category."""
+    from profile_geosite import _stamp
+
+    category = category.strip().lower() if isinstance(category, str) else ""
+    if not re.fullmatch(r"[a-z0-9_-]{1,256}", category):
+        raise ValueError("Укажите точное имя категории GeoIP без инверсии.")
+    sources = geo_sources or {}
+    if _GEO_IP in sources:
+        source = sources[_GEO_IP]
+        if not isinstance(source, dict) or not source.get("url"):
+            raise ValueError("Не задан источник GeoIP для этого профиля.")
+        path = _provider_geo_path(source, _GEO_IP)
+        if not path.is_file() or _saved_geo_revision(path) < int(source.get("revision") or 0):
+            raise ValueError("Локальная копия GeoIP для этого профиля отсутствует или устарела. Обновите профиль.")
+    else:
+        path, _ = _cached_geo_asset(_GEO_IP)
+        if path is None:
+            raise ValueError("Локальный файл GeoIP.dat отсутствует. Обновите GeoDAT.")
+    info = path.stat()
+    if not stat.S_ISREG(info.st_mode) or not info.st_size:
+        raise ValueError("Локальный файл GeoIP.dat пуст или недоступен. Обновите GeoDAT.")
+    stamp = _stamp(info)
+    offset, size = _cached_geoip_span(path, stamp, category)
+    return _stream_geoip_networks(path, stamp, offset, size)
+
+
 def _provider_geo_asset(source, filename):
     import ssl
     from urllib.parse import urljoin
@@ -142,13 +217,8 @@ def _provider_geo_asset(source, filename):
     path = _provider_geo_path(source, filename)
     version = path.with_suffix(".revision")
     revision = int(source.get("revision") or 0)
-    if path.is_file():
-        try:
-            cached = int(version.read_text(encoding="ascii"))
-        except (OSError, ValueError):
-            cached = -1
-        if cached >= revision:
-            return path
+    if path.is_file() and _saved_geo_revision(path) >= revision:
+        return path
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     url = source["url"]
     context = ssl.create_default_context()

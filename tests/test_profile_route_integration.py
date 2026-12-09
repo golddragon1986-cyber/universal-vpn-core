@@ -15,9 +15,10 @@ from configuration_draft import VIEW
 
 class ProfileRouteContextTests(unittest.TestCase):
     def test_selects_profile_context_and_separates_draft_from_applied(self):
+        geo_sources = {'GeoIP.dat': {'url': 'https://example.test/geoip.dat'}}
         node = {'proxy': {'name': 'example.riga'}, 'source_label': 'Provider profile',
                 'provider_scenario': {'name': 'Edited profile'}, 'subscription': 'subscription',
-                'provider_profile': {'rules': ['GEOIP,ru,DIRECT,no-resolve']}}
+                'provider_profile': {'rules': ['GEOIP,ru,DIRECT,no-resolve'], 'geo_sources': geo_sources}}
         db = {'nodes': [node], 'subscriptions': {'subscription': {'name': 'Plan VPN'}}}
         rows = [{'position': 1, 'match': 'GEOIP,ru,no-resolve', 'target': 'TRANSIT'}]
         connection = {'main_proxy': 'CHANNEL-example-riga'}
@@ -28,7 +29,7 @@ class ProfileRouteContextTests(unittest.TestCase):
               patch.object(router_routes, 'Router') as router):
             applied = router_routes.profile_match_routes(settings)
             self.assertEqual(applied, {'channel': 'example.riga', 'name': 'Edited profile',
-                                       'applied': True, 'rows': rows})
+                                       'applied': True, 'rows': rows, 'geo_sources': geo_sources})
             route_rows.assert_called_once_with(node, subscription_name='Plan VPN', applied=True)
 
             def read_outside_preview():

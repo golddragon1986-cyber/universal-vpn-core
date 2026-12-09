@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vendor/panel/panel"))
 import vpn_happ_geoip as geoip
+import vpn_profile_runtime as runtime
 
 
 def varint(number):
@@ -106,3 +107,52 @@ class HappGeoIPTests(unittest.TestCase):
         rules = ["GEOSITE,private,DIRECT", "OR,((NETWORK,udp),(NETWORK,tcp)),POOL", "MATCH,POOL"]
         self.assertEqual(self.compile(*rules), (rules, {}))
         self.assertFalse(self.exports.exists())
+
+
+class CachedGeoIPNetworksTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.source = self.root / "GeoIP.dat"
+        self.enterContext(patch.object(runtime, "ROOT", self.root / "profile-runtime"))
+        self.enterContext(patch.object(runtime, "_geo_asset", side_effect=AssertionError("network lookup on GET")))
+
+    def test_reads_ipv4_only_and_ignores_other_categories(self):
+        self.source.write_bytes(category("EXTRA", "198.51.100.0/24") +
+                                category("PRIVATE", "10.0.0.0/8", "fc00::/7", "192.168.0.0/16"))
+        actual = runtime.cached_geoip_networks("Private")
+        self.assertIs(iter(actual), actual)
+        self.assertEqual(list(actual), ["10.0.0.0/8", "192.168.0.0/16"])
+
+    def test_uses_only_the_configured_profile_source_and_revision(self):
+        self.source.write_bytes(category("RU", "203.0.113.0/24"))
+        sources = {"GeoIP.dat": {"url": "https://example.test/geoip.dat", "revision": 3}}
+        local = runtime._provider_geo_path(sources["GeoIP.dat"], "GeoIP.dat")
+        local.parent.mkdir(parents=True)
+        local.write_bytes(category("RU", "192.0.2.0/24"))
+        local.with_suffix(".revision").write_text("2", encoding="ascii")
+        with self.assertRaisesRegex(ValueError, "устарела"):
+            runtime.cached_geoip_networks("ru", geo_sources=sources)
+        local.with_suffix(".revision").write_text("3", encoding="ascii")
+        self.assertEqual(list(runtime.cached_geoip_networks("ru", geo_sources=sources)), ["192.0.2.0/24"])
+        self.assertEqual(list(runtime.cached_geoip_networks("ru")), ["203.0.113.0/24"])
+
+    def test_missing_and_inverted_categories_do_not_return_partial_matches(self):
+        with self.assertRaisesRegex(ValueError, "отсутствует"):
+            runtime.cached_geoip_networks("private")
+        self.source.write_bytes(category("INVERTED", "203.0.113.0/24", reverse=True))
+        with self.assertRaisesRegex(ValueError, "private"):
+            runtime.cached_geoip_networks("private")
+        with self.assertRaisesRegex(ValueError, "Инвертированный"):
+            runtime.cached_geoip_networks("inverted")
+        with self.assertRaisesRegex(ValueError, "без инверсии"):
+            runtime.cached_geoip_networks("!inverted")
+
+    def test_does_not_reuse_an_old_offset_when_the_cache_file_changes(self):
+        self.source.write_bytes(category("RU", "203.0.113.0/24"))
+        old = runtime.cached_geoip_networks("ru")
+        replacement = self.root / "new.dat"
+        replacement.write_bytes(category("PRIVATE", "10.0.0.0/8") + category("RU", "192.0.2.0/24"))
+        replacement.replace(self.source)
+        with self.assertRaisesRegex(ValueError, "изменился"):
+            next(old)
+        self.assertEqual(list(runtime.cached_geoip_networks("ru")), ["192.0.2.0/24"])

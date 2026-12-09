@@ -452,7 +452,7 @@ def migrate_telegram():
 
 
 def profile_match_routes(routing):
-    """Describe profile matches for display without expanding them into IPv4 routes."""
+    """Provide the selected profile's routing rules and their GeoIP source."""
     from configuration_draft import applied
     from provider_priority import active_profile, selected_subscription
     from proxy_manager import read as read_proxies
@@ -465,11 +465,14 @@ def profile_match_routes(routing):
     if node is None:
         return None
     from vpn_provider_scenario import route_rows, scenario_name
+    from profile_scenario_store import policies
 
     with applied():
         is_applied = active_profile(read_settings(), db) is node
     subscription = db.get('subscriptions', {}).get(node.get('subscription'), {})
+    model, _ = policies(node)
     return {'channel': node['proxy']['name'], 'name': scenario_name(node), 'applied': is_applied,
+            'geo_sources': model.get('geo_sources'),
             'rows': route_rows(node, subscription_name=subscription.get('name') or '', applied=is_applied)}
 
 

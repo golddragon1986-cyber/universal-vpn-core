@@ -20,8 +20,12 @@ class RuleConditionLookupTests(unittest.TestCase):
 
         self.assertEqual(rules.matching_services([structured, flat], " 203.0.113.42 "), [structured, flat])
         self.assertEqual(rules.matching_services([structured, flat], "198.51.100.42"), [])
-        self.assertTrue(routes_table_ui.condition_matches(condition, "203.0.113.128/25", ()))
-        self.assertFalse(routes_table_ui.condition_matches(condition, "2001:db8::1", ()))
+        item = {**structured, "name": "Structured route", "target": "TRANSIT"}
+        errors = []
+        found = list(routes_table_ui.container_networks([(item, False)], set(), "203.0.113.128/25", errors, None))
+        self.assertEqual([str(net) for net, *_ in found], ["203.0.113.0/24"])
+        self.assertFalse(list(routes_table_ui.container_networks([(item, False)], set(), "2001:db8::1", errors, None)))
+        self.assertEqual(errors, [])
 
     def test_domain_condition_search_listing_and_first_terminating_match(self):
         case = {

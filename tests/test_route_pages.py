@@ -19,66 +19,93 @@ def displayed_networks(html):
 
 
 class RoutePageTests(unittest.TestCase):
-    def test_profile_rules_share_container_table_and_keep_routeros_routes_separate(self):
+    def test_profile_routes_expand_ipv4_and_preserve_shared_routes(self):
+        private = {'kind': 'GEOIP', 'value': 'private', 'no_resolve': True}
         profile = {
             'channel': 'profile&id', 'name': 'Plan & VPN', 'applied': False,
+            'geo_sources': {'GeoIP.dat': {'url': 'https://example.test/geoip.dat'}},
             'rows': [
                 {'position': 1, 'conditions': {'kind': 'GEOSITE', 'value': 'youtube', 'no_resolve': False},
                  'target_label': 'Provider pool', 'fallback': False},
                 {'position': 2, 'conditions': {'kind': 'IP-CIDR', 'value': '198.51.100.0/24', 'no_resolve': True},
                  'target_label': 'TRANSIT', 'fallback': False},
-                {'position': 3, 'conditions': None, 'target_label': 'Provider pool', 'fallback': True},
+                {'position': 3, 'conditions': private, 'target_label': 'TRANSIT', 'fallback': False},
+                {'position': 4, 'conditions': private, 'target_label': 'TRANSIT', 'fallback': False},
+                {'position': 5, 'conditions': None, 'target_label': 'Provider pool', 'fallback': True},
             ],
         }
         native = {'id': 'native', 'name': 'Regular', 'networks': ['203.0.113.8/32'], 'target': 'SELECTOR'}
-        advanced = {'id': 'geo', 'name': 'Compound network', 'conditions': {'kind': 'GEOIP', 'value': 'ru', 'no_resolve': True},
-                    'target': 'DIRECT', 'quick_scenario': 'scenario-4'}
+        old = {'id': 'geo', 'name': 'Old scenario route', 'networks': ['192.0.2.0/24'],
+               'target': 'TRANSIT', 'quick_scenario': 'scenario-4'}
         settings = {'scenario_profiles': {'scenario-4': {'name': 'Ordinary scenario'}}}
         view = {'route_view': ['container']}
         with patch.object(router_routes, 'profile_match_routes', return_value=profile), \
                 patch.object(router_routes, 'snapshot', return_value={'live': True, 'routes': []}), \
                 patch.object(router_routes, 'target_choices', return_value=['SELECTOR']), \
                 patch.object(router_routes, 'read_targets', return_value={}), \
-                patch.object(service_network_policy, 'draft_rules', return_value=[native, advanced]), \
+                patch.object(service_network_policy, 'draft_rules', return_value=[native, old]), \
                 patch('routing_panel.read_settings', return_value=settings), \
                 patch('quick_report.service_destinations', return_value=set()), \
                 patch('transit_mode.capture_mode', return_value=None), \
                 patch('route_draft_ui.render', return_value=('', '')), \
-                patch.object(routes, 'PAGE_SIZE', 4):
+                patch('vpn_profile_runtime.cached_geoip_networks', return_value=['10.0.0.0/8', '172.16.0.0/12']) as geo, \
+                patch.object(routes, 'PAGE_SIZE', 3):
             page = routes.render_table(view)
+            geo.assert_called_once_with('private', geo_sources=profile['geo_sources'])
             next_page = routes.render_table({**view, 'page': ['2']})
             selected = routes.render_table({**view, 'rule': ['profile:profile&id:2'], 'q': ['198.51.100.30']})
             domain_search = routes.render_table({**view, 'q': ['youtube']})
+            ip_search = routes.render_table({**view, 'q': ['172.20.1.1']})
             routeros = routes.render_table({})
 
-        self.assertIn(f'<th>{text("Сеть / условие")}</th>', page)
+        self.assertIn(f'<th>{text("Сеть")}</th>', page)
         self.assertIn('profile_scenario=profile%26id', page)
         self.assertIn('return_tab=routes', page)
         self.assertIn('Plan &amp; VPN', page)
-        self.assertIn('edit=scenario-4&amp;service_id=geo', page)
+        self.assertNotIn('Old scenario route', page)
         self.assertIn(text('Маршруты профиля из черновика вступят в силу после применения.'), page)
         self.assertNotIn('name="route_id"', page)
         first_rows = page.split('<tbody>', 1)[1].split('</tbody>', 1)[0]
+        self.assertEqual(displayed_networks(first_rows), ['198.51.100.0/24', '10.0.0.0/8', '172.16.0.0/12'])
         self.assertNotIn('youtube', first_rows)
-        self.assertNotIn('GEOIP', first_rows)
-        first_profile_rule = text('Правило') + ' 1'
-        self.assertLess(first_rows.index(first_profile_rule), first_rows.index('203.0.113.8/32'))
-        self.assertIn('<td>198.51.100.0/24</td>', first_rows)
-        self.assertLess(first_rows.index('203.0.113.8/32'), first_rows.index('Compound network'))
+        self.assertIn('GeoIP · private', first_rows)
         self.assertNotIn(text('Маршрут по умолчанию'), first_rows)
+        self.assertIn(text('Маршрут по умолчанию'), page.split('<tfoot>', 1)[1])
         later_rows = next_page.split('<tbody>', 1)[1].split('</tbody>', 1)[0]
-        self.assertIn(text('Маршрут по умолчанию'), later_rows)
-        self.assertNotIn('Regular', later_rows)
+        self.assertIn('Regular', later_rows)
+        self.assertNotIn('GeoIP', later_rows)
+        self.assertNotIn('Old scenario route', later_rows)
         filtered = selected.split('<tbody>', 1)[1].split('</tbody>', 1)[0]
         self.assertIn('198.51.100.0/24', filtered)
         self.assertNotIn('youtube', filtered)
         self.assertNotIn('Regular', filtered)
         domain_rows = domain_search.split('<tbody>', 1)[1].split('</tbody>', 1)[0]
-        self.assertIn(first_profile_rule, domain_rows)
-        self.assertNotIn('youtube', domain_rows)
-        self.assertNotIn('198.51.100.0/24', domain_rows)
+        self.assertFalse(displayed_networks(domain_rows))
+        self.assertEqual(displayed_networks(ip_search), ['172.16.0.0/12'])
         self.assertIn(text('Маршруты профиля проверяются внутри контейнера.'), routeros)
         self.assertNotIn('profile_scenario=', routeros)
+
+    def test_conditional_route_keeps_restrictions_and_source_only_rules_have_no_destination(self):
+        from service_rule_conditions import parse
+
+        subnet = '203.0.113.0/24'
+        restricted = parse(f'AND,((IP-CIDR,{subnet},no-resolve),(NETWORK,udp),(DST-PORT,443))')
+        only_source = parse('SRC-IP-CIDR,198.51.100.0/24')
+        items = [
+            {'id': 'udp', 'name': 'UDP to subnet', 'target': 'REJECT', 'conditions': restricted},
+            {'id': 'source', 'name': 'Client network', 'target': 'TRANSIT', 'conditions': only_source},
+            {'id': 'all', 'name': 'Whole subnet', 'target': 'SELECTOR', 'networks': [subnet]},
+        ]
+        with patch.object(service_network_policy, 'draft_rules', return_value=items), \
+                patch.object(router_routes, 'profile_match_routes', return_value=None), \
+                patch('quick_report.service_destinations', return_value=set()), \
+                patch.object(router_routes, 'read_targets', return_value={}):
+            page = routes.render_table({'route_view': ['container']})
+        rows = page.split('<tbody>', 1)[1].split('</tbody>', 1)[0]
+        self.assertIn(f'<td>{subnet}<div data-service-condition-summary=', rows)
+        self.assertIn('DST-PORT', rows)
+        self.assertIn(f'<td>{subnet}</td>', rows)
+        self.assertNotIn('Client network', page)
 
     def test_scenario_routes_link_to_the_owner_and_its_rule_in_both_views(self):
         owned = {'id': 'owned-id', 'name': 'Owned', 'networks': ['203.0.113.8/32'],
