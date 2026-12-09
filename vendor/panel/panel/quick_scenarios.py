@@ -170,9 +170,13 @@ def stage(scenario, report):
     from routing_panel import read_settings, write_settings
     settings = read_settings()
     if scenario.startswith(SCENARIO_PREFIX):
+        from vpn_profile_runtime import prepare_scenario_geoip
+
         settings["subscription_scenario"] = scenario
-        if not active_profile(settings):
+        node = active_profile(settings)
+        if node is None:
             raise ValueError("Этот сценарий доступен только для своего VPN-профиля.")
+        prepare_scenario_geoip(node, report)
         write_settings(settings)
         return "Сценарий сохранён в черновик"
     scenario_id(scenario, settings)

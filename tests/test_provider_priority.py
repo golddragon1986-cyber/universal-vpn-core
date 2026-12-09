@@ -54,8 +54,11 @@ class ProviderPriorityTests(unittest.TestCase):
         with (patch('routing_panel.read_settings', side_effect=lambda: dict(stored)),
               patch('routing_panel.write_settings', side_effect=stored.update) as write,
               patch('proxy_manager.read', return_value=DB),
-              patch('quick_scenarios.prepare_blocked')):
-            quick_scenarios.stage('subscription:profile', lambda _: None)
+              patch('quick_scenarios.prepare_blocked'),
+              patch.object(vpn_profile_runtime, 'prepare_scenario_geoip') as prepare):
+            callback = lambda _: None
+            quick_scenarios.stage('subscription:profile', callback)
+            prepare.assert_called_once_with(NODE, callback)
             self.assertEqual(routing_panel.normalize_settings(stored), SETTINGS)
             self.assertEqual(provider_priority.primary_scenario(stored), 'subscription:profile')
             self.assertEqual(stored['main_proxy'], 'CHANNEL-profile')
@@ -66,6 +69,16 @@ class ProviderPriorityTests(unittest.TestCase):
             self.assertEqual(replacement['main_proxy'], stored['main_proxy'])
             self.assertNotIn('subscription_scenario', replacement)
             self.assertEqual(provider_priority.primary_scenario(replacement), 'blocked')
+
+    def test_geoip_preparation_error_keeps_previous_scenario_selection(self):
+        ordinary = {key: value for key, value in SETTINGS.items() if key != 'subscription_scenario'}
+        with (patch('routing_panel.read_settings', side_effect=lambda: dict(ordinary)),
+              patch('routing_panel.write_settings') as write,
+              patch('proxy_manager.read', return_value=DB),
+              patch.object(vpn_profile_runtime, 'prepare_scenario_geoip', side_effect=ValueError('GeoIP unavailable'))):
+            with self.assertRaisesRegex(ValueError, 'GeoIP unavailable'):
+                quick_scenarios.stage('subscription:profile', lambda _: None)
+            write.assert_not_called()
 
     def test_manual_rules_precede_provider_rules_and_profile_uses_exact_egress(self):
         source = (PANEL / 'default-config.yaml').read_text(encoding='utf-8')
@@ -81,6 +94,7 @@ class ProviderPriorityTests(unittest.TestCase):
               patch.object(vpn_profile_runtime, 'profile_model', return_value=MODEL, create=True),
               patch.object(vpn_profile_runtime, 'priority_proxy', side_effect=egress) as make_egress,
               patch.object(vpn_profile_runtime, '_use_bittorrent', return_value=True),
+              patch.object(vpn_profile_runtime, 'compile_provider_geoip', side_effect=lambda rules, _: (rules, {})),
               patch.object(vpn_profile_runtime, '_geo_asset', return_value=vpn_profile_runtime.ROOT.parent / 'GeoIP.dat')):
             config = quick_scenarios.compose(source, SETTINGS)
             self.assertEqual(quick_scenarios.compose(config, SETTINGS), config)

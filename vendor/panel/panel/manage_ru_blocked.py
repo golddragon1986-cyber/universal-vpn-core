@@ -1643,10 +1643,16 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"ok":False,"message":"Недопустимый размер запроса"},413)
                 return
             raw=self.rfile.read(length).decode("utf-8-sig")
-            if path=="/api/quick-setup/speed":
-                from quick_speed import measure
-                route=parse_qs(raw).get("route", [""])[0]
-                self.send_json({"ok": True, **measure(route)})
+            if path in {"/api/quick-setup/speed", "/api/quick-setup/speed/stop"}:
+                from quick_speed import measure, stop
+
+                data = parse_qs(raw, keep_blank_values=True)
+                run_id = data.get("run_id", [None])[0]
+                if path.endswith("/stop"):
+                    self.send_json({"ok": True, "stopping": stop(run_id)})
+                else:
+                    route = data.get("route", [""])[0]
+                    self.send_json({"ok": True, **measure(route, run_id=run_id)})
                 return
             if path=="/api/actions/quick-scenario/cancel":
                 data=parse_qs(raw)

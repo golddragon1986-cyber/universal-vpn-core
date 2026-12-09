@@ -635,16 +635,38 @@ def compile_geosite(rules, dns=None, sniffer=None, *, home=None, geo_sources=Non
 
 
 def compile_provider_geoip(rules, geo_sources=None, *, home=None):
-    if not geo_sources or _GEO_IP not in geo_sources or _GEO_IP not in _geo_assets({"rules": rules}):
+    if _GEO_IP not in _geo_assets({"rules": rules}):
         return rules, {}
     from vpn_happ_geoip import compile_geoip
 
-    rules, providers = compile_geoip(rules, source=_geo_asset(_GEO_IP, geo_sources),
-                                     directory=ROOT / "geoip-mrs", binary=_binary())
+    shared_source = _GEO_IP not in (geo_sources or {})
+    source = _geo_asset(_GEO_IP, geo_sources) if geo_sources else _geo_asset(_GEO_IP)
+    binary = _binary()
+    try:
+        rewritten, providers = compile_geoip(rules, source=source, directory=ROOT / "geoip-mrs",
+                                             binary=binary, include_ipv6=shared_source)
+    except ValueError as error:
+        if not shared_source:
+            raise
+        # The shared DAT may contain categories that the converter cannot represent.
+        _LOG.warning("Using shared GeoIP.dat after MRS conversion failed: %s", error)
+        return rules, {}
     if home is not None:
         providers = {name: {**provider, "path": str(_profile_geo_link(home, Path(provider["path"])))}
                      for name, provider in providers.items()}
-    return rules, providers
+    return rewritten, providers
+
+
+def prepare_scenario_geoip(node, report=lambda _: None):
+    """Populate the draft profile cache without starting a VPN or changing routes."""
+    try:
+        model = profile_model(node) or {}
+        rules = profile_rules(model)
+        if _GEO_IP in _geo_assets({"rules": rules}):
+            report("Подготовка GeoIP")
+            compile_provider_geoip(rules, model.get("geo_sources"))
+    except (OSError, http.client.HTTPException, subprocess.SubprocessError) as error:
+        raise ValueError("Не удалось подготовить GeoIP для сценария подписки.") from error
 
 
 def _profile_geo_link(home, source, name=None):
@@ -932,8 +954,9 @@ def ensure(node, *, include_scenario=True):
         effective.pop("bittorrent_positions", None)
     snapshot = {"profile": effective, "proxy": proxy, "priority_ports": _priority_ports(proxy["port"])}
     sources = model.get("geo_sources")
+    assets = _geo_assets(model)
     for filename, key in ((_GEO_SITE, "geosite-mrs"), (_GEO_IP, "geoip-mrs")):
-        if filename in _geo_assets(model) and (filename == _GEO_SITE or filename in (sources or {})):
+        if filename in assets:
             data = (_geo_asset(filename, sources) if sources else _geo_asset(filename)).stat()
             snapshot[key] = [data.st_dev, data.st_ino, data.st_size, data.st_mtime_ns]
     generation = _digest(_bytes(snapshot))

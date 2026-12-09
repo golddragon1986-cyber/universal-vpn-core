@@ -5,15 +5,21 @@
   const status = panel.querySelector("#quick-report-status");
   const apply = panel.querySelector("#quick-report-apply");
   const speed = panel.querySelector("#quick-report-speed");
+  const stop = panel.querySelector("#quick-report-speed-stop");
   const refresh = panel.querySelector("#quick-report-refresh");
   const output = panel.querySelector("#quick-report-speed-output");
   const speedRows = output.querySelector("tbody");
   const client = panel.querySelector("#quick-report-client");
   const clientStatus = panel.querySelector("#quick-report-client-status");
-  let report, measuring = false, applying = false;
+  let report, measurement, applying = false;
   const number = value => Number(value).toLocaleString(document.documentElement.lang);
   const scenarios = {all: "Всё через VPN", blocked: "Всё что заблокировано через VPN",
     "outside-ru": "Всё кроме России через VPN", whitelist: "Работа в Белые списки", custom: "Настроить"};
+
+  function mainRouteName() {
+    return report.main_route === "DIRECT" ? "Напрямую (DIRECT)" :
+      report.main_route_name || report.main_route;
+  }
 
   async function request(path, body) {
     const response = await fetch(path, body ? {method: "POST", body} : {cache: "no-store"});
@@ -41,10 +47,22 @@
     const cell = labeledRow(summaryRows, label).insertCell();
     cell.textContent = value;
     if (detail) addDetail(cell, detail);
+    return cell;
+  }
+
+  async function loadContainerCount(cell, geoipPending) {
+    try {
+      const {total} = await request("/api/container-route-total");
+      if (!cell.isConnected) return;
+      cell.textContent = total == null ? "—" : number(total);
+      if (total == null && geoipPending) addDetail(cell, "Нужен локальный файл GeoIP.dat.");
+    } catch {
+      if (cell.isConnected) cell.textContent = "Нет данных";
+    }
   }
 
   async function update() {
-    if (refresh.disabled) return;
+    if (refresh.disabled || measurement || applying) return;
     refresh.disabled = apply.disabled = speed.disabled = true;
     status.textContent = "Собираем отчёт…";
     try {
@@ -52,19 +70,19 @@
       const {routes, dns} = report;
       summaryRows.replaceChildren();
       field("Сценарий", report.scenario_name || scenarios[report.scenario] || report.scenario);
-      field("Основной маршрут", report.main_route);
+      field("Основной маршрут", mainRouteName());
       if (window.quickSetupFailover().enabled)
         field("Автопереключение", "Будет настроено после применения");
-      field("Маршруты в черновике", number(routes.draft));
-      field("Из них для RouterOS", number(routes.planned));
+      if (report.scenario_rules != null) field("Правила сценария", number(report.scenario_rules));
+      void loadContainerCount(field("Маршруты внутри контейнера", "Подсчёт…"), report.geoip_pending);
+      field("Маршруты для RouterOS", number(routes.planned), routes.capture ? "Включая перехват 0.0.0.0/0" : "");
       field("Ожидают применения на RouterOS", number(routes.pending),
         `Добавить ${number(routes.added)} · Изменить ${number(routes.updated)} · Удалить ${number(routes.removed)}`);
+      field("Режим DNS", dns.mode === "real-ip" ? "RealIP" : "FakeIP");
       if (dns.direct_sets?.length) {
-        field("Режим DNS", "FakeIP");
         field("Правила без VPN", dns.direct_sets.join(", "));
       } else if (dns.real_suffixes.length) field("Правила RealIP", dns.real_suffixes.join(", ") + " · остальное FakeIP");
-      else if (dns.mode === "real-ip") field("Имена для FakeIP в наборах", "0", "Используется RealIP");
-      else field("Имена для FakeIP в наборах", "Около " + number(dns.fake_entries),
+      else if (dns.mode !== "real-ip" && dns.fake_entries != null) field("Имена для FakeIP в наборах", "Около " + number(dns.fake_entries),
         dns.patterns ? "Шаблонов — " + number(dns.patterns) : "");
       const cache = dns.router_cache;
       if (dns.vpn_server_dns?.length) field("DNS для VPN-серверов", dns.vpn_server_dns.join(", "));
@@ -74,8 +92,8 @@
       summary.hidden = false;
       status.textContent = routes.blocked ? "Применение заблокировано. Порог — 10 000 маршрутов или изменений RouterOS." :
         routes.warning ? "Больше 1 000 маршрутов или изменений. Применение может нагрузить CPU и память RouterOS." : "";
-      apply.disabled = routes.blocked || applying || measuring;
-      speed.disabled = measuring || applying;
+      apply.disabled = routes.blocked || applying || Boolean(measurement);
+      speed.disabled = Boolean(measurement) || applying;
     } catch (error) {
       report = null;
       summary.hidden = true;
@@ -103,33 +121,60 @@
     for (const error of result.errors || []) addDetail(cell, window.uiText(error));
   }
 
+  stop.addEventListener("click", async () => {
+    const run = measurement;
+    if (!run || run.stopped) return;
+    run.stopped = true;
+    stop.disabled = true;
+    status.textContent = "Останавливаем измерение…";
+    const cancel = () => request("/api/quick-setup/speed/stop", new URLSearchParams({run_id: run.id}));
+    try {
+      const {stopping} = await cancel();
+      if (!stopping && measurement === run) {
+        await new Promise(resolve => setTimeout(resolve, 200));
+        if (measurement === run) await cancel();
+      }
+    } catch {
+      if (measurement === run) status.textContent = "Ожидаем завершения текущего замера…";
+    }
+  });
+
   speed.addEventListener("click", async () => {
-    if (!report || measuring || applying) return;
-    const paths = ["scenario", "DIRECT", ...report.channels];
-    measuring = apply.disabled = speed.disabled = true;
+    if (!report || measurement || applying) return;
+    const run = {id: Array.from(crypto.getRandomValues(new Uint8Array(16)),
+                               value => value.toString(16).padStart(2, "0")).join(""), stopped: false};
+    measurement = run;
+    const label = mainRouteName();
+    refresh.disabled = apply.disabled = speed.disabled = true;
+    speed.hidden = true;
+    stop.hidden = stop.disabled = false;
     speedRows.replaceChildren();
     output.hidden = false;
+    status.textContent = "Замер: " + label;
+    const row = labeledRow(speedRows, label);
     try {
-      for (const route of paths) {
-        const label = route === "scenario" ? "Сценарий" :
-          route === "DIRECT" ? "Напрямую (DIRECT)" : route.replace(/^CHANNEL-/, "");
-        status.textContent = "Замер: " + label;
-        const row = labeledRow(speedRows, label);
-        try {
-          const result = await request("/api/quick-setup/speed", new URLSearchParams({route}));
-          for (const mode of result.results) {
-            for (const pass of mode.passes) renderSpeedResult(row.insertCell(), pass, mode.streams);
-          }
-        } catch (error) {
-          while (row.cells.length > 1) row.deleteCell(-1);
+      const result = await request("/api/quick-setup/speed", new URLSearchParams({route: "selected", run_id: run.id}));
+      run.stopped ||= Boolean(result.canceled);
+      for (const streams of [1, 4]) {
+        const passes = result.results.find(mode => mode.streams === streams)?.passes || [];
+        for (let index = 0; index < 2; index++) {
           const cell = row.insertCell();
-          cell.colSpan = 4;
-          cell.textContent = error.message;
+          if (passes[index] == null) cell.textContent = "—";
+          else renderSpeedResult(cell, passes[index], streams);
         }
       }
+    } catch (error) {
+      while (row.cells.length > 1) row.deleteCell(-1);
+      const cell = row.insertCell();
+      cell.colSpan = 4;
+      cell.textContent = error.message;
     } finally {
-      measuring = false;
+      measurement = null;
+      stop.hidden = true;
+      speed.hidden = false;
+      refresh.disabled = false;
       await update();
+      if (run.stopped && report && !report.routes.blocked) status.textContent = "Измерение остановлено.";
     }
   });
 
@@ -149,7 +194,7 @@
   });
 
   apply.addEventListener("click", async () => {
-    if (!report || report.routes.blocked || applying || measuring) return;
+    if (!report || report.routes.blocked || applying || measurement) return;
     applying = apply.disabled = speed.disabled = true;
     status.textContent = "Применяем конфигурацию…";
     try {

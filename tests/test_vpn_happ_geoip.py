@@ -51,8 +51,9 @@ class HappGeoIPTests(unittest.TestCase):
 
         self.enterContext(patch.object(geoip.subprocess, "run", side_effect=fake_convert))
 
-    def compile(self, *rules):
-        return geoip.compile_geoip(rules, source=self.source, directory=self.exports, binary="mihomo")
+    def compile(self, *rules, include_ipv6=False):
+        return geoip.compile_geoip(rules, source=self.source, directory=self.exports, binary="mihomo",
+                                   include_ipv6=include_ipv6)
 
     def test_rewrites_nested_and_source_matches_without_ipv6_and_reuses_cache(self):
         self.source.write_bytes(category("PRIVATE", "10.0.0.0/8", "fc00::/7") +
@@ -93,6 +94,16 @@ class HappGeoIPTests(unittest.TestCase):
         self.assertEqual(Path(provider["path"]).read_bytes(), b"")
         self.assertEqual(self.compiled, [])
 
+    def test_shared_provider_keeps_ipv6_and_uses_a_separate_cache(self):
+        self.source.write_bytes(category("PRIVATE", "10.0.0.0/8", "fc00::/7"))
+        rule = "GEOIP,private,TRANSIT,no-resolve"
+        _, ipv4 = self.compile(rule)
+        rewritten, both = self.compile(rule, include_ipv6=True)
+        self.assertNotEqual(ipv4, both)
+        self.assertEqual(self.compiled, [["10.0.0.0/8"], ["10.0.0.0/8", "fc00::/7"]])
+        self.assertEqual(self.compile(rule, include_ipv6=True), (rewritten, both))
+        self.assertEqual(len(self.compiled), 2)
+
     def test_rejects_missing_and_inverted_categories(self):
         self.source.write_bytes(category("INVERTED", "203.0.113.0/24", reverse=True))
         with self.assertRaisesRegex(ValueError, "absent"):
@@ -107,6 +118,44 @@ class HappGeoIPTests(unittest.TestCase):
         rules = ["GEOSITE,private,DIRECT", "OR,((NETWORK,udp),(NETWORK,tcp)),POOL", "MATCH,POOL"]
         self.assertEqual(self.compile(*rules), (rules, {}))
         self.assertFalse(self.exports.exists())
+
+
+    def test_scenario_geoip_prepares_and_reuses_runtime_cache_for_shared_source(self):
+        node = {"provider_profile": {"rules": ["GEOIP,ru,DIRECT,no-resolve", "MATCH,DIRECT"]}}
+        progress = []
+
+        def download(path):
+            path.write_bytes(category("RU", "203.0.113.0/24", "2001:db8::/32"))
+
+        with (patch.object(runtime, "ROOT", self.root / "profile-runtime"),
+              patch.object(runtime, "_download_geo", side_effect=download) as fetch,
+              patch.object(runtime, "_binary", return_value="mihomo")):
+            runtime.prepare_scenario_geoip(node, progress.append)
+            rewritten, providers = runtime.compile_provider_geoip(node["provider_profile"]["rules"])
+            fetch.assert_called_once()
+            self.assertEqual(fetch.call_args.args[0].name, "GeoIP.dat")
+            self.assertEqual(list(runtime.cached_geoip_networks("ru")), ["203.0.113.0/24"])
+
+        self.assertEqual(self.compiled, [["203.0.113.0/24", "2001:db8::/32"]])
+        provider = next(iter(providers))
+        self.assertEqual(rewritten, [f"RULE-SET,{provider},DIRECT,no-resolve", "MATCH,DIRECT"])
+        self.assertTrue(progress)
+
+    def test_scenario_geoip_shared_source_keeps_native_unsupported_category(self):
+        self.source.write_bytes(category("INVERTED", "203.0.113.0/24", reverse=True))
+        rules = ["GEOIP,inverted,DIRECT", "MATCH,DIRECT"]
+        with (patch.object(runtime, "ROOT", self.root / "profile-runtime"),
+              patch.object(runtime, "_binary", return_value="mihomo"),
+              self.assertLogs(runtime._LOG, level="WARNING")):
+            self.assertEqual(runtime.compile_provider_geoip(rules), (rules, {}))
+        self.assertEqual(self.compiled, [])
+
+    def test_scenario_geoip_reports_download_failure_without_runtime_side_effects(self):
+        node = {"provider_profile": {"rules": ["GEOIP,ru,DIRECT", "MATCH,DIRECT"]}}
+        with (patch.object(runtime, "_geo_asset", side_effect=OSError("download failed")),
+              patch.object(runtime, "ensure", side_effect=AssertionError("runtime launch"))):
+            with self.assertRaisesRegex(ValueError, "GeoIP"):
+                runtime.prepare_scenario_geoip(node)
 
 
 class CachedGeoIPNetworksTests(unittest.TestCase):

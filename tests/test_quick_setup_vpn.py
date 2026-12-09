@@ -2,6 +2,7 @@ from contextlib import contextmanager, nullcontext
 from html import escape, unescape
 import re
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 from pathlib import Path
 from unittest.mock import mock_open, patch
@@ -11,7 +12,7 @@ PANEL = Path(__file__).resolve().parents[1] / "vendor" / "panel" / "panel"
 sys.path.insert(0, str(PANEL))
 import quick_setup
 import quick_speed
-from quick_report import report
+from quick_report import add_capture_to_report, profile_rule_summary, report
 from quick_scenarios import stage as stage_scenario
 from ui_i18n import text
 
@@ -137,22 +138,77 @@ class QuickSetupVpnTests(unittest.TestCase):
     def test_wizard_report_names_the_subscription_scenario_from_the_draft(self):
         settings = {"main_proxy": "CHANNEL-Riga", "quick_scenario": "blocked",
                     "subscription_scenario": "subscription:Riga"}
-        db = {"nodes": [{"proxy": {"name": "Riga"}, "provider_profile": {"rules": ["MATCH,proxy"]},
-                         "provider_scenario": {"name": "Riga & Lab"}}]}
+        db = {"nodes": [{"proxy": {"name": "Riga"}, "provider_profile": {
+                            "proxies": {}, "rules": ["GEOIP,ru,DIRECT,no-resolve", "DOMAIN,example.test,proxy", "MATCH,proxy"],
+                        }, "provider_scenario": {"name": "Riga & Lab"}}]}
+        fake_ip = {"routing-table": "main", "dst-address": "198.18.0.0/16", "gateway": "172.31.41.2"}
+        wan_default = {"routing-table": "main", "dst-address": "0.0.0.0/0", "gateway": "192.0.2.254"}
         with patch("configuration_draft.preview", return_value=nullcontext()), \
                 patch("configuration_draft.load", return_value={"revision": 8}), \
                 patch("route_batch.snapshot", return_value=[]), \
                 patch("routing_panel.read_settings", return_value=settings), \
                 patch("routing_panel.global_info", return_value={"all": ["CHANNEL-Riga"]}), \
                 patch("proxy_manager.read", return_value=db), \
-                patch("quick_report.rr.Router"), \
-                patch("quick_report.route_plan", return_value={}), \
+                patch("quick_report.rr.Router") as make_router, \
+                patch("quick_report.rr.server_ips", return_value=[]), \
+                patch("quick_report.service_destinations", return_value=set()), \
                 patch("quick_report.dns_report", return_value={}), \
+                patch("vpn_profile_runtime._cached_geo_asset", return_value=(None, None)), \
                 patch("service_routes_panel.read_services", return_value=[]):
+            router = make_router.return_value
+            router.routes.return_value = [wan_default, fake_ip]
+            router.addresses.return_value = []
             preview = report("192.0.2.1")
 
         self.assertEqual(preview["scenario"], "subscription:Riga")
         self.assertEqual(preview["scenario_name"], "Riga & Lab")
+        self.assertEqual(preview["scenario_rules"], 2)
+        self.assertTrue(preview["geoip_pending"])
+        self.assertEqual(preview["routes"], {"planned": 1, "draft": 1, "pending": 1, "added": 1, "removed": 0,
+                                            "updated": 0, "capture": True, "warning": False, "blocked": False})
+
+    def test_report_counts_only_the_owned_capture_default(self):
+        from client_policy import TABLE, TAG
+
+        owned = {"routing-table": TABLE, "comment": TAG, "dst-address": "0.0.0.0/0", "gateway": "172.31.41.2@main"}
+        foreign = {**owned, "comment": "unrelated"}
+        client = {"address": "192.0.2.3", "list": "LAN", "enabled": True, "route": "CHANNEL-Riga"}
+        for label, active, ports, clients, observed, expected in (
+            ("unchanged", True, (), [], [owned, foreign], (True, 0, 0, 0)),
+            ("remove", False, (), [], [owned, foreign], (False, 0, 1, 0)),
+            ("scoped", False, (("tcp", "443"),), [], [foreign], (True, 1, 0, 0)),
+            ("client", False, (), [client], [foreign], (True, 1, 0, 0)),
+            ("bypass", False, (), [{**client, "route": "BYPASS"}], [foreign], (False, 0, 0, 0)),
+            ("disabled", True, (), [], [{**owned, "disabled": "true"}, foreign], (True, 0, 0, 1)),
+        ):
+            with self.subTest(case=label), \
+                    patch("transit_mode.active", return_value=active), \
+                    patch("transit_mode.active_port_matches", return_value=ports):
+                plan = dict.fromkeys(("planned", "draft", "added", "removed", "updated", "pending"), 0)
+                add_capture_to_report(plan, observed, {"clients": {"rows": clients}})
+                self.assertEqual(tuple(plan[key] for key in ("capture", "added", "removed", "updated")), expected)
+                self.assertEqual((plan["planned"], plan["draft"], plan["pending"]),
+                                 (int(expected[0]), int(expected[0]), sum(expected[1:])))
+
+    def test_profile_geoip_requires_current_provider_cache_for_network_rows(self):
+        node = {"provider_profile": {
+            "geo_sources": {"GeoIP.dat": {"url": "https://example.test/geoip.dat", "revision": 2}},
+            "rules": ["OR,((GEOIP,ru,no-resolve),(IP-CIDR,192.0.2.0/24)),DIRECT", "MATCH,proxy"],
+        }}
+        with TemporaryDirectory() as folder, patch("vpn_profile_runtime.ROOT", Path(folder)):
+            from vpn_profile_runtime import _provider_geo_path
+
+            asset = _provider_geo_path(node["provider_profile"]["geo_sources"]["GeoIP.dat"], "GeoIP.dat")
+            asset.parent.mkdir(parents=True)
+            self.assertEqual(profile_rule_summary(node), (1, True))
+            asset.write_bytes(b"geoip data")
+            asset.with_suffix(".revision").write_text("1", encoding="ascii")
+            self.assertEqual(profile_rule_summary(node), (1, True))
+            asset.with_suffix(".revision").write_text("2", encoding="ascii")
+            self.assertEqual(profile_rule_summary(node), (1, False))
+
+        node["provider_profile"]["rules"] = ["SRC-GEOIP,ru,DIRECT", "MATCH,proxy"]
+        self.assertEqual(profile_rule_summary(node), (1, False))
 
     def test_vpn_spoilers_use_distinct_bulk_forms_and_share_scripts(self):
         stored = {

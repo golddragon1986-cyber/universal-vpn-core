@@ -1,4 +1,4 @@
-"""Compile a subscription's used GeoIP categories into IPv4 rule providers."""
+"""Compile a subscription's used GeoIP categories into rule providers."""
 
 import hashlib
 import os
@@ -72,13 +72,13 @@ def _cached(directory, name):
     return None
 
 
-def _export(category, directory, name, binary):
+def _export(category, directory, name, binary, *, include_ipv6):
     with tempfile.TemporaryDirectory(prefix=".export-", dir=directory) as temporary:
         source = Path(temporary) / f"{name}.text"
         with source.open("w", encoding="ascii", newline="\n") as output:
             for record in category_records(category, allow_reverse=False):
                 field, value = decode_rule(record)
-                if field == "networks":
+                if field == "networks" or field == "ipv6" and include_ipv6:
                     output.write(value + "\n")
                 elif field != "ipv6":
                     raise ValueError("В базе GeoIP встретилась запись другого типа.")
@@ -96,11 +96,12 @@ def _export(category, directory, name, binary):
         return _provider(destination)
 
 
-def _providers(selectors, source, directory, binary):
+def _providers(selectors, source, directory, binary, *, include_ipv6):
     source = Path(source).absolute()
     stamp = _stamp(source.stat())
     digest = _source_digest(source, stamp)
-    directory = Path(directory).absolute() / f"{_CACHE_VERSION}-{digest}"
+    cache_version = _CACHE_VERSION + ("-dual-stack" if include_ipv6 else "")
+    directory = Path(directory).absolute() / f"{cache_version}-{digest}"
     names = {category: _provider_name(category, digest) for category in selectors}
     providers = {category: _cached(directory, name) for category, name in names.items()}
     if pending := {category for category, provider in providers.items() if provider is None}:
@@ -109,7 +110,7 @@ def _providers(selectors, source, directory, binary):
             if _stamp(os.fstat(stream.fileno())) != stamp:
                 raise OSError("База GeoIP обновилась во время экспорта.")
             for name, category in _category_streams(stream, pending, stamp[2]):
-                providers[name] = _export(category, directory, names[name], binary)
+                providers[name] = _export(category, directory, names[name], binary, include_ipv6=include_ipv6)
     return names, providers
 
 
@@ -154,7 +155,7 @@ def _rewrite_rule(rule, lookup):
     return rule
 
 
-def compile_geoip(rules, *, source, directory, binary):
+def compile_geoip(rules, *, source, directory, binary, include_ipv6=False):
     """Return rules and local providers while preserving match order and flags."""
     selectors = set()
     rules = list(rules)
@@ -162,6 +163,6 @@ def compile_geoip(rules, *, source, directory, binary):
         _rewrite_rule(rule, selectors.add)
     if not selectors:
         return rules, {}
-    names, providers = _providers(selectors, source, directory, binary)
+    names, providers = _providers(selectors, source, directory, binary, include_ipv6=include_ipv6)
     return ([_rewrite_rule(rule, names.get) for rule in rules],
             {name: providers[category] for category, name in names.items()})

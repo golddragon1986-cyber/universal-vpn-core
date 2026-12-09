@@ -3,6 +3,7 @@ from durable_io import replace as durable_replace
 #!/usr/bin/env python3
 import html
 import json
+import logging
 import os
 import proxy_manager
 import subprocess
@@ -242,6 +243,16 @@ def handle_routing_action(data):
 
     from configuration_draft import staging
     if staging():
+        if data.get("prepare_profile_geoip") == ["1"]:
+            from provider_priority import profile_for_route
+            from vpn_profile_runtime import prepare_scenario_geoip
+
+            if node := profile_for_route(new_proxy):
+                try:
+                    prepare_scenario_geoip(node)
+                except (OSError, ValueError, RuntimeError):
+                    # Selecting a connection alone does not require its subscription rules.
+                    logging.getLogger(__name__).warning("GeoIP preparation deferred to scenario selection")
         write_settings(new_settings)
         return "Основной маршрут и состояние правил сохранены в черновик"
 
