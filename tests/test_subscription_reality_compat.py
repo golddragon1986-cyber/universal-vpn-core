@@ -41,7 +41,7 @@ class RealityCompatTests(unittest.TestCase):
                 patch.object(v.manager, 'put') as put, patch.object(v.manager, 'save') as save, \
                 patch.object(v.manager, 'sync') as sync, patch.object(v.clients, 'binary', return_value=True), \
                 patch.object(v.clients, 'validate') as validate, patch.object(v, 'pinned_channels', return_value=set()):
-            message = v.refresh('sid', before_apply=before_apply, _fetched=([source], {'total': 100}))
+            message = v.refresh('sid', before_apply=before_apply, _fetched=([source], {'total': 100}, {}))
         self.assertIn('Список серверов не изменился', message)
         put.assert_called_once()
         self.assertEqual(put.call_args.args[1]['nodes'], [node])

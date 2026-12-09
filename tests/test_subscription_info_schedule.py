@@ -79,7 +79,7 @@ class SubscriptionInfoScheduleTests(unittest.TestCase):
             worker.start()
             worker.join()
             self.assertEqual(result, [True])
-            return [], {"total": 100}
+            return [], {"total": 100}, {}
 
         with patch.object(automation.manager, "read", return_value=db), \
              patch.object(automation.manager, "put") as put, \

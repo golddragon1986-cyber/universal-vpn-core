@@ -2035,5 +2035,12 @@ window.uiCatalog = {
   "Проверяются DNS контейнера, DNS RouterOS и DNS из общих настроек.": "Checks container DNS, RouterOS DNS and the servers from shared settings.",
   "Найти в основных правилах": "Search base rules",
   "Найти в общих правилах": "Search shared rules",
-  "Для сетевых правил учитываются метрика и длина префикса.": "Network rules use the metric and prefix length."
+  "Для сетевых правил учитываются метрика и длина префикса.": "Network rules use the metric and prefix length.",
+  "Данные провайдера Happ": "Happ provider information",
+  "Название у провайдера": "Provider title",
+  "Объявление провайдера": "Provider announcement",
+  "Интервал обновления провайдера, ч": "Provider refresh interval, h",
+  "Страница подписки": "Subscription page",
+  "Поддержка провайдера": "Provider support",
+  "Страница объявления": "Announcement page"
 };

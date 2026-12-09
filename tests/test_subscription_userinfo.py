@@ -47,9 +47,9 @@ class SubscriptionUserinfoTests(unittest.TestCase):
     def test_fetch_uses_final_response_only(self):
         with patch.object(subscriptions, "subscription_target", return_value=(type("Target", (), {"hostname": "example.com"})(), 443, [])), \
                 patch.object(subscriptions, "fetch_subscription_response", side_effect=[
-                    (302, "https://example.com/next", b"", "total=1"),
-                    (200, None, b"vless://example", "upload=2;download=3;total=10")]):
-            body, usage = subscriptions.fetch("https://example.com/start", "standard")
+                    (302, "https://example.com/next", b"", "total=1", {}),
+                    (200, None, b"vless://example", "upload=2;download=3;total=10", {})]):
+            body, usage, _ = subscriptions.fetch("https://example.com/start", "standard")
         self.assertEqual(body, "vless://example")
         self.assertEqual(usage, {"upload": 2, "download": 3, "total": 10})
 
@@ -66,6 +66,18 @@ class SubscriptionUserinfoTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "публичный HTTPS"):
                 subscriptions.subscription_target("https://example.com/")
 
+    def test_happ_usage_falls_back_to_body_comments_when_header_is_absent(self):
+        with patch.object(subscriptions, "subscription_target", return_value=(urlsplit("https://example.com"), 443, [])), \
+                patch.object(subscriptions, "fetch_subscription_response", side_effect=[
+                    (200, None, b"", None, {}),
+                    (200, None, b"#subscription-userinfo: total=100\nvless://example", None, {"profile-title": "My plan"}),
+                ]) as fetch:
+            text, usage, metadata = subscriptions.fetch("https://example.com", "happ", info_only=True)
+        self.assertEqual(text, "vless://example")
+        self.assertEqual(usage, {"total": 100})
+        self.assertEqual(metadata, {"profile-title": "My plan"})
+        self.assertEqual(fetch.call_count, 2)
+
     def test_usage_request_reads_metadata_without_downloading_body(self):
         response = Mock(status=200)
         response.getheader.side_effect = {"Location": None, "Subscription-Userinfo": "total=100"}.get
@@ -77,7 +89,7 @@ class SubscriptionUserinfoTests(unittest.TestCase):
                     "request": connection.request, "getresponse": connection.getresponse, "close": connection.close,
                 })):
             self.assertEqual(subscriptions.fetch("https://example.com", "standard", info_only=True),
-                             ("", {"total": 100}))
+                             ("", {"total": 100}, {}))
         response.read.assert_not_called()
         connection.close.assert_called_once_with()
 
@@ -88,7 +100,7 @@ class SubscriptionUserinfoTests(unittest.TestCase):
         writes = []
         with patch.object(subscriptions.manager, "read", side_effect=lambda: copy.deepcopy(db)), \
                 patch.object(subscriptions.manager, "put", side_effect=lambda path, value: writes.append((path, value))), \
-                patch.object(subscriptions, "fetch", return_value=("node data", {"total": 100, "download": 20})):
+                patch.object(subscriptions, "fetch", return_value=("node data", {"total": 100, "download": 20}, {})):
             subscriptions.refresh_info("id")
         self.assertEqual(len(writes), 1)
         self.assertEqual(writes[0][0], subscriptions.manager.DB)

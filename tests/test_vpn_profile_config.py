@@ -69,6 +69,21 @@ def profile():
 
 
 class VpnProfileConfigTests(unittest.TestCase):
+    def test_single_xray_endpoint_keeps_dns_and_routes(self):
+        source = profile()
+        source["outbounds"] = source["outbounds"][:1] + source["outbounds"][-2:]
+        source["routing"] = {"rules": [
+            {"domain": ["domain:local.example"], "outboundTag": "direct"},
+            {"network": "udp", "port": "443", "outboundTag": "block"},
+        ]}
+        compiled = compile_profile(source)
+        self.assertEqual(compiled["rules"], [
+            "DOMAIN-SUFFIX,local.example,DIRECT", "AND,((DST-PORT,443),(NETWORK,udp)),REJECT",
+        ])
+        self.assertEqual(compiled["policy"]["observe_tags"], [])
+        self.assertEqual(compiled["policy"]["fallback_tag"], "vpn-extra")
+        self.assertIn("nameserver-policy", compiled["dns"])
+
     def test_scoped_profile_rules_use_original_match_order_and_tag_prefixes(self):
         model = compile_profile(profile())
         policy = model['policy']

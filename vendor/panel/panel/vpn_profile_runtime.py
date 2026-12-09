@@ -92,6 +92,11 @@ def geo_asset_details(model, requested=()):
     filenames = used | (set(requested) & {_GEO_IP, _GEO_SITE})
     details = []
     for name in sorted(filenames):
+        if source := model.get("geo_sources", {}).get(name):
+            cached = _provider_geo_path(source, name)
+            details.append({"name": name, "url": source["url"], "mirror": None,
+                            "size": cached.stat().st_size if cached.is_file() else None, "used": name in used})
+            continue
         url, mirror = _geo_urls(name)
         _, size = _cached_geo_asset(name)
         details.append({"name": name, "url": url, "mirror": mirror, "size": size, "used": name in used})
@@ -124,8 +129,65 @@ def _download_geo(path):
         Path(temporary).unlink(missing_ok=True)
 
 
-def _geo_asset(filename):
+def _provider_geo_path(source, filename):
+    return ROOT / "geodata" / _digest(source["url"].encode()) / filename
+
+
+def _provider_geo_asset(source, filename):
+    import ssl
+    from urllib.parse import urljoin
+    from geodata_domains import read_varint
+    from vpn_subscriptions import fetch_subscription_response, subscription_target
+
+    path = _provider_geo_path(source, filename)
+    version = path.with_suffix(".revision")
+    revision = int(source.get("revision") or 0)
+    if path.is_file():
+        try:
+            cached = int(version.read_text(encoding="ascii"))
+        except (OSError, ValueError):
+            cached = -1
+        if cached >= revision:
+            return path
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    url = source["url"]
+    context = ssl.create_default_context()
+    fd, temporary = tempfile.mkstemp(prefix=".geo-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            for _ in range(6):
+                target, port, addresses = subscription_target(url)
+                status, location, *_ = fetch_subscription_response(
+                    target, port, addresses, {"User-Agent": "UvpnC/GeoDAT"}, context,
+                    sink=stream, max_bytes=_GEO_MAX_BYTES,
+                )
+                if status == 200 and stream.tell():
+                    break
+                if status not in (301, 302, 303, 307, 308) or not location:
+                    raise ValueError("Источник GeoDAT профиля Happ не вернул файл.")
+                url = urljoin(url, location)
+            else:
+                raise ValueError("Слишком много перенаправлений GeoDAT профиля Happ.")
+        with open(temporary, "rb") as stream:
+            size = os.fstat(stream.fileno()).st_size
+            while stream.tell() < size:
+                tag, _ = read_varint(stream)
+                length, _ = read_varint(stream)
+                start = stream.tell()
+                if tag != 10 or not 1 <= length <= size - start:
+                    raise ValueError("Источник GeoDAT профиля Happ вернул неверный формат.")
+                stream.seek(start + length)
+        os.replace(temporary, path)
+        _write(version, str(revision).encode("ascii"))
+        return path
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def _geo_asset(filename, sources=None):
     with _GEO_LOCK:
+        if sources and filename in sources:
+            return _provider_geo_asset(sources[filename], filename)
         found, _ = _cached_geo_asset(filename)
         if found is not None:
             return found
@@ -338,7 +400,7 @@ def _config(model, proxy, home, *, bittorrent=None):
     return cfg
 
 
-def compile_geosite(rules, dns=None, sniffer=None, *, home=None):
+def compile_geosite(rules, dns=None, sniffer=None, *, home=None, geo_sources=None):
     from profile_geosite_rules import collect, convert
 
     selectors = collect(rules, dns, sniffer)
@@ -347,13 +409,27 @@ def compile_geosite(rules, dns=None, sniffer=None, *, home=None):
 
     from profile_geosite import export
 
-    sources = export(selectors, source=_geo_asset(_GEO_SITE), directory=ROOT / "geosite-mrs", binary=_binary())
+    source = _geo_asset(_GEO_SITE, geo_sources) if geo_sources else _geo_asset(_GEO_SITE)
+    sources = export(selectors, source=source, directory=ROOT / "geosite-mrs", binary=_binary())
     rules, dns, sniffer, providers = convert(rules, dns, sniffer, providers_by_selector=sources)
     if home is not None:
         # Mihomo requires a rule provider's path to be inside its config home.
         providers = {name: {**provider, "path": str(_profile_geo_link(home, Path(provider["path"])))}
                      for name, provider in providers.items()}
     return rules, dns, sniffer, providers
+
+
+def compile_provider_geoip(rules, geo_sources=None, *, home=None):
+    if not geo_sources or _GEO_IP not in geo_sources or _GEO_IP not in _geo_assets({"rules": rules}):
+        return rules, {}
+    from vpn_happ_geoip import compile_geoip
+
+    rules, providers = compile_geoip(rules, source=_geo_asset(_GEO_IP, geo_sources),
+                                     directory=ROOT / "geoip-mrs", binary=_binary())
+    if home is not None:
+        providers = {name: {**provider, "path": str(_profile_geo_link(home, Path(provider["path"])))}
+                     for name, provider in providers.items()}
+    return rules, providers
 
 
 def _profile_geo_link(home, source, name=None):
@@ -370,20 +446,27 @@ def _prepare(home, model, proxy, *, bittorrent=None):
     home.chmod(0o700)
     config = _config(model, proxy, home, bittorrent=bittorrent)
     dns = config.get("dns")
-    if dns is not None:
+    if dns is not None and not model.get("ordered_dns_policy"):
         # Preserve the order previously written by the sorted JSON serializer.
         dns = {**dns, **{key: dict(sorted(dns[key].items())) for key in (
             "nameserver-policy", "proxy-server-nameserver-policy") if key in dns}}
-    rules, dns, sniffer, providers = compile_geosite(config["rules"], dns, config.get("sniffer"), home=home)
+    geo_sources = model.get("geo_sources")
+    options = {"geo_sources": geo_sources} if geo_sources else {}
+    rules, dns, sniffer, providers = compile_geosite(config["rules"], dns, config.get("sniffer"), home=home, **options)
+    rules, ip_providers = compile_provider_geoip(rules, geo_sources, home=home)
     config["rules"] = rules
     for key, value in (("dns", dns), ("sniffer", sniffer)):
         if value is not None:
             config[key] = value
-    if providers:
-        config["rule-providers"] = providers
+    if providers or ip_providers:
+        config["rule-providers"] = {**providers, **ip_providers}
     # GeoIP and any remaining native GeoSite matchers still use the shared DATs.
-    for filename in sorted(_geo_assets(config)):
-        _profile_geo_link(home, _geo_asset(filename), filename)
+    remaining = _geo_assets(config)
+    if ip_providers and _GEO_IP not in remaining:
+        config.pop("geodata-mode", None)
+    for filename in sorted(remaining):
+        source = _geo_asset(filename, geo_sources) if geo_sources else _geo_asset(filename)
+        _profile_geo_link(home, source, filename)
     _write(home / "pool.json", _bytes(_pool(model, ())))
     _write(home / "config.json", (json.dumps(config, ensure_ascii=False) + "\n").encode())
 
@@ -602,9 +685,11 @@ def ensure(node):
     if not bittorrent:
         effective.pop("bittorrent_positions", None)
     snapshot = {"profile": effective, "proxy": proxy, "priority_ports": _priority_ports(proxy["port"])}
-    if _GEO_SITE in _geo_assets(model):
-        data = _geo_asset(_GEO_SITE).stat()
-        snapshot["geosite-mrs"] = [data.st_dev, data.st_ino, data.st_size, data.st_mtime_ns]
+    sources = model.get("geo_sources")
+    for filename, key in ((_GEO_SITE, "geosite-mrs"), (_GEO_IP, "geoip-mrs")):
+        if filename in _geo_assets(model) and (filename == _GEO_SITE or filename in (sources or {})):
+            data = (_geo_asset(filename, sources) if sources else _geo_asset(filename)).stat()
+            snapshot[key] = [data.st_dev, data.st_ino, data.st_size, data.st_mtime_ns]
     generation = _digest(_bytes(snapshot))
     with _LOCK:
         ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)

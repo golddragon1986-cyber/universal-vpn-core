@@ -45,6 +45,29 @@ def database():
 
 
 class SubscriptionProfilesTests(unittest.TestCase):
+    def test_open_happ_profile_is_bound_to_the_imported_endpoint(self):
+        from vpn_happ_routing import compile_happ_profile
+
+        nodes_and_policy = {
+            "routing": {"action": "onadd", "profile": {"GlobalProxy": "true", "DirectSites": ["domain:local.example"]}}
+        }
+        source = "socks5://proxy.example:1080#Office"
+        groups = []
+        imported = subscriptions.parse_response(source, "mihomo", profile_groups=groups, happ_metadata=nodes_and_policy)
+        group, = groups
+        physical = {"subscription": "sid", "proxy": {**imported[0], "name": "Office-proxy"},
+                    "source_key": subscriptions.identity(imported[0])}
+        model = compile_happ_profile(group["happ_routing"], group["happ_proxy"])
+        nodes = [physical]
+        sub = {"name": "Sample"}
+        subscriptions._update_provider_routes([(group, model)], "sid", sub, nodes, {"Office-proxy"},
+                                              lambda name, _: {"name": name, "port": 18600})
+        subscriptions._update_provider_profiles(sub, groups, nodes, "sid")
+        route, = sub["provider_profiles"]
+        self.assertEqual(route["members"], ["Office-proxy"])
+        self.assertFalse(nodes[1]["balance"])
+        self.assertEqual(model["rules"], ["DOMAIN-SUFFIX,local.example,DIRECT"])
+
     def test_inspection_keeps_source_order_and_reports_used_and_missing_geodat(self):
         source = json.loads(feed())
         source[0]['routing'] = {'rules': [
@@ -170,7 +193,7 @@ class SubscriptionProfilesTests(unittest.TestCase):
     def test_refresh_updates_profile_rows_without_reapplying_the_same_nodes(self):
         db = database()
         unchanged_feed = json.dumps(json.loads(feed())[:1])
-        with (patch.object(subscriptions, 'fetch', return_value=(unchanged_feed, None)),
+        with (patch.object(subscriptions, 'fetch', return_value=(unchanged_feed, None, {})),
               patch.object(subscriptions, 'pinned_channels', return_value=set()),
               patch.object(subscriptions.manager, 'read', return_value=db),
               patch.object(subscriptions.manager, 'put') as put,
@@ -200,7 +223,7 @@ class SubscriptionProfilesTests(unittest.TestCase):
             return {'name': name, 'type': 'socks5', 'server': '127.0.0.1', 'port': 18600}
 
         def fetch(*_):
-            return json.dumps(profiles), None
+            return json.dumps(profiles), None, {}
 
         compiler = Mock(return_value=model)
         runtime_stub = SimpleNamespace(profile_proxy=profile_proxy, apply_profile_updates=Mock(),
@@ -242,7 +265,7 @@ class SubscriptionProfilesTests(unittest.TestCase):
     def test_info_action_only_requests_profiles_when_explicitly_enabled(self):
         db = database()
         metadata = {'total': 100}
-        with (patch.object(subscriptions, 'fetch', side_effect=[(feed(), metadata), ('', metadata)]) as fetch,
+        with (patch.object(subscriptions, 'fetch', side_effect=[(feed(), metadata, {}), ('', metadata, {})]) as fetch,
               patch.object(subscriptions.manager, 'read', return_value=db),
               patch.object(subscriptions.manager, 'put') as put,
               patch.object(subscriptions.manager, 'save') as save,

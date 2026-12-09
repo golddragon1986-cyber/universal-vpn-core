@@ -164,10 +164,12 @@ def compose(text, settings, *, native_rules=()):
     if not (node := active_profile(settings)):
         return with_rule_features(text, native_rules)
 
-    from vpn_profile_runtime import compile_geosite
+    from vpn_profile_runtime import compile_geosite, compile_provider_geoip, profile_model
 
     rules, proxies, fallback = priority_rules(node, settings["main_proxy"])
-    rules, _, _, providers = compile_geosite(rules)
+    sources = profile_model(node).get("geo_sources")
+    rules, _, _, providers = compile_geosite(rules, geo_sources=sources) if sources else compile_geosite(rules)
+    rules, ip_providers = compile_provider_geoip(rules, sources)
     section = RULES.search(text)
     if section is None:
         raise ValueError("В конфигурации отсутствует раздел правил Mihomo.")
@@ -180,5 +182,5 @@ def compose(text, settings, *, native_rules=()):
     body = body.rstrip("\n") + "\n" if body else ""
     body += FALLBACK_BEGIN + "\n  - " + json.dumps(fallback, ensure_ascii=False) + "\n" + FALLBACK_END + "\n"
     text = text[:section.start("body")] + body + text[section.end("body"):]
-    text = _insert_rule_providers(_insert_proxies(text, proxies), providers)
+    text = _insert_rule_providers(_insert_proxies(text, proxies), {**providers, **ip_providers})
     return with_rule_features(text, [*native_rules, *rules])

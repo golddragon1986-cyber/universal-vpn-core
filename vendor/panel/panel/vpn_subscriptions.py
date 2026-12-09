@@ -31,6 +31,8 @@ HWID = Path("/etc/mihomo/.subscription-hwid")
 MAX_BYTES = 2 * 1024 * 1024
 DEFAULT_USAGE_INTERVAL = 5
 MAX_USAGE_INTERVAL = 10080
+HAPP_HEADERS = ("profile-title", "profile-update-interval", "profile-web-page-url",
+                "support-url", "announce", "announce-url", "providerid", "routing", "routing-enable")
 
 
 def usage_interval(sub):
@@ -55,12 +57,25 @@ def fetch(url, profile, *, info_only=False):
         if origin is not None and endpoint != origin:
             headers.pop("X-Hwid", None)
         origin = endpoint
-        status, location, body, userinfo = fetch_subscription_response(target, port, addresses, headers, context,
-                                                                     info_only=info_only)
+        status, location, body, userinfo, envelope = fetch_subscription_response(
+            target, port, addresses, headers, context, info_only=info_only,
+        )
+        if status == 200 and info_only and not userinfo and profile in ("happ", "happ-hwid"):
+            # Some Happ feeds provide quota and expiry only in body comments.
+            status, location, body, userinfo, envelope = fetch_subscription_response(
+                target, port, addresses, headers, context,
+            )
         if status == 200:
             if len(body) > MAX_BYTES:
                 raise ValueError("Ответ подписки превышает 2 МиБ.")
-            return body.decode("utf-8-sig", errors="replace").strip(), parse_userinfo(userinfo)
+            text = body.decode("utf-8-sig", errors="replace").strip()
+            metadata = {}
+            if profile in ("happ", "happ-hwid"):
+                from vpn_happ_subscription import parse_envelope
+
+                text, metadata = parse_envelope(text, envelope)
+            usage = parse_userinfo(userinfo or metadata.pop("subscription-userinfo", None))
+            return text, usage, metadata
         if status not in (301, 302, 303, 307, 308) or not location:
             raise ValueError(f"Источник подписки вернул HTTP {status}.")
         url = urljoin(url, location)
@@ -88,7 +103,7 @@ def subscription_target(url):
 
 
 def fetch_subscription_response(target, port, addresses, headers, context, *, progress=None, info_only=False,
-                                connect=socket.create_connection):
+                                connect=socket.create_connection, sink=None, max_bytes=MAX_BYTES):
     class PinnedHTTPS(http.client.HTTPSConnection):
         def connect(self):
             raw = connect(addresses[0][4][:2], self.timeout)
@@ -107,20 +122,28 @@ def fetch_subscription_response(target, port, addresses, headers, context, *, pr
         response = conn.getresponse()
         data = b""
         if response.status == 200 and not info_only:
-            if progress is None:
-                data = response.read(MAX_BYTES + 1)
+            if sink is not None:
+                written = 0
+                while chunk := response.read(64 * 1024):
+                    written += len(chunk)
+                    if written > max_bytes:
+                        raise ValueError("Размер файла GeoDAT превышает допустимый предел.")
+                    sink.write(chunk)
+            elif progress is None:
+                data = response.read(max_bytes + 1)
             else:
                 chunks = bytearray()
                 progress(0)
-                while len(chunks) <= MAX_BYTES:
-                    chunk = response.read1(min(64 * 1024, MAX_BYTES + 1 - len(chunks)))
+                while len(chunks) <= max_bytes:
+                    chunk = response.read1(min(64 * 1024, max_bytes + 1 - len(chunks)))
                     if not chunk:
                         break
                     chunks.extend(chunk)
                     progress(len(chunks))
                 data = bytes(chunks)
+        envelope = {key: value for key in HAPP_HEADERS if (value := response.getheader(key))}
         return (response.status, response.getheader("Location"), data,
-                response.getheader("Subscription-Userinfo") if response.status == 200 else None)
+                response.getheader("Subscription-Userinfo") if response.status == 200 else None, envelope)
     except (OSError, http.client.HTTPException, UnicodeError):
         raise ValueError("Ошибка HTTPS при загрузке подписки.") from None
     finally:
@@ -200,7 +223,6 @@ def xray_vless(outbound, name, engine):
     server, = settings["vnext"]
     user, = server["users"]
     stream = outbound.get("streamSettings", {})
-    network = stream.get("network", "tcp")
     security = stream.get("security", "none")
     node = {"name": name, "type": "vless", "server": server["address"],
             "port": int(server["port"]), "uuid": user["id"], "udp": True}
@@ -211,20 +233,20 @@ def xray_vless(outbound, name, engine):
             raise ValueError("Цепочки Xray outbound пока не поддерживаются.")
         node["xray_outbound"] = copy.deepcopy(outbound)
         return node
-    if (network not in ("tcp", "raw") or security not in ("none", "reality", "tls")
+    if (security not in ("none", "reality", "tls")
             or user.get("encryption", "none") != "none"
             or set(user) - {"id", "encryption", "flow", "level", "email"}
             or set(outbound) - {"tag", "protocol", "settings", "streamSettings"}
-            or set(settings) - {"vnext"} or set(server) - {"address", "port", "users"}
-            or set(stream) - {"network", "security", "tcpSettings", "rawSettings", "realitySettings", "tlsSettings"}
-            or stream.get("tcpSettings") or stream.get("rawSettings")):
+            or set(settings) - {"vnext"} or set(server) - {"address", "port", "users"}):
         raise ValueError("Этот профиль Xray требует движок Xray.")
-    node["network"] = "tcp"
+    from vpn_xray_outbound import vless_transport
+
+    node.update(vless_transport(stream))
     if user.get("flow"):
         node["flow"] = user["flow"]
     if security != "none":
         opts = stream.get(security + "Settings", {})
-        allowed = {"serverName", "fingerprint", "publicKey", "password", "shortId"} if security == "reality" else {"serverName", "fingerprint", "allowInsecure"}
+        allowed = {"serverName", "fingerprint", "publicKey", "password", "shortId", "show"} if security == "reality" else {"serverName", "fingerprint", "allowInsecure", "alpn"}
         if set(opts) - allowed:
             raise ValueError("Дополнительные параметры TLS/REALITY требуют Xray.")
         node["tls"] = True
@@ -241,10 +263,22 @@ def xray_vless(outbound, name, engine):
                 node["reality-opts"]["client-version"] = client_version
         elif opts.get("allowInsecure"):
             node["skip-cert-verify"] = True
+        if alpn := opts.get("alpn"):
+            expected = {"ws": ["http/1.1"], "grpc": ["h2"]}.get(node["network"])
+            if (not isinstance(alpn, list) or not all(isinstance(item, str) and item for item in alpn)
+                    or (expected is not None and alpn != expected)):
+                raise ValueError("Параметр ALPN в Xray JSON несовместим с транспортом Mihomo.")
+            node["alpn"] = alpn
+    if websocket := node.get("ws-opts"):
+        headers = websocket.setdefault("headers", {})
+        if not any(key.lower() == "host" for key in headers):
+            headers["Host"] = server["address"]
+        if security == "tls":
+            node.setdefault("servername", server["address"])
     return node
 
 
-def parse_response(text, engine, *, profile_groups=None):
+def parse_response(text, engine, *, profile_groups=None, happ_metadata=None):
     from vpn_subscription_yaml import looks_like_yaml, parse_mihomo_yaml
 
     if re.fullmatch(r"[A-Za-z0-9+/_=\s-]+", text):
@@ -264,18 +298,26 @@ def parse_response(text, engine, *, profile_groups=None):
     profiles = data if isinstance(data, list) else [data]
     nodes = []
     try:
-        if any(isinstance(p, dict) and "outbounds" in p for p in profiles):
+        xray_document = any(isinstance(p, dict) and "outbounds" in p for p in profiles)
+        if xray_document:
             profile_names = Counter()
             for profile in profiles:
                 members = []
                 for outbound in profile["outbounds"]:
                     protocol = outbound["protocol"]
-                    if protocol in ("freedom", "blackhole", "dns"):
+                    if protocol in ("freedom", "blackhole", "dns") or xray_placeholder(outbound):
                         continue
-                    if protocol != "vless":
-                        raise ValueError("Из Xray JSON сейчас поддерживаются VLESS outbounds.")
-                    name = profile.get("remarks") or outbound.get("tag") or "VLESS"
-                    node = xray_vless(outbound, name, engine)
+                    name = profile.get("remarks") or outbound.get("tag") or protocol.upper()
+                    if protocol == "vless":
+                        node = xray_vless(outbound, name, engine)
+                    elif engine == "mihomo":
+                        from vpn_xray_outbound import parse_mihomo_outbound
+
+                        node = parse_mihomo_outbound(outbound, name)
+                    else:
+                        raise ValueError("Unsupported Xray outbound protocol")
+                    if is_placeholder(node):
+                        continue
                     nodes.append(node)
                     if profile_groups is not None:
                         members.append((node, outbound))
@@ -292,10 +334,46 @@ def parse_response(text, engine, *, profile_groups=None):
     if not 1 <= len(nodes) <= 200:
         raise ValueError("Подписка должна содержать от 1 до 200 узлов.")
     for node in nodes:
-        if (node.get("server") in ("0.0.0.0", "::")
-                or node.get("uuid") == "00000000-0000-0000-0000-000000000000"):
+        if is_placeholder(node):
             raise ValueError("Источник вернул заглушку вместо списка узлов.")
+    if engine == "mihomo" and profile_groups is not None and not xray_document:
+        profile_groups.extend(happ_route_groups(nodes, happ_metadata or {}))
     return nodes
+
+
+def is_placeholder(node):
+    return (node.get("server") in ("0.0.0.0", "::")
+            or node.get("uuid") == "00000000-0000-0000-0000-000000000000")
+
+
+def xray_placeholder(outbound):
+    settings = outbound.get("settings", {})
+    endpoints = settings.get("vnext") or settings.get("servers")
+    if isinstance(endpoints, list) and len(endpoints) == 1:
+        settings = endpoints[0]
+    return settings.get("address") in ("0.0.0.0", "::")
+
+
+def happ_route_groups(nodes, metadata):
+    routing = metadata.get("routing", {})
+    if (routing.get("action") not in {"add", "onadd"}
+            or metadata.get("routing-enable") in (False, "false", "0")):
+        return []
+    profile = routing["profile"]
+    groups, names = [], Counter()
+    for node in nodes:
+        label = source_label(node["name"]).casefold()
+        names[label] += 1
+        key = hashlib.sha256(json.dumps(["happ-routing", label, names[label]], ensure_ascii=False).encode()).hexdigest()
+        protocol, *details = connection_details({"proxy": node})
+        groups.append({
+            "key": key, "happ_routing": profile, "source": {}, "happ_proxy": node,
+            "tag_keys": [("proxy", identity(node))],
+            "display": {"name": node["name"], "protocol": protocol,
+                        "transport": details[0] if details else "",
+                        "security": details[1] if len(details) > 1 else "", "format": "Happ"},
+        })
+    return groups
 
 
 def normalized_server(value):
@@ -348,7 +426,7 @@ def _profile_group(profile, members, label, occurrence):
         "key": profile_key,
         "display": {
             "name": str(members[0][0]["name"]),
-            "protocol": "VLESS",
+            "protocol": " / ".join(dict.fromkeys(node["type"].upper() for node, _ in members)),
             "transport": " / ".join(dict.fromkeys(transports)),
             "security": " / ".join(dict.fromkeys(security_modes)),
             "format": "JSON",
@@ -382,7 +460,16 @@ def _resolve_provider_profiles(groups, nodes, subscription_id):
             keys = dict.fromkeys(key for tag, key in group["tag_keys"] if tags is None or tag in tags)
         members = list(dict.fromkeys(name for key in keys for name in names.get(key, ())))
         profile = {**group["display"], "members": members}
-        if (snapshot := source_policy_snapshot(group["source"])) is not None:
+        if "happ_routing" in group:
+            from vpn_happ_routing import profile_snapshot
+
+            try:
+                snapshot = profile_snapshot(group["happ_routing"])
+            except ValueError:
+                snapshot = None
+        else:
+            snapshot = source_policy_snapshot(group["source"])
+        if snapshot is not None:
             profile["source_policy"] = snapshot
         if profile_route:
             profile["route"] = profile_route["proxy"]["name"]
@@ -502,14 +589,14 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
             raise ValueError("Выбранный движок не установлен.")
         if _fetched is None:
             started = stage("Загрузка подписки по HTTPS")
-            source, usage = fetch(sub["url"], sub["profile"])
+            source, usage, happ_metadata = fetch(sub["url"], sub["profile"])
             elapsed("HTTPS", started)
             started = stage("Разбор списка серверов")
             _profile_groups = []
-            incoming = parse_response(source, engine, profile_groups=_profile_groups)
+            incoming = parse_response(source, engine, profile_groups=_profile_groups, happ_metadata=happ_metadata)
             elapsed("разбор", started)
         else:
-            incoming, usage = _fetched
+            incoming, usage, happ_metadata = _fetched
         started = stage("Сопоставление серверов и проверка кандидатов")
         previous_nodes = [n for n in new["nodes"] if n.get("subscription") == subscription_id]
         previous_routes = {node["provider_profile_key"]: node["proxy"]["name"]
@@ -612,14 +699,19 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
                                  "server": "127.0.0.1", "port": port, "udp": canonical.get("udp", True)}
         if _profile_groups is None:
             retained.update(previous_routes.values())
-        elif route_groups := [group for group in _profile_groups if len(group["tag_keys"]) > 1
-                              and group["source"].get("routing")]:
+        elif route_groups := [group for group in _profile_groups if "happ_routing" in group
+                              or group["source"].get("routing") or group["source"].get("dns")]:
             from vpn_profile_config import compile_profile
             from vpn_profile_runtime import profile_omitted_rules, profile_proxy
             compiled = []
             for group in route_groups:
                 try:
-                    model = compile_profile(group["source"])
+                    if "happ_routing" in group:
+                        from vpn_happ_routing import compile_happ_profile
+
+                        model = compile_happ_profile(group["happ_routing"], group["happ_proxy"])
+                    else:
+                        model = compile_profile(group["source"])
                 except ValueError:
                     model = None
                     incompatible_profiles.add(group["key"])
@@ -653,6 +745,7 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
         sub["updated"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         sub["usage"] = usage
         sub["usage_updated"] = sub["updated"]
+        save_happ_metadata(sub, happ_metadata)
         if _profile_groups is not None:
             _update_provider_profiles(sub, _profile_groups, new["nodes"], subscription_id)
         subscriptions[subscription_id] = sub
@@ -712,7 +805,7 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
         if staged_replacement and _fetched is None:
             try:
                 return refresh(subscription_id, before_apply=before_apply, report=report,
-                               _fetched=(incoming, usage), _timings=timings, _profile_groups=_profile_groups)
+                               _fetched=(incoming, usage, happ_metadata), _timings=timings, _profile_groups=_profile_groups)
             except (OSError, ValueError):
                 pass  # The first pass has already saved the working channels and inactive candidates.
         pending = sum(bool(node.get("replacement_for")) for node in new["nodes"]
@@ -720,6 +813,17 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
         return finish(f"Подписка обновлена. Уникальных узлов: {len(unique_sources)}. "
                 f"Удалено записей: {len(removed)}. Дублей в ответе пропущено: {len(incoming) - len(unique_sources)}. "
                 f"Сохранено активных или привязанных каналов: {len(referenced)}. Кандидатов ожидают замены: {pending}.")
+
+
+def save_happ_metadata(sub, metadata):
+    # Routing definitions are held by provider_profiles / the compiled routes.
+    visible = {key: value for key, value in metadata.items() if key != "routing"}
+    if route := metadata.get("routing"):
+        visible["routing-action"] = route["action"]
+    if visible:
+        sub["happ_metadata"] = visible
+    else:
+        sub.pop("happ_metadata", None)
 
 
 def refresh_usage(subscription_id, *, automatic=False, commit_lock=None, include_profiles=False):
@@ -732,10 +836,10 @@ def refresh_usage(subscription_id, *, automatic=False, commit_lock=None, include
             return False, None
         url, profile = sub["url"], sub["profile"]
         engine = sub.get("engine")
-    text, usage = fetch(url, profile, info_only=not include_profiles)
+    text, usage, happ_metadata = fetch(url, profile, info_only=not include_profiles)
     groups = []
     if include_profiles:
-        parse_response(text, engine, profile_groups=groups)
+        parse_response(text, engine, profile_groups=groups, happ_metadata=happ_metadata)
     with (commit_lock if commit_lock is not None else nullcontext()), clients.LOCK:
         db = manager.read()
         sub = db.get("subscriptions", {}).get(subscription_id)
@@ -746,6 +850,7 @@ def refresh_usage(subscription_id, *, automatic=False, commit_lock=None, include
             return False, None
         if include_profiles:
             _update_provider_profiles(sub, groups, db["nodes"], subscription_id)
+            save_happ_metadata(sub, happ_metadata)
         sub["usage"] = usage
         sub["usage_updated"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         manager.put(manager.DB, db)
@@ -780,6 +885,7 @@ def edit_subscription(sid, name, url, profile, interval=None):
             subscription_target(url)
             sub["url"] = url
         if url_changed or profile != sub.get("profile"):
+            sub.pop("happ_metadata", None)
             sub.pop("usage", None)
             sub.pop("usage_updated", None)
             sub.pop("provider_profiles", None)
@@ -894,10 +1000,12 @@ def automation_dialog(sid, sub, nodes):
     e = lambda value: html.escape(str(value), quote=True)
     auto = sub.get("automation", {})
     enabled = bool(auto.get("enabled"))
+    suggested_hours = sub.get("happ_metadata", {}).get("profile-update-interval")
+    default_refresh = suggested_hours * 60 if type(suggested_hours) is int and 1 <= suggested_hours <= 168 else 60
     fields = "".join(
         f'<label>{_ui(label)}<input type="number" name="{key}" min="{minimum}" max="{maximum}" value="{e(auto.get(key, default))}" required></label>'
         for key, label, minimum, maximum, default in (
-            ("refresh", "Обновлять каждые, мин", 5, 10080, 60),
+            ("refresh", "Обновлять каждые, мин", 5, 10080, default_refresh),
             ("target", "Серверов в балансе", 1, 32, 3),
             ("traffic_factor", "Трафик меньше лидера в N раз (0 — выкл.)", 0, 1000, 0)))
     country_codes = set(countries([node_host(node) for node in nodes]).values()) - {""}
@@ -996,8 +1104,30 @@ def render_subscription_rules(details):
     return ''.join(profiles)
 
 
+def render_happ_metadata(metadata):
+    rows = []
+    for key, title in (
+        ("profile-title", "Название у провайдера"), ("announce", "Объявление провайдера"),
+        ("profile-update-interval", "Интервал обновления провайдера, ч"),
+        ("profile-web-page-url", "Страница подписки"), ("support-url", "Поддержка провайдера"),
+        ("announce-url", "Страница объявления"),
+    ):
+        value = metadata.get(key)
+        if value is None:
+            continue
+        escaped = html.escape(str(value), quote=True)
+        if key.endswith("-url") and str(value).startswith("https://"):
+            escaped = f'<a href="{escaped}" target="_blank" rel="noopener noreferrer">{_ui(title)}</a>'
+        else:
+            escaped = f'<strong>{_ui(title)}</strong> {escaped}'
+        rows.append(f"<li>{escaped}</li>")
+    return ('<details><summary>' + _ui("Данные провайдера Happ") + '</summary><ul>'
+            + ''.join(rows) + '</ul></details>') if rows else ""
+
+
 def edit_dialog(sid, sub):
     e = lambda value: html.escape(str(value), quote=True)
+    metadata = render_happ_metadata(sub.get("happ_metadata", {}))
     options = "".join(
         f'<option value="{key}" {"selected" if key == sub["profile"] else ""}>{_ui(label)}</option>'
         for key, label in PROFILES.items())
@@ -1008,11 +1138,12 @@ def edit_dialog(sid, sub):
         f'<input type="hidden" name="subscription" value="{e(sid)}">'
         f'<div class="vpn-auto-fields"><label>{_ui("Имя")}<input name="name" maxlength="80" value="{e(sub["name"])}" required></label>'
         f'<label>{_ui("Профиль запроса")}<select name="profile">{options}</select></label>'
-        f'<label class="vpn-subscription-url">{_ui("HTTPS-адрес")}<input name="url" type="text"'
+        f'<label class="vpn-subscription-url">{_ui("HTTPS-адрес")}<input name="url" type="url"'
         f' autocomplete="off" spellcheck="false" maxlength="4096" value="{e(sub["url"])}" required></label>'
         f'<label class="vpn-subscription-url">{_ui("Обновлять трафик и срок, мин (0 — отключено)")}'
         f'<input name="usage_interval" type="number" min="0" max="{MAX_USAGE_INTERVAL}"'
         f' value="{e(usage_interval(sub))}" required></label></div>'
+        f'{metadata}'
         f'<details class="vpn-subscription-inspection" data-vpn-inspection="{e(sid)}">'
         f'<summary>{_ui("Правила и GeoDAT")}</summary><div data-vpn-inspection-content>'
         f'<p class="hint" role="status">{_ui("Загрузка…")}</p></div></details>'
@@ -1023,11 +1154,11 @@ def edit_dialog(sid, sub):
 def render(*, wizard=False):
     escape = html.escape
     db = manager.read()
-    options = "".join(f'<option value="{key}" {"selected" if key == "xray" else ""}>{label}</option>' for key, label in clients.NAMES.items()
+    options = "".join(f'<option value="{key}" {"selected" if key == "mihomo" else ""}>{label}</option>' for key, label in clients.NAMES.items()
                       if clients.binary(key))
     profiles = "".join(f'<option value="{key}">{_ui(label)}</option>' for key, label in PROFILES.items())
     parts = [
-             ''.join((_ui('<details class="vpn-subscription-add"><summary>Добавить подписку</summary><form class="vpn-subscription-form" method="post" action="/action"><input type="hidden" name="action" value="subscription_add"><label>Имя<input name="name" maxlength="80" required></label><label>HTTPS-адрес<input name="url" type="text" autocomplete="off" spellcheck="false" required></label><label>Движок<select name="client">'), f'{options}', _ui('</select></label><label>Профиль запроса<select name="profile">'), f'{profiles}', _ui('</select></label><button type="submit">Добавить подписку</button></form></details>')))]
+             ''.join((_ui('<details class="vpn-subscription-add"><summary>Добавить подписку</summary><form class="vpn-subscription-form" method="post" action="/action"><input type="hidden" name="action" value="subscription_add"><label>Имя<input name="name" maxlength="80" required></label><label>HTTPS-адрес<input name="url" type="url" autocomplete="off" spellcheck="false" maxlength="4096" required></label><label>Движок<select name="client">'), f'{options}', _ui('</select></label><label>Профиль запроса<select name="profile">'), f'{profiles}', _ui('</select></label><button type="submit">Добавить подписку</button></form></details>')))]
     groups = {}
     dialogs = []
     for sid, sub in db.get("subscriptions", {}).items():

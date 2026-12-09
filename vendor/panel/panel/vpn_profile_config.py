@@ -1,4 +1,4 @@
-"""Translate provider leastLoad profiles into a private Mihomo configuration."""
+"""Translate compatible provider profiles into a private Mihomo configuration."""
 
 import ipaddress
 import re
@@ -108,7 +108,7 @@ def _route_rules(routing, targets, balancer, inbound_tag):
             if rule.get("outboundTag"):
                 destination = targets.get(rule["outboundTag"])
             else:
-                destination = POOL if rule.get("balancerTag") == balancer else None
+                destination = POOL if balancer and rule.get("balancerTag") == balancer else None
             if not destination:
                 raise ValueError("Unsupported profile route destination")
             parts = _rule_parts(rule, resolve)
@@ -217,16 +217,21 @@ def compile_profile(profile):
 
     try:
         routing = profile.get("routing", {})
-        if not any(item.get("strategy", {}).get("type", "").lower() == "leastload"
-                   for item in routing.get("balancers", [])):
+        balancers = routing.get("balancers", [])
+        if not (balancers or routing.get("rules") or profile.get("dns")):
             return None
-        policy = parse_policy(profile)
+        if balancers and not any(item.get("strategy", {}).get("type", "").lower() == "leastload"
+                                 for item in balancers):
+            return None
+        policy = parse_policy(profile) if balancers else None
         inbound = _local_inbound(profile)
         proxies, targets = {}, {}
         first_target = None
         for index, outbound in enumerate(profile["outbounds"], 1):
             tag = outbound.get("tag", "")
             protocol = outbound["protocol"]
+            if not isinstance(tag, str) or not tag or tag in targets:
+                raise ValueError("Invalid or duplicate profile outbound tag")
             if protocol == "vless":
                 target = f"PROFILE-OUT-{index}"
                 proxies[tag] = xray_vless(outbound, target, "mihomo")
@@ -234,13 +239,26 @@ def compile_profile(profile):
                 target = "DIRECT"
             elif protocol == "blackhole" and outbound.get("settings", {}).get("response", {}).get("type") in (None, "none"):
                 target = "REJECT"
+            elif protocol == "dns":
+                # Xray's DNS outbound serves an inbound that the private
+                # Mihomo instance handles through its DNS listener instead.
+                continue
             else:
-                raise ValueError("Unsupported profile outbound")
+                from vpn_xray_outbound import parse_mihomo_outbound
+
+                target = f"PROFILE-OUT-{index}"
+                proxies[tag] = parse_mihomo_outbound(outbound, target)
             targets[tag] = target
             if first_target is None:
                 first_target = target
-        if len(policy["candidate_tags"]) < 2 or not set(policy["candidate_tags"]) <= proxies.keys():
-            raise ValueError("Profile pool requires several VLESS outbounds")
+        if not proxies:
+            raise ValueError("Profile has no compatible VPN outbounds")
+        if policy is None:
+            first = next(iter(proxies))
+            policy = {"balancer_tag": "", "candidate_tags": [first], "observe_tags": [],
+                      "fallback_tag": first, "probe": {}}
+        elif len(policy["candidate_tags"]) < 2 or not set(policy["candidate_tags"]) <= proxies.keys():
+            raise ValueError("Profile pool requires several compatible outbounds")
         rules = _route_rules(routing, targets, policy["balancer_tag"], inbound.get("tag"))
         dns_source = profile.get("dns", {})
         dns_tag = dns_source.get("tag")
