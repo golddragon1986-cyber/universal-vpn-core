@@ -27,7 +27,8 @@ class QuickSetupVpnTests(unittest.TestCase):
         self.assertIn('<body data-page="quick-setup">', page)
         self.assertIn('<dialog id="scenario-editor"', page)
         self.assertIn('window.reloadPanelView=reloadView;', page)
-        self.assertIn('else if (tab === "quick-setup") window.reloadPanelView();', page)
+        self.assertIn('else window.reloadPanelView();', page)
+        self.assertIn('if (dnsStep) dnsStep.dispatchEvent(new Event("wizard-dns-open"));', page)
         self.assertNotIn('<div class="panel-shell">', page)
 
     def test_explicit_speed_checks_pin_only_the_tested_profile_until_the_listener_closes(self):

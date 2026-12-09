@@ -303,7 +303,8 @@ class DnsServerZonesTests(unittest.TestCase):
         handler.send_json = Mock()
         token = LANGUAGE.set("ru")
         try:
-            with patch("routing_panel.read_settings", return_value=settings), \
+            with patch.dict(sys.modules, dns_panel=dns_panel), \
+                    patch("routing_panel.read_settings", return_value=settings), \
                     patch("local_dns_zones.render", return_value=""), \
                     patch.object(dns_panel, "route_choices", return_value=["DIRECT"]), \
                     patch.object(dns_panel, "read_settings", return_value={"fake_ip": True, "groups": [shared]}) as read:
