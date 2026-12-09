@@ -114,7 +114,15 @@ class ScenarioProfilesTests(unittest.TestCase):
                 self.assertIn('class="danger" disabled', header)
                 self.assertNotIn('id="scenario-delete-form"', header)
 
-    def test_scenario_list_deletes_only_standalone_custom_scenarios(self):
+    def test_scenario_editor_hides_delete_for_failover_member(self):
+        settings = {"scenario_profiles": {"scenario-1": {"base": "custom", "name": "Primary copy"}}}
+        header = scenario_panel.scenario_header(settings, "scenario-1", part_of_failover=True)
+
+        self.assertNotIn("data-scenario-delete-open", header)
+        self.assertNotIn('id="scenario-delete-form"', header)
+        self.assertIn('name="action" value="scenario_save"', header)
+
+    def test_scenario_list_offers_deletion_for_standalone_scenarios_and_whole_pairs(self):
         from quick_failover import ScenarioPair
 
         settings = {"quick_scenario": "blocked", "scenario_profiles": {
@@ -126,13 +134,15 @@ class ScenarioProfilesTests(unittest.TestCase):
         with patch.object(configuration_draft, "active_bytes", return_value=json.dumps(settings).encode()):
             page = scenario_panel.render_list(settings, [], str, pairs=pairs)
 
-        self.assertEqual(page.count("data-scenario-delete-open="), 1)
+        self.assertEqual(page.count("data-scenario-delete-open="), 2)
         self.assertIn('data-scenario-delete-open="scenario-1"', page)
         self.assertIn('data-scenario-delete-name="Manual &lt;VPN&gt; &amp; &quot;test&quot;"', page)
         self.assertEqual(page.count('id="scenario-delete-dialog"'), 1)
         self.assertIn('name="action" value="scenario_delete"', page)
         self.assertNotIn('data-scenario-delete-open="scenario-2"', page)
         self.assertNotIn('data-scenario-delete-open="scenario-3"', page)
+        self.assertIn('data-scenario-delete-open="failover" data-scenario-delete-name="Auto"'
+                      ' data-scenario-delete-failover="owned"', page)
 
     def test_scenario_delete_checks_scheduler_and_keeps_other_settings(self):
         import geodata_service_files

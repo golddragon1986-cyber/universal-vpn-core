@@ -2,7 +2,12 @@
     const deletion = document.getElementById("scenario-delete-dialog");
     if (deletion) {
         const form = deletion.querySelector("form");
-        const label = deletion.querySelector("[data-scenario-delete-label]");
+        const action = form.elements.action;
+        const target = form.elements.scenario;
+        const confirmation = form.elements.confirm_scenario;
+        const heading = deletion.querySelector("h2");
+        const label = deletion.querySelector("#scenario-delete-name");
+        const details = deletion.querySelector("#scenario-delete-details");
         const status = form.querySelector("[data-import-status]");
         const dismiss = () => {
             if (form.dataset.saving !== "1") deletion.close();
@@ -11,9 +16,15 @@
             const button = event.target.closest("[data-scenario-delete-open]");
             if (!button) return;
             const key = button.dataset.scenarioDeleteOpen;
-            form.elements.scenario.value = key;
-            form.elements.confirm_scenario.value = key;
+            const failover = button.dataset.scenarioDeleteFailover;
+            action.value = failover ? "scenario_failover_delete" : "scenario_delete";
+            target.name = failover ? "task_id" : "scenario";
+            confirmation.name = failover ? "confirm_task_id" : "confirm_scenario";
+            target.value = confirmation.value = key;
+            heading.textContent = failover ? heading.dataset.failoverTitle : heading.dataset.scenarioTitle;
             label.textContent = button.dataset.scenarioDeleteName;
+            details.textContent = failover ? details.dataset[failover] : "";
+            details.hidden = !failover;
             status.textContent = "";
             deletion.showModal();
         });

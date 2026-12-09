@@ -94,7 +94,7 @@ body .unified-main .scenario-list th { color: var(--ui-muted); font-weight: 650;
 .scenario-list th:nth-child(2) { width: 18%; }
 .scenario-list th:nth-child(3) { width: 24%; }
 .scenario-list :is(th,td):last-child { width: 146px; text-align: right; }
-.scenario-list:has([data-scenario-delete-open]) :is(th,td):last-child { width: 246px; }
+.scenario-list:has(.scenario-actions [data-scenario-delete-open]) :is(th,td):last-child { width: 246px; }
 body .unified-main .scenario-list .scenario-pair-heading {
   width: auto; padding-block: 8px; text-align: left; background: var(--ui-surface-alt); border-inline-start: 2px solid var(--ui-primary);
 }

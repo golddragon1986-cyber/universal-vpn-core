@@ -1627,7 +1627,7 @@ class Handler(BaseHTTPRequestHandler):
                     result=stage(raw,execute_queued_action)
                     if path=="/api/actions/queue":self.send_json(result)
                     else:
-                        message = result["message"] if action == "scenario_delete" or result["message"] == SCENARIO_SAVED else "Изменения сохранены в черновик"
+                        message = result["message"] if action in {"scenario_delete", "scenario_failover_delete"} or result["message"] == SCENARIO_SAVED else "Изменения сохранены в черновик"
                         self.redirect_message(message, "services" if action.startswith("service_") else "routes" if action.startswith("route_") else "scenarios" if action.startswith("scenario_") else "domains")
                     return
                 target="/action"

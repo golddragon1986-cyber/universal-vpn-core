@@ -40,6 +40,7 @@ LABELS = {
  "scenario_create":"Создание сценария",
  "scenario_clone":"Клонирование сценария",
  "scenario_failover_save":"Сохранение автопереключения",
+ "scenario_failover_delete":"Удаление автопереключения",
  "scenario_delete":"Удаление сценария",
  "scenario_save":"Настройки сценария", "scenario_dns_save":"DNS сценария",
  "scenario_dns_reset":"Общие DNS для сценария",

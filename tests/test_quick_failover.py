@@ -280,6 +280,65 @@ class QuickFailoverTests(unittest.TestCase):
                 execute_queued_action(payload)
             self.assertFalse(configuration_draft.status()["pending"])
 
+    def test_delete_group_removes_its_copies_rules_and_job_but_keeps_other_draft_edits(self):
+        source = {"id": "source-rule", "name": "Office", "quick_scenario": "blocked",
+                  "target": "DIRECT", "domains": ["example.test"], "scenario_custom": True}
+        with self.stored_panel(SETTINGS, [source]) as (fixture, _):
+            quick_failover.save_group("", {**OPTIONS, "name": "Office", "enabled": False})
+            pair, = quick_failover.configured_scenario_pairs()
+            configuration_draft.stage("action=routing_save", lambda _: routing_panel.write_settings(
+                {**routing_panel.read_settings(), "main_proxy": RESERVE}))
+            raw = urlencode({"action": "scenario_failover_delete", "task_id": pair.task_id})
+
+            with self.assertRaisesRegex(ValueError, "Подтвердите удаление"):
+                configuration_draft.stage(raw, None)
+            with self.assertRaisesRegex(ValueError, "группу целиком"):
+                scenario_panel.delete_scenario(pair.primary, routing_panel.read_settings())
+            raw += "&" + urlencode({"confirm_task_id": pair.task_id})
+
+            other_task = fixture.change({"action": "save", "task": {
+                "name": "Other task", "enabled": True, "interval": 120,
+                "steps": [{"template": "scenario", "id": "switch", "inputs": {"scenario": pair.primary}}],
+            }})
+            with self.assertRaisesRegex(ValueError, "Other task"):
+                configuration_draft.stage(raw, None)
+            self.assertIn(pair.task_id, fixture.read())
+            fixture.change({"action": "delete", "id": other_task, "revision": 1})
+
+            fixture.manual.add(pair.task_id)
+            fixture.latest[pair.task_id] = {}
+            result = configuration_draft.stage(raw, None)
+            self.assertEqual(result["message"], "Автопереключение удалено.")
+            self.assertTrue(result["pending"])
+            self.assertNotIn(pair.task_id, fixture.manual)
+            self.assertNotIn(pair.task_id, fixture.latest)
+            self.assertEqual(fixture.read(), {})
+            saved = routing_panel.read_settings()
+            self.assertEqual((saved["main_proxy"], saved["quick_scenario"]), (PRIMARY, "blocked"))
+            self.assertNotIn("scenario_profiles", saved)
+            self.assertEqual(service_routes_panel.read_services(normalize=False), [source])
+            with configuration_draft.preview():
+                staged = routing_panel.read_settings()
+                self.assertEqual(staged["main_proxy"], RESERVE)
+                self.assertNotIn("scenario_profiles", staged)
+
+    def test_delete_group_refuses_active_copy_and_preserves_legacy_originals(self):
+        group_id = scheduler.QUICK_SETUP_FAILOVER_TASK_ID
+        with self.stored_panel(SETTINGS) as (fixture, rules):
+            fixture._write({group_id: quick_failover.build_task(SETTINGS, ROUTES, OPTIONS)})
+            quick_failover.delete_group(group_id)
+            self.assertEqual(routing_panel.read_settings()["quick_scenario"], "blocked")
+            self.assertFalse(fixture.read())
+            quick_failover.save_group("", {**OPTIONS, "name": "Office"})
+            pair, = quick_failover.configured_scenario_pairs()
+            saved = routing_panel.read_settings()
+            (rules / configuration_draft.SCENARIO_SETTINGS).write_text(
+                json.dumps({**saved, "quick_scenario": pair.reserve}), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "выберите другой сценарий"):
+                quick_failover.delete_group(pair.task_id)
+            self.assertIn(pair.task_id, fixture.read())
+            self.assertIn(pair.reserve, routing_panel.read_settings()["scenario_profiles"])
+
     def test_select_group_reuses_the_live_reserve_when_draft_points_outside_group(self):
         from manage_ru_blocked import execute_queued_action
 

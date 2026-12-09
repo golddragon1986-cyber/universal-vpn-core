@@ -144,16 +144,25 @@ def field(name, value):
     return f'<input type="hidden" name="{name}" value="{escape(str(value))}">'
 
 
-def scenario_delete_button(key, name):
+def scenario_delete_button(key, name, *, failover=None):
+    kind = f' data-scenario-delete-failover="{failover}"' if failover else ''
     return (f'<button type="button" class="danger" data-scenario-delete-open="{escape(key)}"'
-            f' data-scenario-delete-name="{escape(name)}" aria-haspopup="dialog">{text("Удалить")}</button>')
+            f' data-scenario-delete-name="{escape(name)}"{kind} aria-haspopup="dialog">{text("Удалить")}</button>')
 
 
 def scenario_delete_dialog():
+    scenario_title = escape(text("Удалить этот сценарий и его правила?"))
+    failover_title = escape(text("Удалить автопереключение?"))
+    owned = escape(text("Будут удалены задача планировщика, сценарии группы и их правила."))
+    linked = escape(text("Будет удалена задача планировщика."))
     return (
-        '<dialog id="scenario-delete-dialog" class="rule-editor-dialog" aria-labelledby="scenario-delete-heading">'
-        f'<h2 id="scenario-delete-heading">{text("Удалить этот сценарий и его правила?")}</h2>'
-        '<p data-scenario-delete-label></p><form method="post" id="scenario-delete-form">'
+        '<dialog id="scenario-delete-dialog" class="rule-editor-dialog" aria-labelledby="scenario-delete-heading"'
+        ' aria-describedby="scenario-delete-name scenario-delete-details">'
+        f'<h2 id="scenario-delete-heading" data-scenario-title="{scenario_title}" data-failover-title="{failover_title}">'
+        f'{scenario_title}</h2>'
+        '<p id="scenario-delete-name"></p>'
+        f'<p id="scenario-delete-details" data-owned="{owned}" data-linked="{linked}" hidden></p>'
+        '<form method="post" id="scenario-delete-form">'
         + field("action", "scenario_delete") + field("scenario", "") + field("confirm_scenario", "")
         + '<p data-import-status role="alert"></p><div class="rule-editor-actions">'
         + f'<button type="button" data-scenario-delete-cancel autofocus>{text("Отмена")}</button>'
@@ -209,33 +218,44 @@ def save(action, data):
 
 
 def delete_scenario(key, settings):
-    from geodata_service_files import remove_providers
-    from routing_panel import write_settings
     from scheduler import SCHEDULER
-    from service_routes_panel import read_services, write_services
 
-    identifier = USER_SCENARIO.fullmatch(key)
-    if not identifier:
+    if not USER_SCENARIO.fullmatch(key):
         raise ValueError("Базовый сценарий удалить нельзя.")
     if tasks := SCHEDULER.active_scenario_tasks(key):
         names = "\n".join(f"• «{' '.join(name.splitlines())}»" for name in tasks)
         raise ValueError("Сценарий используют задачи планировщика.\n" + names)
     if key in selection(settings):
         raise ValueError("Сначала выберите другой сценарий и примените конфигурацию.")
+    if key in owned_scenarios(configured_scenario_pairs()):
+        raise ValueError("Эта копия входит в автопереключение. Удалите группу целиком.")
+    remove_scenarios(settings, (key,))
+    return "Сценарий удалён."
 
-    profiles = settings["scenario_profiles"]
-    del profiles[key]
+
+def remove_scenarios(settings, keys):
+    """Remove validated user scenarios and their private rules in the current draft."""
+    from geodata_service_files import remove_providers
+    from routing_panel import write_settings
+    from service_routes_panel import read_services, write_services
+
+    identifiers = {key: USER_SCENARIO.fullmatch(key) for key in keys}
+    if not identifiers or not all(identifiers.values()):
+        raise ValueError("Базовый сценарий удалить нельзя.")
+    profiles = settings.get("scenario_profiles", {})
+    for key in identifiers:
+        profiles.pop(key, None)
     if not profiles:
-        del settings["scenario_profiles"]
-    settings["scenario_id_high_water"] = max(settings.get("scenario_id_high_water", 0), int(identifier[1]))
+        settings.pop("scenario_profiles", None)
+    settings["scenario_id_high_water"] = max(settings.get("scenario_id_high_water", 0),
+                                             *(int(identifier[1]) for identifier in identifiers.values()))
     items = read_services(normalize=False)
-    kept = [row for row in items if scenario_owner(row) != key]
+    kept = [row for row in items if scenario_owner(row) not in identifiers]
     if len(kept) != len(items):
         write_services(kept, assign_ids=False)
         retained = {name for row in kept for name in row.get("geo_sets", [])}
         remove_providers({name for row in items for name in row.get("geo_sets", [])} - retained)
     write_settings(settings)
-    return "Сценарий удалён."
 
 
 def next_scenario_key(settings):
@@ -591,12 +611,13 @@ def render_list(settings, items, label, pairs=None, *, db=None):
         else:
             content = '<tr><td colspan="4" class="scenario-pair-note">' + escape(text(
                 "Откройте редактирование и сохраните группу, чтобы создать копии сценариев.")) + '</td></tr>'
+        delete = scenario_delete_button(pair.task_id, pair.name, failover="owned" if pair.owned else "linked")
         sections.append(
             '<tbody><tr><th class="scenario-pair-heading" colspan="4" scope="rowgroup">'
             '<div class="scenario-pair-bar">'
             f'<button type="button" class="scenario-pair-toggle" data-scenario-pair-toggle aria-controls="{rows_id}"'
             f' aria-expanded="{str(expanded).lower()}">{escape(pair.name)}</button>'
-            f'<span>{status}</span>{editor_link(edit_key, text("Редактировать"))}'
+            f'<span>{status}</span>{editor_link(edit_key, text("Редактировать"))}{delete}'
             '</div></th></tr></tbody>'
             f'<tbody id="{rows_id}" class="scenario-pair"{"" if expanded else " hidden"}>'
             + content + '</tbody>'
@@ -609,7 +630,7 @@ def render_list(settings, items, label, pairs=None, *, db=None):
     return (text('<div class="panel scenario-list"><table><thead><tr><th>Сценарий</th><th>Статус</th>'
                  '<th>Маршрут по умолчанию</th><th>Действия</th></tr></thead>')
             + "".join(sections) + '</table>' + actions + '</div>'
-            + (scenario_delete_dialog() if deletable else ""))
+            + (scenario_delete_dialog() if deletable or pairs else ""))
 
 
 def render_rules_table(rows, fallback, fallback_order, add_action, *, body_id=""):
@@ -722,7 +743,7 @@ def render_sources(key, settings, items, sources, label):
     )
 
 
-def scenario_header(settings, key):
+def scenario_header(settings, key, *, part_of_failover=False):
     creating = key == "new"
     action = "scenario_create" if creating else "scenario_save"
     value = "" if creating or (USER_SCENARIO.fullmatch(key) and not profile(settings, key).get("name")) else scenario_name(settings, key)
@@ -731,7 +752,7 @@ def scenario_header(settings, key):
             f' placeholder="{escape(placeholder)}" value="{escape(value)}">')
     delete_button = ""
     delete_form = ""
-    if not creating:
+    if not creating and not part_of_failover:
         if USER_SCENARIO.fullmatch(key):
             delete_button = scenario_delete_button(key, scenario_name(settings, key))
             delete_form = scenario_delete_dialog()
@@ -748,7 +769,7 @@ def scenario_header(settings, key):
     )
 
 
-def render_editor(key, settings, items, sources, label):
+def render_editor(key, settings, items, sources, label, *, part_of_failover=False):
     from dns_panel import read_settings as read_dns, route_choices
     from dns_table_ui import render_settings
 
@@ -758,7 +779,7 @@ def render_editor(key, settings, items, sources, label):
     fallback = select("fallback", choices, selected, label=text("Маршрут по умолчанию"))
     fallback = fallback.replace("<select ", '<select form="scenario-settings-form" ', 1)
     rules = render_rules(key, settings, items, sources, label, fallback)
-    settings_form = scenario_header(settings, key)
+    settings_form = scenario_header(settings, key, part_of_failover=part_of_failover)
     kind = scenario_kind(settings, key)
     geodata = render_sources(key, settings, items, sources, label)
     dns = values.get("dns")
@@ -824,7 +845,7 @@ def render(params=None, *, embedded=False):
     if embedded and valid_failover:
         content = render_failover_editor(settings, items, pairs, None if edit == "failover-new" else failover_id)
     elif embedded and valid_edit:
-        content = render_editor(edit, settings, items, sources, label)
+        content = render_editor(edit, settings, items, sources, label, part_of_failover=edit in owned_scenarios(pairs))
     elif embedded:
         content = f'<p role="alert">{text("Сценарий не найден.")}</p>'
     else:

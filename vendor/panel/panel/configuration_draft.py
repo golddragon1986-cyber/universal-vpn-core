@@ -15,7 +15,7 @@ FILES = {'routing-settings.json', 'dns-settings.json', 'service-routes.json',
          'local-domain-dns.json', 'ru-blocked-local-add.txt', 'ru-blocked-local-remove.txt',
          'ru-blocked-local-delete.txt', 'ru-blocked-source.txt', 'ru-blocked-filters.txt'}
 ACTION_NAMES = {'routing_save', 'dns_save', 'scenario_save', 'scenario_create', 'scenario_clone', 'scenario_delete',
-                'scenario_dns_save', 'scenario_dns_reset',
+                'scenario_dns_save', 'scenario_dns_reset', 'scenario_failover_delete',
                 'domain_dns', 'filter_save', 'clear_auto_domains',
                 'add', 'enable', 'disable', 'delete', 'route_apply', 'client_apply'}
 NEW_SCENARIO_SCOPES = {'service_save': 'owner_scenario', 'scenario_geodata_add': 'scenario', 'scenario_dns_save': 'scenario'}
@@ -324,12 +324,14 @@ def prepare_failover_changes(previous, create, prepare_commit=None):
     return manifest, result
 
 
-def save_failover_group(create):
+def save_failover_group(create, *, deleting=False):
     """Save inactive scenario copies and the scheduler file in one recoverable commit."""
     def prepare_commit(manifest, result):
         primary, reserve, scheduler_raw = result
         if primary or reserve:
-            if primary == reserve or not prepare_inactive_scenarios_commit(manifest, (primary, reserve)):
+            keys = tuple(key for key in (primary, reserve) if key)
+            committed = prepare_inactive_scenarios_commit(manifest, keys, deleting=deleting)
+            if not deleting and (len(set(keys)) != 2 or not committed):
                 raise ValueError('Не удалось сохранить копии сценариев автопереключения.')
         manifest.setdefault('scenario_commit', {})['scheduler-tasks.json'] = write_shadow(scheduler_raw)
 
@@ -365,6 +367,13 @@ def stage(raw, execute, *, scenario=False):
         manifest = load()
         created_scenario = None
         if manifest.get('applying_job'):raise ValueError('Дождитесь завершения применения конфигурации')
+        if action == 'scenario_failover_delete':
+            from quick_failover import delete_group
+
+            task_id = data.get('task_id', [''])[0]
+            if data.get('confirm_task_id') != [task_id]:
+                raise ValueError('Подтвердите удаление автопереключения.')
+            return {'ok': True, 'message': delete_group(task_id), **status()}
         if action == 'client_apply':
             import client_panel,router_routes,re
             router_routes.check_token(data.get('client_token',[''])[0])

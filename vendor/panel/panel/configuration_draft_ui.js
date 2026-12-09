@@ -7,7 +7,8 @@ let creatingScenario=false;
 const edits=new Map();
 const previewRoutes=new Map();
 let previewApplied=false;
-const isDraft=action=>['routing_save','dns_save','scenario_save','scenario_create','scenario_clone','scenario_delete','scenario_dns_save','scenario_dns_reset','domain_dns','filter_save','clear_auto_domains','add','enable','disable','delete','route_apply','client_apply'].includes(action)||(
+const isScenarioDeletion=action=>['scenario_delete','scenario_failover_delete'].includes(action);
+const isDraft=action=>isScenarioDeletion(action)||['routing_save','dns_save','scenario_save','scenario_create','scenario_clone','scenario_dns_save','scenario_dns_reset','domain_dns','filter_save','clear_auto_domains','add','enable','disable','delete','route_apply','client_apply'].includes(action)||(
  action?.startsWith('scenario_geodata_') ||
  action?.startsWith('service_')&&!['service_refresh_geodata','service_update_source'].includes(action));
 function controls(){
@@ -81,7 +82,8 @@ document.addEventListener('submit',async event=>{
  const ruleEditor=form.closest('.rule-editor-dialog');
  const scenarioRules=form.closest('#scenario-rule-results');
  const scenarioSource=form.closest('#scenario-geodata-sources');
- const scenarioSave=['scenario_save','scenario_create','scenario_clone','scenario_delete'].includes(data.get('action'));
+ const scenarioDeletion=isScenarioDeletion(data.get('action'));
+ const scenarioSave=scenarioDeletion||['scenario_save','scenario_create','scenario_clone'].includes(data.get('action'));
  const wizardDomain=Boolean(form.closest('#quick-dns'));
  const button=ruleSave||wizardDomain||scenarioRules||scenarioSource||scenarioSave?event.submitter:null;
  let status;
@@ -96,7 +98,7 @@ document.addEventListener('submit',async event=>{
    if(wizardDomain && form.closest('#domain-list-content'))form.closest('#domain-list-content').before(status);
    else form.append(status);
   }
-  status.textContent='Сохранение черновика…';
+  status.textContent=scenarioDeletion?'Удаляем…':'Сохранение черновика…';
  }
  if(scenarioRules){
   if(scenarioRules.getAttribute('aria-busy')==='true')return;
@@ -115,7 +117,7 @@ document.addEventListener('submit',async event=>{
  try{
   await flush();
   const result=await stage(data);
-  if(data.get('action')==='scenario_delete'){
+  if(scenarioDeletion){
    if(window.parent===window)location.replace('/?tab=scenarios');
   }else if(result.created_scenario){
    const url=new URL(location.href);

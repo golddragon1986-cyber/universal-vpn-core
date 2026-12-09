@@ -295,6 +295,48 @@ def save_group(task_id, options, *, expected_revision=None):
     return "Автопереключение сохранено."
 
 
+def delete_group(task_id):
+    from configuration_draft import LOCK, save_failover_group
+    from quick_scenarios import USER_SCENARIO
+    from routing_panel import read_settings
+    from scenario_panel import remove_scenarios, selection
+    from scheduler import SCHEDULER, encode_tasks, is_failover_task_id, references_scenario
+
+    if not is_failover_task_id(task_id):
+        raise ValueError("Неизвестная группа автопереключения.")
+
+    with LOCK, SCHEDULER.pause_failover(task_id), SCHEDULER.lock:
+        tasks = SCHEDULER.read()
+        task = tasks.pop(task_id, None)
+        if not (pair := scenario_pair(task, task_id=task_id)):
+            raise ValueError("Группа автопереключения уже удалена.")
+
+        def remove():
+            if not pair.owned:
+                return "", "", encode_tasks(tasks)
+            originals = set(task["failover_sources"].values())
+            keys = tuple(key for key in (pair.primary, pair.reserve)
+                         if USER_SCENARIO.fullmatch(key) and key not in originals)
+            if keys:
+                settings = read_settings()
+                if set(keys).intersection(selection(settings)):
+                    raise ValueError("Сначала выберите другой сценарий и примените конфигурацию.")
+                references = set(SCHEDULER.scenario_task_references(keys, tasks))
+                references.update(other["name"] for key, other in tasks.items() if is_failover_task_id(key)
+                                  and any(references_scenario(other, scenario) for scenario in keys))
+                if references:
+                    names = "\n".join(f"• «{' '.join(name.splitlines())}»" for name in sorted(references, key=str.casefold))
+                    raise ValueError("Сценарии автопереключения используют другие задачи планировщика.\n" + names)
+                remove_scenarios(settings, keys)
+            role_copies = tuple(key if key in keys else "" for key in (pair.primary, pair.reserve))
+            return (*role_copies, encode_tasks(tasks))
+
+        save_failover_group(remove, deleting=True)
+        SCHEDULER.manual.discard(task_id)
+        SCHEDULER.finish_failover(task_id)
+    return "Автопереключение удалено."
+
+
 def apply_configuration(options, report, after_commit, job_id, revision):
     from configuration_draft import apply, stage_failover_apply
     from quick_scenarios import stage as select_scenario

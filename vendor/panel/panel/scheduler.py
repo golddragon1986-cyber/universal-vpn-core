@@ -467,11 +467,16 @@ class Scheduler:
 
     def active_scenario_tasks(self, scenario):
         with self.lock:
-            references = {key: task['name'] for key, task in self.read().items()
-                          if (task['enabled'] or key in self.manual) and references_scenario(task, scenario)}
-            if self.running_task and references_scenario(self.running_task, scenario):
-                references[self.running] = self.running_task['name']
-            return sorted(references.values(), key=str.casefold)
+            return self.scenario_task_references((scenario,), self.read())
+
+    def scenario_task_references(self, scenarios, tasks):
+        """Find active dependencies in the supplied task set while holding self.lock."""
+        references = {key: task['name'] for key, task in tasks.items()
+                      if (task['enabled'] or key in self.manual)
+                      and any(references_scenario(task, scenario) for scenario in scenarios)}
+        if self.running_task and any(references_scenario(self.running_task, scenario) for scenario in scenarios):
+            references[self.running] = self.running_task['name']
+        return sorted(references.values(), key=str.casefold)
 
     def change(self, request):
         from configuration_draft import applied
