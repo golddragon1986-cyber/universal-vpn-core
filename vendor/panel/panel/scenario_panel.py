@@ -144,6 +144,23 @@ def field(name, value):
     return f'<input type="hidden" name="{name}" value="{escape(str(value))}">'
 
 
+def scenario_delete_button(key, name):
+    return (f'<button type="button" class="danger" data-scenario-delete-open="{escape(key)}"'
+            f' data-scenario-delete-name="{escape(name)}" aria-haspopup="dialog">{text("Удалить")}</button>')
+
+
+def scenario_delete_dialog():
+    return (
+        '<dialog id="scenario-delete-dialog" class="rule-editor-dialog" aria-labelledby="scenario-delete-heading">'
+        f'<h2 id="scenario-delete-heading">{text("Удалить этот сценарий и его правила?")}</h2>'
+        '<p data-scenario-delete-label></p><form method="post" id="scenario-delete-form">'
+        + field("action", "scenario_delete") + field("scenario", "") + field("confirm_scenario", "")
+        + '<p data-import-status role="alert"></p><div class="rule-editor-actions">'
+        + f'<button type="button" data-scenario-delete-cancel autofocus>{text("Отмена")}</button>'
+        + f'<button type="submit" class="danger">{text("Удалить")}</button></div></form></dialog>'
+    )
+
+
 def save(action, data):
     from routing_panel import read_settings, write_settings
 
@@ -541,24 +558,27 @@ def render_list(settings, items, label, pairs=None, *, db=None):
     active, selected = selection(settings, db, include_profile=db is not None)
     pairs = configured_scenario_pairs() if pairs is None else pairs
     available = list_keys(settings, items, active, selected)
+    grouped = owned_scenarios(pairs)
+    deletable = {key for key in available if key not in grouped and USER_SCENARIO.fullmatch(key)}
 
     def row(key, group):
         active_label = text("Активен" if group else "Основной")
         status = f'<span class="scenario-active">{active_label}</span>' if key == active else ""
         if key == selected and key != active:
             status = escape(text("Выбран в черновике"))
-        link = editor_link(key, scenario_name(settings, key))
+        name = scenario_name(settings, key)
+        link = editor_link(key, name)
         if group:
             role = text("Основной сценарий" if key == group.primary else "Резервный сценарий")
             link += f'<small class="scenario-list-note">{escape(role)}</small>'
         clone = ('<form method="post">' + field("action", "scenario_clone") + field("scenario", key)
                  + f'<button type="submit">{text("Клонировать")}</button></form>')
+        delete = scenario_delete_button(key, name) if key in deletable else ""
         route = fallback_target(settings, key)
         display = "DIRECT" if route == "DIRECT" else label(route)
         return (f'<tr><td>{link}</td><td>{status}</td><td>{escape(display)}</td>'
-                f'<td><div class="scenario-actions">{clone}</div></td></tr>')
+                f'<td><div class="scenario-actions">{clone}{delete}</div></td></tr>')
 
-    grouped = owned_scenarios(pairs)
     sections = ['<tbody>' + "".join(row(key, None) for key in available if key not in grouped) + '</tbody>']
     for pair in pairs:
         members = (pair.primary, pair.reserve)
@@ -588,7 +608,8 @@ def render_list(settings, items, label, pairs=None, *, db=None):
                + editor_link("failover-new", text("Новое автопереключение"), button=True) + '</div>')
     return (text('<div class="panel scenario-list"><table><thead><tr><th>Сценарий</th><th>Статус</th>'
                  '<th>Маршрут по умолчанию</th><th>Действия</th></tr></thead>')
-            + "".join(sections) + '</table>' + actions + '</div>')
+            + "".join(sections) + '</table>' + actions + '</div>'
+            + (scenario_delete_dialog() if deletable else ""))
 
 
 def render_rules_table(rows, fallback, fallback_order, add_action, *, body_id=""):
@@ -711,19 +732,11 @@ def scenario_header(settings, key):
     delete_button = ""
     delete_form = ""
     if not creating:
-        allowed = bool(USER_SCENARIO.fullmatch(key))
-        target = ' data-scenario-delete-open' if allowed else ' disabled'
-        delete_button = f'<button type="button" class="danger"{target}>{text("Удалить")}</button>'
-        if allowed:
-            delete_form = (
-                '<dialog id="scenario-delete-dialog" class="rule-editor-dialog" aria-labelledby="scenario-delete-heading">'
-                f'<h2 id="scenario-delete-heading">{text("Удалить этот сценарий и его правила?")}</h2>'
-                '<form method="post" id="scenario-delete-form">'
-                + field("action", "scenario_delete") + field("scenario", key) + field("confirm_scenario", key)
-                + '<p data-import-status role="alert"></p><div class="rule-editor-actions">'
-                + f'<button type="button" data-scenario-delete-cancel autofocus>{text("Отмена")}</button>'
-                + f'<button type="submit" class="danger">{text("Удалить")}</button></div></form></dialog>'
-            )
+        if USER_SCENARIO.fullmatch(key):
+            delete_button = scenario_delete_button(key, scenario_name(settings, key))
+            delete_form = scenario_delete_dialog()
+        else:
+            delete_button = f'<button type="button" class="danger" disabled>{text("Удалить")}</button>'
     actions = ('<div class="scenario-actions">' + delete_button +
                f'<button type="button" data-scenario-dismiss>{text("Отмена")}</button>'
                f'<button type="submit">{text("Сохранить")}</button></div>')

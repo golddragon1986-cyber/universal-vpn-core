@@ -1,20 +1,31 @@
 (() => {
+    const deletion = document.getElementById("scenario-delete-dialog");
+    if (deletion) {
+        const form = deletion.querySelector("form");
+        const label = deletion.querySelector("[data-scenario-delete-label]");
+        const status = form.querySelector("[data-import-status]");
+        const dismiss = () => {
+            if (form.dataset.saving !== "1") deletion.close();
+        };
+        document.addEventListener("click", event => {
+            const button = event.target.closest("[data-scenario-delete-open]");
+            if (!button) return;
+            const key = button.dataset.scenarioDeleteOpen;
+            form.elements.scenario.value = key;
+            form.elements.confirm_scenario.value = key;
+            label.textContent = button.dataset.scenarioDeleteName;
+            status.textContent = "";
+            deletion.showModal();
+        });
+        deletion.querySelector("[data-scenario-delete-cancel]").addEventListener("click", dismiss);
+        deletion.addEventListener("cancel", event => {
+            if (form.dataset.saving === "1") event.preventDefault();
+        });
+        bindDialogBackdrop(deletion, dismiss);
+    }
+
     if (document.querySelector(".scenario-embedded")) {
         const notify = detail => window.parent.postMessage(detail, location.origin);
-        const deletion = document.getElementById("scenario-delete-dialog");
-        if (deletion) {
-            const form = deletion.querySelector("form");
-            const dismiss = () => {
-                if (form.dataset.saving !== "1") deletion.close();
-            };
-            const open = document.querySelector("[data-scenario-delete-open]");
-            open.addEventListener("click", () => deletion.showModal());
-            deletion.querySelector("[data-scenario-delete-cancel]").addEventListener("click", dismiss);
-            deletion.addEventListener("cancel", event => {
-                if (form.dataset.saving === "1") event.preventDefault();
-            });
-            bindDialogBackdrop(deletion, dismiss);
-        }
         const close = document.querySelector("[data-scenario-dismiss]");
         const dismiss = () => {
             if (window.parent === window) location.replace(close?.getAttribute("href") || "/?tab=scenarios");

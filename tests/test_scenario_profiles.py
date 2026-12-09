@@ -114,6 +114,26 @@ class ScenarioProfilesTests(unittest.TestCase):
                 self.assertIn('class="danger" disabled', header)
                 self.assertNotIn('id="scenario-delete-form"', header)
 
+    def test_scenario_list_deletes_only_standalone_custom_scenarios(self):
+        from quick_failover import ScenarioPair
+
+        settings = {"quick_scenario": "blocked", "scenario_profiles": {
+            "scenario-1": {"base": "custom", "name": 'Manual <VPN> & "test"'},
+            "scenario-2": {"base": "blocked"},
+            "scenario-3": {"base": "whitelist"},
+        }}
+        pairs = (ScenarioPair("scenario-2", "scenario-3", False, "failover", "Auto", owned=True),)
+        with patch.object(configuration_draft, "active_bytes", return_value=json.dumps(settings).encode()):
+            page = scenario_panel.render_list(settings, [], str, pairs=pairs)
+
+        self.assertEqual(page.count("data-scenario-delete-open="), 1)
+        self.assertIn('data-scenario-delete-open="scenario-1"', page)
+        self.assertIn('data-scenario-delete-name="Manual &lt;VPN&gt; &amp; &quot;test&quot;"', page)
+        self.assertEqual(page.count('id="scenario-delete-dialog"'), 1)
+        self.assertIn('name="action" value="scenario_delete"', page)
+        self.assertNotIn('data-scenario-delete-open="scenario-2"', page)
+        self.assertNotIn('data-scenario-delete-open="scenario-3"', page)
+
     def test_scenario_delete_checks_scheduler_and_keeps_other_settings(self):
         import geodata_service_files
         import scheduler
