@@ -212,13 +212,15 @@ class RoutePageTests(unittest.TestCase):
         with patch.object(service_network_policy, 'draft_rules', return_value=items), \
              patch('quick_report.service_destinations', return_value={first_nets[0]}), \
              patch.object(router_routes, 'read_targets', return_value={}), \
-             patch.object(routes, 'container_total_key', side_effect=lambda selected='', query='': ('state', selected, query)), \
+             patch('network_priority.CANDIDATE', Path(__file__)), \
              patch.object(routes, '_CONTAINER_TOTALS', {}), \
              patch.object(router_routes, 'route_count', return_value=2):
             view = {'route_view': ['container']}
             cold = routes.render_table(view)
             self.assertIn('<span data-container-route-total="">—</span>', cold)
             self.assertEqual(routes.container_route_count(), 31)
+            self.assertEqual(routes.container_route_count(selected='first'), 9)
+            self.assertEqual(routes.container_route_count(selected='second'), 22)
             self.assertEqual(routes.container_route_count(selected='second', query='198.51.100.0/29'), 8)
             first = routes.render_table(view)
             second = routes.render_table({**view, 'page': ['900']})

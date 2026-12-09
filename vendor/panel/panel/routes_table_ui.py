@@ -284,13 +284,13 @@ def container_total_key(selected='', query=''):
         return None
     stamps = []
     for path in (CANDIDATE, SETTINGS, DATA, TARGETS, DB, GEODATA / 'sources.json'):
-        selected = state_path(Path(path))
+        state_file = state_path(Path(path))
         try:
-            info = selected.stat()
+            info = state_file.stat()
             stamp = (info.st_ino, info.st_mtime_ns, info.st_size)
         except OSError:
             stamp = None
-        stamps.append((selected, stamp))
+        stamps.append((state_file, stamp))
     return tuple(stamps), selected, query
 
 
