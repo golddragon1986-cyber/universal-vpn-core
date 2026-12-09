@@ -697,12 +697,14 @@ def _native_dns_row(address):
 
 def _profile_dns_table(node, model):
     from dns_table_ui import servers_table
+    from profile_scenario_store import policies
     from vpn_profile_config import POOL
 
     dns = model["dns"]
     route_labels = {"DIRECT": _ui("Напрямую (DIRECT)"), POOL: _ui("Пул профиля"),
                     **{proxy["name"]: tag for tag, proxy in model.get("proxies", {}).items()}}
-    saved = node.get("provider_scenario", {}).get("dns", ())
+    _, edits = policies(node)
+    saved = edits.get("dns", ())
     plans = {}
     for zone, addresses in [*dns.get("nameserver-policy", {}).items(), ("", dns.get("nameserver"))]:
         if addresses:

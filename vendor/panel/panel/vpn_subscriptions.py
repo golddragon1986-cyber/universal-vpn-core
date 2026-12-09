@@ -486,6 +486,8 @@ def _update_provider_profiles(subscription, groups, nodes, subscription_id):
 
 
 def _update_provider_routes(compiled, subscription_id, subscription, nodes, used, build_proxy):
+    from profile_scenario_store import replace_model
+
     existing = {node["provider_profile_key"]: node for node in nodes
                 if node.get("subscription") == subscription_id and node.get("provider_profile_key")}
     retained = set()
@@ -502,7 +504,8 @@ def _update_provider_routes(compiled, subscription_id, subscription, nodes, used
         policy = model["policy"]
         tags = list(dict.fromkeys(tag for tag in [*policy["candidate_tags"], policy["fallback_tag"]] if tag))
         member_keys = list(dict.fromkeys(key for tag, key in group["tag_keys"] if tag in tags))
-        node.update(client="mihomo", provider_profile=model,
+        replace_model(node, model)
+        node.update(client="mihomo",
                     source_label=group["display"]["name"],
                     provider_profile_tags=tags, provider_profile_member_keys=member_keys,
                     proxy=build_proxy(name, nodes))
@@ -759,11 +762,12 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
             return finish(f"Подписка обновлена. Список серверов не изменился. "
                           f"Уникальных узлов: {len(unique_sources)}. Кандидатов ожидают замены: {pending}.")
         started = stage("Проверка конфигурации VPN")
-        previous_models = {node["proxy"]["name"]: (node.get("provider_profile"), node["proxy"])
+        from profile_scenario_store import model_revision
+        previous_models = {node["proxy"]["name"]: (model_revision(node), node["proxy"])
                            for node in old["nodes"] if node.get("subscription") == subscription_id}
         changed_profiles = [node for node in new["nodes"] if node.get("subscription") == subscription_id
                             and node.get("provider_profile")
-                            and previous_models.get(node["proxy"]["name"]) != (node["provider_profile"], node["proxy"])]
+                            and previous_models.get(node["proxy"]["name"]) != (model_revision(node), node["proxy"])]
         for node_engine, (_, cfg) in configs.items():
             clients.validate(node_engine, cfg)
         clients.validate("mihomo", {"proxies": [n["proxy"] for n in new["nodes"]], "rules": ["MATCH,DIRECT"]})

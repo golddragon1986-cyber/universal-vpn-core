@@ -294,6 +294,7 @@ def _atomic_write(path, content):
 
 def _restore_data_backup(payload):
     import proxy_manager, service_routes_panel, routing_panel
+    from profile_scenario_store import compact
     if not isinstance(payload,dict) or payload.get("format")!=BACKUP_FORMAT or payload.get("version")!=1:
         raise ValueError("Неподдерживаемый формат резервной копии")
     data=payload.get("data")
@@ -319,7 +320,7 @@ def _restore_data_backup(payload):
     files={SOURCE:domains["source"].encode(),ADDS:domains["added"].encode(),REMOVES:domains["disabled"].encode(),
       DELETED:domains["deleted"].encode(),FILTER_FILE:domains["filters"].encode(),
       service_routes_panel.DATA:(json.dumps(services,ensure_ascii=False,indent=2)+"\n").encode(),
-      proxy_manager.DB:(json.dumps(proxies,ensure_ascii=False,indent=2)+"\n").encode(),
+      proxy_manager.DB:(json.dumps(compact(proxies, Path(proxy_manager.DB).parent),ensure_ascii=False,indent=2)+"\n").encode(),
       proxy_manager.PF:(json.dumps({"proxies":[n["proxy"] for n in nodes]},ensure_ascii=False,indent=2)+"\n").encode(),
       routing_panel.SETTINGS:(json.dumps(routing,ensure_ascii=False,indent=2)+"\n").encode()}
     if sum(map(len,files.values()))>BACKUP_LIMIT: raise ValueError("Резервная копия превышает допустимый размер 32 МБ")
@@ -510,7 +511,7 @@ def cached_domain_counts():
             _DOMAIN_REFRESH_RUNNING = True
             threading.Thread(target=copy_context().run, args=(refresh_domain_counts, signature),
                              name="domain-counts", daemon=True).start()
-        return cached[1] if cached is not None else ("—", "—")
+        return cached[1] if cached is not None else (None, None)
 
 
 def decorate_page(page, active_tab, *, embedded=False, scenario_embedded=False):

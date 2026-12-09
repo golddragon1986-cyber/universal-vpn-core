@@ -11,6 +11,7 @@ import threading
 import time
 from pathlib import Path
 from urllib.request import Request, urlopen
+from profile_scenario_store import DIRECTORY as PROFILE_SCENARIOS, FILENAME as SCENARIO_FILENAME, references
 
 ROOT = Path("/etc/mihomo")
 LOCK = threading.RLock()
@@ -22,6 +23,7 @@ DATA_FILES = ["rules/ru-blocked-source.txt", "rules/ru-blocked-local-add.txt",
               "rules/ru-blocked-filters.txt", "rules/service-routes.json",
               "rules/managed-proxies.json", "rules/routing-settings.json"]
 LIMIT = 32 * 1024 * 1024
+MANAGED_PROXIES = "rules/managed-proxies.json"
 
 EXTRA = {"rules/panel-managed-template.yaml", "rules/ru-blocked-domain.txt", "rules/ru-blocked-mihomo.mrs", "rules/log-settings.json", "rules/resource-limits.json", "clients/sing-box.json", "clients/panel-xray.json", "rules/router-ip.yaml"}
 
@@ -36,7 +38,9 @@ EXTRA.add('rules/geodata-search-route')
 EXTRA.update(("rules/ru-blocked-local.txt", "rules/ru-blocked-excluded.txt"))
 
 def allowed(name):
+    profile_directory = f"rules/{PROFILE_SCENARIOS}/"
     return (name in FIXED or name in EXTRA or
+            (name.startswith(profile_directory) and bool(SCENARIO_FILENAME.fullmatch(name.removeprefix(profile_directory)))) or
             bool(re.fullmatch(r"rules/geodata/[0-9a-f]{32}-[0-9a-f]{16,64}\.(?:dat|mrs)",name)) or
             bool(re.fullmatch(r"rules/network-policy/(?:NET-[0-9a-f]{32}\.(?:text|mrs)|index\.json)", name)) or
             bool(re.fullmatch(r"rules/geodata-services/GEO-[0-9a-f]{32}-(?:(?:domain|ip)\.mrs|classical\.text)", name)) or
@@ -50,8 +54,20 @@ def safe_restore_path(name):
         raise ValueError("Недопустимый путь файла")
     return path
 
-def paths():
+def profile_scenario_paths(db):
+    return {f"rules/{PROFILE_SCENARIOS}/{ref}" for ref in references(db)}
+
+
+def paths(proxy_index=None, *, include_profile_scenarios=True):
     names = set(FIXED) | EXTRA
+    if include_profile_scenarios:
+        if proxy_index is None:
+            path = ROOT / MANAGED_PROXIES
+            proxy_index = json.loads(path.read_bytes()) if path.is_file() else {}
+        profile_files = profile_scenario_paths(proxy_index)
+        if any(not safe_restore_path(name).is_file() for name in profile_files):
+            raise ValueError("Отсутствует сохранённый сценарий подписки.")
+        names.update(profile_files)
     index=ROOT/'rules/geodata/sources.json'
     if index.exists():
         for row in json.loads(index.read_bytes()).values():
@@ -73,9 +89,19 @@ def export(data):
         result["version"] = 2
         result["scope"] = "settings-and-databases"
         result["config_files"] = {}
-        for name in paths():
+        proxy_path = ROOT / MANAGED_PROXIES
+        proxy_raw = proxy_path.read_bytes() if proxy_path.is_file() else None
+        if proxy_raw is not None:
+            proxy_index = json.loads(proxy_raw)
+            result["data"] = {**result["data"], "proxies": proxy_index}
+        else:
+            proxy_index = {}
+        names = paths(proxy_index)
+        if proxy_raw is not None:
+            names.append(MANAGED_PROXIES)
+        for name in names:
             p = ROOT / name
-            raw = p.read_bytes()
+            raw = proxy_raw if name == MANAGED_PROXIES else p.read_bytes()
             if name=='rules/geodata/sources.json':
                 sources=json.loads(raw)
                 for row in sources.values():
@@ -137,8 +163,11 @@ def restore(payload, legacy_restore, make_backup):
                 raise ValueError("Недопустимый файл в резервной копии")
             path = safe_restore_path(name)
             raw = base64.b64decode(entry.get("base64", ""), validate=True)
-            if hashlib.sha256(raw).hexdigest() != entry.get("sha256"):
+            digest = hashlib.sha256(raw).hexdigest()
+            if digest != entry.get("sha256"):
                 raise ValueError("Нарушена целостность файла: " + name)
+            if name.startswith(f"rules/{PROFILE_SCENARIOS}/") and path.stem != digest:
+                raise ValueError("Повреждён файл сценария подписки.")
             total += len(raw)
             if total > LIMIT:
                 raise ValueError("Конфигурация превышает допустимый размер")
@@ -156,6 +185,11 @@ def restore(payload, legacy_restore, make_backup):
             decoded['rules/geodata/sources.json']=(json.dumps(sources,ensure_ascii=False).encode(),0o600)
         if "rules/panel-managed-template.yaml" not in decoded:
             decoded["rules/panel-managed-template.yaml"] = (decoded["default_config_candidate.yaml"][0], 0o600)
+        profile_files = profile_scenario_paths(payload.get("data", {}).get("proxies", {}))
+        if MANAGED_PROXIES in decoded:
+            profile_files.update(profile_scenario_paths(json.loads(decoded[MANAGED_PROXIES][0])))
+        if not profile_files.issubset(decoded):
+            raise ValueError("В резервной копии отсутствует файл сценария подписки.")
         for generated in ("rules/ru-blocked-domain.txt", "rules/ru-blocked-mihomo.mrs",
                           "rules/ru-blocked-local.txt", "rules/ru-blocked-excluded.txt"):
             for name in ("default_config.yaml", "default_config_candidate.yaml", "rules/panel-managed-template.yaml"):
@@ -171,7 +205,8 @@ def restore(payload, legacy_restore, make_backup):
         require(ROOT,len(rollback_raw)+sum(len(raw) for raw,mode in decoded.values()),'Восстановление настроек с резервной копией')
         atomic(rollback_file, rollback_raw, 0o600)
         try:
-            for name, (raw, mode) in decoded.items():
+            for name in sorted(decoded, key=lambda name: name == MANAGED_PROXIES):
+                raw, mode = decoded[name]
                 atomic(ROOT / name, raw, mode)
             if 'clients/sing-box.json' in decoded and Path('/usr/local/bin/sing-box').is_file():
                 r=subprocess.run(['/usr/local/bin/sing-box','check','-c',str(ROOT/'clients/sing-box.json')],capture_output=True,text=True,timeout=30)

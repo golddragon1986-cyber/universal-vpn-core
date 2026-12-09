@@ -7,6 +7,7 @@ import json
 import logging
 from urllib.parse import urlsplit
 
+from profile_scenario_store import policies
 from service_rule_conditions import MAX_LENGTH, expression as condition_expression, parse as parse_condition
 from vpn_profile_config import BITTORRENT_RULE, POOL
 
@@ -40,10 +41,18 @@ def _dns_address(address, aliases):
     return value + "#" + target if target else None
 
 
-def _baseline(node):
+def baseline_fallback(model):
+    match = next((split_rule(rule)[1] for rule in model.get("rules", ()) if rule.startswith("MATCH,")),
+                 model.get("default_target") or POOL)
+    if match in {target for target, _ in BUILTIN_TARGETS}:
+        return match
+    return next(("outbound:" + tag for tag, proxy in model.get("proxies", {}).items()
+                 if proxy["name"] == match), match)
+
+
+def _baseline(node, model):
     from vpn_profile_runtime import profile_rules
 
-    model = node["provider_profile"]
     aliases = {target: key for key, target in _targets(model).items()}
     rules = []
     fallback = POOL
@@ -63,14 +72,13 @@ def _baseline(node):
 
 
 def effective_model(node):
-    source = node.get("provider_profile")
-    edits = node.get("provider_scenario")
+    source, edits = policies(node)
     if not source or not edits:
         return source
     model = dict(source)
     targets = _targets(source)
     if "rules" in edits or "fallback" in edits:
-        provider = _baseline(node)
+        provider = _baseline(node, source)
         settings = {**provider, **edits}
         rules, bittorrent = [], []
         for row in settings["rules"]:
@@ -138,10 +146,10 @@ def scenario_name(node):
 
 
 def scenario_summary(node, *, subscription_name):
-    provider = _baseline(node)
-    settings = {**provider, **node.get("provider_scenario", {})}
-    target = settings["fallback"]
-    labels = _target_labels(node, provider["name"], subscription_name)
+    target = node.get("provider_scenario", {}).get("fallback")
+    if not target:
+        target = node.get("provider_default_route") or baseline_fallback(node["provider_profile"])
+    labels = _target_labels(node, node.get("source_label") or node["proxy"]["name"], subscription_name)
     return scenario_name(node), target, labels.get(target, _unavailable_label(target))
 
 
@@ -175,9 +183,8 @@ def editor_state(node, *, subscription_name=""):
 
     if not node or not node.get("provider_profile"):
         return None
-    source = node["provider_profile"]
-    provider = _baseline(node)
-    edits = node.get("provider_scenario", {})
+    source, edits = policies(node)
+    provider = _baseline(node, source)
     settings = {**provider, **edits}
     labels = _target_labels(node, provider["name"], subscription_name)
     referenced = {settings["fallback"], *(row["target"] for row in settings["rules"])}
@@ -282,6 +289,7 @@ def _validate(payload, current, source):
 def save(channel, raw):
     import proxy_manager as manager
     from vpn_clients import LOCK
+    from profile_scenario_store import materialize_node
     from vpn_profile_runtime import apply_profile_updates
 
     try:
@@ -294,6 +302,8 @@ def save(channel, raw):
         old = manager.read()
         db = deepcopy(old)
         node = next((entry for entry in db["nodes"] if entry["proxy"]["name"] == channel), None)
+        if node is not None:
+            materialize_node(node)
         current = editor_state(node)
         if current is None:
             raise ValueError("Профиль подписки не найден.")
@@ -301,7 +311,7 @@ def save(channel, raw):
             raise ValueError("Профиль подписки изменился. Откройте редактор заново.")
         edits = {}
         if payload.get("reset") is not True:
-            baseline = _baseline(node)
+            baseline = _baseline(node, node["provider_profile"])
             edited = _validate(payload, current, node["provider_profile"])
             edits = {key: value for key, value in edited.items() if value != baseline[key]}
         if edits == node.get("provider_scenario", {}):

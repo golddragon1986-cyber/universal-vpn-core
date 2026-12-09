@@ -148,3 +148,6 @@ def ready(*, reload_config=False):
 
 if __name__=="__main__":
     prepare()
+    import proxy_manager
+    from profile_scenario_store import remove_unreferenced
+    remove_unreferenced(proxy_manager.read(), BASE)

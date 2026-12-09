@@ -7,10 +7,13 @@ from functools import lru_cache
 B='/etc/mihomo/rules'; DB=B+'/managed-proxies.json'; PF=B+'/user-proxies.yaml'; API='http://127.0.0.1:9090'; TEST='https://www.gstatic.com/generate_204'
 def read():
  if not os.path.exists(DB): return {'nodes':[]}
- d=json.load(open(DB,encoding='utf-8'))
+ with open(DB,encoding='utf-8') as stream: d=json.load(stream)
  if not isinstance(d.get('nodes'),list): raise ValueError('Invalid proxy database')
  return d
 def put(path,obj):
+ if path==DB:
+  from profile_scenario_store import compact
+  obj=compact(obj,Path(path).parent)
  fd,t=tempfile.mkstemp(prefix='.proxy-',dir=B)
  try:
   with os.fdopen(fd,'w',encoding='utf-8') as f: json.dump(obj,f,ensure_ascii=False,indent=2); f.write('\n'); f.flush(); os.fsync(f.fileno())

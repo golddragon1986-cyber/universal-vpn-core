@@ -16,7 +16,9 @@ class Recovery:
     def names(self,payload=None):
         import config_backup
         names=set(config_backup.FIXED)|set(config_backup.DATA_FILES)|set(config_backup.EXTRA)|{"rules/panel-managed-template.yaml","default_config_candidate.yaml.last-good"}
-        names.update(config_backup.paths())
+        # A journal saves the index. Its immutable routing files survive until
+        # the next full startup, after recovery has restored the index.
+        names.update(config_backup.paths(include_profile_scenarios=False))
         if not payload or payload.get('path')!='/api/backup/restore':names.discard('rules/vpn-traffic-totals.json')
         if payload and payload.get("path")=="/action":
             action=parse_qs(payload.get("body","")).get("action",[""])[0]
