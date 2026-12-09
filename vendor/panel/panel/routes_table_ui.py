@@ -6,10 +6,15 @@ import json
 import os
 import subprocess
 import tempfile
+import threading
+import time
 from itertools import chain, islice
+from pathlib import Path
 from urllib.parse import urlencode
 
 PAGE_SIZE = 25
+_CONTAINER_TOTALS = {}
+_CONTAINER_COUNT_LOCK = threading.Lock()
 ROUTE_STYLES = """
 .routes-table{width:100%;border-collapse:collapse}
 .routes-table th,.routes-table td{text-align:left;padding:10px;vertical-align:middle}
@@ -108,20 +113,13 @@ DESTINATION_NETWORK = {"IP-CIDR", "GEOIP"}
 
 
 def network_conditions(tree):
-    """Find explicit IPv4 destinations and keep any restrictions attached to them."""
+    """Find destinations that can match by network alone."""
     kind = tree["kind"]
     if kind in DESTINATION_NETWORK:
-        yield tree, None
+        yield tree
     elif kind == "OR":
         for child in tree["children"]:
             yield from network_conditions(child)
-    elif kind == "AND":
-        # A required destination bounds the entire conjunction; display its other
-        # conditions alongside the prefix instead of treating it as unconditional.
-        for child in tree["children"]:
-            if child["kind"] in DESTINATION_NETWORK:
-                yield child, tree
-                break
 
 
 def destination_networks(item, geo_sources):
@@ -129,21 +127,18 @@ def destination_networks(item, geo_sources):
 
     tree = item.get("conditions")
     if not tree:
-        for value in service_networks(item):
-            yield value, None
+        if not item.get("port_matches"):
+            yield from service_networks(item)
         return
-    for leaf, restriction in network_conditions(tree):
+    for leaf in network_conditions(tree):
         if leaf["kind"] == "GEOIP":
-            for value in cached_geoip_networks(leaf["value"], geo_sources=geo_sources):
-                yield value, restriction
+            yield from cached_geoip_networks(leaf["value"], geo_sources=geo_sources)
         else:
-            yield leaf["value"], restriction
+            yield leaf["value"]
 
 
 def container_networks(items, exported, query, errors, profile):
     """Stream destination rows in rule order, including GeoIP prefixes on demand."""
-    from service_rule_conditions import expression
-
     search = route_query(query)
     if search is not None and search.version != 4:
         return
@@ -155,25 +150,25 @@ def container_networks(items, exported, query, errors, profile):
         name_matches = any(query in label.casefold() for label in labels)
         sources = profile.get("geo_sources") if from_profile else None
         try:
-            for value, restriction in destination_networks(row, sources):
+            for value in destination_networks(row, sources):
                 net = ipaddress.ip_network(value, strict=False)
-                if net.version != 4 or (not from_profile and not restriction and str(net) in exported):
+                if net.version != 4 or (not from_profile and str(net) in exported):
                     continue
                 if search is not None and not net.overlaps(search):
                     continue
                 if search is None and not name_matches and query not in str(net):
                     continue
-                key = (net, expression(restriction, limit=None) if restriction else None)
+                key = (int(net.network_address) << 6) | net.prefixlen
                 if key in seen:
                     continue
                 seen.add(key)
-                yield net, restriction, name, target, row, from_profile
+                yield net, name, target, row, from_profile
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
             errors.append(str(exc))
 
 
 def profile_rule_name(row):
-    categories = [leaf["value"] for leaf, _ in network_conditions(row["conditions"])
+    categories = [leaf["value"] for leaf in network_conditions(row["conditions"])
                   if leaf["kind"] == "GEOIP"]
     if categories:
         return "GeoIP · " + ", ".join(dict.fromkeys(categories))
@@ -206,26 +201,21 @@ def applied_capture_link():
         return scenario_link(settings, settings.get("quick_scenario") or "custom")
 
 
-def render_container(params):
+def container_sources(settings, errors, *, editor_links=False):
     import router_routes as rr
-    from quick_report import service_destinations
-    from quick_scenarios import fallback_target, scenario_owner
-    from routing_panel import read_settings
+    from quick_scenarios import scenario_owner
     from service_network_policy import draft_rules, has_networks
     from service_rule_conditions import available
-    from service_routes_panel import render_condition_summary
 
-    settings = read_settings()
-    errors = []
     try:
-        profile = rr.profile_match_routes(settings, editor_links=True)
+        profile = rr.profile_match_routes(settings, editor_links=editor_links)
     except (ValueError, OSError) as exc:
         profile = None
         errors.append(str(exc))
     rules = {}
     for item in draft_rules():
         try:
-            if (not item.get('enabled', True) or item.get('target') == 'PASS'
+            if (not item.get('enabled', True) or item.get('target') == 'PASS' or item.get('port_matches')
                     or (profile and scenario_owner(item))):
                 continue
             if tree := item.get('conditions'):
@@ -247,19 +237,15 @@ def render_container(params):
             if match not in seen_matches:
                 seen_matches.add(match)
                 profile_rows[f'profile:{profile["channel"]}:{row["position"]}'] = row
-    selected = params.get('rule', [''])[0]
-    if selected not in rules and selected not in profile_rows:
-        selected = ''
-    query = params.get('q', [''])[0].strip().casefold()
-    page = route_page(params)
-    profile_options = ((key, f'{profile["name"]} · {profile_rule_name(row)}') for key, row in profile_rows.items())
-    native_options = ((key, item["name"]) for key, item in rules.items())
-    options = '<option value="">' + _ui('Все источники') + '</option>'
-    options += ''.join(
-        f'<option value="{escape(key)}"{" selected" if key == selected else ""}>{escape(name)}</option>'
-        for key, name in chain(profile_options, native_options)
-    )
-    filters = _ui('<select name="rule" aria-label="Источник">') + options + '</select>'
+    return rules, profile_rows, profile, fallback
+
+
+def container_records(settings, sources, errors, *, selected='', query=''):
+    import router_routes as rr
+    from quick_report import service_destinations
+    from quick_scenarios import fallback_target
+
+    rules, profile_rows, profile, fallback = sources
     native = [item for key, item in rules.items() if not selected or key == selected]
     profile_matches = (row for key, row in profile_rows.items() if not selected or key == selected)
     exported = set()
@@ -269,20 +255,120 @@ def render_container(params):
             exported.update(net for net, value in rr.read_targets().items() if value.get('enabled', True))
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
             errors.append(str(exc))
-    sources = chain(((item, False) for item in native), ((row, True) for row in profile_matches))
-    records = container_networks(sources, exported, query, errors, profile)
-    if fallback and not selected and query in ("", "0.0.0.0/0"):
-        records = chain(records, (("0.0.0.0/0", None, "", fallback["target_label"], fallback, True),))
-    elif not profile and not selected and query in ("", "0.0.0.0/0"):
+    has_default = False
+    inputs = chain(((item, False) for item in native), ((row, True) for row in profile_matches))
+    for row in container_networks(inputs, exported, query, errors, profile):
+        has_default |= row[0].prefixlen == 0
+        yield row
+    if has_default or selected or query not in ("", "0.0.0.0/0"):
+        return
+    if fallback:
+        yield "0.0.0.0/0", "", fallback["target_label"], fallback, True
+    elif not profile:
         owner = settings.get("quick_scenario") or "custom"
         fallback_route = fallback_target(settings, owner)
         if fallback_route != "DIRECT":
-            records = chain(records, (("0.0.0.0/0", None, "", route_label(fallback_route),
-                                       {"quick_scenario": owner}, False),))
+            yield "0.0.0.0/0", "", route_label(fallback_route), {"quick_scenario": owner}, False
+
+
+def container_total_key(selected='', query=''):
+    from configuration_draft import state_path
+    from geodata_panel import ROOT as GEODATA
+    from network_priority import CANDIDATE
+    from proxy_manager import DB
+    from router_routes import TARGETS
+    from routing_panel import SETTINGS
+    from service_routes_panel import DATA
+
+    if not CANDIDATE.is_file():
+        return None
+    stamps = []
+    for path in (CANDIDATE, SETTINGS, DATA, TARGETS, DB, GEODATA / 'sources.json'):
+        selected = state_path(Path(path))
+        try:
+            info = selected.stat()
+            stamp = (info.st_ino, info.st_mtime_ns, info.st_size)
+        except OSError:
+            stamp = None
+        stamps.append((selected, stamp))
+    return tuple(stamps), selected, query
+
+
+def cached_container_total(key):
+    cached = _CONTAINER_TOTALS.get(key)
+    if cached and time.monotonic() - cached[0] < 120:
+        return cached[1]
+    return None
+
+
+def save_container_total(key, count):
+    if key is not None and key == container_total_key(*key[-2:]):
+        if key not in _CONTAINER_TOTALS and len(_CONTAINER_TOTALS) >= 8:
+            _CONTAINER_TOTALS.pop(next(iter(_CONTAINER_TOTALS)))
+        _CONTAINER_TOTALS[key] = (time.monotonic(), count)
+
+
+def container_route_count(*, selected='', query='', cached_only=False):
+    from routing_panel import read_settings
+
+    key = container_total_key(selected, query)
+    total = cached_container_total(key)
+    if total is not None or cached_only:
+        return total
+    with _CONTAINER_COUNT_LOCK:
+        if (total := cached_container_total(key)) is not None:
+            return total
+        errors = []
+        try:
+            settings = read_settings()
+            sources = container_sources(settings, errors)
+            total = sum(1 for _ in container_records(settings, sources, errors, selected=selected, query=query))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None
+        if errors:
+            return None
+        save_container_total(key, total)
+        return total
+
+
+def read_container_page(records, page, total):
+    if total is not None:
+        pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
+        page = min(page, pages)
+        offset = (page - 1) * PAGE_SIZE
+        return list(islice(records, offset, offset + PAGE_SIZE)), page, pages, page < pages
     offset = (page - 1) * PAGE_SIZE
+    if offset >= 10 * PAGE_SIZE:
+        return [], page, None, False
     matches = list(islice(records, offset, offset + PAGE_SIZE + 1))
+    return matches[:PAGE_SIZE], page, None, len(matches) > PAGE_SIZE
+
+
+def render_container(params):
+    from routing_panel import read_settings
+    from quick_scenarios import scenario_owner
+
+    settings = read_settings()
+    errors = []
+    sources = container_sources(settings, errors, editor_links=True)
+    rules, profile_rows, profile, _ = sources
+    selected = params.get('rule', [''])[0]
+    if selected not in rules and selected not in profile_rows:
+        selected = ''
+    query = params.get('q', [''])[0].strip().casefold()
+    profile_options = ((key, f'{profile["name"]} · {profile_rule_name(row)}') for key, row in profile_rows.items())
+    native_options = ((key, item["name"]) for key, item in rules.items())
+    options = '<option value="">' + _ui('Все источники') + '</option>'
+    options += ''.join(
+        f'<option value="{escape(key)}"{" selected" if key == selected else ""}>{escape(name)}</option>'
+        for key, name in chain(profile_options, native_options)
+    )
+    filters = _ui('<select name="rule" aria-label="Источник">') + options + '</select>'
+    count = container_route_count(selected=selected, query=query, cached_only=True)
+    records = container_records(settings, sources, errors, selected=selected, query=query)
+    matches, page, pages, has_next = read_container_page(records, route_page(params), count)
     rows = []
-    for net, restriction, name, target, item, from_profile in matches[:PAGE_SIZE]:
+    for net, name, target, item, from_profile in matches:
         if from_profile:
             scenario = profile_scenario_link(profile, profile["name"])
             source = profile_scenario_link(profile, name, rule=item) if name else '—'
@@ -290,10 +376,11 @@ def render_container(params):
             owner = scenario_owner(item)
             scenario = scenario_link(settings, owner)
             source = rule_link(item, name, owner) if name else '—'
-        condition = render_condition_summary(restriction)
-        rows.append(f'<tr><td>{net}{condition}</td><td>{scenario}</td><td>{source}</td><td>{escape(target)}</td></tr>')
+        rows.append(f'<tr><td>{net}</td><td>{scenario}</td><td>{source}</td><td>{escape(target)}</td></tr>')
     alert = ''.join('<p role="alert">' + escape(_ui_message(error)) + '</p>' for error in dict.fromkeys(errors))
     empty = _ui('Нет маршрутов по заданному запросу') if rules or profile_rows else _ui('Нет включённых правил с IP-сетями.')
+    if count is None and page > 10:
+        empty = '—'
     status = ('<p class="hint">' + _ui("Маршруты профиля из черновика вступят в силу после применения.") + '</p>'
               if profile and not profile["applied"] else '')
     note = ('<p class="hint">' + _ui("Доменные и протокольные правила доступны в редакторе сценария.") + '</p>'
@@ -303,11 +390,12 @@ def render_container(params):
             '<th>Сценарий</th><th>Источник</th><th>Маршрут</th></tr></thead><tbody>')
         + (''.join(rows) or f'<tr><td colspan="4">{empty}</td></tr>') + '</tbody></table></div>'
     )
-    pagination = route_pagination(page, has_next=len(matches) > PAGE_SIZE, route_view='container', rule=selected, q=query)
+    pagination = route_pagination(page, has_next=has_next, total=pages, route_view='container', rule=selected, q=query)
+    counter = f'<span data-container-route-total="{"" if count is None else count}">{count if count is not None else "—"}</span>'
     return (
         _ui('<section class="routing-panel"><h2>Маршруты внутри контейнера</h2>')
         + '<div id="route-results">' + route_search(query, filters, container=True)
-        + status + alert + content + pagination + note + '</div></section>'
+        + status + alert + f'<p>{_ui("Найдено:")} {counter}</p>' + content + pagination + note + '</div></section>'
     )
 
 

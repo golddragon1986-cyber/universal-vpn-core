@@ -716,6 +716,9 @@ if (document.querySelector(".unified-topbar .unified-health-group")) {
         from service_routes_panel import rule_editor_scripts
         rule_editor = '<div id="rule-editor-host"></div>' + rule_editor_scripts()
         page = page.replace("</main>", rule_editor + "</main>", 1)
+    if active_tab in {"home", "routes"}:
+        page = page.replace("</body>", '<script>' + (ASSETS / "route_total.js").read_text(encoding="utf-8")
+                            + '</script></body>', 1)
 
     if active_tab != "proxies":
         tables = r'(?P<wrapped><div class="(?:dns-table-scroll|routes-scroll|proxy-table-wrap)">)?<table\b[^>]*>.*?</table>'
@@ -975,6 +978,18 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/vpn-health":
             params = parse_qs(urlsplit(self.path).query)
             self.send_json(vpn_health_display() if params.get("labels") == ["1"] else SCHEDULER.vpn_health())
+            return
+        if path == "/api/container-route-total":
+            from routes_table_ui import container_route_count, container_total_key, cached_container_total
+
+            params = parse_qs(urlsplit(self.path).query)
+            selected = params.get("rule", [""])[0]
+            query = params.get("q", [""])[0].strip().casefold()
+            with preview():
+                context = copy_context()
+            total = context.run(container_route_count, selected=selected, query=query)
+            key = context.run(container_total_key, selected, query)
+            self.send_json({"total": total, "cached": cached_container_total(key) is not None})
             return
         if path == "/api/scheduler":
             try:

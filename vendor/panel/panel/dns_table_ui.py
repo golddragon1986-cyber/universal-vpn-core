@@ -82,12 +82,14 @@ body .unified-main .dns-actions button{margin:0;height:40px;white-space:nowrap}
 body .unified-main .dns-table-toolbar{display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:12px}
 body .unified-main .dns-table-toolbar h2{margin:0;margin-right:auto}
 body .unified-main .dns-fake-toggle{display:flex;align-items:center;gap:8px;margin:0;white-space:nowrap}
+body .unified-main details.dns-table-panel .dns-fake-toggle{margin-inline-start:auto}
 body .unified-main .dns-fake-toggle input{width:18px;height:18px;margin:0}
 body .unified-main #dns-dirty{font-size:12px;color:var(--ui-muted)}
 </style>"""
 
 
-def render_settings(values, choices, *, wizard=False, scenario=None, shared=False, scene_groups=(), scenario_name=""):
+def render_settings(values, choices, *, wizard=False, scenario=None, shared=False, scene_groups=(), scenario_name="",
+                    collapsible=False):
     from vpn_balancers import route_labels
 
     groups = settings_groups(values)
@@ -114,17 +116,26 @@ def render_settings(values, choices, *, wizard=False, scenario=None, shared=Fals
     )
     cache_form = ('<form method="post" class="runtime-action" id="dns-cache-form">'
                   '<input type="hidden" name="action" value="dns_flush"></form>') if not scenario else ''
+    title = _ui("DNS-группы")
+    if collapsible:
+        panel_start = f'<details class="panel panel-spoiler dns-table-panel"><summary>{title}</summary>'
+        panel_end = '</details>'
+        heading = ""
+    else:
+        panel_start = '<div class="panel dns-table-panel">'
+        panel_end = '</div>'
+        heading = f'<h2>{title}</h2>'
     return (
-        table_styles()
-        + f'<div class="panel dns-table-panel"><form method="post" action="/action" id="dns-table-form"{attrs}>'
+        table_styles() + panel_start
+        + f'<form method="post" action="/action" id="dns-table-form"{attrs}>'
         f'<input type="hidden" name="action" value="{action}"><input type="hidden" name="groups" value="">{scope}'
-        f'<div class="dns-table-toolbar"><h2>{_ui("DNS-группы")}</h2>'
+        f'<div class="dns-table-toolbar">{heading}'
         f'<label class="dns-fake-toggle"><input type="checkbox" name="fake_ip" value="1"{checked}> {fake_label}</label>'
         f'{submit}<span id="dns-dirty" role="status"></span></div>'
         + groups_table(body_id="dns-table-body")
         + _ui('<div class="dns-actions"><button type="button" data-dns-group-add aria-haspopup="dialog">Добавить DNS-группу</button>')
         + cache_button + '</div></form>' + cache_form
-        + f'<script type="application/json" id="dns-table-data">{seed}</script></div>'
+        + f'<script type="application/json" id="dns-table-data">{seed}</script>' + panel_end
         + group_dialog("dns-group-dialog") + group_editor_script()
         + _ui("""<script>(() => {
     const form = document.getElementById("dns-table-form");

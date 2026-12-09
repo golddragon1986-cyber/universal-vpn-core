@@ -908,7 +908,8 @@ def render(*, wizard=False):
         choices = route_choices()
     except Exception:
         choices = ["DIRECT", "LOADBALANCE"]
-    shared = render_settings(values, choices, wizard=wizard, shared=bool(groups), scene_groups=groups)
+    shared = render_settings(values, choices, wizard=wizard, shared=bool(groups), scene_groups=groups,
+                             collapsible=not wizard)
     probe_scope = _ui(
         "Проверяются DNS контейнера, DNS RouterOS и DNS из общих настроек." if node else
         "Проверяются DNS контейнера, DNS RouterOS и каждый DNS из таблицы по заданному маршруту, включая отключённые строки."

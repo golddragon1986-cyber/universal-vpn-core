@@ -267,6 +267,8 @@ class DnsServerZonesTests(unittest.TestCase):
         self.assertNotIn("<", raw_seed)
         seed = json.loads(raw_seed)
         profile_groups = seed["sceneGroups"]
+        self.assertIn('<details class="panel panel-spoiler dns-table-panel"><summary>DNS-группы</summary>'
+                      '<form method="post" action="/action" id="dns-table-form">', result)
         self.assertEqual(result.count('<table class="dns-servers-table">'), 1)
         self.assertIn('<th class="dns-scenario">Сценарий</th><th class="dns-route">Маршрут</th><th>FakeIP</th>', result)
         self.assertNotIn("<th>Зоны</th>", result)
@@ -283,6 +285,20 @@ class DnsServerZonesTests(unittest.TestCase):
         ])
         self.assertEqual(seed["groups"][0]["addresses"], ["192.0.2.2"])
         self.assertIn('name="fake_ip" value="1" checked> FakeIP (общая настройка)', result)
+
+    def test_wizard_and_scenario_dns_keep_visible_editor_forms(self):
+        from dns_table_ui import render_settings
+
+        values = {"fake_ip": True, "groups": []}
+        with patch("vpn_balancers.route_labels", return_value={}):
+            wizard = render_settings(values, ["DIRECT"], wizard=True)
+            scenario = render_settings(values, ["DIRECT"], scenario="blocked")
+
+        panel = '<div class="panel dns-table-panel"><form'
+        self.assertIn(panel, wizard)
+        self.assertIn(panel, scenario)
+        self.assertIn('id="dns-table-form" data-dns-wizard', wizard)
+        self.assertIn('id="dns-table-form" data-dns-scenario="blocked"', scenario)
 
     def test_profile_dns_group_labels_show_inheritance_and_explicit_routes(self):
         state = {"name": "Profile", "fallback": "outbound:regional", "revision": "current",

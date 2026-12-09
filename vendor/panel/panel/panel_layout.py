@@ -78,15 +78,17 @@ def toolbar(proxy_buttons, count, queue_html):
 
 
 def metrics(active, total, domain_counts, read_services):
-    from network_priority import internal_route_count
     from quick_scenarios import service_rows
     from router_routes import route_count
+    from routes_table_ui import container_route_count
 
     def format_count(value):
         return '—' if value is None else f'{value:,}'.replace(',', '\u202f')
 
     domains, _ = domain_counts()
-    routes = ' / '.join(map(format_count, (route_count(), internal_route_count())))
+    count = container_route_count(cached_only=True)
+    internal = f'<span data-container-route-total="{"" if count is None else count}">{format_count(count)}</span>'
+    routes = format_count(route_count()) + ' / ' + internal
     try:
         rules = len(service_rows(read_services()))
     except (OSError, ValueError):
