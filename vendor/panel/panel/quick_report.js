@@ -157,20 +157,14 @@
         action: "configuration_apply", revision: report.revision,
         quick_failover: JSON.stringify(window.quickSetupFailover())
       }));
-      for (;;) {
-        await new Promise(resolve => setTimeout(resolve, 1200));
-        let history;
-        try { history = await request("/api/actions/history?before=" + (data.job_id + 1)); }
-        catch { status.textContent = "Ожидаем связь с панелью…"; continue; }
-        const job = history.jobs.find(item => item.id === data.job_id);
-        if (!job) throw new Error("Задание применения не найдено");
-        if (job.message) status.textContent = job.message;
-        if (job.status === "failed") throw new Error(job.message || "Не удалось применить конфигурацию");
-        if (job.status === "done") {
-          document.getElementById("quick-setup-exit").requestSubmit();
-          return;
-        }
-      }
+      await window.waitForPanelJob(data.job_id, {
+        timeout: 15 * 60 * 1000,
+        failureMessage: "Не удалось применить конфигурацию",
+        missingMessage: "Задание применения не найдено",
+        onUpdate: job => { if (job.message) status.textContent = job.message; },
+        onUnavailable: () => { status.textContent = "Ожидаем связь с панелью…"; },
+      });
+      document.getElementById("quick-setup-exit").requestSubmit();
     } catch (error) { status.textContent = error.message; }
     finally { applying = false; report = null; }
   });

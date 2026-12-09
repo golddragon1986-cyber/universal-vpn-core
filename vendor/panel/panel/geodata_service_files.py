@@ -105,11 +105,6 @@ def with_providers(config, blocks=""):
     return config.replace(header, header + START + blocks + END, 1)
 
 
-def copy_providers(config, template):
-    block = BLOCK.search(template)
-    return with_providers(config, block[0][len(START):-len(END)] if block else "")
-
-
 def with_reject_dns(config, providers=None, *, template="", policies=None):
     if policies is not None:
         match = re.search(r"(?m)^  nameserver:\n((?:    - .*\n)+)", config)

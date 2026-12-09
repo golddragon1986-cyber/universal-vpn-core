@@ -65,6 +65,7 @@ class QuickSetupVpnTests(unittest.TestCase):
                     patch("routing_panel.global_info", return_value={"all": choices, "now": stored}), \
                     patch("routing_panel.read_settings", return_value={"main_proxy": stored}), \
                     patch("proxy_manager.read", return_value={"nodes": []}), \
+                    patch("proxy_manager.urllib.request.urlopen", side_effect=OSError), \
                     patch("proxy_manager.render", return_value=""), \
                     patch("vpn_subscriptions.render", return_value=""), \
                     patch("vpn_balancers.render", return_value=""):
@@ -92,12 +93,14 @@ class QuickSetupVpnTests(unittest.TestCase):
         with patch("routing_panel.global_info", return_value={"now": "DIRECT"}), \
                 patch("routing_panel.read_settings", return_value={"main_proxy": "DIRECT"}), \
                 patch("proxy_manager.read", return_value=stored), \
-                patch("proxy_manager.urllib.request.urlopen", side_effect=OSError), \
-                patch("proxy_manager.client_endpoints", return_value={}), \
+                patch("proxy_manager.urllib.request.urlopen", side_effect=OSError) as request, \
+                patch("proxy_manager.client_endpoints", return_value={}) as endpoints, \
                 patch("vpn_geoip.countries", return_value={}), \
                 patch("vpn_clients.binary", return_value=False):
             page = quick_setup.render("connections")
 
+        request.assert_called_once_with("http://127.0.0.1:9090/proxies", timeout=5)
+        endpoints.assert_called_once_with()
         self.assertEqual(re.findall(r'data-vpn-section="([^"]+)"( open)?>', page),
                          [("subscriptions", ""), ("connections", " open"), ("balancers", "")])
         self.assertNotIn('class="unified-tabs vpn-subnav"', page)

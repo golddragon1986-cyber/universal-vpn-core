@@ -190,8 +190,8 @@ def change(data):
     return "Балансировщики обновлены."
 
 
-def render():
-    db = manager.read()
+def render(*, db=None):
+    db = manager.read() if db is None else db
     labels_by_member = member_labels(db)
     escape = html.escape
 

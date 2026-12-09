@@ -1,5 +1,6 @@
 """Mihomo routing conditions shared by native and subscription rules."""
 
+import ipaddress
 import re
 
 
@@ -172,3 +173,68 @@ def applied_conditions(settings=None, items=None):
 
 def capture_conditions(settings=None, items=None):
     return any(item.get("target") != "PASS" for item in applied_conditions(settings, items))
+
+
+DOMAIN_KINDS = frozenset({"DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-SUFFIX-ONLY", "DOMAIN-KEYWORD", "DOMAIN-REGEX"})
+NETWORK_KINDS = frozenset({"IP-CIDR", "IP-CIDR6", "SRC-IP-CIDR"})
+
+
+def domain_suffixes(name):
+    return {name[index + 1:] for index, character in enumerate(name) if character == "."} | {name}
+
+
+def domain_matches(kind, value, name, suffixes):
+    if kind == "DOMAIN-REGEX":
+        try:
+            return bool(re.search(value, name))
+        except re.error:
+            return False
+    value = value.lower().rstrip(".")
+    if kind == "DOMAIN-SUFFIX":
+        return value in suffixes
+    if kind == "DOMAIN-SUFFIX-ONLY":
+        return name != value and value in suffixes
+    if kind == "DOMAIN-KEYWORD":
+        return value in name
+    return kind == "DOMAIN" and value == name
+
+
+def condition_matches_query(tree, query, *, network=None):
+    """Search condition fields without evaluating the rule against a packet."""
+    if not tree:
+        return False
+    if network is not None:
+        for field in leaves(tree):
+            if field["kind"] not in NETWORK_KINDS:
+                continue
+            try:
+                candidate = ipaddress.ip_network(field["value"], strict=False)
+            except ValueError:
+                continue
+            if candidate.version == network.version and candidate.overlaps(network):
+                return True
+        return False
+    suffixes = domain_suffixes(query)
+    return any(query in field["value"].casefold()
+               or domain_matches(field["kind"], field["value"], query, suffixes)
+               for field in leaves(tree))
+
+
+def condition_matches_domain(tree, name, suffixes):
+    """Return None when the domain alone cannot establish the match."""
+    kind = tree["kind"]
+    if kind in DOMAIN_KINDS:
+        return domain_matches(kind, tree["value"], name, suffixes)
+    if kind not in LOGICAL_TYPES:
+        return None
+    results = [condition_matches_domain(child, name, suffixes) for child in tree["children"]]
+    if kind == "AND":
+        if False in results:
+            return False
+        return None if None in results else True
+    if kind == "OR":
+        if True in results:
+            return True
+        return None if None in results else False
+    result = results[0]
+    return None if result is None else not result

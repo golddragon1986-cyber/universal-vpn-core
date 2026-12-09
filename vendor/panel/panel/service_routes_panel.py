@@ -13,9 +13,12 @@ import tempfile
 import threading
 import time
 import urllib.request
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlencode
+from service_rule_conditions import (
+    condition_matches_domain, condition_matches_query, domain_matches, domain_suffixes, leaves,
+)
 
 BASE = "/etc/mihomo/rules"
 DATA = os.path.join(BASE, "service-routes.json")
@@ -90,19 +93,57 @@ def mrs_domains(path):
         yield rules
 
 
-def service_domains_for_listing(item):
-    if item.get("conditions"):
-        return
+DOMAIN_FIELDS = {
+    "domains": "DOMAIN-SUFFIX",
+    "exact_domains": "DOMAIN",
+    "keyword_domains": "DOMAIN-KEYWORD",
+    "regex_domains": "DOMAIN-REGEX",
+}
+LITERAL_DOMAINS = {"DOMAIN", "DOMAIN-SUFFIX"}
+
+
+def service_domain_predicates(item, *, literals_only=False):
     from geodata_service_files import provider_file
-    for key in ("domains", "exact_domains"):
+
+    for key, kind in DOMAIN_FIELDS.items():
+        if literals_only and kind not in LITERAL_DOMAINS:
+            continue
         values = item.get(key, [])
-        yield from ([values] if isinstance(values, str) else values)
+        for value in [values] if isinstance(values, str) else values:
+            yield kind, value
     for provider in item.get("geo_sets", []):
-        path, behavior, _ = provider_file(provider)
-        if behavior == "domain":
-            with mrs_domains(path) as rules:
+        path, behavior, fmt = provider_file(provider)
+        if behavior == "ipcidr" or (literals_only and behavior != "domain"):
+            continue
+        if fmt == "text":
+            with path.open(encoding="utf-8") as rules:
                 for line in rules:
-                    yield line.strip().removeprefix("+.").removeprefix(".")
+                    kind, delimiter, value = line.strip().partition(",")
+                    if delimiter:
+                        yield kind, value
+            continue
+        with mrs_domains(path) as rules:
+            for line in rules:
+                value = line.strip()
+                if value.startswith("+."):
+                    yield "DOMAIN-SUFFIX", value[2:]
+                elif value.startswith("."):
+                    yield "DOMAIN-SUFFIX-ONLY", value[1:]
+                elif value:
+                    yield "DOMAIN", value
+
+
+def service_domains_for_listing(item):
+    if tree := item.get("conditions"):
+        for leaf in leaves(tree):
+            if leaf["kind"] not in LITERAL_DOMAINS:
+                continue
+            name = leaf["value"].lower().rstrip(".")
+            if condition_matches_domain(tree, name, domain_suffixes(name)) is True:
+                yield name
+        return
+    for _, value in service_domain_predicates(item, literals_only=True):
+        yield value
 
 
 def matching_services(items, query):
@@ -114,147 +155,67 @@ def matching_services(items, query):
     else:
         from routes_table_ui import service_networks
 
+        network = ipaddress.ip_network(address)
         return [
             item for item in items
-            if not item.get("conditions")
-            and any(address in ipaddress.ip_network(network, strict=False) for network in service_networks(item))
+            if (condition_matches_query(item["conditions"], query, network=network)
+                if item.get("conditions")
+                else any(address in ipaddress.ip_network(value, strict=False) for value in service_networks(item)))
         ]
-
-    from geodata_service_files import provider_file
 
     name = query.rstrip(".").encode("idna").decode().lower()
     if not DOMAIN_RE.fullmatch(name):
         raise ValueError("Введите IP-адрес или домен без схемы и пути.")
-    labels = name.split(".")
-    suffixes = {".".join(labels[index:]) for index in range(len(labels))}
-
-    def matches(kind, value):
-        if name in value.lower():
-            return True
-        if kind == "DOMAIN-REGEX":
-            try:
-                return bool(re.search(value, name))
-            except re.error:
-                return False
-        value = value.lower().rstrip(".")
-        if kind == "DOMAIN-SUFFIX":
-            return value in suffixes
-        if kind == "DOMAIN-KEYWORD":
-            return value in name
-        return kind == "DOMAIN" and value == name
-
-    def provider_matches(provider):
-        path, behavior, fmt = provider_file(provider)
-        if behavior == "ipcidr":
-            return False
-        if fmt == "text":
-            with path.open(encoding="utf-8") as rules:
-                return any(matches(*line.strip().split(",", 1)) for line in rules if "," in line)
-        with mrs_domains(path) as rules:
-            for line in rules:
-                value = line.strip()
-                if value.startswith("."):
-                    if name in value.lower() or (value[1:] != name and value[1:] in suffixes):
-                        return True
-                    continue
-                kind = "DOMAIN-SUFFIX" if value.startswith("+.") else "DOMAIN"
-                if matches(kind, value.removeprefix("+.")):
-                    return True
-        return False
-
-    fields = {"domains": "DOMAIN-SUFFIX", "exact_domains": "DOMAIN",
-              "keyword_domains": "DOMAIN-KEYWORD", "regex_domains": "DOMAIN-REGEX"}
+    suffixes = domain_suffixes(name)
     result = []
     for item in items:
-        if item.get("conditions"):
-            continue
-        for key, kind in fields.items():
-            values = item.get(key, [])
-            if any(matches(kind, value) for value in ([values] if isinstance(values, str) else values)):
-                result.append(item)
-                break
+        if tree := item.get("conditions"):
+            matched = condition_matches_query(tree, name)
         else:
-            if any(provider_matches(provider) for provider in item.get("geo_sets", [])):
-                result.append(item)
+            with closing(service_domain_predicates(item)) as predicates:
+                matched = any(name in value.lower() or domain_matches(kind, value, name, suffixes)
+                              for kind, value in predicates)
+        if matched:
+            result.append(item)
     return result
 
 
 def effective_domain_rules(items, domains):
-    """Find the first enabled terminating domain rule for each displayed name."""
-    from geodata_service_files import provider_file
-
+    """Find the first enabled terminating rule that matches on the domain alone."""
     remaining = set(domains)
     owners = {}
-    suffixes = {name: {name[index + 1:] for index, char in enumerate(name) if char == "."} | {name}
-                for name in remaining}
+    suffixes = {name: domain_suffixes(name) for name in remaining}
     suffix_names = {}
     for name, values in suffixes.items():
         for value in values:
             suffix_names.setdefault(value, set()).add(name)
 
-    def match(kind, value, name):
-        if kind == "DOMAIN-REGEX":
-            try:
-                return re.search(value, name) is not None
-            except re.error:
-                return False
-        value = value.lower().rstrip(".")
-        if kind == "DOMAIN-SUFFIX":
-            return value in suffixes[name]
-        if kind == "DOMAIN-SUFFIX-ONLY":
-            return name != value and value in suffixes[name]
-        if kind == "DOMAIN-KEYWORD":
-            return value in name
-        return kind == "DOMAIN" and value == name
-
     for item in items:
         if not remaining:
             break
-        if (not item.get("enabled", True) or item.get("port_matches") or item.get("conditions")
-                or item.get("target", "").upper() == "PASS"):
+        if not item.get("enabled", True) or item.get("port_matches") or item.get("target", "").upper() == "PASS":
             continue
-        def collect(kind, value):
-            if kind in {"DOMAIN-SUFFIX", "DOMAIN-SUFFIX-ONLY"}:
-                candidates = suffix_names.get(value.lower().rstrip("."), set()) & remaining
-            elif kind == "DOMAIN":
-                candidates = {value.lower().rstrip(".")} & remaining
-            else:
-                candidates = tuple(remaining)
-            for name in candidates:
-                if match(kind, value, name):
-                    owners[name] = item
-                    remaining.remove(name)
-        for key, kind in (("domains", "DOMAIN-SUFFIX"), ("exact_domains", "DOMAIN"),
-                          ("keyword_domains", "DOMAIN-KEYWORD"), ("regex_domains", "DOMAIN-REGEX")):
-            values = item.get(key, [])
-            for value in ([values] if isinstance(values, str) else values):
-                collect(kind, value)
-        for provider in item.get("geo_sets", []):
-            if not remaining:
-                break
-            path, behavior, fmt = provider_file(provider)
-            if behavior == "ipcidr":
-                continue
-            if fmt == "text":
-                with path.open(encoding="utf-8") as rules:
-                    for line in rules:
-                        if "," in line:
-                            collect(*line.strip().split(",", 1))
-                        if not remaining:
-                            break
-            else:
-                with mrs_domains(path) as rules:
-                    for line in rules:
-                        value = line.strip()
-                        if value.startswith("+."):
-                            collect("DOMAIN-SUFFIX", value[2:])
-                        elif value.startswith("."):
-                            collect("DOMAIN-SUFFIX-ONLY", value[1:])
-                        else:
-                            collect("DOMAIN", value)
-                        if not remaining:
-                            break
+        if tree := item.get("conditions"):
+            matched = {name for name in remaining if condition_matches_domain(tree, name, suffixes[name]) is True}
+            owners.update(dict.fromkeys(matched, item))
+            remaining.difference_update(matched)
+            continue
+        with closing(service_domain_predicates(item)) as predicates:
+            for kind, value in predicates:
+                if kind in {"DOMAIN-SUFFIX", "DOMAIN-SUFFIX-ONLY"}:
+                    candidates = suffix_names.get(value.lower().rstrip("."), set()) & remaining
+                elif kind == "DOMAIN":
+                    candidates = {value.lower().rstrip(".")} & remaining
+                else:
+                    candidates = tuple(remaining)
+                for name in candidates:
+                    if domain_matches(kind, value, name, suffixes[name]):
+                        owners[name] = item
+                        remaining.remove(name)
+                if not remaining:
+                    break
     return owners
+
 
 SOURCE_REPO = "v2fly/domain-list-community"
 CATALOG_CACHE = os.path.join(BASE, "domain-list-community-catalog.json")

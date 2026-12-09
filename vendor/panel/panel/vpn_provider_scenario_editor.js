@@ -196,8 +196,7 @@ document.addEventListener("DOMContentLoaded", () => {
     });
 
     async function request(url, body) {
-        const options = body ? {method: "POST", body} : {cache: "no-store"};
-        const response = await fetch(url, {...options, signal: AbortSignal.timeout(10000)});
+        const response = await fetch(url, {method: "POST", body, signal: AbortSignal.timeout(10000)});
         const data = await response.json();
         if (!response.ok || data.ok === false) throw new Error(data.message || translate("Не удалось сохранить изменения"));
         return data;
@@ -216,30 +215,13 @@ document.addEventListener("DOMContentLoaded", () => {
                 payload: JSON.stringify({revision: state.revision, ...payload}),
             });
             const queued = await request(form.action, body);
-            if (!Number.isSafeInteger(queued.job_id)) throw new Error(translate("Не удалось сохранить изменения"));
-            const deadline = Date.now() + 180000;
-            while (Date.now() < deadline) {
-                await new Promise(resolve => setTimeout(resolve, 1200));
-                let history;
-                try {
-                    history = await request("/api/actions/history?before=" + (queued.job_id + 1));
-                } catch {
-                    status.textContent = translate("Ожидаем связь с панелью…");
-                    continue;
-                }
-                const job = history.jobs.find(row => row.id === queued.job_id);
-                if (!job) throw new Error(translate("Задание не найдено."));
-                if (job.message) status.textContent = translate(job.message);
-                if (job.status === "done") {
-                    if (window.parent === window) location.replace(form.querySelector("[data-scenario-dismiss]").href);
-                    else window.parent.postMessage({type: "scenario-editor-saved", action: "subscription_scenario_save"}, location.origin);
-                    return;
-                }
-                if (["failed", "cancelled"].includes(job.status)) {
-                    throw new Error(job.message || translate("Не удалось сохранить изменения"));
-                }
-            }
-            status.textContent = translate("Задание ещё выполняется. Проверьте очередь.");
+            await window.waitForPanelJob(queued.job_id, {
+                failureMessage: translate("Не удалось сохранить изменения"),
+                onUpdate: job => { if (job.message) status.textContent = translate(job.message); },
+                onUnavailable: () => { status.textContent = translate("Ожидаем связь с панелью…"); },
+            });
+            if (window.parent === window) location.replace(form.querySelector("[data-scenario-dismiss]").href);
+            else window.parent.postMessage({type: "scenario-editor-saved", action: "subscription_scenario_save"}, location.origin);
         } catch (error) {
             status.textContent = translate(error.message);
         } finally {

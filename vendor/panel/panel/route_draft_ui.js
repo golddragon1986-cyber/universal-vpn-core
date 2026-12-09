@@ -4,6 +4,7 @@ let working=JSON.parse(document.getElementById('route-draft-data').textContent);
 const clone=v=>JSON.parse(JSON.stringify(v));
 let original=clone(working.rows),baseline=working.baseline,draft=clone(original),busy=false,lastError='';
 const applyForm=document.getElementById('route-apply-form'),apply=applyForm.querySelector('button[type=submit]'),cancel=document.getElementById('route-draft-cancel'),message=document.getElementById('route-draft-message'),addForm=document.querySelector('.route-add-form');
+const live=!addForm.querySelector('button').disabled;
 const clean=rows=>rows.map(r=>({net:r.net,label:r.label.trim()||'Маршрут',target:r.target,metric:Number(r.metric),enabled:!!r.enabled})).sort((a,b)=>a.net.localeCompare(b.net));
 const signature=rows=>JSON.stringify(clean(rows));
 try{const saved=working.pending?{original:working.rows,baseline:working.pending.baseline,draft:working.pending.rows}:null;if(saved&&signature(saved.draft)!==signature(working.rows)){original=saved.original;baseline=saved.baseline;draft=saved.draft;}}catch(e){}
@@ -11,19 +12,19 @@ const originalMap=()=>new Map(original.map(r=>[r.net,r]));
 function update(){
  const changed=signature(draft)!==signature(original),stale=baseline!==working.baseline;
  const valid=draft.every(r=>Number.isInteger(Number(r.metric))&&Number(r.metric)>=1&&Number(r.metric)<=254);
- apply.disabled=busy||!changed||stale||!valid;cancel.disabled=busy||!changed;
+ apply.disabled=!live||busy||!changed||stale||!valid;cancel.disabled=busy||!changed;
  message.textContent=busy?'Применение набора маршрутов…':lastError||(stale&&changed?'Конфигурация изменилась. Отмените черновик и повторите изменения.':!valid?'Укажите целую метрику от 1 до 254.':changed?'Есть неприменённые изменения':'');
  if(changed){applyForm.dataset.queueDirty='1';try{sessionStorage.setItem(storageKey,JSON.stringify({baseline,original,draft}));}catch(e){}}
  else{delete applyForm.dataset.queueDirty;try{sessionStorage.removeItem(storageKey);}catch(e){}}
  const oldMap=new Map(original.map(r=>[r.net,r])),newMap=new Map(draft.map(r=>[r.net,r]));
  for(const tr of document.querySelectorAll('tr[data-manual-net]')){
   const old=oldMap.get(tr.dataset.manualNet),row=newMap.get(tr.dataset.manualNet),isDirty=!old||!row||signature([row])!==signature([old]);
-  tr.classList.toggle('route-pending',isDirty);tr.inert=busy;
+   tr.classList.toggle('route-pending',isDirty);tr.inert=busy||!live;
   const state=tr.querySelector('[data-route-state]'),toggle=state.querySelector('button');if(toggle&&row){toggle.dataset.togglePending=isDirty?'1':'0';window.paintToggle?.(toggle,row.enabled,isDirty);}else state.textContent=!row?'Будет удалён':(row.enabled?'Активен':'Отключён');
  }
  const found=document.querySelector('#route-results>p');
  if(found){if(!found.dataset.routeBaseCount)found.dataset.routeBaseCount=String(Number(found.textContent.match(/\d+/)?.[0]||0));const eligible=r=>visible(r)&&(!working.view.status||working.view.status==='all'||(working.view.status==='enabled')===!!r.enabled);found.textContent='Найдено: '+(Number(found.dataset.routeBaseCount)-working.rows.filter(eligible).length+draft.filter(eligible).length);}
- addForm.inert=busy;
+ addForm.inert=busy||!live;
 }
 function changed(){lastError='';update();window.configurationDraft?.set('routes',new URLSearchParams({action:'route_apply',route_token:applyForm.elements.route_token.value,baseline,draft:JSON.stringify(clean(draft))}));}
 function button(text,fn){const b=document.createElement('button');b.type='button';b.textContent=text;b.addEventListener('click',fn);return b;}
@@ -65,7 +66,7 @@ function draw(){
  });for(const row of rows)body.append(row);update();
 }
 addForm.addEventListener('submit',event=>{
- event.preventDefault();if(busy)return;
+ event.preventDefault();if(busy||!live)return;
  try{const data=new FormData(addForm),net=canonical(String(data.get('destination')));if(draft.some(r=>r.net===net))throw Error('Такая ручная запись уже существует');const old=originalMap().get(net);const row={net,label:String(data.get('label')).trim()||'Маршрут',target:String(data.get('target')),metric:Number(data.get('metric')),enabled:true,override:old?.override||false};draft.push(row);addForm.elements.destination.value='';addForm.elements.label.value='';delete addForm.dataset.queueDirty;draw();changed();}catch(error){lastError=error.message;update();}
 });
 applyForm.addEventListener('submit',event=>{if(apply.disabled){event.preventDefault();return;}applyForm.elements.baseline.value=baseline;applyForm.elements.draft.value=JSON.stringify(clean(draft));window.routeDraftBusy(true);});

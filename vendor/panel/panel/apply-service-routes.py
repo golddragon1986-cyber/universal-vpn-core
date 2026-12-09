@@ -1,4 +1,3 @@
-from durable_io import replace as durable_replace
 #!/usr/bin/env python3
 import json
 import fcntl
@@ -8,6 +7,8 @@ import shutil
 import tempfile
 import time
 from urllib.request import Request, urlopen
+
+from durable_io import replace as durable_replace
 
 TEMPLATE = "/etc/mihomo/rules/panel-managed-template.yaml"
 CANDIDATE = "/etc/mihomo/default_config_candidate.yaml"
@@ -64,12 +65,38 @@ def dns_mode(text):
     return matches[0].group(2)
 
 
-def set_dns_mode(text, mode):
-    matches = list(DNS_MODE_RE.finditer(text))
-    if len(matches) != 1:
-        raise RuntimeError("Expected one DNS enhanced-mode setting")
-    match = matches[0]
-    return text[:match.start()] + match.group(1) + mode + match.group(3) + text[match.end():]
+def compose(template, settings):
+    """Build the runtime YAML from the managed template for boot and reload."""
+    from client_policy import compose as compose_clients
+    from dns_panel import apply_settings
+    from log_panel import saved_level
+    from network_priority import apply as apply_network_priority
+    from quick_scenarios import compose as compose_scenario
+    from router_routes import with_service_tun_routes
+
+    template = apply_settings(template)
+    text = template
+    for begin, end in ((RULE_BEGIN, RULE_END), (GROUP_BEGIN, GROUP_END), (FAKE_BEGIN, FAKE_END),
+                       (SELECTOR_BEGIN, SELECTOR_END), (BALANCE_BEGIN, BALANCE_END)):
+        get_block(text, begin, end)
+    if not settings.get("services_enabled", True):
+        from geodata_service_files import with_providers, with_reject_dns
+
+        text = with_reject_dns(with_providers(text))
+        text = replace_block(text, f"  {RULE_BEGIN}\n  {RULE_END}", RULE_BEGIN, RULE_END)
+        text = replace_block(text, f"    {FAKE_BEGIN}\n    {FAKE_END}", FAKE_BEGIN, FAKE_END)
+    if level := saved_level():
+        text = re.sub(r"^log-level:.*$", "log-level: " + level, text, flags=re.M)
+    text = compose_scenario(apply_network_priority(text), settings)
+    text = with_service_tun_routes(text, template)
+    return compose_clients(text), dns_mode(text)
+
+
+def managed_domains(text):
+    from provider_priority import BEGIN as PROFILE_RULE_BEGIN, END as PROFILE_RULE_END
+
+    profile = text.partition(PROFILE_RULE_BEGIN)[2].partition(PROFILE_RULE_END)[0]
+    return domains_in(get_block(text, RULE_BEGIN, RULE_END)) | domains_in(profile)
 
 
 def write_routing_settings(settings):
@@ -154,16 +181,10 @@ def save_last_good():
             os.unlink(entry.path)
 
 def main():
-    from geodata_service_files import copy_providers, with_reject_dns
     with open(CANDIDATE, encoding="utf-8") as f:
         old_text = f.read()
     with open(TEMPLATE, encoding="utf-8") as f:
         template_text = f.read()
-    from dns_panel import apply_settings as apply_dns_settings
-    template_text = apply_dns_settings(template_text)
-
-    old_rules = get_block(old_text, RULE_BEGIN, RULE_END)
-    new_rules = get_block(template_text, RULE_BEGIN, RULE_END)
 
     routing_settings = {}
     if os.path.isfile(SETTINGS):
@@ -176,63 +197,12 @@ def main():
         main_route = api_json("/proxies/SELECTOR").get("now")
     except Exception:
         main_route = None
-    main_direct = str(main_route or routing_settings.get("main_proxy", "DIRECT")).strip().upper() == "DIRECT"
-    if not bool(routing_settings.get("services_enabled", True)):
-        new_rules = "  " + RULE_BEGIN + "\n  " + RULE_END
-    new_groups = get_block(template_text, GROUP_BEGIN, GROUP_END)
-    new_selector_channels = get_block(template_text, SELECTOR_BEGIN, SELECTOR_END)
-    new_balance_channels = get_block(template_text, BALANCE_BEGIN, BALANCE_END)
-    old_fake = get_block(old_text, FAKE_BEGIN, FAKE_END)
-    new_fake = get_block(template_text, FAKE_BEGIN, FAKE_END)
-    if not bool(routing_settings.get("services_enabled", True)):
-        new_fake = "  " + FAKE_BEGIN + "\n  " + FAKE_END
-
-    current_dns_mode = dns_mode(old_text)
-    from dns_panel import tunnel_mode
-    target_dns_mode = "redir-host" if tunnel_mode() else "fake-ip"
     routing_settings.pop("dns_enhanced_mode_before_direct", None)
-    flush_dns_caches = old_rules != new_rules or old_fake != new_fake or target_dns_mode != current_dns_mode
-
-    check_domains = (
-        domains_in(old_rules) | domains_in(new_rules)
-    )
-
-
-    new_text = replace_block(
-        old_text, new_groups, GROUP_BEGIN, GROUP_END
-    )
-    service_template = template_text if routing_settings.get("services_enabled", True) else ""
-    new_text = copy_providers(new_text, service_template)
-    new_text = with_reject_dns(new_text, template=service_template)
-    new_text = apply_dns_settings(new_text)
-    if new_text != old_text:
-        flush_dns_caches = True
-    new_text = replace_block(
-        new_text, new_rules, RULE_BEGIN, RULE_END
-    )
-    new_text = replace_block(
-        new_text, new_fake, FAKE_BEGIN, FAKE_END
-    )
-    new_text = replace_block(
-        new_text, new_selector_channels, SELECTOR_BEGIN, SELECTOR_END
-    )
-    new_text = replace_block(
-        new_text, new_balance_channels, BALANCE_BEGIN, BALANCE_END
-    )
-    if target_dns_mode != current_dns_mode:
-        new_text = set_dns_mode(new_text, target_dns_mode)
-    from router_routes import service_networks, sync_service_routes, with_service_tun_routes
+    new_text, target_dns_mode = compose(template_text, routing_settings)
+    check_domains = managed_domains(old_text) | managed_domains(new_text)
+    from router_routes import service_networks, sync_service_routes
     old_networks = service_networks(old_text)
-    from network_priority import apply as apply_network_priority
-    new_text = apply_network_priority(new_text)
-    from quick_scenarios import compose as scenario_compose
-    new_text = scenario_compose(new_text, routing_settings)
-    from provider_priority import BEGIN as PROFILE_RULE_BEGIN, END as PROFILE_RULE_END
-    for candidate in (old_text, new_text):
-        check_domains.update(domains_in(candidate.partition(PROFILE_RULE_BEGIN)[2].partition(PROFILE_RULE_END)[0]))
-    flush_dns_caches = flush_dns_caches or new_text != old_text
     new_networks = service_networks(new_text)
-    new_text = with_service_tun_routes(new_text, template_text)
     routes_synced = False
     transit_snapshot = None
     settings_written = False
@@ -268,7 +238,7 @@ def main():
             settings_written = True
         if not ingress_desired:
             transit_snapshot = sync_transit()
-        if flush_dns_caches:
+        if new_text != old_text:
             for cache_path in ("/cache/fakeip/flush", "/cache/dns/flush"):
                 try:
                     request = Request(API + cache_path, data=b"", method="POST")

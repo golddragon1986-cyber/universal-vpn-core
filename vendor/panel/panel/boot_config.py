@@ -25,36 +25,6 @@ def run(args,timeout=240):
     if result.returncode:raise RuntimeError((result.stderr or result.stdout)[-3000:])
     return result.stdout.strip()
 
-def compose(text,settings):
-    from dns_panel import apply_settings
-    text=apply_settings(text)
-    template=text
-    module=apply_module()
-    for begin,end in ((module.RULE_BEGIN,module.RULE_END),(module.GROUP_BEGIN,module.GROUP_END),(module.FAKE_BEGIN,module.FAKE_END),(module.SELECTOR_BEGIN,module.SELECTOR_END),(module.BALANCE_BEGIN,module.BALANCE_END)):
-        module.get_block(text,begin,end)
-    if not settings.get("services_enabled",True):
-        from geodata_service_files import with_providers, with_reject_dns
-        text=with_reject_dns(with_providers(text))
-        text=module.replace_block(text,"  "+module.RULE_BEGIN+"\n  "+module.RULE_END,module.RULE_BEGIN,module.RULE_END)
-        text=module.replace_block(text,"    "+module.FAKE_BEGIN+"\n    "+module.FAKE_END,module.FAKE_BEGIN,module.FAKE_END)
-    from dns_panel import tunnel_mode
-    mode="redir-host" if tunnel_mode() else "fake-ip"
-    text=module.set_dns_mode(text,mode)
-    from log_panel import saved_level
-    level=saved_level()
-    if level:
-        import re
-        text=re.sub(r'^log-level:.*$', 'log-level: '+level, text, flags=re.M)
-    from router_routes import with_service_tun_routes
-    from network_priority import apply as apply_network_priority
-    text=apply_network_priority(text)
-    from quick_scenarios import compose as scenario_compose
-    text=scenario_compose(text,settings)
-    text=with_service_tun_routes(text,template)
-    from client_policy import compose as client_compose
-    text=client_compose(text)
-    return text,mode
-
 def prepare():
     recovered=Recovery(str(ROOT)).recover()
     if recovered is not None:print("Rolled back interrupted action",recovered,flush=True)
@@ -75,7 +45,7 @@ def prepare():
     print(run(["python3",str(BASE/"build-service-routes.py")]),flush=True)
     print(run(["env","MIHOMO_BUILD_OFFLINE=1",str(BASE/"update-ru-blocked.sh")]),flush=True)
     settings=json.loads((BASE/"routing-settings.json").read_text()) if (BASE/"routing-settings.json").exists() else {}
-    text,mode=compose(TEMPLATE.read_text(),settings)
+    text,mode=apply_module().compose(TEMPLATE.read_text(encoding="utf-8"),settings)
     from router_routes import SERVICE_STATE, service_networks, sync_service_routes
     networks=service_networks(text)
     previous_networks=service_networks(CANDIDATE.read_text()) if CANDIDATE.exists() else set()
@@ -110,12 +80,14 @@ def ready(*, reload_config=False):
         needs_reload=reload_config
     deadline=time.monotonic()+90
     module=apply_module()
+    runtime_applied=False
     while True:
         try:
             api("/version")
             if needs_reload:
                 module.put_config()
                 needs_reload=False
+                runtime_applied=True
             from routing_panel import read_settings,set_global_proxy
             info=api("/proxies/SELECTOR");settings=read_settings(info.get("now","LOADBALANCE"))
             set_global_proxy(settings["main_proxy"])
@@ -123,14 +95,16 @@ def ready(*, reload_config=False):
             if not {"SRV","USER-MANAGED"}.issubset(providers):
                 raise RuntimeError("Required proxy providers are missing")
             text=CANDIDATE.read_text()
-            module.verify(module.domains_in(module.get_block(text,module.RULE_BEGIN,module.RULE_END)))
+            module.verify(module.managed_domains(text))
             from domain_provider import verify_provider
             with (BASE/"ru-blocked-domain.txt").open() as source:
                 domain_count=sum(1 for line in source if line.strip())
             verify_provider(domain_count,"mrs" if domain_count else "text")
             module.save_last_good()
-            from client_policy import runtime as client_runtime
-            client_runtime()
+            if not runtime_applied:
+                from client_policy import runtime as client_runtime
+                client_runtime()
+                runtime_applied=True
             try:
                 from client_policy import sync_transit
                 sync_transit()

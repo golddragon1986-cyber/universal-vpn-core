@@ -519,28 +519,9 @@ def source_label(name):
 
 
 def pinned_channels(names):
-    import router_routes
-    targets = {"CHANNEL-" + re.sub(r"[^A-Za-z0-9_-]+", "-", name).strip("-"): name
-               for name in names}
-    targets.update({name: name for name in names})
-    pinned = {name for _, name in manager.client_route_references(names)}
+    from profile_requirements import pinned_names
 
-    def collect(value):
-        if isinstance(value, str) and value in targets:
-            pinned.add(targets[value])
-        elif isinstance(value, list):
-            for item in value:
-                collect(item)
-        elif isinstance(value, dict):
-            for item in value.values():
-                collect(item)
-
-    for filename in ("routing-settings.json", "service-routes.json", "route-targets.json", "dns-settings.json",
-                     "scheduler-tasks.json"):
-        path = router_routes.ROOT / "rules" / filename
-        if path.is_file():
-            collect(json.loads(path.read_bytes()))
-    return pinned
+    return pinned_names(names)
 
 
 def replacement_ready(node):
@@ -1155,9 +1136,10 @@ def edit_dialog(sid, sub):
         f'<button type="button" data-vpn-auto-close>{_ui("Отмена")}</button></div></form></dialog>')
 
 
-def render(*, wizard=False):
+def render(*, wizard=False, snapshot=None):
     escape = html.escape
-    db = manager.read()
+    snapshot = manager.render_snapshot() if snapshot is None else snapshot
+    db = snapshot.db
     options = "".join(f'<option value="{key}" {"selected" if key == "mihomo" else ""}>{label}</option>' for key, label in clients.NAMES.items()
                       if clients.binary(key))
     profiles = "".join(f'<option value="{key}">{_ui(label)}</option>' for key, label in PROFILES.items())
@@ -1259,4 +1241,5 @@ document.addEventListener('DOMContentLoaded',()=>{
 });
 </script>''')
     nav = "" if wizard else navigation(True)
-    return manager.render(nav, subscription_controls="".join(parts), subscription_groups=groups) + ''.join(dialogs) + assets
+    table = manager.render(nav, subscription_controls="".join(parts), subscription_groups=groups, snapshot=snapshot)
+    return table + ''.join(dialogs) + assets

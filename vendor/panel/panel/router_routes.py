@@ -364,7 +364,8 @@ def sync_container(routes,reload=True):
     write(ROOT/'rules/router-ip.yaml',('payload:\n'+''.join('  - IP-CIDR,'+n+',no-resolve\n' for n in nets if n!=str(FAKE))).encode())
     write(template,text.encode())
     settings=json.loads((ROOT/'rules/routing-settings.json').read_text())
-    runtime,_=boot_config.compose(text,settings)
+    apply = boot_config.apply_module()
+    runtime,_=apply.compose(text,settings)
     if not reload:
         import subprocess,tempfile
         with tempfile.NamedTemporaryFile(mode='w',dir=ROOT,suffix='.yaml') as f:
@@ -374,7 +375,6 @@ def sync_container(routes,reload=True):
     for n in ('default_config.yaml','default_config_candidate.yaml'):write(ROOT/n,runtime.encode())
     write(ROOT/'template/default_config.yaml',text.encode())
     if reload:
-        apply = boot_config.apply_module()
         apply.put_config()
         from routing_panel import set_global_proxy
         set_global_proxy(settings['main_proxy'])
@@ -383,10 +383,6 @@ def sync_container(routes,reload=True):
             from client_policy import sync_transit
             sync_transit()
 
-def intent(action,route,rules):
-    write(JOURNAL,json.dumps({'action':action,'route':route,'rules':rules,'committed':False}).encode())
-def committed():
-    data=json.loads(JOURNAL.read_text());data['committed']=True;write(JOURNAL,json.dumps(data).encode())
 def clear_intent():
     if JOURNAL.exists():JOURNAL.unlink()
 
@@ -428,122 +424,6 @@ def rollback_files(before, *, reload=True):
     if direct_networks() != previous_direct:
         from client_policy import sync_transit
         sync_transit()
-
-def change(action,data):
-    check_token(data.get('route_token',[''])[0])
-    with LOCK:
-        router=Router();routes=router.routes();before=saved_files()
-        bypass_comment=PREFIX+'return path'
-        def set_target(net, value):
-            target = checked_target(data.get('target', [''])[0])
-            if target == 'DIRECT' or value['target'] == 'DIRECT':
-                from route_batch import apply, fingerprint, snapshot
-
-                rows = snapshot(routes)
-                baseline = fingerprint(rows)
-                next(row for row in rows if row['net'] == net)['target'] = target
-                return apply({'route_token': data['route_token'], 'baseline': [baseline],
-                              'draft': [json.dumps(rows)]}, force=True)
-            value['target'] = target
-            return None
-
-        if action in {'route_target','route_toggle','route_metric','route_delete'} and data.get('route_id',[''])[0].startswith('local:'):
-            net=data['route_id'][0][6:];targets=read_targets();value=targets.get(net)
-            if not value or not value.get('override'): raise ValueError('Ручная запись не найдена')
-            if action=='route_target':
-                result = set_target(net, value)
-                if result is not None:
-                    return result
-            elif action=='route_metric':value['metric']=checked_metric(data.get('metric',[''])[0])
-            elif action=='route_toggle':value['enabled']=not value.get('enabled',True)
-            else:del targets[net]
-            try:
-                write(TARGETS,json.dumps(targets,ensure_ascii=False).encode());sync_container(routes)
-                sync_service_routes(service_networks((ROOT/'default_config_candidate.yaml').read_text()))
-            except Exception:
-                rollback_files(before);raise
-            return 'Ручная запись '+net+' обновлена'
-        if action in {'route_target','route_toggle','route_metric'}:
-            key=data.get('route_id',[''])[0];rid(key)
-            route=next((r for r in routes if r.get('.id')==key),None)
-            if not route or not mutable(route): raise ValueError('Маршрут управляется правилом или защищён')
-            targets=read_targets();value=targets.setdefault(route['dst-address'],{'target':default_target(),'metric':100,'enabled':not yes(route.get('disabled')),'override':False})
-            patch={}
-            if action=='route_target':
-                result = set_target(route['dst-address'], value)
-                if result is not None:
-                    return result
-            elif action=='route_toggle':
-                value['enabled']=yes(route.get('disabled'));patch['disabled']=not value['enabled']
-            else:
-                value['metric']=checked_metric(data.get('metric',[''])[0]);patch['distance']=str(value['metric'])
-            if patch:intent(action,route,[])
-            try:
-                if patch:router.call('ip/route/'+rid(key),'PATCH',patch)
-                write(TARGETS,json.dumps(targets,ensure_ascii=False).encode())
-                sync_container(router.routes() if patch else routes)
-            except Exception:
-                if patch:router.call('ip/route/'+rid(key),'PATCH',{'distance':str(route.get('distance',100)),'disabled':yes(route.get('disabled'))})
-                rollback_files(before);clear_intent();raise
-            if patch:committed()
-            return 'Маршрут '+route['dst-address']+' обновлён'
-        if action=='route_add':
-            net=validate_destination(data.get('destination',[''])[0],router.addresses(),server_ips())
-            existing=next((x for x in routes if x.get('dst-address')==net and x.get('routing-table','main')=='main'),None)
-            label=data.get('label',['Маршрут'])[0].strip()[:80] or 'Маршрут'
-            if any(ord(x)<32 for x in label):raise ValueError('Недопустимый комментарий')
-            target=checked_target(data.get('target',[default_target()])[0])
-            metric=checked_metric(data.get('metric',['100'])[0])
-            from service_routes_panel import read_services
-            from routes_table_ui import service_networks as declared_networks
-            is_service=(existing and existing.get('comment')==SERVICE_ROUTE) or any(net==str(ipaddress.ip_network(n)) for item in read_services() for n in declared_networks(item))
-            if net in read_targets() or (existing and not is_service):raise ValueError('Такая ручная запись уже существует')
-            if is_service or target == 'DIRECT':
-                targets=read_targets();targets[net]={'target':target,'metric':metric,'enabled':True,'override':True,'label':label}
-                try:
-                    write(TARGETS,json.dumps(targets,ensure_ascii=False).encode());sync_container(routes)
-                    sync_service_routes(service_networks((ROOT/'default_config_candidate.yaml').read_text()))
-                except Exception:
-                    rollback_files(before);raise
-                return 'Добавлена ручная запись '+net+' с метрикой '+str(metric)
-            route={'dst-address':net,'gateway':'172.31.41.2','routing-table':'main','distance':str(metric),'comment':PREFIX+label}
-            rule={'src-address':'172.31.41.2/32','dst-address':net,'action':'lookup-only-in-table','table':router.cfg['bypass_table'],'comment':bypass_comment}
-            made_rule=None;made_route=None
-            ensure_wan_route(router, routes)
-            intent(action,route,router.rules())
-            try:
-                targets=read_targets();targets[net]={'target':target,'metric':metric,'enabled':True,'override':False,'label':label};write(TARGETS,json.dumps(targets,ensure_ascii=False).encode())
-                sync_container(routes+[route])
-                made_rule=router.call('routing/rule','PUT',rule)
-                made_route=router.call('ip/route','PUT',route)
-                if not any(x.get('dst-address')==net and via_container(x) for x in router.routes()):raise RuntimeError('Маршрут не подтверждён RouterOS')
-            except Exception:
-                if made_route:router.call('ip/route/'+rid(made_route['.id']),'DELETE')
-                if made_rule:router.call('routing/rule/'+rid(made_rule['.id']),'DELETE')
-                rollback_files(before);clear_intent();raise
-            committed()
-            return 'Добавлен маршрут '+net+' через контейнер'
-        if action=='route_delete':
-            key=data.get('route_id',[''])[0];rid(key)
-            route=next((x for x in routes if x.get('.id')==key),None)
-            if not route or not mutable(route):raise ValueError('Этот маршрут нельзя удалить из панели')
-            net=route['dst-address'];rules=[x for x in router.rules() if x.get('src-address')=='172.31.41.2/32' and x.get('dst-address')==net and x.get('table')==router.cfg['bypass_table'] and (x.get('comment','').startswith(PREFIX) or x.get('comment')=='4011 Telegram DIRECT return path')]
-            intent(action,route,rules)
-            router.call('ip/route/'+rid(key),'DELETE')
-            removed=[]
-            try:
-                sync_container([x for x in routes if x.get('.id')!=key])
-                for rule in rules:
-                    router.call('routing/rule/'+rid(rule['.id']),'DELETE');removed.append(rule)
-            except Exception:
-                rollback_files(before)
-                for rule in removed:router.call('routing/rule','PUT',{k:rule[k] for k in ('src-address','dst-address','action','table','comment') if k in rule})
-                router.call('ip/route','PUT',{k:route[k] for k in ('dst-address','gateway','routing-table','distance','comment') if k in route})
-                clear_intent()
-                raise
-            committed()
-            return 'Удалён маршрут '+net
-        raise ValueError('Неизвестное действие')
 
 def migrate_route_metrics():
     if not configured(): return

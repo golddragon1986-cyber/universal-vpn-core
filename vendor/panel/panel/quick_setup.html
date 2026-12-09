@@ -612,7 +612,7 @@
     scenario.disabled = replacing;
     scenarioChoose.disabled = replacing || !scenario.value || (scenarioBusy
       ? !scenarioJob || scenarioJobChoice === scenario.value
-      : scenarioConfirmed());
+      : !scenarioJob && scenarioConfirmed());
     scenarioCustom.hidden = scenario.value !== "custom";
     if (!scenarioCustom.hidden) openManualTab(manualTab);
     scenarioStatus.hidden = !scenarioStatus.textContent;
@@ -637,45 +637,34 @@
         updateScenario();
         saveProgress();
       }
-      while (scenarioJob) {
-        await new Promise(resolve => setTimeout(resolve, 1000));
-        let job;
-        try {
-          const response = await fetch("/api/actions/history?before=" + (scenarioJob + 1), {cache: "no-store"});
-          if (!response.ok) throw new Error();
-          job = (await response.json()).jobs.find(row => row.id === scenarioJob);
-        } catch {
-          scenarioStatus.textContent = "Ожидаем связь с панелью…";
-          continue;
-        }
-        if (!job) {
-          scenarioJob = null;
-          throw new Error("Задание подготовки сценария не найдено");
-        }
-        if (!replacing) scenarioStatus.textContent = job.message || "Сценарий в очереди…";
-        if (job.status === "done" || job.status === "failed") {
-          scenarioJob = null;
-          if (job.status === "failed") throw new Error(job.message || "Не удалось подготовить сценарий");
-          const response = await fetch("/api/quick-setup/scenario", {cache: "no-store"});
-          if (!response.ok) throw new Error("Не удалось проверить сохранённый сценарий");
-          confirmedScenario = (await response.json()).scenario;
-          if (confirmedScenario !== scenarioJobChoice) {
-            throw new Error("Сценарий не сохранён. Нажмите «Выбрать» ещё раз.");
-          }
-          scenarioEditorOpen = false;
-          if (scenarioConfirmed() && confirmedScenario === "custom") {
-            const rules = manualFrames.find(frame => frame.dataset.manualFrame === "services");
-            if (rules.hasAttribute("src")) rules.contentWindow.location.reload();
-          }
-          return true;
-        }
+      await window.waitForPanelJob(scenarioJob, {
+        failureMessage: "Не удалось подготовить сценарий",
+        missingMessage: "Задание подготовки сценария не найдено",
+        onUpdate: job => {
+          if (!replacing) scenarioStatus.textContent = job.message || "Сценарий в очереди…";
+        },
+        onUnavailable: () => { if (!replacing) scenarioStatus.textContent = "Ожидаем связь с панелью…"; },
+      });
+      scenarioJob = null;
+      const response = await fetch("/api/quick-setup/scenario", {cache: "no-store"});
+      if (!response.ok) throw new Error("Не удалось проверить сохранённый сценарий");
+      confirmedScenario = (await response.json()).scenario;
+      if (confirmedScenario !== scenarioJobChoice) {
+        throw new Error("Сценарий не сохранён. Нажмите «Выбрать» ещё раз.");
       }
+      scenarioEditorOpen = false;
+      if (scenarioConfirmed() && confirmedScenario === "custom") {
+        const rules = manualFrames.find(frame => frame.dataset.manualFrame === "services");
+        if (rules.hasAttribute("src")) rules.contentWindow.location.reload();
+      }
+      return true;
     } catch (error) {
+      if (error.name !== "TimeoutError") scenarioJob = null;
       scenarioStatus.textContent = error.message;
       return false;
     } finally {
       scenarioBusy = false;
-      scenarioJobChoice = null;
+      if (!scenarioJob) scenarioJobChoice = null;
       updateScenario();
       saveProgress();
     }
@@ -688,7 +677,11 @@
   scenarioForm.addEventListener("submit", async event => {
     event.preventDefault();
     if (scenarioChoose.disabled) return;
-    if (scenarioBusy && scenarioJob) {
+    if (scenarioJob && scenarioJobChoice === scenario.value) {
+      scenarioTask = prepareScenario(true);
+      return;
+    }
+    if (scenarioJob) {
       replacing = true;
       scenarioStatus.textContent = "Отменяем предыдущую подготовку…";
       updateScenario();
@@ -698,7 +691,9 @@
         });
         const result = await response.json();
         if (!response.ok || !result.ok) throw new Error(result.message || "Не удалось отменить подготовку");
+        if (!scenarioBusy) scenarioTask = prepareScenario(true);
         await scenarioTask;
+        if (scenarioJob) return;
       } catch (error) {
         scenarioStatus.textContent = error.message;
         return;

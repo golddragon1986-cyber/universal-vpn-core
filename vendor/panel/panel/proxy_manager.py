@@ -1,6 +1,7 @@
 from ui_i18n import text as _ui
 from durable_io import replace as durable_replace
 from pathlib import Path
+from dataclasses import dataclass
 #!/usr/bin/env python3
 import base64, ipaddress, json, os, re, socket, tempfile, urllib.parse, urllib.request, subprocess, shutil, time
 from functools import lru_cache
@@ -216,59 +217,49 @@ def write_text_atomic(path,text):
  finally:
   if os.path.exists(tmp): os.unlink(tmp)
 
-def client_route_references(names):
- import client_policy
- targets={'CHANNEL-'+re.sub(r'[^A-Za-z0-9_-]+','-',name).strip('-'):name for name in names}
- return [(row['address'],targets[row['route']]) for row in client_policy.read()
-         if row['enabled'] and row.get('route') in targets]
-
 def route_transfer(names, destination=None):
- import client_policy
- import dns_panel
- import routing_panel
- from configuration_draft import load
- from router_routes import read_targets
- from service_routes_panel import read_services
- targets={name:name for name in names}
- targets.update({'CHANNEL-'+re.sub(r'[^A-Za-z0-9_-]+','-',name).strip('-'):name for name in names})
- if not targets:return [],{}
- settings=routing_panel.read_settings()
- clients=client_policy.read()
- rules=read_services()
- routes=read_targets()
- dns=dns_panel.read_settings(shared=True)
- sources=[
-  ('client-settings.json',clients,'route',[(r,f"Клиент или сеть {r['address']}") for r in clients]),
-  ('service-routes.json',rules,'target',[(r,f"Правило «{r.get('name','')}»") for r in rules]),
-  ('route-targets.json',routes,'target',[(r,f'Маршрут {net}') for net,r in routes.items()]),
-  ('dns-settings.json',dns,'route',[(r,f"DNS «{r.get('name') or r['address']}»") for r in dns['servers']]),
-  ('routing-settings.json',settings,'main_proxy',[(settings,'Основной маршрут')]),
- ]
- for scenario,profile in settings.get('scenario_profiles',{}).items():
-  label=f"Сценарий «{profile.get('name') or scenario}»"
-  sources.append(('routing-settings.json',settings,'fallback',[(profile,label)]))
-  sources.append(('routing-settings.json',settings,'route',[
-   (profile.get('geodata',{}),label+' · GeoDAT'),
-   *((row,label+' · DNS') for row in profile.get('dns',{}).get('servers',[])),
-  ]))
-  for source in profile.get('geodata',{}).get('sources',{}):
-   sources.append(('routing-settings.json',settings,source,[(profile['geodata']['sources'],label+' · GeoDAT')]))
- references=[];changes={}
- for filename,data,key,rows in sources:
-  for row,label in rows:
-   if row.get(key) not in targets:continue
-   references.append(f"{targets[row[key]]} → {label}"+(' (выключено)' if not row.get('enabled',True) else ''))
-   if destination:
-    row[key]=destination
-    changes[Path(B)/filename]=data
- if changes:
-  choices=routing_panel.available_main_routes(routing_panel.global_info())
-  if destination in targets or destination not in choices or not (destination=='LOADBALANCE' or destination.startswith(('CHANNEL-', 'BAL-'))):
-   raise ValueError('Выберите доступный маршрут, который останется после удаления.')
-  draft=load()
-  if draft.get('files') or draft.get('clients') or draft.get('routes'):
-   raise ValueError('Перед переносом маршрутов примените или отмените текущий черновик.')
- return references,changes
+    import routing_panel
+    from configuration_draft import load
+    from profile_requirements import (
+        TRANSFERABLE, applied_references, channel_targets, draft_references, read_document, transfer_route,
+    )
+
+    targets = channel_targets(names)
+    if not targets:
+        return [], {}
+    root = Path(B)
+    draft = load()
+    applied = [ref for ref in applied_references(root) if ref.route in targets
+               and (ref.enabled or ref.filename != 'scheduler-tasks.json')]
+    staged = [ref for ref in draft_references(root, draft) if ref.route in targets]
+
+    def label(ref):
+        state = '' if ref.enabled else ' (выключено)'
+        return f'{targets[ref.route]} → {ref.label}{state}'
+
+    references = list(dict.fromkeys([*(label(ref) for ref in applied),
+                                     *(label(ref) + ' · Черновик' for ref in staged)]))
+    if not destination or not references:
+        return references, {}
+    if staged or draft.get('files') or draft.get('clients') or draft.get('routes'):
+        raise ValueError('Перед переносом маршрутов примените или отмените текущий черновик.')
+    blocked = [label(ref) for ref in applied if ref.filename not in TRANSFERABLE]
+    if blocked:
+        raise ValueError('Измените привязки в указанных разделах перед удалением:\n'
+                         + '\n'.join(dict.fromkeys(blocked)))
+
+    choices = routing_panel.available_main_routes(routing_panel.global_info())
+    if (destination in targets or destination not in choices
+            or not (destination == 'LOADBALANCE' or destination.startswith(('CHANNEL-', 'BAL-')))):
+        raise ValueError('Выберите доступный маршрут, который останется после удаления.')
+
+    changes = {}
+    for ref in applied:
+        path = root / ref.filename
+        if path not in changes:
+            changes[path] = read_document(path, ref.filename)
+        transfer_route(changes[path], ref, destination)
+    return references, changes
 
 def delete_many(names=(), *, subscription=None, destination=None):
  import vpn_clients
@@ -288,7 +279,7 @@ def _delete_many(names, *, subscription, destination):
  if references and not destination:
   raise ValueError('Удаление заблокировано. Каналы используются напрямую:\n'
                    +'\n'.join(references)
-                   +'\nВыберите маршрут для переноса всех привязок.')
+                   +'\nВыберите маршрут для переноса или измените привязки в указанных разделах.')
  managed_names={x['proxy']['name'] for x in d['nodes']}
  native=[x for x in names if x not in managed_names]
  d['nodes']=[x for x in d['nodes'] if x['proxy']['name'] not in names]
@@ -391,12 +382,48 @@ body .proxy-manager .subscription-table .vpn-group-toggle>span{display:block;min
 .vpn-subscription-usage{display:block;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ui-text);font-size:14px;font-weight:500;line-height:1.3}
 </style>'''
 
-def render(navigation="", *, subscription_controls=None, subscription_groups=None, shared_assets=True):
+@dataclass(frozen=True)
+class RenderSnapshot:
+ db: dict
+ managed: dict
+ names: list
+ hosts: dict
+ bridges: dict
+
+
+def render_snapshot():
+ db=read()
+ managed={node['proxy']['name']:node for node in db['nodes']}
+ hosts={}
+ # Read only endpoint metadata from the current SRV provider; credentials are not rendered.
+ try:
+  in_proxies=False; current=None
+  with open('/etc/mihomo/srv.yaml',encoding='utf-8') as stream:
+   for line in stream:
+    if line.strip()=='proxies:': in_proxies=True; continue
+    if in_proxies:
+     m=re.match(r'^\s*-\s+name:\s*["\']?([^"\'\s]+)',line)
+     if m: current=m.group(1); hosts.setdefault(current,{})
+     elif current:
+      m=re.match(r'^\s+(server|port):\s*["\']?([^"\'\s]+)',line)
+      if m: hosts[current][m.group(1)]=m.group(2)
+ except Exception: pass
+ try:
+  with urllib.request.urlopen(API+'/proxies',timeout=5) as response:
+   px=json.load(response)['proxies']
+  names=list(dict.fromkeys([x[len('CHANNEL-'):] for x in px if x.startswith('CHANNEL-')]+list(managed)))
+ except Exception: names=list(managed)
+ return RenderSnapshot(db, managed, names, hosts, client_endpoints())
+
+
+def render(navigation="", *, subscription_controls=None, subscription_groups=None, shared_assets=True, snapshot=None):
  import html
  import vpn_editor
  subscriptions=subscription_controls is not None
  bulk_form_id='delete-selected-subscriptions-form' if subscriptions else 'delete-selected-form'
- db=read(); managed={n['proxy']['name']:n for n in db['nodes']}
+ snapshot=render_snapshot() if snapshot is None else snapshot
+ db, managed, names = snapshot.db, snapshot.managed, snapshot.names
+ hosts, bridges = snapshot.hosts, snapshot.bridges
  if subscriptions:
   from vpn_subscriptions import connection_details
   balanced_profiles={}
@@ -409,24 +436,6 @@ def render(navigation="", *, subscription_controls=None, subscription_groups=Non
      continue
     balanced_profiles[profile_name]=profile
     profile_members.setdefault(sid,set()).update(profile.get('members',[]))
- hosts={}
- # Read only endpoint metadata from the current SRV provider; credentials are not rendered.
- try:
-  in_proxies=False; current=None
-  for line in open('/etc/mihomo/srv.yaml',encoding='utf-8'):
-   if line.strip()=='proxies:': in_proxies=True; continue
-   if in_proxies:
-    m=re.match(r'^\s*-\s+name:\s*["\']?([^"\'\s]+)',line)
-    if m: current=m.group(1); hosts.setdefault(current,{})
-    elif current:
-     m=re.match(r'^\s+(server|port):\s*["\']?([^"\'\s]+)',line)
-     if m: hosts[current][m.group(1)]=m.group(2)
- except Exception: pass
- try:
-  px=json.load(urllib.request.urlopen(API+'/proxies',timeout=5))['proxies']
-  names=list(dict.fromkeys([x[len('CHANNEL-'):] for x in px if x.startswith('CHANNEL-')]+list(managed)))
- except Exception: names=list(managed)
- bridges=client_endpoints()
  rows=[];dialogs=[]
  grouped_rows={sid:[] for sid in (subscription_groups or {})}
  group_counts={}

@@ -126,10 +126,11 @@ def render(view="subscriptions", *, dns="", clients=""):
     defaults = {**FAILOVER_DEFAULTS, "max_timeout": MAX_TIMEOUT_SECONDS, "max_name": FAILOVER_NAME_LIMIT}
     for key, value in defaults.items():
         template = template.replace(f'<!--QUICK_FAILOVER_{key.upper()}-->', escape(str(value), quote=True), 1)
+    snapshot = proxy_manager.render_snapshot()
     vpn_sections = (
-        ("subscriptions", "Подписки", vpn_subscriptions.render(wizard=True)),
-        ("connections", "Соединения", proxy_manager.render(shared_assets=False)),
-        ("balancers", "Балансировщики", vpn_balancers.render()),
+        ("subscriptions", "Подписки", vpn_subscriptions.render(wizard=True, snapshot=snapshot)),
+        ("connections", "Соединения", proxy_manager.render(shared_assets=False, snapshot=snapshot)),
+        ("balancers", "Балансировщики", vpn_balancers.render(db=snapshot.db)),
     )
     if view not in {key for key, _, _ in vpn_sections}:
         view = "subscriptions"
