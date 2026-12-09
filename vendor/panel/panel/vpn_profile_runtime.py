@@ -26,7 +26,7 @@ import time
 from urllib.parse import quote, urlencode
 from urllib.request import urlopen
 
-from vpn_profile_config import BITTORRENT_RULE
+from vpn_profile_config import BITTORRENT_RULE, DNS_FAILURE, DNS_INHERIT, DNS_REJECT, profile_default_target
 from vpn_profile_policy import rank_outbounds
 
 
@@ -370,6 +370,44 @@ def running_profile_rules(node):
     return profile_rules(model, bittorrent=bittorrent), profile_omitted_rules(model, bittorrent=bittorrent)
 
 
+def _profile_dns_config(model):
+    dns = dict(model["dns"])
+    vpn_routes = {POOL_GROUP, *(proxy["name"] for proxy in model.get("proxies", {}).values())}
+    fallback = profile_default_target(model)
+    needs_bootstrap = False
+
+    def resolve(value):
+        nonlocal needs_bootstrap
+        address, separator, route = value.partition("#")
+        if not separator:
+            return value
+        if route == DNS_INHERIT:
+            route = fallback
+        if route == "DIRECT":
+            return address
+        if route == "REJECT":
+            return DNS_REJECT
+        # A system resolver has no concrete address to send through the VPN.
+        if route not in vpn_routes or address in {"system", "system://"}:
+            return DNS_FAILURE
+        needs_bootstrap = True
+        return address + "#" + route
+
+    def resolve_servers(servers):
+        return resolve(servers) if isinstance(servers, str) else [resolve(value) for value in servers]
+
+    for field in ("nameserver", "fallback", "direct-nameserver"):
+        if field in dns:
+            dns[field] = resolve_servers(dns[field])
+    if "nameserver-policy" in dns:
+        dns["nameserver-policy"] = {match: resolve_servers(values)
+                                    for match, values in dns["nameserver-policy"].items()}
+    if needs_bootstrap and not dns.get("proxy-server-nameserver"):
+        # The outbound's own hostname must resolve before DNS can use it.
+        dns["proxy-server-nameserver"] = ["system"]
+    return dns
+
+
 def _config(model, proxy, home, *, bittorrent=None):
     enabled = _use_bittorrent(model) if bittorrent is None else bittorrent
     cfg = {
@@ -399,9 +437,11 @@ def _config(model, proxy, home, *, bittorrent=None):
         ],
         "rules": profile_rules(model, bittorrent=enabled),
     }
-    for key in ("dns", "hosts", "sniffer", "geodata-mode"):
+    for key in ("hosts", "sniffer", "geodata-mode"):
         if model.get(key) is not None:
             cfg[key] = model[key]
+    if model.get("dns") is not None:
+        cfg["dns"] = _profile_dns_config(model)
     if cfg.get("dns", {}).get("enable"):
         cfg["dns"] = {**cfg["dns"], "listen": f'127.0.0.1:{proxy["port"] + _DIRECT_DNS_OFFSET}'}
     if enabled:

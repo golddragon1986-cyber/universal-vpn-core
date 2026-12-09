@@ -165,6 +165,23 @@ class ProviderScenarioTests(unittest.TestCase):
         self.assertEqual(state["dns"][0]["address"], "https://dns.test/dns-query#outbound:edge")
         self.assertEqual(runtime.profile_model(node)["fallback_target"], "REJECT")
 
+    def test_legacy_direct_can_be_explicitly_changed_to_inherit_through_editor(self):
+        node = profile()
+        node["provider_profile"]["dns"]["nameserver"] = ["1.1.1.1"]
+        state = scenario.editor_state(node)
+        self.assertEqual(state["dns"][0]["address"], "1.1.1.1#DIRECT")
+
+        payload = deepcopy(state)
+        payload.update(fallback="outbound:edge", dns=[{"address": "1.1.1.1", "match": "", "enabled": True}])
+        with patch.object(proxy_manager, "read", return_value={"nodes": [node]}), \
+                patch.object(proxy_manager, "put") as put, patch.object(proxy_manager, "sync"), \
+                patch.object(runtime, "apply_profile_updates"):
+            scenario.save("profile-test", json.dumps(payload))
+        saved = put.call_args.args[1]["nodes"][0]
+        self.assertEqual(saved["provider_scenario"]["dns"][0]["address"], "1.1.1.1#INHERIT")
+        runtime_model = runtime.profile_model(saved)
+        self.assertEqual(runtime._profile_dns_config(runtime_model)["nameserver"], ["1.1.1.1#PROFILE-OUT-2"])
+
     def test_edits_follow_outbound_tags_after_feed_reorders_nodes(self):
         node = profile()
         state = scenario.editor_state(node)

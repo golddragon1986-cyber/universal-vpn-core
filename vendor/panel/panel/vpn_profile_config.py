@@ -8,6 +8,9 @@ from vpn_profile_policy import parse_policy
 
 
 POOL = "PROFILE-POOL"
+DNS_INHERIT = "INHERIT"
+DNS_REJECT = "rcode://refused"
+DNS_FAILURE = "rcode://server_failure"
 BITTORRENT_RULE = "PROTOCOL,bittorrent,DIRECT"
 DOMAIN_TYPES = {
     "full": "DOMAIN", "domain": "DOMAIN-SUFFIX", "keyword": "DOMAIN-KEYWORD",
@@ -128,10 +131,15 @@ def _route_rules(routing, targets, balancer, inbound_tag):
     return rules
 
 
+def profile_default_target(model):
+    return next((rule[6:] for rule in model.get("rules", ()) if rule.startswith("MATCH,")),
+                model.get("default_target") or POOL)
+
+
 def _dns_server(value, target):
     value = _atom(value)
     if value == "localhost":
-        return "system"
+        return "system#DIRECT"
     if value == "fakedns" or "#" in value:
         raise ValueError("Unsupported profile DNS server")
     if "://" in value:
@@ -142,7 +150,7 @@ def _dns_server(value, target):
         if parsed.scheme.endswith("+local"):
             target = "DIRECT"
         value = parsed._replace(scheme=scheme).geturl() if scheme != "udp" else parsed.netloc
-    return value + "#" + target if target and target != "DIRECT" else value
+    return value + "#" + (target or DNS_INHERIT)
 
 
 def _dns_config(dns, target):
@@ -173,7 +181,7 @@ def _dns_config(dns, target):
             policy.setdefault(prefix + value, []).append(address)
         if not server.get("skipFallback") and not (server.get("domains") and dns.get("disableFallback")):
             nameservers.append(address)
-    config = {"enable": True, "ipv6": query == "UseIP", "nameserver": nameservers or ["system"]}
+    config = {"enable": True, "ipv6": query == "UseIP", "nameserver": nameservers or ["system#" + DNS_INHERIT]}
     if policy:
         config["nameserver-policy"] = policy
     hosts = {}
@@ -262,8 +270,16 @@ def compile_profile(profile):
         rules = _route_rules(routing, targets, policy["balancer_tag"], inbound.get("tag"))
         dns_source = profile.get("dns", {})
         dns_tag = dns_source.get("tag")
-        dns_target = next((targets.get(rule.get("outboundTag")) for rule in routing.get("rules", [])
-                           if dns_tag and dns_tag in rule.get("inboundTag", [])), None)
+        dns_rule = next((rule for rule in routing.get("rules", [])
+                         if dns_tag and dns_tag in rule.get("inboundTag", [])), None)
+        dns_target = None
+        if dns_rule is not None:
+            if dns_rule.get("outboundTag"):
+                dns_target = targets.get(dns_rule["outboundTag"], "REJECT")
+            elif policy["balancer_tag"] and dns_rule.get("balancerTag") == policy["balancer_tag"]:
+                dns_target = POOL
+            else:
+                dns_target = "REJECT"
         dns, hosts = _dns_config(dns_source, dns_target)
         bittorrent_positions = [index for index, rule in enumerate(rules) if rule == BITTORRENT_RULE]
         result = {

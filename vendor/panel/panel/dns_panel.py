@@ -691,6 +691,8 @@ def probe(params):
 
 def _native_dns_row(address):
     address, _, fragment = address.partition("#")
+    if address.startswith("rcode://"):
+        return address, "REJECT"
     route = next((part for part in reversed(fragment.split("&")) if part and "=" not in part), "")
     return address, route or "DIRECT"
 
@@ -698,11 +700,23 @@ def _native_dns_row(address):
 def _profile_dns_table(node, model):
     from dns_table_ui import servers_table
     from profile_scenario_store import policies
-    from vpn_profile_config import POOL
+    from vpn_profile_config import DNS_INHERIT, POOL, profile_default_target
 
     dns = model["dns"]
     route_labels = {"DIRECT": _ui("Напрямую (DIRECT)"), POOL: _ui("Пул профиля"),
                     **{proxy["name"]: tag for tag, proxy in model.get("proxies", {}).items()}}
+    fallback = profile_default_target(model)
+    if fallback not in route_labels and fallback != "REJECT":
+        fallback = "REJECT"
+
+    def route_label(address, route):
+        inherited = route == DNS_INHERIT
+        target = fallback if inherited else route
+        label = route_labels.get(target, target.removeprefix("outbound:"))
+        if address == "system" and target not in ("DIRECT", "REJECT"):
+            label = "REJECT" if inherited else label + " · REJECT"
+        return _ui("По умолчанию") + " · " + label if inherited else label
+
     _, edits = policies(node)
     saved = edits.get("dns", ())
     plans = {}
@@ -721,7 +735,7 @@ def _profile_dns_table(node, model):
         label = html.escape(zone or _ui("По умолчанию"))
         for index, (server, active) in enumerate(addresses):
             address, route = _native_dns_row(server)
-            route = html.escape(route_labels.get(route, route.removeprefix("outbound:")))
+            route = html.escape(route_label(address, route))
             marker = ' class="dns-zone-start"' if rows and index == 0 else ""
             rows.append(f'<tr{marker}><td>{parallel if active else "—"}</td><td>—</td>'
                         f'<td>{html.escape(address)}</td><td>{label}</td>'

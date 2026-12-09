@@ -168,6 +168,27 @@ class DnsServerZonesTests(unittest.TestCase):
         self.assertIn("192.0.2.2", shared_markup)
         self.assertIn('name="fake_ip" value="1" checked> FakeIP (общая настройка)', shared_markup)
 
+    def test_profile_dns_table_labels_inheritance_and_explicit_routes(self):
+        model = {
+            "rules": ["MATCH,PROFILE-OUT-1"],
+            "proxies": {"Regional <relay>": {"name": "PROFILE-OUT-1"}},
+            "dns": {"nameserver": [
+                "8.8.8.8#INHERIT", "9.9.9.9#DIRECT", "1.1.1.1#PROFILE-OUT-1",
+                "system#INHERIT", "rcode://name_error",
+            ]},
+        }
+        token = LANGUAGE.set("ru")
+        try:
+            page = dns_panel._profile_dns_table({"provider_profile": model}, model)
+        finally:
+            LANGUAGE.reset(token)
+
+        self.assertIn("<td>8.8.8.8</td><td>По умолчанию</td><td>По умолчанию · Regional &lt;relay&gt;</td>", page)
+        self.assertIn("<td>9.9.9.9</td><td>По умолчанию</td><td>Напрямую (DIRECT)</td>", page)
+        self.assertIn("<td>1.1.1.1</td><td>По умолчанию</td><td>Regional &lt;relay&gt;</td>", page)
+        self.assertIn("<td>system</td><td>По умолчанию</td><td>По умолчанию · REJECT</td>", page)
+        self.assertIn("<td>rcode://name_error</td><td>По умолчанию</td><td>REJECT</td>", page)
+
     def test_profile_without_dns_uses_shared_settings_without_old_scenario_override(self):
         old = {"version": 2, "fake_ip": True, "servers": [server("old scenario DNS")]}
         shared = {"version": 2, "fake_ip": False, "servers": [server("shared DNS")]}

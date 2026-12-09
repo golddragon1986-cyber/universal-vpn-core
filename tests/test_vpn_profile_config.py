@@ -106,8 +106,9 @@ class VpnProfileConfigTests(unittest.TestCase):
         model = compile_profile(profile())
         self.assertEqual(model['dns'], {
             'enable': True, 'ipv6': False,
-            'nameserver': ['https://dns.example/dns-query', 'system'],
-            'nameserver-policy': {'+.home.example': ['192.0.2.53:5353'], 'lan.example': ['192.0.2.53:5353']},
+            'nameserver': ['https://dns.example/dns-query#DIRECT', 'system#DIRECT'],
+            'nameserver-policy': {'+.home.example': ['192.0.2.53:5353#INHERIT'],
+                                  'lan.example': ['192.0.2.53:5353#INHERIT']},
         })
         self.assertEqual(model['hosts'], {'lan.example': '192.0.2.20',
                                           '+.local.example': ['192.0.2.21', '192.0.2.22']})
@@ -133,9 +134,19 @@ class VpnProfileConfigTests(unittest.TestCase):
             f'OR,((GEOSITE,youtube),(GEOSITE,github)),{POOL}',
             'GEOIP,ru,DIRECT,no-resolve', f'MATCH,{POOL}',
         ])
-        self.assertEqual(model['dns']['nameserver-policy']['geosite:category-ru'], ['192.0.2.53:5353'])
+        self.assertEqual(model['dns']['nameserver-policy']['geosite:category-ru'], ['192.0.2.53:5353#DIRECT'])
         self.assertEqual(model['omitted_rules'], ['bittorrent'])
         self.assertEqual(model['bittorrent_positions'], [1])
+
+    def test_dns_tag_keeps_its_explicit_outbound_and_local_override(self):
+        source = profile()
+        source["dns"] = {"tag": "dns-internal", "servers": ["1.1.1.1", "https+local://dns.example/dns-query"]}
+        source["routing"]["rules"].insert(0, {"inboundTag": ["dns-internal"], "outboundTag": "vpn-extra"})
+        self.assertEqual(compile_profile(source)["dns"]["nameserver"],
+                         ["1.1.1.1#PROFILE-OUT-1", "https://dns.example/dns-query#DIRECT"])
+        source["routing"]["rules"][0] = {"inboundTag": ["dns-internal"], "balancerTag": "auto"}
+        self.assertEqual(compile_profile(source)["dns"]["nameserver"],
+                         ["1.1.1.1#PROFILE-POOL", "https://dns.example/dns-query#DIRECT"])
 
     def test_bittorrent_in_another_inbound_or_after_catchall_is_out_of_scope(self):
         source = profile()

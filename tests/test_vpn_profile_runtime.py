@@ -307,6 +307,37 @@ class VpnProfileRuntimeTests(unittest.TestCase):
         native["reality-opts"]["public-key"] = "changed"
         self.assertEqual(source["proxies"]["a"]["reality-opts"]["public-key"], "test-key")
 
+    def test_inherited_dns_follows_effective_match_while_legacy_and_explicit_routes_stay_put(self):
+        source = model(rules=["MATCH,PROFILE-OUT-2"], dns={
+            "enable": True,
+            "nameserver": ["1.1.1.1#INHERIT", "1.0.0.1#DIRECT", "8.8.8.8", "9.9.9.9#PROFILE-OUT-1"],
+            "nameserver-policy": {"+.local": "192.0.2.1#INHERIT", "+.blocked": ["rcode://name_error"]},
+        })
+        config = runtime._config(source, node()["proxy"], Path("."))
+        self.assertEqual(config["dns"]["nameserver"],
+                         ["1.1.1.1#PROFILE-OUT-2", "1.0.0.1", "8.8.8.8", "9.9.9.9#PROFILE-OUT-1"])
+        self.assertEqual(config["dns"]["nameserver-policy"],
+                         {"+.local": "192.0.2.1#PROFILE-OUT-2", "+.blocked": ["rcode://name_error"]})
+        self.assertEqual(config["dns"]["proxy-server-nameserver"], ["system"])
+        self.assertEqual(source["dns"]["nameserver"][0], "1.1.1.1#INHERIT")
+
+    def test_profile_dns_inherits_pool_direct_or_reject_without_reusing_upstream_on_reject(self):
+        for fallback, expected in (("PROFILE-POOL", ["1.1.1.1#PROFILE-POOL", "rcode://server_failure"]),
+                                   ("DIRECT", ["1.1.1.1", "system"]),
+                                   ("REJECT", ["rcode://refused", "rcode://refused"]),
+                                   ("PROFILE-OUT-missing", ["rcode://server_failure", "rcode://server_failure"])):
+            with self.subTest(fallback=fallback):
+                source = model(default_target=fallback, dns={
+                    "enable": True,
+                    "nameserver": ["1.1.1.1#INHERIT", "system#INHERIT"],
+                    "nameserver-policy": {"+.blocked": ["192.0.2.2#REJECT"]},
+                    "proxy-server-nameserver": ["8.8.8.8"],
+                })
+                config = runtime._config(source, node()["proxy"], Path("."))
+                self.assertEqual(config["dns"]["nameserver"], expected)
+                self.assertEqual(config["dns"]["nameserver-policy"], {"+.blocked": ["rcode://refused"]})
+                self.assertEqual(config["dns"]["proxy-server-nameserver"], ["8.8.8.8"])
+
     def test_native_transit_uses_the_profiles_private_dns_without_a_direct_socks_listener(self):
         dns = {"enable": True, "ipv6": False, "listen": "0.0.0.0:53",
                "nameserver": ["https://ordinary.example/dns-query"],

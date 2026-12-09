@@ -14,6 +14,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const conditionEditor = window.serviceConditionEditor;
     const targetLabels = new Map(state.targets.map(({id, label}) => [id, label]));
     const translate = window.uiText || (value => value);
+    const inheritDnsRoute = "INHERIT";
     let ruleIndex = -1;
     let activeConditions = null;
 
@@ -126,16 +127,82 @@ document.addEventListener("DOMContentLoaded", () => {
         }
     }
 
-    function dnsInput(rule, key, label, placeholder = "") {
+    function dnsInput(value, key, label, placeholder = "") {
         const input = element("input");
-        input.value = rule[key];
+        input.value = value;
         input.placeholder = placeholder;
         input.spellcheck = false;
         input.required = key === "address";
-        input.dataset.key = key === "match" ? "zones" : key;
+        input.dataset.key = key;
         input.setAttribute("aria-label", translate(label));
-        input.addEventListener("input", () => { rule[key] = input.value; });
         return input;
+    }
+
+    function splitDnsAddress(value) {
+        const index = value.indexOf("#");
+        return index === -1 ? [value, ""] : [value.slice(0, index), value.slice(index + 1)];
+    }
+
+    function dnsRouteLabels(route, address) {
+        const system = splitDnsAddress(address.trim())[0] === "system";
+        const label = target => targetLabels.get(target) ?? target;
+        const fallback = form.elements.fallback.value;
+        const inherited = system && fallback && fallback !== "DIRECT" ? "REJECT" : label(fallback);
+        for (const option of route.options) {
+            const target = option.value;
+            if (target === inheritDnsRoute) {
+                option.textContent = [translate("По умолчанию"), inherited].filter(Boolean).join(" · ");
+            } else if (target) {
+                const blocked = system && !["DIRECT", "REJECT"].includes(target);
+                option.textContent = label(target) + (blocked ? " · REJECT" : "");
+            }
+        }
+        route.title = route.selectedOptions[0]?.textContent || "";
+    }
+
+    function dnsAddressControls(rule) {
+        const [server, target] = splitDnsAddress(rule.address || "");
+        const address = dnsInput(server, "address", "Адрес", "https://1.1.1.1/dns-query");
+        const route = element("select");
+        route.dataset.providerDnsRoute = "";
+        route.setAttribute("aria-label", translate("Маршрут"));
+        route.append(new Option("", inheritDnsRoute));
+        for (const [id, label] of targetLabels) route.append(new Option(label, id));
+        const responseOnly = new Option("REJECT", "");
+        responseOnly.hidden = responseOnly.disabled = true;
+        route.append(responseOnly);
+
+        function selectTarget(id) {
+            if (![...route.options].some(option => option.value === id)) route.append(new Option(id, id));
+            route.value = id;
+        }
+
+        function showRoute(value) {
+            route.disabled = value.startsWith("rcode://");
+            if (route.disabled) route.value = "";
+            else if (!route.value) route.value = inheritDnsRoute;
+            dnsRouteLabels(route, value);
+        }
+
+        function storeAddress() {
+            const value = address.value.trim();
+            const [base, suffix] = splitDnsAddress(value);
+            showRoute(base);
+            rule.address = route.disabled ? value : base ? `${base}#${suffix || route.value}` : "";
+        }
+
+        selectTarget(target || inheritDnsRoute);
+        showRoute(server);
+        address.addEventListener("input", storeAddress);
+        address.addEventListener("change", () => {
+            const [base, suffix] = splitDnsAddress(address.value.trim());
+            if (!suffix || base.startsWith("rcode://")) return;
+            selectTarget(suffix);
+            address.value = base;
+            storeAddress();
+        });
+        route.addEventListener("change", storeAddress);
+        return {address, route};
     }
 
     function drawDns() {
@@ -143,23 +210,24 @@ document.addEventListener("DOMContentLoaded", () => {
         if (!state.dns.length) emptyRow(dnsBody, "DNS-серверы не добавлены.");
         for (const [index, rule] of state.dns.entries()) {
             const row = dnsBody.insertRow();
-            const address = dnsInput(rule, "address", "Адрес", "https://1.1.1.1/dns-query");
-            const route = element("span");
-            const updateRoute = () => {
-                const target = address.value.split("#", 2)[1] || "DIRECT";
-                route.textContent = targetLabels.get(target) ?? target;
-            };
-            address.addEventListener("input", updateRoute);
-            updateRoute();
+            const {address, route} = dnsAddressControls(rule);
+            const zones = dnsInput(rule.match, "zones", "Зоны DNS", translate("По умолчанию"));
+            zones.addEventListener("input", () => { rule.match = zones.value; });
             cell(row, position(state.dns, index, dnsBody, drawDns, addDns, "dns-order"));
             cell(row, document.createTextNode("—"));
             cell(row, address);
-            cell(row, dnsInput(rule, "match", "Зоны DNS", translate("По умолчанию")));
+            cell(row, zones);
             cell(row, route);
             cell(row, stateButton(rule, dnsBody, index, drawDns, addDns));
             cell(row, removeButton(state.dns, index, dnsBody, drawDns, addDns));
         }
     }
+
+    form.elements.fallback.addEventListener("change", () => {
+        for (const route of dnsBody.querySelectorAll("[data-provider-dns-route]")) {
+            dnsRouteLabels(route, route.closest("tr").querySelector('[data-key="address"]').value);
+        }
+    });
 
     addRule.addEventListener("click", () => editRule(-1));
     const closeRule = () => dialog.close();

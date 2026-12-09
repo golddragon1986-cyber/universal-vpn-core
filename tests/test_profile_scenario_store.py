@@ -72,7 +72,7 @@ class ScenarioStoreTests(unittest.TestCase):
         self.assertEqual(edits, original["provider_scenario"])
         self.assertEqual(list(model["dns"]["nameserver-policy"]), ["+.z.test", "+.a.test"])
         editor = vpn_provider_scenario.editor_state(compact)
-        self.assertEqual(editor["dns"], edits["dns"])
+        self.assertEqual(editor["dns"], [{**edits["dns"][0], "address": "1.1.1.1#DIRECT"}])
         self.assertEqual(editor["rules"][0]["match"], "DOMAIN,example.test")
 
     def test_refresh_keeps_local_edits_and_old_generation_available_until_cleanup(self):

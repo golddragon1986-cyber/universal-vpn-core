@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 from profile_scenario_store import policies
 from service_rule_conditions import MAX_LENGTH, expression as condition_expression, parse as parse_condition
-from vpn_profile_config import BITTORRENT_RULE, POOL
+from vpn_profile_config import BITTORRENT_RULE, DNS_FAILURE, DNS_INHERIT, DNS_REJECT, POOL, profile_default_target
 
 
 BUILTIN_TARGETS = ((POOL, "Пул профиля"), ("DIRECT", "DIRECT"), ("REJECT", "REJECT"))
@@ -35,15 +35,20 @@ def _targets(model):
 
 def _dns_address(address, aliases):
     value, separator, target = address.partition("#")
-    if not separator:
-        return value
-    target = aliases.get(target)
-    return value + "#" + target if target else None
+    if not separator or target == DNS_INHERIT:
+        return address
+    route = aliases.get(target)
+    return value + "#" + route if route else None
+
+
+def _legacy_dns_address(address):
+    # Older models stored DIRECT and unspecified with the same plain address.
+    # Retain the old route until provider data can be imported again.
+    return address if "#" in address or address.startswith("rcode://") else address + "#DIRECT"
 
 
 def baseline_fallback(model):
-    match = next((split_rule(rule)[1] for rule in model.get("rules", ()) if rule.startswith("MATCH,")),
-                 model.get("default_target") or POOL)
+    match = profile_default_target(model)
     if match in {target for target, _ in BUILTIN_TARGETS}:
         return match
     return next(("outbound:" + tag for tag, proxy in model.get("proxies", {}).items()
@@ -63,10 +68,10 @@ def _baseline(node, model):
             break
         rules.append({"match": match, "target": aliases[target], "enabled": True})
     dns = model.get("dns") or {}
-    servers = [{"match": match, "address": _dns_address(address, aliases), "enabled": True}
+    servers = [{"match": match, "address": _dns_address(_legacy_dns_address(address), aliases), "enabled": True}
                for match, addresses in [("", dns.get("nameserver", ())),
                                          *dns.get("nameserver-policy", {}).items()]
-               for address in addresses]
+               for address in ([addresses] if isinstance(addresses, str) else addresses)]
     return {"name": node.get("source_label") or node["proxy"]["name"],
             "rules": rules, "fallback": fallback, "dns": servers, "ipv6": bool(dns.get("ipv6"))}
 
@@ -108,7 +113,7 @@ def effective_model(node):
                     policy.setdefault(row["match"], []).append(address)
                 else:
                     servers.append(address)
-            dns.update(enable=bool(servers or policy), nameserver=servers or ["system"])
+            dns.update(enable=bool(servers or policy), nameserver=servers or ["system#" + DNS_INHERIT])
             if policy:
                 dns["nameserver-policy"] = policy
             else:
@@ -186,6 +191,8 @@ def editor_state(node, *, subscription_name=""):
     source, edits = policies(node)
     provider = _baseline(node, source)
     settings = {**provider, **edits}
+    if "dns" in edits:
+        settings["dns"] = [{**row, "address": _legacy_dns_address(row["address"])} for row in edits["dns"]]
     labels = _target_labels(node, provider["name"], subscription_name)
     referenced = {settings["fallback"], *(row["target"] for row in settings["rules"])}
     labels.update((target, _unavailable_label(target)) for target in sorted(referenced - labels.keys()))
@@ -231,7 +238,7 @@ def _submitted_match(row, previous_matches):
 
 def _validate_address(address):
     value, _, _ = address.partition("#")
-    if value == "system":
+    if value == "system" or address in {DNS_REJECT, DNS_FAILURE, "rcode://name_error"}:
         return
     try:
         ip_address(value)
@@ -277,6 +284,8 @@ def _validate(payload, current, source):
             raise ValueError("Проверьте строку DNS сценария.")
         match = _text(row.get("match"), 512, empty=True)
         address = _text(row.get("address"), 2048)
+        if "#" not in address and not address.startswith("rcode://"):
+            address = _text(address + "#" + DNS_INHERIT, 2048)
         checked = {"match": match, "address": address, "enabled": row["enabled"]}
         if checked not in current["dns"]:
             if _dns_address(address, targets) is None:
