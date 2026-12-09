@@ -1495,7 +1495,6 @@ def render_services(params, targets=None, *, editor_only=False, profile_rules=No
             continue
         total = service_rule_count(item)
         name = esc(item["name"])
-        summary = render_condition_summary(item.get("conditions"))
         count_label = "—" if item.get("geo_sets") and "geo_count" not in item else f"{total:,}".replace(",", "\u202f")
         target = item.get("target", "SELECTOR")
         ip_count = network_total(item)
@@ -1507,7 +1506,7 @@ def render_services(params, targets=None, *, editor_only=False, profile_rules=No
             export_status = _ui("Вкл." if exported else "Выкл.") if ip_count else "—"
             rows.append(
                 f'<tr data-rule-id="{ident}" data-rule-scope="scenario">'
-                f'<td><div class="rule-order"><span>{position}</span></div></td><td>{name}{summary}</td><td>{count_label}</td>'
+                f'<td><div class="rule-order"><span>{position}</span></div></td><td>{name}</td><td>{count_label}</td>'
                 f'<td>{esc(label)}</td><td>{export_status}</td><td colspan="2" class="scenario-managed-rule">{link}</td></tr>'
             )
             continue
@@ -1554,7 +1553,7 @@ def render_services(params, targets=None, *, editor_only=False, profile_rules=No
             source_update = ''.join(('<form method="post"><input type="hidden" name="action" value="service_update_source"><input type="hidden" name="index" value="', f'{i}', '"><input type="hidden" name="service_id" value="', f"{esc(item.get('id') or 'name:' + str(item.get('name', '')))}", _ui('"><button type="submit">Обновить</button></form>')))
         edit_label = esc(_ui("Редактировать правило"))
         name_link = (f'<a class="rule-name-link" href="{esc(service_edit_url(item))}" '
-                     f'title="{name}" aria-label="{edit_label} · {name}">{name}</a>{summary}')
+                     f'title="{name}" aria-label="{edit_label} · {name}">{name}</a>')
         rows.append(''.join(('\n<tr data-rule-id="', f"{esc(item.get('id') or 'name:' + item['name'])}", '" data-rule-scope="shared">\n<td><div class="rule-order"><span>', f'{position}', '</span>', f'{move_buttons}', '</div></td>\n<td>', name_link, '</td>\n<td>', f'{count_label}', '</td>\n<td>', f'{target_form}', '</td>\n<td>', export_button, '</td>\n<td>', f'{status_button}', '</td>\n<td class="actions"><div class="service-row-actions">\n', source_update, _ui('\n<form method="post" onsubmit="return confirm(\'Подтвердить удаление?\')">\n<input type="hidden" name="action" value="service_delete">\n<input type="hidden" name="index" value="'), f'{i}', '"><input type="hidden" name="service_id" value="', f"{esc(item.get('id') or 'name:' + str(item.get('name', '')))}", _ui('">\n<button type="submit" class="danger">Удалить</button></form>\n</div></td></tr>'))))
 
     table_rows = "\n".join(rows) or (

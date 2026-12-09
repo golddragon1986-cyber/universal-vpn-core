@@ -598,7 +598,7 @@ def render_rules_table(rows, fallback, fallback_order, add_action, *, body_id=""
 
 
 def render_rules(key, settings, items, sources, label, fallback):
-    from service_routes_panel import render_condition_summary, service_edit_url, service_rule_count
+    from service_routes_panel import service_edit_url, service_rule_count
 
     scoped = [row for row in service_rows(items, settings, scenario=key) if scenario_owner(row) == key]
     scoped += pending_exception_rules(key, items, sources, settings)
@@ -620,9 +620,8 @@ def render_rules(key, settings, items, sources, label, fallback):
                   + f'<button type="submit" class="danger">{text("Удалить")}</button></form>')
         url = service_edit_url(row).replace("#service-editor", "&owner_scenario=" + key + "#service-editor")
         count = "—" if row.get("scenario_deferred") else service_rule_count(row)
-        summary = render_condition_summary(row.get("conditions"))
         rows.append(f'<tr><td><div class="rule-order"><span>{position + 1}</span>{"".join(moves)}</div></td>'
-                    f'<td><a class="rule-name-link" href="{escape(url)}">{escape(row["name"])}</a>{summary}</td>'
+                    f'<td><a class="rule-name-link" href="{escape(url)}">{escape(row["name"])}</a></td>'
                     f'<td>{count}</td><td>{escape(label(row.get("target", "SELECTOR")))}</td><td>{toggle}</td><td>{delete}</td></tr>')
     url = escape("/?" + urlencode({"tab": "services", "owner_scenario": key}) + "#service-editor")
     add_action = f'<a class="action-button" href="{url}">{text("Создать правило")}</a>'

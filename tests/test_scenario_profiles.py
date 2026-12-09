@@ -467,10 +467,12 @@ class ScenarioProfilesTests(unittest.TestCase):
             self.assertEqual(quick_scenarios.service_rows([shared], settings), [shared])
 
             edited = {"id": "prepared", "name": "Edited domains", "target": "DIRECT", "enabled": False,
-                      "quick_scenario": "whitelist", "scenario_rule": "ru-whitelist-domain"}
+                      "quick_scenario": "whitelist", "scenario_rule": "ru-whitelist-domain",
+                      "conditions": {"kind": "DOMAIN-SUFFIX", "value": "hidden.example", "no_resolve": False}}
             page = scenario_panel.render_rules("whitelist", settings, [shared, edited], {}, str, "")
             self.assertIn('owner_scenario=whitelist#service-editor">Edited domains</a>', page)
             self.assertNotIn("ru-whitelist-domain", page)
+            self.assertNotIn("hidden.example", page)
             self.assertEqual(page.count("<td>TRANSIT</td>"), 1)
             self.assertIn('aria-pressed="false">Отключено', page)
         finally:

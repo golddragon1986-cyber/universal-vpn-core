@@ -114,10 +114,9 @@ document.addEventListener("DOMContentLoaded", () => {
         if (!state.rules.length) emptyRow(ruleBody, "Правила не добавлены.");
         for (const [index, rule] of state.rules.entries()) {
             const row = ruleBody.insertRow();
-            const edit = button("", () => editRule(index), "rule-name-link");
+            const name = typeof rule.name === "string" ? rule.name.trim() : "";
+            const edit = button(name || `${translate("Правило")} ${index + 1}`, () => editRule(index), "rule-name-link");
             edit.setAttribute("aria-haspopup", "dialog");
-            edit.append(rule.conditions ? conditionEditor.summary(rule.conditions)
-                : element("code", rule.match));
             cell(row, position(state.rules, index, ruleBody, drawRules, addRule));
             cell(row, edit);
             cell(row, document.createTextNode(rule.conditions ? String(conditionEditor.count(rule.conditions)) : "—"));

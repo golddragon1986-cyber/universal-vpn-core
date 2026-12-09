@@ -70,14 +70,17 @@ class ProviderScenarioUiTests(unittest.TestCase):
             "revision": "current",
             "targets": [{"id": POOL, "label": "planvpn - Auto"}, {"id": "DIRECT", "label": "DIRECT"}],
             "rules": [
-                {"conditions": {"kind": "GEOSITE", "value": "github", "no_resolve": False},
+                {"name": "  Imported <rule>  ", "conditions": {"kind": "GEOSITE", "value": "github", "no_resolve": False},
                  "target": POOL, "enabled": True},
                 {"match": "NEW-KIND,<tag>", "target": "DIRECT", "enabled": False},
             ],
             "fallback": "DIRECT",
         }
         native_rule = {"id": "ordinary", "name": "Native rule", "target": "DIRECT", "domains": ["test.example"]}
-        native_items = [native_rule, {"id": "second", "name": "Native after", "target": "SELECTOR"}]
+        native_items = [native_rule, {
+            "id": "second", "name": "Native after", "target": "SELECTOR",
+            "conditions": {"kind": "DST-PORT", "value": "42424", "no_resolve": False},
+        }]
         settings = {"main_proxy": "CHANNEL-auto", "services_enabled": True}
         context = {"channel": 'auto"channel', "state": profile, "applied": False, "active_name": "Other <profile>"}
         language = ui_i18n.LANGUAGE.set("ru")
@@ -100,19 +103,22 @@ class ProviderScenarioUiTests(unittest.TestCase):
         self.assertIn('Subscription &lt;auto&gt;', page)
         self.assertIn('Other &lt;profile&gt;', page)
         self.assertIn('из черновика вступят в силу после применения', page)
-        self.assertIn('data-service-condition-summary=', page)
         self.assertIn('data-scenario-editor aria-haspopup="dialog"', page)
         self.assertIn('profile_scenario=auto%22channel', page)
         self.assertIn('return_tab=services', page)
         self.assertIn('profile_rule=1&amp;profile_revision=current', page)
-        self.assertIn('<code>NEW-KIND,&lt;tag&gt;</code></a></td><td>—</td><td>DIRECT (TRANSIT)</td>', page)
+        self.assertIn('>Правило 2</a></td><td>—</td><td>DIRECT (TRANSIT)</td>', page)
+        self.assertIn('>Imported &lt;rule&gt;</a></td><td>1</td>', page)
         self.assertIn('state-toggle state-off">Отключено', page)
         self.assertIn('Общие правила</th>', page)
         self.assertNotIn('id="provider-scenario-form"', page)
         table = page.split('<table class="configured-services">', 1)[1].split('</table>', 1)[0]
         self.assertEqual(re.findall(r'<div class="rule-order"><span>(\d+)</span>', table), ['1', '2', '3', '4', '5'])
-        self.assertLess(table.index('value&quot;: &quot;github'), table.index('NEW-KIND'))
-        self.assertLess(table.index('NEW-KIND'), table.index('Native rule'))
+        self.assertLess(table.index('Imported &lt;rule&gt;'), table.index('Правило 2'))
+        self.assertLess(table.index('Правило 2'), table.index('Native rule'))
+        self.assertNotIn('github', table)
+        self.assertNotIn('NEW-KIND', table)
+        self.assertNotIn('42424', table)
         self.assertLess(table.index('Native after'), table.index('Маршрут профиля, если правила не совпали'))
         self.assertIn('id="configured-native-rules" data-order-offset="2"', table)
         self.assertIn('name="order_before" value="[&quot;ordinary&quot;, &quot;second&quot;]"', page)

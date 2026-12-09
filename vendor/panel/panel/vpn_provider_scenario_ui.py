@@ -65,7 +65,7 @@ def _rule_row(position, match, route, *, count="—", enabled=True, fallback=Fal
 
 
 def primary_rules_table(channel, state, *, native_count, searching=False, applied=True, active_name=None, leaving=False):
-    from service_routes_panel import render_condition_summary, service_rule_count
+    from service_routes_panel import service_rule_count
 
     url = escape(editor_url(channel, return_tab="services"), quote=True)
     link = (f'<a class="action-button" href="{url}" data-scenario-editor aria-haspopup="dialog">'
@@ -93,14 +93,15 @@ def primary_rules_table(channel, state, *, native_count, searching=False, applie
     rows = [f'<tr class="rule-section"><th colspan="7" scope="rowgroup"><div><span>{title} · {name}</span>'
             f'{link}</div></th></tr>']
     for position, rule in enumerate(rules, 1):
-        match = (render_condition_summary(rule.get("conditions"))
-                 or f'<code>{escape(rule["match"])}</code>')
+        rule_name = rule.get("name")
+        rule_name = (rule_name.strip() if isinstance(rule_name, str) else "") or f'{text("Правило")} {position}'
         rule_url = escape(editor_url(channel, return_tab="services", rule_index=position - 1,
                                      revision=state.get("revision")), quote=True)
-        match = f'<a class="rule-name-link" href="{rule_url}" data-scenario-editor aria-haspopup="dialog">{match}</a>'
+        name_link = (f'<a class="rule-name-link" href="{rule_url}" data-scenario-editor aria-haspopup="dialog">'
+                     f'{escape(rule_name)}</a>')
         route = targets.get(rule["target"], rule["target"])
         count = service_rule_count(rule) if rule.get("conditions") else "—"
-        rows.append(_rule_row(position, match, route, count=count, enabled=rule["enabled"]))
+        rows.append(_rule_row(position, name_link, route, count=count, enabled=rule["enabled"]))
     fallback = state["fallback"]
     match = '<strong>' + text("Маршрут профиля, если правила не совпали") + '</strong>'
     last_row = _rule_row(len(rules) + native_count + 1, match, targets.get(fallback, fallback), fallback=True)
