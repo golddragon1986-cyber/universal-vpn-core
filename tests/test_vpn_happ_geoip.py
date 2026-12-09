@@ -4,6 +4,7 @@ import ipaddress
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -140,6 +141,30 @@ class HappGeoIPTests(unittest.TestCase):
         provider = next(iter(providers))
         self.assertEqual(rewritten, [f"RULE-SET,{provider},DIRECT,no-resolve", "MATCH,DIRECT"])
         self.assertTrue(progress)
+
+    def test_profile_generation_changes_when_the_shared_geoip_source_changes(self):
+        node = {"provider_profile": {"rules": ["GEOIP,ru,DIRECT", "MATCH,DIRECT"]},
+                "proxy": {"name": "Shared GeoIP", "port": 18600}}
+        self.source.write_bytes(category("RU", "203.0.113.0/24"))
+
+        def launch(home, _name, model, _port, **_):
+            return SimpleNamespace(home=home, process=SimpleNamespace(poll=lambda: None), model=model)
+
+        with (patch.object(runtime, "ROOT", self.root / "profile-runtime"),
+              patch.object(runtime, "_INSTANCES", {}),
+              patch.object(runtime, "_prepare"),
+              patch.object(runtime, "_check_config"),
+              patch.object(runtime, "_stop"),
+              patch.object(runtime, "_launch", side_effect=launch) as start):
+            self.assertTrue(runtime.ensure(node))
+            home = start.call_args.args[0]
+            self.assertTrue(runtime.ensure(node))
+            start.assert_called_once()
+
+            self.source.write_bytes(category("RU", "203.0.113.0/24", "192.0.2.0/24"))
+            self.assertTrue(runtime.ensure(node))
+            self.assertEqual(start.call_count, 2)
+            self.assertNotEqual(start.call_args.args[0], home)
 
     def test_scenario_geoip_shared_source_keeps_native_unsupported_category(self):
         self.source.write_bytes(category("INVERTED", "203.0.113.0/24", reverse=True))
