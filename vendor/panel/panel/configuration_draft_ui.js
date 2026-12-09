@@ -163,6 +163,8 @@ document.addEventListener('DOMContentLoaded',()=>{
   }
  }else if(scenario){
   scenario.addEventListener('change',async()=>{
+   if(scenario.hasAttribute('data-scenario-submit-pending'))return;
+   scenario.setAttribute('data-scenario-submit-pending','');
    try{await flush();scenario.form.requestSubmit();}
    catch{
     const original=[...scenario.options].find(option=>option.defaultSelected);
@@ -170,7 +172,7 @@ document.addEventListener('DOMContentLoaded',()=>{
      scenario.value=original.value;
      scenario.title=original.label;
     }
-   }
+   }finally{scenario.removeAttribute('data-scenario-submit-pending');}
   });
  }
  const routing=document.querySelector('form.routing-controls');
@@ -192,7 +194,7 @@ document.addEventListener('DOMContentLoaded',()=>{
     for(const option of select.options)option.classList.toggle('current-route',option.selected);
     if(select.id==='main_proxy'&&window.activeRouteStates)window.activeRouteStates.mainRoute=select.value;
    }
-   previewApplied=true;controls();return;
+   previewApplied=true;document.dispatchEvent(new Event('configuration-preview-applied'));controls();return;
   }
   try{
    await flush();if(!state.pending||applying)return;

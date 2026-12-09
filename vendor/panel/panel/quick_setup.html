@@ -434,16 +434,27 @@
     routeSaving = routeSelect.disabled = true;
     updateSteps();
     try {
+      let stagedScenario;
       if (route !== savedRoute) {
         const prepareGeoIP = profileScenarioOptions.some(option => option.dataset.profileRoute === route);
-        if (prepareGeoIP) data.set("prepare_profile_geoip", "1");
         routeStatus.textContent = prepareGeoIP ? "Сохраняем маршрут и подготавливаем GeoIP…" : "Сохраняем маршрут…";
         const response = await fetch("/api/configuration/stage", {method: "POST", body: data});
         const result = await response.json();
         if (!response.ok || !result.ok) throw new Error(result.message || "Не удалось сохранить маршрут");
+        stagedScenario = result.scenario;
       }
       savedRoute = confirmedRoute = route;
       updateProfileScenarioOptions(route);
+      if (typeof stagedScenario === "string") {
+        const keepEditedChoice = scenario.value && scenario.value !== confirmedScenario;
+        confirmedScenario = scenarioAvailable(stagedScenario) ? stagedScenario : "";
+        const profileSelected = isProfileScenario(confirmedScenario);
+        if (profileSelected || !keepEditedChoice) scenario.value = confirmedScenario;
+        if (profileSelected) {
+          scenarioEditorOpen = false;
+          if (!scenarioBusy) scenarioStatus.textContent = "";
+        }
+      }
       for (const option of routeSelect.options) option.classList.toggle("current-route", option.value === savedRoute);
       routeStatus.textContent = "";
     } catch (error) {

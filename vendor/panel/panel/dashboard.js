@@ -219,27 +219,30 @@
         get("storage").textContent = formatBytes(system.container_size) + " / " + formatBytes(system.storage_free);
     }
 
-    function syncScenarioChoice(state) {
+    function syncScenarioChoice(state, routeChanged = false) {
         if (!scenarioChoice || !mainRoute) return;
         if (state && (scenarioChoice.form?.inert || scenarioChoice.contains(document.activeElement))) return;
         const options = Array.from(scenarioChoice.options);
-        const available = option => !option?.dataset.profileRoute || option.dataset.profileRoute === mainRoute.value;
+        const route = mainRoute.value;
+        const available = option => !option.dataset.profileRoute || option.dataset.profileRoute === route;
         const selected = scenarioChoice.selectedOptions[0];
-        const incoming = options.find(option => option.value === state?.selected);
+        const incoming = options.find(option => option.value === state?.selected && available(option));
         const normal = options.find(option => !option.dataset.profileRoute &&
             option.value === (state?.normal ?? state?.selected))?.value;
         if (normal) scenarioChoice.dataset.normalScenario = normal;
-        let effective = selected;
-        if (incoming && (!selected || selected.value === committedScenario || selected === incoming)) {
-            committedScenario = incoming.value;
-            effective = incoming;
-        }
+        if (incoming) committedScenario = incoming.value;
+
         const fallback = options.find(option => option.value === scenarioChoice.dataset.normalScenario);
         const saved = options.find(option => option.value === committedScenario && available(option)) || fallback;
-        if (!effective || !available(effective)) effective = saved;
+        const provisional = route === committedRoute ? saved
+            : options.find(option => option.dataset.profileRoute === route) || fallback;
+        let effective = selected;
+        if (routeChanged) effective = provisional;
+        else if (incoming && !scenarioChoice.hasAttribute("data-scenario-submit-pending")) effective = incoming;
+        if (!effective || !available(effective)) effective = provisional;
         for (const option of options) {
             if (option.dataset.profileRoute) option.hidden = option.disabled = !available(option);
-            if (saved) option.defaultSelected = option === saved;
+            if (provisional) option.defaultSelected = option === provisional;
             if (state?.active) option.classList.toggle("current-route", option.value === state.active);
         }
         if (effective) {
@@ -267,7 +270,8 @@
             }
             if (state.active) mainRoute.classList.toggle("chosen-route", mainRoute.value === state.active);
         }
-        syncScenarioChoice(routing.scenario);
+        // A dashboard snapshot can arrive before the selected route is staged.
+        if (state?.selected === mainRoute?.value) syncScenarioChoice(routing.scenario);
     }
 
     function show(data) {
@@ -332,7 +336,12 @@
         show(next);
     });
     window.panelEvents?.addEventListener("disconnected", update);
-    mainRoute?.addEventListener("change", () => syncScenarioChoice());
+    mainRoute?.addEventListener("change", () => syncScenarioChoice(null, true));
+    document.addEventListener("configuration-preview-applied", () => {
+        committedRoute = mainRoute?.value;
+        committedScenario = scenarioChoice?.value;
+        syncScenarioChoice();
+    });
     root.querySelector(".dashboard-routing")?.addEventListener("focusout", () => {
         queueMicrotask(() => renderRouting(response?.routing));
     });

@@ -217,7 +217,10 @@ def render_routing_panel(view):
 
     return routing_form + select + service_button + '</form>' + error
 
-def handle_routing_action(data):
+def handle_routing_action(data, *, select_connection_scenario=False):
+    from configuration_draft import staging
+    from provider_priority import profile_for_route, scenario_id, selected_subscription
+
     info = global_info()
     current = info.get("now", "DIRECT")
     old_settings = read_settings(current)
@@ -229,9 +232,13 @@ def handle_routing_action(data):
         raise RuntimeError("Маршрут недоступен: прокси выключен в балансировке или отсутствует")
 
     new_settings = {**old_settings, "main_proxy": new_proxy, "services_enabled": new_enabled}
-    if new_proxy != old_settings["main_proxy"]:
+    route_changed = new_proxy != old_settings["main_proxy"]
+    profile = None
+    if route_changed:
         new_settings.pop("subscription_scenario", None)
-    if new_enabled and new_proxy != old_settings["main_proxy"]:
+        if select_connection_scenario and (profile := profile_for_route(new_proxy)):
+            new_settings["subscription_scenario"] = scenario_id(profile)
+    if new_enabled and route_changed:
         from quick_scenarios import service_rows
         from service_network_policy import require_vpn_target, vpn_target
         from service_routes_panel import read_services
@@ -241,23 +248,18 @@ def handle_routing_action(data):
                 if row.get("enabled", True) and row.get("target", "SELECTOR") == "SELECTOR":
                     require_vpn_target(row, new_proxy)
 
-    from configuration_draft import staging
     if staging():
-        if data.get("prepare_profile_geoip") == ["1"]:
-            from provider_priority import profile_for_route
+        if profile:
             from vpn_profile_runtime import prepare_scenario_geoip
 
-            if node := profile_for_route(new_proxy):
-                try:
-                    prepare_scenario_geoip(node)
-                except (OSError, ValueError, RuntimeError):
-                    # Selecting a connection alone does not require its subscription rules.
-                    logging.getLogger(__name__).warning("GeoIP preparation deferred to scenario selection")
+            try:
+                prepare_scenario_geoip(profile)
+            except (OSError, ValueError, RuntimeError):
+                logging.getLogger(__name__).warning("GeoIP preparation deferred to configuration apply")
         write_settings(new_settings)
         return "Основной маршрут и состояние правил сохранены в черновик"
 
-    from provider_priority import active_profile
-    rebuild = bool(active_profile(old_settings)) != bool(active_profile(new_settings))
+    rebuild = selected_subscription(old_settings) != selected_subscription(new_settings)
     apply_options = {"rebuild": True} if rebuild else {}
     existed = os.path.exists(SETTINGS)
     old_file = None
@@ -267,9 +269,10 @@ def handle_routing_action(data):
 
     try:
         write_settings(new_settings)
-        if new_proxy != current:
+        if new_proxy != current or rebuild:
             from vpn_profile_runtime import ensure_primary
             ensure_primary(new_settings)
+        if new_proxy != current:
             set_global_proxy(new_proxy)
         output = apply_services(**apply_options)
         return "Настройки сохранены. " + output

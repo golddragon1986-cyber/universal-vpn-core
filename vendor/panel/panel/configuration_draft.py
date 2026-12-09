@@ -366,6 +366,7 @@ def stage(raw, execute, *, scenario=False):
     with LOCK:
         manifest = load()
         created_scenario = None
+        routing_scenario = None
         if manifest.get('applying_job'):raise ValueError('Дождитесь завершения применения конфигурации')
         if action == 'scenario_failover_delete':
             from quick_failover import delete_group
@@ -442,6 +443,9 @@ def stage(raw, execute, *, scenario=False):
                         data[scope] = [created_scenario]
                         raw = urlencode(data, doseq=True)
                     message = execute({'path': '/action', 'body': raw})
+                    if action == 'routing_save':
+                        from quick_setup import confirmed_scenario
+                        routing_scenario = confirmed_scenario()
                 names = provider_refs(state_path(ROOT/'rules/service-routes.json'))
                 key = created_scenario or data.get(SCENARIO_SCOPES.get(action), [''])[0]
                 deleting = action == 'scenario_delete'
@@ -465,6 +469,8 @@ def stage(raw, execute, *, scenario=False):
         result = {'ok': True, 'message': message, **status()}
         if created_scenario:
             result['created_scenario'] = created_scenario
+        if routing_scenario is not None:
+            result['scenario'] = routing_scenario
         return result
 
 

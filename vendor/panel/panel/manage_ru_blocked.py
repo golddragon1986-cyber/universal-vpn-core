@@ -1838,7 +1838,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if action == "routing_save":
                 try:
-                    output = handle_routing_action(data)
+                    output = handle_routing_action(data, select_connection_scenario=True)
                     self.redirect_message(output)
                 except Exception as e:
                     self.redirect_message("Ошибка маршрутизации: " + str(e))

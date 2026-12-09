@@ -9,6 +9,7 @@ PANEL = Path(__file__).resolve().parents[1] / 'vendor' / 'panel'
 sys.path.insert(0, str(PANEL / 'panel'))
 
 import dns_panel
+import configuration_draft
 import network_priority
 import provider_priority
 import quick_scenarios
@@ -216,3 +217,57 @@ class ProviderPriorityTests(unittest.TestCase):
                 select.assert_called_once_with(after)
                 apply.assert_called_once_with(**options)
                 self.assertNotIn('subscription_scenario', write.call_args.args[0])
+
+    def test_user_route_pick_stages_its_scenario_and_allows_a_manual_override(self):
+        from manage_ru_blocked import execute_queued_action
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            rules = root / 'rules'
+            rules.mkdir()
+            path = rules / 'routing-settings.json'
+            path.write_text('{"main_proxy":"LOADBALANCE","quick_scenario":"blocked"}', encoding='utf-8')
+            info = {'now': 'LOADBALANCE', 'all': ['LOADBALANCE', 'CHANNEL-profile', 'CHANNEL-ordinary']}
+            with (patch.object(configuration_draft, 'ROOT', root),
+                  patch('durable_io.write', side_effect=Path.write_bytes),
+                  patch.object(routing_panel, 'BASE', rules),
+                  patch.object(routing_panel, 'SETTINGS', path),
+                  patch.object(routing_panel, 'global_info', return_value=info),
+                  patch('proxy_manager.read', return_value=DB),
+                  patch.object(vpn_profile_runtime, 'prepare_scenario_geoip') as prepare):
+                def select_route(route):
+                    return configuration_draft.stage(f'action=routing_save&main_proxy={route}', execute_queued_action)
+
+                selected = select_route('CHANNEL-profile')
+                self.assertEqual(selected['scenario'], 'subscription:profile')
+                prepare.assert_called_once_with(NODE)
+                self.assertEqual(routing_panel.read_settings()['main_proxy'], 'LOADBALANCE')
+                execute_queued_action({'path': '/action', 'body': 'action=quick_scenario&scenario=all'})
+                manual = select_route('CHANNEL-profile')
+                self.assertEqual(manual['scenario'], 'all')
+                with configuration_draft.preview():
+                    self.assertEqual(routing_panel.read_settings()['main_proxy'], 'CHANNEL-profile')
+                plain = select_route('CHANNEL-ordinary')
+                self.assertEqual(plain['scenario'], 'all')
+                prepare.assert_called_once()
+
+    def test_user_route_pick_rebuilds_when_replacing_one_profile_scenario_with_another(self):
+        other = {**NODE, 'proxy': {'name': 'other'}}
+        settings = {'main_proxy': 'CHANNEL-profile', 'quick_scenario': 'blocked',
+                    'services_enabled': True, 'subscription_scenario': 'subscription:profile'}
+        with (patch('configuration_draft.staging', return_value=False),
+              patch('proxy_manager.read', return_value={'nodes': [NODE, other]}),
+              patch.object(routing_panel, 'global_info', return_value={'now': 'CHANNEL-profile',
+                           'all': ['CHANNEL-profile', 'CHANNEL-other']}),
+              patch.object(routing_panel, 'read_settings', return_value=settings),
+              patch.object(routing_panel, 'SETTINGS', '/unused/routing-settings.json'),
+              patch.object(routing_panel, 'write_settings') as write,
+              patch.object(routing_panel, 'set_global_proxy') as select,
+              patch.object(vpn_profile_runtime, 'ensure_primary') as ensure,
+              patch.object(routing_panel, 'apply_services', return_value='Applied.') as apply):
+            routing_panel.handle_routing_action({'main_proxy': ['CHANNEL-other']}, select_connection_scenario=True)
+        expected = {**settings, 'main_proxy': 'CHANNEL-other', 'subscription_scenario': 'subscription:other'}
+        write.assert_called_once_with(expected)
+        ensure.assert_called_once_with(expected)
+        select.assert_called_once_with('CHANNEL-other')
+        apply.assert_called_once_with(rebuild=True)
