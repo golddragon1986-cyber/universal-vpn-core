@@ -83,9 +83,9 @@ def panel_files():
     return files
 
 
-def clean_seed():
+def clean_seed(*, base=BASE):
     sources_path = 'default-state/geodata/sources.json'
-    with tarfile.open(BASE / 'SEED-STATE.tgz', 'r:gz') as archive:
+    with tarfile.open(base / 'SEED-STATE.tgz', 'r:gz') as archive:
         catalog = json.load(archive.extractfile(sources_path))
     sources = {
         key: {**{field: source[field] for field in ('name', 'kind', 'behavior', 'url')}, 'scenario_created': True}
@@ -178,12 +178,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', type=Path)
     parser.add_argument('--public', action='store_true', help='include the release notes and GitHub installer')
+    parser.add_argument('--base', type=Path, default=BASE, help='directory containing the verified 0.45b inputs')
+    parser.add_argument('--version', default=IMAGE_VERSION, help='version of the output images')
+    parser.add_argument('--panel-version', help='override the bundled panel version')
     args = parser.parse_args()
     output = args.output.resolve()
+    base = args.base.resolve()
     output.mkdir(parents=True, exist_ok=False)
 
-    image_version = IMAGE_VERSION
-    panel_version = (ROOT / 'version/panel/VERSION').read_text(encoding='ascii').strip()
+    image_version = args.version
+    panel_version = args.panel_version or (ROOT / 'version/panel/VERSION').read_text(encoding='ascii').strip()
     created = datetime.now(timezone.utc).isoformat()
     source_commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
     panel = panel_files()
@@ -195,7 +199,7 @@ def main():
     entries.extend((f'panel/{name}', payload, mode) for name, (payload, mode) in panel.items())
     bundle = archive_bytes(entries, compressed=True)
     (output / 'panel.tar.gz').write_bytes(bundle)
-    seed = clean_seed()
+    seed = clean_seed(base=base)
     seed['default-state/panel-version.json'] = json_bytes(
         {'version': panel_version, 'tag': f'v{image_version}', 'sha256': sha(bundle)}
     )
@@ -210,18 +214,18 @@ def main():
 
     verified = {}
     sums = {}
-    for line in (BASE / 'SHA256SUMS').read_text(encoding='ascii').splitlines():
+    for line in (base / 'SHA256SUMS').read_text(encoding='ascii').splitlines():
         digest, name = line.split(maxsplit=1)
         sums[name.strip()] = digest
     for arch in ('arm64', 'armv7'):
         name = f'universal-vpn-core-{arch}.tar'
-        if sha((BASE / name).read_bytes()) != sums[name]:
+        if sha((base / name).read_bytes()) != sums[name]:
             raise ValueError('Invalid base image checksum: ' + name)
-        verified[arch] = build_image(BASE / name, output / name, replacements, image_version, created, source_commit)
+        verified[arch] = build_image(base / name, output / name, replacements, image_version, created, source_commit)
         print(arch, verified[arch]['sha256'], flush=True)
 
     for name in ROUTER_SCRIPTS:
-        script = (BASE / name).read_text(encoding='utf-8-sig')
+        script = (base / name).read_text(encoding='utf-8-sig')
         if name == '01-install.rsc':
             client_access = ('    /ip firewall filter add chain=uvpn-main-in in-interface-list=$lan '
                              'src-address-list=$clients protocol=tcp dst-port=9091,9090,1080 action=accept comment=$tag')
