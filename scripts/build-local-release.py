@@ -181,6 +181,7 @@ def main():
     parser.add_argument('--base', type=Path, default=BASE, help='directory containing the verified 0.45b inputs')
     parser.add_argument('--version', default=IMAGE_VERSION, help='version of the output images')
     parser.add_argument('--panel-version', help='override the bundled panel version')
+    parser.add_argument('--mihomo-dir', type=Path, help='directory containing mihomo-arm64 and mihomo-armv7 executables')
     args = parser.parse_args()
     output = args.output.resolve()
     base = args.base.resolve()
@@ -217,11 +218,20 @@ def main():
     for line in (base / 'SHA256SUMS').read_text(encoding='ascii').splitlines():
         digest, name = line.split(maxsplit=1)
         sums[name.strip()] = digest
-    for arch in ('arm64', 'armv7'):
+    for arch, machine in (('arm64', 183), ('armv7', 40)):
         name = f'universal-vpn-core-{arch}.tar'
         if sha((base / name).read_bytes()) != sums[name]:
             raise ValueError('Invalid base image checksum: ' + name)
-        verified[arch] = build_image(base / name, output / name, replacements, image_version, created, source_commit)
+        image_files = replacements.copy()
+        if args.mihomo_dir:
+            core = (args.mihomo_dir / f'mihomo-{arch}').read_bytes()
+            elf_class = 2 if arch == 'arm64' else 1
+            if core[:6] != b'\x7fELF' + bytes((elf_class, 1)) or int.from_bytes(core[18:20], 'little') != machine:
+                raise ValueError(f'Invalid Mihomo ELF architecture for {arch}')
+            image_files['mihomo'] = (core, 0o755)
+        verified[arch] = build_image(base / name, output / name, image_files, image_version, created, source_commit)
+        if args.mihomo_dir:
+            verified[arch]['mihomo_sha256'] = sha(core)
         print(arch, verified[arch]['sha256'], flush=True)
 
     for name in ROUTER_SCRIPTS:
