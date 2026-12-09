@@ -17,7 +17,6 @@ ROUTE_STYLES = """
 .routes-table select{max-width:240px;min-width:160px;margin:0}
 .route-row-actions{display:flex;gap:6px}
 .routes-table input[name=metric]{width:70px;height:40px;box-sizing:border-box;margin:0}
-.routes-table .route-condition{min-width:170px;max-width:440px;overflow-wrap:anywhere}
 .routes-scroll{overflow:auto}
 .routes-search,.route-add-form{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:16px 0}
 .routes-search input:not([type=hidden]){flex:1;min-width:180px}
@@ -167,10 +166,10 @@ def condition_matches(tree, query, labels):
     return any(query in value.casefold() for value in (*labels, *(field["value"] for field in fields)))
 
 
-def condition_cell(tree):
-    from service_routes_panel import render_condition_summary
-
-    return render_condition_summary(tree) or _ui("Условие этого типа отображается в редакторе сценария.")
+def condition_network(tree):
+    if tree and tree["kind"] in {"IP-CIDR", "IP-CIDR6"}:
+        return escape(tree["value"])
+    return '—'
 
 
 def profile_rule_name(row):
@@ -185,9 +184,9 @@ def profile_route_row(profile, row):
     url = escape(editor_url(profile["channel"], return_tab="routes"))
     link = f'<a href="{url}" data-scenario-editor aria-haspopup="dialog">'
     tree = row.get("conditions")
-    condition = _ui("Маршрут по умолчанию") if row["fallback"] else condition_cell(tree)
+    condition = _ui("Маршрут по умолчанию") if row["fallback"] else condition_network(tree)
     rule = '—' if row["fallback"] else link + escape(profile_rule_name(row)) + '</a>'
-    return (f'<tr><td class="route-condition">{condition}</td><td>{link}{escape(profile["name"])}</a></td>'
+    return (f'<tr><td>{condition}</td><td>{link}{escape(profile["name"])}</a></td>'
             f'<td>{rule}</td><td>{escape(row["target_label"])}</td></tr>')
 
 
@@ -270,12 +269,8 @@ def render_container(params):
         scenario = scenario_link(settings, owner)
         rule = rule_link(item, item['name'], owner)
         target = escape(route_label(item.get('target') or 'SELECTOR'))
-        if net is None:
-            tree = item["conditions"]
-            cell = f'<td class="route-condition">{condition_cell(tree)}</td>'
-        else:
-            cell = f'<td>{net}</td>'
-        rows.append(f'<tr>{cell}<td>{scenario}</td><td>{rule}</td><td>{target}</td></tr>')
+        network = condition_network(item["conditions"]) if net is None else str(net)
+        rows.append(f'<tr><td>{network}</td><td>{scenario}</td><td>{rule}</td><td>{target}</td></tr>')
     alert = ''.join('<p role="alert">' + escape(_ui_message(error)) + '</p>' for error in dict.fromkeys(errors))
     empty = _ui('Нет маршрутов по заданному запросу') if rules or profile_rows else _ui('Нет включённых правил с IP-сетями.')
     heading = _ui('Сеть / условие') if profile_rows or any(item.get("conditions") for item in rules.values()) else _ui('Сеть')

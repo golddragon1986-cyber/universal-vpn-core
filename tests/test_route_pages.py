@@ -48,19 +48,22 @@ class RoutePageTests(unittest.TestCase):
             page = routes.render_table(view)
             next_page = routes.render_table({**view, 'page': ['2']})
             selected = routes.render_table({**view, 'rule': ['profile:profile&id:2'], 'q': ['198.51.100.30']})
+            domain_search = routes.render_table({**view, 'q': ['youtube']})
             routeros = routes.render_table({})
 
         self.assertIn(f'<th>{text("Сеть / условие")}</th>', page)
         self.assertIn('profile_scenario=profile%26id', page)
         self.assertIn('return_tab=routes', page)
         self.assertIn('Plan &amp; VPN', page)
-        self.assertIn('&quot;GEOSITE&quot;', page)
-        self.assertIn('&quot;GEOIP&quot;', page)
         self.assertIn('edit=scenario-4&amp;service_id=geo', page)
         self.assertIn(text('Маршруты профиля из черновика вступят в силу после применения.'), page)
         self.assertNotIn('name="route_id"', page)
         first_rows = page.split('<tbody>', 1)[1].split('</tbody>', 1)[0]
-        self.assertLess(first_rows.index('youtube'), first_rows.index('203.0.113.8/32'))
+        self.assertNotIn('youtube', first_rows)
+        self.assertNotIn('GEOIP', first_rows)
+        first_profile_rule = text('Правило') + ' 1'
+        self.assertLess(first_rows.index(first_profile_rule), first_rows.index('203.0.113.8/32'))
+        self.assertIn('<td>198.51.100.0/24</td>', first_rows)
         self.assertLess(first_rows.index('203.0.113.8/32'), first_rows.index('Compound network'))
         self.assertNotIn(text('Маршрут по умолчанию'), first_rows)
         later_rows = next_page.split('<tbody>', 1)[1].split('</tbody>', 1)[0]
@@ -70,6 +73,10 @@ class RoutePageTests(unittest.TestCase):
         self.assertIn('198.51.100.0/24', filtered)
         self.assertNotIn('youtube', filtered)
         self.assertNotIn('Regular', filtered)
+        domain_rows = domain_search.split('<tbody>', 1)[1].split('</tbody>', 1)[0]
+        self.assertIn(first_profile_rule, domain_rows)
+        self.assertNotIn('youtube', domain_rows)
+        self.assertNotIn('198.51.100.0/24', domain_rows)
         self.assertIn(text('Маршруты профиля проверяются внутри контейнера.'), routeros)
         self.assertNotIn('profile_scenario=', routeros)
 
