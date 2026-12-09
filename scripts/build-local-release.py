@@ -18,6 +18,7 @@ PANEL = ROOT / 'vendor/panel'
 PREFIX = 'usr/local/lib/mihomo-panel/'
 ROUTER_SCRIPTS = ('01-install.rsc', '02-enable-routing.rsc', '03-disable-routing.rsc', '04-uninstall.rsc')
 PANEL_FILES = {'.py', '.js', '.html', '.css', '.sh'}
+PANEL_ASSETS = {'vpn-flags.json', 'pyyaml-6.0.4.pyz'}
 IMAGE_VERSION = '0.65b'
 TELEGRAM_SOURCE = {
     'name': 'telegram-ip', 'kind': 'mrs', 'behavior': 'ipcidr',
@@ -74,7 +75,7 @@ def append(archive, name, payload, mode=0o644):
 def panel_files():
     files = {}
     for path in sorted((PANEL / 'panel').iterdir()):
-        if path.is_file() and (path.suffix in PANEL_FILES or path.name == 'vpn-flags.json'):
+        if path.is_file() and (path.suffix in PANEL_FILES or path.name in PANEL_ASSETS):
             files[path.name] = (path.read_bytes(), 0o755 if path.suffix == '.sh' else 0o644)
     for name, (payload, mode) in files.items():
         if mode == 0o755:

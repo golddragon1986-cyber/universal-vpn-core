@@ -8,6 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'vendor' / 'panel' / 'panel'
 EXTENSIONS = {'.py', '.js', '.html', '.css', '.sh'}
+PANEL_ASSETS = {'vpn-flags.json', 'pyyaml-6.0.4.pyz'}
 
 
 def main():
@@ -16,7 +17,7 @@ def main():
     version, output = sys.argv[1], Path(sys.argv[2])
     files = []
     for path in sorted(SOURCE.iterdir()):
-        if not path.is_file() or (path.suffix.lower() not in EXTENSIONS and path.name != 'vpn-flags.json'):
+        if not path.is_file() or (path.suffix.lower() not in EXTENSIONS and path.name not in PANEL_ASSETS):
             continue
         raw = path.read_bytes()
         files.append((path.name, raw))

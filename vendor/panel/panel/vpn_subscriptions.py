@@ -245,12 +245,15 @@ def xray_vless(outbound, name, engine):
 
 
 def parse_response(text, engine, *, profile_groups=None):
+    from vpn_subscription_yaml import looks_like_yaml, parse_mihomo_yaml
+
     if re.fullmatch(r"[A-Za-z0-9+/_=\s-]+", text):
         compact = "".join(text.split())
         try:
             decoded = base64.b64decode(compact + "=" * (-len(compact) % 4),
                                        altchars=b"-_", validate=True).decode("utf-8-sig")
-            if decoded.lstrip().startswith(("{", "[")) or "://" in decoded:
+            if (decoded.lstrip().startswith(("{", "[")) or "://" in decoded
+                    or (engine == "mihomo" and looks_like_yaml(decoded))):
                 text = decoded
         except ValueError:
             pass
@@ -280,9 +283,11 @@ def parse_response(text, engine, *, profile_groups=None):
                     label = source_label(str(members[0][0]["name"])).casefold()
                     profile_names[label] += 1
                     profile_groups.append(_profile_group(profile, members, label, profile_names[label]))
+        elif engine == "mihomo" and data is None and looks_like_yaml(text):
+            nodes = parse_mihomo_yaml(text, max_nodes=200)
         else:
             nodes = parse(text, max_nodes=200)
-    except (TypeError, KeyError, ValueError, AttributeError, OverflowError):
+    except (TypeError, KeyError, ValueError, AttributeError, OverflowError, ImportError, RecursionError):
         raise ValueError("Ответ подписки не поддерживается выбранным движком или имеет неверный формат.") from None
     if not 1 <= len(nodes) <= 200:
         raise ValueError("Подписка должна содержать от 1 до 200 узлов.")

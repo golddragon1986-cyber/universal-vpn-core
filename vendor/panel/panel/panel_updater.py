@@ -28,6 +28,7 @@ BACKUP_ROOT = BASE / '.panel-update-backup'
 TRANSACTION = BASE / '.panel-update-transaction.json'
 MODULE_LOADED_AT = time.time()
 EXTENSIONS = {'.py', '.js', '.html', '.css', '.sh', '.json'}
+PANEL_ARCHIVES = {'pyyaml-6.0.4.pyz'}
 PROTECTED = {'routing-settings.json', 'dns-settings.json', 'service-routes.json',
              'route-targets.json', 'client-settings.json', 'local-domain-dns.json',
              'routeros-local-dns.json', 'managed-proxies.json', 'container-clients-observed.json',
@@ -185,7 +186,7 @@ def _safe_name(name):
     filename = path.name
     if filename == 'panel-release.json':
         return filename
-    if Path(filename).suffix.lower() not in EXTENSIONS or filename in PROTECTED:
+    if filename in PROTECTED or (Path(filename).suffix.lower() not in EXTENSIONS and filename not in PANEL_ARCHIVES):
         raise ValueError('В архиве обнаружен файл, который нельзя обновлять: ' + filename)
     return filename
 
