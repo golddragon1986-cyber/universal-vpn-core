@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'vendor' / 'panel' / 'panel'
 EXTENSIONS = {'.py', '.js', '.html', '.css', '.sh'}
-PANEL_ASSETS = {'vpn-flags.json', 'pyyaml-6.0.4.pyz'}
+PANEL_ASSETS = {'vpn-flags.json', 'pyyaml-6.0.4.json'}
 
 
 def main():

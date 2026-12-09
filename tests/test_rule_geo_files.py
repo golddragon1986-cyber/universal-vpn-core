@@ -230,13 +230,14 @@ class GeoDataStorageTests(unittest.TestCase):
             same = root / ("GEO-" + "1" * 32 + "-domain.mrs")
             different = root / ("GEO-" + "2" * 32 + "-domain.mrs")
             candidate = root / "build.mrs"
+            different_candidate = root / "different-build.mrs"
             original.write_bytes(b"one")
             with patch.object(geodata_service_files, "ROOT", root), \
                     patch.object(geodata_service_files, "replace", side_effect=os.replace):
                 candidate.write_bytes(b"one")
                 geodata_service_files.publish_provider(candidate, same)
-                candidate.write_bytes(b"two")
-                geodata_service_files.publish_provider(candidate, different)
+                different_candidate.write_bytes(b"two")
+                geodata_service_files.publish_provider(different_candidate, different)
             self.assertTrue(original.samefile(same))
             self.assertFalse(original.samefile(different))
             self.assertEqual(different.read_bytes(), b"two")

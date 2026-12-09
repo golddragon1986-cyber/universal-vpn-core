@@ -1,9 +1,12 @@
 """Extract native Mihomo connections from a subscription document."""
 
+import base64
+import hashlib
 import ipaddress
 import json
 import re
 import sys
+import tempfile
 from functools import cache
 from pathlib import Path
 
@@ -21,10 +24,34 @@ def looks_like_yaml(text):
     return bool(PROXIES_LINE.search(text)) or text.lstrip().startswith("{")
 
 
+def bundled_yaml_archive():
+    package = Path(__file__).with_name("pyyaml-6.0.4.json")
+    data = json.loads(package.read_bytes())
+    raw = base64.b64decode(data["archive"], validate=True)
+    digest = hashlib.sha256(raw).hexdigest()
+    if digest != data["sha256"]:
+        raise ValueError("Invalid bundled PyYAML archive")
+
+    cache_dir = package.parent / "__pycache__"
+    cache_dir.mkdir(mode=0o700, exist_ok=True)
+    archive = cache_dir / f"{package.stem}-{digest[:16]}.pyz"
+    if archive.is_file() and archive.read_bytes() == raw:
+        return archive
+    with tempfile.TemporaryDirectory(prefix=".pyyaml-", dir=cache_dir) as folder:
+        temporary = Path(folder) / archive.name
+        temporary.write_bytes(raw)
+        temporary.replace(archive)
+    return archive
+
+
 @cache
 def yaml_loader():
-    sys.path.append(str(Path(__file__).with_name("pyyaml-6.0.4.pyz")))
-    import yaml
+    archive = str(bundled_yaml_archive())
+    sys.path.insert(0, archive)
+    try:
+        import yaml
+    finally:
+        sys.path.remove(archive)
 
     class SubscriptionLoader(yaml.SafeLoader):
         # Bound composition before constructing any objects. Aliases could

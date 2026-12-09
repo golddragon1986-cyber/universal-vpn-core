@@ -18,7 +18,7 @@ PANEL = ROOT / 'vendor/panel'
 PREFIX = 'usr/local/lib/mihomo-panel/'
 ROUTER_SCRIPTS = ('01-install.rsc', '02-enable-routing.rsc', '03-disable-routing.rsc', '04-uninstall.rsc')
 PANEL_FILES = {'.py', '.js', '.html', '.css', '.sh'}
-PANEL_ASSETS = {'vpn-flags.json', 'pyyaml-6.0.4.pyz'}
+PANEL_ASSETS = {'vpn-flags.json', 'pyyaml-6.0.4.json'}
 IMAGE_VERSION = '0.7b'
 TELEGRAM_SOURCE = {
     'name': 'telegram-ip', 'kind': 'mrs', 'behavior': 'ipcidr',
