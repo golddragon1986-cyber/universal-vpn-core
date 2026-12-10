@@ -12,6 +12,11 @@ document.addEventListener("DOMContentLoaded", () => {
     const conditionEditor = window.serviceConditionEditor;
     const targetLabels = new Map(state.targets.map(({id, label}) => [id, label]));
     const translate = window.uiText || (value => value);
+    const tabs = form.closest("[data-scenario-json-editor]");
+    const textarea = tabs.querySelector("textarea[name=scenario_json]");
+    const documentAtLoad = JSON.parse(textarea.value);
+    const legacyConditions = new Map(documentAtLoad.rules.flatMap((rule, index) =>
+        Object.hasOwn(rule, "match") ? [[rule.match, JSON.stringify(state.rules[index].conditions)]] : []));
     let ruleIndex = -1;
     let activeConditions = null;
 
@@ -174,15 +179,34 @@ document.addEventListener("DOMContentLoaded", () => {
         focusAction(ruleBody, ruleIndex, ".rule-name-link", addRule);
     });
 
-    async function request(url, body) {
-        const response = await fetch(url, {method: "POST", body, signal: AbortSignal.timeout(10000)});
-        const data = await response.json();
-        if (!response.ok || data.ok === false) throw new Error(data.message || translate("Не удалось сохранить изменения"));
-        return data;
+    function readForm() {
+        return {
+            name: form.elements.name.value,
+            rules: state.rules,
+            fallback: form.elements.fallback.value,
+            dns_groups: dns.groups,
+            fake_ip: form.elements.fake_ip.checked,
+            ipv6: form.elements.ipv6.checked,
+        };
     }
+
+    tabs.addEventListener("scenario-json-show", () => {
+        const values = readForm();
+        values.rules = values.rules.map(({match, conditions, target, enabled}) => {
+            const keepMatch = legacyConditions.get(match) === JSON.stringify(conditions);
+            return {...(keepMatch ? {match} : {conditions}), target, enabled};
+        });
+        const projected = JSON.stringify({...documentAtLoad, ...values}, null, 2);
+        textarea.value = projected;
+        textarea.defaultValue = projected;
+    });
 
     async function save(payload) {
         if (form.dataset.saving === "1") return;
+        if (textarea.value !== textarea.defaultValue) {
+            status.textContent = translate("Сначала сохраните изменения на вкладке JSON.");
+            return;
+        }
         form.dataset.saving = "1";
         const controls = [...form.querySelectorAll("button,input,select")].filter(node => !node.disabled);
         for (const control of controls) control.disabled = true;
@@ -193,14 +217,16 @@ document.addEventListener("DOMContentLoaded", () => {
                 channel: form.dataset.providerChannel,
                 payload: JSON.stringify({revision: state.revision, ...payload}),
             });
-            const queued = await request(form.action, body);
-            await window.waitForPanelJob(queued.job_id, {
-                failureMessage: translate("Не удалось сохранить изменения"),
-                onUpdate: job => { if (job.message) status.textContent = translate(job.message); },
-                onUnavailable: () => { status.textContent = translate("Ожидаем связь с панелью…"); },
-            });
-            if (window.parent === window) location.replace(form.querySelector("[data-scenario-dismiss]").href);
-            else window.parent.postMessage({type: "scenario-editor-saved", action: "subscription_scenario_save"}, location.origin);
+            const response = await fetch(form.action, {method: "POST", body});
+            const result = await response.json();
+            if (!response.ok || !result.ok) throw new Error(result.message || "Не удалось сохранить черновик.");
+            window.configurationDraft?.updateStatus(result);
+            document.dispatchEvent(new CustomEvent("configuration-draft-changed", {
+                detail: {status: result, action: body.get("action")},
+            }));
+            const url = new URL(location.href);
+            for (const key of ["profile_rule", "profile_revision", "dns_group"]) url.searchParams.delete(key);
+            location.replace(url);
         } catch (error) {
             status.textContent = translate(error.message);
         } finally {
@@ -211,14 +237,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     form.addEventListener("submit", event => {
         event.preventDefault();
-        save({
-            name: form.elements.name.value,
-            rules: state.rules,
-            fallback: form.elements.fallback.value,
-            dns_groups: dns.groups,
-            fake_ip: form.elements.fake_ip.checked,
-            ipv6: form.elements.ipv6.checked,
-        });
+        save(readForm());
     });
     form.querySelector("[data-provider-reset]").addEventListener("click", () => {
         if (window.confirm(translate("Вернуть правила и DNS провайдера?"))) save({reset: true});

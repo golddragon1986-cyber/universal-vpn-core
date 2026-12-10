@@ -177,7 +177,7 @@ def scenario_delete_dialog():
     )
 
 
-def save(action, data):
+def save(action, data, report=lambda _stage: None):
     from routing_panel import read_settings, write_settings
 
     if action.startswith("scenario_geodata_"):
@@ -187,6 +187,10 @@ def save(action, data):
     if action in {"scenario_create", "scenario_clone"}:
         return create_scenario(action, data, settings)
     key = scenario_id(data.get("scenario", [""])[0], settings)
+    if action == "scenario_json_save":
+        from scenario_manual_json import save as save_json
+
+        return save_json(key, data.get("scenario_json", [""])[0], settings, report=report)
     if action == "scenario_delete":
         if data.get("confirm_scenario") != [key]:
             raise ValueError("Подтвердите удаление сценария.")
@@ -804,9 +808,16 @@ def render_editor(key, settings, items, sources, label, *, part_of_failover=Fals
             for host, label in (("1.1.1.1", "Cloudflare"), ("8.8.8.8", "Google"))
         ]
     name = text("Новый сценарий") if key == "new" else scenario_name(settings, key)
-    return (settings_form + geodata + rules + render_settings(dns or inherited_dns, route_choices(), scenario=key,
-                                                               scenario_name=name)
-            + reset + render_tasks(key))
+    fields = (settings_form + geodata + rules + render_settings(dns or inherited_dns, route_choices(), scenario=key,
+                                                                scenario_name=name)
+              + reset + render_tasks(key))
+    if key == "new":
+        return fields
+    from scenario_json_ui import render_tabs
+    from scenario_manual_json import document
+
+    return render_tabs(key, fields, document(key, settings, items, sources),
+                       action="scenario_json_save", inputs={"scenario": key})
 
 
 def render_tasks(key):

@@ -107,7 +107,9 @@ def primary_rules_table(channel, state, *, native_count, searching=False, applie
 
 def render(channel, state, *, return_to_scenarios=False, return_tab=None):
     from dns_table_ui import group_dialog, group_editor_script, groups_table, table_styles
+    from scenario_json_ui import render_tabs
     from scenario_panel import render_rules_table
+    from vpn_provider_scenario import scenario_document
 
     title = text("Сценарий профиля подписки")
     head = ('<!doctype html><html lang="ru"><head><meta charset="utf-8">'
@@ -131,7 +133,7 @@ def render(channel, state, *, return_to_scenarios=False, return_tab=None):
         f' value="{escape(state["name"], quote=True)}" maxlength="100" required>'
         '<div class="scenario-actions">'
         f'<button type="button" data-provider-reset{reset_attributes}>{text("Вернуть правила провайдера")}</button>'
-        + back + '<button type="submit">' + text("Сохранить") + '</button></div></div>'
+        + back + '<button type="submit">' + text("Сохранить в черновик") + '</button></div></div>'
         '<p role="status" data-provider-status></p></section>'
     )
     targets = [{**row, "label": target_label(row["id"], row["label"])} for row in state["targets"]]
@@ -174,9 +176,15 @@ def render(channel, state, *, return_to_scenarios=False, return_tab=None):
     script = "\n".join(asset(Path(__file__).with_name(name)) for name in (
         "service_condition_editor.js", "vpn_provider_scenario_editor.js",
     ))
+    fields = (
+        f'<form id="provider-scenario-form" method="post" action="/api/configuration/stage"'
+        f' data-provider-channel="{escape(channel, quote=True)}">'
+        + heading + geodata + rules + dns + '</form>'
+    )
+    tabs = render_tabs("provider", fields, scenario_document(channel, state),
+                       action="subscription_scenario_json_save", inputs={"channel": channel})
     return (
-        head + f'<form id="provider-scenario-form" method="post" action="/api/actions/queue" data-provider-channel="{escape(channel, quote=True)}">'
-        + heading + geodata + rules + dns + '</form>' + rule_dialog
+        head + tabs + rule_dialog
         + group_dialog("provider-dns-group-dialog") + table_styles() + group_editor_script()
         + f'<script type="application/json" id="provider-scenario-data">{payload}</script><script>{script}</script></body></html>'
     )

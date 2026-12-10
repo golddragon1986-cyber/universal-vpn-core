@@ -803,6 +803,27 @@ def execute_queued_action(payload):
         else:
             result = stage(payload["body"], lambda _: prepare(scenario, report), scenario=True)
         return result["message"]
+    from configuration_draft import staging
+    if staging() and action in {"scenario_failover_json_save", "scenario_failover_delete",
+                                "subscription_scenario_json_save", "subscription_scenario_save", "scenario_json_save"}:
+        if action.startswith("subscription_"):
+            from vpn_provider_scenario import stage_save
+
+            document = action == "subscription_scenario_json_save"
+            payload = data.get("scenario_json" if document else "payload", [""])[0]
+            return stage_save(data.get("channel", [""])[0], payload, document=document)
+        if action == "scenario_json_save":
+            from scenario_panel import save
+
+            return save(action, data)
+        from quick_failover import save_json, stage_delete_group
+
+        task_id = data.get("task_id", [""])[0]
+        if action == "scenario_failover_json_save":
+            return save_json(task_id, data.get("scenario_json", [""])[0])
+        if data.get("confirm_task_id") != [task_id]:
+            raise ValueError("Подтвердите удаление автопереключения.")
+        return stage_delete_group(task_id)
     if action in {"geodata_source_download", "service_refresh_geodata", "service_update_source"}:
         return _execute_queued_action(payload)
     from configuration_draft import LOCK
@@ -1272,7 +1293,8 @@ class Handler(BaseHTTPRequestHandler):
                     node = next((item for item in db["nodes"]
                                  if item["proxy"]["name"] == channel and item.get("provider_profile")), None)
                     subscription = db.get("subscriptions", {}).get(node.get("subscription"), {}) if node else {}
-                    page = render(channel, editor_state(node, subscription_name=subscription.get("name") or ""),
+                    page = render(channel, editor_state(node, subscription_name=subscription.get("name") or "",
+                                                        include_draft=True),
                                   return_tab=params.get("return_tab", [None])[0])
                     self.send_html(decorate_page(page, "scenarios", scenario_embedded=True),
                                    status=200 if node else 404, panel_events=False)
@@ -1336,7 +1358,7 @@ class Handler(BaseHTTPRequestHandler):
         if not node:
             return None
         subscription = db.get("subscriptions", {}).get(node.get("subscription"), {})
-        state = editor_state(node, subscription_name=subscription.get("name") or "")
+        state = editor_state(node, subscription_name=subscription.get("name") or "", include_draft=True)
         return {
             "channel": node["proxy"]["name"],
             "state": state,
@@ -1734,7 +1756,7 @@ class Handler(BaseHTTPRequestHandler):
                 from runtime_actions import execute
                 self.redirect_message(execute(action,getattr(self,"action_progress",lambda _:None)));return
             if action == "scenario_failover_save":
-                from quick_failover import save_group
+                from quick_failover import stage_save_group
 
                 options = {name: data.get(name, [""])[0] for name in (
                     "name", "primary_scenario", "reserve_scenario", "primary_route",
@@ -1748,8 +1770,8 @@ class Handler(BaseHTTPRequestHandler):
                     revision = int(submitted_revision) if submitted_revision else None
                 except (ValueError, KeyError) as error:
                     raise ValueError("Укажите допустимые параметры автопереключения.") from error
-                self.redirect_message(save_group(data.get("task_id", [""])[0], options,
-                                                 expected_revision=revision), "scenarios")
+                self.redirect_message(stage_save_group(data.get("task_id", [""])[0], options,
+                                                       expected_revision=revision), "scenarios")
                 return
             if action == "configuration_apply":
                 report = getattr(self, "action_progress", lambda _: None)
@@ -1782,7 +1804,7 @@ class Handler(BaseHTTPRequestHandler):
                     after_commit(panel_updater.schedule_restart)
                 self.redirect_message(message,tab='components')
                 return
-            if action in ('subscription_add', 'subscription_refresh', 'subscription_info_refresh', 'subscription_delete', 'subscription_automation', 'subscription_edit', 'subscription_scenario_save'):
+            if action in ('subscription_add', 'subscription_refresh', 'subscription_info_refresh', 'subscription_delete', 'subscription_automation', 'subscription_edit'):
                 import vpn_subscriptions
                 try:
                     message = vpn_subscriptions.handle(action, data,

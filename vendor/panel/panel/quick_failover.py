@@ -1,5 +1,6 @@
 """Configure named scenario pairs and their periodic switching tasks."""
 
+from copy import deepcopy
 from typing import NamedTuple
 from uuid import uuid4
 
@@ -105,16 +106,26 @@ def migrate_legacy_task(task):
     ]}
 
 
-def group_options(task_id):
+def group_task(task_id):
     from scheduler import SCHEDULER, is_failover_task_id
 
     if not is_failover_task_id(task_id):
         return None
     with SCHEDULER.lock:
         task = SCHEDULER.read().get(task_id)
-    if not (pair := scenario_pair(task, task_id=task_id)):
+    if scenario_pair(task, task_id=task_id):
+        return task
+    return None
+
+
+def group_options(task_id):
+    return task_options(group_task(task_id))
+
+
+def task_options(task):
+    if not (pair := scenario_pair(task)):
         return None
-    steps = {step["id"]: step["inputs"] for step in task["steps"]}
+    steps = {step["id"]: step["inputs"] for step in task["steps"] if step["template"] == "check"}
     routes = transition_routes(task)
     if not {FAILOVER_START, "local-control"} <= steps.keys() or not all(routes.values()):
         return None
@@ -187,11 +198,7 @@ def build_task(settings, routes, options, *, wizard=True, previous=None):
         raise ValueError("Выберите другой сценарий для резерва.")
     scenario_id(primary, settings)
     scenario_id(reserve, settings)
-    saved_routes = transition_routes(previous) if scenario_pair(previous) else {}
-    for role, route in (("primary", primary_route), ("reserve", reserve_route)):
-        if (not isinstance(route, str) or (route not in routes and route != saved_routes.get(role))
-                or not (route == "LOADBALANCE" or route.startswith(("CHANNEL-", "BAL-")))):
-            raise ValueError("Выберите доступное VPN-соединение или балансировщик для основного и резервного маршрутов.")
+    require_group_routes({"primary": primary_route, "reserve": reserve_route}, routes, previous)
 
     def transition(output, value, destination):
         return {"output": output, "op": "eq", "value": value, "next": destination}
@@ -240,6 +247,14 @@ def build_task(settings, routes, options, *, wizard=True, previous=None):
     })
 
 
+def require_group_routes(selected, available, previous):
+    saved = transition_routes(previous) if scenario_pair(previous) else {}
+    for role, route in selected.items():
+        if (not isinstance(route, str) or (route not in available and route != saved.get(role))
+                or not (route == "LOADBALANCE" or route.startswith(("CHANNEL-", "BAL-")))):
+            raise ValueError("Выберите доступное VPN-соединение или балансировщик для основного и резервного маршрутов.")
+
+
 def copy_scenarios(settings, options, previous):
     from scenario_panel import clone_scenario, scenario_name
 
@@ -258,6 +273,145 @@ def copy_scenarios(settings, options, previous):
             copies[key] = clone_scenario(settings, source, name=scenario_name(settings, source)[:100])
             sources[role] = source
     return copies, sources
+
+
+def new_group_document():
+    return {
+        "task_id": "", "revision": 0, "name": "", "enabled": True,
+        "primary_scenario": "", "primary_route": "", "reserve_scenario": "", "reserve_route": "",
+        **FAILOVER_DEFAULTS,
+    }
+
+
+def update_group_fields(settings, routes, options, previous):
+    """Apply changes to the standard controls without replacing the task graph."""
+    old_options = task_options(previous)
+    if not old_options:
+        raise ValueError("Измените настройки автопереключения во вкладке JSON.")
+    before = build_task(settings, routes, old_options, wizard=False, previous=previous)
+    after = build_task(settings, routes, options, wizard=False, previous=previous)
+    existing = deepcopy(previous)
+    existing.update({key: after[key] for key in ("name", "enabled", "interval")})
+    standard_steps = {step["id"]: step for step in existing["steps"]}
+    for old, new in zip(before["steps"], after["steps"]):
+        stored = standard_steps.get(old["id"])
+        if not stored or stored["template"] != old["template"]:
+            continue
+        for key, value in new["inputs"].items():
+            if old["inputs"][key] != value and stored["inputs"][key] == old["inputs"][key]:
+                stored["inputs"][key] = value
+    for step in existing["steps"]:
+        if step["template"] == "channel" and step["id"] in {"primary-route", "reserve-route"}:
+            step["inputs"]["route"] = options[step["id"].replace("-", "_")]
+    return existing
+
+
+def group_json_task(document, previous, pair, routes):
+    from scheduler import validate
+
+    task = validate(document)
+    if (set(document) - task.keys() - {"task_id", "revision", "failover_sources"}
+            or any(set(raw) - step.keys() or set(raw["inputs"]) - step["inputs"].keys()
+                   for raw, step in zip(document["steps"], task["steps"]))
+            or any(
+                set(raw) - condition.keys() or
+                ("reference" in condition and set(raw["reference"]) - condition["reference"].keys())
+                for raw_step, step in zip(document["steps"], task["steps"])
+                for raw, condition in zip(raw_step.get("conditions", ()), step["conditions"])
+            )):
+        raise ValueError("JSON содержит неизвестные поля задачи автопереключения.")
+    if len(task["name"]) > FAILOVER_NAME_LIMIT:
+        raise ValueError("Укажите название автопереключения до 100 символов.")
+    edited = scenario_pair(task)
+    if (not edited or (edited.primary, edited.reserve) != (pair.primary, pair.reserve)
+            or task.get("owner_scenario") != previous.get("owner_scenario")
+            or document.get("failover_sources") != previous.get("failover_sources")):
+        raise ValueError("Идентификаторы сценариев автопереключения изменились. Откройте редактор заново.")
+    partners = {pair.primary: pair.reserve, pair.reserve: pair.primary}
+    for step in task["steps"]:
+        if step["template"] in {"scenario", "failover_transition"}:
+            source = partners.get(step["inputs"]["scenario"])
+            if not source or (step["template"] == "failover_transition" and step["inputs"]["source_scenario"] != source):
+                raise ValueError("Выберите сценарии этой группы автопереключения.")
+    require_group_routes(transition_routes(task), routes, previous)
+    if "failover_sources" in previous:
+        task["failover_sources"] = previous["failover_sources"]
+    return task
+
+
+def own_group_scenarios(settings, task, pair):
+    """Link legacy groups to their own copies without changing the order of steps."""
+    scenario_inputs = {"scenario", "source_scenario"}
+    copies, sources = copy_scenarios(settings, {"primary_scenario": pair.primary, "reserve_scenario": pair.reserve}, None)
+    replacements = {pair.primary: copies["primary_scenario"], pair.reserve: copies["reserve_scenario"]}
+    task.update(owner_scenario=copies["primary_scenario"], failover_sources=sources)
+    for step in task["steps"]:
+        for key in scenario_inputs.intersection(step["inputs"]):
+            old = step["inputs"][key]
+            step["inputs"][key] = replacements.get(old, old)
+        if step["template"] == "active_scenario":
+            for condition in step["conditions"]:
+                if condition["output"] == "scenario" and "reference" not in condition:
+                    old = condition["value"]
+                    condition["value"] = replacements.get(old, old)
+
+
+def stage_save_group(task_id, options, *, expected_revision=None, full_json=False):
+    from configuration_draft import staging
+    from durable_io import write
+    from routing_panel import available_main_routes, global_info, read_settings
+    from scheduler import FAILOVER_TASK_PREFIX, FILE, SCHEDULER, encode_tasks, is_failover_task_id
+
+    if not staging():
+        raise RuntimeError("Редактирование автопереключения выполняется через черновик конфигурации.")
+    new = not task_id
+    if new:
+        task_id = FAILOVER_TASK_PREFIX + uuid4().hex
+        expected_revision = 0
+    if not is_failover_task_id(task_id):
+        raise ValueError("Неизвестная группа автопереключения.")
+
+    with SCHEDULER.lock:
+        tasks = SCHEDULER.read()
+        previous = tasks.get(task_id, {})
+        pair = scenario_pair(previous, task_id=task_id)
+        if not new and not pair:
+            raise ValueError("Группа автопереключения уже удалена.")
+        if type(expected_revision) is not int or expected_revision != previous.get("revision", 0):
+            raise ValueError("Задача уже изменена. Откройте её заново.")
+
+        info = global_info()
+        settings = read_settings(info.get("now", "DIRECT"))
+        routes = available_main_routes(info)
+        if new:
+            build_task(settings, routes, options, wizard=False)
+            copies, sources = copy_scenarios(settings, options, None)
+            task = build_task(settings, routes, {**options, **copies}, wizard=False)
+            task["failover_sources"] = sources
+        elif full_json:
+            task = group_json_task(options, previous, pair, routes)
+        else:
+            if (options.get("primary_scenario"), options.get("reserve_scenario")) != (pair.primary, pair.reserve):
+                raise ValueError("Идентификаторы сценариев автопереключения изменились. Откройте редактор заново.")
+            task = update_group_fields(settings, routes, options, previous)
+        if pair and not pair.owned:
+            own_group_scenarios(settings, task, pair)
+        raw = SCHEDULER.prepare_failover(task_id, task, expected_revision=expected_revision, settings=settings)
+        if raw != encode_tasks(tasks):
+            write(FILE, raw)
+    return "Автопереключение сохранено в черновик."
+
+
+def save_json(task_id, raw):
+    from scenario_json_ui import parse_document
+
+    document = parse_document(raw)
+    revision = document.get("revision")
+    if document.get("task_id") != task_id:
+        raise ValueError("Идентификатор задачи автопереключения изменился. Откройте редактор заново.")
+    if not task_id and (type(revision) is not int or revision != 0 or document.keys() - new_group_document().keys()):
+        raise ValueError("Некорректный JSON новой группы автопереключения.")
+    return stage_save_group(task_id, document, expected_revision=revision, full_json=bool(task_id))
 
 
 def save_group(task_id, options, *, expected_revision=None):
@@ -298,41 +452,69 @@ def save_group(task_id, options, *, expected_revision=None):
     return "Автопереключение сохранено."
 
 
-def delete_group(task_id):
-    from configuration_draft import LOCK, save_failover_group
+def remove_group_copies(tasks, task, pair):
     from quick_scenarios import USER_SCENARIO
     from routing_panel import read_settings
     from scenario_panel import remove_scenarios, selection
-    from scheduler import SCHEDULER, encode_tasks, is_failover_task_id, references_scenario
+    from scheduler import SCHEDULER, is_failover_task_id, references_scenario
+
+    if not pair.owned:
+        return "", ""
+    originals = set(task["failover_sources"].values())
+    keys = tuple(key for key in (pair.primary, pair.reserve)
+                 if USER_SCENARIO.fullmatch(key) and key not in originals)
+    if keys:
+        settings = read_settings()
+        if set(keys).intersection(selection(settings)):
+            raise ValueError("Сначала выберите другой сценарий и примените конфигурацию.")
+        references = set(SCHEDULER.scenario_task_references(keys, tasks))
+        references.update(other["name"] for key, other in tasks.items() if is_failover_task_id(key)
+                          and any(references_scenario(other, scenario) for scenario in keys))
+        if references:
+            names = "\n".join(f"• «{' '.join(name.splitlines())}»" for name in sorted(references, key=str.casefold))
+            raise ValueError("Сценарии автопереключения используют другие задачи планировщика.\n" + names)
+        remove_scenarios(settings, keys)
+    return tuple(key if key in keys else "" for key in (pair.primary, pair.reserve))
+
+
+def take_group(tasks, task_id):
+    task = tasks.pop(task_id, None)
+    if not (pair := scenario_pair(task, task_id=task_id)):
+        raise ValueError("Группа автопереключения уже удалена.")
+    return task, pair
+
+
+def stage_delete_group(task_id):
+    from configuration_draft import staging
+    from durable_io import write
+    from scheduler import FILE, SCHEDULER, encode_tasks, is_failover_task_id
+
+    if not staging():
+        raise RuntimeError("Редактирование автопереключения выполняется через черновик конфигурации.")
+    if not is_failover_task_id(task_id):
+        raise ValueError("Неизвестная группа автопереключения.")
+
+    with SCHEDULER.lock:
+        tasks = SCHEDULER.read()
+        task, pair = take_group(tasks, task_id)
+        remove_group_copies(tasks, task, pair)
+        write(FILE, encode_tasks(tasks))
+    return "Удаление автопереключения сохранено в черновик."
+
+
+def delete_group(task_id):
+    from configuration_draft import LOCK, save_failover_group
+    from scheduler import SCHEDULER, encode_tasks, is_failover_task_id
 
     if not is_failover_task_id(task_id):
         raise ValueError("Неизвестная группа автопереключения.")
 
     with LOCK, SCHEDULER.pause_failover(task_id), SCHEDULER.lock:
         tasks = SCHEDULER.read()
-        task = tasks.pop(task_id, None)
-        if not (pair := scenario_pair(task, task_id=task_id)):
-            raise ValueError("Группа автопереключения уже удалена.")
+        task, pair = take_group(tasks, task_id)
 
         def remove():
-            if not pair.owned:
-                return "", "", encode_tasks(tasks)
-            originals = set(task["failover_sources"].values())
-            keys = tuple(key for key in (pair.primary, pair.reserve)
-                         if USER_SCENARIO.fullmatch(key) and key not in originals)
-            if keys:
-                settings = read_settings()
-                if set(keys).intersection(selection(settings)):
-                    raise ValueError("Сначала выберите другой сценарий и примените конфигурацию.")
-                references = set(SCHEDULER.scenario_task_references(keys, tasks))
-                references.update(other["name"] for key, other in tasks.items() if is_failover_task_id(key)
-                                  and any(references_scenario(other, scenario) for scenario in keys))
-                if references:
-                    names = "\n".join(f"• «{' '.join(name.splitlines())}»" for name in sorted(references, key=str.casefold))
-                    raise ValueError("Сценарии автопереключения используют другие задачи планировщика.\n" + names)
-                remove_scenarios(settings, keys)
-            role_copies = tuple(key if key in keys else "" for key in (pair.primary, pair.reserve))
-            return (*role_copies, encode_tasks(tasks))
+            return (*remove_group_copies(tasks, task, pair), encode_tasks(tasks))
 
         save_failover_group(remove, deleting=True)
         SCHEDULER.manual.discard(task_id)

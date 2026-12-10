@@ -1011,6 +1011,19 @@ def ensure_primary(settings):
         ensure(node, include_scenario=scenario is not None)
 
 
+def _validate_profile_model(model, proxy):
+    ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="validate-", dir=ROOT) as temp:
+        home = Path(temp)
+        _prepare(home, model, proxy)
+        _check_config(home)
+
+
+def validate_scenario_models(nodes):
+    for node in nodes:
+        _validate_profile_model(profile_model(node), node["proxy"])
+
+
 def apply_profile_updates(db, nodes, *, validate_scenario=False):
     """Validate edited profiles before saving, starting only routes in use."""
     from profile_requirements import required_profiles
@@ -1023,11 +1036,7 @@ def apply_profile_updates(db, nodes, *, validate_scenario=False):
         include_scenario = node is selected
         if not include_scenario and (validate_scenario or proxy["name"] not in required):
             model = profile_model(node) if validate_scenario else connection_model(node)
-            ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
-            with tempfile.TemporaryDirectory(prefix="validate-", dir=ROOT) as temp:
-                home = Path(temp)
-                _prepare(home, model, proxy)
-                _check_config(home)
+            _validate_profile_model(model, proxy)
         if proxy["name"] in required:
             ensure(node, include_scenario=include_scenario)
 

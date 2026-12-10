@@ -5,7 +5,7 @@ import json
 import sqlite3
 import threading
 import uuid
-from contextlib import contextmanager, closing
+from contextlib import ExitStack, contextmanager, closing
 from pathlib import Path
 
 ROOT = Path('/etc/mihomo')
@@ -13,9 +13,11 @@ LOCK = threading.RLock()
 VIEW = contextvars.ContextVar('configuration_draft', default=None)
 FILES = {'routing-settings.json', 'dns-settings.json', 'service-routes.json',
          'local-domain-dns.json', 'ru-blocked-local-add.txt', 'ru-blocked-local-remove.txt',
-         'ru-blocked-local-delete.txt', 'ru-blocked-source.txt', 'ru-blocked-filters.txt'}
+         'ru-blocked-local-delete.txt', 'ru-blocked-source.txt', 'ru-blocked-filters.txt', 'scheduler-tasks.json'}
 ACTION_NAMES = {'routing_save', 'dns_save', 'scenario_save', 'scenario_create', 'scenario_clone', 'scenario_delete',
-                'scenario_dns_save', 'scenario_dns_reset', 'scenario_failover_delete',
+                'scenario_dns_save', 'scenario_dns_reset', 'scenario_json_save',
+                'scenario_failover_save', 'scenario_failover_json_save', 'scenario_failover_delete',
+                'subscription_scenario_save', 'subscription_scenario_json_save',
                 'domain_dns', 'filter_save', 'clear_auto_domains',
                 'add', 'enable', 'disable', 'delete', 'route_apply', 'client_apply'}
 NEW_SCENARIO_SCOPES = {'service_save': 'owner_scenario', 'scenario_geodata_add': 'scenario', 'scenario_dns_save': 'scenario'}
@@ -194,8 +196,11 @@ def clean_providers(names, protected=()):
 def status():
     with LOCK:
         manifest = load()
-        return {'pending': bool(manifest['files'] or manifest.get('routes') or manifest.get('clients')), 'revision': manifest['revision'],
-                'sections': list(manifest['files']) + (['routes'] if manifest.get('routes') else []) + (['clients'] if manifest.get('clients') else [])}
+        sections = list(manifest['files'])
+        sections.extend(key for key in ('routes', 'clients') if manifest.get(key))
+        if manifest.get('scenario_changes'):
+            sections.append('provider-scenarios')
+        return {'pending': bool(sections), 'revision': manifest['revision'], 'sections': sections}
 
 
 def stage_scenario_creation(action, data):
@@ -236,7 +241,7 @@ def prepare_inactive_scenarios_commit(manifest, keys, *, deleting=False):
     from routing_panel import normalize_settings
 
     identifiers = {key: USER_SCENARIO.fullmatch(key) for key in keys}
-    if not identifiers or not all(identifiers.values()):
+    if not identifiers or not all(identifiers.values()) or set(identifiers).intersection(manifest.get('scenario_json_keys', ())):
         return False
     files = manifest['files']
     names = (SCENARIO_SETTINGS, SCENARIO_RULES) if SCENARIO_RULES in files else (SCENARIO_SETTINGS,)
@@ -368,13 +373,6 @@ def stage(raw, execute, *, scenario=False):
         created_scenario = None
         routing_scenario = None
         if manifest.get('applying_job'):raise ValueError('Дождитесь завершения применения конфигурации')
-        if action == 'scenario_failover_delete':
-            from quick_failover import delete_group
-
-            task_id = data.get('task_id', [''])[0]
-            if data.get('confirm_task_id') != [task_id]:
-                raise ValueError('Подтвердите удаление автопереключения.')
-            return {'ok': True, 'message': delete_group(task_id), **status()}
         if action == 'client_apply':
             import client_panel,router_routes,re
             router_routes.check_token(data.get('client_token',[''])[0])
@@ -447,6 +445,11 @@ def stage(raw, execute, *, scenario=False):
                         from quick_setup import confirmed_scenario
                         routing_scenario = confirmed_scenario()
                 names = provider_refs(state_path(ROOT/'rules/service-routes.json'))
+                if SCENARIO_SETTINGS not in manifest['files'] and SCENARIO_RULES not in manifest['files']:
+                    manifest.pop('scenario_json_keys', None)
+                elif action == 'scenario_json_save':
+                    manifest['scenario_json_keys'] = sorted(set(manifest.get('scenario_json_keys', ())) |
+                                                           {data['scenario'][0]})
                 key = created_scenario or data.get(SCENARIO_SCOPES.get(action), [''])[0]
                 deleting = action == 'scenario_delete'
                 if key:
@@ -483,11 +486,32 @@ def discard():
         return {'ok': True, **status()}
 
 
+def pending_scheduler(manifest, stack):
+    name = 'scheduler-tasks.json'
+    entry = manifest['files'].get(name)
+    if entry is None:
+        return None, ()
+    from scheduler import SCHEDULER, is_failover_task_id
+
+    before = SCHEDULER.read()
+    token = VIEW.set(manifest)
+    try:
+        after = SCHEDULER.read()
+    finally:
+        VIEW.reset(token)
+    changed = tuple(sorted(key for key in before.keys() | after.keys() if before.get(key) != after.get(key)))
+    if not all(is_failover_task_id(key) for key in changed):
+        raise ValueError('Черновик может изменять только задачи автопереключения.')
+    for key in changed:
+        stack.enter_context(SCHEDULER.pause_failover(key))
+    return (directory() / entry.get('file', name)).read_bytes(), changed
+
+
 def apply(report=lambda _: None, after_commit=None, job_id=None, revision=None, *, discard_on_failure=False, finalize=None):
     from durable_io import write
     import route_batch
     import router_routes as rr
-    with LOCK, rr.LOCK:
+    with LOCK, rr.LOCK, ExitStack() as stack:
         manifest = load()
         if revision is not None and int(revision) != manifest['revision']: raise ValueError('Черновик изменился. Повторите применение.')
         if not status()['pending']:
@@ -512,13 +536,30 @@ def apply(report=lambda _: None, after_commit=None, job_id=None, revision=None, 
             field = 'groups' if dns.get('version') == 3 else 'servers'
             normalized_dns = persistable(parse_settings(
                 {field: [json.dumps(dns[field])], 'fake_ip': ['1' if dns['fake_ip'] else '0']}))
+        scheduler_raw, changed_tasks = pending_scheduler(manifest, stack)
+        provider_db = None
+        if entries := manifest.get('scenario_changes', {}).get('provider'):
+            import proxy_manager
+            from vpn_clients import LOCK as clients_lock
+            from vpn_profile_runtime import validate_scenario_models
+            from vpn_provider_scenario import prepare_draft_apply
+
+            stack.enter_context(clients_lock)
+            candidate = proxy_manager.read()
+            if changed_nodes := prepare_draft_apply(candidate, entries):
+                validate_scenario_models(changed_nodes)
+                provider_db = candidate
         if job_id is not None:
             manifest['applying_job'] = job_id
             if discard_on_failure:
                 manifest['discard_on_failure'] = True
             write(directory()/'manifest.json',json.dumps(manifest,ensure_ascii=False).encode())
         report('Установка настроек из общего черновика')
-        for name,entry in manifest['files'].items(): write(ROOT/'rules'/name, (directory()/entry.get('file',name)).read_bytes())
+        for name, entry in manifest['files'].items():
+            if name != 'scheduler-tasks.json':
+                write(ROOT/'rules'/name, (directory()/entry.get('file', name)).read_bytes())
+        if provider_db is not None:
+            proxy_manager.put(proxy_manager.DB, provider_db)
         if normalized_dns is not None:write(ROOT/'rules/dns-settings.json',json.dumps(normalized_dns,ensure_ascii=False).encode())
         def prepare():
             import boot_config
@@ -532,9 +573,27 @@ def apply(report=lambda _: None, after_commit=None, job_id=None, revision=None, 
         data = {'route_token': [rr.TOKEN],
                 'baseline': [route_batch.fingerprint(current)],
                 'draft': [json.dumps(routes['rows'] if routes else current)]}
+        def finalize_all():
+            if scheduler_raw is not None:
+                from scheduler import FILE, SCHEDULER
+
+                with SCHEDULER.lock:
+                    write(FILE, scheduler_raw)
+            if finalize:
+                finalize()
+
         def committed(callback):
             def finish():
                 callback()
+                if changed_tasks:
+                    from scheduler import SCHEDULER
+
+                    with SCHEDULER.lock:
+                        tasks = SCHEDULER.read()
+                        for task_id in changed_tasks:
+                            if task_id not in tasks:
+                                SCHEDULER.manual.discard(task_id)
+                            SCHEDULER.finish_failover(task_id)
                 clean_providers(set(manifest.get('obsolete_providers',[])) | set(manifest.get('created_providers',[])))
                 # New edits made after the job completed must survive cleanup.
                 with LOCK:
@@ -542,5 +601,5 @@ def apply(report=lambda _: None, after_commit=None, job_id=None, revision=None, 
             if after_commit: after_commit(finish)
             else: finish()
         route_batch.apply(data, report, committed, job_id, prepare=prepare, force=True, client_plan=client_plan,
-                          finalize=finalize)
+                          finalize=finalize_all if scheduler_raw is not None or finalize else None)
         return 'Конфигурация применена: DNS, основной маршрут, домены, правила, IP-маршруты и клиенты.'

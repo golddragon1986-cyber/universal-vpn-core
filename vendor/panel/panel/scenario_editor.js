@@ -167,7 +167,7 @@
         if (message?.type === "scenario-editor-saved") {
             saved = true;
             if (message.status) window.configurationDraft.updateStatus(message.status);
-            if (["scenario_delete", "scenario_failover_save", "subscription_scenario_save"].includes(message.action)) dialog.close();
+            if (["scenario_delete", "scenario_failover_delete", "scenario_failover_save", "scenario_failover_json_save"].includes(message.action)) dialog.close();
         }
     });
     dialog.addEventListener("close", () => {

@@ -7,7 +7,7 @@ import json
 import logging
 from urllib.parse import urlsplit
 
-from profile_scenario_store import policies
+from profile_scenario_store import materialize_node, model_revision, policies
 from service_rule_conditions import MAX_LENGTH, expression as condition_expression, parse as parse_condition
 from vpn_profile_config import BITTORRENT_RULE, DNS_FAILURE, DNS_INHERIT, DNS_REJECT, POOL, profile_default_target
 
@@ -215,11 +215,17 @@ def route_rows(node, *, subscription_name="", applied=False):
     return rows
 
 
-def editor_state(node, *, subscription_name=""):
+def editor_state(node, *, subscription_name="", include_draft=False):
     from vpn_profile_runtime import geo_asset_details
 
     if not node or not node.get("provider_profile"):
         return None
+    if include_draft:
+        from scenario_side_draft import get
+
+        entry = get("provider", node["proxy"]["name"])
+        if entry is not None and _revision(node) == entry["baseline"]:
+            node = _with_edits(node, entry["edits"])
     source, edits = policies(node)
     provider = _baseline(node, source)
     settings = {**provider, **edits}
@@ -231,10 +237,69 @@ def editor_state(node, *, subscription_name=""):
     referenced = {settings["fallback"], *(row["target"] for row in settings["rules"])}
     labels.update((target, _unavailable_label(target)) for target in sorted(referenced - labels.keys()))
     targets = [dict(id=target, label=label) for target, label in labels.items()]
-    revision = sha256(json.dumps([provider, edits, list(source["proxies"])], sort_keys=True).encode()).hexdigest()
-    return {**settings, "targets": targets, "revision": revision, "custom": bool(edits),
+    return {**settings, "targets": targets, "revision": _revision(node), "custom": bool(edits),
             "geodata": geo_asset_details(effective_model(node)),
             "rules": [_editable_rule(row) for row in settings["rules"]]}
+
+
+def _revision(node):
+    _, edits = policies(node)
+    return sha256(json.dumps([model_revision(node), node.get("source_label"), edits],
+                             sort_keys=True).encode()).hexdigest()
+
+
+_DNS_FIELDS = {"id", "name", "mode", "addresses", "zones", "route", "enabled", "fake_ip"}
+
+
+def scenario_document(channel, state):
+    rules = []
+    for row in state["rules"]:
+        match = row["match"]
+        rule = {"target": row["target"], "enabled": row["enabled"]}
+        tree = row.get("conditions")
+        try:
+            structured = tree is not None and condition_expression(tree) == match
+        except ValueError:
+            structured = False
+        if structured:
+            rule["conditions"] = tree
+        else:
+            rule["match"] = match
+        rules.append(rule)
+    return {
+        "id": channel,
+        "revision": state["revision"],
+        "name": state["name"],
+        "fallback": state["fallback"],
+        "dns_groups": (state["dns_groups"] if "dns_groups" in state
+                       else _groups_from_dns_rows(state["dns"])),
+        "fake_ip": state.get("fake_ip", False),
+        "ipv6": state["ipv6"],
+        "rules": rules,
+        "references": {
+            "targets": [row["id"] for row in state["targets"]],
+            "geodata": [row["name"] for row in state["geodata"]],
+        },
+    }
+
+
+def _check_document(payload, channel, current):
+    document = scenario_document(channel, current)
+    if payload.keys() != document.keys():
+        raise ValueError("Проверьте поля JSON сценария подписки.")
+    if payload["id"] != channel or payload["references"] != document["references"]:
+        raise ValueError("ID сценария и справочные данные нельзя менять.")
+    if not isinstance(payload["rules"], list) or not isinstance(payload["dns_groups"], list):
+        raise ValueError("Проверьте правила и DNS-группы в JSON сценария подписки.")
+
+    for row in payload["rules"]:
+        if not isinstance(row, dict) or row.keys() not in (
+                {"match", "target", "enabled"}, {"conditions", "target", "enabled"}):
+            raise ValueError("Укажите условие правила в поле conditions или match.")
+        if "conditions" in row:
+            row["match"] = condition_expression(row["conditions"])
+    if any(not isinstance(group, dict) or group.keys() != _DNS_FIELDS for group in payload["dns_groups"]):
+        raise ValueError("Проверьте поля DNS-группы в JSON сценария подписки.")
 
 
 def _text(value, limit, *, empty=False):
@@ -352,42 +417,104 @@ def _validate(payload, current, source):
     return result
 
 
-def save(channel, raw):
-    import proxy_manager as manager
-    from vpn_clients import LOCK
-    from profile_scenario_store import materialize_node
-    from vpn_profile_runtime import apply_profile_updates
-
+def _read_payload(raw):
     try:
         payload = json.loads(raw)
     except ValueError as error:
         raise ValueError("Некорректные данные сценария подписки.") from error
     if not isinstance(payload, dict):
         raise ValueError("Некорректные данные сценария подписки.")
+    return payload
+
+
+def _profile_node(db, channel):
+    node = next((entry for entry in db["nodes"] if entry["proxy"]["name"] == channel), None)
+    if node is None or not node.get("provider_profile"):
+        raise ValueError("Профиль подписки не найден.")
+    return node
+
+
+def _with_edits(node, edits):
+    result = dict(node)
+    materialize_node(result)
+    if edits:
+        result["provider_scenario"] = edits
+    else:
+        result.pop("provider_scenario", None)
+    return result
+
+
+def _build_edits(node, payload, *, document=False):
+    current = editor_state(node)
+    if payload.get("revision") != current["revision"]:
+        raise ValueError("Профиль подписки изменился. Откройте редактор заново.")
+    if document:
+        _check_document(payload, node["proxy"]["name"], current)
+    if payload.get("reset") is True:
+        return {}
+    source, existing = policies(node)
+    baseline = _baseline(node, source)
+    edited = _validate(payload, current, source)
+    edits = {key: value for key, value in edited.items() if value != baseline[key]}
+    if "dns_groups" not in edited and "dns_groups" in existing:
+        edits["dns_groups"] = current["dns_groups"]
+    return edits
+
+
+def stage_save(channel, raw, *, document=False):
+    import proxy_manager as manager
+    from scenario_json_ui import parse_document
+    from scenario_side_draft import get, put
+    from vpn_clients import LOCK
+
+    payload = parse_document(raw) if document else _read_payload(raw)
+    with LOCK:
+        node = _profile_node(manager.read(), channel)
+        baseline = _revision(node)
+        entry = get("provider", channel)
+        if entry is not None and entry["baseline"] != baseline:
+            raise ValueError("Профиль подписки изменился после создания черновика.")
+        preview = node if entry is None else _with_edits(node, entry["edits"])
+        edits = _build_edits(preview, payload, document=document)
+        effective_model(_with_edits(node, edits))
+        value = None if edits == policies(node)[1] else {"baseline": baseline, "edits": edits}
+        put("provider", channel, value)
+    return "Изменения сценария подписки сохранены в черновике."
+
+
+def prepare_draft_apply(db, entries):
+    """Promote validated overrides on the current profiles in a working copy."""
+    updates = []
+    for channel, entry in entries.items():
+        node = _profile_node(db, channel)
+        if _revision(node) != entry["baseline"]:
+            raise ValueError("Профиль подписки изменился после создания черновика.")
+        if entry["edits"] != policies(node)[1]:
+            update = _with_edits(node, entry["edits"])
+            effective_model(update)
+            updates.append((node, update))
+    for node, update in updates:
+        node.clear()
+        node.update(update)
+    return [node for node, _ in updates]
+
+
+def save(channel, raw):
+    import proxy_manager as manager
+    from vpn_clients import LOCK
+    from vpn_profile_runtime import apply_profile_updates
+
+    payload = _read_payload(raw)
     with LOCK:
         old = manager.read()
         db = deepcopy(old)
-        node = next((entry for entry in db["nodes"] if entry["proxy"]["name"] == channel), None)
-        if node is not None:
-            materialize_node(node)
-        current = editor_state(node)
-        if current is None:
-            raise ValueError("Профиль подписки не найден.")
-        if payload.get("revision") != current["revision"]:
-            raise ValueError("Профиль подписки изменился. Откройте редактор заново.")
-        edits = {}
-        if payload.get("reset") is not True:
-            baseline = _baseline(node, node["provider_profile"])
-            edited = _validate(payload, current, node["provider_profile"])
-            edits = {key: value for key, value in edited.items() if value != baseline[key]}
-            if "dns_groups" not in edited and "dns_groups" in node.get("provider_scenario", {}):
-                edits["dns_groups"] = current["dns_groups"]
-        if edits == node.get("provider_scenario", {}):
+        node = _profile_node(db, channel)
+        edits = _build_edits(node, payload)
+        if edits == policies(node)[1]:
             return "Сценарий подписки уже сохранён."
-        if edits:
-            node["provider_scenario"] = edits
-        else:
-            node.pop("provider_scenario", None)
+        update = _with_edits(node, edits)
+        node.clear()
+        node.update(update)
         apply_profile_updates(db, (node,), validate_scenario=True)
         try:
             manager.put(manager.DB, db)

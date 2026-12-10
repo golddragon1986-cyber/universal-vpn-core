@@ -335,10 +335,11 @@ class Scheduler:
         self.failover_pauses = {}
 
     def _load(self):
+        from configuration_draft import state_path
         from quick_failover import migrate_legacy_task
 
         try:
-            data = json.loads(FILE.read_bytes())
+            data = json.loads(state_path(FILE).read_bytes())
         except FileNotFoundError:
             data = {}
         if not isinstance(data, dict):

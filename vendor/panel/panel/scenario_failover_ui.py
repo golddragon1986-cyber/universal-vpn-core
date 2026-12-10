@@ -5,17 +5,36 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 from connection_template import MAX_TIMEOUT_SECONDS
-from quick_failover import FAILOVER_DEFAULTS, FAILOVER_NAME_LIMIT, group_options
+from quick_failover import FAILOVER_NAME_LIMIT, group_task, new_group_document, task_options
 from ui_i18n import asset, text
 
 
 def render_editor(settings, items, pairs, task_id=None):
     from routing_panel import available_main_routes, global_info, main_route_choices
+    from scenario_json_ui import render_tabs
     from scenario_panel import field, list_keys, owned_scenarios, scenario_name, selection
 
-    values = group_options(task_id) if task_id else {"enabled": True, **FAILOVER_DEFAULTS}
-    if values is None:
+    task = group_task(task_id) if task_id else None
+    if task_id and not task:
         return f'<p role="alert">{text("Автопереключение не найдено.")}</p>'
+
+    document = {"task_id": task_id, **task} if task else new_group_document()
+    values = task_options(task) if task else document
+    title = text("Редактирование автопереключения" if task_id else "Новое автопереключение")
+    task_link = ""
+    if task_id:
+        url = escape("/?" + urlencode({"tab": "scheduler", "edit": task_id}), quote=True)
+        task_link = f'<a class="action-button" href="{url}" target="_blank" rel="noopener">{text("Редактировать в Планировщике")}</a>'
+    toolbar = f'<div class="scenario-toolbar"><h2>{title}</h2>{task_link}</div>'
+
+    def render(fields):
+        return '<section class="panel">' + toolbar + render_tabs(
+            "scenario-failover", fields, document, action="scenario_failover_json_save",
+            inputs={"task_id": task_id or ""},
+        ) + '</section>'
+
+    if values is None:
+        return render(f'<p class="hint">{text("Измените настройки автопереключения во вкладке JSON.")}</p>')
 
     try:
         vpn_routes = [route for route in available_main_routes(global_info())
@@ -57,22 +76,16 @@ def render_editor(settings, items, pairs, task_id=None):
         value = escape(str(values.get(name, "")), quote=True)
         return f'<label>{text(label)}<input name="{name}" type="{kind}" value="{value}" required{attributes}></label>'
 
-    title = text("Редактирование автопереключения" if task_id else "Новое автопереключение")
     checked = " checked" if values["enabled"] else ""
     revision = field("revision", values["revision"]) if task_id and "revision" in values else ""
-    task_link = ""
-    if task_id:
-        url = escape("/?" + urlencode({"tab": "scheduler", "edit": task_id}), quote=True)
-        task_link = f'<a class="action-button" href="{url}" target="_blank" rel="noopener">{text("Редактировать в Планировщике")}</a>'
     hint = ""
     if not values.get("owned"):
         hint = '<p class="hint">' + escape(text(
             "Чтобы запустить автопереключение, выберите на главной один из сценариев группы и примените конфигурацию.")) + '</p>'
     script = asset(Path(__file__).with_name("scenario_failover_editor.js"))
-    return (
-        '<form id="scenario-failover-form" class="panel" method="post" action="/api/actions/queue">'
+    fields = (
+        '<form id="scenario-failover-form" method="post" action="/api/configuration/stage">'
         + field("action", "scenario_failover_save") + (field("task_id", task_id) if task_id else "") + revision
-        + f'<div class="scenario-toolbar"><h2>{title}</h2>{task_link}</div>'
         + '<fieldset class="scenario-failover-fields">'
         + '<div class="scenario-failover-settings">'
         + input_field("name", "Название автопереключения", attributes=f' maxlength="{FAILOVER_NAME_LIMIT}"')
@@ -96,3 +109,4 @@ def render_editor(settings, items, pairs, task_id=None):
         + f'<button type="button" data-scenario-dismiss>{text("Отмена")}</button>'
         + f'<button type="submit">{text("Сохранить")}</button></div></form><script>{script}</script>'
     )
+    return render(fields)

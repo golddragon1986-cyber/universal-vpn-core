@@ -39,7 +39,7 @@ class PanelDraftResponseTests(unittest.TestCase):
                         "channel": "provider", "state": state, "applied": active == profile_route,
                         "active_name": None, "leaving": selected == ordinary_route,
                     })
-                    editor_state.assert_called_once_with(node, subscription_name="Example")
+                    editor_state.assert_called_once_with(node, subscription_name="Example", include_draft=True)
                 else:
                     self.assertIsNone(context)
                     editor_state.assert_not_called()

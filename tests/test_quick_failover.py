@@ -47,6 +47,11 @@ class QuickFailoverTests(unittest.TestCase):
             service_path = rules / configuration_draft.SCENARIO_RULES
             service_path.write_text(json.dumps(services), encoding="utf-8")
             instance = scheduler.Scheduler()
+
+            def write(path, raw):
+                if not configuration_draft.capture_write(path, raw):
+                    path.write_bytes(raw)
+
             with patch.object(configuration_draft, "ROOT", root), \
                     patch.object(routing_panel, "BASE", rules), \
                     patch.object(routing_panel, "SETTINGS", settings_path), \
@@ -57,8 +62,31 @@ class QuickFailoverTests(unittest.TestCase):
                     patch.object(scheduler, "FILE", rules / "scheduler-tasks.json"), \
                     patch.object(scheduler, "SCHEDULER", instance), \
                     patch.object(scheduler, "write", Path.write_bytes), \
-                    patch("durable_io.write", Path.write_bytes):
+                    patch("durable_io.write", write):
                 yield instance, rules
+
+    def test_apply_publishes_the_draft_scheduler_after_runtime_validation(self):
+        from manage_ru_blocked import execute_queued_action
+
+        with self.stored_panel() as (instance, _):
+            data = {**OPTIONS, "enabled": "1", "name": "New failover", "action": "scenario_failover_save"}
+            staged = configuration_draft.stage(urlencode(data), execute_queued_action)
+            self.assertTrue(staged["pending"])
+            self.assertEqual(instance.read(), {})
+            with configuration_draft.preview():
+                key, = instance.read()
+
+            def apply_routes(data, report, committed, job_id, *, finalize, **kwargs):
+                self.assertEqual(instance.read(), {})
+                self.assertIn(key, instance.failover_pauses)
+                finalize()
+                self.assertEqual(instance.read()[key]["name"], "New failover")
+                committed(lambda: None)
+
+            with patch("route_batch.snapshot", return_value=[]), patch("route_batch.apply", side_effect=apply_routes):
+                configuration_draft.apply(revision=staged["revision"])
+            self.assertFalse(instance.failover_pauses)
+            self.assertFalse(configuration_draft.status()["pending"])
 
     def run_task(self, scenario, results=(), change_ok=True):
         hits = []
@@ -281,6 +309,8 @@ class QuickFailoverTests(unittest.TestCase):
             self.assertFalse(configuration_draft.status()["pending"])
 
     def test_delete_group_removes_its_copies_rules_and_job_but_keeps_other_draft_edits(self):
+        from manage_ru_blocked import execute_queued_action
+
         source = {"id": "source-rule", "name": "Office", "quick_scenario": "blocked",
                   "target": "DIRECT", "domains": ["example.test"], "scenario_custom": True}
         with self.stored_panel(SETTINGS, [source]) as (fixture, _):
@@ -291,7 +321,7 @@ class QuickFailoverTests(unittest.TestCase):
             raw = urlencode({"action": "scenario_failover_delete", "task_id": pair.task_id})
 
             with self.assertRaisesRegex(ValueError, "Подтвердите удаление"):
-                configuration_draft.stage(raw, None)
+                configuration_draft.stage(raw, execute_queued_action)
             with self.assertRaisesRegex(ValueError, "группу целиком"):
                 scenario_panel.delete_scenario(pair.primary, routing_panel.read_settings())
             raw += "&" + urlencode({"confirm_task_id": pair.task_id})
@@ -301,26 +331,114 @@ class QuickFailoverTests(unittest.TestCase):
                 "steps": [{"template": "scenario", "id": "switch", "inputs": {"scenario": pair.primary}}],
             }})
             with self.assertRaisesRegex(ValueError, "Other task"):
-                configuration_draft.stage(raw, None)
+                configuration_draft.stage(raw, execute_queued_action)
             self.assertIn(pair.task_id, fixture.read())
             fixture.change({"action": "delete", "id": other_task, "revision": 1})
 
             fixture.manual.add(pair.task_id)
             fixture.latest[pair.task_id] = {}
-            result = configuration_draft.stage(raw, None)
-            self.assertEqual(result["message"], "Автопереключение удалено.")
+            before = fixture.read()
+            result = configuration_draft.stage(raw, execute_queued_action)
+            self.assertEqual(result["message"], "Удаление автопереключения сохранено в черновик.")
             self.assertTrue(result["pending"])
-            self.assertNotIn(pair.task_id, fixture.manual)
-            self.assertNotIn(pair.task_id, fixture.latest)
-            self.assertEqual(fixture.read(), {})
+            self.assertIn(pair.task_id, fixture.manual)
+            self.assertIn(pair.task_id, fixture.latest)
+            self.assertEqual(fixture.read(), before)
             saved = routing_panel.read_settings()
             self.assertEqual((saved["main_proxy"], saved["quick_scenario"]), (PRIMARY, "blocked"))
-            self.assertNotIn("scenario_profiles", saved)
-            self.assertEqual(service_routes_panel.read_services(normalize=False), [source])
+            self.assertIn(pair.primary, saved["scenario_profiles"])
             with configuration_draft.preview():
+                self.assertEqual(fixture.read(), {})
                 staged = routing_panel.read_settings()
                 self.assertEqual(staged["main_proxy"], RESERVE)
                 self.assertNotIn("scenario_profiles", staged)
+                self.assertEqual(service_routes_panel.read_services(normalize=False), [source])
+
+    def test_group_json_stages_full_task_and_keeps_advanced_steps_when_editing_fields(self):
+        from manage_ru_blocked import execute_queued_action
+
+        with self.stored_panel() as (fixture, _):
+            quick_failover.save_group("", {**OPTIONS, "name": "Office"})
+            pair, = quick_failover.configured_scenario_pairs()
+            before = fixture.read()[pair.task_id]
+            document = {"task_id": pair.task_id, **json.loads(json.dumps(before))}
+            document.update(name="Office backup", enabled=False)
+            check = next(step for step in document["steps"] if step["id"] == "local-control")
+            check["inputs"]["max_parallel"] += 1
+            body = urlencode({"action": "scenario_failover_json_save", "task_id": pair.task_id,
+                              "scenario_json": json.dumps(document)})
+            result = configuration_draft.stage(body, execute_queued_action)
+            self.assertTrue(result["pending"])
+            self.assertEqual(fixture.read()[pair.task_id], before)
+            with self.assertRaisesRegex(ValueError, "уже изменена"):
+                configuration_draft.stage(body, execute_queued_action)
+            with configuration_draft.preview():
+                preview = fixture.read()[pair.task_id]
+                self.assertFalse(preview["enabled"])
+                self.assertEqual(preview["name"], "Office backup")
+                self.assertEqual(preview["steps"], document["steps"])
+                values = quick_failover.group_options(pair.task_id)
+
+            fields = urlencode({**values, "name": "Office test", "enabled": "0", "interval": 240,
+                                "action": "scenario_failover_save", "task_id": pair.task_id})
+            configuration_draft.stage(fields, execute_queued_action)
+            with configuration_draft.preview():
+                preview = fixture.read()[pair.task_id]
+                self.assertEqual(preview["name"], "Office test")
+                self.assertEqual(preview["interval"], 240)
+                self.assertEqual(preview["steps"], document["steps"])
+            configuration_draft.discard()
+            self.assertEqual(fixture.read()[pair.task_id], before)
+
+    def test_group_json_creation_can_be_removed_before_apply(self):
+        from manage_ru_blocked import execute_queued_action
+
+        with self.stored_panel() as (fixture, _):
+            fixture._write({})
+            document = {**quick_failover.new_group_document(), **OPTIONS, "name": "Draft copy"}
+            body = urlencode({"action": "scenario_failover_json_save", "scenario_json": json.dumps(document)})
+            configuration_draft.stage(body, execute_queued_action)
+            self.assertEqual(fixture.read(), {})
+            self.assertNotIn("scenario_profiles", routing_panel.read_settings())
+            with configuration_draft.preview():
+                pair, = quick_failover.configured_scenario_pairs()
+                self.assertEqual(set(routing_panel.read_settings()["scenario_profiles"]), {pair.primary, pair.reserve})
+            delete = urlencode({"action": "scenario_failover_delete", "task_id": pair.task_id,
+                                "confirm_task_id": pair.task_id})
+            configuration_draft.stage(delete, execute_queued_action)
+            with configuration_draft.preview():
+                self.assertEqual(quick_failover.configured_scenario_pairs(), ())
+                self.assertNotIn("scenario_profiles", routing_panel.read_settings())
+
+    def test_group_json_keeps_legacy_group_members_and_stages_owned_copies(self):
+        from manage_ru_blocked import execute_queued_action
+
+        with self.stored_panel() as (fixture, _):
+            task_id = scheduler.QUICK_SETUP_FAILOVER_TASK_ID
+            task = quick_failover.build_task(SETTINGS, ROUTES, OPTIONS)
+            fixture._write({task_id: task})
+            document = {"task_id": task_id, "revision": 0, **task}
+
+            def save_document():
+                body = urlencode({"action": "scenario_failover_json_save", "task_id": task_id,
+                                  "scenario_json": json.dumps(document)})
+                return configuration_draft.stage(body, execute_queued_action)
+
+            document["owner_scenario"] = "all"
+            with self.assertRaisesRegex(ValueError, "Идентификаторы сценариев"):
+                save_document()
+            self.assertFalse(configuration_draft.status()["pending"])
+            document["owner_scenario"] = task["owner_scenario"]
+            save_document()
+            self.assertFalse(quick_failover.scenario_pair(fixture.read()[task_id]).owned)
+            with configuration_draft.preview():
+                staged = fixture.read()[task_id]
+                pair = quick_failover.scenario_pair(staged)
+                self.assertTrue(pair.owned)
+                self.assertEqual(staged["failover_sources"], {"primary": "blocked", "reserve": "whitelist"})
+                self.assertEqual(staged["owner_scenario"], pair.primary)
+                current = routing_panel.read_settings()
+                self.assertEqual(set(current["scenario_profiles"]), {pair.primary, pair.reserve})
 
     def test_delete_group_refuses_active_copy_and_preserves_legacy_originals(self):
         group_id = scheduler.QUICK_SETUP_FAILOVER_TASK_ID
@@ -418,7 +536,7 @@ class QuickFailoverTests(unittest.TestCase):
         self.assertIn('class="action-button" href="/?tab=scenarios&amp;edit=new"', footer)
         self.assertIn('class="action-button" href="/?tab=scenarios&amp;edit=failover-new"', footer)
         grouped = page.split(f'id="scenario-pair-{key}"', 1)[1].split('</tbody>', 1)[0]
-        self.assertIn("создать копии сценариев", grouped)
+        self.assertIn(text("Откройте редактирование и сохраните группу, чтобы создать копии сценариев."), grouped)
         self.assertNotIn('edit=blocked', grouped)
         self.assertNotIn('edit=whitelist', grouped)
         self.assertEqual(page.count('edit=blocked'), 1)

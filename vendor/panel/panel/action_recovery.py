@@ -123,12 +123,20 @@ class Recovery:
             self.discard(self.pending)
 
     def abort(self,job_id):
+        provider_path = self.path("rules/managed-proxies.json")
+        provider_before = provider_path.read_bytes() if provider_path.is_file() else None
         recovered=self.recover()
         if recovered is not None:
+            from routing_panel import read_settings, set_global_proxy
+            settings = read_settings()
+            provider_after = provider_path.read_bytes() if provider_path.is_file() else None
+            if provider_before != provider_after:
+                from vpn_profile_runtime import ensure_primary
+
+                ensure_primary(settings)
             from urllib.request import Request,urlopen
             request=Request("http://127.0.0.1:9090/configs?force=true",
                 data=json.dumps({"path":str(self.root/"default_config_candidate.yaml")}).encode(),
                 headers={"Content-Type":"application/json"},method="PUT")
             with urlopen(request,timeout=20):pass
-            from routing_panel import read_settings,set_global_proxy
-            set_global_proxy(read_settings()["main_proxy"])
+            set_global_proxy(settings["main_proxy"])

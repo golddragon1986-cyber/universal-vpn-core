@@ -9,6 +9,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vendor/panel/panel"))
 
 import proxy_manager
+from configuration_draft import VIEW
 from service_rule_conditions import expression, parse
 import vpn_profile_runtime as runtime
 import vpn_provider_scenario as scenario
@@ -28,6 +29,66 @@ def profile():
 
 
 class ProviderScenarioTests(unittest.TestCase):
+    def test_json_and_form_share_a_draft_until_the_batch_is_promoted(self):
+        node = profile()
+        db = {"nodes": [node]}
+        channel = node["proxy"]["name"]
+        draft = {"files": {}, "writing": True}
+        token = VIEW.set(draft)
+        try:
+            with patch.object(proxy_manager, "read", return_value=db), \
+                    patch.object(proxy_manager, "put") as put, patch.object(runtime, "ensure") as ensure:
+                document = scenario.scenario_document(channel, scenario.editor_state(node))
+                scenario.stage_save(channel, json.dumps(document), document=True)
+                self.assertNotIn("scenario_changes", draft)
+
+                document["name"] = "Staged name"
+                document["fake_ip"] = True
+                document["rules"][0]["conditions"]["children"][0]["value"] = "8443"
+                scenario.stage_save(channel, json.dumps(document), document=True)
+                self.assertEqual(scenario.editor_state(node)["name"], "Example")
+                preview = scenario.editor_state(node, include_draft=True)
+                self.assertEqual(preview["name"], "Staged name")
+                self.assertTrue(preview["fake_ip"])
+                self.assertIn("DST-PORT,8443", preview["rules"][0]["match"])
+
+                scenario.stage_save(channel, json.dumps({**preview, "name": "Form name"}))
+                working = deepcopy(db)
+                changed = scenario.prepare_draft_apply(working, draft["scenario_changes"]["provider"])
+                self.assertEqual(changed, working["nodes"])
+                self.assertEqual(scenario.editor_state(changed[0])["name"], "Form name")
+                self.assertTrue(scenario.editor_state(changed[0])["fake_ip"])
+                self.assertEqual(scenario.editor_state(node)["name"], "Example")
+                put.assert_not_called()
+                ensure.assert_not_called()
+        finally:
+            VIEW.reset(token)
+
+    def test_json_rejects_unowned_fields_and_draft_rejects_refreshed_profile(self):
+        node = profile()
+        db = {"nodes": [node]}
+        channel = node["proxy"]["name"]
+        draft = {"files": {}, "writing": True}
+        token = VIEW.set(draft)
+        try:
+            with patch.object(proxy_manager, "read", return_value=db):
+                document = scenario.scenario_document(channel, scenario.editor_state(node))
+                for override in ({"id": "other-profile"}, {"proxies": {}}, {"references": {}},
+                                 {"dns_groups": [{**document["dns_groups"][0], "password": "no"}]}):
+                    with self.subTest(override=override), self.assertRaises(ValueError):
+                        scenario.stage_save(channel, json.dumps({**document, **override}), document=True)
+                self.assertNotIn("scenario_changes", draft)
+
+                scenario.stage_save(channel, json.dumps({**document, "name": "Staged"}), document=True)
+                node["provider_profile"]["proxies"]["edge"]["server"] = "refreshed.test"
+                with self.assertRaisesRegex(ValueError, "после создания черновика"):
+                    scenario.prepare_draft_apply(db, draft["scenario_changes"]["provider"])
+                with self.assertRaisesRegex(ValueError, "после создания черновика"):
+                    scenario.stage_save(channel, json.dumps(document), document=True)
+                self.assertNotIn("provider_scenario", node)
+        finally:
+            VIEW.reset(token)
+
     def test_container_routes_preserve_profile_conditions_and_map_runtime_targets(self):
         node = profile()
         node["provider_profile"]["rules"].insert(2, "DOMAIN,example.test,PROFILE-OUT-2")
