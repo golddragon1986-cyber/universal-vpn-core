@@ -66,10 +66,11 @@ def canonical(node):
     if out.get('type')!='vless':raise ValueError('Для этого существующего клиента требуется исходная конфигурация Mihomo')
     p={'name':node['proxy']['name'],'type':'vless','server':out['server'],'port':out['server_port'],'uuid':out['uuid'],'udp':True}
     if out.get('flow'):p['flow']=out['flow']
-    tls=out.get('tls',{});allowed(tls,{'enabled','server_name','insecure','utls','reality'})
+    tls=out.get('tls',{});allowed(tls,{'enabled','server_name','insecure','utls','reality','alpn'})
     if tls.get('enabled'):
         p['tls']=True;p['servername']=tls.get('server_name','')
         if tls.get('insecure'):p['skip-cert-verify']=True
+        if 'alpn' in tls:p['alpn']=copy.deepcopy(tls['alpn'])
         u=tls.get('utls',{});allowed(u,{'enabled','fingerprint'})
         if u.get('enabled'):p['client-fingerprint']=u.get('fingerprint','chrome')
         r=tls.get('reality',{});allowed(r,{'enabled','public_key','short_id','enable_mlkem'})
@@ -100,6 +101,24 @@ def xray_reality_fingerprint(p):
         return 'firefox'
     return fingerprint
 
+
+def httpupgrade_options(ws):
+    allowed(ws, {'path', 'headers'})
+    headers = ws.get('headers', {})
+    if not isinstance(headers, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in headers.items()):
+        raise ValueError('Неверные заголовки HTTPUpgrade')
+    options = {'path': ws['path']} if 'path' in ws else {}
+    hosts = [value for key, value in headers.items() if key.lower() == 'host']
+    if len(hosts) > 1:
+        raise ValueError('Для HTTPUpgrade нужен один заголовок Host')
+    if hosts:
+        options['host'] = hosts[0]
+    additional_headers = {key: value for key, value in headers.items() if key.lower() != 'host'}
+    if additional_headers:
+        options['headers'] = additional_headers
+    return options
+
+
 def convert(p,engine):
     if 'xray_outbound' in p:
         if engine != 'xray':
@@ -119,14 +138,38 @@ def convert(p,engine):
         p.pop('encryption')
     if typ not in ('vless','vmess','trojan','ss','socks5','http','hysteria2','anytls'):
         raise ValueError('Перенос протокола '+typ+' в '+NAMES[engine]+' пока не поддерживается')
-    allowed(p,{'name','type','server','port','uuid','flow','udp','tls','servername','sni','client-fingerprint','skip-cert-verify','reality-opts','network','ws-opts','grpc-opts','http-opts','xhttp-opts','xray-raw','xray-finalmask','password','username','cipher','alterId','encryption'})
+    extra_keys = {'obfs', 'obfs-password'} if engine == 'sing-box' and typ == 'hysteria2' else set()
+    allowed(p, {'name','type','server','port','uuid','flow','udp','tls','servername','sni','alpn',
+                'client-fingerprint','skip-cert-verify','reality-opts','network','ws-opts','grpc-opts',
+                'http-opts','xhttp-opts','xray-raw','xray-finalmask','password','username','cipher',
+                'alterId','encryption'} | extra_keys)
     net=p.get('network','tcp')
+    ws = {}
+    if net in ('ws', 'httpupgrade'):
+        ws = p.get('ws-opts', {})
+        if not isinstance(ws, dict):
+            raise ValueError('Неверные параметры WebSocket')
+        ws = copy.deepcopy(ws)
+        use_upgrade = ws.pop('v2ray-http-upgrade', False)
+        fast_open = ws.pop('v2ray-http-upgrade-fast-open', False)
+        if not isinstance(use_upgrade, bool) or not isinstance(fast_open, bool):
+            raise ValueError('Неверный переключатель HTTPUpgrade')
+        if fast_open:
+            raise ValueError('Этот режим HTTPUpgrade Fast Open требует Mihomo')
+        if use_upgrade:
+            net = 'httpupgrade'
     supported={'sing-box':('tcp','ws','grpc','http','httpupgrade','quic'),'xray':('tcp','ws','grpc','xhttp','mkcp','httpupgrade')}
     if net not in supported.get(engine,()):raise ValueError('Транспорт '+net+' нельзя перенести в выбранный клиент')
     if engine!='xray' and (p.get('xray-raw') or p.get('xray-finalmask')):
         raise ValueError('Raw-камуфляж и FinalMask поддерживаются только Xray')
     reality=p.get('reality-opts',{})
     allowed(reality,{'public-key','short-id','support-x25519mlkem768','spider-x'})
+    tls_enabled = p.get('tls') or typ in ('trojan', 'hysteria2', 'anytls')
+    alpn = p.get('alpn', [])
+    if not isinstance(alpn, list) or not all(isinstance(value, str) and value for value in alpn):
+        raise ValueError('ALPN должен быть списком протоколов')
+    if alpn and (not tls_enabled or (engine == 'xray' and reality)):
+        raise ValueError('Выбранный режим безопасности не поддерживает перенос ALPN')
     if engine=='sing-box':
         if reality.get('spider-x'):
             raise ValueError('SpiderX не поддерживается адаптером sing-box; очистите поле или выберите Mihomo/Xray')
@@ -137,17 +180,26 @@ def convert(p,engine):
         if typ=='vmess':
             out['security']=p.get('cipher','auto');out['alter_id']=p.get('alterId',0)
         if typ=='socks5':out['version']='5'
-        if p.get('tls') or typ in ('trojan','hysteria2','anytls'):
+        if p.keys() & extra_keys:
+            password = p.get('obfs-password')
+            if p.get('obfs') != 'salamander' or not isinstance(password, str) or not password:
+                raise ValueError('Для переноса Hysteria 2 нужен полный профиль Salamander')
+            out['obfs'] = {'type': 'salamander', 'password': password}
+        if tls_enabled:
             tls={'enabled':True,'server_name':p.get('servername',p.get('sni',p['server']))}
             if p.get('skip-cert-verify'):tls['insecure']=True
             if p.get('client-fingerprint'):tls['utls']={'enabled':True,'fingerprint':p['client-fingerprint']}
+            if alpn:tls['alpn']=list(alpn)
             if reality:
                 tls['reality']={'enabled':True,'public_key':reality['public-key'],'short_id':reality.get('short-id','')}
                 if reality.get('support-x25519mlkem768'):tls['reality']['enable_mlkem']=True
             out['tls']=tls
         if net=='ws':
-            w=p.get('ws-opts',{});allowed(w,{'path','headers'})
-            out['transport']={'type':'ws',**w}
+            allowed(ws, {'path', 'headers', 'max-early-data', 'early-data-header-name'})
+            for source, field in (('max-early-data', 'max_early_data'), ('early-data-header-name', 'early_data_header_name')):
+                if source in ws:
+                    ws[field] = ws.pop(source)
+            out['transport']={'type':'ws',**ws}
         if net=='grpc':
             g=p.get('grpc-opts',{});allowed(g,{'grpc-service-name'})
             out['transport']={'type':'grpc','service_name':g.get('grpc-service-name','')}
@@ -156,8 +208,10 @@ def convert(p,engine):
             host=h.get('headers',{}).get('Host',[])
             out['transport']={'type':'http','path':(h.get('path') or ['/'])[0]}
             if host:out['transport']['host']=host
-        if net in ('httpupgrade','quic'):
-            out['transport']={'type':net}
+        if net == 'httpupgrade':
+            out['transport']={'type': net, **httpupgrade_options(ws)}
+        if net == 'quic':
+            out['transport']={'type': net}
         return out
     if engine!='xray':raise ValueError('Неизвестный клиент')
     if typ in ('hysteria2','anytls'):raise ValueError('Этот протокол не поддерживается адаптером Xray')
@@ -177,16 +231,18 @@ def convert(p,engine):
         if typ in ('socks5','http') and p.get('username'):server['users']=[{'user':p['username'],'pass':p.get('password','')}]
         out['settings']={'servers':[server]}
     stream={'network':{'tcp':'raw','mkcp':'kcp'}.get(net,net),'security':'none'}
-    if p.get('tls') or typ=='trojan':
+    if tls_enabled:
         stream['security']='reality' if reality else 'tls'
         opts={'serverName':p.get('servername',p.get('sni',p['server'])),'fingerprint':xray_reality_fingerprint(p)}
         if reality:
             opts.update(password=reality['public-key'],shortId=reality.get('short-id',''))
             if reality.get('spider-x'):opts['spiderX']=reality['spider-x']
-        elif p.get('skip-cert-verify'):opts['allowInsecure']=True
+        else:
+            if p.get('skip-cert-verify'):opts['allowInsecure']=True
+            if alpn:opts['alpn']=list(alpn)
         stream['realitySettings' if reality else 'tlsSettings']=opts
     if net=='ws':
-        w=p.get('ws-opts',{});allowed(w,{'path','headers'});stream['wsSettings']=copy.deepcopy(w)
+        allowed(ws, {'path', 'headers'});stream['wsSettings']=ws
     if net=='grpc':
         g=p.get('grpc-opts',{});allowed(g,{'grpc-service-name'});stream['grpcSettings']={'serviceName':g.get('grpc-service-name','')}
     if net=='tcp' and p.get('xray-raw'):
@@ -196,9 +252,11 @@ def convert(p,engine):
         if raw.get('host'):request['headers']={'Host':[raw['host']]}
         stream['rawSettings']={'header':{'type':'http','request':request}}
     if net=='xhttp':
-        x=p.get('xhttp-opts',{});allowed(x,{'path','host'})
+        x=p.get('xhttp-opts',{});allowed(x,{'path','host','mode'})
+        if x.get('mode', 'auto') not in ('auto', 'packet-up', 'stream-up', 'stream-one'):
+            raise ValueError('Режим XHTTP не поддерживается')
         stream['xhttpSettings']=copy.deepcopy(x)
-    if net=='httpupgrade':stream['httpupgradeSettings']={}
+    if net=='httpupgrade':stream['httpupgradeSettings']=httpupgrade_options(ws)
     if net=='mkcp':stream['kcpSettings']={}
     if p.get('xray-finalmask'):stream['finalmask']=copy.deepcopy(p['xray-finalmask'])
     out['streamSettings']=stream

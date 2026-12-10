@@ -12,7 +12,8 @@ TYPES=('vless','vmess','ss','ssr','trojan','socks5','http','hysteria','hysteria2
 
 
 def decode(value):
-    return base64.urlsafe_b64decode(value+'='*(-len(value)%4)).decode()
+    value = ''.join(value.split())
+    return base64.b64decode(value + '=' * (-len(value) % 4), altchars=b'-_', validate=True).decode()
 
 
 def unique(node, used):
@@ -69,67 +70,335 @@ def wireguard(text, name):
     return node
 
 
-def parse(text, kind='auto', name='VPN', *, max_nodes=100):
-    text=text.strip()
-    if kind=='openvpn':return [openvpn(text,name)]
-    if kind in ('wireguard','awg') or text.startswith('[Interface]'):
-        return [wireguard(text,name)]
-    if text.startswith(('{','[')):
-        data=json.loads(text)
-        if isinstance(data,dict):data=data.get('proxies',[data])
-        if not isinstance(data,list) or not data or not all(isinstance(x,dict) for x in data):
+def options_of(uri):
+    return {key: ','.join(values) if key == 'alpn' else values[0]
+            for key, values in urllib.parse.parse_qs(uri.query, max_num_fields=100).items()}
+
+
+def require_options(options, supported):
+    if options.keys() - supported:
+        raise ValueError('Дополнительные параметры URI задайте через JSON')
+
+
+def comma_list(value):
+    items = value if isinstance(value, list) else value.split(',')
+    if not all(isinstance(item, str) for item in items):
+        raise ValueError('Ожидается список строк')
+    return [item.strip() for item in items if item.strip()]
+
+
+def node_from_uri(uri, typ, default_port=None):
+    port = uri.port if uri.port is not None else default_port
+    if not uri.hostname or not port:
+        raise ValueError('В URI нужны сервер и допустимый порт')
+    return {'name': urllib.parse.unquote(uri.fragment) or typ, 'type': typ,
+            'server': uri.hostname, 'port': port, 'udp': True}
+
+
+TLS_OPTIONS = {'sni', 'insecure', 'allowInsecure', 'alpn', 'fp'}
+TRANSPORT_OPTIONS = {'type', 'path', 'host', 'headerType', 'serviceName', 'authority', 'mode',
+                     'extra', 'x_padding_bytes', 'ed', 'eh', 'seed', 'mtu', 'tti'}
+
+
+def uri_boolean(value):
+    flag = str(value).lower()
+    if flag not in ('0', 'false', '1', 'true'):
+        raise ValueError('Неверное значение переключателя URI')
+    return flag in ('1', 'true')
+
+
+def apply_tls_options(node, options, *, sni_key='servername'):
+    if options.get('sni'):
+        node[sni_key] = options['sni']
+    if options.get('alpn'):
+        node['alpn'] = comma_list(options['alpn'])
+    if options.get('fp'):
+        node['client-fingerprint'] = options['fp']
+    for key in ('insecure', 'allowInsecure', 'allow_insecure'):
+        if key in options:
+            node['skip-cert-verify'] = uri_boolean(options[key])
+
+
+def xhttp_options(path, host, options):
+    mode = options.get('mode', 'auto')
+    if mode not in ('auto', 'packet-up', 'stream-up', 'stream-one'):
+        raise ValueError('Режим XHTTP не поддерживается')
+    xhttp = {'path': path or '/', 'mode': mode}
+    if host:
+        xhttp['host'] = host
+    if options.get('x_padding_bytes'):
+        xhttp['x-padding-bytes'] = options['x_padding_bytes']
+    if not options.get('extra'):
+        return xhttp
+    extra = json.loads(options['extra'])
+    strings = {'xPaddingBytes': 'x-padding-bytes', 'xPaddingKey': 'x-padding-key',
+               'xPaddingHeader': 'x-padding-header', 'xPaddingPlacement': 'x-padding-placement',
+               'xPaddingMethod': 'x-padding-method', 'uplinkHTTPMethod': 'uplink-http-method',
+               'sessionPlacement': 'session-placement', 'sessionKey': 'session-key',
+               'sessionTable': 'session-table', 'sessionLength': 'session-length',
+               'seqPlacement': 'seq-placement', 'seqKey': 'seq-key',
+               'uplinkDataPlacement': 'uplink-data-placement', 'uplinkDataKey': 'uplink-data-key',
+               'uplinkChunkSize': 'uplink-chunk-size', 'scMaxEachPostBytes': 'sc-max-each-post-bytes',
+               'scMinPostsIntervalMs': 'sc-min-posts-interval-ms'}
+    flags = {'noGRPCHeader': 'no-grpc-header', 'xPaddingObfsMode': 'x-padding-obfs-mode'}
+    if not isinstance(extra, dict) or extra.keys() - (strings.keys() | flags.keys() | {'headers'}):
+        raise ValueError('Расширенные параметры XHTTP задайте через JSON')
+    for src, dst in strings.items():
+        if src in extra:
+            if type(extra[src]) not in (str, int):
+                raise ValueError('Неверный параметр XHTTP')
+            xhttp[dst] = str(extra[src])
+    for src, dst in flags.items():
+        if src in extra:
+            if not isinstance(extra[src], bool):
+                raise ValueError('Неверный переключатель XHTTP')
+            xhttp[dst] = extra[src]
+    if 'headers' in extra:
+        if not isinstance(extra['headers'], dict) or not all(isinstance(v, str) for v in extra['headers'].values()):
+            raise ValueError('Неверные заголовки XHTTP')
+        xhttp['headers'] = extra['headers']
+    return xhttp
+
+
+def apply_transport(node, options):
+    net = options.get('type', 'tcp').lower()
+    net = {'raw': 'tcp', 'websocket': 'ws', 'http-upgrade': 'httpupgrade', 'splithttp': 'xhttp'}.get(net, net)
+    header = options.get('headerType', 'none')
+    if net == 'tcp' and header == 'http' and node['type'] in ('vless', 'vmess'):
+        net = 'http'
+    elif header not in ('none', ''):
+        raise ValueError('Маскировка транспорта не поддерживается')
+    path, host = options.get('path'), options.get('host')
+    supported = {'vless': ('tcp', 'ws', 'grpc', 'http', 'h2', 'httpupgrade', 'xhttp'),
+                 'vmess': ('tcp', 'ws', 'grpc', 'http', 'h2', 'httpupgrade'),
+                 'trojan': ('tcp', 'ws', 'grpc', 'httpupgrade')}
+    if net not in supported[node['type']]:
+        raise ValueError('Транспорт URI не поддерживается')
+    fields = {'tcp': set(), 'ws': {'path', 'host', 'ed', 'eh'},
+              'httpupgrade': {'path', 'host'}, 'http': {'path', 'host'}, 'h2': {'path', 'host'},
+              'grpc': {'serviceName', 'authority', 'mode'}, 'xhttp': {'path', 'host', 'mode', 'x_padding_bytes', 'extra'}}
+    if (options.keys() & TRANSPORT_OPTIONS) - (fields[net] | {'type', 'headerType'}):
+        raise ValueError('Параметр URI не поддерживается для этого транспорта')
+    if net == 'tcp':
+        return
+    node['network'] = 'ws' if net == 'httpupgrade' else net
+    if net in ('ws', 'httpupgrade'):
+        ws = {'path': path or '/'}
+        if host:
+            ws['headers'] = {'Host': host}
+        if net == 'httpupgrade':
+            ws['v2ray-http-upgrade'] = True
+        if options.get('ed'):
+            early_data = int(options['ed'])
+            if early_data < 0:
+                raise ValueError('Размер ранних данных WebSocket должен быть неотрицательным')
+            ws['max-early-data'] = early_data
+        if options.get('eh'):
+            ws['early-data-header-name'] = options['eh']
+        node['ws-opts'] = ws
+    elif net == 'grpc':
+        if options.get('authority') or options.get('mode', 'gun') not in ('gun', 'single'):
+            raise ValueError('authority и режим multi для gRPC требуют другого клиента')
+        node['grpc-opts'] = {'grpc-service-name': options.get('serviceName', '')}
+    elif net == 'http':
+        node['http-opts'] = {'path': comma_list(path or '/')}
+        if host:
+            node['http-opts']['headers'] = {'Host': comma_list(host)}
+    elif net == 'h2':
+        node['h2-opts'] = {'path': path or '/'}
+        if host:
+            node['h2-opts']['host'] = comma_list(host)
+    elif net == 'xhttp':
+        node['xhttp-opts'] = xhttp_options(path, host, options)
+
+
+def vmess_uri(line):
+    data = json.loads(decode(line[8:]))
+    if not isinstance(data, dict):
+        raise ValueError('Неверная запись VMess')
+    node = {'type': 'vmess', 'name': data.get('ps', 'VMess'), 'server': data['add'],
+            'port': int(data['port']), 'uuid': data['id'], 'alterId': int(data.get('aid', 0)),
+            'cipher': data.get('scy', 'auto'), 'udp': True}
+    options = {key: data[key] for key in ('host', 'path', 'sni', 'alpn', 'fp', 'insecure', 'allowInsecure')
+               if data.get(key)}
+    if data.get('tls') == 'tls':
+        node['tls'] = True
+        apply_tls_options(node, {'sni': data['add'], **options})
+    net = data.get('net') or 'tcp'
+    options['type'] = net
+    if net == 'grpc':
+        options['serviceName'] = options.pop('path', '')
+        if data.get('host'):
+            options['authority'] = options.pop('host')
+        if data.get('type') not in (None, '', 'none'):
+            options['mode'] = data['type']
+    elif net in ('raw', 'tcp') and data.get('type') == 'http':
+        options['headerType'] = 'http'
+    elif net == 'ws':
+        options.setdefault('host', data['add'])
+    apply_transport(node, options)
+    return node
+
+
+SS2022_KEY_SIZE = {'2022-blake3-aes-128-gcm': 16, '2022-blake3-aes-256-gcm': 32,
+                   '2022-blake3-chacha20-poly1305': 32}
+
+
+def shadowsocks_uri(line, uri):
+    options = options_of(uri)
+    require_options(options, {'type', 'headerType'})
+    if options.get('type', 'tcp') not in ('tcp', 'raw') or options.get('headerType', 'none') != 'none':
+        raise ValueError('Транспорт Shadowsocks URI не поддерживается')
+    raw = line[5:].split('#', 1)[0].split('?', 1)[0]
+    if '@' not in raw:
+        credentials, endpoint = decode(raw).rsplit('@', 1)
+    else:
+        credentials, endpoint = raw.rsplit('@', 1)
+        credentials = urllib.parse.unquote(credentials)
+        if ':' not in credentials:
+            credentials = decode(credentials)
+    cipher, password = credentials.split(':', 1)
+    if not cipher or not password:
+        raise ValueError('В URI Shadowsocks нужны шифр и пароль')
+    if size := SS2022_KEY_SIZE.get(cipher):
+        if any(len(base64.b64decode(key, validate=True)) != size for key in password.split(':')):
+            raise ValueError('Неверный размер ключа Shadowsocks 2022')
+    node = node_from_uri(urllib.parse.urlsplit('ss://' + endpoint + '#' + uri.fragment), 'ss')
+    node.update(cipher=cipher, password=password)
+    return node
+
+
+def wireguard_uri(uri, options):
+    require_options(options, {'publickey', 'presharedkey', 'address', 'allowedips', 'dns', 'mtu', 'keepalive'})
+    node = node_from_uri(uri, 'wireguard')
+    private = urllib.parse.unquote(uri.username or '')
+    public = options.get('publickey', '')
+    if not private or not public or not options.get('address'):
+        raise ValueError('В URI WireGuard нужны оба ключа и адрес интерфейса')
+    node.update({'private-key': private, 'public-key': public})
+    for value in comma_list(options['address']):
+        address = ipaddress.ip_interface(value)
+        field = 'ip' if address.version == 4 else 'ipv6'
+        if field in node:
+            raise ValueError('Несколько адресов WireGuard одной версии задайте через JSON')
+        node[field] = str(address.ip)
+    if not (node.get('ip') or node.get('ipv6')):
+        raise ValueError('В URI WireGuard нужен адрес интерфейса')
+    if options.get('presharedkey'):
+        node['pre-shared-key'] = options['presharedkey']
+    if options.get('allowedips'):
+        node['allowed-ips'] = [str(ipaddress.ip_network(x, strict=False)) for x in comma_list(options['allowedips'])]
+    if options.get('dns'):
+        node.update({'dns': comma_list(options['dns']), 'remote-dns-resolve': True})
+    for src, dst in (('mtu', 'mtu'), ('keepalive', 'persistent-keepalive')):
+        if options.get(src):
+            node[dst] = int(options[src])
+    return node
+
+
+def parse_uri_record(line):
+    if line.lower().startswith('vpn://'):
+        payload, _, label = line[6:].partition('#')
+        try:
+            return wireguard(decode(payload).lstrip('\ufeff').strip(), urllib.parse.unquote(label) or 'AmneziaWG')
+        except (ValueError, KeyError, configparser.Error):
+            raise ValueError('Запись vpn:// должна содержать конфигурацию WireGuard/AmneziaWG в Base64') from None
+    uri = urllib.parse.urlsplit(line)
+    if uri.scheme == 'vless':
+        from proxy_manager import parse_uri
+        return parse_uri(line, set())
+    if uri.scheme == 'vmess':
+        return vmess_uri(line)
+    if uri.scheme == 'ss':
+        return shadowsocks_uri(line, uri)
+    options = options_of(uri)
+    if uri.scheme in ('wg', 'wireguard'):
+        return wireguard_uri(uri, options)
+    typ = {'socks': 'socks5', 'socks5': 'socks5', 'http': 'http', 'https': 'http', 'trojan': 'trojan',
+           'hy2': 'hysteria2', 'hysteria2': 'hysteria2', 'tuic': 'tuic'}.get(uri.scheme)
+    if not typ:
+        raise ValueError('Формат URI не поддерживается')
+    node = node_from_uri(uri, typ, 443 if typ == 'hysteria2' else None)
+    if typ in ('trojan', 'hysteria2', 'tuic'):
+        userinfo, at, _ = uri.netloc.rpartition('@')
+        if not at or not userinfo:
+            raise ValueError('В URI нужны параметры авторизации')
+        if typ != 'tuic':
+            node['password'] = urllib.parse.unquote(userinfo)
+        else:
+            if not uri.username or not uri.password:
+                raise ValueError('В URI TUIC v5 нужны UUID и пароль')
+            node.update(uuid=urllib.parse.unquote(uri.username), password=urllib.parse.unquote(uri.password))
+        apply_tls_options(node, options, sni_key='sni')
+    elif uri.username is not None:
+        node.update(username=urllib.parse.unquote(uri.username), password=urllib.parse.unquote(uri.password or ''))
+
+    if typ == 'trojan':
+        require_options(options, TLS_OPTIONS | TRANSPORT_OPTIONS | {'security'})
+        if options.get('security', 'tls').lower() != 'tls':
+            raise ValueError('Этот режим безопасности Trojan требует отдельного профиля')
+        apply_transport(node, options)
+    elif typ == 'hysteria2':
+        require_options(options, TLS_OPTIONS - {'fp'} | {'security', 'obfs', 'obfs-password'})
+        if options.get('security', 'tls').lower() != 'tls':
+            raise ValueError('Hysteria 2 использует TLS')
+        if options.keys() & {'obfs', 'obfs-password'}:
+            if options.get('obfs') != 'salamander' or not options.get('obfs-password'):
+                raise ValueError('В URI Hysteria 2 нужен полный профиль Salamander')
+            node.update(obfs='salamander', **{'obfs-password': options['obfs-password']})
+    elif typ == 'tuic':
+        require_options(options, TLS_OPTIONS - {'fp'} | {'congestion_control', 'udp_relay_mode', 'allow_insecure'})
+        for src, dst in (('congestion_control', 'congestion-controller'), ('udp_relay_mode', 'udp-relay-mode')):
+            if options.get(src):
+                node[dst] = options[src]
+    else:
+        require_options(options, {'sni', 'insecure'})
+        apply_tls_options(node, options)
+        if uri.scheme == 'https':
+            node['tls'] = True
+    return node
+
+
+def parse(text, kind='auto', name='VPN', *, max_nodes=100, skipped=None):
+    text = text.lstrip('\ufeff').strip()
+    if kind == 'openvpn':
+        return [openvpn(text, name)]
+    if kind in ('wireguard', 'awg') or text.startswith('[Interface]'):
+        return [wireguard(text, name)]
+    json_input = text.startswith(('{', '['))
+    if json_input:
+        records = json.loads(text)
+        if isinstance(records, dict):
+            records = records.get('proxies', [records])
+        if not isinstance(records, list):
             raise ValueError('Ожидается JSON-объект соединения или список proxies')
-        if kind.startswith('json:') and any(node.get('type')!=kind[5:] for node in data):
-            raise ValueError('Тип JSON должен соответствовать выбранному типу '+kind[5:])
-        return data
-    if '://' not in text:
-        try:text=decode(text)
-        except Exception:raise ValueError('Нужны URI, JSON или конфигурация WireGuard/AWG')
-    nodes=[]
-    for line in text.splitlines():
-        if not line.strip() or line.lstrip().startswith('#'):continue
-        line=line.strip()
-        if line.lower().startswith('vpn://'):
-            payload, _, label = line[6:].partition('#')
+    else:
+        if '://' not in text:
             try:
-                raw = base64.b64decode(payload + '=' * (-len(payload) % 4), altchars=b'-_', validate=True)
-                config = raw.decode('utf-8-sig').strip()
-                nodes.append(wireguard(config, urllib.parse.unquote(label) or 'AmneziaWG'))
-            except (ValueError, KeyError, configparser.Error):
-                raise ValueError('Запись vpn:// должна содержать конфигурацию WireGuard/AmneziaWG в Base64') from None
-            continue
-        p=urllib.parse.urlsplit(line);q=urllib.parse.parse_qs(p.query)
-        if p.scheme=='vless':
-            from proxy_manager import parse_uri
-            nodes.append(parse_uri(line,set()));continue
-        if p.scheme=='vmess':
-            d=json.loads(decode(line[8:]));node={'type':'vmess','name':d.get('ps','VMess'),'server':d['add'],'port':int(d['port']),'uuid':d['id'],'alterId':int(d.get('aid',0)),'cipher':d.get('scy','auto'),'udp':True}
-            if d.get('tls')=='tls':node.update({'tls':True,'servername':d.get('sni',d['add'])})
-            if d.get('net') not in (None,'','tcp'):
-                node['network']=d['net']
-                if d['net']=='ws':node['ws-opts']={'path':d.get('path','/'),'headers':{'Host':d.get('host',d['add'])}}
-            nodes.append(node);continue
-        if p.scheme=='ss':
-            raw=line[5:].split('#',1)[0];label=urllib.parse.unquote(p.fragment) or 'Shadowsocks'
-            if '@' not in raw:raw=decode(raw)
-            credentials,endpoint=raw.rsplit('@',1)
-            if ':' not in credentials:credentials=decode(credentials)
-            cipher,password=urllib.parse.unquote(credentials).split(':',1);host=urllib.parse.urlsplit('//'+endpoint.split('?',1)[0])
-            if '?' in raw:raise ValueError('SS с плагином добавляйте через JSON, чтобы сохранить параметры')
-            nodes.append({'name':label,'type':'ss','server':host.hostname,'port':host.port,'cipher':cipher,'password':password,'udp':True});continue
-        typ={'socks':'socks5','socks5':'socks5','http':'http','https':'http','trojan':'trojan','hy2':'hysteria2','hysteria2':'hysteria2'}.get(p.scheme)
-        if not typ:raise ValueError('Для этого URI используйте конфигурацию JSON: '+p.scheme)
-        if not p.hostname or not p.port:raise ValueError('В URI нужны сервер и порт')
-        node={'name':urllib.parse.unquote(p.fragment) or typ,'type':typ,'server':p.hostname,'port':p.port,'udp':True}
-        if typ in ('trojan','hysteria2'):node['password']=urllib.parse.unquote(p.username or '')
-        elif p.username is not None:node.update({'username':urllib.parse.unquote(p.username),'password':urllib.parse.unquote(p.password or '')})
-        if p.scheme=='https':node['tls']=True
-        if q.get('sni'):node['sni' if typ=='hysteria2' else 'servername']=q['sni'][0]
-        if q.get('insecure'):node['skip-cert-verify']=q['insecure'][0] in ('1','true')
-        # Never silently drop transport/obfuscation options.
-        if set(q)-{'sni','insecure'}:raise ValueError('Дополнительные параметры URI задайте через JSON: '+', '.join(sorted(set(q)-{'sni','insecure'})))
-        nodes.append(node)
-    if not nodes or len(nodes)>max_nodes:raise ValueError(f'Можно добавить от 1 до {max_nodes} соединений')
+                text = decode(text).lstrip('\ufeff')
+            except ValueError:
+                raise ValueError('Нужны URI, JSON или конфигурация WireGuard/AWG') from None
+        records = [line.strip() for line in text.splitlines() if line.strip() and not line.lstrip().startswith('#')]
+    if not 1 <= len(records) <= max_nodes:
+        raise ValueError(f'Можно добавить от 1 до {max_nodes} соединений')
+    nodes = []
+    for index, record in enumerate(records, 1):
+        try:
+            if json_input:
+                if not isinstance(record, dict):
+                    raise ValueError('Ожидается JSON-объект соединения')
+                if kind.startswith('json:') and record.get('type') != kind[5:]:
+                    raise ValueError('Тип JSON должен соответствовать выбранному типу '+kind[5:])
+                node = record
+            else:
+                node = parse_uri_record(record)
+            nodes.append(node)
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError, configparser.Error):
+            if skipped is None:
+                raise
+            skipped.append(index)
+    if not nodes:
+        raise ValueError('В источнике нет поддерживаемых подключений')
     return nodes
 
 

@@ -129,6 +129,8 @@ class SubscriptionProfilesTests(unittest.TestCase):
         self.assertEqual(subscriptions.connection_details(node), ("VLESS", "TCP", "REALITY"))
         legacy = {"proxy": {"type": "vless", "network": "ws", "tls": True}}
         self.assertEqual(subscriptions.connection_details(legacy), ("VLESS", "WS", "TLS"))
+        upgrade = {"proxy": {**legacy["proxy"], "ws-opts": {"v2ray-http-upgrade": True}}}
+        self.assertEqual(subscriptions.connection_details(upgrade), ("VLESS", "HTTPUpgrade", "TLS"))
         self.assertEqual(subscriptions.connection_details({"proxy": {"type": "ss"}}), ("SS",))
 
     def test_maps_provider_profiles_to_existing_routes_and_keeps_shared_outbounds(self):

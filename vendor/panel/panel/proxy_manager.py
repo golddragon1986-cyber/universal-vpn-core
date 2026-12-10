@@ -53,39 +53,44 @@ def fetch(url):
   except Exception:pass
  return s
 def parse_uri(u,used):
- p=urllib.parse.urlsplit(u); q=urllib.parse.parse_qs(p.query)
+ from vpn_import import (TLS_OPTIONS, TRANSPORT_OPTIONS, apply_tls_options, apply_transport,
+                         options_of, require_options, uri_boolean)
+ p=urllib.parse.urlsplit(u); q=options_of(p)
  if p.scheme!='vless' or not p.hostname or not p.port: raise ValueError('Invalid VLESS URI')
  uid=urllib.parse.unquote(p.username or '')
  if not re.fullmatch(r'[0-9a-fA-F-]{32,36}',uid): raise ValueError('Invalid VLESS UUID')
  nm=re.sub(r'[^A-Za-z0-9_.-]+','-',urllib.parse.unquote(p.fragment)).strip('-.') or p.hostname
  nm=nm[:55]; base=nm; k=2
  while nm in used: nm=f'{base}-{k}'; k+=1
- g=lambda key,default='':q.get(key,[default])[0]
  x={'name':nm,'type':'vless','server':p.hostname,'port':p.port,'uuid':uid,'udp':True}
- if g('flow'):x['flow']=g('flow')
- sec=g('security','none').lower(); net=g('type','tcp').lower()
+ compat = 'support-x25519mlkem768'
+ require_options(q, TLS_OPTIONS | TRANSPORT_OPTIONS |
+                 {'security', 'flow', 'encryption', 'pbk', 'sid', 'spx', 'packetEncoding', compat})
+ if q.get('flow'):x['flow']=q['flow']
+ sec=q.get('security','none').lower()
+ if sec not in ('none','tls','reality'):raise ValueError('Unsupported VLESS security')
  if sec in ('tls','reality'):
   x['tls']=True
-  if g('sni'):x['servername']=g('sni')
-  if g('fp'):x['client-fingerprint']=g('fp')
+  apply_tls_options(x, q)
  if sec=='reality':
-  ro={}
-  if g('pbk'):ro['public-key']=g('pbk')
-  if g('sid'):ro['short-id']=g('sid')
-  if os.environ.get('MIHOMO_REALITY_COMPAT')=='1':
+  if not q.get('pbk'):raise ValueError('Missing REALITY public key')
+  ro={'public-key':q['pbk']}
+  if q.get('sid'):ro['short-id']=q['sid']
+  if q.get('spx') and q['spx'] != '/':ro['spider-x']=q['spx']
+  if compat in q:
+   ro[compat]=uri_boolean(q[compat])
+  elif os.environ.get('MIHOMO_REALITY_COMPAT')=='1':
    # Keep the imported fingerprint: fixed Chrome is not reliable for these peers.
    # core-supervisor retries the specific unsupported-curve randomized failure.
-   ro['support-x25519mlkem768']=True
+   ro[compat]=True
   if client_version:=reality_client_version():ro['client-version']=client_version
-  if ro:x['reality-opts']=ro
- if net in ('ws','grpc','http','h2','xhttp'):x['network']='ws' if net=='ws' else net
- if net=='ws':
-  o={}
-  if g('path'):o['path']=urllib.parse.unquote(g('path'))
-  if g('host'):o['headers']={'Host':g('host')}
-  if o:x['ws-opts']=o
- if net=='grpc' and g('serviceName'):x['grpc-opts']={'grpc-service-name':g('serviceName')}
- if g('encryption'):x['encryption']=g('encryption')
+  x['reality-opts']=ro
+ apply_transport(x, q)
+ if q.get('encryption'):x['encryption']=q['encryption']
+ if q.get('packetEncoding'):
+  if q['packetEncoding'] not in ('xudp','packetaddr'):
+   raise ValueError('Unsupported VLESS packet encoding')
+  x['packet-encoding']=q['packetEncoding']
  return x
 def sync():
  from vpn_clients import LOCK

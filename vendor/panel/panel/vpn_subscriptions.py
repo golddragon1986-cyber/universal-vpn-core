@@ -23,12 +23,14 @@ from zoneinfo import ZoneInfo
 import proxy_manager as manager
 import vpn_clients as clients
 from durable_io import write
-from vpn_import import parse, unique
+from vpn_import import TYPES, parse, unique
 
 HAPP_UA = "Happ/4.1.1/Windows/2608211947607"
 PROFILES = {"standard": "Обычный", "happ": "Happ", "happ-hwid": "Happ + HWID"}
 HWID = Path("/etc/mihomo/.subscription-hwid")
 MAX_BYTES = 2 * 1024 * 1024
+MAX_NODES = 200
+RECORD_ERRORS = (TypeError, KeyError, ValueError, AttributeError, OverflowError)
 DEFAULT_USAGE_INTERVAL = 5
 MAX_USAGE_INTERVAL = 10080
 HAPP_HEADERS = ("profile-title", "profile-update-interval", "profile-web-page-url",
@@ -278,7 +280,34 @@ def xray_vless(outbound, name, engine):
     return node
 
 
-def parse_response(text, engine, *, profile_groups=None, happ_metadata=None):
+def subscription_node(node):
+    if (not isinstance(node, dict) or node.get("type") not in TYPES
+            or not isinstance(node.get("name"), str) or not node["name"].strip()
+            or not isinstance(node.get("server"), str) or not node["server"].strip()):
+        raise ValueError("Invalid subscription connection")
+    port = node.get("port")
+    if isinstance(port, str) and re.fullmatch(r"[0-9]{1,5}", port):
+        port = int(port)
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("Invalid subscription port")
+    if node.get("dialer-proxy"):
+        raise ValueError("Subscription connection requires another proxy")
+    if "uuid" in node and not isinstance(node["uuid"], str):
+        raise ValueError("Invalid subscription UUID")
+    if outbound := node.get("xray_outbound"):
+        endpoints = outbound["settings"]["vnext"]
+        if (not isinstance(endpoints, list) or not endpoints
+                or not isinstance(outbound.get("streamSettings", {}), dict)):
+            raise ValueError("Invalid native Xray connection")
+        for endpoint in endpoints:
+            if not isinstance(endpoint["address"], str) or not 1 <= int(endpoint["port"]) <= 65535:
+                raise ValueError("Invalid native Xray endpoint")
+    normalized = {**node, "port": port}
+    json.dumps(normalized, allow_nan=False)
+    return normalized
+
+
+def parse_response(text, engine, *, profile_groups=None, happ_metadata=None, skipped=None):
     from vpn_subscription_yaml import looks_like_yaml, parse_mihomo_yaml
 
     if re.fullmatch(r"[A-Za-z0-9+/_=\s-]+", text):
@@ -291,51 +320,76 @@ def parse_response(text, engine, *, profile_groups=None, happ_metadata=None):
                 text = decoded
         except ValueError:
             pass
+    skipped = [] if skipped is None else skipped
     try:
         data = json.loads(text)
     except ValueError:
         data = None
+    except RecursionError:
+        raise ValueError("Ответ подписки не поддерживается выбранным движком или имеет неверный формат.") from None
     profiles = data if isinstance(data, list) else [data]
     nodes = []
     try:
         xray_document = any(isinstance(p, dict) and "outbounds" in p for p in profiles)
         if xray_document:
             profile_names = Counter()
-            for profile in profiles:
+            candidate_count = 0
+            for profile_index, profile in enumerate(profiles, 1):
+                if not isinstance(profile, dict) or not isinstance(profile.get("outbounds"), list):
+                    skipped.append(profile_index)
+                    continue
                 members = []
-                for outbound in profile["outbounds"]:
-                    protocol = outbound["protocol"]
-                    if protocol in ("freedom", "blackhole", "dns") or xray_placeholder(outbound):
+                complete = True
+                for outbound_index, outbound in enumerate(profile["outbounds"], 1):
+                    if isinstance(outbound, dict) and outbound.get("protocol") in ("freedom", "blackhole", "dns"):
                         continue
-                    name = profile.get("remarks") or outbound.get("tag") or protocol.upper()
-                    if protocol == "vless":
-                        node = xray_vless(outbound, name, engine)
-                    elif engine == "mihomo":
-                        from vpn_xray_outbound import parse_mihomo_outbound
+                    candidate_count += 1
+                    if candidate_count > MAX_NODES:
+                        raise ValueError("Too many subscription connections")
+                    try:
+                        protocol = outbound["protocol"]
+                        if xray_placeholder(outbound):
+                            continue
+                        name = profile.get("remarks") or outbound.get("tag") or protocol.upper()
+                        if protocol == "vless":
+                            node = xray_vless(outbound, name, engine)
+                        elif engine == "mihomo":
+                            from vpn_xray_outbound import parse_mihomo_outbound
 
-                        node = parse_mihomo_outbound(outbound, name)
-                    else:
-                        raise ValueError("Unsupported Xray outbound protocol")
-                    if is_placeholder(node):
+                            node = parse_mihomo_outbound(outbound, name)
+                        else:
+                            raise ValueError("Unsupported Xray outbound protocol")
+                        node = subscription_node(node)
+                        if is_placeholder(node):
+                            continue
+                    except RECORD_ERRORS:
+                        skipped.append(outbound_index)
+                        complete = False
                         continue
                     nodes.append(node)
                     if profile_groups is not None:
                         members.append((node, outbound))
-                if members:
+                if members and complete:
                     label = source_label(str(members[0][0]["name"])).casefold()
                     profile_names[label] += 1
                     profile_groups.append(_profile_group(profile, members, label, profile_names[label]))
-        elif engine == "mihomo" and data is None and looks_like_yaml(text):
-            nodes = parse_mihomo_yaml(text, max_nodes=200)
         else:
-            nodes = parse(text, max_nodes=200)
-    except (TypeError, KeyError, ValueError, AttributeError, OverflowError, ImportError, RecursionError):
+            if engine == "mihomo" and data is None and looks_like_yaml(text):
+                candidates = parse_mihomo_yaml(text, max_nodes=MAX_NODES, skipped=skipped)
+            else:
+                candidates = parse(text, max_nodes=MAX_NODES, skipped=skipped)
+            for index, candidate in enumerate(candidates, 1):
+                try:
+                    node = subscription_node(candidate)
+                except RECORD_ERRORS:
+                    skipped.append(index)
+                    continue
+                if not is_placeholder(node):
+                    nodes.append(node)
+    except (*RECORD_ERRORS, ImportError, RecursionError):
         raise ValueError("Ответ подписки не поддерживается выбранным движком или имеет неверный формат.") from None
-    if not 1 <= len(nodes) <= 200:
-        raise ValueError("Подписка должна содержать от 1 до 200 узлов.")
-    for node in nodes:
-        if is_placeholder(node):
-            raise ValueError("Источник вернул заглушку вместо списка узлов.")
+    if not 1 <= len(nodes) <= MAX_NODES:
+        raise ValueError("Подписка не содержит поддерживаемых соединений или превышает ограничение в 200 узлов.")
     if engine == "mihomo" and profile_groups is not None and not xray_document:
         profile_groups.extend(happ_route_groups(nodes, happ_metadata or {}))
     return nodes
@@ -384,13 +438,15 @@ def normalized_server(value):
         return server
 
 
+def connection_endpoint(node):
+    return node["type"].lower(), normalized_server(node["server"]), int(node["port"])
+
+
 def identity(node):
     """Compare the imported connection independently of its display label."""
     profile = copy.deepcopy(node)
     profile.pop("name", None)
-    profile["type"] = profile["type"].lower()
-    profile["server"] = normalized_server(profile["server"])
-    profile["port"] = int(profile["port"])
+    profile["type"], profile["server"], profile["port"] = connection_endpoint(profile)
     # This local compatibility flag is absent from Xray subscriptions. Its
     # introduction must update an existing node instead of replacing it.
     if isinstance(profile.get("reality-opts"), dict):
@@ -533,8 +589,12 @@ def replacement_ready(node):
 
 
 def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
-            before_apply=None, report=None, _fetched=None, _timings=None, _profile_groups=None):
+            before_apply=None, report=None, _fetched=None, _timings=None, _profile_groups=None,
+            _skipped=(), _verify_candidates=False):
+    requested = (name, url, engine, profile)
     timings = {} if _timings is None else _timings
+    skipped = list(_skipped)
+    runtime_skipped = 0
     incompatible_profiles = set()
     has_bittorrent_rule = False
 
@@ -547,6 +607,9 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
         timings[label] = timings.get(label, 0) + time.monotonic() - start
 
     def finish(message):
+        if skipped or runtime_skipped:
+            message += (f" Пропущено несовместимых или повреждённых записей: {len(skipped) + runtime_skipped}. "
+                        "Отсутствующие прежние подключения сохранены.")
         if incompatible_profiles:
             message += (f" Не удалось перенести маршрутизацию профилей в Mihomo: {len(incompatible_profiles)}. "
                         "Доступные ранее маршруты сохранены.")
@@ -577,18 +640,29 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
             elapsed("HTTPS", started)
             started = stage("Разбор списка серверов")
             _profile_groups = []
-            incoming = parse_response(source, engine, profile_groups=_profile_groups, happ_metadata=happ_metadata)
+            incoming = parse_response(source, engine, profile_groups=_profile_groups, happ_metadata=happ_metadata,
+                                      skipped=skipped)
             elapsed("разбор", started)
         else:
             incoming, usage, happ_metadata = _fetched
+        parse_skipped = tuple(skipped)
         started = stage("Сопоставление серверов и проверка кандидатов")
         previous_nodes = [n for n in new["nodes"] if n.get("subscription") == subscription_id]
         previous_routes = {node["provider_profile_key"]: node["proxy"]["name"]
                            for node in previous_nodes if node.get("provider_profile_key")}
         physical_nodes = [node for node in previous_nodes if not node.get("provider_profile_key")]
         unique_sources = {}
-        for source in incoming:
-            unique_sources.setdefault(identity(source), source)
+        duplicates = 0
+        for index, source in enumerate(incoming, 1):
+            try:
+                key = identity(source)
+            except RECORD_ERRORS:
+                skipped.append(index)
+                continue
+            if key in unique_sources:
+                duplicates += 1
+            else:
+                unique_sources[key] = source
         incoming_keys = unique_sources.keys()
         labels = Counter(source_label(node["name"]).casefold() for node in unique_sources.values())
         previous_names = {node["proxy"]["name"] for node in previous_nodes}
@@ -612,14 +686,23 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
             "DIRECT", "REJECT", "GLOBAL", "SELECTOR", "LOADBALANCE", "TRANSIT", "PASS", "COMPATIBLE",
         }
         retained = set()
+        promoted_candidates = set()
         configs = {}
+        accepted = 0
         staged_replacement = False
         for key, source in unique_sources.items():
             node = existing.get(key)
             label = source_label(source["name"])
             matches = missing_by_label.get(label.casefold(), [])
+            partial_match = bool(skipped or runtime_skipped or _verify_candidates)
+            if partial_match:
+                # A partial response cannot establish that an unmatched entry was removed.
+                # Only reuse an older entry for the same service, even when import adds fields.
+                endpoint = connection_endpoint(source)
+                matches = [previous for previous in matches
+                           if connection_endpoint(clients.canonical(previous)) == endpoint]
             predecessor = matches[0] if len(matches) == 1 and labels[label.casefold()] == 1 else None
-            if labels[label.casefold()] == 1 and source.get("uuid"):
+            if not partial_match and labels[label.casefold()] == 1 and source.get("uuid"):
                 base = sub.get("original_name", sub["name"]) + "-" + label
                 same_endpoint = []
                 for previous in physical_nodes:
@@ -636,8 +719,9 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
                         same_endpoint.append(previous)
                 if len(same_endpoint) == 1:
                     predecessor = same_endpoint[0]
-            if node is not None and predecessor is None:
+            if not partial_match and node is not None and predecessor is None:
                 node.pop("replacement_for", None)
+            promoted = None
             if predecessor is not None:
                 previous_name = predecessor["proxy"]["name"]
                 if (node is not None and node.get("replacement_for")
@@ -651,37 +735,64 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
                       and node.get("tls_fingerprint") == predecessor.get("tls_fingerprint")
                       and identity(clients.canonical(node)) == key
                       and replacement_ready(node)):
+                    promoted = node["proxy"]["name"]
                     node = predecessor
             if node is not None:
-                retained.add(node["proxy"]["name"])
                 node_engine = clients.current(node)
                 if node.get("source_key") == key:
                     node["source_label"] = label
                     node.pop("stale", None)
+                    retained.add(node["proxy"]["name"])
+                    accepted += 1
                     continue
+                candidate = copy.deepcopy(node)
             else:
                 normalized = unique({**source, "name": sub["name"] + "-" + label}, used)
-                node = {"proxy": normalized, "balance": False, "subscription": subscription_id,
-                        "source_key": key}
+                candidate = {"proxy": normalized, "balance": False, "subscription": subscription_id,
+                             "source_key": key}
                 if predecessor is not None:
-                    node["replacement_for"] = predecessor["proxy"]["name"]
+                    candidate["replacement_for"] = predecessor["proxy"]["name"]
                     if fingerprint := predecessor.get("tls_fingerprint"):
-                        node["tls_fingerprint"] = fingerprint
-                    staged_replacement = True
-                new["nodes"].append(node)
+                        candidate["tls_fingerprint"] = fingerprint
                 node_engine = clients.current(predecessor) if predecessor is not None else engine
-            canonical = {**source, "name": node["proxy"]["name"]}
-            node.update(connection=canonical, client=node_engine, source_key=key, source_label=label)
-            node.pop("stale", None)
-            if node_engine == "mihomo":
-                node["proxy"] = clients.convert(clients.effective_profile(node), node_engine)
+            canonical = {**source, "name": candidate["proxy"]["name"]}
+            candidate.update(connection=canonical, client=node_engine, source_key=key, source_label=label)
+            candidate.pop("stale", None)
+            try:
+                if node_engine == "mihomo":
+                    candidate["proxy"] = clients.convert(clients.effective_profile(candidate), node_engine)
+                    if _verify_candidates:
+                        clients.validate(node_engine, {"proxies": [candidate["proxy"]], "rules": ["MATCH,DIRECT"]})
+                else:
+                    previous_cfg = copy.deepcopy(configs.get(node_engine, (None, None))[1])
+                    path, cfg, port = clients.build_external(candidate, node_engine, cfg=previous_cfg)
+                    if _verify_candidates:
+                        clients.validate(node_engine, cfg)
+                    configs[node_engine] = (path, cfg)
+                    candidate.setdefault("client_ports", {})[node_engine] = port
+                    candidate["proxy"] = {"name": canonical["name"], "type": "socks5",
+                                          "server": "127.0.0.1", "port": port, "udp": canonical.get("udp", True)}
+            except RECORD_ERRORS:
+                runtime_skipped += 1
+                if node is None:
+                    used.discard(canonical["name"])
+                continue
+            accepted += 1
+            if promoted:
+                promoted_candidates.add(promoted)
+            if node is None:
+                new["nodes"].append(candidate)
+                staged_replacement |= predecessor is not None
             else:
-                path, cfg, port = clients.build_external(node, node_engine, cfg=configs.get(node_engine, (None, None))[1])
-                configs[node_engine] = (path, cfg)
-                node.setdefault("client_ports", {})[node_engine] = port
-                node["proxy"] = {"name": canonical["name"], "type": "socks5",
-                                 "server": "127.0.0.1", "port": port, "udp": canonical.get("udp", True)}
-        if _profile_groups is None:
+                node.update(candidate)
+                node.pop("stale", None)
+                retained.add(canonical["name"])
+        if not accepted:
+            raise ValueError("Выбранный движок не поддерживает ни одного подключения из подписки.")
+        partial = bool(skipped or runtime_skipped)
+        if partial:
+            retained.update(previous_names - promoted_candidates)
+        if _profile_groups is None or partial:
             retained.update(previous_routes.values())
         elif route_groups := [group for group in _profile_groups if "happ_routing" in group
                               or group["source"].get("routing") or group["source"].get("dns")]:
@@ -730,7 +841,7 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
         sub["usage"] = usage
         sub["usage_updated"] = sub["updated"]
         save_happ_metadata(sub, happ_metadata)
-        if _profile_groups is not None:
+        if _profile_groups is not None and not partial:
             _update_provider_profiles(sub, _profile_groups, new["nodes"], subscription_id)
         subscriptions[subscription_id] = sub
         elapsed("сопоставление и пробы", started)
@@ -741,7 +852,7 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
             elapsed("сохранение данных", started)
             pending = sum(bool(node.get("replacement_for")) for node in previous_nodes)
             return finish(f"Подписка обновлена. Список серверов не изменился. "
-                          f"Уникальных узлов: {len(unique_sources)}. Кандидатов ожидают замены: {pending}.")
+                          f"Уникальных узлов: {accepted}. Кандидатов ожидают замены: {pending}.")
         started = stage("Проверка конфигурации VPN")
         from profile_scenario_store import model_revision
         previous_models = {node["proxy"]["name"]: (model_revision(node), node["proxy"])
@@ -749,9 +860,19 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
         changed_profiles = [node for node in new["nodes"] if node.get("subscription") == subscription_id
                             and node.get("provider_profile")
                             and previous_models.get(node["proxy"]["name"]) != (model_revision(node), node["proxy"])]
-        for node_engine, (_, cfg) in configs.items():
-            clients.validate(node_engine, cfg)
-        clients.validate("mihomo", {"proxies": [n["proxy"] for n in new["nodes"]], "rules": ["MATCH,DIRECT"]})
+        try:
+            for node_engine, (_, cfg) in configs.items():
+                clients.validate(node_engine, cfg)
+            clients.validate("mihomo", {"proxies": [n["proxy"] for n in new["nodes"]], "rules": ["MATCH,DIRECT"]})
+        except ValueError:
+            if _verify_candidates:
+                raise
+            elapsed("проверка конфигурации", started)
+            # The normal path validates each full engine configuration once.
+            # On rejection retry the same response with isolated candidate checks before writing anything.
+            return refresh(subscription_id, *requested, before_apply=before_apply, report=report,
+                           _fetched=(incoming, usage, happ_metadata), _timings=timings, _profile_groups=_profile_groups,
+                           _skipped=parse_skipped, _verify_candidates=True)
         elapsed("проверка конфигурации", started)
         if before_apply:
             if report:
@@ -790,13 +911,14 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
         if staged_replacement and _fetched is None:
             try:
                 return refresh(subscription_id, before_apply=before_apply, report=report,
-                               _fetched=(incoming, usage, happ_metadata), _timings=timings, _profile_groups=_profile_groups)
+                               _fetched=(incoming, usage, happ_metadata), _timings=timings, _profile_groups=_profile_groups,
+                               _skipped=parse_skipped, _verify_candidates=_verify_candidates)
             except (OSError, ValueError):
                 pass  # The first pass has already saved the working channels and inactive candidates.
         pending = sum(bool(node.get("replacement_for")) for node in new["nodes"]
                       if node.get("subscription") == subscription_id)
-        return finish(f"Подписка обновлена. Уникальных узлов: {len(unique_sources)}. "
-                f"Удалено записей: {len(removed)}. Дублей в ответе пропущено: {len(incoming) - len(unique_sources)}. "
+        return finish(f"Подписка обновлена. Уникальных узлов: {accepted}. "
+                f"Удалено записей: {len(removed)}. Дублей в ответе пропущено: {duplicates}. "
                 f"Сохранено активных или привязанных каналов: {len(referenced)}. Кандидатов ожидают замены: {pending}.")
 
 
@@ -823,8 +945,9 @@ def refresh_usage(subscription_id, *, automatic=False, commit_lock=None, include
         engine = sub.get("engine")
     text, usage, happ_metadata = fetch(url, profile, info_only=not include_profiles)
     groups = []
+    skipped = []
     if include_profiles:
-        parse_response(text, engine, profile_groups=groups, happ_metadata=happ_metadata)
+        parse_response(text, engine, profile_groups=groups, happ_metadata=happ_metadata, skipped=skipped)
     with (commit_lock if commit_lock is not None else nullcontext()), clients.LOCK:
         db = manager.read()
         sub = db.get("subscriptions", {}).get(subscription_id)
@@ -833,7 +956,7 @@ def refresh_usage(subscription_id, *, automatic=False, commit_lock=None, include
             raise ValueError("Подписка изменилась во время обновления данных.")
         if automatic and usage_interval(sub) == 0:
             return False, None
-        if include_profiles:
+        if include_profiles and not skipped:
             _update_provider_profiles(sub, groups, db["nodes"], subscription_id)
             save_happ_metadata(sub, happ_metadata)
         sub["usage"] = usage
@@ -970,14 +1093,19 @@ def connection_details(node):
     transport = stream.get("network") or profile.get("network") or profile.get("proto")
     if not transport and protocol in {"vless", "vmess", "trojan"}:
         transport = "TCP"
-    if str(transport).lower() == "raw":
+    transport = str(transport).upper() if transport else ""
+    ws = profile.get("ws-opts")
+    if transport == "RAW":
         transport = "TCP"
+    elif transport in {"HTTPUPGRADE", "HTTP-UPGRADE"} or (
+            transport == "WS" and isinstance(ws, dict) and ws.get("v2ray-http-upgrade") is True):
+        transport = "HTTPUpgrade"
     security = stream.get("security")
     if not security:
         security = "REALITY" if profile.get("reality-opts") else "TLS" if profile.get("tls") else ""
     if str(security).lower() == "none":
         security = ""
-    return tuple(str(value).upper() for value in (protocol, transport, security) if value)
+    return tuple(value for value in (protocol.upper(), transport, str(security).upper()) if value)
 
 
 def automation_dialog(sid, sub, nodes):

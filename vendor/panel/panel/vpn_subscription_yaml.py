@@ -112,27 +112,40 @@ def extract_proxies(text, max_nodes):
         raise ValueError("Invalid subscription YAML") from None
 
 
-def parse_mihomo_yaml(text, *, max_nodes):
-    result = []
-    for node in extract_proxies(text, max_nodes):
-        if (not isinstance(node, dict) or node.get("type") not in SUBSCRIPTION_TYPES
-                or not isinstance(node.get("name"), str) or not node["name"].strip()
-                or not isinstance(node.get("server"), str) or not node["server"].strip()):
-            raise ValueError("Invalid Mihomo proxy")
-        try:
-            address = ipaddress.ip_address(node["server"].strip().removeprefix("[").removesuffix("]"))
-        except ValueError:
-            address = None
-        # Providers sometimes put an informational entry at 0.0.0.0:1 in an
-        # otherwise working feed. It cannot be used as a connection.
-        if address is not None and address.is_unspecified:
-            continue
-        port = node.get("port")
-        if isinstance(port, str) and re.fullmatch(r"[0-9]{1,5}", port):
-            port = int(port)
-        if type(port) is not int or not 1 <= port <= 65535 or node.get("dialer-proxy"):
-            raise ValueError("Invalid port or external proxy dependency")
-        result.append({**node, "port": port})
+def normalize_proxy(node):
+    if (not isinstance(node, dict) or node.get("type") not in SUBSCRIPTION_TYPES
+            or not isinstance(node.get("name"), str) or not node["name"].strip()
+            or not isinstance(node.get("server"), str) or not node["server"].strip()):
+        raise ValueError("Invalid Mihomo proxy")
+    try:
+        address = ipaddress.ip_address(node["server"].strip().removeprefix("[").removesuffix("]"))
+    except ValueError:
+        address = None
+    # Providers sometimes put an informational entry at 0.0.0.0:1 in an
+    # otherwise working feed. It cannot be used as a connection.
+    if address is not None and address.is_unspecified:
+        return None
+    port = node.get("port")
+    if isinstance(port, str) and re.fullmatch(r"[0-9]{1,5}", port):
+        port = int(port)
+    if type(port) is not int or not 1 <= port <= 65535 or node.get("dialer-proxy"):
+        raise ValueError("Invalid port or external proxy dependency")
+    normalized = {**node, "port": port}
     # The existing subscription store and Mihomo provider writer use JSON.
-    json.dumps(result, allow_nan=False)
+    json.dumps(normalized, allow_nan=False)
+    return normalized
+
+
+def parse_mihomo_yaml(text, *, max_nodes, skipped=None):
+    result = []
+    for index, node in enumerate(extract_proxies(text, max_nodes), 1):
+        try:
+            normalized = normalize_proxy(node)
+        except (TypeError, ValueError):
+            if skipped is None:
+                raise
+            skipped.append(index)
+            continue
+        if normalized is not None:
+            result.append(normalized)
     return result

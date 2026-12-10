@@ -79,6 +79,14 @@ class SubscriptionYamlTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             subscriptions.parse_response("proxies:\n" + PLACEHOLDER, "mihomo", profile_groups=[])
 
+    def test_skips_unsupported_proxy_in_a_structurally_valid_feed(self):
+        invalid = FEED.replace('    type: ss\n    server: warsaw.example.test',
+                               '    type: unrecognized\n    server: warsaw.example.test', 1)
+        skipped = []
+        result = subscriptions.parse_response(invalid, "mihomo", skipped=skipped)
+        self.assertEqual([node["name"] for node in result], ["Riga #1"])
+        self.assertEqual(skipped, [2])
+
     def test_rejects_duplicate_connection_keys_and_yaml_aliases(self):
         duplicate = FEED.replace("server: riga.example.test",
                                  "server: original.example.test\n    server: riga.example.test", 1)
