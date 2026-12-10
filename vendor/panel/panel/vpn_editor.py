@@ -3,18 +3,36 @@ import copy
 import hashlib
 import html
 import json
-import re
-import uuid
+import math
+from pathlib import Path
 
 from ui_i18n import text as _ui
+from vpn_connection_overrides import remaining_conflicts, same_connection
 
 
 def dialog_id(name):
     return 'vpn-editor-' + hashlib.sha256(name.encode()).hexdigest()[:16]
 
 
+def schema_script():
+    from vpn_editor_schema import schemas
+
+    schema = schemas()
+    for groups in schema.values():
+        for group in groups:
+            group['label'] = _ui(group['label'])
+            for field in group['fields']:
+                field['label'] = _ui(field['label'])
+                if 'placeholder' in field:
+                    field['placeholder'] = _ui(field['placeholder'])
+                if 'options' in field:
+                    field['options'] = [[value, _ui(label), *rest] for value, label, *rest in field['options']]
+    content = json.dumps(schema, ensure_ascii=False, separators=(',', ':')).replace('<', '\\u003c')
+    return '<script id="vpn-editor-schema" type="application/json">' + content + '</script>'
+
+
 def assets():
-    return _ui('''<style>
+    return schema_script() + _ui(Path(__file__).with_name('vpn_editor_ui.html').read_text(encoding='utf-8')) + _ui('''<style>
 body .proxy-manager .proxy-manager-table{table-layout:fixed;width:100%}
 body .proxy-manager .proxy-manager-table :is(th,td){padding:6px 5px;overflow:hidden}
 body .proxy-manager .proxy-manager-table .vpn-country{text-align:center!important;width:5%;white-space:nowrap}
@@ -37,8 +55,9 @@ body .vpn-editor-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr
 body .vpn-editor-fields label,body .vpn-editor-json{display:grid;gap:4px;min-width:0}
 body .vpn-editor :is(input,select,textarea){width:100%;min-width:0;box-sizing:border-box;margin:0}
 body .vpn-editor-json textarea{min-height:280px;font-family:monospace}
-body .vpn-editor-buttons{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}
-body .vpn-editor-section{grid-column:1/-1;margin:10px 0 0;padding-top:10px;border-top:1px solid var(--ui-border);font-weight:700}
+body .vpn-editor-buttons{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-top:18px}
+body .vpn-editor-provider{margin-top:12px}
+body .vpn-editor-provider pre{max-height:220px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
 </style><script>
 document.addEventListener('click',event=>{
  const open=event.target.closest('[data-vpn-editor]');
@@ -47,20 +66,6 @@ document.addEventListener('click',event=>{
  if(close)document.getElementById(close.dataset.closeEditor)?.close();
 });
 document.addEventListener('DOMContentLoaded',()=>{
- document.querySelectorAll('.vpn-editor').forEach(dialog=>{
-  const form=dialog.querySelector('form'),client=form?.elements.client,network=form?.elements.network;
-  if(!client||!network)return;
-  function refresh(){
-   const engine=client.value;
-   for(const option of network.options)option.disabled=!!option.dataset.engines&&!option.dataset.engines.split(',').includes(engine);
-   if(network.selectedOptions[0]?.disabled)network.value='tcp';
-   for(const block of form.querySelectorAll('[data-network-fields],[data-engine-fields]'))block.hidden=(!!block.dataset.networkFields&&!block.dataset.networkFields.split(',').includes(network.value))||(!!block.dataset.engineFields&&!block.dataset.engineFields.split(',').includes(engine))||(block.dataset.networkFields==='tcp,http'&&network.value==='tcp'&&engine!=='xray');
-   const transportHeading=form.querySelector('[data-transport-heading]');
-   if(transportHeading)transportHeading.hidden=![...form.querySelectorAll('[data-network-fields]')].some(block=>!block.hidden);
-   for(const block of form.querySelectorAll('[data-tls-fields]'))block.hidden=form.elements.tls_mode.value!==block.dataset.tlsFields;
-  }
-  form.addEventListener('change',refresh);refresh();
- });
  const cells=[...document.querySelectorAll('.vpn-country[data-vpn-host]')];
  function paintFlag(cell,code){
   const icon=document.createElement('img');
@@ -91,72 +96,145 @@ document.addEventListener('DOMContentLoaded',()=>{
 </script>''')
 
 
+def editor_profile(node):
+    import vpn_clients
+
+    profile = vpn_clients.canonical(node)
+    if node.get('tls_fingerprint') and profile.get('tls') and 'xray_outbound' not in profile:
+        profile = {**profile, 'client-fingerprint': node['tls_fingerprint']}
+    return profile
+
+
+def revision(profile, engine, provider=None):
+    snapshot = json.dumps([profile, engine, provider], sort_keys=True, ensure_ascii=False, separators=(',', ':'))
+    return hashlib.sha256(snapshot.encode()).hexdigest()
+
+
 def render(node):
     import vpn_clients
-    profile = vpn_clients.canonical(node)
+
+    profile = editor_profile(node)
     name = node['proxy']['name']
-    e = lambda value: html.escape(str(value or ''), quote=True)
-    ident = dialog_id(name)
     engine = vpn_clients.current(node)
-    client_options = ''.join('<option value="' + key + '"' + (' selected' if key == engine else '') + (' disabled' if not vpn_clients.binary(key) else '') + '>' + e(label) + (_ui(' · не установлен') if not vpn_clients.binary(key) else '') + '</option>' for key, label in vpn_clients.NAMES.items())
-    client_field = '<label><span>' + _ui('Клиент VPN') + '</span><select name="client">' + client_options + '</select></label>'
-    fields = []
-    if profile.get('type') == 'vless' and 'xray_outbound' not in profile:
-        reality = profile.get('reality-opts') or {}
-        mode = 'reality' if reality else 'tls' if profile.get('tls') else 'none'
-        def field(label, key, value, kind='text', extra=''):
-            return '<label' + extra + '><span>' + _ui(label) + '</span><input type="' + kind + '" name="' + key + '" value="' + e(value) + '"></label>'
-        def choice(label, key, current, values):
-            options = ''.join('<option value="' + e(value) + '"' + (' selected' if value == current else '') + (' data-engines="' + engines + '"' if engines else '') + '>' + _ui(text) + '</option>' for value, text, engines in values)
-            return '<label><span>' + _ui(label) + '</span><select name="' + key + '">' + options + '</select></label>'
-        net = profile.get('network', 'tcp')
-        ws = profile.get('ws-opts') or {}
-        grpc = profile.get('grpc-opts') or {}
-        raw = profile.get('xray-raw') or {}
-        http_opts = profile.get('http-opts') or {}
-        xhttp = profile.get('xhttp-opts') or {}
-        fingerprint = node.get('tls_fingerprint') or profile.get('client-fingerprint', 'chrome')
-        fields.extend((
-            client_field,
-            field('Адрес', 'server', profile.get('server', '')),
-            field('Порт', 'port', profile.get('port', ''), 'number'),
-            field('UUID (id)', 'uuid', profile.get('uuid', '')),
-            choice('Управление потоком (Flow)', 'flow', profile.get('flow', ''), [('', 'Нет', ''), ('xtls-rprx-vision', 'xtls-rprx-vision', ''), ('xtls-rprx-vision-udp443', 'xtls-rprx-vision-udp443', 'xray')]),
-            choice('Транспорт', 'network', net, [('tcp', 'raw / TCP', ''), ('ws', 'WebSocket', ''), ('grpc', 'gRPC', ''), ('http', 'HTTP', 'mihomo,sing-box'), ('h2', 'HTTP/2', 'mihomo'), ('xhttp', 'XHTTP', 'mihomo,xray'), ('mkcp', 'mKCP', 'xray'), ('httpupgrade', 'HTTP Upgrade', 'sing-box,xray'), ('quic', 'QUIC', 'sing-box')]),
-            '<div class="vpn-editor-section" data-transport-heading>' + _ui('Транспорт и камуфляж') + '</div>',
-            choice('Тип raw-камуфляжа', 'raw_type', raw.get('type', 'none'), [('none', 'none', ''), ('http', 'HTTP', '')]).replace('<label>', '<label data-network-fields="tcp" data-engine-fields="xray">', 1),
-            field('HTTP Host', 'raw_host', raw.get('host', '') if net == 'tcp' else ((http_opts.get('headers') or {}).get('Host') or [''])[0], extra=' data-network-fields="tcp,http"'),
-            field('HTTP Path', 'raw_path', raw.get('path', '') if net == 'tcp' else (http_opts.get('path') or [''])[0], extra=' data-network-fields="tcp,http"'),
-            field('WebSocket Path', 'ws_path', ws.get('path', ''), extra=' data-network-fields="ws"'),
-            field('WebSocket Host', 'ws_host', (ws.get('headers') or {}).get('Host', ''), extra=' data-network-fields="ws"'),
-            field('gRPC Service Name', 'grpc_service', grpc.get('grpc-service-name', ''), extra=' data-network-fields="grpc"'),
-            field('XHTTP Path', 'xhttp_path', xhttp.get('path', ''), extra=' data-network-fields="xhttp"'),
-            field('XHTTP Host', 'xhttp_host', xhttp.get('host', ''), extra=' data-network-fields="xhttp"'),
-            field('FinalMask (JSON)', 'finalmask', json.dumps(profile.get('xray-finalmask') or {}, ensure_ascii=False), extra=' data-engine-fields="xray"'),
-            '<div class="vpn-editor-section">TLS / REALITY</div>',
-            choice('TLS', 'tls_mode', mode, [('none', 'Нет', ''), ('tls', 'TLS', ''), ('reality', 'REALITY', '')]),
-            field('SNI', 'servername', profile.get('servername', '')),
-            choice('TLS-профиль (отпечаток)', 'fingerprint', fingerprint, [(fp, fp, '') for fp in vpn_clients.TLS_PROFILES]),
-            field('Открытый ключ', 'public_key', reality.get('public-key', ''), extra=' data-tls-fields="reality"'),
-            field('Short ID', 'short_id', reality.get('short-id', ''), extra=' data-tls-fields="reality"'),
-            field('SpiderX', 'spider_x', reality.get('spider-x', ''), extra=' data-tls-fields="reality"'),
-        ))
-        editor = '<div class="vpn-editor-fields">' + ''.join(fields) + '</div>'
-    else:
-        editor = '<div class="vpn-editor-fields">' + client_field + '</div><label class="vpn-editor-json"><span>' + _ui('Конфигурация соединения JSON') + '</span><textarea name="profile" rows="18" spellcheck="false">' + e(json.dumps(profile, ensure_ascii=False, indent=2)) + '</textarea></label>'
-    return ('<dialog class="vpn-editor" id="' + ident + '"><h2>' + _ui('Редактировать соединение') + '</h2>'
-            + '<p class="vpn-editor-name" title="' + e(name) + '">' + e(name) + '</p>'
-            + '<form method="post" action="/action"><input type="hidden" name="action" value="vpn_edit">'
-            + '<input type="hidden" name="name" value="' + e(name) + '">' + editor
-            + '<div class="vpn-editor-buttons"><button type="submit">' + _ui('Сохранить') + '</button>'
-            + '<button type="button" data-close-editor="' + ident + '">' + _ui('Отмена') + '</button></div></form>'
-            + '</dialog>')
+    ident = dialog_id(name)
+    e = lambda value: html.escape(str(value), quote=True)
+
+    def label(value):
+        return e(_ui(value))
+
+    options = []
+    for key, title in vpn_clients.NAMES.items():
+        installed = vpn_clients.binary(key)
+        selected = ' selected' if key == engine else ''
+        disabled = ' disabled' if not installed else ''
+        suffix = label(' · не установлен') if not installed else ''
+        options.append(f'<option value="{e(key)}"{selected}{disabled}>{e(title)}{suffix}</option>')
+
+    messages = {
+        'json-syntax': 'Некорректный JSON соединения',
+        'json-object': 'Конфигурация соединения должна быть объектом JSON',
+        'json-name': 'Имя соединения в JSON должно совпадать с исходным',
+        'json-line': 'Строка',
+        'json-precision': 'Числа с высокой точностью редактируются во вкладке JSON.',
+        'field-error': 'Проверьте значение поля',
+        'show-secret': 'Показать секрет',
+        'hide-secret': 'Скрыть секрет',
+        'editor-default': 'По умолчанию',
+        'editor-current': 'Текущее значение',
+        'editor-yes': 'Да',
+        'editor-no': 'Нет',
+    }
+    attributes = ''.join(f' data-{key}="{label(message)}"' for key, message in messages.items())
+    title_id = f'{ident}-title'
+    fields_tab, json_tab = f'{ident}-tab-fields', f'{ident}-tab-json'
+    fields_panel, json_panel = f'{ident}-panel-fields', f'{ident}-panel-json'
+    raw_profile = e(json.dumps(profile, ensure_ascii=False, indent=2))
+    select = ''.join(options)
+    provider = node.get('connection_provider')
+    conflicts = node.get('connection_conflicts', ())
+    comparison = ''
+    reset = ''
+    if node.get('subscription') and isinstance(provider, dict):
+        reset = (f'<button type="submit" name="reset_provider" value="1">'
+                 f'{label("Вернуть параметры подписки")}</button>')
+        if conflicts:
+            paths = ''.join(f'<li><code>{e(path)}</code></li>' for path in conflicts)
+            provider_json = e(json.dumps(provider, ensure_ascii=False, indent=2))
+            comparison = (
+                f'<details class="vpn-editor-provider"><summary>{label("Параметры подписки")}</summary>'
+                f'<p>{label("У провайдера изменились поля, которые вы редактировали.")}</p>'
+                f'<ul>{paths}</ul><pre>{provider_json}</pre></details>'
+            )
+    return (
+        f'<dialog class="vpn-editor" id="{ident}" aria-labelledby="{title_id}"{attributes}>'
+        f'<h2 id="{title_id}">{label("Редактировать соединение")}</h2>'
+        f'<p class="vpn-editor-name" title="{e(name)}">{e(name)}</p>'
+        '<form method="post" action="/action"><input type="hidden" name="action" value="vpn_edit">'
+        f'<input type="hidden" name="name" value="{e(name)}">'
+        f'<input type="hidden" name="profile_revision" value="{revision(profile, engine, provider)}">'
+        '<div class="vpn-editor-fields vpn-editor-client">'
+        f'<label><span>{label("Клиент VPN")}</span><select name="client">{select}</select></label></div>'
+        f'<div class="vpn-editor-tabs" role="tablist" aria-label="{label("Настройки соединения")}">'
+        f'<button type="button" id="{fields_tab}" role="tab" data-editor-tab="fields" '
+        f'aria-controls="{fields_panel}" aria-selected="true">{label("Параметры")}</button>'
+        f'<button type="button" id="{json_tab}" role="tab" data-editor-tab="json" '
+        f'aria-controls="{json_panel}" aria-selected="false" tabindex="-1">JSON</button></div>'
+        f'<section id="{fields_panel}" role="tabpanel" data-editor-panel="fields" aria-labelledby="{fields_tab}">'
+        '<div class="vpn-editor-fields" data-editor-fields></div>'
+        f'<p class="hint" data-editor-empty hidden>{label("Параметры этого подключения редактируются во вкладке JSON.")}</p>'
+        '</section>'
+        f'<section id="{json_panel}" role="tabpanel" data-editor-panel="json" aria-labelledby="{json_tab}" hidden>'
+        f'<label class="vpn-editor-json"><span>{label("Конфигурация соединения JSON")}</span>'
+        f'<textarea name="profile" rows="18" spellcheck="false" autocapitalize="off" autocomplete="off">'
+        f'{raw_profile}</textarea></label>{comparison}</section>'
+        '<p class="vpn-editor-error" data-editor-error role="alert" hidden></p>'
+        f'<div class="vpn-editor-buttons">{reset}<button type="submit">{label("Сохранить")}</button>'
+        f'<button type="button" data-close-editor="{ident}">{label("Отмена")}</button></div>'
+        '</form></dialog>'
+    )
+
+
+def editor_json(source, name):
+    def unique_keys(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError('JSON соединения содержит повторяющиеся ключи')
+        return obj
+
+    def finite_values(value):
+        raise ValueError('JSON соединения содержит недопустимое число')
+
+    def finite_float(value):
+        number = float(value)
+        if not math.isfinite(number):
+            finite_values(value)
+        return number
+
+    try:
+        profile = json.loads(source, object_pairs_hook=unique_keys, parse_constant=finite_values,
+                             parse_float=finite_float)
+    except json.JSONDecodeError as error:
+        raise ValueError(f'Некорректный JSON соединения. Строка {error.lineno}, столбец {error.colno}.') from None
+    except RecursionError:
+        raise ValueError('JSON соединения содержит слишком глубокую вложенность') from None
+    if not isinstance(profile, dict):
+        raise ValueError('Конфигурация соединения должна быть объектом JSON')
+    if profile.get('name') != name:
+        raise ValueError('Имя соединения в JSON должно совпадать с исходным')
+    if not isinstance(profile.get('type'), str) or not profile['type'].strip():
+        raise ValueError('Укажите тип соединения в JSON')
+    if 'xray_outbound' in profile and not isinstance(profile['xray_outbound'], dict):
+        raise ValueError('Поле xray_outbound должно быть объектом JSON')
+    return profile
 
 
 def update(name, data):
     import proxy_manager as manager
     import vpn_clients as clients
-    def value(key): return data.get(key, [''])[0].strip()
+
+    def value(key):
+        return data.get(key, [''])[0].strip()
+
     with clients.LOCK:
         old = manager.read()
         changed = copy.deepcopy(old)
@@ -165,107 +243,42 @@ def update(name, data):
             raise ValueError('Соединение не найдено')
         if node.get('provider_profile_key'):
             raise ValueError('Параметры профиля меняются при обновлении подписки.')
-        profile = clients.canonical(node)
         previous_engine = clients.current(node)
-        engine = value('client')
+        previous_profile = editor_profile(node)
+        provider = node.get('connection_provider')
+        expected = value('profile_revision')
+        if expected and expected != revision(previous_profile, previous_engine, provider):
+            raise ValueError('Соединение изменилось после открытия редактора. Откройте его снова.')
+
+        reset = value('reset_provider') == '1'
+        engine = previous_engine if reset else value('client')
         if engine not in clients.NAMES:
             raise ValueError('Неизвестный VPN-клиент')
         if not clients.binary(engine):
             raise ValueError('Сначала установите ' + clients.NAMES[engine] + ' во вкладке «Компоненты»')
-        if profile.get('type') == 'vless' and 'xray_outbound' not in profile:
-            server = value('server')
-            if not server or len(server) > 253 or re.search(r'[\s/?#@]', server):
-                raise ValueError('Проверьте адрес сервера')
-            try:
-                port = int(value('port'))
-                uid = str(uuid.UUID(value('uuid')))
-            except (ValueError, AttributeError):
-                raise ValueError('Проверьте порт и UUID') from None
-            if not 1 <= port <= 65535:
-                raise ValueError('Порт должен быть от 1 до 65535')
-            network, tls_mode = value('network'), value('tls_mode')
-            networks = {'mihomo': {'tcp', 'ws', 'grpc', 'http', 'h2', 'xhttp'}, 'sing-box': {'tcp', 'ws', 'grpc', 'http', 'httpupgrade', 'quic'}, 'xray': {'tcp', 'ws', 'grpc', 'xhttp', 'mkcp', 'httpupgrade'}}
-            if network not in networks[engine] or tls_mode not in {'none', 'tls', 'reality'}:
-                raise ValueError('Неверный транспорт или режим TLS')
-            old_network = profile.get('network', 'tcp')
-            profile.update(server=server, port=port, uuid=uid, network=network)
-            if value('flow') not in {'', 'xtls-rprx-vision', 'xtls-rprx-vision-udp443'}:
-                raise ValueError('Неизвестный режим Flow')
-            if value('flow') == 'xtls-rprx-vision-udp443' and engine != 'xray':
-                raise ValueError('Flow UDP443 доступен только для Xray')
-            for key, source in (('flow', 'flow'), ('servername', 'servername'), ('client-fingerprint', 'fingerprint')):
-                if value(source): profile[key] = value(source)
-                else: profile.pop(key, None)
-            if value('fingerprint') not in clients.TLS_PROFILES:
-                raise ValueError('Неизвестный TLS-профиль')
-            profile['encryption'] = 'none'
-            if old_network != network:
-                for key in ('ws-opts', 'grpc-opts', 'xhttp-opts', 'http-opts', 'xray-raw'):
-                    profile.pop(key, None)
-            if network == 'ws':
-                opts = dict(profile.get('ws-opts') or {})
-                opts['path'] = value('ws_path') or '/'
-                headers = dict(opts.get('headers') or {})
-                if value('ws_host'): headers['Host'] = value('ws_host')
-                else: headers.pop('Host', None)
-                if headers: opts['headers'] = headers
-                else: opts.pop('headers', None)
-                profile['ws-opts'] = opts
-            if network == 'grpc':
-                opts = dict(profile.get('grpc-opts') or {})
-                opts['grpc-service-name'] = value('grpc_service')
-                profile['grpc-opts'] = opts
-            if network == 'xhttp':
-                opts = dict(profile.get('xhttp-opts') or {})
-                opts['path'] = value('xhttp_path') or '/'
-                if value('xhttp_host'): opts['host'] = value('xhttp_host')
-                else: opts.pop('host', None)
-                profile['xhttp-opts'] = opts
-            if network == 'http':
-                opts = dict(profile.get('http-opts') or {})
-                opts['path'] = [value('raw_path') or '/']
-                headers = dict(opts.get('headers') or {})
-                if value('raw_host'): headers['Host'] = [value('raw_host')]
-                else: headers.pop('Host', None)
-                if headers: opts['headers'] = headers
-                else: opts.pop('headers', None)
-                profile['http-opts'] = opts
-            if network == 'tcp' and engine == 'xray' and value('raw_type') == 'http':
-                profile['xray-raw'] = {'type': 'http', 'host': value('raw_host'), 'path': value('raw_path') or '/'}
-            elif network == 'tcp': profile.pop('xray-raw', None)
-            if engine == 'xray':
-                try: mask = json.loads(value('finalmask') or '{}')
-                except ValueError: raise ValueError('Некорректный JSON FinalMask') from None
-                if not isinstance(mask, dict): raise ValueError('FinalMask должен быть объектом JSON')
-                if mask: profile['xray-finalmask'] = mask
-                else: profile.pop('xray-finalmask', None)
-            if tls_mode == 'none':
-                profile.pop('tls', None)
-                profile.pop('reality-opts', None)
-            else:
-                profile['tls'] = True
-                if tls_mode == 'reality':
-                    if not value('public_key'):
-                        raise ValueError('Укажите открытый ключ REALITY')
-                    reality = dict(profile.get('reality-opts') or {})
-                    reality['public-key'] = value('public_key')
-                    reality['short-id'] = value('short_id')
-                    if value('spider_x'): reality['spider-x'] = value('spider_x')
-                    else: reality.pop('spider-x', None)
-                    profile['reality-opts'] = reality
-                else: profile.pop('reality-opts', None)
+        if reset:
+            if not node.get('subscription') or not isinstance(provider, dict):
+                raise ValueError('Сохранённые параметры подписки отсутствуют')
+            profile = copy.deepcopy(provider)
         else:
-            try: profile = json.loads(value('profile'))
-            except (ValueError, TypeError): raise ValueError('Некорректный JSON соединения') from None
-            if not isinstance(profile, dict) or profile.get('name') != name:
-                raise ValueError('Имя соединения в JSON должно совпадать с исходным')
-        profile['name'] = name
+            profile = editor_json(value('profile'), name)
+
+        if node.get('subscription'):
+            provider = provider if isinstance(provider, dict) else clients.canonical(node)
+            if same_connection(profile, provider):
+                node.pop('connection_provider', None)
+                node.pop('connection_conflicts', None)
+            else:
+                node['connection_provider'] = provider
+                if conflicts := node.get('connection_conflicts'):
+                    unresolved = remaining_conflicts(conflicts, provider, profile)
+                    if unresolved:
+                        node['connection_conflicts'] = unresolved
+                    else:
+                        node.pop('connection_conflicts', None)
         node['connection'] = profile
         node['client'] = engine
         node.pop('tls_fingerprint', None)
-        if engine != 'xray':
-            profile.pop('xray-raw', None)
-            profile.pop('xray-finalmask', None)
         if previous_engine == 'sing-box' and 'sing-box' not in node.setdefault('client_proxies', {}):
             node['client_proxies']['sing-box'] = copy.deepcopy(node['proxy'])
         previous_file = None

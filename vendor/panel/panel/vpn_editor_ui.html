@@ -1,0 +1,411 @@
+<style>
+body .vpn-editor [hidden]{display:none!important}
+body .vpn-editor [role=tablist]{position:sticky;top:0;z-index:1;display:flex;gap:6px;border-bottom:1px solid var(--ui-border,#344056);margin:14px 0;background:var(--ui-surface,#171e2b)}
+body .vpn-editor [role=tab]{border:0;border-bottom:2px solid transparent;border-radius:6px 6px 0 0;background:none;color:var(--ui-muted,#a8b7cc);padding:8px 12px}
+body .vpn-editor [role=tab][aria-selected=true]{border-bottom-color:var(--ui-primary,#79a7ff);color:var(--ui-text,#f4f7ff)}
+body .vpn-editor [data-editor-fields]{display:block}
+body .vpn-editor-group{min-width:0;margin:0 0 16px}
+body .vpn-editor-group h3{margin:0 0 8px;padding:4px 0;font-size:1em}
+body .vpn-editor-group+.vpn-editor-group h3{border-top:1px solid var(--ui-border,#344056);padding-top:10px}
+body .vpn-editor .vpn-editor-control>label{margin-bottom:4px}
+body .vpn-editor .vpn-editor-buttons{position:sticky;bottom:0;z-index:1;background:var(--ui-surface,#171e2b);padding:10px 0 0}
+body .vpn-editor .vpn-editor-wide{grid-column:1/-1}
+body .vpn-editor .vpn-editor-secret{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px}
+body .vpn-editor .vpn-editor-secret button{white-space:nowrap;margin:0}
+body .vpn-editor textarea{resize:vertical}
+body .vpn-editor [name=profile]{min-height:280px;font-family:monospace}
+body .vpn-editor [data-editor-error]{margin:10px 0 0;color:var(--ui-danger-text,#ffaaaa)}
+body .vpn-editor [aria-invalid=true]{border-color:var(--ui-danger-border,#c96869)}
+@media(max-width:540px){
+  body .vpn-editor-group .vpn-editor-fields{grid-template-columns:minmax(0,1fr)}
+}
+</style>
+<script>
+(() => {
+    const initialized = new WeakMap();
+    const blockedKeys = new Set(["__proto__", "constructor", "prototype"]);
+    const own = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
+    const isObject = value => value !== null && typeof value === "object" && !Array.isArray(value);
+    const splitValues = text => text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+
+    function exactDecimal(token) {
+        const [mantissa, exponent = "0"] = token.toLowerCase().split("e");
+        const [whole, fraction = ""] = mantissa.split(".");
+        const digits = (whole.replace("-", "") + fraction).replace(/^0+/, "");
+        const significant = digits.replace(/0+$/, "");
+        const sign = whole.startsWith("-") ? "-" : "";
+        return significant ? sign + significant + "e" +
+            (Number(exponent) - fraction.length + digits.length - significant.length) : sign + "0";
+    }
+
+    function parseDraft(source) {
+        let unsafeNumbers = false;
+        const value = JSON.parse(source, (_, child, context) => {
+            if (typeof child === "number" && (!Number.isFinite(child) ||
+                (Number.isInteger(child) && !Number.isSafeInteger(child)) || Object.is(child, -0) ||
+                (context?.source && exactDecimal(context.source) !== exactDecimal(String(child))))) {
+                unsafeNumbers = true;
+            }
+            return child;
+        });
+        return {value, unsafeNumbers};
+    }
+
+    function getPath(draft, path) {
+        let value = draft;
+        for (const key of path) {
+            if (!isObject(value) || !own(value, key)) return undefined;
+            value = value[key];
+        }
+        return value;
+    }
+
+    function setPath(draft, path, next) {
+        if (!path.length || path.some(key => blockedKeys.has(key))) return false;
+        let target = draft;
+        for (const key of path.slice(0, -1)) {
+            if (!own(target, key)) {
+                if (next === undefined) return true;
+                target[key] = {};
+            }
+            if (!isObject(target[key])) return next === undefined;
+            target = target[key];
+        }
+        const key = path[path.length - 1];
+        if (next === undefined) delete target[key];
+        else target[key] = next;
+        return true;
+    }
+
+    function editor(dialog) {
+        if (initialized.has(dialog)) {
+            initialized.get(dialog)();
+            return;
+        }
+        const form = dialog.querySelector("form");
+        const client = form?.elements.client;
+        const raw = form?.elements.profile;
+        const fields = dialog.querySelector("[data-editor-fields]");
+        const empty = dialog.querySelector("[data-editor-empty]");
+        const error = dialog.querySelector("[data-editor-error]");
+        const tabs = [...dialog.querySelectorAll("[data-editor-tab]")];
+        const panels = [...dialog.querySelectorAll("[data-editor-panel]")];
+        if (!client || !raw || !fields || !error || tabs.length !== 2 || panels.length !== 2) return;
+
+        const schemas = JSON.parse(document.getElementById("vpn-editor-schema")?.textContent || "{}");
+        const labels = dialog.dataset;
+        const invalid = new Map();
+        let draft;
+        let active = "fields";
+        let groups = [];
+
+        function showError(text = "") {
+            error.textContent = text;
+            error.hidden = !text;
+        }
+
+        function visibleProblem() {
+            return [...invalid].find(([control]) => !control.closest("[hidden]"));
+        }
+
+        function readJson(forFields = false) {
+            let parsed;
+            raw.removeAttribute("aria-invalid");
+            try {
+                parsed = parseDraft(raw.value);
+            } catch (failure) {
+                // Native syntax errors can include the source text. Only read their position.
+                const message = String(failure);
+                const position = /\bposition (\d+)(?:\s|$|\))/i.exec(message);
+                const line = /\bline (\d+)(?:\s|$|\))/i.exec(message)?.[1] ||
+                    (position && String(raw.value.slice(0, Number(position[1])).split("\n").length));
+                showError((labels.jsonSyntax || "Некорректный JSON соединения") +
+                    (line ? " · " + (labels.jsonLine || "Строка") + " " + line : ""));
+                raw.setAttribute("aria-invalid", "true");
+                return false;
+            }
+            const {value, unsafeNumbers} = parsed;
+            if (!isObject(value) || value.name !== form.elements.name.value) {
+                const text = isObject(value) ?
+                    labels.jsonName || "Имя соединения должно совпадать с исходным" :
+                    labels.jsonObject || "Конфигурация должна быть объектом JSON";
+                showError(text);
+                raw.setAttribute("aria-invalid", "true");
+                return false;
+            }
+            if (forFields && unsafeNumbers) {
+                showError(labels.jsonPrecision || "Числа с высокой точностью редактируются в JSON");
+                return false;
+            }
+            showError();
+            draft = value;
+            return true;
+        }
+
+        function addOption(select, value, text) {
+            const option = document.createElement("option");
+            option.value = value;
+            option.textContent = text;
+            select.append(option);
+            return option;
+        }
+
+        function refreshFields() {
+            const engine = client.value;
+            for (const group of groups) {
+                for (const {spec, wrapper, choices} of group.entries) {
+                    wrapper.hidden = (spec.engines && !spec.engines.includes(engine)) ||
+                        (spec.when || []).some(([path, values]) => !values.includes(getPath(draft, path) ?? null));
+                    for (const [option, engines] of choices) option.disabled = !!engines && !engines.includes(engine);
+                }
+                group.element.hidden = group.entries.every(entry => entry.wrapper.hidden);
+            }
+            if (empty) empty.hidden = groups.some(group => !group.element.hidden);
+            if (active === "fields") showError(visibleProblem()?.[1]);
+        }
+
+        function fieldControl(spec, wrapper, title) {
+            const kind = spec.kind;
+            let control;
+            let readValue;
+            let writeValue;
+            const choices = [];
+            if (kind === "select" || kind === "boolean") {
+                control = document.createElement("select");
+                const options = kind === "boolean" ? [
+                    [true, labels.editorYes || "Да"], [false, labels.editorNo || "Нет"]
+                ] : (spec.options || []);
+                addOption(control, "", labels.editorDefault || "По умолчанию");
+                options.forEach(([value, name, engines], index) => {
+                    const option = addOption(control, String(index), name);
+                    choices.push([option, engines]);
+                });
+                const fallback = addOption(control, "current", labels.editorCurrent || "Текущее значение");
+                writeValue = value => {
+                    const match = options.findIndex(([choice]) => choice === value);
+                    fallback.hidden = value === undefined || match !== -1;
+                    control.value = value === undefined ? "" : match === -1 ? "current" : String(match);
+                };
+                readValue = () => control.value === "" ? undefined :
+                    control.value === "current" ? getPath(draft, spec.path) : options[Number(control.value)][0];
+            } else if (kind === "json" || kind === "list") {
+                wrapper.classList.add("vpn-editor-wide");
+                control = document.createElement("textarea");
+                control.rows = kind === "json" ? 4 : 2;
+                control.spellcheck = false;
+                writeValue = value => {
+                    control.value = value === undefined ? "" : kind === "list" && Array.isArray(value) ?
+                        value.join("\n") : JSON.stringify(value, null, 2);
+                };
+                readValue = () => {
+                    if (kind === "list") return splitValues(control.value);
+                    if (!control.value.trim()) return undefined;
+                    const {value, unsafeNumbers} = parseDraft(control.value);
+                    if (unsafeNumbers) throw new RangeError();
+                    return value;
+                };
+            } else {
+                control = document.createElement("input");
+                control.type = kind === "secret" ? "password" : kind === "number" ? "number" : "text";
+                writeValue = value => {
+                    control.value = value === undefined ? "" : value;
+                };
+                if (kind === "number") control.step = "any";
+                readValue = () => {
+                    if (control.validity.badInput) throw new RangeError();
+                    if (control.value === "") return undefined;
+                    if (kind !== "number") return control.value;
+                    const number = control.valueAsNumber;
+                    if (!Number.isFinite(number) || (Number.isInteger(number) && !Number.isSafeInteger(number))) {
+                        throw new RangeError();
+                    }
+                    return number;
+                };
+            }
+            control.id = title.htmlFor;
+            control.dataset.editorPath = spec.path.join(".");
+            if (spec.placeholder) control.placeholder = spec.placeholder;
+            function sync() {
+                const value = getPath(draft, spec.path);
+                writeValue(value === undefined ? spec.default : value);
+                invalid.delete(control);
+                control.removeAttribute("aria-invalid");
+            }
+            sync();
+            if (kind === "secret") {
+                control.autocomplete = "off";
+                const row = document.createElement("div");
+                row.className = "vpn-editor-secret";
+                const reveal = document.createElement("button");
+                reveal.type = "button";
+                reveal.textContent = labels.showSecret || "Показать";
+                reveal.setAttribute("aria-controls", control.id);
+                reveal.addEventListener("click", () => {
+                    const showing = control.type === "password";
+                    control.type = showing ? "text" : "password";
+                    reveal.textContent = showing ? labels.hideSecret || "Скрыть" : labels.showSecret || "Показать";
+                });
+                row.append(control, reveal);
+                wrapper.append(row);
+            } else {
+                wrapper.append(control);
+            }
+            control.addEventListener(control.tagName === "SELECT" ? "change" : "input", () => {
+                try {
+                    const value = readValue();
+                    if (!setPath(draft, spec.path, value)) throw new TypeError();
+                    for (const [triggers, paths] of spec.clear || []) {
+                        if (triggers.includes(value ?? null)) {
+                            for (const path of paths) {
+                                setPath(draft, path, undefined);
+                                for (const {entries} of groups) {
+                                    for (const entry of entries) {
+                                        if (path.every((key, index) => entry.spec.path[index] === key)) entry.sync();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    raw.value = JSON.stringify(draft, null, 2);
+                    invalid.delete(control);
+                    control.removeAttribute("aria-invalid");
+                    refreshFields();
+                } catch {
+                    invalid.set(control, (labels.fieldError || "Проверьте значение поля") + " · " + spec.path.join("."));
+                    control.setAttribute("aria-invalid", "true");
+                    showError(visibleProblem()?.[1]);
+                }
+            });
+            return {spec, wrapper, choices, sync};
+        }
+
+        function draw() {
+            fields.replaceChildren();
+            invalid.clear();
+            groups = [];
+            const type = own(draft, "xray_outbound") ? null : draft.type;
+            const definitions = typeof type === "string" && own(schemas, type) ? schemas[type] : [];
+            let index = 0;
+            for (const group of definitions) {
+                const element = document.createElement("section");
+                element.className = "vpn-editor-group";
+                const heading = document.createElement("h3");
+                heading.textContent = group.label;
+                const grid = document.createElement("div");
+                grid.className = "vpn-editor-fields";
+                const entries = [];
+                for (const spec of group.fields) {
+                    if (!spec.path.length || spec.path.some(key => blockedKeys.has(key))) continue;
+                    const wrapper = document.createElement("div");
+                    wrapper.classList.add("vpn-editor-control");
+                    const title = document.createElement("label");
+                    title.htmlFor = dialog.id + "-field-" + index++;
+                    title.textContent = spec.label;
+                    wrapper.append(title);
+                    entries.push(fieldControl(spec, wrapper, title));
+                    grid.append(wrapper);
+                }
+                if (group.fields.length !== 1 || group.fields[0].label !== group.label) element.append(heading);
+                element.append(grid);
+                fields.append(element);
+                groups.push({element, entries});
+            }
+            refreshFields();
+        }
+
+        function showTab(next) {
+            active = next;
+            for (const tab of tabs) {
+                const selected = tab.dataset.editorTab === active;
+                tab.setAttribute("aria-selected", String(selected));
+                tab.tabIndex = selected ? 0 : -1;
+            }
+            for (const panel of panels) panel.hidden = panel.dataset.editorPanel !== active;
+        }
+
+        function firstInvalid() {
+            const [control, message] = visibleProblem() || [];
+            if (!control) return false;
+            showError(message);
+            control.focus();
+            return true;
+        }
+
+        function selectTab(next, focus = false) {
+            if (next !== active) {
+                if (active === "fields" && firstInvalid()) return;
+                if (next === "fields") {
+                    if (!readJson(true)) {
+                        raw.focus();
+                        return;
+                    }
+                    draw();
+                } else {
+                    showError();
+                }
+                showTab(next);
+            }
+            if (focus) tabs.find(tab => tab.dataset.editorTab === active).focus();
+        }
+
+        for (const [index, tab] of tabs.entries()) {
+            const name = tab.dataset.editorTab;
+            const panel = panels.find(item => item.dataset.editorPanel === name);
+            tab.id ||= dialog.id + "-" + name + "-tab";
+            panel.id ||= dialog.id + "-" + name + "-panel";
+            tab.setAttribute("role", "tab");
+            tab.setAttribute("aria-controls", panel.id);
+            panel.setAttribute("role", "tabpanel");
+            panel.setAttribute("aria-labelledby", tab.id);
+            tab.addEventListener("click", () => selectTab(name));
+            tab.addEventListener("keydown", event => {
+                const target = {Home: 0, End: tabs.length - 1,
+                    ArrowLeft: (index + tabs.length - 1) % tabs.length,
+                    ArrowRight: (index + 1) % tabs.length}[event.key];
+                if (target === undefined) return;
+                event.preventDefault();
+                selectTab(tabs[target].dataset.editorTab, true);
+            });
+        }
+        client.addEventListener("change", refreshFields);
+        raw.addEventListener("input", () => {
+            showError();
+            raw.removeAttribute("aria-invalid");
+        });
+        form.addEventListener("submit", event => {
+            if (event.submitter?.name === "reset_provider" && event.submitter.value === "1") return;
+            if (firstInvalid()) {
+                event.preventDefault();
+                return;
+            }
+            if (!readJson()) {
+                event.preventDefault();
+                showTab("json");
+                raw.focus();
+            }
+        });
+        dialog.addEventListener("cancel", event => {
+            if (form.inert) event.preventDefault();
+        });
+        function reset() {
+            form.reset();
+            invalid.clear();
+            if (readJson(true)) {
+                showTab("fields");
+                draw();
+            } else {
+                showTab("json");
+            }
+        }
+        initialized.set(dialog, reset);
+        reset();
+    }
+
+    const observe = new MutationObserver(records => {
+        const opened = new Set(records.map(record => record.target));
+        for (const dialog of opened) if (dialog.matches("dialog.vpn-editor[open]")) editor(dialog);
+    });
+    observe.observe(document.documentElement, {subtree: true, attributes: true, attributeFilter: ["open"]});
+    for (const dialog of document.querySelectorAll("dialog.vpn-editor[open]")) editor(dialog);
+})();
+</script>

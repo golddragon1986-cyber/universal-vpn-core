@@ -176,6 +176,12 @@ function quickVpnStatus(form,message,error=false){
 const editorActions=new Set(["vpn_edit","subscription_edit","subscription_automation"]);
 const editorValues=new WeakMap(),editorJobs=new Map();
 const formValues=form=>new URLSearchParams(new FormData(form)).toString();
+function connectionEditorStatus(form,message){
+ const alert=form.querySelector("[data-editor-error]");
+ if(!alert)return;
+ alert.textContent=window.uiText(message);
+ alert.hidden=!message;
+}
 document.addEventListener("DOMContentLoaded",()=>{
  setTimeout(()=>{
   for(const form of document.querySelectorAll("dialog form")){
@@ -186,6 +192,7 @@ document.addEventListener("DOMContentLoaded",()=>{
 function backdropDialog(event){
  const dialog=event.target;
  if(!(dialog instanceof HTMLDialogElement)||!dialog.open||dialog.hasAttribute("data-custom-backdrop"))return null;
+ if(dialog.matches(".vpn-editor")&&dialog.querySelector("form")?.inert)return null;
  const rect=dialog.getBoundingClientRect();
  return event.clientX<rect.left||event.clientX>=rect.right||
         event.clientY<rect.top||event.clientY>=rect.bottom?dialog:null;
@@ -321,13 +328,14 @@ document.addEventListener("submit",async event=>{
  const data=new URLSearchParams(new FormData(form,event.submitter));
  const baseline=formValues(form);
  if(!data.has("action"))return;
- if(editorValues.get(form)===baseline){
+ const action=data.get("action");
+ const connectionEdit=action==="vpn_edit";
+ if(editorValues.get(form)===baseline&&!(connectionEdit&&data.get("reset_provider")==="1")){
   event.preventDefault();
   delete form.dataset.queueDirty;
   form.closest("dialog")?.close();
   return;
  }
- const action=data.get("action");
  const subscriptionAdd=action==="subscription_add";
  if(subscriptionAdd&&subscriptionAddPending){event.preventDefault();return;}
  const component=action==='component_change'?data.get('component'):null;
@@ -336,10 +344,11 @@ document.addEventListener("submit",async event=>{
  if(component){sendingComponents.add(component);renderComponentLocks();}
  const button=event.submitter||(subscriptionAdd?form.querySelector('button[type="submit"]'):null);
  if(button)button.disabled=true;
+ if(connectionEdit){connectionEditorStatus(form,"");form.inert=true;}
  const scenario=action==="quick_scenario"&&form.hasAttribute("data-scenario-picker");
  if(scenario){form.inert=true;window.configurationDraft?.preparingScenario(true);}
  const quickWait=Boolean(form.closest("#quick-vpn")) && ["subscription_add","subscription_delete","vpn_import","vpn_edit","subscription_edit","proxy_enable_selected","proxy_balance","balancer_change"].includes(action);
- const waitForCompletion=quickWait||subscriptionAdd;
+ const waitForCompletion=quickWait||subscriptionAdd||connectionEdit;
  if(quickWait){
   const message=action==="subscription_add"?"Загружаем серверы подписки…":
    action==="subscription_delete"?"Удаляем подписку…":"Применяем изменения…";
@@ -357,7 +366,7 @@ document.addEventListener("submit",async event=>{
   }else if(dialog?.open)dialog.close();
   if(["subscription_delete","proxy_delete","proxy_delete_selected"].includes(data.get("action")))deleteJobs.set(result.job_id,data);
   if(["subscription_add","subscription_refresh","subscription_info_refresh","subscription_delete","subscription_automation","subscription_edit"].includes(data.get("action")))viewRefreshJobs.add(result.job_id);
-  if(["proxy_import","proxy_enable_selected","proxy_delete","proxy_delete_selected","component_change","balancer_change"].includes(action))viewRefreshJobs.add(result.job_id);
+  if(connectionEdit||["proxy_import","proxy_enable_selected","proxy_delete","proxy_delete_selected","component_change","balancer_change"].includes(action))viewRefreshJobs.add(result.job_id);
   if(["service_geodata_import","service_refresh_geodata","service_update_source","service_set_target","service_move","service_reorder","service_toggle","service_delete","service_save"].includes(data.get("action")))viewRefreshJobs.add(result.job_id);
   if(form.closest("#quick-vpn"))viewRefreshJobs.add(result.job_id);
   if(form.classList.contains("domain-toggle"))viewRefreshJobs.add(result.job_id);
@@ -369,10 +378,10 @@ document.addEventListener("submit",async event=>{
   if(new URLSearchParams(new FormData(form)).toString()===baseline)delete form.dataset.queueDirty;
   if(!waitForCompletion)optimistic(form,data);
   queued();
- }catch(error){box.hidden=false;title.textContent="Действие не принято: "+error.message;if(quickWait)quickVpnStatus(form,error.message,true);if(data.get("action")==="configuration_apply"||scenario)window.configurationDraft?.applyFailed(error.message);
+ }catch(error){box.hidden=false;title.textContent="Действие не принято: "+error.message;if(quickWait)quickVpnStatus(form,error.message,true);if(connectionEdit)connectionEditorStatus(form,error.message);if(data.get("action")==="configuration_apply"||scenario)window.configurationDraft?.applyFailed(error.message);
   if(scenario){restoreScenario(form);window.configurationDraft?.preparingScenario(false);}
  }
- finally{delete form.dataset.queueSending;requests--;if(button)button.disabled=form.dataset.inlineBusy==="1";if(subscriptionAdd)renderSubscriptionAddLock();if(data.get("action")==="route_apply"&&!form.dataset.inlineBusy)window.routeDraftBusy?.(false);if(component){sendingComponents.delete(component);renderComponentLocks();}poll();}
+ finally{delete form.dataset.queueSending;requests--;if(button)button.disabled=form.dataset.inlineBusy==="1";if(connectionEdit&&!form.dataset.inlineBusy)form.inert=false;if(subscriptionAdd)renderSubscriptionAddLock();if(data.get("action")==="route_apply"&&!form.dataset.inlineBusy)window.routeDraftBusy?.(false);if(component){sendingComponents.delete(component);renderComponentLocks();}poll();}
 });
 function restoreScenario(form){
  form.inert=false;
@@ -414,14 +423,17 @@ async function poll(){
    inlineVpnJobs.delete(job.id);
    delete waiting.form.dataset.inlineBusy;
    if(waiting.button)waiting.button.disabled=false;
-   if(!waiting.quickWait)continue;
+   const connectionEdit=waiting.action==="vpn_edit";
+   if(connectionEdit)waiting.form.inert=false;
+   if(!waiting.quickWait&&!connectionEdit)continue;
    if(job.status==="done"){
     if(waiting.action==="subscription_add")expandNewSubscriptions=true;
     if(waiting.dialog?.open)waiting.dialog.close();
-    quickVpnStatus(waiting.form,"Готово.");
+    if(waiting.quickWait)quickVpnStatus(waiting.form,"Готово.");
    }else{
     viewRefreshJobs.delete(job.id);
-    quickVpnStatus(waiting.form,job.message||"Действие не выполнено",true);
+    if(connectionEdit)connectionEditorStatus(waiting.form,job.message||"Действие не выполнено");
+    else quickVpnStatus(waiting.form,job.message||"Действие не выполнено",true);
    }
   }
   subscriptionAddPending=data.jobs.some(job=>job.label==="Добавление VPN-подписки"&&["queued","running"].includes(job.status));

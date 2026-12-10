@@ -1,4 +1,5 @@
 import base64
+import copy
 import json
 import sys
 import unittest
@@ -108,6 +109,73 @@ class PartialSubscriptionTests(unittest.TestCase):
         before_apply.assert_not_called()
         save.assert_not_called()
         put.assert_not_called()
+
+    def test_refresh_reapplies_edits_on_provider_change_and_records_conflicting_paths(self):
+        db = self.database()
+        node = db['nodes'][0]
+        provider = node['connection']
+        edited = {**provider, 'password': SECRET}
+        node.update(connection_provider=provider, connection=edited, proxy=edited)
+        incoming = {**provider, 'name': 'Old', 'password': 'new-source-password', 'udp': False}
+
+        message, old, updated, before_apply = self.refresh_feed(json.dumps([incoming]), db=db)
+        refreshed, = updated['nodes']
+
+        self.assertEqual(refreshed['proxy']['name'], provider['name'])
+        self.assertEqual(refreshed['connection']['password'], SECRET)
+        self.assertIs(refreshed['connection']['udp'], False)
+        self.assertEqual(refreshed['connection_provider'], {**incoming, 'name': provider['name']})
+        self.assertEqual(refreshed['connection_conflicts'], ['/password'])
+        self.assertEqual(refreshed['source_key'], subscriptions.identity(incoming))
+        self.assertEqual(old['nodes'][0]['connection_provider'], provider)
+        self.assertNotIn(SECRET, message)
+        before_apply.assert_called_once()
+
+    def test_refresh_retains_an_edited_connection_that_provider_removes(self):
+        db = self.database()
+        node = db['nodes'][0]
+        provider = node['connection']
+        edited = {**provider, 'password': 'local-password'}
+        node.update(connection_provider=provider, connection=edited, proxy=edited)
+        incoming = {**provider, 'name': 'New', 'port': 8443}
+
+        _, _, updated, _ = self.refresh_feed(json.dumps([incoming]), db=db)
+        saved, new = updated['nodes']
+
+        self.assertTrue(saved['stale'])
+        self.assertEqual(saved['connection'], edited)
+        self.assertEqual(new['connection']['port'], 8443)
+
+    def test_protected_edited_connection_promotes_only_checked_merged_candidate(self):
+        db = self.database()
+        node = db['nodes'][0]
+        provider = node['connection']
+        edited = {**provider, 'password': 'local-password'}
+        node.update(balance=True, connection_provider=provider, connection=edited, proxy=edited)
+        incoming = {**provider, 'name': 'Old', 'port': 8443}
+        snapshots = [db]
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(subscriptions, 'fetch', return_value=(json.dumps([incoming]), {}, {})))
+            stack.enter_context(patch.object(subscriptions, 'pinned_channels', return_value=set()))
+            stack.enter_context(patch.object(subscriptions.manager, 'read', side_effect=lambda: snapshots[-1]))
+            stack.enter_context(patch.object(subscriptions.manager, 'save',
+                                             side_effect=lambda new: snapshots.append(copy.deepcopy(new))))
+            stack.enter_context(patch.object(subscriptions.manager, 'sync'))
+            stack.enter_context(patch.object(subscriptions.clients, 'binary', return_value=True))
+            stack.enter_context(patch.object(subscriptions.clients, 'validate'))
+            ready = stack.enter_context(patch.object(subscriptions, 'replacement_ready', return_value=True))
+            subscriptions.refresh('sid')
+
+        staged, = [item for item in snapshots[1]['nodes'] if item.get('replacement_for')]
+        self.assertEqual(staged['connection']['password'], 'local-password')
+        self.assertEqual(staged['connection']['port'], 8443)
+        self.assertFalse(staged['balance'])
+        promoted, = snapshots[-1]['nodes']
+        self.assertEqual(promoted['proxy']['name'], provider['name'])
+        self.assertTrue(promoted['balance'])
+        self.assertEqual(promoted['connection']['port'], 8443)
+        self.assertEqual(promoted['connection']['password'], 'local-password')
+        ready.assert_called_once()
 
     def refresh_feed(self, source, validate=None, *, db=None):
         if db is None:

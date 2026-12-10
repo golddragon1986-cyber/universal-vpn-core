@@ -23,6 +23,7 @@ from zoneinfo import ZoneInfo
 import proxy_manager as manager
 import vpn_clients as clients
 from durable_io import write
+from vpn_connection_overrides import merge_overrides, same_connection
 from vpn_import import TYPES, parse, unique
 
 HAPP_UA = "Happ/4.1.1/Windows/2608211947607"
@@ -442,6 +443,25 @@ def connection_endpoint(node):
     return node["type"].lower(), normalized_server(node["server"]), int(node["port"])
 
 
+def provider_connection(node):
+    return node.get("connection_provider") or clients.canonical(node)
+
+
+def refresh_connection(previous, provider):
+    if not previous or "connection_provider" not in previous:
+        return provider, []
+    return merge_overrides(provider_connection(previous), clients.canonical(previous), provider,
+                           previous.get("connection_conflicts", ()))
+
+
+def replacement_matches(candidate, predecessor, source, key):
+    current = clients.canonical(candidate)
+    if "connection_provider" not in predecessor:
+        return identity(current) == key
+    expected, _ = refresh_connection(predecessor, {**source, "name": current["name"]})
+    return same_connection(current, expected)
+
+
 def identity(node):
     """Compare the imported connection independently of its display label."""
     profile = copy.deepcopy(node)
@@ -504,7 +524,7 @@ def _resolve_provider_profiles(groups, nodes, subscription_id):
             if profile_key := node.get("provider_profile_key"):
                 profile_routes[profile_key] = node
                 continue
-            key = node.get("source_key") or identity(clients.canonical(node))
+            key = node.get("source_key") or identity(provider_connection(node))
             names.setdefault(key, []).append(node["proxy"]["name"])
     profiles = []
     for group in groups:
@@ -676,7 +696,7 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
         missing_by_label = {}
         existing = {}
         for node in sorted(physical_nodes, key=lambda n: (bool(n.get("stale")), not n.get("balance", False))):
-            key = node.get("source_key") or identity(clients.canonical(node))
+            key = node.get("source_key") or identity(provider_connection(node))
             existing.setdefault(key, node)
             if key not in incoming_keys and not node.get("replacement_for"):
                 label = node.get("source_label") or source_label(
@@ -700,7 +720,7 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
                 # Only reuse an older entry for the same service, even when import adds fields.
                 endpoint = connection_endpoint(source)
                 matches = [previous for previous in matches
-                           if connection_endpoint(clients.canonical(previous)) == endpoint]
+                           if connection_endpoint(provider_connection(previous)) == endpoint]
             predecessor = matches[0] if len(matches) == 1 and labels[label.casefold()] == 1 else None
             if not partial_match and labels[label.casefold()] == 1 and source.get("uuid"):
                 base = sub.get("original_name", sub["name"]) + "-" + label
@@ -708,11 +728,11 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
                 for previous in physical_nodes:
                     previous_name = previous["proxy"]["name"]
                     if (previous.get("replacement_for")
-                            or (previous.get("source_key") or identity(clients.canonical(previous))) in incoming_keys):
+                            or (previous.get("source_key") or identity(provider_connection(previous))) in incoming_keys):
                         continue
                     if not re.fullmatch(re.escape(base) + r"(?:-\d+)?", previous_name, re.IGNORECASE):
                         continue
-                    profile = clients.canonical(previous)
+                    profile = provider_connection(previous)
                     if (normalized_server(profile["server"]) == normalized_server(source["server"])
                             and int(profile["port"]) == int(source["port"])
                             and str(profile.get("uuid", "")).lower() == str(source["uuid"]).lower()):
@@ -733,7 +753,7 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
                       and node["proxy"]["name"] not in protected
                       and clients.current(node) == clients.current(predecessor)
                       and node.get("tls_fingerprint") == predecessor.get("tls_fingerprint")
-                      and identity(clients.canonical(node)) == key
+                      and replacement_matches(node, predecessor, source, key)
                       and replacement_ready(node)):
                     promoted = node["proxy"]["name"]
                     node = predecessor
@@ -755,8 +775,17 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
                     if fingerprint := predecessor.get("tls_fingerprint"):
                         candidate["tls_fingerprint"] = fingerprint
                 node_engine = clients.current(predecessor) if predecessor is not None else engine
-            canonical = {**source, "name": candidate["proxy"]["name"]}
+            provider = {**source, "name": candidate["proxy"]["name"]}
+            canonical, conflicts = refresh_connection(node or predecessor, provider)
             candidate.update(connection=canonical, client=node_engine, source_key=key, source_label=label)
+            if same_connection(canonical, provider):
+                candidate.pop("connection_provider", None)
+            else:
+                candidate["connection_provider"] = provider
+            if conflicts:
+                candidate["connection_conflicts"] = conflicts
+            else:
+                candidate.pop("connection_conflicts", None)
             candidate.pop("stale", None)
             try:
                 if node_engine == "mihomo":
@@ -784,8 +813,8 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
                 new["nodes"].append(candidate)
                 staged_replacement |= predecessor is not None
             else:
+                node.clear()
                 node.update(candidate)
-                node.pop("stale", None)
                 retained.add(canonical["name"])
         if not accepted:
             raise ValueError("Выбранный движок не поддерживает ни одного подключения из подписки.")
@@ -819,10 +848,13 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
             retained.update(_update_provider_routes(compiled, subscription_id, sub, new["nodes"], used, profile_proxy))
         removed = {n["proxy"]["name"] for n in previous_nodes} - retained
         referenced = removed & protected
+        edited = removed & {n["proxy"]["name"] for n in physical_nodes
+                            if n.get("connection_provider") and not n.get("replacement_for")}
+        preserved = referenced | edited
         for node in previous_nodes:
-            if node["proxy"]["name"] in referenced:
+            if node["proxy"]["name"] in preserved:
                 node["stale"] = True
-        removed -= referenced
+        removed -= preserved
         if removed:
             new["nodes"] = [n for n in new["nodes"] if n["proxy"]["name"] not in removed]
             for name in removed:
