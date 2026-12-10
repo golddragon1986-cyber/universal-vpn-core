@@ -19,17 +19,25 @@ def vless(options):
 
 class VpnUriImportTests(unittest.TestCase):
     def test_xhttp_retains_transport_and_tls(self):
-        extra = json.dumps({'xPaddingBytes': '50-110', 'noGRPCHeader': True})
+        extra = json.dumps({'mode': 'packet-up', 'xPaddingBytes': '50-110', 'noGRPCHeader': True,
+                            'sessionIDPlacement': 'path'})
         node, = parse(vless({'type': 'xhttp', 'security': 'tls', 'host': 'cdn.example',
                              'path': '/relay%2Ftenant', 'mode': 'packet-up', 'extra': extra,
                              'sni': 'edge.example', 'alpn': 'h2,http/1.1', 'insecure': '0'}))
         self.assertEqual(node['network'], 'xhttp')
         self.assertEqual(node['xhttp-opts'], {'path': '/relay%2Ftenant', 'host': 'cdn.example',
                                              'mode': 'packet-up', 'x-padding-bytes': '50-110',
-                                             'no-grpc-header': True})
+                                             'no-grpc-header': True, 'session-placement': 'path'})
         self.assertEqual(node['servername'], 'edge.example')
         self.assertEqual(node['alpn'], ['h2', 'http/1.1'])
         self.assertIs(node['skip-cert-verify'], False)
+
+    def test_xhttp_extra_can_supply_mode_and_cannot_conflict_with_plain_mode(self):
+        opts = {'type': 'xhttp', 'extra': '{"mode":"stream-up"}'}
+        self.assertEqual(parse(vless(opts))[0]['xhttp-opts']['mode'], 'stream-up')
+        opts['mode'] = 'packet-up'
+        with self.assertRaises(ValueError):
+            parse(vless(opts))
 
     def test_httpupgrade_is_websocket_upgrade_with_its_path(self):
         node, = parse(vless({'type': 'httpupgrade', 'security': 'tls',

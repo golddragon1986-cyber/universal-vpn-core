@@ -120,28 +120,32 @@ def apply_tls_options(node, options, *, sni_key='servername'):
 
 
 def xhttp_options(path, host, options):
-    mode = options.get('mode', 'auto')
+    extra = json.loads(options['extra']) if options.get('extra') else {}
+    if not isinstance(extra, dict):
+        raise ValueError('Неверные расширенные параметры XHTTP')
+    mode = options.get('mode', extra.get('mode', 'auto'))
     if mode not in ('auto', 'packet-up', 'stream-up', 'stream-one'):
         raise ValueError('Режим XHTTP не поддерживается')
+    if 'mode' in extra and extra['mode'] != mode:
+        raise ValueError('Режимы XHTTP в URI и extra различаются')
     xhttp = {'path': path or '/', 'mode': mode}
     if host:
         xhttp['host'] = host
     if options.get('x_padding_bytes'):
         xhttp['x-padding-bytes'] = options['x_padding_bytes']
-    if not options.get('extra'):
-        return xhttp
-    extra = json.loads(options['extra'])
     strings = {'xPaddingBytes': 'x-padding-bytes', 'xPaddingKey': 'x-padding-key',
                'xPaddingHeader': 'x-padding-header', 'xPaddingPlacement': 'x-padding-placement',
                'xPaddingMethod': 'x-padding-method', 'uplinkHTTPMethod': 'uplink-http-method',
                'sessionPlacement': 'session-placement', 'sessionKey': 'session-key',
                'sessionTable': 'session-table', 'sessionLength': 'session-length',
+               'sessionIDPlacement': 'session-placement', 'sessionIDKey': 'session-key',
+               'sessionIDTable': 'session-table', 'sessionIDLength': 'session-length',
                'seqPlacement': 'seq-placement', 'seqKey': 'seq-key',
                'uplinkDataPlacement': 'uplink-data-placement', 'uplinkDataKey': 'uplink-data-key',
                'uplinkChunkSize': 'uplink-chunk-size', 'scMaxEachPostBytes': 'sc-max-each-post-bytes',
                'scMinPostsIntervalMs': 'sc-min-posts-interval-ms'}
     flags = {'noGRPCHeader': 'no-grpc-header', 'xPaddingObfsMode': 'x-padding-obfs-mode'}
-    if not isinstance(extra, dict) or extra.keys() - (strings.keys() | flags.keys() | {'headers'}):
+    if extra.keys() - (strings.keys() | flags.keys() | {'headers', 'mode'}):
         raise ValueError('Расширенные параметры XHTTP задайте через JSON')
     for src, dst in strings.items():
         if src in extra:
