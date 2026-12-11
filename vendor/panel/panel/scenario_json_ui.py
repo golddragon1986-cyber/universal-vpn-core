@@ -47,7 +47,7 @@ def render_tabs(key, fields_html, document, *, action, inputs, read_only=False):
 <style>
 .scenario-json-tabs {{display:flex;gap:6px;margin:0 0 12px}}
 .scenario-json-tabs [aria-selected="true"] {{border-color:var(--ui-accent,#6085fa)}}
-.scenario-json-editor textarea {{box-sizing:border-box;width:100%;min-height:320px;height:48vh;
+body .unified-main .scenario-json-editor textarea {{box-sizing:border-box;width:100%;min-height:0;height:calc(200dvh / 3);
   font:13px/1.5 ui-monospace,monospace;white-space:pre;overflow:auto}}
 .scenario-json-actions {{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin-top:8px}}
 </style>

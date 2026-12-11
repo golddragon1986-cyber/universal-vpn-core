@@ -1266,7 +1266,7 @@ def render_happ_metadata(metadata):
         else:
             escaped = f'<strong>{_ui(title)}</strong> {escaped}'
         rows.append(f"<li>{escaped}</li>")
-    return ('<details><summary>' + _ui("Данные провайдера Happ") + '</summary><ul>'
+    return ('<details><summary>' + _ui("Данные провайдера") + '</summary><ul>'
             + ''.join(rows) + '</ul></details>') if rows else ""
 
 

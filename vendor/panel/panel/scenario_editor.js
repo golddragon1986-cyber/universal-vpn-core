@@ -71,7 +71,16 @@
     const frame = dialog.querySelector("iframe");
     let opener, saved = false;
 
+    // The iframe follows its content, so only the host viewport is a stable height reference.
+    function sizeJsonField() {
+        if (!dialog.open) return;
+        const field = frame.contentDocument?.querySelector(".scenario-json-editor textarea");
+        if (field) field.style.height = (window.innerHeight * 2 / 3) + "px";
+    }
+    window.addEventListener("resize", sizeJsonField);
+
     function fitEditor(content) {
+        dialog.toggleAttribute("data-json", !!content.querySelector('[data-scenario-tab="json"][aria-selected="true"]'));
         const height = Math.ceil(content.getBoundingClientRect().height);
         const borders = dialog.offsetHeight - dialog.clientHeight;
         dialog.style.setProperty("--scenario-editor-height", (height + borders) + "px");
@@ -84,6 +93,7 @@
         if (!dialog.open || !contents || contents.URL === "about:blank") return;
         const content = contents.querySelector(".scenario-embedded");
         if (content) {
+            sizeJsonField();
             fitEditor(content);
             resize.observe(content);
         }
