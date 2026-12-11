@@ -213,7 +213,7 @@ def hysteria2():
 def tuic():
     v5 = [matches('token', None, '')]
     return [
-        endpoint(field('token', 'Токен TUIC v4', 'secret'),
+        endpoint(field('token', 'Токен TUIC v4', 'secret', engines=MIHOMO),
                  field('uuid', 'UUID TUIC v5', when=v5),
                  field('password', 'Пароль TUIC v5', 'secret', when=v5), udp=False),
         group('Транспорт TUIC',
@@ -222,7 +222,7 @@ def tuic():
               field('congestion-controller', 'Алгоритм контроля перегрузки', 'select',
                     options=[['', 'По умолчанию'], *choices('bbr', 'cubic', 'new_reno')]),
               field('heartbeat-interval', 'Интервал heartbeat, мс', 'number'),
-              field('request-timeout', 'Таймаут запроса, мс', 'number'),
+              field('request-timeout', 'Таймаут запроса, мс', 'number', engines=MIHOMO),
               field('reduce-rtt', 'Режим 0-RTT', 'boolean')),
         *tls('sni'),
     ]

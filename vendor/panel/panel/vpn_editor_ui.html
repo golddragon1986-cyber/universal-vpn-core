@@ -94,6 +94,7 @@ body .vpn-editor [aria-invalid=true]{border-color:var(--ui-danger-border,#c96869
 
         const schemas = JSON.parse(document.getElementById("vpn-editor-schema")?.textContent || "{}");
         const labels = dialog.dataset;
+        const installedClients = [...client.options].filter(option => !option.disabled);
         const realityHint = document.createElement("small");
         realityHint.className = "hint";
         realityHint.hidden = true;
@@ -155,13 +156,23 @@ body .vpn-editor [aria-invalid=true]{border-color:var(--ui-danger-border,#c96869
             return option;
         }
 
-        function refreshRealityHint() {
+        function refreshClientSupport() {
             realityHint.hidden = true;
-            if (client.value !== "sing-box") return;
             let source = draft;
             if (active === "json") {
                 try { source = JSON.parse(raw.value); } catch { return; }
             }
+            if (!isObject(source)) return;
+            const awg = source.type === "wireguard" && own(source, "amnezia-wg-option");
+            const tuic = source.type === "tuic";
+            for (const option of installedClients) {
+                option.disabled = (awg && option.value !== "mihomo") ||
+                    (tuic && (option.value === "xray" || (option.value === "sing-box" && !!source.token))) ||
+                    (option.value === "sing-box" && source.network === "xhttp");
+            }
+            client.setCustomValidity(client.selectedOptions[0]?.disabled
+                ? "Выбранный клиент не поддерживает этот профиль." : "");
+            if (client.value !== "sing-box") return;
             const reality = source?.["reality-opts"];
             realityHint.hidden = !isObject(reality) ||
                 !(reality["spider-x"] || own(reality, "support-x25519mlkem768"));
@@ -169,7 +180,7 @@ body .vpn-editor [aria-invalid=true]{border-color:var(--ui-danger-border,#c96869
 
         function refreshFields() {
             const engine = client.value;
-            refreshRealityHint();
+            refreshClientSupport();
             for (const group of groups) {
                 for (const {spec, wrapper, choices} of group.entries) {
                     wrapper.hidden = (spec.engines && !spec.engines.includes(engine)) ||
@@ -387,7 +398,7 @@ body .vpn-editor [aria-invalid=true]{border-color:var(--ui-danger-border,#c96869
         }
         client.addEventListener("change", refreshFields);
         raw.addEventListener("input", () => {
-            refreshRealityHint();
+            refreshClientSupport();
             showError();
             raw.removeAttribute("aria-invalid");
         });

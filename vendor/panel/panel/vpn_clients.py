@@ -1,6 +1,6 @@
 from ui_i18n import text as _ui
 """Per-connection client selection. Reject lossy conversions before changing traffic."""
-import copy, hashlib, html, json, os, re, shutil, signal, subprocess, tempfile, threading, time
+import base64, copy, hashlib, html, ipaddress, json, os, re, shutil, signal, subprocess, tempfile, threading, time
 from pathlib import Path
 from durable_io import write
 
@@ -119,6 +119,52 @@ def httpupgrade_options(ws):
     return options
 
 
+def sing_box_tuic(p):
+    from uuid import UUID
+
+    if p.get('token') not in (None, ''):
+        raise ValueError('sing-box не поддерживает TUIC v4')
+    try:
+        user = str(UUID(p['uuid']))
+        if not isinstance(p['password'], str) or not p['password']:
+            raise ValueError
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise ValueError('Для TUIC v5 нужны действительный UUID и пароль') from None
+    allowed(p, {'name', 'type', 'server', 'port', 'udp', 'token', 'uuid', 'password', 'tls',
+                'sni', 'servername', 'alpn', 'skip-cert-verify', 'disable-sni', 'reduce-rtt',
+                'congestion-controller', 'udp-relay-mode', 'heartbeat-interval'})
+    if (p.get('tls', True) is not True
+            or not all(isinstance(p.get(k, False), bool) for k in ('skip-cert-verify', 'disable-sni'))
+            or not all(isinstance(p.get(k, ''), str) for k in ('sni', 'servername'))):
+        raise ValueError('Неверные параметры TLS для TUIC v5')
+    alpn = p.get('alpn', ['h3'])
+    if not isinstance(alpn, list) or not all(isinstance(v, str) and v for v in alpn):
+        raise ValueError('ALPN должен быть списком протоколов')
+    tls = {'enabled': True, 'server_name': p.get('sni') or p.get('servername') or p['server'],
+           'alpn': list(alpn)}
+    if p.get('skip-cert-verify'):
+        tls['insecure'] = True
+    if p.get('disable-sni'):
+        tls['disable_sni'] = True
+
+    congestion = p.get('congestion-controller', '')
+    relay = p.get('udp-relay-mode', 'native')
+    heartbeat = p.get('heartbeat-interval', 0)
+    if (congestion not in ('', 'bbr', 'cubic', 'new_reno') or relay not in ('native', 'quic')
+            or type(heartbeat) is not int or heartbeat < 0
+            or not isinstance(p.get('reduce-rtt', False), bool)):
+        raise ValueError('Неверные параметры транспорта TUIC v5')
+    out = {'type': 'tuic', 'server': p['server'], 'server_port': int(p['port']), 'uuid': user,
+           'password': p['password'], 'tls': tls, 'udp_relay_mode': relay}
+    if congestion:
+        out['congestion_control'] = congestion
+    if heartbeat:
+        out['heartbeat'] = f'{heartbeat}ms'
+    if 'reduce-rtt' in p:
+        out['zero_rtt_handshake'] = p['reduce-rtt']
+    return out
+
+
 def hysteria2_mask(p):
     # Older editor drafts could keep an empty selector after disabling obfs.
     if p.get('obfs', '') == '' and 'obfs-password' not in p:
@@ -145,6 +191,119 @@ def xray_hysteria2(p, mask, alpn):
             'streamSettings': stream}
 
 
+def wg_reserved(value):
+    if isinstance(value, str):
+        try:
+            value = list(base64.b64decode(value, validate=True))
+        except ValueError:
+            value = None
+    if not isinstance(value, list) or len(value) != 3 or any(type(x) is not int or not 0 <= x <= 255 for x in value):
+        raise ValueError('Поле reserved в WireGuard должно содержать три байта')
+    return list(value)
+
+
+def wg_dns(p):
+    if not isinstance(p.get('remote-dns-resolve', False), bool):
+        raise ValueError('Неверные параметры DNS для WireGuard')
+    if not p.get('remote-dns-resolve'):
+        return []
+    servers = p.get('dns')
+    if not isinstance(servers, list) or not servers or not all(isinstance(s, str) for s in servers):
+        raise ValueError('Для удалённого DNS WireGuard укажите IP-адреса серверов')
+    try:
+        return list(dict.fromkeys(str(ipaddress.ip_address(s)) for s in servers))
+    except ValueError:
+        raise ValueError('Для удалённого DNS WireGuard укажите IP-адреса серверов') from None
+
+
+def wireguard(p, engine):
+    # An AWG profile is still typed "wireguard". Xray silently ignores unknown
+    # options, so don't let even a valid-looking plain WG config replace it.
+    if 'amnezia-wg-option' in p:
+        raise ValueError('Для AmneziaWG выберите Mihomo')
+    peer_fields = {'server', 'port', 'public-key', 'pre-shared-key', 'allowed-ips', 'reserved', 'persistent-keepalive'}
+    allowed(p, peer_fields | {'name', 'type', 'udp', 'ip', 'ipv6', 'private-key', 'mtu',
+                              'peers', 'dns', 'remote-dns-resolve'})
+    addresses = []
+    for field, family in (('ip', 4), ('ipv6', 6)):
+        if not p.get(field):
+            continue
+        try:
+            interface = ipaddress.ip_interface(str(p[field]))
+            if interface.version != family:
+                raise ValueError
+        except ValueError:
+            raise ValueError('Неверный адрес интерфейса WireGuard') from None
+        addresses.append(interface)
+    mtu = p.get('mtu', 1408)
+    if not addresses or not p.get('private-key') or type(mtu) is not int or not 0 < mtu <= 65535:
+        raise ValueError('Проверьте адрес, приватный ключ и MTU интерфейса WireGuard')
+    dns = wg_dns(p)
+    default_routes = ['0.0.0.0/0' if a.version == 4 else '::/0' for a in addresses]
+    sources = p.get('peers', [p])
+    if not isinstance(sources, list) or not sources:
+        raise ValueError('Неверные параметры пира WireGuard')
+    peers = []
+    reserved = None
+    for src in sources:
+        if not isinstance(src, dict):
+            raise ValueError('Неверные параметры пира WireGuard')
+        if src is not p:
+            allowed(src, peer_fields)
+        host = src.get('server')
+        port = src.get('port')
+        keepalive = src.get('persistent-keepalive', p.get('persistent-keepalive', 0))
+        networks = src.get('allowed-ips', default_routes if len(sources) == 1 else None)
+        if (not isinstance(host, str) or not host or not src.get('public-key')
+                or type(port) is not int or not 1 <= port <= 65535
+                or type(keepalive) is not int or not 0 <= keepalive <= 65535
+                or not isinstance(networks, list) or not networks):
+            raise ValueError('Неверные параметры пира WireGuard')
+        try:
+            networks = [str(ipaddress.ip_network(str(n), strict=False)) for n in networks]
+        except ValueError:
+            raise ValueError('Неверные подсети WireGuard в AllowedIPs') from None
+        if ':' in host:
+            try:
+                host = str(ipaddress.IPv6Address(host.strip('[]')))
+            except ValueError:
+                raise ValueError('Неверные параметры пира WireGuard') from None
+        padding = wg_reserved(src.get('reserved', [0, 0, 0]))
+        if engine == 'sing-box':
+            peer = {'address': host, 'port': port, 'public_key': src['public-key'], 'allowed_ips': networks}
+            if 'reserved' in src:
+                peer['reserved'] = padding
+            if keepalive:
+                peer['persistent_keepalive_interval'] = keepalive
+            if src.get('pre-shared-key'):
+                peer['pre_shared_key'] = src['pre-shared-key']
+        else:
+            if reserved is not None and reserved != padding:
+                raise ValueError('Xray требует одинаковое поле reserved для всех пиров WireGuard')
+            reserved = padding
+            endpoint = f'[{host}]:{port}' if ':' in host else f'{host}:{port}'
+            peer = {'endpoint': endpoint, 'publicKey': src['public-key'], 'allowedIPs': networks}
+            if keepalive:
+                peer['keepAlive'] = keepalive
+            if src.get('pre-shared-key'):
+                peer['preSharedKey'] = src['pre-shared-key']
+        peers.append(peer)
+    if engine == 'sing-box':
+        return {'type': 'wireguard', 'system': False, 'address': [str(a) for a in addresses],
+                'private_key': p['private-key'], 'mtu': mtu, 'peers': peers}
+    settings = {'address': [str(a.ip) for a in addresses], 'secretKey': p['private-key'],
+                'mtu': mtu, 'noKernelTun': True, 'peers': peers}
+    if any(reserved):
+        settings['reserved'] = reserved
+    out = {'protocol': 'wireguard', 'settings': settings}
+    if dns:
+        settings['remoteDNS'] = dns
+    else:
+        # Without targetStrategy Xray would silently use its built-in remote resolvers.
+        out['targetStrategy'] = 'ForceIP' if len(addresses) == 2 else 'ForceIPv' + str(addresses[0].version)
+    return out
+
+
 def convert(p,engine):
     if 'xray_outbound' in p:
         if engine != 'xray':
@@ -155,6 +314,10 @@ def convert(p,engine):
         p=copy.deepcopy(p)
         p['reality-opts'].pop('client-version')
     typ=p['type']
+    if typ == 'tuic' and engine == 'sing-box':
+        return sing_box_tuic(p)
+    if typ == 'wireguard' and engine in ('sing-box','xray'):
+        return wireguard(p, engine)
     # VLESS `encryption=none` is explicit in imported URI profiles but
     # implicit in sing-box. Reject other values instead of silently dropping them.
     if typ=='vless' and 'encryption' in p:
@@ -321,21 +484,58 @@ def effective_profile(node):
     return profile
 
 
+def sing_box_wg_dns(cfg, tag, profile):
+    # Resolve before routing into the userspace endpoint. Limit custom servers
+    # to this inbound, including failover, without changing other clients' DNS.
+    remote = wg_dns(profile)
+    strategy = 'prefer_ipv4' if profile.get('ip') and profile.get('ipv6') else (
+        'ipv4_only' if profile.get('ip') else 'ipv6_only')
+    resolve = {'inbound': [tag], 'action': 'resolve', 'strategy': strategy}
+    if not remote:
+        return resolve
+    dns = cfg.setdefault('dns', {})
+    servers = dns.setdefault('servers', [])
+    if not servers:
+        servers.append({'type': 'local', 'tag': 'panel-wg-local'})
+    route = cfg.setdefault('route', {})
+    if 'default_domain_resolver' not in route and servers[0].get('tag') == 'panel-wg-local':
+        route['default_domain_resolver'] = 'panel-wg-local'
+    rules = []
+    for index, address in enumerate(remote):
+        server = f'{tag}-dns-{index}'
+        servers.append({'type': 'udp', 'tag': server, 'server': address, 'detour': tag})
+        if len(remote) == 1:
+            resolve['server'] = server
+        elif index == len(remote) - 1:
+            rules.append({'inbound': [tag], 'action': 'route', 'server': server})
+        else:
+            rules.extend([{'inbound': [tag], 'action': 'evaluate', 'server': server},
+                          {'inbound': [tag], 'match_response': True, 'response_rcode': 'NOERROR', 'action': 'respond'}])
+    if rules:
+        dns['rules'] = rules + dns.get('rules', [])
+    return resolve
+
+
 def build_external(node,engine,cfg=None):
     p=effective_profile(node);key=hashlib.sha256(p['name'].encode()).hexdigest()[:16];tag='panel-'+key
     path=SB if engine=='sing-box' else XR
     if cfg is None:cfg=json.loads(path.read_text()) if path.exists() else ({'log':{'level':'warn'},'inbounds':[],'outbounds':[],'route':{'rules':[]}} if engine=='sing-box' else {'log':{'loglevel':'warning'},'inbounds':[],'outbounds':[],'routing':{'rules':[]}})
     used={x.get('listen_port',x.get('port')) for x in cfg.get('inbounds',[]) if x.get('tag')!=tag}
     port=node.get('client_ports',{}).get(engine)
-    if not port:
+    if not port or port in used:
         port=next((x for x in range(18200 if engine=='sing-box' else 18400,18400 if engine=='sing-box' else 18600) if x not in used),None)
     if port is None:raise ValueError('Нет свободных портов клиентов')
     out=convert(p,engine);out['tag']=tag
-    cfg['outbounds']=[x for x in cfg.get('outbounds',[]) if x.get('tag')!=tag]+[out]
+    cfg=without_bridges(engine,cfg,[p['name']])
+    is_endpoint = engine == 'sing-box' and out['type'] == 'wireguard'
+    cfg.setdefault('endpoints' if is_endpoint else 'outbounds', []).append(out)
     inbound=({'type':'mixed','tag':tag,'listen':'127.0.0.1','listen_port':port} if engine=='sing-box' else {'protocol':'socks','tag':tag,'listen':'127.0.0.1','port':port,'settings':{'udp':True}})
-    cfg['inbounds']=[x for x in cfg.get('inbounds',[]) if x.get('tag')!=tag]+[inbound]
+    cfg['inbounds'].append(inbound)
     route=cfg.setdefault('route' if engine=='sing-box' else 'routing',{})
-    route['rules']=[x for x in route.get('rules',[]) if x.get('inbound' if engine=='sing-box' else 'inboundTag') not in (tag,[tag])]+[({'inbound':[tag],'action':'route','outbound':tag} if engine=='sing-box' else {'type':'field','inboundTag':[tag],'outboundTag':tag})]
+    if is_endpoint:
+        route['rules'].append(sing_box_wg_dns(cfg,tag,p))
+    route['rules'].append({'inbound':[tag],'action':'route','outbound':tag} if engine=='sing-box' else
+                          {'type':'field','inboundTag':[tag],'outboundTag':tag})
     return path,cfg,port
 
 def reload_sb():
@@ -397,13 +597,15 @@ def select(name,engine,fingerprint=None):
         stage='применение конфигурации Mihomo'
         try:
             manager.save(d);manager.sync()
+            if previous != engine and previous in ('sing-box','xray'):
+                remove_unused([name], only=previous)
         except Exception as error:
             reason=type(error).__name__+': '+str(error)
             def redact(obj):
                 nonlocal reason
                 if isinstance(obj,dict):
                     for key,value in obj.items():
-                        if key in ('uuid','password','obfs-password','auth','username','public-key','short-id','server','servername','sni') and isinstance(value,str) and value:
+                        if key in ('uuid','password','obfs-password','auth','username','public-key','private-key','pre-shared-key','short-id','server','servername','sni') and isinstance(value,str) and value:
                             reason=reason.replace(value,'[скрыто]')
                         else:redact(value)
                 elif isinstance(obj,list):
@@ -474,20 +676,56 @@ def without_bridges(engine,cfg,names):
     route=cfg.setdefault('route' if engine=='sing-box' else 'routing',{})
     key='inbound' if engine=='sing-box' else 'inboundTag'
     route['rules']=[x for x in route.get('rules',[]) if not any(x.get(key) in (tag,[tag]) for tag in tags)]
+    if engine == 'sing-box' and 'endpoints' in cfg:
+        cfg['endpoints'] = [x for x in cfg['endpoints'] if x.get('tag') not in tags]
+        dns = cfg.get('dns', {})
+        if 'rules' in dns:
+            dns['rules'] = [r for r in dns['rules'] if not any(r.get('inbound') == [tag] for tag in tags)]
+        if 'servers' in dns:
+            servers = dns['servers']
+            servers[:] = [s for s in servers if not (s.get('detour') in tags and
+                          s.get('tag', '').startswith(s['detour'] + '-dns-'))]
+            if servers == [{'type': 'local', 'tag': 'panel-wg-local'}]:
+                if route.get('default_domain_resolver') == 'panel-wg-local':
+                    del route['default_domain_resolver']
+                del dns['servers']
+            if not dns.get('rules'):
+                dns.pop('rules',None)
+            if not dns:
+                del cfg['dns']
     return cfg
 
 
-def remove_unused(names):
+def empty_bridge_config(cfg):
+    """Only retire a file that has no other listeners, routes or custom settings."""
+    for key, value in cfg.items():
+        if key == 'log':
+            continue
+        if key in ('route','routing') and value == {'rules': []}:
+            continue
+        if key in ('inbounds','outbounds','endpoints') and value == []:
+            continue
+        return False
+    return True
+
+
+def remove_unused(names, only=None):
     """Drop generated bridges only; never remove administrator-owned legacy routes."""
     with LOCK:
         for engine,path in (('sing-box',SB),('xray',XR)):
+            if only and engine != only:continue
             if not path.exists():continue
             before=json.loads(path.read_text())
+            if not before.get('inbounds'):continue
             cfg=without_bridges(engine,before,names)
             if before==cfg:continue
-            # The image watches the original sing-box supervisor. Keep its last
-            # idle bridge until shutdown rather than terminate the container.
-            if not cfg.get('inbounds'):continue
+            if not cfg.get('inbounds'):
+                # The image watches the supervisor. Put it in idle mode before
+                # retiring its last generated file, so no peer keys stay behind.
+                if empty_bridge_config(cfg):
+                    pause_unused(engine)
+                    path.unlink()
+                continue
             original=path.read_bytes()
             try:
                 validate(engine,cfg);write(path,json.dumps(cfg).encode(),0o600)

@@ -306,6 +306,8 @@ def update(name, data):
                     clients.ensure_runtime(engine, force=True)
             manager.save(changed)
             manager.sync()
+            if previous_engine != engine and previous_engine in ('sing-box', 'xray'):
+                clients.remove_unused([name], only=previous_engine)
         except Exception:
             manager.save(old)
             if path:

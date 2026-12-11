@@ -85,18 +85,32 @@ def validate_destination(value,addresses=(),server_ips=()):
     return str(net)
 
 def server_ips():
-    result=[]
+    # External clients expose only localhost in user-proxies.yaml. Protect
+    # the actual peer addresses too, or a new LAN route can loop into itself.
+    hosts=set()
     path=ROOT/'clients/sing-box.json'
     if path.exists():
+        cfg=json.loads(path.read_text())
+        hosts.update(out.get('server') for out in cfg.get('outbounds',[]))
+        for endpoint in cfg.get('endpoints',[]):
+            if endpoint.get('type')=='wireguard':
+                hosts.update(peer.get('address') for peer in endpoint.get('peers',[]))
+    path=ROOT/'clients/panel-xray.json'
+    if path.exists():
+        from urllib.parse import urlsplit
         for out in json.loads(path.read_text()).get('outbounds',[]):
-            if out.get('server'):
-                result.extend(x[4][0] for x in socket.getaddrinfo(out['server'],None,socket.AF_INET))
+            if out.get('protocol')=='wireguard':
+                for peer in out.get('settings',{}).get('peers',[]):
+                    hosts.add(urlsplit('//'+peer.get('endpoint','')).hostname)
     path=ROOT/'rules/user-proxies.yaml'
     if path.exists():
         # The managed provider is JSON (also valid YAML).
         for p in json.loads(path.read_text()).get('proxies',[]):
-            if p.get('server'):result.extend(x[4][0] for x in socket.getaddrinfo(p['server'],None,socket.AF_INET))
-    return list(set(result))
+            hosts.add(p.get('server'))
+            if p.get('type')=='wireguard':
+                hosts.update(peer.get('server') for peer in p.get('peers',[]))
+    return list({x[4][0] for host in hosts if host and ':' not in host
+                 for x in socket.getaddrinfo(host,None,socket.AF_INET)})
 
 def ingress_routes(rows):
     from client_policy import TABLE as CLIENT_TABLE, TAG as CLIENT_TAG

@@ -25,6 +25,10 @@
 
 При выборе Xray для Hysteria 2 с одним портом панель передаёт пароль соединения в `hysteriaSettings.auth`. Если включён Salamander, его отдельный пароль попадает в `streamSettings.finalmask.udp`. Перед применением панель проверяет конфигурацию установленным ядром.
 
+Для TUIC v5 в sing-box панель переносит UUID, пароль, TLS, ALPN, режим UDP, алгоритм контроля перегрузки, heartbeat и 0-RTT. Для TUIC v4 с токеном доступен Mihomo. В Xray 26.11.9 нет TUIC, в sing-box 1.14.9 нет транспорта XHTTP.
+
+Обычный WireGuard доступен во всех трёх клиентах. В sing-box панель создаёт запись в `endpoints` и направляет туда трафик соответствующего локального входа. В Xray используется исходящее подключение с `noKernelTun`. Удалённые DNS-серверы задаются IP-адресами и применяются только к своему туннелю при включённом `remote-dns-resolve`. Для AmneziaWG 2 и 3 остаётся доступен Mihomo. Панель сохраняет параметры маскировки и исключает преобразование такого профиля в обычный WireGuard.
+
 [Транспорты Mihomo](https://wiki.metacubex.one/ru/config/proxies/transport/) · [Параметры TLS](https://wiki.metacubex.one/en/config/proxies/tls/) · [Слушатели 3x-ui](https://docs.sanaei.dev/docs/config/inbounds/)
 
 ## Этап 2. Остальные прокси и туннели

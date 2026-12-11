@@ -161,7 +161,7 @@ class ClientTransportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Salamander'):
             convert({**profile, 'obfs-password': ''}, 'sing-box')
         for engine in ('xray', 'sing-box'):
-            with self.subTest(engine=engine), self.assertRaisesRegex(ValueError, 'tuic'):
+            with self.subTest(engine=engine), self.assertRaisesRegex(ValueError, '(?i)tuic'):
                 convert({**profile, 'type': 'tuic'}, engine)
 
 

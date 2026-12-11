@@ -793,7 +793,7 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
                     if _verify_candidates:
                         clients.validate(node_engine, {"proxies": [candidate["proxy"]], "rules": ["MATCH,DIRECT"]})
                 else:
-                    previous_cfg = copy.deepcopy(configs.get(node_engine, (None, None))[1])
+                    previous_cfg = configs.get(node_engine, (None, None))[1]
                     path, cfg, port = clients.build_external(candidate, node_engine, cfg=previous_cfg)
                     if _verify_candidates:
                         clients.validate(node_engine, cfg)
@@ -855,6 +855,7 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
             if node["proxy"]["name"] in preserved:
                 node["stale"] = True
         removed -= preserved
+        retire = []
         if removed:
             new["nodes"] = [n for n in new["nodes"] if n["proxy"]["name"] not in removed]
             for name in removed:
@@ -869,6 +870,8 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
                 cleaned = clients.without_bridges(node_engine, cfg, removed)
                 if cleaned != cfg and cleaned.get("inbounds"):
                     configs[node_engine] = (path, cleaned)
+                elif cleaned != cfg and cfg.get("inbounds") and clients.empty_bridge_config(cleaned):
+                    retire.append((node_engine, path))
         sub["updated"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         sub["usage"] = usage
         sub["usage_updated"] = sub["updated"]
@@ -927,6 +930,9 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
             manager.save(new)
             if old["nodes"] != new["nodes"]:
                 manager.sync()
+            for node_engine, path in retire:
+                applied.append((node_engine, path, path.read_bytes()))
+                clients.remove_unused(removed, only=node_engine)
         except Exception:
             for _, path, previous in reversed(applied):
                 if previous is None:
