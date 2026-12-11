@@ -45,6 +45,93 @@ def database():
 
 
 class SubscriptionProfilesTests(unittest.TestCase):
+    def mixed_feed(self):
+        servers = [outbound(host + ".example", tag="node-" + host) for host in ("sv", "fl", "fr")]
+        servers[2]["settings"]["vnext"][0]["users"][0]["encryption"] = "mlkem768x25519plus.native.0rtt.example"
+        pool = {
+            "outbounds": servers,
+            "observatory": {"subjectSelector": ["node-"], "enableConcurrency": True},
+            "routing": {"balancers": [{"tag": "auto", "selector": ["node-"], "strategy": {"type": "leastLoad"}}],
+                        "rules": [{"type": "field", "network": "tcp,udp", "balancerTag": "auto"}]},
+        }
+        return [{**pool, "remarks": name} for name in ("Blocked", "Except RU", "All")] + [
+            {"remarks": name, "outbounds": [node]} for name, node in zip(("SV", "FL", "FR"), servers)]
+
+    def refresh_mixed(self, db, entries, validate=None):
+        with (patch.object(subscriptions, "fetch", return_value=(json.dumps(entries), None, {})),
+              patch.object(subscriptions, "pinned_channels", return_value=set()),
+              patch.object(subscriptions.manager, "read", side_effect=lambda: deepcopy(db)),
+              patch.object(subscriptions.manager, "save", side_effect=db.update),
+              patch.object(subscriptions.manager, "put", side_effect=lambda _, data: db.update(data)),
+              patch.object(subscriptions.manager, "sync"),
+              patch.object(subscriptions.clients, "binary", return_value=True),
+              patch.object(subscriptions.clients, "validate", side_effect=validate),
+              patch.object(runtime, "apply_profile_updates")):
+            return subscriptions.refresh("sid")
+
+    def test_explicit_servers_keep_names_and_encryption_when_shared_by_three_scenarios(self):
+        db = database()
+        db["subscriptions"]["sid"]["engine"] = "mihomo"
+        entries = self.mixed_feed()
+        # Simulate previous partial imports with several generations of the same endpoint.
+        db["nodes"] = []
+        for generation in range(3):
+            for label in ("sv", "fl"):
+                node = subscriptions.xray_vless(outbound(label + ".example"), label + str(generation), "mihomo")
+                node["servername"] = str(generation) + ".example"
+                db["nodes"].append({"subscription": "sid", "source_label": "Blocked", "balance": False,
+                                    "proxy": node, "connection": node, "source_key": subscriptions.identity(node)})
+        self.refresh_mixed(db, entries)
+        first_names = {n["source_label"]: n["proxy"]["name"] for n in db["nodes"]}
+        for order in (entries, entries[3:] + entries[:3]):
+            for server in entries[0]["outbounds"]:
+                server["streamSettings"]["tlsSettings"] = {"serverName": order[0]["remarks"] + ".example"}
+            self.refresh_mixed(db, order)
+            self.assertEqual(len(db["nodes"]), 6)
+            self.assertEqual(first_names, {n["source_label"]: n["proxy"]["name"] for n in db["nodes"]})
+            profiles = db["subscriptions"]["sid"]["provider_profiles"]
+            self.assertEqual([p["name"] for p in profiles], [e["remarks"] for e in order])
+            self.assertEqual([p["name"] for p in profiles if p.get("standalone")], ["SV", "FL", "FR"])
+            physical = {n["source_label"]: n["proxy"] for n in db["nodes"] if not n.get("provider_profile")}
+            self.assertEqual(set(physical), {"SV", "FL", "FR"})
+            self.assertNotIn("encryption", physical["SV"])
+            self.assertEqual(physical["FR"]["encryption"], "mlkem768x25519plus.native.0rtt.example")
+            for profile in profiles:
+                if profile.get("standalone"):
+                    self.assertNotIn("route", profile)
+                    self.assertEqual(profile["members"], [first_names[profile["name"]]])
+                else:
+                    self.assertEqual(profile["route"], first_names[profile["name"]])
+                    self.assertEqual(profile["members"], [first_names[k] for k in ("SV", "FL", "FR")])
+            for n in db["nodes"]:
+                if model := n.get("provider_profile"):
+                    self.assertEqual(model["proxies"]["node-fr"]["encryption"], physical["FR"]["encryption"])
+
+    def test_partial_json_only_updates_complete_and_accepted_groups(self):
+        db = database()
+        db["subscriptions"]["sid"]["engine"] = "mihomo"
+        entries = self.mixed_feed()
+        self.refresh_mixed(db, entries)
+        saved = deepcopy(db["subscriptions"]["sid"]["provider_profiles"][0])
+        broken = deepcopy(entries[0])
+        broken["outbounds"][0]["settings"]["vnext"][0]["users"][0]["encryption"] = "unsupported"
+        other = deepcopy(entries[1])
+        other["remarks"] = "Other"
+        bad_core = deepcopy(entries[2])
+        bad_core["remarks"] = "Rejected"
+        bad_core["outbounds"][0]["settings"]["vnext"][0]["address"] = "rejected.example"
+
+        def validate(engine, cfg):
+            if any(proxy["server"] == "rejected.example" for proxy in cfg["proxies"]):
+                raise ValueError("Invalid endpoint")
+
+        self.refresh_mixed(db, [broken, other, bad_core, *entries[3:]], validate)
+        profiles = db["subscriptions"]["sid"]["provider_profiles"]
+        self.assertIn(saved, profiles)
+        self.assertEqual(len(profiles), 7)
+        self.assertEqual({p["name"] for p in profiles if p.get("route")}, {"Blocked", "Except RU", "All", "Other"})
+        self.assertFalse(any(n["proxy"]["server"] == "rejected.example" for n in db["nodes"]))
+
     def test_create_subscription_opens_a_dedicated_dialog(self):
         with patch.object(subscriptions.clients, "binary", side_effect=lambda key: key != "xray"):
             html = subscriptions.add_subscription_controls()

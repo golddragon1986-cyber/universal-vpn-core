@@ -236,8 +236,15 @@ def xray_vless(outbound, name, engine):
             raise ValueError("Цепочки Xray outbound пока не поддерживаются.")
         node["xray_outbound"] = copy.deepcopy(outbound)
         return node
+    encryption = user.get("encryption", "none")
+    if encryption != "none":
+        # Keep the entire VLESS Encryption value, including the provider key.
+        # As for VLESS links, Mihomo validates the actual parameters before save.
+        if (engine != "mihomo" or not isinstance(encryption, str)
+                or not encryption.startswith("mlkem768x25519plus.")):
+            raise ValueError("Этот профиль Xray требует движок Xray.")
+        node["encryption"] = encryption
     if (security not in ("none", "reality", "tls")
-            or user.get("encryption", "none") != "none"
             or set(user) - {"id", "encryption", "flow", "level", "email"}
             or set(outbound) - {"tag", "protocol", "settings", "streamSettings"}
             or set(settings) - {"vnext"} or set(server) - {"address", "port", "users"}):
@@ -370,10 +377,13 @@ def parse_response(text, engine, *, profile_groups=None, happ_metadata=None, ski
                     nodes.append(node)
                     if profile_groups is not None:
                         members.append((node, outbound))
-                if members and complete:
-                    label = source_label(str(members[0][0]["name"])).casefold()
+                if members or (not complete and profile.get("remarks")):
+                    # Preserve occurrence-based route IDs even if an earlier
+                    # profile with the same title failed in this response.
+                    label = source_label(str(profile.get("remarks") or members[0][0]["name"])).casefold()
                     profile_names[label] += 1
-                    profile_groups.append(_profile_group(profile, members, label, profile_names[label]))
+                    if complete and members:
+                        profile_groups.append(_profile_group(profile, members, label, profile_names[label]))
         else:
             if engine == "mihomo" and data is None and looks_like_yaml(text):
                 candidates = parse_mihomo_yaml(text, max_nodes=MAX_NODES, skipped=skipped)
@@ -498,6 +508,7 @@ def _profile_group(profile, members, label, occurrence):
         security_modes.append(str(stream.get("security") or "none").upper())
         tag_keys.append((outbound.get("tag"), identity(node)))
     profile_key = hashlib.sha256(json.dumps([label, occurrence], ensure_ascii=False).encode()).hexdigest()
+    standalone = len(members) == 1 and not (profile.get("routing") or profile.get("dns"))
     return {
         "key": profile_key,
         "display": {
@@ -506,6 +517,7 @@ def _profile_group(profile, members, label, occurrence):
             "transport": " / ".join(dict.fromkeys(transports)),
             "security": " / ".join(dict.fromkeys(security_modes)),
             "format": "JSON",
+            **({"standalone": True} if standalone else {}),
         },
         "source": profile,
         "tag_keys": tag_keys,
@@ -561,8 +573,18 @@ def _resolve_provider_profiles(groups, nodes, subscription_id):
     return profiles
 
 
-def _update_provider_profiles(subscription, groups, nodes, subscription_id):
+def _update_provider_profiles(subscription, groups, nodes, subscription_id, *, partial=False):
     profiles = _resolve_provider_profiles(groups, nodes, subscription_id)
+    if partial:
+        # Never discard the last working scenario because a different entry
+        # failed to import. Only replace profiles resolved in this response.
+        routes = {item["route"] for item in profiles if item.get("route")}
+        plain = {(item["name"], tuple(item["members"])) for item in profiles if not item.get("route")}
+        for item in subscription.get("provider_profiles", ()):
+            if item.get("route") in routes or (not item.get("route") and
+                    (item.get("name"), tuple(item.get("members", ()))) in plain):
+                continue
+            profiles.append(item)
     if profiles:
         subscription["provider_profiles"] = profiles
     else:
@@ -719,6 +741,16 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
                 duplicates += 1
             else:
                 unique_sources[key] = source
+        # Several scenarios can embed the same outbound. Its own JSON record
+        # supplies the server name regardless of the order in the response.
+        standalone_names = {}
+        for group in _profile_groups or ():
+            if group["display"].get("standalone"):
+                key = group["tag_keys"][0][1]
+                standalone_names.setdefault(key, group["display"]["name"])
+        for key, label in standalone_names.items():
+            if key in unique_sources:
+                unique_sources[key] = {**unique_sources[key], "name": label}
         incoming_keys = unique_sources.keys()
         labels = Counter(source_label(node["name"]).casefold() for node in unique_sources.values())
         previous_names = {node["proxy"]["name"] for node in previous_nodes}
@@ -744,7 +776,7 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
         retained = set()
         promoted_candidates = set()
         configs = {}
-        accepted = 0
+        accepted_keys = set()
         staged_replacement = False
         for key, source in unique_sources.items():
             node = existing.get(key)
@@ -799,7 +831,7 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
                     node["source_label"] = label
                     node.pop("stale", None)
                     retained.add(node["proxy"]["name"])
-                    accepted += 1
+                    accepted_keys.add(key)
                     continue
                 candidate = copy.deepcopy(node)
             else:
@@ -842,7 +874,7 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
                 if node is None:
                     used.discard(canonical["name"])
                 continue
-            accepted += 1
+            accepted_keys.add(key)
             if promoted:
                 promoted_candidates.add(promoted)
             if node is None:
@@ -852,12 +884,16 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
                 node.clear()
                 node.update(candidate)
                 retained.add(canonical["name"])
+        accepted = len(accepted_keys)
         if not accepted:
             raise ValueError("Выбранный движок не поддерживает ни одного подключения из подписки.")
         partial = bool(skipped or runtime_skipped)
         if partial:
             retained.update(previous_names - promoted_candidates)
-        if _profile_groups is None or partial:
+            if _profile_groups is not None:
+                _profile_groups = [group for group in _profile_groups
+                                   if all(key in accepted_keys for _, key in group["tag_keys"])]
+        if _profile_groups is None:
             retained.update(previous_routes.values())
         elif route_groups := [group for group in _profile_groups if "happ_routing" in group
                               or group["source"].get("routing") or group["source"].get("dns")]:
@@ -912,8 +948,8 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
         sub["usage"] = usage
         sub["usage_updated"] = sub["updated"]
         save_happ_metadata(sub, happ_metadata)
-        if _profile_groups is not None and not partial:
-            _update_provider_profiles(sub, _profile_groups, new["nodes"], subscription_id)
+        if _profile_groups is not None:
+            _update_provider_profiles(sub, _profile_groups, new["nodes"], subscription_id, partial=partial)
         subscriptions[subscription_id] = sub
         elapsed("сопоставление и пробы", started)
         if not configs and old["nodes"] == new["nodes"]:

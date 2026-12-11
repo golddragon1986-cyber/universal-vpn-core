@@ -435,6 +435,22 @@ def subscription_profiles(db, managed):
     yield subscription, name, profile
 
 
+def _subscription_order(db):
+ """Keep the original order of mixed feeds, including explicitly listed pool members."""
+ order = {}
+ for sid, sub in db.get('subscriptions', {}).items():
+  profiles = sub.get('provider_profiles', ())
+  if not any(profile.get('standalone') for profile in profiles):
+   continue
+  for index, profile in enumerate(profiles):
+   if route := profile.get('route'):
+    order.setdefault((sid, route), index)
+   elif profile.get('standalone'):
+    for member in profile.get('members', ()):
+     order.setdefault((sid, member), index)
+ return order
+
+
 def connection_label(name, node, *, subscription=False, profile=None):
  synthetic = bool(node.get('provider_profile_key'))
  label = (node.get('source_label') or name) if subscription or synthetic else name
@@ -476,6 +492,7 @@ def render(navigation="", *, subscription_controls=None, subscription_groups=Non
   from vpn_subscriptions import connection_details
   balanced_profiles={}
   profile_members={}
+  profile_order=_subscription_order(db)
   for sid, profile_name, profile in subscription_profiles(db, managed):
    balanced_profiles[profile_name] = profile
    profile_members.setdefault(sid, set()).update(profile.get('members', []))
@@ -562,9 +579,12 @@ def render(navigation="", *, subscription_controls=None, subscription_groups=Non
   selection=f'<td class="proxy-select-cell">{delete}</td>'
   if subscriptions:
    is_member=name in profile_members.get(subscription,())
-   if not is_member:group_counts[subscription]=group_counts.get(subscription,0)+1
+   position=profile_order.get((subscription,name))
+   if not is_member or position is not None:
+    group_counts[subscription]=group_counts.get(subscription,0)+1
    if is_member:
     row_attrs+=' data-vpn-profile-member'
+    if position is not None:row_attrs+=' data-vpn-standalone'
    if synthetic:
     values=balance_profile or {}
     policy=(n.get('provider_profile') or {}).get('policy',{})
@@ -576,7 +596,7 @@ def render(navigation="", *, subscription_controls=None, subscription_groups=Non
    row=(f'<tr class="vpn-connection-row" hidden{row_attrs}>{selection}{country}'
         f'<td class="vpn-name-cell">{name_cell}</td>{traffic}'
         f'<td class="vpn-connection-check">{health}</td><td class="vpn-connection-state">{state}</td></tr>')
-   grouped_rows.setdefault(subscription,[]).append(row)
+   grouped_rows.setdefault(subscription,[]).append((position,row))
   else:
    rows.append(f'<tr>{selection}{country}<td class="vpn-name-cell">{name_cell}</td>'
                f'<td class="vpn-type" title="{e(type_label)}{stale}">{e(type_label)}{stale}</td>'
@@ -584,6 +604,7 @@ def render(navigation="", *, subscription_controls=None, subscription_groups=Non
                f'<td>{state}</td><td>{health}</td>{traffic}</tr>')
  if subscriptions:
   for sid,connections in grouped_rows.items():
+   connections.sort(key=lambda item:item[0] if item[0] is not None else float('inf'))
    escaped=html.escape(sid,quote=True)
    group=(subscription_groups or {}).get(sid)
    title,metadata,refresh,remove,automation=group if group else (_ui('Неизвестная подписка'),'','','','')
@@ -592,7 +613,7 @@ def render(navigation="", *, subscription_controls=None, subscription_groups=Non
    count=group_counts.get(sid,0)
    filters['subscription'][sid]=title
    rows.append(''.join(('<tbody data-vpn-group="', f'{escaped}', '"><tr class="vpn-group-heading"><th scope="rowgroup" colspan="6"><div class="vpn-group-bar"><button type="button" class="vpn-group-toggle" aria-expanded="false"><span><strong', f'{active_class}', '>', f'{label}', '</strong> <small>(', f'{count}', ')</small>', f'{metadata}', '</span></button><div class="vpn-group-actions">', f'{refresh}', '<button type="button" data-subscription="', f'{escaped}', _ui('" onclick="checkAllProxyRows(this)">Проверка серверов</button>'), f'{remove}', '</div></div>', f'{automation}', '</th></tr>'))
-               +''.join(connections)+'</tbody>')
+               +''.join(row for _,row in connections)+'</tbody>')
  script = _ui('''<script>
 document.addEventListener('DOMContentLoaded',()=>{
  let pending=false;
@@ -604,6 +625,7 @@ document.addEventListener('DOMContentLoaded',()=>{
  document.addEventListener('vpn-rows-updated',traffic);
  traffic();const timer=setInterval(traffic,30000);window.addEventListener('pagehide',()=>clearInterval(timer));
 });
+const vpnMemberSlots=new WeakMap();
 function updateSubscriptionGroups(panel){
  const filters=[...panel.querySelectorAll('[data-vpn-filter]')].filter(filter=>filter.value);
  const subscriptionFilter=filters.find(filter=>filter.dataset.vpnFilter==='subscription');
@@ -613,6 +635,13 @@ function updateSubscriptionGroups(panel){
   const expanded=toggle.getAttribute('aria-expanded')==='true';
   const rows=[...group.querySelectorAll('tr[data-subscription]')];
   const activeProfile=group.querySelector('.vpn-balanced-profile-toggle[aria-expanded="true"]')?.closest('tr');
+  for(const row of rows){
+   const home=vpnMemberSlots.get(row);
+   if(home && home.profile!==activeProfile){
+    home.slot.replaceWith(row);
+    vpnMemberSlots.delete(row);
+   }
+  }
   const selections=new Map(rows.map(row=>[row.querySelector('input[name="selected"]'),row]));
   const byName=new Map([...selections].map(([checkbox,row])=>[checkbox.value,row]));
   const openMembers=new Set();
@@ -622,7 +651,15 @@ function updateSubscriptionGroups(panel){
     const row=byName.get(name);
     if(!row?.hasAttribute('data-vpn-profile-member'))continue;
     openMembers.add(row);
-    if(anchor.nextElementSibling!==row)anchor.after(row);
+    if(anchor.nextElementSibling!==row){
+     // Keep a place for a standalone server while its one interactive row is inside a pool.
+     if(row.hasAttribute('data-vpn-standalone') && !vpnMemberSlots.has(row)){
+      const slot=document.createComment('vpn-server');
+      row.before(slot);
+      vpnMemberSlots.set(row,{slot,profile:activeProfile});
+     }
+     anchor.after(row);
+    }
     anchor=row;
    }
   }
@@ -633,7 +670,8 @@ function updateSubscriptionGroups(panel){
    if(matches)matching++;
    const openMember=openMembers.has(row);
    row.classList.toggle('vpn-profile-member-open',openMember);
-   row.hidden=!expanded || !matches || (row.hasAttribute('data-vpn-profile-member') && !openMember && !connectionFilters);
+   const nested=row.hasAttribute('data-vpn-profile-member') && !row.hasAttribute('data-vpn-standalone');
+   row.hidden=!expanded || !matches || (nested && !openMember && !connectionFilters);
    if(row.hidden)checkbox.checked=false;
   }
   group.hidden=(subscriptionFilter && subscriptionFilter.value!==group.dataset.vpnGroup)
