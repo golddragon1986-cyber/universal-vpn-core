@@ -1266,7 +1266,7 @@ def render_happ_metadata(metadata):
         else:
             escaped = f'<strong>{_ui(title)}</strong> {escaped}'
         rows.append(f"<li>{escaped}</li>")
-    return ('<details><summary>' + _ui("Данные провайдера") + '</summary><ul>'
+    return ('<details class="vpn-subscription-inspection"><summary>' + _ui("Данные провайдера") + '</summary><ul>'
             + ''.join(rows) + '</ul></details>') if rows else ""
 
 
@@ -1283,9 +1283,9 @@ def edit_dialog(sid, sub):
         f'<input type="hidden" name="subscription" value="{e(sid)}">'
         f'<div class="vpn-auto-fields"><label>{_ui("Имя")}<input name="name" maxlength="80" value="{e(sub["name"])}" required></label>'
         f'<label>{_ui("Профиль запроса")}<select name="profile">{options}</select></label>'
-        f'<label class="vpn-subscription-url">{_ui("HTTPS-адрес")}<input name="url" type="url"'
+        f'<label class="vpn-subscription-wide">{_ui("HTTPS-адрес")}<input name="url" type="url"'
         f' autocomplete="off" spellcheck="false" maxlength="4096" value="{e(sub["url"])}" required></label>'
-        f'<label class="vpn-subscription-url">{_ui("Обновлять трафик и срок, мин (0 — отключено)")}'
+        f'<label class="vpn-subscription-wide">{_ui("Обновлять трафик и срок, мин (0 — отключено)")}'
         f'<input name="usage_interval" type="number" min="0" max="{MAX_USAGE_INTERVAL}"'
         f' value="{e(usage_interval(sub))}" required></label></div>'
         f'{metadata}'
@@ -1296,15 +1296,33 @@ def edit_dialog(sid, sub):
         f'<button type="button" data-vpn-auto-close>{_ui("Отмена")}</button></div></form></dialog>')
 
 
+def add_subscription_controls():
+    options = "".join(f'<option value="{key}" {"selected" if key == "mihomo" else ""}>{label}</option>' for key, label in clients.NAMES.items()
+                      if clients.binary(key))
+    profiles = "".join(f'<option value="{key}">{_ui(label)}</option>' for key, label in PROFILES.items())
+    title = _ui("Добавить подписку")
+    return (
+        '<div class="vpn-subscription-add">'
+        f'<button type="button" data-vpn-sub-add aria-haspopup="dialog" aria-controls="vpn-add-sub">{title}</button>'
+        '<dialog class="vpn-auto-dialog" id="vpn-add-sub" aria-labelledby="vpn-add-sub-title">'
+        f'<h2 id="vpn-add-sub-title">{title}</h2>'
+        '<form class="vpn-subscription-form" method="post" action="/action">'
+        '<input type="hidden" name="action" value="subscription_add">'
+        '<div class="vpn-auto-fields">'
+        f'<label class="vpn-subscription-wide">{_ui("Имя")}<input name="name" maxlength="80" required autofocus></label>'
+        f'<label class="vpn-subscription-wide">{_ui("HTTPS-адрес")}<input name="url" type="url"'
+        ' autocomplete="off" spellcheck="false" maxlength="4096" required></label>'
+        f'<label>{_ui("Движок")}<select name="client">{options}</select></label>'
+        f'<label>{_ui("Профиль запроса")}<select name="profile">{profiles}</select></label></div>'
+        f'<div class="vpn-auto-actions"><button type="submit">{_ui("Добавить")}</button>'
+        f'<button type="button" data-vpn-auto-close>{_ui("Отмена")}</button></div></form></dialog></div>'
+    )
+
+
 def render(*, wizard=False, snapshot=None):
     escape = html.escape
     snapshot = manager.render_snapshot() if snapshot is None else snapshot
     db = snapshot.db
-    options = "".join(f'<option value="{key}" {"selected" if key == "mihomo" else ""}>{label}</option>' for key, label in clients.NAMES.items()
-                      if clients.binary(key))
-    profiles = "".join(f'<option value="{key}">{_ui(label)}</option>' for key, label in PROFILES.items())
-    parts = [
-             ''.join((_ui('<details class="vpn-subscription-add"><summary>Добавить подписку</summary><form class="vpn-subscription-form" method="post" action="/action"><input type="hidden" name="action" value="subscription_add"><label>Имя<input name="name" maxlength="80" required></label><label>HTTPS-адрес<input name="url" type="url" autocomplete="off" spellcheck="false" maxlength="4096" required></label><label>Движок<select name="client">'), f'{options}', _ui('</select></label><label>Профиль запроса<select name="profile">'), f'{profiles}', _ui('</select></label><button type="submit">Добавить подписку</button></form></details>')))]
     groups = {}
     dialogs = []
     for sid, sub in db.get("subscriptions", {}).items():
@@ -1327,7 +1345,10 @@ body .vpn-auto-dialog h2{margin:0 0 18px;font-size:20px}
 body .vpn-auto-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
 body .vpn-auto-fields label{display:grid;gap:6px;min-width:0;font-size:14px}
 body .vpn-auto-fields :is(input,select){width:100%;height:40px;margin:0}
-body .vpn-auto-fields .vpn-subscription-url{grid-column:1/-1}
+body .vpn-auto-fields .vpn-subscription-wide{grid-column:1/-1}
+@media(max-width:500px){body .vpn-subscription-form .vpn-auto-fields{grid-template-columns:minmax(0,1fr)}}
+.vpn-subscription-form .quick-vpn-status{margin:12px 0 0;overflow-wrap:anywhere}
+.vpn-subscription-form .quick-vpn-status[role=alert]{color:#ff9b9b}
 .vpn-auto-exclusions{margin:.5rem 0}
 .vpn-auto-exclusions label{display:flex;align-items:center;gap:.45rem;margin:.35rem 0}
 .vpn-auto-exclusions[open]{max-height:12rem;overflow:auto}
@@ -1339,6 +1360,7 @@ body .vpn-auto-toggle[data-toggle-on="0"]{background:#c62828;border-color:#c6282
 .vpn-subscription-inspection{margin-top:16px;border:1px solid var(--ui-border);border-radius:8px;padding:8px 10px}
 .vpn-subscription-inspection summary{cursor:pointer;overflow-wrap:anywhere}
 .vpn-subscription-inspection>summary{font-weight:700}
+.vpn-subscription-inspection>ul{margin:8px 0 0;padding-inline-start:1.55em;overflow-wrap:anywhere}
 .vpn-inspection-profile{margin-top:8px;padding-top:8px;border-top:1px solid var(--ui-border)}
 .vpn-inspection-profile summary small{margin-inline-start:.6em;color:var(--ui-muted);white-space:nowrap}
 .vpn-inspection-profile section{margin-top:12px}
@@ -1351,6 +1373,8 @@ body .vpn-auto-toggle[data-toggle-on="0"]{background:#c62828;border-color:#c6282
 .vpn-inspection-assets dl{margin-top:4px}
 </style><script>
 document.addEventListener('click',event=>{
+ const add=event.target.closest('[data-vpn-sub-add]');
+ if(add){document.getElementById(add.getAttribute('aria-controls')).showModal();return;}
  const edit=event.target.closest('[data-vpn-sub-edit]');
  if(edit){document.getElementById('vpn-edit-sub-'+edit.dataset.vpnSubEdit)?.showModal();return;}
  const open=event.target.closest('[data-vpn-auto-open]');
@@ -1401,5 +1425,5 @@ document.addEventListener('DOMContentLoaded',()=>{
 });
 </script>''')
     nav = "" if wizard else navigation(True)
-    table = manager.render(nav, subscription_controls="".join(parts), subscription_groups=groups, snapshot=snapshot)
+    table = manager.render(nav, subscription_controls=add_subscription_controls(), subscription_groups=groups, snapshot=snapshot)
     return table + ''.join(dialogs) + assets

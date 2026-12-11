@@ -650,7 +650,10 @@ document.addEventListener('change',event=>{
  updateSubscriptionGroups(panel);
 });
 document.addEventListener('click',event=>{
- const profile=event.target.closest('.vpn-balanced-profile-toggle');
+ const row=event.target.closest('tr[data-vpn-profile-members]');
+ const control=event.target.closest('a,button,input,select,textarea,label,summary,[role="button"],[contenteditable]');
+ const profile=control?.matches('.vpn-balanced-profile-toggle') ? control :
+  (!control && !event.defaultPrevented && row?.querySelector('.vpn-balanced-profile-toggle'));
  if(profile){
   const group=profile.closest('[data-vpn-group]');
   const open=profile.getAttribute('aria-expanded')==='true';
@@ -731,17 +734,12 @@ async function checkAllProxyRows(button, selectAvailable=false) {
     '<colgroup><col style="width:5%"><col style="width:5%"><col style="width:42%">'
     '<col style="width:18%"><col style="width:16%"><col style="width:14%"></colgroup>',1)
   result+='''<style>.vpn-subscription-add{margin-bottom:16px}
-.vpn-subscription-add summary{cursor:pointer;font-weight:700;padding:6px 0}
-.vpn-subscription-form,.vpn-subscription-filters{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
-.vpn-subscription-form{margin-top:10px}
-.vpn-subscription-form label,.vpn-subscription-filters label{display:grid;gap:4px;min-width:0;font-size:13px;color:var(--ui-muted)}
-body .proxy-manager :is(.vpn-subscription-form,.vpn-subscription-filters) :is(input,select){width:100%;min-width:0;box-sizing:border-box}
-body .proxy-manager .vpn-subscription-add .vpn-subscription-form{grid-template-columns:minmax(140px,1fr) minmax(240px,2fr) minmax(140px,1fr) minmax(150px,1fr) minmax(175px,1fr);align-items:end;gap:12px}
-body .proxy-manager .vpn-subscription-add .vpn-subscription-form label{margin:0}
-body .proxy-manager .vpn-subscription-add .vpn-subscription-form :is(input,select,button){height:40px;margin:0}
-body .proxy-manager .vpn-subscription-add .vpn-subscription-form button{width:100%;min-width:0;white-space:nowrap}
+.vpn-subscription-filters{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.vpn-subscription-filters label{display:grid;gap:4px;min-width:0;font-size:13px;color:var(--ui-muted)}
+body .proxy-manager .vpn-subscription-filters select{width:100%;min-width:0;box-sizing:border-box}
+.subscription-table tr[data-vpn-profile-members]{cursor:pointer}
 </style>'''+ VPN_GROUP_TABLE_STYLE + '''<style>
-@media(max-width:850px){.vpn-subscription-form,.vpn-subscription-filters{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:850px){.vpn-subscription-filters{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:600px){body .subscription-table tbody tr.vpn-group-heading,body .subscription-table .vpn-group-heading th{display:block}}
 
 </style>'''

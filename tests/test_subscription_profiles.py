@@ -45,6 +45,31 @@ def database():
 
 
 class SubscriptionProfilesTests(unittest.TestCase):
+    def test_create_subscription_opens_a_dedicated_dialog(self):
+        with patch.object(subscriptions.clients, "binary", side_effect=lambda key: key != "xray"):
+            html = subscriptions.add_subscription_controls()
+        self.assertIn('data-vpn-sub-add aria-haspopup="dialog" aria-controls="vpn-add-sub"', html)
+        self.assertNotIn("<details", html)
+        dialog = html.split('<dialog class="vpn-auto-dialog" id="vpn-add-sub"', 1)[1].split("</dialog>", 1)[0]
+        self.assertIn('method="post" action="/action"', dialog)
+        self.assertIn('name="action" value="subscription_add"', dialog)
+        for field in ("name", "url", "client", "profile"):
+            self.assertEqual(dialog.count(f'name="{field}"'), 1)
+        self.assertIn('value="mihomo" selected', dialog)
+        self.assertIn('value="sing-box"', dialog)
+        self.assertNotIn('value="xray"', dialog)
+        self.assertIn('type="button" data-vpn-auto-close', dialog)
+
+    def test_provider_and_scenarios_share_style_but_only_scenarios_load_on_demand(self):
+        sub = database()["subscriptions"]["sid"]
+        self.assertEqual(subscriptions.edit_dialog("sid", sub).count('class="vpn-subscription-inspection"'), 1)
+        sub["happ_metadata"] = {"profile-title": "A <provider>"}
+        dialog = subscriptions.edit_dialog("sid", sub)
+        self.assertEqual(dialog.count('class="vpn-subscription-inspection"'), 2)
+        self.assertEqual(dialog.count('data-vpn-inspection="sid"'), 1)
+        self.assertLess(dialog.index("A &lt;provider&gt;"), dialog.index('data-vpn-inspection="sid"'))
+
+
     def test_open_happ_profile_is_bound_to_the_imported_endpoint(self):
         from vpn_happ_routing import compile_happ_profile
 

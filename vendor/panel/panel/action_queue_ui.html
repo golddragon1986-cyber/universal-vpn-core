@@ -258,7 +258,6 @@ function subscriptionControls(){
  if(!panel)return null;
  return {
   panel,
-  add:panel.querySelector(".vpn-subscription-add"),
   groups:[...panel.querySelectorAll("[data-vpn-group]")],
   tls:[...panel.querySelectorAll(".vpn-client-form details")],
   filters:[...panel.querySelectorAll("[data-vpn-filter]")]
@@ -269,7 +268,6 @@ function saveSubscriptionView(){
  const view=subscriptionControls();
  if(!view)return;
  sessionStorage.setItem(subscriptionViewKey,JSON.stringify({
-  add:view.add?.open,
   existingGroups:expandNewSubscriptions ? view.groups.map(group=>group.dataset.vpnGroup) : null,
   groups:view.groups.filter(group=>group.querySelector(".vpn-group-toggle").getAttribute("aria-expanded")==="true").map(group=>group.dataset.vpnGroup),
   tls:view.tls.filter(details=>details.open).map(tlsNode),
@@ -281,7 +279,6 @@ document.addEventListener("DOMContentLoaded",()=>{
   const view=subscriptionControls(),state=JSON.parse(sessionStorage.getItem(subscriptionViewKey));
   sessionStorage.removeItem(subscriptionViewKey);
   if(!view||!state)return;
-  if(view.add)view.add.open=Boolean(state.add);
   const newGroups=new Set(state.existingGroups ? view.groups.filter(group=>!state.existingGroups.includes(group.dataset.vpnGroup)).map(group=>group.dataset.vpnGroup) : []);
   for(const group of view.groups)group.querySelector(".vpn-group-toggle").setAttribute("aria-expanded",String(newGroups.has(group.dataset.vpnGroup)||state.groups.includes(group.dataset.vpnGroup)));
   for(const details of view.tls)details.open=state.tls.includes(tlsNode(details));
@@ -349,7 +346,7 @@ document.addEventListener("submit",async event=>{
  if(scenario){form.inert=true;window.configurationDraft?.preparingScenario(true);}
  const quickWait=Boolean(form.closest("#quick-vpn")) && ["subscription_add","subscription_delete","vpn_import","vpn_edit","subscription_edit","proxy_enable_selected","proxy_balance","balancer_change"].includes(action);
  const waitForCompletion=quickWait||subscriptionAdd||connectionEdit;
- if(quickWait){
+ if(quickWait||subscriptionAdd){
   const message=action==="subscription_add"?"Загружаем серверы подписки…":
    action==="subscription_delete"?"Удаляем подписку…":"Применяем изменения…";
   quickVpnStatus(form,message);
@@ -378,7 +375,7 @@ document.addEventListener("submit",async event=>{
   if(new URLSearchParams(new FormData(form)).toString()===baseline)delete form.dataset.queueDirty;
   if(!waitForCompletion)optimistic(form,data);
   queued();
- }catch(error){box.hidden=false;title.textContent="Действие не принято: "+error.message;if(quickWait)quickVpnStatus(form,error.message,true);if(connectionEdit)connectionEditorStatus(form,error.message);if(data.get("action")==="configuration_apply"||scenario)window.configurationDraft?.applyFailed(error.message);
+ }catch(error){box.hidden=false;title.textContent="Действие не принято: "+error.message;if(quickWait||subscriptionAdd)quickVpnStatus(form,error.message,true);if(connectionEdit)connectionEditorStatus(form,error.message);if(data.get("action")==="configuration_apply"||scenario)window.configurationDraft?.applyFailed(error.message);
   if(scenario){restoreScenario(form);window.configurationDraft?.preparingScenario(false);}
  }
  finally{delete form.dataset.queueSending;requests--;if(button)button.disabled=form.dataset.inlineBusy==="1";if(connectionEdit&&!form.dataset.inlineBusy)form.inert=false;if(subscriptionAdd)renderSubscriptionAddLock();if(data.get("action")==="route_apply"&&!form.dataset.inlineBusy)window.routeDraftBusy?.(false);if(component){sendingComponents.delete(component);renderComponentLocks();}poll();}
@@ -425,9 +422,8 @@ async function poll(){
    if(waiting.button)waiting.button.disabled=false;
    const connectionEdit=waiting.action==="vpn_edit";
    if(connectionEdit)waiting.form.inert=false;
-   if(!waiting.quickWait&&!connectionEdit)continue;
    if(job.status==="done"){
-    if(waiting.action==="subscription_add")expandNewSubscriptions=true;
+    if(waiting.quickWait&&waiting.action==="subscription_add")expandNewSubscriptions=true;
     if(waiting.dialog?.open)waiting.dialog.close();
     if(waiting.quickWait)quickVpnStatus(waiting.form,"Готово.");
    }else{
