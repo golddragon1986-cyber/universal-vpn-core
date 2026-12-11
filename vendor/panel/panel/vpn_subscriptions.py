@@ -951,6 +951,14 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
         if _profile_groups is not None:
             _update_provider_profiles(sub, _profile_groups, new["nodes"], subscription_id, partial=partial)
         subscriptions[subscription_id] = sub
+        summary = f"Уникальных узлов: {accepted}. "
+        duplicate_note = f"Дублей в ответе пропущено: {duplicates}. "
+        if not partial and standalone_names:
+            routes = {item["route"] for item in sub.get("provider_profiles", ()) if item.get("route")}
+            if routes:
+                # Reusing a server in multiple scenarios is intentional, not a skipped record.
+                summary = f"Сценариев: {len(routes)}. Отдельных серверов: {len(standalone_names)}. "
+                duplicate_note = ""
         elapsed("сопоставление и пробы", started)
         if not configs and old["nodes"] == new["nodes"]:
             started = stage("Сохранение данных подписки")
@@ -959,7 +967,7 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
             elapsed("сохранение данных", started)
             pending = sum(bool(node.get("replacement_for")) for node in previous_nodes)
             return finish(f"Подписка обновлена. Список серверов не изменился. "
-                          f"Уникальных узлов: {accepted}. Кандидатов ожидают замены: {pending}.")
+                          f"{summary}Кандидатов ожидают замены: {pending}.")
         started = stage("Проверка конфигурации VPN")
         from profile_scenario_store import model_revision
         previous_models = {node["proxy"]["name"]: (model_revision(node), node["proxy"])
@@ -1027,8 +1035,8 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
                 pass  # The first pass has already saved the working channels and inactive candidates.
         pending = sum(bool(node.get("replacement_for")) for node in new["nodes"]
                       if node.get("subscription") == subscription_id)
-        return finish(f"Подписка обновлена. Уникальных узлов: {accepted}. "
-                f"Удалено записей: {len(removed)}. Дублей в ответе пропущено: {duplicates}. "
+        return finish(f"Подписка обновлена. {summary}"
+                f"Удалено записей: {len(removed)}. {duplicate_note}"
                 f"Сохранено активных или привязанных каналов: {len(referenced)}. Кандидатов ожидают замены: {pending}.")
 
 

@@ -81,7 +81,9 @@ class SubscriptionProfilesTests(unittest.TestCase):
                 node["servername"] = str(generation) + ".example"
                 db["nodes"].append({"subscription": "sid", "source_label": "Blocked", "balance": False,
                                     "proxy": node, "connection": node, "source_key": subscriptions.identity(node)})
-        self.refresh_mixed(db, entries)
+        message = self.refresh_mixed(db, entries)
+        self.assertIn("Сценариев: 3. Отдельных серверов: 3.", message)
+        self.assertNotIn("Дублей", message)
         first_names = {n["source_label"]: n["proxy"]["name"] for n in db["nodes"]}
         for order in (entries, entries[3:] + entries[:3]):
             for server in entries[0]["outbounds"]:
