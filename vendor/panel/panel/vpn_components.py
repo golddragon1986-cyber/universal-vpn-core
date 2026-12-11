@@ -69,16 +69,32 @@ def installed(package):
     result=subprocess.run(['apk','info','-e',package],capture_output=True,text=True)
     return result.returncode==0
 
-def installed_version(package):
-    for line in run(['apk','list','--installed','--all-matches',package]).splitlines():
-        match = re.match(re.escape(package) + r'-([0-9][^\s]*)\s', line)
-        if match:
-            return match[1]
-    return ''
+def package_versions(*,installed):
+    # One APK invocation per index, not one full index scan per component.
+    packages=[package for _,package,_ in CATALOG.values()]
+    mode='--installed' if installed else '--available'
+    result=subprocess.run(['apk','list','--all-matches',mode,*packages],capture_output=True,text=True,timeout=5)
+    if result.returncode:
+        raise ValueError('Не удалось прочитать версии Alpine')
+    versions={}
+    for line in result.stdout.splitlines():
+        fields=line.split()
+        if not fields:
+            continue
+        for package in packages:
+            if not fields[0].startswith(package+'-'):
+                continue
+            version=fields[0][len(package)+1:]
+            if re.fullmatch(r'[0-9][A-Za-z0-9._+~-]{0,99}',version):
+                values=versions.setdefault(package,[])
+                if version not in values:
+                    values.append(version)
+    return versions
 
 
-def status():
-    core_output=run(['/mihomo','-v'])
+def installed_components():
+    versions=package_versions(installed=True)
+    core_output=run(['/mihomo','-v'],timeout=5)
     core=core_output.splitlines()[0]
     core_patched='uvpnc-reality-version' in core_output
     bundled=json.loads(BUNDLED_APK_VERSIONS.read_text()) if BUNDLED_APK_VERSIONS.is_file() else {}
@@ -86,14 +102,22 @@ def status():
             'detail':core_output.strip(),'patched':core_patched,'reserve':80_000_000,'local':False,'core':True}]
     for key,(title,package,reserve) in CATALOG.items():
         local=(key=='sing-box' and LOCAL_SING_BOX.is_file()) or (key=='xray' and Path('/usr/local/bin/xray').is_file())
-        present=local or installed(package)
+        present=local or package in versions
         if key in SYSTEM_PACKAGES and not present:
             if package in bundled:
                 items.append({'id':key,'title':title,'installed':True,'version':bundled[package],'reserve':reserve,'local':False,'bundled':True})
             continue
-        version=(run([str(LOCAL_SING_BOX),'version']).splitlines()[0].removeprefix('sing-box version ') if key=='sing-box' else run(['/usr/local/bin/xray','version']).splitlines()[0].split()[1]) if local else installed_version(package) if present else ''
+        if local:
+            version=(run([str(LOCAL_SING_BOX),'version'],timeout=5).splitlines()[0].removeprefix('sing-box version ')
+                     if key=='sing-box' else run(['/usr/local/bin/xray','version'],timeout=5).splitlines()[0].split()[1])
+        else:
+            version=versions[package][0] if present else ''
         items.append({'id':key,'title':title,'installed':present,'version':version,'reserve':reserve,'local':local})
-    return {'used':used_bytes(),'limit':disk_limit(),'items':items}
+    return items
+
+
+def status():
+    return {'used':used_bytes(),'limit':disk_limit(),'items':installed_components()}
 
 
 def ensure_ca_bundle():
@@ -126,10 +150,13 @@ def change(component, operation, version_id=None):
         return install(component,version_id)
     if operation=='update' and component in ('mihomo','xray'):
         from component_versions import catalog,install
-        if not next((x['installed'] for x in status()['items'] if x['id']==component),False):raise ValueError('Компонент ещё не установлен')
-        choices=[x for x in catalog(True)['items'][component] if x['id'].startswith('github:') and x['installable']]
+        current=next((x['version'] for x in installed_components() if x['id']==component and x['installed']),None)
+        if current is None:raise ValueError('Компонент ещё не установлен')
+        checked=catalog(True)
+        if component in checked['errors']:
+            raise ValueError(checked['errors'][component])
+        choices=[x for x in checked['items'][component] if x['id'].startswith('github:') and x['installable']]
         if not choices:raise ValueError('Нет доступных официальных сборок для архитектуры контейнера')
-        current=next((x['version'] for x in status()['items'] if x['id']==component),'')
         if current.removeprefix('v')==choices[0]['version'].removeprefix('v'):return 'Установлена актуальная версия '+component+': '+current
         return install(component,choices[0]['id'])
     limit=disk_limit()

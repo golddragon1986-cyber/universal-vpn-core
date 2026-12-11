@@ -1,8 +1,10 @@
 """Version catalogs are read-only metadata; only explicit install changes binaries."""
 import codecs,gzip,hashlib,json,os,platform,re,shutil,subprocess,tarfile,tempfile,threading,time,zipfile
+from concurrent.futures import ThreadPoolExecutor, wait
+from http.client import IncompleteRead
 from pathlib import Path
-from urllib.parse import urlparse
-from urllib.request import Request,urlopen,build_opener,ProxyHandler
+from urllib.error import HTTPError
+from urllib.request import Request,build_opener,ProxyHandler
 from durable_io import write
 from storage_space import require, require_many, binary_budget
 
@@ -11,6 +13,9 @@ LOCK=threading.Lock()
 REPOS={'mihomo':'MetaCubeX/mihomo','sing-box':'SagerNet/sing-box','xray':'XTLS/Xray-core'}
 PACKAGES={'openvpn':'openvpn','wireguard-tools':'wireguard-tools-wg'}
 MAX_BINARY=150_000_000
+CATALOG_TIMEOUT=25
+# A late socket from a previous check must not spawn unbounded background work.
+SOURCES=ThreadPoolExecutor(max_workers=len(REPOS)+1,thread_name_prefix='component-source')
 
 def arch():
     value=platform.machine().lower()
@@ -18,8 +23,15 @@ def arch():
     if not result:raise ValueError('Архитектура не поддерживается каталогом версий: '+value)
     return result
 
-def request(url):
-    return build_opener(ProxyHandler({'https':'http://127.0.0.1:1080'})).open(Request(url,headers={'User-Agent':'VPN-Control-Panel','Accept':'application/vnd.github+json'}),timeout=25)
+def request(url, *, headers=None, timeout=25):
+    opener=build_opener(ProxyHandler({'https':'http://127.0.0.1:1080'}))
+    defaults={'User-Agent':'VPN-Control-Panel','Accept':'application/vnd.github+json'}
+    return opener.open(Request(url,headers={**defaults,**(headers or {})}),timeout=timeout)
+
+def sing_box_abi():
+    # A glibc-linked binary can exist and still fail execve(2) with ENOENT on Alpine.
+    return 'musl' if platform.system()=='Linux' and any(Path('/lib').glob('ld-musl-*.so.1')) else 'default'
+
 
 def asset_name(component,version,architecture):
     if component=='mihomo':
@@ -28,7 +40,7 @@ def asset_name(component,version,architecture):
     if component=='sing-box':return 'sing-box-'+version.removeprefix('v')+'-linux-'+architecture+'.tar.gz'
     return 'Xray-linux-'+{'armv7':'arm32-v7a','arm64':'arm64-v8a','amd64':'64','386':'32'}[architecture]+'.zip'
 
-def releases(response):
+def releases(response,deadline=None):
     decoder=json.JSONDecoder();utf8=codecs.getincrementaldecoder('utf-8')();buffer='';started=False;total=0
     while True:
         buffer=buffer.lstrip()
@@ -42,20 +54,27 @@ def releases(response):
             except ValueError:pass
             else:
                 buffer=buffer[end:];yield item;continue
+        if deadline is not None and time.monotonic()>=deadline:
+            raise TimeoutError('GitHub timeout')
         chunk=response.read(65536)
-        if not chunk:raise ValueError('Каталог релизов загрузился не полностью')
+        if not chunk:raise EOFError('Каталог релизов загрузился не полностью')
         total+=len(chunk)
         if total>60_000_000 or len(buffer)>2_000_000:raise ValueError('Каталог релизов слишком большой')
         buffer+=utf8.decode(chunk)
 
-def github_versions(component):
+def github_entries(component,stream,deadline):
     architecture=arch();repo=REPOS[component];result=[]
-    with request('https://api.github.com/repos/'+repo+'/releases?per_page=100') as response:
-      for release in releases(response):
+    prefer_musl=component=='sing-box' and sing_box_abi()=='musl'
+    for release in releases(stream,deadline):
         version=release.get('tag_name','')
         if release.get('draft') or release.get('prerelease') or not re.fullmatch(r'v?\d+\.\d+(?:\.\d+)?',version):continue
         name=asset_name(component,version,architecture)
-        asset=next((x for x in release.get('assets',[]) if x.get('name')==name),None)
+        assets={x.get('name'):x for x in release.get('assets',[])}
+        if prefer_musl:
+            musl=name.removesuffix('.tar.gz')+'-musl.tar.gz'
+            if musl in assets:
+                name=musl
+        asset=assets.get(name)
         if not asset or asset.get('size',MAX_BINARY)>MAX_BINARY:continue
         url=asset.get('browser_download_url','')
         if not url.startswith('https://github.com/'+repo+'/releases/download/'):continue
@@ -64,23 +83,55 @@ def github_versions(component):
         result.append({'id':'github:'+version,'version':version,'source':'GitHub · '+repo,'installable':verified,'note':'' if verified else 'Нет опубликованного SHA256','url':url,'sha256':digest.removeprefix('sha256:'),'asset':name,'size':asset.get('size',MAX_BINARY)})
     return result
 
-def apk_versions(component):
-    from vpn_components import SYSTEM_PACKAGES
-    package=SYSTEM_PACKAGES[component][1] if component in SYSTEM_PACKAGES else PACKAGES[component]
-    p=subprocess.run(['apk','list','--all-matches','--available',package],capture_output=True,text=True,timeout=30)
-    if p.returncode:raise ValueError('Не удалось прочитать версии Alpine')
-    versions=[]
-    for line in p.stdout.splitlines():
-        name=line.split()[0] if line.split() else ''
-        if name.startswith(package+'-'):
-            v=name[len(package)+1:]
-            if re.fullmatch(r'[0-9][A-Za-z0-9._+~-]{0,99}',v) and v not in versions:versions.append(v)
-    return [{'id':'apk:'+v,'version':v,'source':'Alpine · подключённые репозитории','installable':True,'note':''} for v in versions]
+def github_versions(component,previous,etag,deadline):
+    # Keep the same 100-release page for both cold and conditional requests.
+    url='https://api.github.com/repos/'+REPOS[component]+'/releases?per_page=100'
+    headers={'Accept-Encoding':'gzip'}
+    if etag and previous:
+        headers['If-None-Match']=etag
+    for attempt in range(2):
+        try:
+            with request(url,headers=headers,timeout=8) as response:
+                if response.headers.get('Content-Encoding','').lower()=='gzip':
+                    with gzip.GzipFile(fileobj=response) as stream:
+                        entries=github_entries(component,stream,deadline)
+                else:
+                    entries=github_entries(component,response,deadline)
+                return entries,response.headers.get('ETag')
+        except HTTPError as error:
+            error.close()
+            if error.code==304 and 'If-None-Match' in headers:
+                return previous,etag
+            if attempt or error.code not in (408,500,502,503,504) or (error.headers or {}).get('Retry-After'):
+                raise
+        except (OSError,IncompleteRead,EOFError):
+            if attempt:
+                raise
+        if time.monotonic()>=deadline-1:
+            raise TimeoutError('GitHub timeout')
+        time.sleep(.35)
+
+
+def alpine_versions():
+    import vpn_components as c
+    try:
+        update=subprocess.run(['apk','update'],capture_output=True,timeout=15)
+    except subprocess.TimeoutExpired as exc:
+        raise TimeoutError('Репозиторий Alpine не ответил за 15 секунд') from exc
+    if update.returncode:
+        raise ValueError('Не удалось обновить индексы Alpine')
+    installed=c.package_versions(installed=True)
+    available=c.package_versions(installed=False)
+    packages={**PACKAGES,**{key:package for key,(_,package,_) in c.SYSTEM_PACKAGES.items() if package in installed}}
+    return {key:[{'id':'apk:'+v,'version':v,'source':'Alpine · подключённые репозитории',
+                  'installable':True,'note':''} for v in available.get(package,[])]
+            for key,package in packages.items()}
+
 
 def local_versions(component):
     import vpn_components as c
     if component=='sing-box' and c.LOCAL_SING_BOX.is_file():
-        version=c.run([str(c.LOCAL_SING_BOX),'version']).splitlines()[0].removeprefix('sing-box version ')
+        version=c.run([str(c.LOCAL_SING_BOX),'version'],timeout=5).splitlines()[0].removeprefix('sing-box version ')
         result=[{'id':'installed:'+version,'version':version,'source':'Установленная совместимая сборка','installable':True,'note':'ML-KEM'}]
         path=Path('/etc/mihomo/updates/sing-box/release.json')
         if path.is_file():
@@ -88,38 +139,74 @@ def local_versions(component):
             result.insert(0,{'id':'prepared:'+prepared['version'],'version':prepared['version'],'source':'Подготовленная совместимая сборка','installable':True,'note':'ML-KEM'})
         return result
     if component=='mihomo':
-        version=c.run(['/mihomo','-v']).splitlines()[0].split()[2]
+        version=c.run(['/mihomo','-v'],timeout=5).splitlines()[0].split()[2]
         return [{'id':'installed:'+version,'version':version,'source':'Установленная сборка','installable':True,'note':''}]
     return []
 
+def cached_catalog():
+    try:
+        data=json.loads(CACHE.read_bytes())
+        if isinstance(data,dict) and data.get('architecture')==arch() and isinstance(data.get('items'),dict):
+            # The same GitHub response (and ETag) selects a different binary on musl.
+            # Pre-ABI catalogs always selected the default asset. Keep other sources.
+            if data.get('sing_box_abi','default')!=sing_box_abi() and 'sing-box' in data['items']:
+                data['items']['sing-box']=[]
+                data.get('etags',{}).pop('sing-box',None)
+                data.get('stale',{}).pop('sing-box',None)
+                data.setdefault('errors',{})['sing-box']='Сначала проверьте версии'
+            return data
+    except (OSError,ValueError):
+        pass
+    return {'architecture':arch(),'checked_at':None,'items':{},'errors':{},'unchecked':True}
+
+
+def remote_entries(data,key):
+    prefix='github:' if key in REPOS else 'apk:'
+    return [entry for entry in data['items'].get(key,[]) if entry['id'].startswith(prefix)]
+
+
 def catalog(refresh=False):
     if not refresh:
-        if CACHE.is_file():
-            data=json.loads(CACHE.read_text())
-            if data.get('architecture')==arch():
-                for key in data['items']:data['items'][key]=local_versions(key)+[x for x in data['items'][key] if not x['id'].startswith(('installed:','prepared:'))]
-                return data
-        return {'architecture':arch(),'checked_at':None,'items':{},'errors':{},'unchecked':True}
+        data=cached_catalog()
+        for key in data['items']:
+            data['items'][key]=local_versions(key)+remote_entries(data,key)
+        return data
     with LOCK:
-        data={'architecture':arch(),'checked_at':time.strftime('%Y-%m-%d %H:%M:%S'),'items':{},'errors':{}}
+        prior=cached_catalog()
+        data={'architecture':arch(),'checked_at':time.strftime('%Y-%m-%d %H:%M:%S'),
+              'items':{},'errors':{},'etags':{},'stale':{},'sing_box_abi':sing_box_abi()}
         require_many([('/var/cache/apk',16*1024*1024),(tempfile.gettempdir(),16*1024*1024)],'Обновление каталога приложений')
-        try:
-            p=subprocess.run(['apk','update'],capture_output=True,text=True,timeout=90)
-            if p.returncode:data['errors']['alpine']='Не удалось обновить индексы Alpine'
-        except subprocess.TimeoutExpired:
-            data['errors']['alpine']='Репозиторий Alpine не ответил за 90 секунд'
-        from vpn_components import SYSTEM_PACKAGES, installed
-        system = [key for key, (_, package, _) in SYSTEM_PACKAGES.items() if installed(package)]
-        for component in ('mihomo','openvpn','wireguard-tools','sing-box','xray',*system):
-            versions=local_versions(component)
+        deadline=time.monotonic()+CATALOG_TIMEOUT
+        jobs={'alpine':SOURCES.submit(alpine_versions)}
+        for key in REPOS:
+            jobs[key]=SOURCES.submit(github_versions,key,remote_entries(prior,key),
+                                     prior.get('etags',{}).get(key),deadline)
+        done,pending=wait(jobs.values(),timeout=max(0,deadline-time.monotonic()))
+        for task in pending:
+            task.cancel()
+        for source,task in jobs.items():
             try:
-                if component in PACKAGES or component in SYSTEM_PACKAGES:
-                    if 'alpine' not in data['errors']:
-                        versions+=apk_versions(component)
+                if task not in done:
+                    raise TimeoutError(source+' timeout')
+                if source=='alpine':
+                    data['items'].update(task.result())
                 else:
-                    versions+=github_versions(component)
-            except Exception as e:data['errors'][component]=str(e)[:200]
-            data['items'][component]=versions
+                    entries,etag=task.result()
+                    data['items'][source]=entries
+                    if etag:
+                        data['etags'][source]=etag
+            except Exception as error:
+                data['errors'][source]=str(error)[:200] or type(error).__name__
+                if source in prior.get('etags',{}):
+                    data['etags'][source]=prior['etags'][source]
+                keys=(PACKAGES.keys() | (prior['items'].keys() - REPOS.keys())) if source=='alpine' else [source]
+                for key in keys:
+                    entries=remote_entries(prior,key)
+                    data['items'][key]=entries
+                    if entries:
+                        data['stale'][key]=prior.get('stale',{}).get(key,prior.get('checked_at'))
+        for key in REPOS:
+            data['items'][key]=local_versions(key)+data['items'][key]
         write(CACHE,json.dumps(data).encode())
         return data
 
@@ -128,7 +215,7 @@ def public_catalog(refresh=False):
     data=catalog(refresh)
     if data.get('unchecked'):
         return data
-    installed = {item['id']: item['version'] for item in components.status()['items'] if item['installed']}
+    installed = {item['id']: item['version'] for item in components.installed_components() if item['installed']}
     items = {}
     for key, values in data['items'].items():
         current = installed.get(key)
@@ -145,11 +232,13 @@ def public_catalog(refresh=False):
             if latest is not None:
                 items[key].remove(latest)
                 items[key].insert(0, latest)
-    return {**{k:v for k,v in data.items() if k != 'routeros'}, 'items':items}
+    return {**{k:v for k,v in data.items() if k not in ('routeros','etags','sing_box_abi')}, 'items':items}
 
 
 def newer_version(item, current):
     candidate = item['version']
+    if candidate == current:
+        return False
     if item['id'].startswith('apk:'):
         result = subprocess.run(['apk','version','-t',candidate,current], capture_output=True, text=True, timeout=5)
         return result.returncode == 0 and result.stdout.strip() == '>'

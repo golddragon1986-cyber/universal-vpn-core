@@ -31,7 +31,12 @@ body .components-panel .component-update button:not(:disabled):hover{background:
 <script>
 (()=>{
 const button=document.getElementById('component-check-all'),status=document.getElementById('component-catalog-status');
-let check, known=false, sending=false, request=0;
+let check, sending=false, known=false, expired=false, watchdog, retry, reading;
+function catalogNote(data,id,alpine){
+ const error=data.errors[id]||(alpine?data.errors.alpine:'');
+ const cached=data.stale?.[id];
+ return [window.uiText(error),cached && 'Проверено: '+cached].filter(Boolean).join(' · ');
+}
 function show(data){
  if(data.unchecked)return;
  for(const row of document.querySelectorAll('[data-system-component]')){
@@ -44,7 +49,7 @@ function show(data){
    if(latest)update.querySelector('button').textContent='Обновить до '+latest.version;
   }
   const note=row.querySelector('.component-version-note');
-  note.textContent=window.uiText(data.errors[id])||(!versions.length?'Проверьте доступные версии':'');
+  note.textContent=catalogNote(data,id,true)||(!versions.length?'Проверьте доступные версии':'');
   note.hidden=!note.textContent;
  }
  let total=0;
@@ -68,7 +73,7 @@ function show(data){
   }
   select.onchange=updateAction;
   updateAction();
-  note.textContent=window.uiText(data.errors[id]||((id==='openvpn'||id==='wireguard-tools')?data.errors.alpine:''))
+  note.textContent=catalogNote(data,id,id==='openvpn'||id==='wireguard-tools')
    ||(!versions.length?'Нет сборок для этой архитектуры':'');
   note.hidden=!note.textContent;
   total+=versions.length;
@@ -77,46 +82,81 @@ function show(data){
  status.textContent='Проверено: '+data.checked_at+' · '+data.architecture+' · Версий: '+total+(failures?' · Есть ошибки каталогов':'');
 }
 function controls(){
- const running=check?.status==='running';
+ const running=check?.status==='running'&&!expired;
  button.disabled=!known||sending||running;
  button.textContent=sending||running?'Проверка каталогов…':'Проверить доступные версии';
 }
 function accept(next){
- known=true;
- if(next&&(!check||next.id>check.id||(next.id===check.id&&check.status==='running'))){
-  check=next;
- }
- if(check?.status==='running')status.textContent='Получаем версии. Установленные компоненты не изменяются.';
- if(check?.status==='failed')status.textContent=window.uiText(check.message);
+ // A slow GET or POST must not move a completed check back to running.
+ if(!next||check&&(next.id<check.id||next.id===check.id&&
+    (check.status!=='running'||next.status==='running')))return false;
+ check=next;known=true;expired=false;
+ clearTimeout(watchdog);
+ if(check.status==='running'){
+  status.textContent='Получаем версии. Установленные компоненты не изменяются.';
+  // Normally the queue reports completion. Do one final read if updates stopped.
+  watchdog=setTimeout(()=>{
+   expired=true;
+   status.textContent='Задание ещё выполняется. Проверьте очередь.';
+   controls();
+   load();
+  },45000);
+ }else if(check.status==='failed')status.textContent=window.uiText(check.message);
  controls();
+ return true;
 }
-async function load(){
- const id=++request;
+async function catalogRequest(method,controller){
+ const timeout=setTimeout(()=>controller.abort(),6000);
  try{
-  const response=await fetch('/api/components/versions',{cache:'no-store'});
+  const response=await fetch('/api/components/versions',{method,cache:'no-store',signal:controller.signal});
   const data=await response.json();
-  if(id!==request)return;
   if(!response.ok)throw Error(data.message||'Не удалось проверить версии');
-  if(!check||data.check?.id>=check.id)show(data);
-  accept(data.check);
- }catch(error){if(id===request&&check?.status!=='running')status.textContent=error.message;}
+  return data;
+ }finally{clearTimeout(timeout);}
 }
+async function load(attempt=0,afterLostPost=null){
+ clearTimeout(retry);
+ reading?.abort();
+ const request=reading=new AbortController();
+ try{
+  const data=await catalogRequest('GET',request);
+  if(reading!==request)return;
+  if(check&&(!data.check||data.check.id<check.id||
+     data.check.id===check.id&&check.status!=='running'&&data.check.status!==check.status))
+   throw Error('Не удалось проверить версии');
+  if(afterLostPost===null||(data.check?.id||0)>afterLostPost)show(data);
+  accept(data.check);
+  if(check?.status==='running')status.textContent=expired?'Задание ещё выполняется. Проверьте очередь.':'Получаем версии. Установленные компоненты не изменяются.';
+  if(check?.status==='failed')status.textContent=window.uiText(check.message);
+ }catch(error){
+  if(reading!==request)return;
+  if(attempt<2){
+   retry=setTimeout(()=>load(attempt+1,afterLostPost),attempt===0?500:1500);
+  }else if(check?.status!=='failed')status.textContent='Не удалось проверить версии';
+ }finally{
+  if(reading===request){reading=null;known=true;controls();}
+ }
+}
+window.addEventListener('component-rows-updated',()=>load());
 window.addEventListener('component-catalog-status',event=>{
- const previous=check;
- accept(event.detail);
- if(check?.status==='done'&&check!==previous)load();
+ if(accept(event.detail)&&check.status==='done')load();
 });
 button.onclick=async()=>{
  if(button.disabled)return;
  sending=true;controls();
+ const previous=check?.id||0;
  try{
-  const response=await fetch('/api/components/versions',{method:'POST'});
-  const data=await response.json();
-  if(!response.ok)throw Error(data.message||'Не удалось проверить версии');
+  const data=await catalogRequest('POST',new AbortController());
+  if(!Number.isSafeInteger(data.job_id))throw Error('Не удалось начать проверку версий.');
   accept({id:data.job_id,status:'running'});
   window.dispatchEvent(new Event('component-catalog-requested'));
- }catch(error){status.textContent=error.message;}
- finally{sending=false;controls();}
+ }catch(error){
+  // The job may have started before the connection failed. Never resend the POST.
+  if((check?.id||0)===previous){
+   status.textContent='Не удалось начать проверку версий.';
+   await load(0,previous);
+  }
+ }finally{sending=false;controls();}
 };
 load();
 })();
