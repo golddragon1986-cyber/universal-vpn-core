@@ -96,8 +96,9 @@ def package_versions(*,installed):
     packages=[package for _,package,_ in CATALOG.values()]
     # Without an empty repositories file even --installed loads the entire
     # remote index. On a constrained router this could take down the page.
-    args=['apk','--no-network']
-    if installed:args.extend(['--repositories-file',os.devnull])
+    args=['apk']
+    # --no-network excludes repository-only packages from --available on APK 3.
+    if installed:args.extend(['--no-network','--repositories-file',os.devnull])
     mode='--installed' if installed else '--available'
     try:
         result=subprocess.run([*args,'list','--all-matches',mode,*packages],

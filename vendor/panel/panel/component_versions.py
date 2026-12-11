@@ -137,7 +137,8 @@ def apk_index_signature():
 def fresh_apk_index(prior):
     index=prior.get('apk_index') or {}
     updated=index.get('updated')
-    return ('alpine' not in prior.get('errors',{}) and isinstance(updated,(int,float))
+    return (any(remote_entries(prior,key) for key in prior.get('items',{}) if key not in REPOS)
+            and 'alpine' not in prior.get('errors',{}) and isinstance(updated,(int,float))
             and 0<=time.time()-updated<APK_INDEX_TTL
             and bool(index.get('signature')) and index['signature']==apk_index_signature())
 
@@ -163,6 +164,8 @@ def alpine_versions(*,refresh_index=True):
     # Always enumerate local packages again, including after an install/remove.
     installed=c.package_versions(installed=True)
     available=c.package_versions(installed=False)
+    if not available:
+        raise ValueError('Не удалось прочитать версии Alpine')
     packages={**PACKAGES,**{key:package for key,(_,package,_) in c.SYSTEM_PACKAGES.items() if package in installed}}
     return {key:[{'id':'apk:'+v,'version':v,'source':'Alpine · подключённые репозитории',
                   'installable':True,'note':''} for v in available.get(package,[])]

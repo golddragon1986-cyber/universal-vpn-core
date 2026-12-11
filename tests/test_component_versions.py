@@ -242,6 +242,8 @@ libcrypto3-3.5.0-r1 aarch64
 """)
         with patch.object(subprocess, "run", return_value=result) as run:
             items = versions.alpine_versions()
+        self.assertIn('--no-network',run.call_args_list[1].args[0])
+        self.assertNotIn('--no-network',run.call_args_list[2].args[0])
         self.assertEqual(run.call_count, 3)
         self.assertEqual([x["version"] for x in items["openvpn"]], ["2.7.10-r0", "2.7.9-r0"])
         self.assertEqual(items["wireguard-tools"][0]["id"], "apk:1.0.20260223-r0")
@@ -250,7 +252,7 @@ libcrypto3-3.5.0-r1 aarch64
 
     def test_successful_index_expires_from_download_not_from_last_read(self):
         with patch.object(versions, "github_versions", return_value=([], None)), \
-             patch.object(components, "package_versions", return_value={}) as packages, \
+             patch.object(components, "package_versions", return_value={"openvpn": ["2.7.10-r0"]}) as packages, \
              patch.object(versions, "apk_index_signature", return_value="one") as signature, \
              patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run, \
              patch.object(versions.time, "time", return_value=1000) as now:
@@ -376,3 +378,13 @@ libcrypto3-3.5.0-r1 aarch64
             output=components.render()
             self.assertIn('components-table',output)
             self.assertIn('3.14.10-r1',output)
+
+    def test_empty_available_list_does_not_replace_working_alpine_cache(self):
+        with patch.object(versions,'github_versions',return_value=([],None)), \
+             patch.object(components,'package_versions',side_effect=[{}, {'openvpn':['2.7']}, {}, {}]), \
+             patch.object(subprocess,'run',return_value=subprocess.CompletedProcess([],0)):
+            first=versions.catalog(True)
+            second=versions.catalog(True)
+        self.assertEqual(second['items']['openvpn'],first['items']['openvpn'])
+        self.assertIn('alpine',second['errors'])
+        self.assertIn('openvpn',second['stale'])
