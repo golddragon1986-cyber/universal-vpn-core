@@ -90,6 +90,14 @@
         #scheduler-dialog.scheduler-profile { width: min(924px, calc(100vw - 24px)); }
         .scheduler-profile #scheduler-editor-title:focus { outline: none; }
         .scheduler-profile .scheduler-step > summary { font-size: 16px; }
+        .scheduler-profile #scheduler-editor-settings .scheduler-fields { grid-template-columns: minmax(0, 210px); }
+        .scheduler-profile-switch { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+        .scheduler-profile-switch select { flex: 1 1 200px; min-width: 0; width: 100%; }
+        .scheduler-profile-grid + .scheduler-condition { margin-top: 12px; }
+        .scheduler-profile-grid > .hint { margin: 0; }
+        #scheduler-editor .scheduler-profile-grid + :is(label,.scheduler-view-field) { margin-top: 12px; }
+        #scheduler-editor .scheduler-step > label { display: grid; min-width: 0; }
+        .scheduler-step > :is(label,.scheduler-view-field) > select { min-width: 0; }
         .scheduler-profile-grid {
             display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-top: 12px;
         }
@@ -146,6 +154,7 @@
                 <div class="scheduler-fields" id="scheduler-task-info" hidden></div>
                 <p class="hint" id="scheduler-help">Выполнение начинается с первого шага. Подходит первое совпавшее условие. Если ни одно не подошло, выполняется переход «Иначе».</p>
                 <p class="hint" id="scheduler-profile-status" role="status" hidden></p>
+                <div id="scheduler-profile-links"></div>
                 <div id="scheduler-steps"></div>
                 <footer>
                     <button class="action-button" id="scheduler-profile-reset" type="button" hidden>Вернуть настройки провайдера</button>

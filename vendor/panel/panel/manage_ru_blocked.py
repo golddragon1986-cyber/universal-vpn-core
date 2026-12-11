@@ -1207,8 +1207,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         task_tab = params.get("tab", [""])[0]
         if task_tab in {"templates", "jobs"}:
+            from scheduler import render_profile_templates
             from ui_i18n import asset
-            self.send_html(decorate_page(asset(ASSETS / "task_templates.html"), "templates"))
+            page = asset(ASSETS / "task_templates.html").replace("<!-- PROFILE_TEMPLATES -->", render_profile_templates())
+            self.send_html(decorate_page(page, "templates"))
             return
         if task_tab == "scheduler":
             from scheduler import render

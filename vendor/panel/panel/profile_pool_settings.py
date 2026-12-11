@@ -9,6 +9,17 @@ _INVALID = "Проверьте параметры отбора серверов.
 _ADDRESS = "Укажите публичный HTTP или HTTPS-адрес без логина, пароля и фрагмента."
 
 
+def selected_model(model, settings):
+    """Resolve a local group only inside its original imported profile."""
+    group = (settings or {}).get("group")
+    if not isinstance(group, str) or not group or group == model["policy"].get("balancer_tag"):
+        return model
+    alternate = model.get("pool_groups", {}).get(group)
+    if not alternate or alternate["policy"].get("balancer_tag") != group:
+        return model
+    return {**model, "policy": alternate["policy"], "fallback_target": alternate.get("fallback_target", "REJECT")}
+
+
 def members(model, group):
     policy = model.get("policy") or {}
     if not isinstance(group, str) or not group or group != policy.get("balancer_tag"):
@@ -16,6 +27,23 @@ def members(model, group):
     proxies = model.get("proxies") or {}
     return list(dict.fromkeys(tag for tag in policy.get("candidate_tags", ())
                               if isinstance(tag, str) and tag and isinstance(proxies.get(tag), dict)))
+
+
+def public_address(policy):
+    """Show plain probe endpoints but never return provider tokens or private paths."""
+    address = policy.get("probe", {}).get("url", "")
+    if not address or policy.get("custom_probe_address"):
+        return address
+    try:
+        _check_address(address)
+        url = urlsplit(address)
+    except ValueError:
+        return ""
+    if url.query or url.path not in ("", "/", "/generate_204", "/gen_204", "/generate204",
+                                      "/health", "/healthz", "/ping", "/connecttest.txt",
+                                      "/hotspot-detect.html", "/success.txt"):
+        return ""
+    return address
 
 
 def values(policy):
@@ -30,7 +58,7 @@ def values(policy):
         "tolerance": round(policy.get("tolerance", 0) * 100, 10),
         "baselines": list(policy.get("baselines_ms", ())), "costs": dict(policy.get("cost_by_tag", {})),
         "fallback": policy.get("fallback_tag") or "",
-        "address": probe["url"] if policy.get("custom_probe_address") else "",
+        "address": public_address(policy),
     }
 
 
@@ -66,6 +94,32 @@ def _number(value, low, high, *, integer=False):
         raise ValueError(_INVALID)
 
 
+def checked_field(kind, value):
+    """Validate shared template fields without reading the live subscription."""
+    if kind == "probe_url":
+        _check_address(value)
+    elif kind == "fallback":
+        if not isinstance(value, str):
+            raise ValueError(_INVALID)
+    elif kind == "weights":
+        if not isinstance(value, dict) or not all(isinstance(k, str) and k for k in value):
+            raise ValueError(_INVALID)
+        for weight in value.values():
+            _number(weight, 0, 1_000_000)
+            if not weight:
+                raise ValueError(_INVALID)
+    elif kind == "delays":
+        if not isinstance(value, list) or len(value) > 64:
+            raise ValueError(_INVALID)
+        for delay in value:
+            _number(delay, 0, 60000)
+            if not delay:
+                raise ValueError(_INVALID)
+    else:
+        raise ValueError(_INVALID)
+    return value
+
+
 def _vpn(model, tag):
     proxy = model.get("proxies", {}).get(tag)
     return (isinstance(proxy, dict)
@@ -88,20 +142,17 @@ def make_settings(model, group, submitted):
     _number(data["expected"], 0, len(tags), integer=True)
     _number(data["max_rtt_ms"], 0, 60000)
     _number(data["tolerance"], 0, 100)
-    _check_address(data["address"])
+    checked_field("probe_url", data["address"])
+    if not data["address"]:
+        data["address"] = base["address"]
     fallback = data["fallback"]
     if (data["mode"] not in ("burst", "simple") or not isinstance(fallback, str)
             or fallback and fallback != base["fallback"] and (fallback not in tags or not _vpn(model, fallback))):
         raise ValueError(_INVALID)
-    baselines, costs = data["baselines"], data["costs"]
-    if (not isinstance(baselines, list) or len(baselines) > 64
-            or not isinstance(costs, dict) or costs.keys() - set(tags)):
+    checked_field("delays", data["baselines"])
+    costs = checked_field("weights", data["costs"])
+    if costs.keys() - set(tags):
         raise ValueError(_INVALID)
-    for numbers, limit in ((baselines, 60000), (costs.values(), 1_000_000)):
-        for value in numbers:
-            _number(value, 0, limit)
-            if not value:
-                raise ValueError(_INVALID)
     edits = {key: value for key, value in data.items() if value != base[key]}
     if "costs" in edits:
         # A null delta removes an upstream weight. Other weights follow future feeds.

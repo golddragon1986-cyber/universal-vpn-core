@@ -43,6 +43,8 @@
     let openPicker;
     let profileSettings;
     let profileLoad;
+    const profileDrafts = new Map();
+    const profileLinks = document.getElementById('scheduler-profile-links');
 
     function element(tag, text = '', className = '') {
         const node = document.createElement(tag);
@@ -120,11 +122,12 @@
         if (readOnlySteps) return shownValue(value);
         const node = element('input');
         node.required = true;
-        node.type = spec.type === 'integer' ? 'number' : 'url';
+        node.type = ['integer', 'number'].includes(spec.type) ? 'number' : 'url';
+        if (spec.type === 'number') node.step = 'any';
         if (spec.min != null) node.min = spec.min;
         if (spec.max != null) node.max = spec.max;
         node.value = value ?? '';
-        node.addEventListener('input', () => onInput(spec.type === 'integer' ? node.valueAsNumber : node.value));
+        node.addEventListener('input', () => onInput(node.type === 'number' ? node.valueAsNumber : node.value));
         return node;
     }
 
@@ -345,7 +348,7 @@
 
     function emptyStep(template) {
         const inputs = Object.fromEntries(Object.entries(data.templates[template].inputs)
-            .map(([name, spec]) => [name, spec.default ?? '']));
+            .map(([name, spec]) => [name, structuredClone(spec.default ?? '')]));
         return {id: '', template, inputs, conditions: [], next: ''};
     }
 
@@ -357,76 +360,148 @@
         return task.profile_pool ? translate('Отбор серверов') + ' · ' + task.name : task.name;
     }
 
-    function renderProfile({group, members, host, values, defaults}) {
-        function section(title) {
-            const card = element('details', '', 'scheduler-step');
-            card.open = true;
-            const grid = element('div', '', 'scheduler-profile-grid');
-            card.append(element('summary', title), grid);
-            steps.append(card);
-            return grid;
-        }
-        function sublist(grid, title) {
-            const details = element('details', '', 'scheduler-profile-sublist');
-            const rows = element('div');
-            details.append(element('summary', title), rows);
-            grid.append(details);
-            return rows;
-        }
-        function fieldRow(grid, key, title, options = {}) {
-            const {choices, span, display, ...attrs} = options;
-            const row = element(viewOnly ? 'div' : 'label', translate(title), 'scheduler-profile-field');
-            if (span) row.classList.add('scheduler-profile-' + span);
-            grid.append(row);
-            if (viewOnly) {
-                row.append(shownValue(display ?? choices?.find(([keyValue]) => keyValue === values[key])?.[1] ?? values[key]));
-                return;
-            }
-            const input = choices ? select(choices, values[key], value => { values[key] = value; }) : element('input');
-            input.name = key;
-            if (!choices) {
-                Object.assign(input, {type: 'number', required: true, step: 'any'}, attrs);
-                input.value = key === 'baselines' ? values[key].join(', ') : values[key];
-                input.addEventListener('input', () => {
-                    if (key === 'baselines') {
-                        const list = input.value.trim() ? input.value.split(',').map(Number) : [];
-                        const valid = list.length <= 64 && list.every(ms => ms > 0 && ms <= 60000);
-                        input.setCustomValidity(valid ? '' : translate('Укажите задержки от 0 до 60000 мс через запятую, не более 64 значений.'));
-                        values[key] = list;
-                    } else values[key] = input.type === 'number' ? input.valueAsNumber : input.value.trim();
-                });
-            }
-            row.append(input);
-        }
+    function profileGroupName(item) {
+        return [item.subscription, item.name, item.group].filter(Boolean).join(' · ') + ' (' + item.members.length + ')';
+    }
 
-        const probe = section('1. ' + translate(data.templates.profile_probe.name));
-        const servers = sublist(probe, translate('Группа') + ' · ' + group + ' (' + members.length + ')');
-        servers.previousElementSibling.title = translate('Серверов в группе') + ' ' + members.length;
-        for (const tag of members) servers.append(element('span', tag));
-        fieldRow(probe, 'address', 'Адрес для проверки', {span: 'wide', type: 'url', required: false,
-            maxLength: 2048, placeholder: host, display: values.address || host});
-        fieldRow(probe, 'mode', 'Режим проверки', {choices: [['burst', translate('Пакетный')], ['simple', translate('Обычный')]]});
-        fieldRow(probe, 'interval', 'Интервал, с', {min: 1, max: 86400});
-        fieldRow(probe, 'timeout_ms', 'Таймаут, мс', {min: 1, max: 60000, step: 1});
-        fieldRow(probe, 'sampling', 'Размер выборки', {min: 1, max: 128, step: 1});
+    function profileGroups() {
+        return draft.profile_pool ? profileSettings.groups.filter(item => item.id === taskId) : data.profile_groups ?? [];
+    }
 
-        const rank = section('2. ' + translate(data.templates.profile_rank.name));
-        fieldRow(rank, 'expected', 'Сколько выбрать', {min: 0, max: members.length, step: 1,
-            display: values.expected || translate('Автоматически')});
-        fieldRow(rank, 'max_rtt_ms', 'Максимальная задержка, мс', {min: 0, max: 60000,
-            display: values.max_rtt_ms || translate('Без ограничений')});
-        fieldRow(rank, 'tolerance', 'Допустимая доля ошибок, %', {min: 0, max: 100, span: 'half'});
-        const fallbackTags = new Set([...members, defaults.fallback].filter(Boolean));
-        fieldRow(rank, 'fallback', 'Резервный сервер', {span: 'half',
-            choices: [['', translate('Нет')], ...Array.from(fallbackTags, tag => [tag, tag])]});
-        fieldRow(rank, 'baselines', 'Базовые задержки, мс', {span: 'half', type: 'text', required: false,
-            placeholder: translate('Через запятую'), display: values.baselines.join(', ')});
-        const costs = sublist(rank, translate('Поправки по серверам'));
+    function groupOf(step, groups = profileGroups()) {
+        const probe = step.template === 'profile_probe' ? step :
+            draft.steps.find(item => item.id === step.inputs.probe_step && item.template === 'profile_probe');
+        if (!probe?.inputs) return;
+        return groups?.find(item => item.id === probe.inputs.profile && item.group === probe.inputs.group);
+    }
+
+    function groupInputs(template, item, values = item.defaults) {
+        const inputs = emptyStep(template).inputs;
+        for (const key of Object.keys(inputs)) {
+            if (Object.hasOwn(values, key)) inputs[key] = structuredClone(values[key]);
+        }
+        if (template === 'profile_probe') Object.assign(inputs, {profile: item.id, group: item.group});
+        return inputs;
+    }
+
+    // The automatic task and ordinary tasks share the same steps. Only the
+    // automatic task stores its scheduler graph separately from profile values.
+    function showGroup(item) {
+        const {group, name, values, flow} = profileSettings;
+        if (!profileDrafts.has(item.group)) {
+            const current = item.group === group;
+            const source = current ? values : item.defaults;
+            const graph = current ? flow : null;
+            const steps = ['probe', 'rank'].map(key => {
+                const template = 'profile_' + key;
+                const route = graph?.find(entry => entry.id === key);
+                const inputs = groupInputs(template, item, source);
+                if (key === 'rank') inputs.probe_step = 'probe';
+                return {id: key, template, inputs, conditions: structuredClone(route?.conditions ?? []),
+                    next: route?.next ?? (key === 'probe' ? 'rank' : '')};
+            });
+            const task = {profile_pool: true, name, interval: source.interval, steps};
+            profileDrafts.set(item.group, {task, original: JSON.stringify(task)});
+        }
+        draft = profileDrafts.get(item.group).task;
+        editor.elements.interval.value = draft.interval;
+        taskInfo.replaceChildren();
+        if (viewOnly) taskInfo.append(label('Интервал, с', shownValue(draft.interval)));
+        profileStatus.textContent = translate(item.group === group && profileSettings.custom
+            ? 'Локальные настройки' : 'Настройки провайдера')
+            + (profileSettings.pending ? ' · ' + translate('Черновик') : '');
+        renderSteps(true);
+    }
+
+    function otherProfiles() {
+        const choices = new Map();
+        for (const item of profileSettings.groups) {
+            if (item.id !== taskId) choices.set(item.id, item.name);
+        }
+        if (!choices.size) return;
+        const picker = element('select', '', 'panel-select');
+        for (const [id, name] of choices) picker.add(new Option(name, id));
+        picker.setAttribute('aria-label', translate('Другой профиль подписки'));
+        const open = button('Открыть задачу', () => {
+            if (saving) return;
+            const dirty = draft.steps[0].inputs.group !== profileSettings.group ||
+                [...profileDrafts.values()].some(entry => JSON.stringify(entry.task) !== entry.original);
+            if (dirty && !window.confirm(translate('Открыть другую задачу и потерять несохранённые изменения?'))) return;
+            openPool(picker.value, viewOnly);
+        });
+        const row = element('div', '', 'scheduler-profile-switch');
+        row.append(element('span', translate('Другой профиль подписки')), picker, open);
+        profileLinks.append(row);
+    }
+
+    function openPool(id, view) {
+        const url = new URL(location.href);
+        url.searchParams.delete(view ? 'edit' : 'view_task');
+        url.searchParams.set(view ? 'view_task' : 'edit', id);
+        history.replaceState(history.state, '', url);
+        showEditor(id, {requestedView: view});
+    }
+
+    function updateRankSources(id, group) {
+        for (const item of draft.steps) {
+            if (item.template !== 'profile_rank' || item.inputs.probe_step !== id) continue;
+            item.inputs = group ? {...groupInputs(item.template, group), probe_step: id} : emptyStep(item.template).inputs;
+        }
+    }
+
+    function profileSelector(step, group) {
+        const groups = profileGroups();
+        const choices = groups.map((item, index) => [String(index), profileGroupName(item)]);
+        const input = select([['', translate('Выберите группу')], ...choices], group ? groups.indexOf(group) : '', index => {
+            const selected = groups[index];
+            if (selected && draft.profile_pool) return showGroup(selected);
+            if (!group || window.confirm(translate('Параметры выбранной группы заменят текущие настройки шага. Продолжить?'))) {
+                step.inputs = selected ? groupInputs(step.template, selected) : emptyStep(step.template).inputs;
+                updateRankSources(step.id, selected);
+            }
+            renderSteps();
+        });
+        if (!readOnlySteps) {
+            input.required = true;
+            input.options[0].disabled = true;
+        }
+        return input;
+    }
+
+    function probeSelector(step, group) {
+        const probes = draft.steps.slice(0, draft.steps.indexOf(step)).filter(item =>
+            item.template === 'profile_probe' && groupOf(item));
+        const choices = probes.map(item => [item.id, (draft.steps.indexOf(item) + 1) + '. ' + profileGroupName(groupOf(item))]);
+        const placeholder = probes.length ? 'Выберите шаг проверки' : 'Сначала добавьте шаг проверки серверов профиля.';
+        const input = select([['', translate(placeholder)], ...choices], group ? step.inputs.probe_step : '', id => {
+            const selected = probes.find(item => item.id === id);
+            if (selected && (!group || window.confirm(translate('Параметры выбранной группы заменят текущие настройки шага. Продолжить?')))) {
+                step.inputs = {...groupInputs(step.template, groupOf(selected)), probe_step: id};
+            }
+            renderSteps();
+        });
+        if (!readOnlySteps) {
+            input.required = true;
+            input.options[0].disabled = true;
+        }
+        return input;
+    }
+
+    function profileSublist(grid, title) {
+        const details = element('details', '', 'scheduler-profile-sublist');
+        const rows = element('div');
+        details.append(element('summary', title), rows);
+        grid.append(details);
+        return rows;
+    }
+
+    function renderWeights(grid, title, values, members) {
+        const costs = profileSublist(grid, translate(title));
         const weights = new Map(Object.entries(values.costs));
         for (const tag of members) {
-            const row = element(viewOnly ? 'div' : 'label');
+            const row = element(readOnlySteps ? 'div' : 'label', '', 'scheduler-profile-cost');
             row.append(element('span', tag));
-            if (viewOnly) row.append(shownValue(weights.get(tag) ?? 1));
+            if (readOnlySteps) row.append(shownValue(weights.get(tag) ?? 1));
             else {
                 const weight = element('input');
                 Object.assign(weight, {type: 'number', min: 0, max: 1000000, step: 'any',
@@ -439,8 +514,61 @@
                 });
                 row.append(weight);
             }
-            row.className = 'scheduler-profile-cost';
             costs.append(row);
+        }
+    }
+
+    function profileField(grid, step, key, param, group) {
+        const values = step.inputs;
+        const type = param.type;
+        if (type === 'profile' || (type === 'probe_step' && draft.profile_pool)) return;
+        if (type === 'weights') {
+            if (group) renderWeights(grid, param.label, values, group.members);
+            return;
+        }
+        let input;
+        if (type === 'group') input = profileSelector(step, group);
+        else if (type === 'probe_step') input = probeSelector(step, group);
+        else if (!group) return;
+        else if (type === 'fallback') {
+            const tags = new Set([...group.members, group.defaults.fallback].filter(Boolean));
+            input = select([['', translate('Нет')], ...Array.from(tags, tag => [tag, tag])],
+                values[key], value => { values[key] = value; });
+        } else if (type === 'delays') {
+            input = readOnlySteps ? shownValue(values[key].join(', ')) : element('input');
+            if (!readOnlySteps) {
+                input.placeholder = translate('Через запятую');
+                input.value = values[key].join(', ');
+                input.addEventListener('input', () => {
+                    const list = input.value.trim() ? input.value.split(',').map(Number) : [];
+                    const valid = list.length <= 64 && list.every(ms => ms > 0 && ms <= 60000);
+                    input.setCustomValidity(valid ? '' : translate('Укажите задержки от 0 до 60000 мс через запятую, не более 64 значений.'));
+                    values[key] = list;
+                });
+            }
+        } else {
+            const display = readOnlySteps && type === 'probe_url' ? values[key] || group.host : values[key];
+            input = field(param, display, value => { values[key] = value; });
+            if (key === 'expected' && !readOnlySteps) input.max = group.members.length;
+            if (type === 'probe_url' && !readOnlySteps) {
+                Object.assign(input, {required: false, maxLength: 2048, placeholder: group.defaults.address || group.host});
+            }
+        }
+        if (!readOnlySteps) input.name = key;
+        const row = label(param.label, input);
+        row.classList.add('scheduler-profile-field');
+        if (['group', 'probe_step', 'probe_url'].includes(type)) row.classList.add('scheduler-profile-wide');
+        if (['fallback', 'delays'].includes(type) || ['tolerance', 'mode'].includes(key)) row.classList.add('scheduler-profile-half');
+        grid.append(row);
+        if (type === 'group' && group) {
+            const rows = profileSublist(grid, translate('Серверов в группе') + ' ' + group.members.length);
+            for (const tag of group.members) rows.append(element('span', tag));
+        }
+        if (type === 'probe_url') {
+            const hint = [];
+            if (!group.defaults.address) hint.push(translate('Адрес провайдера скрыт.'));
+            if (!readOnlySteps) hint.push(translate('Оставьте поле пустым, чтобы использовать адрес провайдера.'));
+            if (hint.length) grid.append(element('small', hint.join(' '), 'hint scheduler-profile-wide'));
         }
     }
 
@@ -472,10 +600,14 @@
             if (result.conflict) {
                 editorAlert.textContent = translate('Подписка изменилась. Показаны текущие параметры группы. Проверьте их и сохраните заново.');
             }
-            renderProfile(result);
             profileSettings = result;
+            const item = profileGroups().find(group => group.group === result.group);
+            if (!item) throw new Error('Группа серверов изменилась. Обновите страницу.');
+            showGroup(item);
+            otherProfiles();
         } catch (error) {
             if (profileLoad !== controller) return;
+            profileSettings = null;
             profileStatus.textContent = '';
             editorAlert.textContent = translate(error.message);
         } finally {
@@ -485,10 +617,15 @@
 
     async function stageProfile(reset) {
         if (saving || viewOnly || !profileSettings) return;
-        const {id, group, baseline, values} = profileSettings;
+        const {id, baseline} = profileSettings;
+        const {profile, group, ...probe} = draft.steps[0].inputs;
+        const {probe_step, ...rank} = draft.steps[1].inputs;
         const body = new URLSearchParams({action: 'profile_pool_settings', id, group, baseline});
         if (reset) body.set('reset', '1');
-        else body.set('payload', JSON.stringify(values));
+        else {
+            body.set('payload', JSON.stringify({interval: draft.interval, ...probe, ...rank}));
+            body.set('flow', JSON.stringify(draft.steps.map(({id, next, conditions}) => ({id, next, conditions}))));
+        }
         saving = true;
         steps.inert = true;
         profileControls();
@@ -522,6 +659,13 @@
             draft = {profile_pool: true, name: snapshot.tasks[id]?.name || ''};
         } else if (id) {
             draft = structuredClone(snapshot.tasks[id]);
+            // An empty saved address follows the feed. Show the current public
+            // endpoint on every open, just as in the profile-owned task.
+            for (const step of draft.steps) {
+                if (step.template === 'profile_probe' && !step.inputs.address) {
+                    step.inputs.address = groupOf(step)?.defaults.address || '';
+                }
+            }
         } else {
             const first = {...emptyStep(scenario ? 'scenario' : 'check'), id: 's1'};
             draft = {name: '', interval: 60, enabled: false, steps: [first]};
@@ -543,12 +687,20 @@
             editor.elements.enabled.checked = draft.enabled;
         }
         dialog.classList.toggle('scheduler-profile', pool);
-        settings.hidden = viewOnly || pool;
-        for (const input of settings.querySelectorAll('input')) input.disabled = pool;
-        taskInfo.hidden = !viewOnly || pool;
+        settings.hidden = viewOnly;
+        for (const input of [editor.elements.name, editor.elements.enabled]) {
+            input.disabled = pool;
+            input.closest('label').hidden = pool;
+        }
+        editor.elements.interval.step = pool ? 'any' : '1';
+        editor.elements.interval.max = pool ? '86400' : '';
+        taskInfo.hidden = !viewOnly;
         help.hidden = pool;
         profileStatus.hidden = !pool;
-        profileSettings = null;
+        profileLoad?.abort();
+        profileLoad = profileSettings = null;
+        profileDrafts.clear();
+        profileLinks.replaceChildren();
         profileControls();
         saveTask.textContent = translate(pool ? 'Сохранить в черновик' : 'Сохранить');
         addStep.hidden = fixed || readOnlySteps || pool;
@@ -564,7 +716,10 @@
             : translate(id ? 'Редактировать задачу' : 'Создать задачу');
         editorAlert.textContent = '';
         steps.replaceChildren();
-        if (pool) loadProfile(id);
+        if (pool) {
+            editor.elements.interval.value = '';
+            loadProfile(id);
+        }
         else renderSteps(draft.steps[0].id);
         if (!dialog.open) dialog.showModal();
         dialog.scrollTop = 0;
@@ -608,7 +763,7 @@
 
     function destination(step, value, onChange) {
         const options = [['', translate('Завершить задачу')], ...draft.steps.map((item, index) =>
-            [item.id, stepLabel(item, index)]).filter(([id]) => id !== step.id)];
+            [item.id, stepLabel(item, index)]).filter(([id]) => id !== step.id && (!draft.profile_pool || id === 'rank'))];
         const control = select(options, value, onChange);
         control.classList.add('scheduler-destination');
         return control;
@@ -665,9 +820,9 @@
                 else delete reference.step;
                 renderSteps();
             });
-            const channels = source?.profile_pool
-                ? new Map((source.profile_tags ?? []).map(tag => [tag, tag]))
-                : new Map([...data.connections, ...balanceLabels]);
+            const probe = source?.steps.find(item => item.id === reference.step && item.template === 'profile_probe');
+            const tags = source?.profile_pool ? source.profile_tags : probe && groupOf(probe, data.profile_groups)?.members;
+            const channels = tags ? new Map(tags.map(tag => [tag, tag])) : new Map([...data.connections, ...balanceLabels]);
             const savedOutputs = reference.step
                 ? snapshot.published_steps?.[reference.task]?.[reference.step]
                 : snapshot.published?.[reference.task];
@@ -678,7 +833,7 @@
                 v => { reference.channel = v; });
             if (!readOnlySteps) task.required = channel.required = true;
             row.append(label('Задача-источник', task), label('Шаг-источник', step),
-                label(source?.profile_pool ? 'Тег сервера' : 'Соединение или балансировщик', channel));
+                label(tags ? 'Тег сервера' : 'Соединение или балансировщик', channel));
         }
         row.append(
             label('Если', select(Object.keys(outputs).map(name => [name, name]), condition.output, v => setOutput(v, outputs))),
@@ -709,7 +864,8 @@
         closePicker();
         const expanded = new Set(Array.from(steps.querySelectorAll('.scheduler-step[open]'),
             card => card.dataset.stepId));
-        if (openStep) expanded.add(openStep);
+        if (openStep === true) draft.steps.forEach(step => expanded.add(step.id));
+        else if (openStep) expanded.add(openStep);
         steps.replaceChildren();
         for (const [index, step] of draft.steps.entries()) {
             const spec = data.templates[step.template];
@@ -727,18 +883,38 @@
             }
             updateHeading();
             head.append(title, parameter);
-            const fields = element('div', '', 'scheduler-fields');
+            const profileStep = ['profile_probe', 'profile_rank'].includes(step.template);
+            const groupData = profileStep ? groupOf(step) : null;
+            const fields = element('div', '', profileStep ? 'scheduler-profile-grid' : 'scheduler-fields');
             fields.classList.toggle('scheduler-check-fields', step.template === 'check');
             const pickers = element('div', '', 'scheduler-fields scheduler-pickers');
-            const templates = Object.entries(data.templates)
-                .filter(([id, value]) => !(value.managed || value.legacy) || id === step.template);
-            const template = select(templates.map(([id, value]) => [id, translate(value.name)]), step.template, id => {
-                Object.assign(step, {...emptyStep(id), id: step.id, next: step.next});
-                renderSteps();
-            });
-            if (!readOnlySteps) template.disabled = fixed;
-            fields.append(label('Шаблон', template));
+            if (!draft.profile_pool) {
+                const templates = Object.entries(data.templates)
+                    .filter(([id, value]) => !(value.managed || value.legacy) || id === step.template);
+                const template = select(templates.map(([id, value]) => [id, translate(value.name)]), step.template, id => {
+                    if (step.template === 'profile_probe') updateRankSources(step.id);
+                    Object.assign(step, {...emptyStep(id), id: step.id, next: step.next});
+                    if (id === 'profile_rank') {
+                        const probes = draft.steps.slice(0, index).filter(item => item.template === 'profile_probe' && groupOf(item));
+                        if (probes.length === 1) {
+                            step.inputs = {...groupInputs(id, groupOf(probes[0])), probe_step: probes[0].id};
+                        }
+                    }
+                    renderSteps();
+                });
+                if (!readOnlySteps) template.disabled = fixed;
+                const selector = label('Шаблон', template);
+                if (profileStep) selector.classList.add('scheduler-profile-field', 'scheduler-profile-wide');
+                fields.append(selector);
+            }
+            if (spec.help) fields.append(element('div', translate(spec.help), 'hint scheduler-profile-wide'));
+            if (profileStep && !draft.profile_pool) fields.append(element('div',
+                translate('Для условий этой задачи. Состав балансировщика не меняется.'), 'hint scheduler-profile-wide'));
             for (const [name, param] of Object.entries(spec.inputs)) {
+                if (profileStep) {
+                    profileField(fields, step, name, param, groupData);
+                    continue;
+                }
                 if (param.type === 'choices' || name === 'all_connections') continue;
                 const onChange = value => {
                     step.inputs[name] = value;
@@ -777,10 +953,12 @@
             }
             for (const condition of step.conditions) card.append(renderCondition(step, condition, spec));
             const otherwise = destination(step, step.next, value => { step.next = value; });
-            if (!readOnlySteps) otherwise.disabled = fixed;
+            const terminal = draft.profile_pool && step.template === 'profile_rank';
+            if (!readOnlySteps) otherwise.disabled = fixed || terminal;
             card.append(label('Иначе', otherwise));
-            if (!fixed && !readOnlySteps) {
+            if (!fixed && !readOnlySteps && !terminal) {
                 const drop = button('Удалить шаг', () => {
+                    if (step.template === 'profile_probe') updateRankSources(step.id);
                     draft.steps = draft.steps.filter(item => item !== step);
                     for (const item of draft.steps) {
                         if (item.next === step.id) item.next = '';
@@ -794,7 +972,8 @@
                     const output = Object.keys(spec.outputs)[0];
                     step.conditions.push({output, op: 'eq', value: defaultConditionValue(spec.outputs[output]), next: ''});
                     renderSteps();
-                }), drop);
+                }));
+                if (!draft.profile_pool) actions.append(drop);
                 card.append(actions);
             }
             steps.append(card);
@@ -805,23 +984,26 @@
         return profilePool ? name : balanceLabels.get(name) ?? connectionLabel(name);
     }
 
-    function renderTrace(last, profilePool) {
+    function renderTrace(last, task) {
         const trace = element('div', '', 'scheduler-trace');
         for (const step of last.steps) {
             const {results, ...output} = step.output;
-            if (profilePool && step.step === 'rank') {
+            const template = task.steps.find(item => item.id === step.step)?.template;
+            const profilePool = template === 'profile_probe';
+            if (template === 'profile_rank') {
                 const selected = output.selected ?? [];
-                const status = !output.success ? 'Не удалось обновить состав'
-                    : output.changed ? 'Состав изменён' : 'Состав не изменился';
-                const summary = element('div', [translate(data.templates.profile_rank.name),
-                    translate('Выбрано серверов') + ' ' + (output.selected_count ?? selected.length),
-                    translate(status)].join(' · '), 'hint');
+                const parts = [translate(data.templates.profile_rank.name),
+                    translate('Выбрано серверов') + ' ' + (output.selected_count ?? selected.length)];
+                if (task.profile_pool) parts.push(translate(!output.success ? 'Не удалось обновить состав'
+                    : output.changed ? 'Состав изменён' : 'Состав не изменился'));
+                else if (!output.success) parts.push(translate('Нет результатов проверки'));
+                const summary = element('div', parts.join(' · '), 'hint');
                 if (selected.length) summary.append(element('div', selected.join(' · ')));
                 if (step.error) summary.append(element('div', translate(step.error)));
                 trace.append(summary);
                 continue;
             }
-            const stepName = profilePool && step.step === 'probe' ? translate(data.templates.profile_probe.name) : step.step;
+            const stepName = profilePool ? translate(data.templates.profile_probe.name) : step.step;
             if (!results) {
                 trace.append(element('div', stepName + ' · ' + (profilePool ? translate('Нет результатов проверки') : JSON.stringify(output))
                     + (step.error ? ' (' + translate(step.error) + ')' : ''), 'hint'));
@@ -875,8 +1057,8 @@
         });
     }
 
-    function updateTrace(trace, last, profilePool) {
-        const next = last ? renderTrace(last, profilePool) : null;
+    function updateTrace(trace, last, task) {
+        const next = last ? renderTrace(last, task) : null;
         const existing = new Map(Array.from(trace.querySelectorAll('details[data-result]'),
             details => [details.dataset.result, details]));
         const children = Array.from(next?.children ?? [], node => {
@@ -936,7 +1118,7 @@
             const last = snapshot.latest[id];
             const traceVersion = JSON.stringify(last);
             if (traceVersion !== card.traceVersion) {
-                updateTrace(card.trace, last, task.profile_pool);
+                updateTrace(card.trace, last, task);
                 card.traceVersion = traceVersion;
             }
             const perStep = snapshot.published_steps?.[id] ?? {};
@@ -947,9 +1129,12 @@
                 for (const [index, step] of task.steps.entries()) {
                     if (!perStep[step.id] || !Object.keys(perStep[step.id]).length) continue;
                     outcomes.push(element('div', stepLabel(step, index) + ' · ' + step.id, 'hint'),
-                        renderVariables(perStep[step.id], task.profile_pool));
+                        renderVariables(perStep[step.id], step.template === 'profile_probe'));
                 }
-                if (!outcomes.length && Object.keys(published).length) outcomes.push(renderVariables(published, task.profile_pool));
+                if (!outcomes.length && Object.keys(published).length) {
+                    const hasProbe = task.steps.some(step => step.template === 'profile_probe');
+                    outcomes.push(renderVariables(published, hasProbe));
+                }
                 card.published.hidden = !outcomes.length;
                 card.variables.replaceChildren(...outcomes);
                 card.publishedVersion = version;
@@ -986,13 +1171,10 @@
     }
 
     addTask.addEventListener('click', () => showEditor(null));
-    editProfile.addEventListener('click', () => {
-        const url = new URL(location.href);
-        url.searchParams.delete('view_task');
-        url.searchParams.set('edit', taskId);
-        history.replaceState(history.state, '', url);
-        showEditor(taskId);
+    editor.elements.interval.addEventListener('input', () => {
+        if (draft.profile_pool) draft.interval = editor.elements.interval.valueAsNumber;
     });
+    editProfile.addEventListener('click', () => openPool(taskId, false));
     runProfile.addEventListener('click', () => request({action: 'run', id: taskId}));
     resetProfile.addEventListener('click', () => stageProfile(true));
     function dismissEditor() {
@@ -1002,6 +1184,7 @@
     dialog.addEventListener('close', () => {
         profileLoad?.abort();
         profileLoad = profileSettings = null;
+        profileDrafts.clear();
         closePicker();
         const url = new URL(location.href);
         const editorKeys = ['edit', 'create_scenario', 'create_balancer', 'check_profile', 'view_task'];

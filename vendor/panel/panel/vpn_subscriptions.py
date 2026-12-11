@@ -512,11 +512,7 @@ def _profile_group(profile, members, label, occurrence):
     }
 
 
-def _resolve_provider_profiles(groups, nodes, subscription_id):
-    if not groups:
-        return []
-    from vpn_profile_inspection import source_policy_snapshot
-
+def _provider_index(nodes, subscription_id):
     names = {}
     profile_routes = {}
     for node in nodes:
@@ -526,6 +522,19 @@ def _resolve_provider_profiles(groups, nodes, subscription_id):
                 continue
             key = node.get("source_key") or identity(provider_connection(node))
             names.setdefault(key, []).append(node["proxy"]["name"])
+    return names, profile_routes
+
+
+def _member_names(keys, names):
+    return list(dict.fromkeys(name for key in keys for name in names.get(key, ())))
+
+
+def _resolve_provider_profiles(groups, nodes, subscription_id):
+    if not groups:
+        return []
+    from vpn_profile_inspection import source_policy_snapshot
+
+    names, profile_routes = _provider_index(nodes, subscription_id)
     profiles = []
     for group in groups:
         profile_route = profile_routes.get(group["key"])
@@ -534,8 +543,7 @@ def _resolve_provider_profiles(groups, nodes, subscription_id):
         else:
             tags = profile_route.get("provider_profile_tags") if profile_route else None
             keys = dict.fromkeys(key for tag, key in group["tag_keys"] if tags is None or tag in tags)
-        members = list(dict.fromkeys(name for key in keys for name in names.get(key, ())))
-        profile = {**group["display"], "members": members}
+        profile = {**group["display"], "members": _member_names(keys, names)}
         if "happ_routing" in group:
             from vpn_happ_routing import profile_snapshot
 
@@ -561,6 +569,31 @@ def _update_provider_profiles(subscription, groups, nodes, subscription_id):
         subscription.pop("provider_profiles", None)
 
 
+def _set_profile_members(node, tag_keys):
+    model = node["provider_profile"]
+    if node.get("provider_pool_settings"):
+        from vpn_profile_runtime import connection_model
+
+        model = connection_model(node)
+    policy = model["policy"]
+    tags = dict.fromkeys(tag for tag in [*policy["candidate_tags"], policy["fallback_tag"]] if tag)
+    node["provider_profile_tags"] = list(tags)
+    node["provider_profile_member_keys"] = list(dict.fromkeys(key for tag, key in tag_keys if tag in tags))
+
+
+def sync_profile_members(db, node):
+    """Update the subscription's disclosure row after changing the active pool."""
+    if not (tag_keys := node.get("provider_profile_tag_keys")):
+        return
+    _set_profile_members(node, tag_keys.items())
+    subscription = db.get("subscriptions", {}).get(node["subscription"], {})
+    for profile in subscription.get("provider_profiles", ()):
+        if profile.get("route") == node["proxy"]["name"]:
+            names, _ = _provider_index(db["nodes"], node["subscription"])
+            profile["members"] = _member_names(node["provider_profile_member_keys"], names)
+            break
+
+
 def _update_provider_routes(compiled, subscription_id, subscription, nodes, used, build_proxy):
     from profile_scenario_store import replace_model
 
@@ -577,13 +610,16 @@ def _update_provider_routes(compiled, subscription_id, subscription, nodes, used
                     "provider_profile_key": profile_key}
             nodes.append(node)
         name = node["proxy"]["name"]
-        policy = model["policy"]
-        tags = list(dict.fromkeys(tag for tag in [*policy["candidate_tags"], policy["fallback_tag"]] if tag))
-        member_keys = list(dict.fromkeys(key for tag, key in group["tag_keys"] if tag in tags))
         replace_model(node, model)
+        # Source identities depend on the subscription engine. Persist the original
+        # mapping for switchable pools instead of re-hashing converted Mihomo proxies.
+        if model.get("pool_groups"):
+            node["provider_profile_tag_keys"] = dict(group["tag_keys"])
+        else:
+            node.pop("provider_profile_tag_keys", None)
+        _set_profile_members(node, group["tag_keys"])
         node.update(client="mihomo",
                     source_label=group["display"]["name"],
-                    provider_profile_tags=tags, provider_profile_member_keys=member_keys,
                     proxy=build_proxy(name, nodes))
         node.pop("stale", None)
         retained.add(name)

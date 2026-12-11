@@ -13,6 +13,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'vendor/panel/panel
 import configuration_draft as draft
 import manage_ru_blocked as panel
 import proxy_manager
+import scheduler
+import vpn_balancers
+import vpn_profile_runtime
 import vpn_provider_scenario
 
 
@@ -67,6 +70,80 @@ class ProfilePoolDraftTests(unittest.TestCase):
         else:
             form['payload'] = json.dumps({**settings['values'], 'expected': 2, 'interval': 45})
         return self.request('/api/actions/queue', form)
+
+    def test_select_group_without_overrides_and_inherit_public_address(self):
+        model = self.db['nodes'][0]['provider_profile']
+        policy = deepcopy(model['policy'])
+        policy.update(balancer_tag='west', candidate_tags=['b'], observe_tags=['b'], fallback_tag='b')
+        policy['probe']['url'] = 'https://www.google.com/generate_204'
+        model['pool_groups'] = {'west': {'policy': policy}}
+        original = self.request()
+        self.assertNotIn('secret', str(original))
+        main, west = original['groups']
+        self.assertEqual(main['defaults']['address'], '')
+        self.assertEqual(west['defaults']['address'], policy['probe']['url'])
+        self.request('/api/actions/queue', {
+            'action': 'profile_pool_settings', 'id': original['id'], 'baseline': original['baseline'],
+            'group': west['group'], 'payload': json.dumps(west['defaults']), 'flow': json.dumps(original['flow']),
+        })
+        staged = self.request()
+        self.assertEqual((staged['group'], staged['members']), ('west', ['b']))
+        with draft.preview():
+            entries = draft.VIEW.get()['scenario_changes']['profile_pools']
+            node, = vpn_balancers.apply_profile_settings(deepcopy(self.db), entries)
+        self.assertEqual(node['provider_pool_settings'], {'group': 'west', 'values': {}})
+        node['provider_profile']['pool_groups']['west']['policy']['probe']['url'] = 'https://new.test/ping'
+        self.assertEqual(vpn_profile_runtime.connection_model(node)['policy']['probe']['url'], 'https://new.test/ping')
+        self.edit(staged, reset=True)
+        self.assertEqual(self.request()['group'], 'group')
+        self.put.assert_not_called()
+
+    def test_automatic_task_uses_the_same_conditions_and_transition_validation(self):
+        original = self.request()
+        flow = original['flow']
+        flow[0]['conditions'] = [{'output': 'successful_count', 'op': 'eq', 'value': 0, 'next': ''}]
+        form = {'action': 'profile_pool_settings', 'id': original['id'], 'baseline': original['baseline'],
+                'group': 'group', 'payload': json.dumps(original['values']), 'flow': json.dumps(flow)}
+        invalid = deepcopy(flow)
+        invalid[0]['conditions'][0]['next'] = 'probe'
+        self.request('/api/actions/queue', {**form, 'flow': json.dumps(invalid)}, status=400)
+        self.request('/api/actions/queue', {**form, 'group': 'missing'}, status=400)
+        self.assertFalse(draft.status()['pending'])
+        self.request('/api/actions/queue', form)
+        self.assertEqual(self.request()['flow'], flow)
+        with draft.preview():
+            entries = draft.VIEW.get()['scenario_changes']['profile_pools']
+            node, = vpn_balancers.apply_profile_settings(deepcopy(self.db), entries)
+        policy = vpn_profile_runtime.connection_model(node)['policy']
+        task = vpn_profile_runtime._selection_task('example', policy, ['a', 'b'], 3)
+        self.assertEqual(len(scheduler.run(task, lambda *_: {'successful_count': 0})), 1)
+        self.assertEqual(len(scheduler.run(task, lambda *_: {'successful_count': 1})), 2)
+        self.assertNotIn('secret', str(task))
+        self.put.assert_not_called()
+
+    def test_user_task_saves_typed_step_bindings_and_rejects_foreign_members(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(scheduler, 'FILE', root / 'tasks.json'))
+        self.enterContext(patch.object(scheduler, 'write', side_effect=Path.write_bytes))
+        self.db['nodes'][0]['provider_profile']['policy']['probe']['url'] = 'https://probe.test/health'
+        engine = scheduler.Scheduler()
+        settings = self.request()
+        steps = scheduler.profile_steps(settings['group'], settings['values'])
+        steps[0]['inputs']['profile'] = settings['id']
+        task = {'name': 'Check pool', 'interval': 60, 'enabled': False, 'steps': steps}
+        key = engine.change({'action': 'save', 'task': task})
+        saved = engine.read()[key]
+        self.assertEqual(saved['steps'][0]['inputs']['address'], '')
+        self.assertEqual(saved['steps'][1]['inputs']['probe_step'], 'probe')
+        for field, value in [('costs', {'foreign': 1}), ('probe_step', 'missing'), ('expected', 3)]:
+            with self.subTest(field), self.assertRaises(ValueError):
+                invalid = deepcopy(task)
+                invalid['steps'][1]['inputs'][field] = value
+                engine.change({'action': 'save', 'task': invalid})
+        self.db['nodes'].clear()
+        self.assertEqual(engine.read()[key], saved)
+        with self.assertRaises(ValueError):
+            engine.change({'action': 'save', 'task': task})
 
     def test_api_preview_is_draft_only_and_reset_clears_the_override(self):
         settings = self.request()

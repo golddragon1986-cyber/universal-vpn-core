@@ -10,7 +10,7 @@ from durable_io import sync_dir, write
 
 DIRECTORY = "profile-scenarios"
 FILENAME = re.compile(r"[0-9a-f]{64}\.json")
-TRANSPORT = ("policy", "proxies", "fallback_target")
+TRANSPORT = ("policy", "proxies", "fallback_target", "pool_groups")
 ROOT = Path("/etc/mihomo/rules")
 
 

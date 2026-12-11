@@ -47,46 +47,7 @@
         <p class="hint">Балансировщик доступен, если хотя бы один VPN-канал из его действующего состава, включая резервные группы, ответил HTTP 200 или 204. Время берётся у самого быстрого из таких каналов.</p>
         <p class="hint">После завершения задачи Планировщик публикует <code>success</code> и <code>time_ms</code> для каждого проверенного соединения и балансировщика. Опубликованные значения доступны в условиях других задач.</p>
     </details>
-    <details class="panel task-template">
-        <summary>Проверка серверов профиля</summary>
-        <p class="hint">Для активного профиля в режиме провайдера планировщик берёт состав группы по имени из JSON подписки. При обновлении подписки список серверов обновляется автоматически.</p>
-        <dl class="task-template-data">
-            <div>
-                <dt>Входные переменные задачи</dt>
-                <dd><code>group</code> — Группа балансировки</dd>
-                <dd><code>host</code> — Адрес для проверки</dd>
-                <dd><code>mode</code> — Режим проверки</dd>
-                <dd><code>timeout_ms</code> — Таймаут, мс</dd>
-                <dd><code>sampling</code> — Количество замеров на сервер</dd>
-            </div>
-            <div>
-                <dt>Выходные переменные шаблона</dt>
-                <dd><code>successful_count</code> · <code>failed_count</code></dd>
-                <dd><code>results</code> · <code>success</code> · <code>time_ms</code></dd>
-                <dd>Результаты по тегам серверов доступны в условиях других задач.</dd>
-            </div>
-        </dl>
-    </details>
-    <details class="panel task-template">
-        <summary>Отбор серверов профиля</summary>
-        <p class="hint">Отбор учитывает историю замеров, задержку и долю ошибок. Параметры можно изменить в задаче или вернуть настройки провайдера.</p>
-        <dl class="task-template-data">
-            <div>
-                <dt>Входные переменные задачи</dt>
-                <dd><code>expected</code> — Сколько выбрать</dd>
-                <dd><code>max_rtt_ms</code> — Максимальная задержка, мс</dd>
-                <dd><code>tolerance</code> — Доля ошибок</dd>
-                <dd><code>baselines</code> — Базовые задержки, мс</dd>
-                <dd><code>costs</code> — Поправки</dd>
-                <dd><code>fallback</code> — Резервный сервер</dd>
-            </div>
-            <div>
-                <dt>Выходные переменные шаблона</dt>
-                <dd><code>success</code> · <code>selected</code> · <code>selected_count</code> · <code>changed</code></dd>
-                <dd>Обновляет только состав этого профиля. Список выбранных серверов и факт изменения состава видны в планировщике.</dd>
-            </div>
-        </dl>
-    </details>
+    <!-- PROFILE_TEMPLATES -->
     <details class="panel task-template">
         <summary>Проверка лимита и срока подписки</summary>
         <p class="hint">Запрашивает актуальный лимит трафика и срок действия у провайдера.</p>

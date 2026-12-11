@@ -1,5 +1,6 @@
 """Translate compatible provider profiles into a private Mihomo configuration."""
 
+from collections import Counter
 import ipaddress
 import re
 from urllib.parse import urlsplit
@@ -219,6 +220,39 @@ def _sniffer(inbound):
     return config
 
 
+def _profile_pools(profile, balancers, primary, proxies, targets):
+    """Keep alternative policies isolated, with outbound names local to this profile."""
+    counts = Counter(item.get("tag", "") for item in balancers if isinstance(item.get("tag", ""), str))
+    pools = {}
+    for item in balancers:
+        tag = item.get("tag", "")
+        if not isinstance(tag, str) or counts[tag] != 1 or (not tag.strip() and len(balancers) > 1):
+            continue
+        try:
+            # Parsing the whole list here lets a malformed unrelated group break the profile.
+            policy = parse_policy({**profile, "routing": {"balancers": [item]}})
+            if len(policy["candidate_tags"]) < 2 or not set(policy["candidate_tags"]) <= proxies.keys():
+                raise ValueError("Profile pool requires several compatible outbounds")
+            fallback = policy["fallback_tag"]
+            if fallback and fallback not in targets:
+                raise ValueError("Unsupported profile fallback destination")
+        except ValueError:
+            if tag == primary:
+                raise
+            continue
+        # A manually selected group must never inherit an unrelated first outbound.
+        pools[tag] = {"policy": policy, "fallback_target": targets.get(fallback, "REJECT")}
+    if primary is None:
+        referenced = {rule.get("balancerTag") for rule in profile["routing"].get("rules", ())
+                      if rule.get("balancerTag") and not rule.get("outboundTag")}
+        unbound = pools.keys() - referenced
+        if len(unbound) == 1:
+            primary = unbound.pop()
+    if primary not in pools:
+        raise ValueError("Expected one leastLoad balancer for this inbound")
+    return pools.pop(primary)["policy"], pools
+
+
 def compile_profile(profile):
     """Return a JSON-safe Mihomo model, or None for a plain endpoint profile."""
     from vpn_subscriptions import xray_vless
@@ -228,8 +262,10 @@ def compile_profile(profile):
         balancers = routing.get("balancers", [])
         if not (balancers or routing.get("rules") or profile.get("dns")):
             return None
-        if balancers and not any(item.get("strategy", {}).get("type", "").lower() == "leastload"
-                                 for item in balancers):
+        least_load = [item for item in balancers if isinstance(item, dict)
+                      and isinstance(item.get("strategy"), dict)
+                      and str(item["strategy"].get("type", "")).lower() == "leastload"]
+        if balancers and not least_load:
             return None
         inbound = _local_inbound(profile)
         # A subscription can define extra groups for other inbounds. Resolve
@@ -237,8 +273,9 @@ def compile_profile(profile):
         groups = {rule["balancerTag"] for rule in routing.get("rules", ())
                   if rule.get("balancerTag") and not rule.get("outboundTag")
                   and (not rule.get("inboundTag") or inbound.get("tag") in rule["inboundTag"])}
-        group = next(iter(groups)) if len(groups) == 1 else None
-        policy = parse_policy(profile, balancer_tag=group) if balancers else None
+        if len(groups) > 1:
+            raise ValueError("Multiple profile pools on one inbound are unsupported")
+        group = next(iter(groups), None)
         proxies, targets = {}, {}
         first_target = None
         for index, outbound in enumerate(profile["outbounds"], 1):
@@ -267,12 +304,13 @@ def compile_profile(profile):
                 first_target = target
         if not proxies:
             raise ValueError("Profile has no compatible VPN outbounds")
-        if policy is None:
+        alternatives = {}
+        if least_load:
+            policy, alternatives = _profile_pools(profile, least_load, group, proxies, targets)
+        else:
             first = next(iter(proxies))
             policy = {"balancer_tag": "", "candidate_tags": [first], "observe_tags": [],
                       "fallback_tag": first, "probe": {}}
-        elif len(policy["candidate_tags"]) < 2 or not set(policy["candidate_tags"]) <= proxies.keys():
-            raise ValueError("Profile pool requires several compatible outbounds")
         rules = _route_rules(routing, targets, policy["balancer_tag"], inbound.get("tag"))
         dns_source = profile.get("dns", {})
         dns_tag = dns_source.get("tag")
@@ -297,6 +335,8 @@ def compile_profile(profile):
         }
         if bittorrent_positions:
             result["bittorrent_positions"] = bittorrent_positions
+        if alternatives:
+            result["pool_groups"] = alternatives
         return result
     except (AttributeError, KeyError, TypeError, OverflowError) as error:
         raise ValueError("Invalid provider profile") from error

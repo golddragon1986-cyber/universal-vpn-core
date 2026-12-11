@@ -24,7 +24,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import quote, urlencode
 from urllib.request import urlopen
 
 from vpn_profile_config import BITTORRENT_RULE, DNS_FAILURE, DNS_INHERIT, DNS_REJECT, profile_default_target
@@ -326,9 +326,13 @@ def _with_balance_strategy(node, model):
     if not model or (strategy == "provider" and not node.get("provider_pool_settings")):
         return model
     if strategy == "provider":
-        from profile_pool_settings import effective
+        from profile_pool_settings import effective, selected_model
 
-        policy = effective(model, node.get("provider_pool_settings"))
+        settings = node["provider_pool_settings"]
+        model = selected_model(model, settings)
+        policy = effective(model, settings)
+        if settings.get("flow") and settings.get("group") == policy.get("balancer_tag"):
+            policy = {**policy, "task_flow": settings["flow"]}
         if policy is model["policy"]:
             return model
         fallback = "REJECT" if policy.get("reject_fallback") else model.get("fallback_target", "REJECT")
@@ -356,6 +360,7 @@ def connection_model(node):
         return None
     return _with_balance_strategy(node, {
         "policy": source["policy"], "proxies": source["proxies"],
+        **({"pool_groups": source["pool_groups"]} if source.get("pool_groups") else {}),
         "fallback_target": source.get("fallback_target", "REJECT"), "default_target": POOL_GROUP,
     })
 
@@ -875,23 +880,16 @@ def _fallback_tags(model):
 
 def _selection_task(label, policy, tags, capacity):
     """Expose the effective policy without putting probe tokens or proxy keys in the API."""
-    probe = policy["probe"]
-    costs = ", ".join(f"{tag} × {cost:g}" for tag, cost in policy["cost_by_tag"].items())
-    baselines = ", ".join(f"{value:g}" for value in policy["baselines_ms"])
+    from profile_pool_settings import values
+    from scheduler import profile_steps
+
+    params = values(policy)
+    params["sampling"] = capacity
+    if policy.get("custom_probe_address"):
+        params["address"] = ""
     return {
-        "name": label, "profile_tags": tags, "enabled": True, "interval": max(1, round(probe["interval_seconds"])),
-        "steps": [
-            {"id": "probe", "template": "profile_probe", "next": "rank", "inputs": {
-                "group": policy.get("balancer_tag") or "—", "host": urlsplit(probe["url"]).hostname or "—",
-                "timeout_ms": str(min(60_000, max(1, round(probe["timeout_seconds"] * 1000)))),
-                "sampling": str(capacity), "mode": probe["mode"],
-            }},
-            {"id": "rank", "template": "profile_rank", "inputs": {
-                "expected": str(policy["expected"] or 1), "max_rtt_ms": f'{policy["max_rtt_ms"]:g}' if policy["max_rtt_ms"] else "—",
-                "tolerance": f'{policy["tolerance"] * 100:g}%' if policy["tolerance"] else "—",
-                "baselines": baselines or "—", "costs": costs or "—", "fallback": policy["fallback_tag"] or "—",
-            }},
-        ],
+        "name": label, "profile_tags": tags, "enabled": True, "interval": max(1, round(params["interval"])),
+        "steps": profile_steps(policy.get("balancer_tag") or "—", params, policy.get("task_flow")),
     }
 
 

@@ -49,27 +49,32 @@ TEMPLATES = {
     },
     'profile_probe': {
         'name': 'Проверка серверов профиля',
-        'managed': True,
+        'help': 'Отбор начинается после всех проверок текущей серии. Размер выборки задаёт число последних замеров на сервер в пакетном режиме.',
         'inputs': {
-            'group': {'type': 'text', 'label': 'Группа балансировки'},
-            'host': {'type': 'text', 'label': 'Адрес для проверки'},
-            'timeout_ms': {'type': 'text', 'label': 'Таймаут, мс'},
-            'sampling': {'type': 'text', 'label': 'Размер выборки'},
-            'mode': {'type': 'text', 'label': 'Режим проверки'},
+            'profile': {'type': 'profile', 'label': 'Профиль подписки'},
+            'group': {'type': 'group', 'label': 'Группа балансировки'},
+            'address': {'type': 'probe_url', 'label': 'Адрес для проверки', 'default': ''},
+            'mode': {'type': 'option', 'label': 'Режим проверки',
+                     'options': {'burst': 'Пакетный', 'simple': 'Обычный'}, 'default': 'burst'},
+            'timeout_ms': {'type': 'integer', 'label': 'Таймаут, мс', 'min': 1, 'max': 60000, 'default': 5000},
+            'sampling': {'type': 'integer', 'label': 'Размер выборки', 'min': 1, 'max': 128, 'default': 3},
         },
         'outputs': {'success': 'boolean', 'successful_count': 'integer', 'failed_count': 'integer',
                     'time_ms': 'integer'},
     },
     'profile_rank': {
         'name': 'Отбор серверов профиля',
-        'managed': True,
+        'help': 'В пакетном режиме приоритет у серверов с меньшим разбросом задержки, при равенстве — с меньшей средней задержкой. В обычном режиме важен последний замер. Порог расширяет пул за счёт серверов с оценкой ниже порога. Оставьте поле пустым, чтобы ограничить размер пула.',
         'inputs': {
-            'expected': {'type': 'text', 'label': 'Сколько выбрать'},
-            'max_rtt_ms': {'type': 'text', 'label': 'Максимальная задержка, мс'},
-            'tolerance': {'type': 'text', 'label': 'Допуск'},
-            'baselines': {'type': 'text', 'label': 'Базовые задержки'},
-            'costs': {'type': 'text', 'label': 'Поправки'},
-            'fallback': {'type': 'text', 'label': 'Резервный сервер'},
+            'probe_step': {'type': 'probe_step', 'label': 'Шаг проверки'},
+            'expected': {'type': 'integer', 'label': 'Целевой размер пула', 'min': 0, 'default': 1},
+            'max_rtt_ms': {'type': 'number', 'label': 'Максимальная задержка, мс',
+                           'min': 0, 'max': 60000, 'default': 0},
+            'tolerance': {'type': 'number', 'label': 'Допустимая доля ошибок, %',
+                          'min': 0, 'max': 100, 'default': 0},
+            'fallback': {'type': 'fallback', 'label': 'Резервный сервер', 'default': ''},
+            'baselines': {'type': 'delays', 'label': 'Пороги расширения пула, мс', 'default': []},
+            'costs': {'type': 'weights', 'label': 'Поправки по серверам', 'default': {}},
         },
         'outputs': {'success': 'boolean', 'selected_count': 'integer', 'changed': 'boolean'},
     },
@@ -133,7 +138,13 @@ TEMPLATES = {
 
 def input_value(value, field):
     kind = field['type']
-    if kind == 'integer':
+    if kind in ('probe_url', 'delays', 'weights', 'fallback'):
+        from profile_pool_settings import checked_field
+        return checked_field(kind, value)
+    if kind == 'number':
+        if type(value) in (float, int) and field['min'] <= value <= field['max']:
+            return value
+    elif kind == 'integer':
         if type(value) is int and value >= field['min'] and ('max' not in field or value <= field['max']):
             return value
     elif kind == 'url':
@@ -178,7 +189,7 @@ def validate(raw, *, profile_pool=False):
         template = step.get('template')
         if not isinstance(key, str) or not key or key in clean or not isinstance(template, str) or template not in TEMPLATES:
             raise ValueError('Выберите шаблон для каждого шага.')
-        if (template in PROFILE_TEMPLATES) != profile_pool:
+        if profile_pool and template not in PROFILE_TEMPLATES:
             raise ValueError('Эта задача управляется балансировщиком.')
         spec = TEMPLATES[template]
         inputs = step.get('inputs')
@@ -196,7 +207,12 @@ def validate(raw, *, profile_pool=False):
             channel = inputs.get('channel')
             if isinstance(channel, str) and channel.strip():
                 inputs = {'route': 'CHANNEL-' + channel}
-        inputs = {field: input_value(inputs.get(field), rules) for field, rules in spec['inputs'].items()}
+        if template == 'profile_rank':
+            source = inputs.get('probe_step')
+            if not isinstance(source, str) or clean.get(source, {}).get('template') != 'profile_probe':
+                raise ValueError('Выберите предшествующий шаг проверки серверов профиля.')
+        inputs = {field: input_value(inputs.get(field), rules) for field, rules in spec['inputs'].items()
+                  if not (profile_pool and field == 'profile')}
         if template == 'check':
             if not (inputs['all_connections'] or inputs['channels'] or inputs['subscriptions'] or inputs['routes']):
                 raise ValueError('Выберите соединение, подписку или балансировщик.')
@@ -256,7 +272,67 @@ def validate(raw, *, profile_pool=False):
     return task
 
 
-def run(task, execute, published=None, *, published_steps=None):
+def default_profile_flow():
+    return [{'id': 'probe', 'next': 'rank', 'conditions': []},
+            {'id': 'rank', 'next': '', 'conditions': []}]
+
+
+def profile_steps(group, values, flow=None):
+    """Build the profile-owned pair from the same input specifications as user tasks."""
+    steps = []
+    for template, transition in zip(PROFILE_TEMPLATES, flow or default_profile_flow()):
+        fields = TEMPLATES[template]['inputs']
+        inputs = {key: values[key] for key in fields if key in values}
+        if template == 'profile_probe':
+            inputs['group'] = group
+        else:
+            inputs['probe_step'] = 'probe'
+        steps.append({'id': transition['id'], 'template': template, 'inputs': inputs,
+                      'next': transition['next'], 'conditions': transition['conditions']})
+    return steps
+
+
+def checked_profile_flow(group, values, flow):
+    """Scheduling belongs to the profile. Edges and conditions use the common graph validator."""
+    if not isinstance(flow, list) or len(flow) != 2:
+        raise ValueError('Некорректная задача.')
+    for item, original in zip(flow, default_profile_flow()):
+        if (not isinstance(item, dict) or item.keys() != original.keys()
+                or item['id'] != original['id'] or item['next'] not in ('', 'rank')):
+            raise ValueError('Некорректная задача.')
+    if flow[1] != default_profile_flow()[1]:
+        raise ValueError('Некорректная задача.')
+    task = validate({'name': group, 'interval': 1, 'enabled': True,
+                     'steps': profile_steps(group, values, flow)}, profile_pool=True)
+    return [{k: step[k] for k in ('id', 'next', 'conditions')} for step in task['steps']]
+
+
+def check_profile_bindings(task):
+    """Bind on save. A feed update must never make loading the scheduler file fail."""
+    if not any(step['template'] in PROFILE_TEMPLATES for step in task['steps']):
+        return
+    import profile_pool_settings as settings
+    from proxy_manager import read
+    from vpn_balancers import _profile_group
+
+    db = read()
+    checked = {}
+    for step in task['steps']:
+        inputs = step['inputs']
+        if step['template'] == 'profile_probe':
+            _, node, _ = _profile_group(db, inputs['profile'])
+            model = settings.selected_model(node['provider_profile'], inputs)
+            if not settings.members(model, inputs['group']):
+                raise ValueError('Группа серверов изменилась. Обновите страницу.')
+            if inputs['address'] == settings.public_address(model['policy']):
+                inputs['address'] = ''
+            checked[step['id']] = model, inputs['group']
+        elif step['template'] == 'profile_rank':
+            model, group = checked[inputs['probe_step']]
+            settings.make_settings(model, group, {k: v for k, v in inputs.items() if k != 'probe_step'})
+
+
+def run(task, execute, published=None, *, published_steps=None, profile_run=None):
     published = published or {}
     published_steps = published_steps or {}
     steps = {step['id']: step for step in task['steps']}
@@ -266,7 +342,10 @@ def run(task, execute, published=None, *, published_steps=None):
         step = steps[key]
         error = ''
         try:
-            result = execute(step['template'], step['inputs'])
+            if profile_run is not None and step['template'] in PROFILE_TEMPLATES:
+                result = profile_run.execute(key, step['template'], step['inputs'])
+            else:
+                result = execute(step['template'], step['inputs'])
         except Exception as exc:
             result = {'success': False}
             if step['template'] == 'check':
@@ -291,7 +370,7 @@ def run(task, execute, published=None, *, published_steps=None):
                 break
         # A failed measurement cycle has no new sample to rank. A completed
         # cycle with zero healthy servers still needs the configured fallback.
-        if error and step['template'] == 'profile_probe':
+        if error and step['template'] == 'profile_probe' and profile_run is None:
             target = ''
         trace.append({'step': key, 'output': result, 'next': target, 'error': error})
         key = target
@@ -366,6 +445,7 @@ class Scheduler:
         self.running_task = None
         self.profile_tasks = {}
         self.profile_running = set()
+        self.profile_history = {}
         self.vpn_health_defaults = None
         self.failover_pauses = {}
 
@@ -487,6 +567,7 @@ class Scheduler:
         self.wake.set()
 
     def _forget_results(self, task_id):
+        self.profile_history.pop(task_id, None)
         self.latest.pop(task_id, None)
         self.published.pop(task_id, None)
         self.published_steps.pop(task_id, None)
@@ -542,6 +623,7 @@ class Scheduler:
                 raise ValueError('Задача уже изменена. Откройте её заново.')
             if action == 'save':
                 task = validate(request.get('task'))
+                check_profile_bindings(task)
                 if key:
                     task.pop('owner_scenario', None)
                     if owner := tasks[key].get('owner_scenario'):
@@ -657,7 +739,9 @@ class Scheduler:
                     wake.wait(min(1, delay))
                     wake.clear()
                     continue
-                trace = run(definition, step)
+                with self.lock:
+                    published, by_step = self.published.copy(), self.published_steps.copy()
+                trace = run(definition, step, published, published_steps=by_step)
                 with self.lock:
                     if self.profile_tasks.get(key) is not registration:
                         return
@@ -711,7 +795,16 @@ class Scheduler:
                     self.wake.clear()
                     continue
                 key, task = chosen
-                trace = run(task, execute, published, published_steps=published_steps)
+                profile_run = None
+                if any(step['template'] in PROFILE_TEMPLATES for step in task['steps']):
+                    from profile_task_steps import ProfileRun
+                    with self.lock:
+                        revision, history = self.profile_history.get(key, (None, {}))
+                        if revision != task['revision']:
+                            history = {}
+                            self.profile_history[key] = task['revision'], history
+                    profile_run = ProfileRun(history, task['interval'])
+                trace = run(task, execute, published, published_steps=published_steps, profile_run=profile_run)
                 with self.lock:
                     current = self.read().get(key)
                     if current == task:
@@ -801,7 +894,41 @@ def execute_template(template, inputs, queue, probe, get_channels=None, *, requi
 SCHEDULER = Scheduler()
 
 
+def render_profile_templates():
+    """Render the reference from the same fields used for validation and editing."""
+    from html import escape
+    from ui_i18n import text
+
+    def title(label):
+        return escape(text(label))
+
+    cards = []
+    for template in PROFILE_TEMPLATES:
+        spec = TEMPLATES[template]
+        inputs = ''.join(f'<dd><code>{key}</code> — {title(field["label"])}</dd>'
+                         for key, field in spec['inputs'].items())
+        outputs = ''.join(f'<dd><code>{key}</code> · {kind}</dd>' for key, kind in spec['outputs'].items())
+        if template == 'profile_probe':
+            outputs += '<dd><code>results</code> · ' + title('Результаты по тегам серверов доступны в условиях других задач.') + '</dd>'
+            notes = ['В задаче профиля ручной запуск проверяет все серверы сразу. По расписанию каждый сервер проверяется в свой срок. В пользовательской задаче каждый запуск проверяет всю выбранную группу.']
+        else:
+            outputs += '<dd><code>selected</code> · ' + title('Выбранные серверы') + '</dd>'
+            notes = [
+                'Планировщик исключает серверы, достигшие предела задержки или превысившие допустимую долю ошибок. Нулевое значение отключает соответствующий фильтр. Доля ошибок учитывается только в пакетном режиме.',
+                'Для пакетного режима оценка равна стандартному отклонению задержки, умноженному на квадратный корень из поправки. При единственном успешном замере вместо отклонения берётся половина задержки. В обычном режиме используется последняя задержка с той же поправкой.',
+                'Например, при цели 2 и пороге 150 мс в пул войдут четыре сервера, если у четырёх оценка ниже 150 мс. Без порогов останутся максимум два.',
+                'В задаче профиля результат обновляет пул. В пользовательской задаче он доступен для условий и переходов без изменения рабочего пула.',
+            ]
+        info = ''.join(f'<p class="hint">{title(note)}</p>' for note in notes)
+        cards.append(f'<details class="panel task-template"><summary>{title(spec["name"])}</summary>'
+                     f'<p class="hint">{title(spec["help"])}</p><dl class="task-template-data"><div>'
+                     f'<dt>{title("Входные переменные задачи")}</dt>{inputs}</div><div>'
+                     f'<dt>{title("Выходные переменные шаблона")}</dt>{outputs}</div></dl>{info}</details>')
+    return ''.join(cards)
+
+
 def render(channels):
+    from vpn_balancers import profile_groups
     from configuration_draft import applied
     from provider_priority import scenario_id as profile_scenario_id
     from proxy_manager import read
@@ -839,6 +966,7 @@ def render(channels):
               for sid, sub in subscriptions.items()]
     connection_names = sorted(connections, key=lambda name: (name != DIRECT_CONNECTION, name.casefold()))
     data = json.dumps({'templates': TEMPLATES, 'published_outputs': PUBLISHED_OUTPUTS,
+                       'profile_groups': profile_groups(db),
                        'vpn_health_task_id': VPN_HEALTH_TASK_ID,
                        'main_routes': routes,
                        'balance_routes': [(key, label) for key, label in routes if key in selectable_balancers],

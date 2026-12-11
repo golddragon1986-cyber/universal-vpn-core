@@ -135,6 +135,8 @@ def apply_strategies(db, entries):
         else:
             target[field] = strategy
         if default == "provider":
+            from vpn_subscriptions import sync_profile_members
+            sync_profile_members(db, target)
             changed.append(target)
     return changed
 
@@ -155,42 +157,81 @@ def _pool_revision(node, pending=None):
     model = node["provider_profile"]
     fields = [node["subscription"], node["provider_profile_key"], model["policy"], model["proxies"],
               node.get("provider_pool_settings"), pending]
+    if model.get("pool_groups"):
+        fields.append(model["pool_groups"])
     return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
 
 
 def _pending_settings(node, entry):
+    from scheduler import checked_profile_flow, default_profile_flow
+
     if not entry:
         return node.get("provider_pool_settings")
-    model = node["provider_profile"]
-    if entry["baseline"] != _pool_revision(node) or entry["group"] != model["policy"]["balancer_tag"]:
+    base = node["provider_profile"]
+    model = pool_settings.selected_model(base, entry)
+    group = entry["group"]
+    if entry["baseline"] != _pool_revision(node) or group != model["policy"]["balancer_tag"]:
         raise ValueError(_POOL_CHANGED)
     if entry["values"] is None:
         return None
-    return pool_settings.make_settings(model, entry["group"], entry["values"])
+    settings = pool_settings.make_settings(model, group, entry["values"])
+    values = pool_settings.values(pool_settings.effective(model, settings))
+    flow = checked_profile_flow(group, values, entry.get("flow", default_profile_flow()))
+    if model is not base or flow != default_profile_flow():
+        settings = settings or {"group": group, "values": {}}
+        if flow != default_profile_flow():
+            settings["flow"] = flow
+    return settings
+
+
+def profile_groups(db, subscription=None):
+    """Offer only groups backed by a compiled profile, with no outbound credentials."""
+    groups = []
+    for key, node, profile in _profile_rows(db):
+        sid = node["subscription"]
+        if subscription is not None and sid != subscription:
+            continue
+        name, _ = manager.connection_label(key, node, subscription=True, profile=profile)
+        base = node["provider_profile"]
+        for group in dict.fromkeys([base["policy"]["balancer_tag"], *base.get("pool_groups", {})]):
+            model = pool_settings.selected_model(base, {"group": group})
+            tags = pool_settings.members(model, group)
+            if not tags:
+                continue
+            policy = model["policy"]
+            groups.append({"id": "pool-" + key, "group": group, "name": name, "members": tags,
+                           "subscription": db["subscriptions"][sid].get("name") or sid,
+                           "host": urlsplit(policy.get("probe", {}).get("url", "")).hostname or "",
+                           "defaults": pool_settings.values(policy)})
+    return groups
 
 
 def profile_settings(task_id):
-    """Expose the current named group and editable policy, never the provider URL or credentials."""
+    """Expose the editable policy of the current group, keeping private provider URLs hidden."""
     from scenario_side_draft import get
+    from scheduler import default_profile_flow
 
-    key, node, profile = _profile_group(manager.read(), task_id)
-    model = node["provider_profile"]
-    policy = model["policy"]
-    group = policy["balancer_tag"]
+    db = manager.read()
+    key, node, profile = _profile_group(db, task_id)
+    base = node["provider_profile"]
     pending = get("profile_pools", key)
     # Never replay an old draft against new endpoints. Let the user reopen
     # this group and replace the conflicting entry without losing other edits.
     conflict = bool(pending and pending["baseline"] != _pool_revision(node))
     settings = _pending_settings(node, None if conflict else pending)
-    effective = pool_settings.effective(model, settings)
+    model = pool_settings.selected_model(base, settings)
+    policy = model["policy"]
+    group = policy["balancer_tag"]
+    current = settings if settings and settings.get("group") == group else {}
+    effective = pool_settings.effective(model, current)
     name, _ = manager.connection_label(key, node, subscription=True, profile=profile)
     return {
         "ok": True, "id": task_id, "name": name, "group": group,
-        "members": pool_settings.members(model, group),
+        "groups": profile_groups(db, node["subscription"]), "provider_group": base["policy"]["balancer_tag"],
+        "flow": current.get("flow", default_profile_flow()), "members": pool_settings.members(model, group),
         "host": urlsplit(policy.get("probe", {}).get("url", "")).hostname or "",
         "baseline": _pool_revision(node, pending), "pending": bool(pending), "conflict": conflict,
-        "custom": effective is not policy, "values": pool_settings.values(effective),
-        "defaults": pool_settings.values(policy),
+        "custom": bool(settings), "values": pool_settings.values(effective), "defaults": pool_settings.values(policy),
     }
 
 
@@ -198,26 +239,28 @@ def stage_profile_settings(data):
     from scenario_side_draft import get, put
 
     key, node, _ = _profile_group(manager.read(), data.get("id", [""])[0])
-    model = node["provider_profile"]
     group = data.get("group", [""])[0]
     pending = get("profile_pools", key)
-    if group != model["policy"]["balancer_tag"] or data.get("baseline", [""])[0] != _pool_revision(node, pending):
+    if data.get("baseline", [""])[0] != _pool_revision(node, pending):
         raise ValueError(_POOL_CHANGED)
-    values = None
+    entry = {"group": group, "baseline": _pool_revision(node), "values": None}
     if data.get("reset", [""])[0] != "1":
         try:
-            values = json.loads(data.get("payload", [""])[0])
+            entry["values"] = json.loads(data.get("payload", [""])[0])
+            if "flow" in data:
+                entry["flow"] = json.loads(data["flow"][0])
         except (ValueError, RecursionError):
             raise ValueError("Проверьте параметры отбора серверов.") from None
-        if not isinstance(values, dict):
+        if not isinstance(entry["values"], dict):
             raise ValueError("Проверьте параметры отбора серверов.")
-    entry = {"group": group, "baseline": _pool_revision(node), "values": values}
     settings = _pending_settings(node, entry)
     put("profile_pools", key, None if settings == node.get("provider_pool_settings") else entry)
     return "Настройки отбора серверов сохранены в черновике."
 
 
 def apply_profile_settings(db, entries):
+    from vpn_subscriptions import sync_profile_members
+
     changed = []
     for key, entry in entries.items():
         _, node, _ = _profile_group(db, "pool-" + key)
@@ -226,6 +269,7 @@ def apply_profile_settings(db, entries):
             node.pop("provider_pool_settings", None)
         else:
             node["provider_pool_settings"] = settings
+        sync_profile_members(db, node)
         changed.append(node)
     return changed
 
@@ -524,16 +568,18 @@ def render(*, db=None, show_tasks=True):
         source = db["subscriptions"][sid].get("name") or sid
         name, flag = manager.connection_label(key, node, subscription=True, profile=profile)
         label = " ".join(filter(None, (flag, name)))
-        model = node["provider_profile"]
-        # Membership represents the applied pool even if a pending edit has become stale.
-        policy = pool_settings.effective(model, node.get("provider_pool_settings"))
-        tags = pool_settings.members(model, policy["balancer_tag"])
         saved = node.get("provider_balance_strategy", "provider")
+        # Membership represents the applied pool even if a pending edit has become stale.
+        overrides = node.get("provider_pool_settings") if saved == "provider" else None
+        model = pool_settings.selected_model(node["provider_profile"], overrides)
+        policy = pool_settings.effective(model, overrides)
+        tags = pool_settings.members(model, policy["balancer_tag"])
         current, strategy = mode(key, saved, choices)
         selected = selected_pool_tags(key)
         description = source + " · " + strategy
         if saved == "provider":
-            description += f' · {_ui("Цель отбора")} {policy.get("expected") or 1} / {len(tags)}'
+            target = policy.get("expected") or _ui("Автоматически")
+            description += f' · {policy["balancer_tag"]} · {_ui("Цель отбора")} {target} / {len(tags)}'
             if get("profile_pools", key):
                 description += " (" + _ui("Черновик") + ")"
         detail = f'<ol data-pool="{escape(key)}">'
