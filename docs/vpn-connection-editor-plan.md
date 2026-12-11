@@ -21,6 +21,10 @@
 | TUIC | Токен для v4, UUID и пароль для v5. Режим UDP relay, алгоритм контроля перегрузки, TLS/ALPN, heartbeat. |
 | WireGuard / AmneziaWG | Ключ интерфейса, IPv4/IPv6, MTU, DNS и keepalive. У каждого пира адрес, порт, открытый ключ, PSK и AllowedIPs. Режим AmneziaWG открывает версию и применимые поля J/S/H/I. |
 
+Для VLESS REALITY в sing-box 1.14 панель передаёт открытый ключ и Short ID. SpiderX и настройка X25519/ML-KEM остаются в исходном JSON и доступны после смены клиента. Отдельный параметр `enable_mlkem` эта версия sing-box не принимает.
+
+При выборе Xray для Hysteria 2 с одним портом панель передаёт пароль соединения в `hysteriaSettings.auth`. Если включён Salamander, его отдельный пароль попадает в `streamSettings.finalmask.udp`. Перед применением панель проверяет конфигурацию установленным ядром.
+
 [Транспорты Mihomo](https://wiki.metacubex.one/ru/config/proxies/transport/) · [Параметры TLS](https://wiki.metacubex.one/en/config/proxies/tls/) · [Слушатели 3x-ui](https://docs.sanaei.dev/docs/config/inbounds/)
 
 ## Этап 2. Остальные прокси и туннели

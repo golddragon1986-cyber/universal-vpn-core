@@ -5,7 +5,8 @@ import re
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'vendor/panel/panel'))
 
@@ -75,6 +76,48 @@ class VpnEditorTests(unittest.TestCase):
         self.assertEqual(saved['source_key'], 'provider-hash')
         self.assertEqual(self.node['proxy'], PROFILE)
         self.validate.assert_called_once_with('mihomo', {'proxies': [edited], 'rules': ['MATCH,DIRECT']})
+
+    def test_reality_fields_are_hidden_for_sing_box_but_kept_when_switching_back(self):
+        fields = {'.'.join(item['path']): item for group in schemas()['vless'] for item in group['fields']}
+        for key in ('spider-x', 'support-x25519mlkem768'):
+            self.assertNotIn('sing-box', fields['reality-opts.' + key]['engines'])
+        profile = {**PROFILE, 'network': 'tcp', 'reality-opts': {
+            'public-key': 'key', 'short-id': 'abcd', 'spider-x': '/path', 'support-x25519mlkem768': True,
+        }}
+        del profile['xhttp-opts']
+        self.node['proxy'] = profile
+        self.assertIn('<option value="sing-box">', vpn_editor.render(self.node))
+        with TemporaryDirectory() as tmp, patch.multiple(
+            vpn_clients, SB=Path(tmp) / 'sing-box.json', write=Mock(), reload_sb=Mock(return_value=True),
+            users=Mock(return_value=[NAME]),
+        ):
+            vpn_editor.update(NAME, {'profile': [json.dumps(profile)], 'client': ['sing-box']})
+            output = self.validate.call_args.args[1]['outbounds'][0]
+            self.assertEqual(output['tls']['reality'], {'enabled': True, 'public_key': 'key', 'short_id': 'abcd'})
+            self.read.return_value = self.save.call_args.args[0]
+            saved = self.read.return_value['nodes'][0]
+            self.assertEqual(vpn_editor.editor_profile(saved), profile)
+            self.assertNotIn('connection_provider', saved)
+            vpn_editor.update(NAME, {'profile': [json.dumps(vpn_editor.editor_profile(saved))], 'client': ['mihomo']})
+            self.assertEqual(self.save.call_args.args[0]['nodes'][0]['proxy'], profile)
+
+    def test_xray_salamander_fields_and_original_profile_survive_editor_save(self):
+        fields = {item['path'][0]: item for group in schemas()['hysteria2'] for item in group['fields']}
+        for key in ('obfs', 'obfs-password'):
+            self.assertIn('xray', fields[key].get('engines', vpn_clients.NAMES))
+        self.assertIn([[None, ''], [['obfs'], ['obfs-password']]], fields['obfs']['clear'])
+        profile = {'name': NAME, 'type': 'hysteria2', 'server': 'vpn.example', 'port': 443,
+                   'password': 'auth', 'obfs': 'salamander', 'obfs-password': 'mask', 'alpn': ['h3']}
+        self.node['proxy'] = profile
+        self.assertIn('<option value="xray">', vpn_editor.render(self.node))
+        with TemporaryDirectory() as tmp, patch.multiple(
+            vpn_clients, XR=Path(tmp) / 'xray.json', write=Mock(), ensure_runtime=Mock(), users=Mock(return_value=[NAME]),
+        ):
+            vpn_editor.update(NAME, {'profile': [json.dumps(profile)], 'client': ['xray']})
+        saved = self.save.call_args.args[0]['nodes'][0]
+        self.assertEqual(vpn_editor.editor_profile(saved), profile)
+        self.assertEqual(saved['client'], 'xray')
+        self.assertEqual(self.validate.call_args.args[1]['outbounds'][0]['protocol'], 'hysteria')
 
     def test_invalid_profiles_do_not_reach_validation_or_save(self):
         for source in ('[]', '{"name":"changed","type":"vless"}', '{"name":"test-connection"}',

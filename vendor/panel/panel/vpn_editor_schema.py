@@ -57,7 +57,8 @@ def tls(sni, *, optional=False, reality=False, client_profile=False):
             field('reality-opts.public-key', 'Открытый ключ'),
             field('reality-opts.short-id', 'Short ID'),
             field('reality-opts.spider-x', 'SpiderX', engines=XRAY),
-            field('reality-opts.support-x25519mlkem768', 'Гибридный обмен X25519/ML-KEM', 'boolean'),
+            field('reality-opts.support-x25519mlkem768', 'Гибридный обмен X25519/ML-KEM', 'boolean',
+                  engines=[*MIHOMO, *XRAY]),
             when=when))
     return groups
 
@@ -203,7 +204,7 @@ def hysteria2():
               field('hop-interval', 'Интервал смены портов, с', engines=MIHOMO),
               field('obfs', 'Обфускация', 'select',
                     options=[['', 'Нет'], ['salamander', 'Salamander']],
-                    clear=[[[None, ''], [['obfs-password']]]]),
+                    clear=[[[None, ''], [['obfs'], ['obfs-password']]]]),
               field('obfs-password', 'Пароль обфускации', 'secret', when=[matches('obfs', 'salamander')])),
         *tls('sni'),
     ]

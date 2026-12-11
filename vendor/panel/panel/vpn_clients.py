@@ -119,6 +119,32 @@ def httpupgrade_options(ws):
     return options
 
 
+def hysteria2_mask(p):
+    # Older editor drafts could keep an empty selector after disabling obfs.
+    if p.get('obfs', '') == '' and 'obfs-password' not in p:
+        return None
+    password = p.get('obfs-password')
+    if p.get('obfs') != 'salamander' or not isinstance(password, str) or not password:
+        raise ValueError('Для переноса Hysteria 2 нужен полный профиль Salamander')
+    return password
+
+
+def xray_hysteria2(p, mask, alpn):
+    # Xray separates the proxy endpoint, QUIC authentication and UDP masking.
+    allowed(p, {'name', 'type', 'server', 'port', 'udp', 'tls', 'password', 'sni', 'servername',
+                'alpn', 'skip-cert-verify', 'obfs', 'obfs-password'})
+    tls = {'serverName': p.get('sni') or p.get('servername') or p['server'],
+           'alpn': list(alpn) or ['h3']}
+    if p.get('skip-cert-verify'):
+        tls['allowInsecure'] = True
+    stream = {'network': 'hysteria', 'security': 'tls', 'tlsSettings': tls,
+              'hysteriaSettings': {'version': 2, 'auth': p['password']}}
+    if mask is not None:
+        stream['finalmask'] = {'udp': [{'type': 'salamander', 'settings': {'password': mask}}]}
+    return {'protocol': 'hysteria', 'settings': {'version': 2, 'address': p['server'], 'port': int(p['port'])},
+            'streamSettings': stream}
+
+
 def convert(p,engine):
     if 'xray_outbound' in p:
         if engine != 'xray':
@@ -138,7 +164,14 @@ def convert(p,engine):
         p.pop('encryption')
     if typ not in ('vless','vmess','trojan','ss','socks5','http','hysteria2','anytls'):
         raise ValueError('Перенос протокола '+typ+' в '+NAMES[engine]+' пока не поддерживается')
-    extra_keys = {'obfs', 'obfs-password'} if engine == 'sing-box' and typ == 'hysteria2' else set()
+    mask = None
+    if typ == 'hysteria2':
+        if not isinstance(p.get('password'), str) or not p['password']:
+            raise ValueError('Для Hysteria 2 нужен пароль подключения')
+        if p.get('tls', True) is not True or not isinstance(p.get('skip-cert-verify', False), bool):
+            raise ValueError('Неверные параметры TLS для Hysteria 2')
+        mask = hysteria2_mask(p)
+    extra_keys = {'obfs', 'obfs-password'} if typ == 'hysteria2' else set()
     allowed(p, {'name','type','server','port','uuid','flow','udp','tls','servername','sni','alpn',
                 'client-fingerprint','skip-cert-verify','reality-opts','network','ws-opts','grpc-opts',
                 'http-opts','xhttp-opts','xray-raw','xray-finalmask','password','username','cipher',
@@ -171,8 +204,6 @@ def convert(p,engine):
     if alpn and (not tls_enabled or (engine == 'xray' and reality)):
         raise ValueError('Выбранный режим безопасности не поддерживает перенос ALPN')
     if engine=='sing-box':
-        if reality.get('spider-x'):
-            raise ValueError('SpiderX не поддерживается адаптером sing-box; очистите поле или выберите Mihomo/Xray')
         out={'type':{'ss':'shadowsocks','socks5':'socks'}.get(typ,typ),'server':p['server'],'server_port':int(p['port'])}
         for key in ('uuid','flow','password','username'):
             if key in p:out[key]=p[key]
@@ -184,19 +215,17 @@ def convert(p,engine):
             out['security']='aes-128-gcm' if cipher=='auto' else cipher
             out['alter_id']=p.get('alterId',0)
         if typ=='socks5':out['version']='5'
-        if p.keys() & extra_keys:
-            password = p.get('obfs-password')
-            if p.get('obfs') != 'salamander' or not isinstance(password, str) or not password:
-                raise ValueError('Для переноса Hysteria 2 нужен полный профиль Salamander')
-            out['obfs'] = {'type': 'salamander', 'password': password}
+        if mask is not None:
+            out['obfs'] = {'type': 'salamander', 'password': mask}
         if tls_enabled:
             tls={'enabled':True,'server_name':p.get('servername',p.get('sni',p['server']))}
             if p.get('skip-cert-verify'):tls['insecure']=True
             if p.get('client-fingerprint'):tls['utls']={'enabled':True,'fingerprint':p['client-fingerprint']}
             if alpn:tls['alpn']=list(alpn)
             if reality:
+                # sing-box 1.14 rejects SpiderX and enable_mlkem. They remain in the
+                # canonical profile for JSON editing and switching back to other clients.
                 tls['reality']={'enabled':True,'public_key':reality['public-key'],'short_id':reality.get('short-id','')}
-                if reality.get('support-x25519mlkem768'):tls['reality']['enable_mlkem']=True
             out['tls']=tls
         if net=='ws':
             allowed(ws, {'path', 'headers', 'max-early-data', 'early-data-header-name'})
@@ -218,7 +247,9 @@ def convert(p,engine):
             out['transport']={'type': net}
         return out
     if engine!='xray':raise ValueError('Неизвестный клиент')
-    if typ in ('hysteria2','anytls'):raise ValueError('Этот протокол не поддерживается адаптером Xray')
+    if typ == 'hysteria2':
+        return xray_hysteria2(p, mask, alpn)
+    if typ == 'anytls':raise ValueError('Этот протокол не поддерживается адаптером Xray')
     if reality.get('support-x25519mlkem768') and not xray_mlkem_supported(xray_reality_fingerprint(p)):
         raise ValueError('Для REALITY/ML-KEM нужен Xray 26.10.31+ с проверенным TLS-профилем Firefox или Chrome; используйте sing-box или Mihomo для остальных профилей')
     out={'protocol':{'ss':'shadowsocks','socks5':'socks'}.get(typ,typ)}
@@ -275,6 +306,8 @@ def validate(engine,cfg):
         with os.fdopen(fd,'w') as f:json.dump(cfg,f)
         args=([executable,'-t','-d','/etc/mihomo','-f',path] if engine=='mihomo' else [executable,'check','-c',path] if engine=='sing-box' else [executable,'run','-test','-config',path])
         r=subprocess.run(args,capture_output=True,timeout=45)
+        if r.returncode and engine == 'xray' and b'"allowInsecure" has been removed' in r.stdout + r.stderr:
+            raise ValueError('Эта версия Xray не поддерживает отключение проверки сертификата')
         if r.returncode:raise ValueError(NAMES[engine]+' отклонил параметры соединения. Работающий клиент сохранён; проверьте совместимость протокола и настроек')
     finally:os.unlink(path)
 
@@ -370,7 +403,7 @@ def select(name,engine,fingerprint=None):
                 nonlocal reason
                 if isinstance(obj,dict):
                     for key,value in obj.items():
-                        if key in ('uuid','password','username','public-key','short-id','server','servername','sni') and isinstance(value,str) and value:
+                        if key in ('uuid','password','obfs-password','auth','username','public-key','short-id','server','servername','sni') and isinstance(value,str) and value:
                             reason=reason.replace(value,'[скрыто]')
                         else:redact(value)
                 elif isinstance(obj,list):

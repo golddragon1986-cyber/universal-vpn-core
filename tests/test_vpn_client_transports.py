@@ -2,11 +2,16 @@ import copy
 import sys
 import unittest
 from pathlib import Path
+from subprocess import CompletedProcess
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 
 PANEL = Path(__file__).resolve().parents[1] / 'vendor' / 'panel' / 'panel'
 sys.path.insert(0, str(PANEL))
-from vpn_clients import convert
+
+from vpn_clients import build_external, convert, validate
+from vpn_import import parse
 
 
 TROJAN = {
@@ -71,6 +76,79 @@ class ClientTransportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'x-padding-bytes'):
             convert({**profile, 'xhttp-opts': {**options, 'x-padding-bytes': '100-1000'}}, 'xray')
         with self.assertRaisesRegex(ValueError, 'xhttp'):
+            convert(profile, 'sing-box')
+
+    def test_xray_hysteria2_import_builds_quic_with_independent_udp_mask(self):
+        profile, = parse('hy2://auth%3Atoken@vpn.example:8443?sni=edge.example&alpn=h3'
+                         '&obfs=salamander&obfs-password=mask%2Btoken')
+        original = copy.deepcopy(profile)
+        _, config, port = build_external({'proxy': profile}, 'xray', cfg={})
+        out, = config['outbounds']
+        self.assertEqual(out['protocol'], 'hysteria')
+        self.assertEqual(out['settings'], {'address': 'vpn.example', 'port': 8443, 'version': 2})
+        self.assertEqual(out['streamSettings'], {
+            'network': 'hysteria', 'security': 'tls',
+            'tlsSettings': {'serverName': 'edge.example', 'alpn': ['h3']},
+            'hysteriaSettings': {'version': 2, 'auth': 'auth:token'},
+            'finalmask': {'udp': [{'type': 'salamander', 'settings': {'password': 'mask+token'}}]},
+        })
+        self.assertEqual(config['inbounds'][0]['port'], port)
+        self.assertEqual(config['routing']['rules'][0]['outboundTag'], out['tag'])
+        self.assertEqual(profile, original)
+
+    def test_hysteria2_without_mask_and_legacy_empty_selector(self):
+        profile, = parse('hysteria2://secret@vpn.example')
+        for p in (profile, {**profile, 'obfs': ''}):
+            stream = convert(p, 'xray')['streamSettings']
+            self.assertEqual(stream['tlsSettings'], {'serverName': 'vpn.example', 'alpn': ['h3']})
+            self.assertEqual(stream['hysteriaSettings']['auth'], 'secret')
+            self.assertNotIn('finalmask', stream)
+            self.assertNotIn('obfs', convert(p, 'sing-box'))
+
+    def test_hysteria2_rejects_bad_auth_mask_or_unsupported_options(self):
+        profile = {**TROJAN, 'type': 'hysteria2', 'alpn': ['h3']}
+        for extra in ({'obfs': 'salamander'}, {'obfs-password': 'orphan'},
+                      {'obfs': 'unknown', 'obfs-password': 'mask'}, {'obfs': 'salamander', 'obfs-password': ''},
+                      {'password': ''}, {'skip-cert-verify': 'false'}, {'tls': False}, {'ports': '443,8443'}):
+            for engine in ('xray', 'sing-box'):
+                with self.subTest(engine=engine, extra=extra), self.assertRaises(ValueError):
+                    convert({**profile, **extra}, engine)
+        for extra in ({'network': 'ws'}, {'xray-finalmask': {'udp': []}}, {'reality-opts': {'public-key': 'key'}}):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                convert({**profile, **extra}, 'xray')
+        for engine in ('xray', 'sing-box'):
+            with self.assertRaises(ValueError):
+                convert({**TROJAN, 'obfs': 'salamander', 'obfs-password': 'mask'}, engine)
+
+    def test_xray_rejects_removed_allow_insecure_before_installing_profile(self):
+        profile, = parse('hy2://auth@vpn.example?insecure=1')
+        cfg = build_external({'proxy': profile}, 'xray', cfg={})[1]
+        self.assertTrue(cfg['outbounds'][0]['streamSettings']['tlsSettings']['allowInsecure'])
+        result = CompletedProcess([], 23, b'The feature "allowInsecure" has been removed', b'')
+        with TemporaryDirectory() as tmp, patch('vpn_clients.ROOT', Path(tmp)), \
+                patch('vpn_clients.binary', return_value='xray'), patch('vpn_clients.subprocess.run', return_value=result):
+            with self.assertRaisesRegex(ValueError, 'проверки сертификата'):
+                validate('xray', cfg)
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    def test_sing_box_omits_only_unsupported_reality_options(self):
+        profile = {**VLESS, 'servername': 'tls.example', 'flow': 'xtls-rprx-vision',
+                   'client-fingerprint': 'chrome', 'reality-opts': {
+                       'public-key': 'key', 'short-id': 'abcd', 'spider-x': '/start',
+                       'support-x25519mlkem768': True, 'client-version': '26.11.9'}}
+        original = copy.deepcopy(profile)
+        out = convert(profile, 'sing-box')
+        self.assertEqual(out['tls'], {
+            'enabled': True, 'server_name': 'tls.example', 'utls': {'enabled': True, 'fingerprint': 'chrome'},
+            'reality': {'enabled': True, 'public_key': 'key', 'short_id': 'abcd'},
+        })
+        self.assertEqual(out['flow'], profile['flow'])
+        self.assertEqual(profile, original)
+        self.assertEqual(convert(profile, 'mihomo'), original)
+        with patch('vpn_clients.xray_mlkem_supported', return_value=True):
+            self.assertEqual(convert(profile, 'xray')['streamSettings']['realitySettings']['spiderX'], '/start')
+        profile['reality-opts']['unhandled'] = 1
+        with self.assertRaisesRegex(ValueError, 'unhandled'):
             convert(profile, 'sing-box')
 
     def test_hysteria2_uses_distinct_authentication_and_salamander_passwords(self):

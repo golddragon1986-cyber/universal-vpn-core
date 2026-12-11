@@ -94,6 +94,11 @@ body .vpn-editor [aria-invalid=true]{border-color:var(--ui-danger-border,#c96869
 
         const schemas = JSON.parse(document.getElementById("vpn-editor-schema")?.textContent || "{}");
         const labels = dialog.dataset;
+        const realityHint = document.createElement("small");
+        realityHint.className = "hint";
+        realityHint.hidden = true;
+        realityHint.textContent = "Панель сохраняет параметры SpiderX и X25519/ML-KEM в JSON профиля и пропускает их при передаче в sing-box.";
+        client.closest("label").after(realityHint);
         const invalid = new Map();
         let draft;
         let active = "fields";
@@ -150,8 +155,21 @@ body .vpn-editor [aria-invalid=true]{border-color:var(--ui-danger-border,#c96869
             return option;
         }
 
+        function refreshRealityHint() {
+            realityHint.hidden = true;
+            if (client.value !== "sing-box") return;
+            let source = draft;
+            if (active === "json") {
+                try { source = JSON.parse(raw.value); } catch { return; }
+            }
+            const reality = source?.["reality-opts"];
+            realityHint.hidden = !isObject(reality) ||
+                !(reality["spider-x"] || own(reality, "support-x25519mlkem768"));
+        }
+
         function refreshFields() {
             const engine = client.value;
+            refreshRealityHint();
             for (const group of groups) {
                 for (const {spec, wrapper, choices} of group.entries) {
                     wrapper.hidden = (spec.engines && !spec.engines.includes(engine)) ||
@@ -369,6 +387,7 @@ body .vpn-editor [aria-invalid=true]{border-color:var(--ui-danger-border,#c96869
         }
         client.addEventListener("change", refreshFields);
         raw.addEventListener("input", () => {
+            refreshRealityHint();
             showError();
             raw.removeAttribute("aria-invalid");
         });
