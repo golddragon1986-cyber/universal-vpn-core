@@ -51,7 +51,7 @@ TEMPLATES = {
         'name': 'Проверка серверов профиля',
         'managed': True,
         'inputs': {
-            'members': {'type': 'text', 'label': 'Серверы'},
+            'group': {'type': 'text', 'label': 'Группа балансировки'},
             'host': {'type': 'text', 'label': 'Адрес для проверки'},
             'timeout_ms': {'type': 'text', 'label': 'Таймаут, мс'},
             'sampling': {'type': 'text', 'label': 'Размер выборки'},

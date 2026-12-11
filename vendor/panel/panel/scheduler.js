@@ -11,6 +11,11 @@
     const addStep = document.getElementById('scheduler-add-step');
     const saveTask = document.getElementById('scheduler-save');
     const closeTask = document.getElementById('scheduler-cancel');
+    const help = document.getElementById('scheduler-help');
+    const profileStatus = document.getElementById('scheduler-profile-status');
+    const resetProfile = document.getElementById('scheduler-profile-reset');
+    const editProfile = document.getElementById('scheduler-profile-edit');
+    const runProfile = document.getElementById('scheduler-profile-run');
     const taskRows = new Map();
     const list = document.getElementById('scheduler-list');
     const steps = document.getElementById('scheduler-steps');
@@ -36,6 +41,8 @@
     let loading = false;
     let saving = false;
     let openPicker;
+    let profileSettings;
+    let profileLoad;
 
     function element(tag, text = '', className = '') {
         const node = document.createElement(tag);
@@ -350,12 +357,170 @@
         return task.profile_pool ? translate('Отбор серверов') + ' · ' + task.name : task.name;
     }
 
+    function renderProfile({group, members, host, values, defaults}) {
+        function section(title) {
+            const card = element('details', '', 'scheduler-step');
+            card.open = true;
+            const grid = element('div', '', 'scheduler-profile-grid');
+            card.append(element('summary', title), grid);
+            steps.append(card);
+            return grid;
+        }
+        function sublist(grid, title) {
+            const details = element('details', '', 'scheduler-profile-sublist');
+            const rows = element('div');
+            details.append(element('summary', title), rows);
+            grid.append(details);
+            return rows;
+        }
+        function fieldRow(grid, key, title, options = {}) {
+            const {choices, span, display, ...attrs} = options;
+            const row = element(viewOnly ? 'div' : 'label', translate(title), 'scheduler-profile-field');
+            if (span) row.classList.add('scheduler-profile-' + span);
+            grid.append(row);
+            if (viewOnly) {
+                row.append(shownValue(display ?? choices?.find(([keyValue]) => keyValue === values[key])?.[1] ?? values[key]));
+                return;
+            }
+            const input = choices ? select(choices, values[key], value => { values[key] = value; }) : element('input');
+            input.name = key;
+            if (!choices) {
+                Object.assign(input, {type: 'number', required: true, step: 'any'}, attrs);
+                input.value = key === 'baselines' ? values[key].join(', ') : values[key];
+                input.addEventListener('input', () => {
+                    if (key === 'baselines') {
+                        const list = input.value.trim() ? input.value.split(',').map(Number) : [];
+                        const valid = list.length <= 64 && list.every(ms => ms > 0 && ms <= 60000);
+                        input.setCustomValidity(valid ? '' : translate('Укажите задержки от 0 до 60000 мс через запятую, не более 64 значений.'));
+                        values[key] = list;
+                    } else values[key] = input.type === 'number' ? input.valueAsNumber : input.value.trim();
+                });
+            }
+            row.append(input);
+        }
+
+        const probe = section('1. ' + translate(data.templates.profile_probe.name));
+        const servers = sublist(probe, translate('Группа') + ' · ' + group + ' (' + members.length + ')');
+        servers.previousElementSibling.title = translate('Серверов в группе') + ' ' + members.length;
+        for (const tag of members) servers.append(element('span', tag));
+        fieldRow(probe, 'address', 'Адрес для проверки', {span: 'wide', type: 'url', required: false,
+            maxLength: 2048, placeholder: host, display: values.address || host});
+        fieldRow(probe, 'mode', 'Режим проверки', {choices: [['burst', translate('Пакетный')], ['simple', translate('Обычный')]]});
+        fieldRow(probe, 'interval', 'Интервал, с', {min: 1, max: 86400});
+        fieldRow(probe, 'timeout_ms', 'Таймаут, мс', {min: 1, max: 60000, step: 1});
+        fieldRow(probe, 'sampling', 'Размер выборки', {min: 1, max: 128, step: 1});
+
+        const rank = section('2. ' + translate(data.templates.profile_rank.name));
+        fieldRow(rank, 'expected', 'Сколько выбрать', {min: 0, max: members.length, step: 1,
+            display: values.expected || translate('Автоматически')});
+        fieldRow(rank, 'max_rtt_ms', 'Максимальная задержка, мс', {min: 0, max: 60000,
+            display: values.max_rtt_ms || translate('Без ограничений')});
+        fieldRow(rank, 'tolerance', 'Допустимая доля ошибок, %', {min: 0, max: 100, span: 'half'});
+        const fallbackTags = new Set([...members, defaults.fallback].filter(Boolean));
+        fieldRow(rank, 'fallback', 'Резервный сервер', {span: 'half',
+            choices: [['', translate('Нет')], ...Array.from(fallbackTags, tag => [tag, tag])]});
+        fieldRow(rank, 'baselines', 'Базовые задержки, мс', {span: 'half', type: 'text', required: false,
+            placeholder: translate('Через запятую'), display: values.baselines.join(', ')});
+        const costs = sublist(rank, translate('Поправки по серверам'));
+        const weights = new Map(Object.entries(values.costs));
+        for (const tag of members) {
+            const row = element(viewOnly ? 'div' : 'label');
+            row.append(element('span', tag));
+            if (viewOnly) row.append(shownValue(weights.get(tag) ?? 1));
+            else {
+                const weight = element('input');
+                Object.assign(weight, {type: 'number', min: 0, max: 1000000, step: 'any',
+                    placeholder: '1', value: weights.get(tag) ?? ''});
+                weight.addEventListener('input', () => {
+                    weight.setCustomValidity(weight.valueAsNumber === 0 ? translate('Поправка должна быть больше нуля.') : '');
+                    if (weight.value === '') weights.delete(tag);
+                    else weights.set(tag, weight.valueAsNumber);
+                    values.costs = Object.fromEntries(weights);
+                });
+                row.append(weight);
+            }
+            row.className = 'scheduler-profile-cost';
+            costs.append(row);
+        }
+    }
+
+    function profileControls() {
+        const ready = !!profileSettings;
+        runProfile.hidden = editProfile.hidden = !ready || !viewOnly;
+        resetProfile.hidden = !ready || viewOnly || !profileSettings.custom;
+        runProfile.disabled = saving || !snapshot.tasks[taskId] || snapshot.manual.includes(taskId)
+            || snapshot.profile_running?.includes(taskId);
+        editProfile.disabled = resetProfile.disabled = saving;
+        saveTask.disabled = saving || (draft?.profile_pool && !ready);
+    }
+
+    async function loadProfile(id) {
+        const controller = new AbortController();
+        profileLoad = controller;
+        profileStatus.textContent = translate('Загрузка…');
+        profileControls();
+        try {
+            const response = await fetch(endpoint + '/profile?' + new URLSearchParams({id}), {
+                cache: 'no-store', signal: controller.signal,
+            });
+            const result = await response.json();
+            if (profileLoad !== controller) return;
+            if (!response.ok || !result.ok || result.id !== id) throw new Error(result.message || 'Задача не найдена.');
+            editorTitle.textContent = translate('Отбор серверов') + ' · ' + result.name;
+            profileStatus.textContent = translate(result.custom ? 'Локальные настройки' : 'Настройки провайдера')
+                + (result.pending ? ' · ' + translate('Черновик') : '');
+            if (result.conflict) {
+                editorAlert.textContent = translate('Подписка изменилась. Показаны текущие параметры группы. Проверьте их и сохраните заново.');
+            }
+            renderProfile(result);
+            profileSettings = result;
+        } catch (error) {
+            if (profileLoad !== controller) return;
+            profileStatus.textContent = '';
+            editorAlert.textContent = translate(error.message);
+        } finally {
+            if (profileLoad === controller) profileControls();
+        }
+    }
+
+    async function stageProfile(reset) {
+        if (saving || viewOnly || !profileSettings) return;
+        const {id, group, baseline, values} = profileSettings;
+        const body = new URLSearchParams({action: 'profile_pool_settings', id, group, baseline});
+        if (reset) body.set('reset', '1');
+        else body.set('payload', JSON.stringify(values));
+        saving = true;
+        steps.inert = true;
+        profileControls();
+        editorAlert.textContent = '';
+        try {
+            const response = await fetch('/api/actions/queue', {method: 'POST', body});
+            const result = await response.json();
+            if (!response.ok || !result.ok || !Number.isInteger(result.revision)) {
+                throw new Error(result.message || 'Не удалось сохранить черновик.');
+            }
+            window.configurationDraft?.updateStatus(result);
+            dialog.close();
+        } catch (error) {
+            editorAlert.textContent = translate(error.message);
+            editorAlert.scrollIntoView({block: 'nearest'});
+        } finally {
+            saving = false;
+            steps.inert = false;
+            profileControls();
+        }
+    }
+
     function showEditor(id, {scenario, check, requestedView = false} = {}) {
-        viewOnly = requestedView || !!snapshot.tasks[id]?.profile_pool;
+        const pool = id?.startsWith('pool-profile-') || !!snapshot.tasks[id]?.profile_pool;
+        viewOnly = requestedView;
         readOnlySteps = viewOnly || isFailoverTask(id);
         taskId = id;
         const fixed = id === data.vpn_health_task_id;
-        if (id) {
+        if (pool) {
+            // A disabled profile can still have an editable policy without a running task.
+            draft = {profile_pool: true, name: snapshot.tasks[id]?.name || ''};
+        } else if (id) {
             draft = structuredClone(snapshot.tasks[id]);
         } else {
             const first = {...emptyStep(scenario ? 'scenario' : 'check'), id: 's1'};
@@ -371,29 +536,39 @@
                 first.inputs[check.field] = [check.id];
             }
         }
-        editor.elements.name.value = draft.name;
-        editor.elements.name.readOnly = fixed;
-        editor.elements.interval.value = draft.interval;
-        editor.elements.enabled.checked = draft.enabled;
-        settings.hidden = viewOnly;
-        taskInfo.hidden = !viewOnly;
-        addStep.hidden = fixed || readOnlySteps;
+        if (!pool) {
+            editor.elements.name.value = draft.name;
+            editor.elements.name.readOnly = fixed;
+            editor.elements.interval.value = draft.interval;
+            editor.elements.enabled.checked = draft.enabled;
+        }
+        dialog.classList.toggle('scheduler-profile', pool);
+        settings.hidden = viewOnly || pool;
+        for (const input of settings.querySelectorAll('input')) input.disabled = pool;
+        taskInfo.hidden = !viewOnly || pool;
+        help.hidden = pool;
+        profileStatus.hidden = !pool;
+        profileSettings = null;
+        profileControls();
+        saveTask.textContent = translate(pool ? 'Сохранить в черновик' : 'Сохранить');
+        addStep.hidden = fixed || readOnlySteps || pool;
         saveTask.hidden = viewOnly;
         closeTask.textContent = translate(viewOnly ? 'Закрыть' : 'Отмена');
         taskInfo.replaceChildren();
-        if (viewOnly) taskInfo.append(
+        if (viewOnly && !pool) taskInfo.append(
             label('Интервал, с', shownValue(draft.interval)),
             label('Расписание', shownValue(translate(draft.enabled ? 'Включено' : 'Отключено'))),
         );
-        editorTitle.textContent = viewOnly
+        editorTitle.textContent = pool ? taskTitle(draft) : viewOnly
             ? translate('Шаги задачи') + ' · ' + taskTitle(draft)
             : translate(id ? 'Редактировать задачу' : 'Создать задачу');
         editorAlert.textContent = '';
         steps.replaceChildren();
-        renderSteps(draft.steps[0].id);
-        dialog.showModal();
+        if (pool) loadProfile(id);
+        else renderSteps(draft.steps[0].id);
+        if (!dialog.open) dialog.showModal();
         dialog.scrollTop = 0;
-        (viewOnly ? editorTitle : fixed ? editor.elements.interval : editor.elements.name).focus();
+        (viewOnly || pool ? editorTitle : fixed ? editor.elements.interval : editor.elements.name).focus();
     }
 
     function stepLabel(step, index) {
@@ -721,7 +896,7 @@
         const actions = element('div', '', 'scheduler-actions');
         const run = button('Запустить', () => request({action: 'run', id}));
         const profilePool = snapshot.tasks[id].profile_pool;
-        const edit = button(profilePool ? 'Шаги задачи' : 'Редактировать', () => showEditor(id));
+        const edit = button('Редактировать', () => showEditor(id));
         const remove = button('Удалить', () => {
             if (window.confirm(translate('Удалить задачу?')))
                 request({action: 'delete', id, revision: snapshot.tasks[id].revision});
@@ -783,6 +958,7 @@
         });
         if (!children.length) children.push(element('p', translate('В расписании пока нет заданий.'), 'hint'));
         syncChildren(list, children);
+        if (dialog.open && draft?.profile_pool) profileControls();
         if (list.contains(focused) && document.activeElement !== focused) focused.focus({preventScroll: true});
     }
 
@@ -790,7 +966,8 @@
         if (saving) return;
         stateVersion++;
         saving = true;
-        const message = payload.action === 'save' ? editorAlert : alert;
+        const message = payload.action === 'save' || dialog.open ? editorAlert : alert;
+        if (dialog.open && draft?.profile_pool) profileControls();
         message.textContent = '';
         try {
             const response = await fetch(endpoint, {method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -804,15 +981,27 @@
             message.textContent = error.message || translate('Не удалось сохранить задачу.');
         } finally {
             saving = false;
+            if (dialog.open && draft?.profile_pool) profileControls();
         }
     }
 
     addTask.addEventListener('click', () => showEditor(null));
+    editProfile.addEventListener('click', () => {
+        const url = new URL(location.href);
+        url.searchParams.delete('view_task');
+        url.searchParams.set('edit', taskId);
+        history.replaceState(history.state, '', url);
+        showEditor(taskId);
+    });
+    runProfile.addEventListener('click', () => request({action: 'run', id: taskId}));
+    resetProfile.addEventListener('click', () => stageProfile(true));
     function dismissEditor() {
         if (!saving) dialog.close();
     }
     closeTask.addEventListener('click', dismissEditor);
     dialog.addEventListener('close', () => {
+        profileLoad?.abort();
+        profileLoad = profileSettings = null;
         closePicker();
         const url = new URL(location.href);
         const editorKeys = ['edit', 'create_scenario', 'create_balancer', 'check_profile', 'view_task'];
@@ -850,7 +1039,7 @@
         }
     });
     addStep.addEventListener('click', () => {
-        if (readOnlySteps) return;
+        if (readOnlySteps || draft.profile_pool) return;
         let index = 1;
         while (draft.steps.some(item => item.id === `s${index}`)) index++;
         const step = {...emptyStep('check'), id: `s${index}`};
@@ -861,12 +1050,14 @@
         steps.lastElementChild.querySelector('summary').focus();
     });
     steps.addEventListener('invalid', event => {
-        const card = event.target.closest('.scheduler-step');
-        if (card) card.open = true;
+        for (let card = event.target.closest('details'); card && steps.contains(card); card = card.parentElement.closest('details')) {
+            card.open = true;
+        }
     }, true);
     editor.addEventListener('submit', event => {
         event.preventDefault();
         if (viewOnly) return;
+        if (draft.profile_pool) return stageProfile(false);
         draft.name = editor.elements.name.value;
         draft.interval = editor.elements.interval.valueAsNumber;
         draft.enabled = editor.elements.enabled.checked;
@@ -880,9 +1071,9 @@
     const balancer = params.get('create_balancer');
     const profile = params.get('check_profile');
     if (viewTask) {
-        if (Object.hasOwn(snapshot.tasks, viewTask)) showEditor(viewTask, {requestedView: true});
+        if (Object.hasOwn(snapshot.tasks, viewTask) || viewTask.startsWith('pool-profile-')) showEditor(viewTask, {requestedView: true});
         else alert.textContent = translate('Задача не найдена.');
-    } else if (edit && Object.hasOwn(snapshot.tasks, edit)) {
+    } else if (edit && (Object.hasOwn(snapshot.tasks, edit) || edit.startsWith('pool-profile-'))) {
         showEditor(edit);
     } else if (scenario) {
         if (scenarioLabels.has(scenario)) showEditor(null, {scenario});

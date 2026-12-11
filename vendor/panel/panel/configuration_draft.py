@@ -17,7 +17,8 @@ FILES = {'routing-settings.json', 'dns-settings.json', 'service-routes.json',
 ACTION_NAMES = {'routing_save', 'dns_save', 'scenario_save', 'scenario_create', 'scenario_clone', 'scenario_delete',
                 'scenario_dns_save', 'scenario_dns_reset', 'scenario_json_save',
                 'scenario_failover_save', 'scenario_failover_json_save', 'scenario_failover_delete',
-                'subscription_scenario_save', 'subscription_scenario_json_save', 'balancer_strategy',
+                'subscription_scenario_save', 'subscription_scenario_json_save',
+                'balancer_strategy', 'profile_pool_settings',
                 'domain_dns', 'filter_save', 'clear_auto_domains',
                 'add', 'enable', 'disable', 'delete', 'route_apply', 'client_apply'}
 NEW_SCENARIO_SCOPES = {'service_save': 'owner_scenario', 'scenario_geodata_add': 'scenario', 'scenario_dns_save': 'scenario'}
@@ -201,7 +202,7 @@ def status():
         changes = manifest.get('scenario_changes', {})
         if changes.get('provider'):
             sections.append('provider-scenarios')
-        if changes.get('balancers'):
+        if changes.get('balancers') or changes.get('profile_pools'):
             sections.append('balancers')
         return {'pending': bool(sections), 'revision': manifest['revision'], 'sections': sections}
 
@@ -544,7 +545,8 @@ def apply(report=lambda _: None, after_commit=None, job_id=None, revision=None, 
         changes = manifest.get('scenario_changes', {})
         entries = changes.get('provider', {})
         balancer_entries = changes.get('balancers', {})
-        if entries or balancer_entries:
+        pool_entries = changes.get('profile_pools', {})
+        if entries or balancer_entries or pool_entries:
             import proxy_manager
             from vpn_clients import LOCK as clients_lock
             from vpn_profile_runtime import validate_scenario_models
@@ -553,22 +555,27 @@ def apply(report=lambda _: None, after_commit=None, job_id=None, revision=None, 
             stack.enter_context(clients_lock)
             candidate = proxy_manager.read()
             scenario_nodes = prepare_draft_apply(candidate, entries)
-            strategy_nodes = []
+            connection_nodes = []
             if balancer_entries:
                 from vpn_balancers import apply_strategies
 
-                strategy_nodes = apply_strategies(candidate, balancer_entries)
+                connection_nodes.extend(apply_strategies(candidate, balancer_entries))
+            if pool_entries:
+                from vpn_balancers import apply_profile_settings
+
+                connection_nodes.extend(apply_profile_settings(candidate, pool_entries))
             if scenario_nodes:
                 validate_scenario_models(scenario_nodes)
-            if strategy_nodes:
+            if connection_nodes:
                 from vpn_profile_runtime import validate_connection_models
 
                 # Only a scenario edit requires its GeoDAT files. Do not validate a profile twice.
                 checked = {node['proxy']['name'] for node in scenario_nodes}
-                remaining = [node for node in strategy_nodes if node['proxy']['name'] not in checked]
+                remaining = {node['proxy']['name']: node for node in connection_nodes
+                             if node['proxy']['name'] not in checked}
                 if remaining:
-                    validate_connection_models(remaining)
-            if scenario_nodes or balancer_entries:
+                    validate_connection_models(list(remaining.values()))
+            if scenario_nodes or balancer_entries or connection_nodes:
                 provider_db = candidate
         if job_id is not None:
             manifest['applying_job'] = job_id

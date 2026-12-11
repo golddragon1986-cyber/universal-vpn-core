@@ -26,6 +26,7 @@ LABELS = {
  "subscription_automation":"Настройки автобалансировки подписки",
  "balancer_change":"Настройки балансировщиков",
  "balancer_strategy":"Настройки балансировщиков",
+ "profile_pool_settings":"Настройки отбора серверов",
  "vpn_client":"Выбор VPN-клиента",
  "vpn_edit":"Редактирование VPN-соединения",
  "route_apply":"Применение набора маршрутов", "route_metric":"Метрика маршрута", "route_toggle":"Включение/отключение маршрута", "route_target":"Изменение маршрута сети", "route_add":"Добавление маршрута RouterOS", "route_delete":"Удаление маршрута RouterOS",

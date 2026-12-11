@@ -1,0 +1,170 @@
+from copy import deepcopy
+from io import BytesIO
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+from urllib.parse import urlencode
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'vendor/panel/panel'))
+
+import configuration_draft as draft
+import manage_ru_blocked as panel
+import proxy_manager
+import vpn_provider_scenario
+
+
+class ProfilePoolDraftTests(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / 'rules').mkdir()
+        self.enterContext(patch.object(draft, 'ROOT', root))
+        self.enterContext(patch('durable_io.write', side_effect=Path.write_bytes))
+        self.enterContext(patch('route_batch.snapshot', return_value=[]))
+        self.routes = self.enterContext(patch('route_batch.apply'))
+        self.put = self.enterContext(patch.object(proxy_manager, 'put'))
+        self.queue = self.enterContext(patch.object(panel, 'QUEUE'))
+        model = {
+            'policy': {
+                'balancer_tag': 'group', 'candidate_tags': ['a', 'b'], 'observe_tags': ['a', 'b'],
+                'expected': 1, 'fallback_tag': 'a',
+                'probe': {'url': 'https://probe.test/secret?token=hidden', 'interval_seconds': 60,
+                          'sampling': 3, 'timeout_seconds': 5, 'mode': 'burst'},
+            },
+            'proxies': {tag: {'type': 'vless', 'name': 'PROFILE-OUT-' + tag} for tag in ('a', 'b')},
+            'rules': ['MATCH,PROFILE-POOL'], 'default_target': 'PROFILE-POOL',
+        }
+        self.db = {
+            'subscriptions': {'sub': {'name': 'Test', 'provider_profiles': [{'route': 'example'}]}},
+            'nodes': [{'subscription': 'sub', 'source_label': 'Example', 'provider_profile_key': 'key',
+                       'proxy': {'name': 'example', 'port': 18601}, 'provider_profile': model}],
+        }
+        self.enterContext(patch.object(proxy_manager, 'read', side_effect=lambda: deepcopy(self.db)))
+
+    def request(self, path='/api/scheduler/profile?id=pool-example', data=None, status=200):
+        handler = object.__new__(panel.Handler)
+        handler.path, handler.headers, handler.send_json = path, {}, Mock()
+        if data is None:
+            handler.do_GET()
+        else:
+            body = urlencode(data).encode()
+            handler.rfile = BytesIO(body)
+            handler.headers['Content-Length'] = str(len(body))
+            handler.do_POST()
+            self.queue.submit.assert_not_called()
+        handler.send_json.assert_called_once()
+        response, *codes = handler.send_json.call_args.args
+        self.assertEqual(codes or [200], [status], response)
+        return response
+
+    def edit(self, settings, *, reset=False):
+        form = {key: settings[key] for key in ('id', 'group', 'baseline')}
+        form['action'] = 'profile_pool_settings'
+        if reset:
+            form['reset'] = '1'
+        else:
+            form['payload'] = json.dumps({**settings['values'], 'expected': 2, 'interval': 45})
+        return self.request('/api/actions/queue', form)
+
+    def test_api_preview_is_draft_only_and_reset_clears_the_override(self):
+        settings = self.request()
+        self.assertTrue(settings['ok'])
+        self.assertNotIn('secret', str(settings))
+        self.assertEqual(settings['host'], 'probe.test')
+        response = self.edit(settings)
+        self.assertEqual(response['sections'], ['balancers'])
+        self.assertNotIn('job_id', response)
+        staged = self.request()
+        self.assertTrue(staged['pending'])
+        self.assertEqual(staged['values']['expected'], 2)
+        self.assertEqual(staged['defaults']['expected'], 1)
+        self.assertFalse(self.edit(staged, reset=True)['pending'])
+        self.assertEqual(self.request()['values'], settings['values'])
+        self.put.assert_not_called()
+        self.routes.assert_not_called()
+
+    def test_unknown_profile_returns_a_json_error(self):
+        result = self.request('/api/scheduler/profile?id=pool-missing', status=400)
+        self.assertFalse(result['ok'])
+        self.assertTrue(result['message'])
+
+    def test_pool_only_applies_and_restores_the_original_subscription_policy(self):
+        def finish(data, report, committed, job_id, **kwargs):
+            self.db = self.put.call_args.args[1]
+            committed(lambda: None)
+
+        self.routes.side_effect = finish
+        initial = self.request()
+        with patch('vpn_profile_runtime._validate_profile_model') as validate:
+            self.edit(initial)
+            draft.apply()
+            policy = validate.call_args.args[0]['policy']
+            self.assertEqual((policy['expected'], policy['probe']['interval_seconds']), (2, 45))
+            applied = self.request()
+            self.assertTrue(applied['custom'])
+            self.assertFalse(applied['pending'])
+            self.assertTrue(self.edit(applied, reset=True)['pending'])
+            draft.apply()
+            self.assertEqual(validate.call_count, 2)
+            self.assertNotIn('provider_pool_settings', self.db['nodes'][0])
+            self.assertEqual(self.request()['values'], initial['values'])
+
+    def test_policy_and_strategy_use_a_single_connection_validation(self):
+        self.edit(self.request())
+        draft.stage('action=balancer_strategy&balancer=example&strategy=fallback', panel.execute_queued_action)
+        self.assertEqual(draft.status()['sections'], ['balancers'])
+        with patch('vpn_profile_runtime.validate_connection_models') as transport, \
+                patch('vpn_profile_runtime.validate_scenario_models') as scenario:
+            draft.apply()
+            scenario.assert_not_called()
+            transport.assert_called_once()
+            node, = transport.call_args.args[0]
+            self.assertEqual(node['provider_balance_strategy'], 'fallback')
+            self.assertEqual(node['provider_pool_settings']['values'], {'interval': 45, 'expected': 2})
+            self.assertEqual(node['provider_profile'], self.db['nodes'][0]['provider_profile'])
+        self.put.assert_called_once()
+        self.assertEqual(self.put.call_args.args[1]['nodes'], [node])
+        self.routes.assert_called_once()
+
+    def test_policy_with_a_scenario_uses_the_final_profile_once(self):
+        self.edit(self.request())
+        state = vpn_provider_scenario.editor_state(self.db['nodes'][0])
+        draft.stage(urlencode({'action': 'subscription_scenario_save', 'channel': 'example',
+                               'payload': json.dumps({**state, 'name': 'Custom'})}), panel.execute_queued_action)
+        with patch('vpn_profile_runtime.validate_connection_models') as transport, \
+                patch('vpn_profile_runtime.validate_scenario_models') as scenario:
+            draft.apply()
+            transport.assert_not_called()
+            scenario.assert_called_once()
+            node, = scenario.call_args.args[0]
+            self.assertEqual(node['provider_scenario']['name'], 'Custom')
+            self.assertEqual(node['provider_pool_settings']['values']['expected'], 2)
+        self.put.assert_called_once()
+
+    def test_updated_subscription_keeps_the_draft_and_does_not_write(self):
+        self.edit(self.request())
+        self.db['nodes'][0]['provider_profile']['policy']['balancer_tag'] = 'different-group'
+        with self.assertRaises(ValueError):
+            draft.apply()
+        self.routes.assert_not_called()
+        self.put.assert_not_called()
+        self.assertEqual(draft.status()['sections'], ['balancers'])
+        fresh = self.request()
+        self.assertTrue(fresh['conflict'])
+        self.assertEqual(fresh['group'], 'different-group')
+        self.assertEqual(fresh['values']['interval'], 60)
+        self.edit(fresh)
+        self.assertFalse(self.request()['conflict'])
+        self.assertEqual(self.request()['values']['interval'], 45)
+
+    def test_an_old_editor_cannot_replace_a_newer_draft(self):
+        first = self.request()
+        self.edit(first)
+        response = self.request('/api/actions/queue', {
+            'action': 'profile_pool_settings', 'id': first['id'], 'group': first['group'],
+            'baseline': first['baseline'], 'reset': '1',
+        }, status=400)
+        self.assertFalse(response['ok'])
+        self.assertEqual(self.request()['values']['interval'], 45)

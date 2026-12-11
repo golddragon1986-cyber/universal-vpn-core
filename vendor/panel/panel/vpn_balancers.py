@@ -5,9 +5,10 @@ import html
 import json
 import re
 import uuid
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import balancer_conditions
+import profile_pool_settings as pool_settings
 import proxy_manager as manager
 from ui_i18n import text as _ui
 
@@ -135,6 +136,97 @@ def apply_strategies(db, entries):
             target[field] = strategy
         if default == "provider":
             changed.append(target)
+    return changed
+
+
+_POOL_CHANGED = "Группа серверов изменилась. Обновите страницу."
+
+
+def _profile_group(db, task_id):
+    for key, node, profile in _profile_rows(db):
+        if task_id == "pool-" + key:
+            return key, node, profile
+    raise ValueError("Балансировщик не найден.")
+
+
+def _pool_revision(node, pending=None):
+    # Replacing a server under the same tag also invalidates an open editor.
+    # Traffic, scenario edits and an independent mode change do not.
+    model = node["provider_profile"]
+    fields = [node["subscription"], node["provider_profile_key"], model["policy"], model["proxies"],
+              node.get("provider_pool_settings"), pending]
+    return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
+
+
+def _pending_settings(node, entry):
+    if not entry:
+        return node.get("provider_pool_settings")
+    model = node["provider_profile"]
+    if entry["baseline"] != _pool_revision(node) or entry["group"] != model["policy"]["balancer_tag"]:
+        raise ValueError(_POOL_CHANGED)
+    if entry["values"] is None:
+        return None
+    return pool_settings.make_settings(model, entry["group"], entry["values"])
+
+
+def profile_settings(task_id):
+    """Expose the current named group and editable policy, never the provider URL or credentials."""
+    from scenario_side_draft import get
+
+    key, node, profile = _profile_group(manager.read(), task_id)
+    model = node["provider_profile"]
+    policy = model["policy"]
+    group = policy["balancer_tag"]
+    pending = get("profile_pools", key)
+    # Never replay an old draft against new endpoints. Let the user reopen
+    # this group and replace the conflicting entry without losing other edits.
+    conflict = bool(pending and pending["baseline"] != _pool_revision(node))
+    settings = _pending_settings(node, None if conflict else pending)
+    effective = pool_settings.effective(model, settings)
+    name, _ = manager.connection_label(key, node, subscription=True, profile=profile)
+    return {
+        "ok": True, "id": task_id, "name": name, "group": group,
+        "members": pool_settings.members(model, group),
+        "host": urlsplit(policy.get("probe", {}).get("url", "")).hostname or "",
+        "baseline": _pool_revision(node, pending), "pending": bool(pending), "conflict": conflict,
+        "custom": effective is not policy, "values": pool_settings.values(effective),
+        "defaults": pool_settings.values(policy),
+    }
+
+
+def stage_profile_settings(data):
+    from scenario_side_draft import get, put
+
+    key, node, _ = _profile_group(manager.read(), data.get("id", [""])[0])
+    model = node["provider_profile"]
+    group = data.get("group", [""])[0]
+    pending = get("profile_pools", key)
+    if group != model["policy"]["balancer_tag"] or data.get("baseline", [""])[0] != _pool_revision(node, pending):
+        raise ValueError(_POOL_CHANGED)
+    values = None
+    if data.get("reset", [""])[0] != "1":
+        try:
+            values = json.loads(data.get("payload", [""])[0])
+        except (ValueError, RecursionError):
+            raise ValueError("Проверьте параметры отбора серверов.") from None
+        if not isinstance(values, dict):
+            raise ValueError("Проверьте параметры отбора серверов.")
+    entry = {"group": group, "baseline": _pool_revision(node), "values": values}
+    settings = _pending_settings(node, entry)
+    put("profile_pools", key, None if settings == node.get("provider_pool_settings") else entry)
+    return "Настройки отбора серверов сохранены в черновике."
+
+
+def apply_profile_settings(db, entries):
+    changed = []
+    for key, entry in entries.items():
+        _, node, _ = _profile_group(db, "pool-" + key)
+        settings = _pending_settings(node, entry)
+        if settings is None:
+            node.pop("provider_pool_settings", None)
+        else:
+            node["provider_pool_settings"] = settings
+        changed.append(node)
     return changed
 
 
@@ -433,14 +525,17 @@ def render(*, db=None, show_tasks=True):
         name, flag = manager.connection_label(key, node, subscription=True, profile=profile)
         label = " ".join(filter(None, (flag, name)))
         model = node["provider_profile"]
-        policy = model["policy"]
-        tags = policy["candidate_tags"]
+        # Membership represents the applied pool even if a pending edit has become stale.
+        policy = pool_settings.effective(model, node.get("provider_pool_settings"))
+        tags = pool_settings.members(model, policy["balancer_tag"])
         saved = node.get("provider_balance_strategy", "provider")
         current, strategy = mode(key, saved, choices)
         selected = selected_pool_tags(key)
         description = source + " · " + strategy
         if saved == "provider":
             description += f' · {_ui("Цель отбора")} {policy.get("expected") or 1} / {len(tags)}'
+            if get("profile_pools", key):
+                description += " (" + _ui("Черновик") + ")"
         detail = f'<ol data-pool="{escape(key)}">'
         fallback = policy.get("fallback_tag") if saved == "provider" else None
         for tag in dict.fromkeys([*tags, *([fallback] if fallback in model["proxies"] else [])]):
@@ -460,6 +555,7 @@ def render(*, db=None, show_tasks=True):
                 detail += task_link("Задача отбора серверов", view_task="pool-" + key)
             else:
                 detail += f'<small class="hint">{_ui("Задача отбора запускается вместе с профилем.")}</small>'
+            detail += task_link("Настроить отбор", edit="pool-" + key)
         else:
             detail += task_link("Создать задачу проверки", check_profile=key)
         imported.append(table_row(key, label, len(tags), description, detail))

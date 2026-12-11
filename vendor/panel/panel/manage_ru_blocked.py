@@ -808,6 +808,10 @@ def execute_queued_action(payload):
         from vpn_balancers import stage_strategy
 
         return stage_strategy(data)
+    if staging() and action == "profile_pool_settings":
+        from vpn_balancers import stage_profile_settings
+
+        return stage_profile_settings(data)
     if staging() and action in {"scenario_failover_json_save", "scenario_failover_delete",
                                 "subscription_scenario_json_save", "subscription_scenario_save", "scenario_json_save"}:
         if action.startswith("subscription_"):
@@ -1020,6 +1024,20 @@ class Handler(BaseHTTPRequestHandler):
             total = context.run(container_route_count, selected=selected, query=query)
             key = context.run(container_total_key, selected, query)
             self.send_json({"total": total, "cached": cached_container_total(key) is not None})
+            return
+        if path == "/api/scheduler/profile":
+            from vpn_balancers import profile_settings
+
+            task_id = parse_qs(urlsplit(self.path).query).get("id", [""])[0]
+            try:
+                with preview():
+                    settings = profile_settings(task_id)
+            except ValueError as error:
+                self.send_json({"ok": False, "message": str(error)}, 400)
+            except OSError:
+                self.send_json({"ok": False, "message": "Не удалось прочитать расписание."}, 503)
+            else:
+                self.send_json(settings)
             return
         if path == "/api/scheduler":
             try:
@@ -1711,7 +1729,8 @@ class Handler(BaseHTTPRequestHandler):
                     if path=="/api/actions/queue":self.send_json(result)
                     else:
                         message = result["message"] if action in {"scenario_delete", "scenario_failover_delete"} or result["message"] == SCENARIO_SAVED else "Изменения сохранены в черновик"
-                        tab = ("balancers" if action == "balancer_strategy" else
+                        tab = ("scheduler" if action == "profile_pool_settings" else
+                               "balancers" if action == "balancer_strategy" else
                                "services" if action.startswith("service_") else
                                "routes" if action.startswith("route_") else
                                "scenarios" if action.startswith("scenario_") else "domains")

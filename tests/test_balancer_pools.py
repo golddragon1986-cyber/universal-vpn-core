@@ -34,6 +34,71 @@ def sample():
 
 
 class PoolTests(unittest.TestCase):
+    def test_import_resolves_only_the_named_group_and_refreshes_its_members(self):
+        from test_vpn_profile_config import profile, vless
+        from vpn_profile_config import compile_profile
+        from profile_pool_settings import make_settings
+
+        db = sample()
+        node = db["nodes"][0]
+        source = profile()
+        # The first definition belongs to a different inbound. Only 'auto' is routed here.
+        source["routing"]["balancers"].insert(0, {
+            "tag": "elsewhere", "selector": ["vpn-"], "strategy": {"type": "leastLoad"}})
+        source["routing"]["rules"].insert(0, {"inboundTag": ["other"], "balancerTag": "elsewhere"})
+        node["provider_profile"] = compile_profile(source)
+        node["provider_pool_settings"] = make_settings(node["provider_profile"], "auto", {
+            "address": "https://check.example/path", "interval": 35, "mode": "simple",
+            "expected": 1, "baselines": [], "fallback": "", "timeout_ms": 1250,
+        })
+        with patch.object(lb.manager, "read", return_value=db):
+            before = lb.profile_settings("pool-profile-auto")
+            self.assertEqual(before["group"], "auto")
+            self.assertEqual(before["members"], ["vpn-auto-1", "vpn-auto-2"])
+            source["outbounds"][1] = vless("vpn-auto-3", "next.example", 8443)
+            node["provider_profile"] = compile_profile(source)
+            after = lb.profile_settings("pool-profile-auto")
+            self.assertNotEqual(before["baseline"], after["baseline"])
+            self.assertEqual(after["members"], ["vpn-auto-3", "vpn-auto-2"])
+            self.assertEqual(after["values"]["interval"], 35)
+        model = runtime.connection_model(node)
+        self.assertEqual(runtime.profile_model(node)["policy"], model["policy"])
+        self.assertEqual(runtime._pool(model, ())["proxies"][0]["type"], "reject")
+        self.assertEqual(node["provider_profile"]["fallback_target"], "DIRECT")
+        instance = runtime._Instance(Path("."), "profile-auto", model, 18610, Mock(poll=Mock(return_value=None)))
+
+        def cycle(key, task, execute, next_delay, alive):
+            probe = task["steps"][0]["inputs"]
+            self.assertEqual(probe["group"], "auto")
+            self.assertNotIn("members", probe)
+            self.assertEqual(task["profile_tags"], after["members"])
+            self.assertEqual(task["interval"], 35)
+            trace = scheduler.run(scheduler.validate(task, profile_pool=True), execute)
+            self.assertEqual(trace[1]["output"]["selected"], ["vpn-auto-2"])
+
+        with patch.object(scheduler.SCHEDULER, "run_profile", side_effect=cycle), \
+                patch.object(runtime, "_delay", side_effect=lambda _, name, *args: 40 if name == "PROFILE-OUT-2" else 10) as delay, \
+                patch.object(runtime, "_write"), patch.object(runtime, "_request"):
+            runtime._observe(instance)
+        self.assertCountEqual([c.args[1:] for c in delay.call_args_list], [
+            ("PROFILE-OUT-2", "https://check.example/path", 1.25),
+            ("PROFILE-OUT-3", "https://check.example/path", 1.25),
+        ])
+
+    def test_named_groups_with_identical_tags_are_scoped_to_the_profile(self):
+        db = sample()
+        other = deepcopy(db["nodes"][0])
+        other["proxy"]["name"] = "profile-second"
+        other["provider_profile_key"] = "second"
+        other["provider_profile"]["policy"]["candidate_tags"] = ["proxy-4", "proxy-5"]
+        db["nodes"].append(other)
+        db["subscriptions"]["sub"]["provider_profiles"].append({"route": "profile-second"})
+        with patch.object(lb.manager, "read", return_value=db):
+            self.assertEqual(len(lb.profile_settings("pool-profile-auto")["members"]), 6)
+            self.assertEqual(lb.profile_settings("pool-profile-second")["members"], ["proxy-4", "proxy-5"])
+            self.assertNotIn("do-not-export", str(lb.profile_settings("pool-profile-auto")))
+            self.assertNotIn("redacted", str(lb.profile_settings("pool-profile-auto")))
+
     def test_selection_rechecks_excluded_nodes_and_recovers_without_restarting(self):
         instance = runtime._Instance(Path("."), "profile-auto", sample()["nodes"][0]["provider_profile"],
                                      18610, Mock(poll=Mock(return_value=None)))

@@ -323,8 +323,16 @@ def profile_proxy(name, nodes):
 
 def _with_balance_strategy(node, model):
     strategy = node.get("provider_balance_strategy", "provider")
-    if not model or strategy == "provider":
+    if not model or (strategy == "provider" and not node.get("provider_pool_settings")):
         return model
+    if strategy == "provider":
+        from profile_pool_settings import effective
+
+        policy = effective(model, node.get("provider_pool_settings"))
+        if policy is model["policy"]:
+            return model
+        fallback = "REJECT" if policy.get("reject_fallback") else model.get("fallback_target", "REJECT")
+        return {**model, "policy": policy, "fallback_target": fallback}
     policy = model["policy"]
     # A subscription update may replace a pool with a single endpoint.
     if not policy.get("balancer_tag") or len(policy["candidate_tags"]) < 2:
@@ -874,7 +882,7 @@ def _selection_task(label, policy, tags, capacity):
         "name": label, "profile_tags": tags, "enabled": True, "interval": max(1, round(probe["interval_seconds"])),
         "steps": [
             {"id": "probe", "template": "profile_probe", "next": "rank", "inputs": {
-                "members": ", ".join(tags), "host": urlsplit(probe["url"]).hostname or "—",
+                "group": policy.get("balancer_tag") or "—", "host": urlsplit(probe["url"]).hostname or "—",
                 "timeout_ms": str(min(60_000, max(1, round(probe["timeout_seconds"] * 1000)))),
                 "sampling": str(capacity), "mode": probe["mode"],
             }},
@@ -894,8 +902,13 @@ def _observe(instance):
     instance.selected_tags = _fallback_tags(model)
     policy = model["policy"]
     probe = policy["probe"]
-    entries = [(tag, model["proxies"][tag]["name"]) for tag in policy["observe_tags"]
-               if tag in model["proxies"] and tag in policy["candidate_tags"]]
+    from profile_pool_settings import members
+
+    group = policy.get("balancer_tag")
+    candidates = members(model, group) if group else policy["candidate_tags"]
+    observed = set(policy["observe_tags"])
+    entries = [(tag, model["proxies"][tag]["name"]) for tag in candidates
+               if tag in observed and tag in model["proxies"]]
     if not entries:
         return
     interval = probe["interval_seconds"]

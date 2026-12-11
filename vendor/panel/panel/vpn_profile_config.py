@@ -231,8 +231,14 @@ def compile_profile(profile):
         if balancers and not any(item.get("strategy", {}).get("type", "").lower() == "leastload"
                                  for item in balancers):
             return None
-        policy = parse_policy(profile) if balancers else None
         inbound = _local_inbound(profile)
+        # A subscription can define extra groups for other inbounds. Resolve
+        # this profile's group by its routing reference, never by list order.
+        groups = {rule["balancerTag"] for rule in routing.get("rules", ())
+                  if rule.get("balancerTag") and not rule.get("outboundTag")
+                  and (not rule.get("inboundTag") or inbound.get("tag") in rule["inboundTag"])}
+        group = next(iter(groups)) if len(groups) == 1 else None
+        policy = parse_policy(profile, balancer_tag=group) if balancers else None
         proxies, targets = {}, {}
         first_target = None
         for index, outbound in enumerate(profile["outbounds"], 1):

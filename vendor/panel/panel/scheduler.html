@@ -87,6 +87,44 @@
         #scheduler-editor footer { justify-content: flex-start; }
         #scheduler-error, #scheduler-editor-error { color: var(--ui-danger); }
         #scheduler-editor-error:empty { display: none; }
+        #scheduler-dialog.scheduler-profile { width: min(924px, calc(100vw - 24px)); }
+        .scheduler-profile #scheduler-editor-title:focus { outline: none; }
+        .scheduler-profile .scheduler-step > summary { font-size: 16px; }
+        .scheduler-profile-grid {
+            display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-top: 12px;
+        }
+        .scheduler-profile-field {
+            display: grid; grid-template-rows: 1fr auto; align-items: end;
+            min-width: 0; gap: 5px; font-size: 14px; line-height: 1.35; overflow-wrap: anywhere;
+        }
+        .scheduler-profile-wide { grid-column: 1 / -1; }
+        .scheduler-profile-half { grid-column: span 2; }
+        #scheduler-editor .scheduler-profile-grid :is(input, select, .scheduler-shown-value) {
+            width: 100%; min-width: 0; min-height: 40px; margin: 0; box-sizing: border-box;
+            font-size: 15px; font-weight: 400; line-height: 20px;
+        }
+        .scheduler-profile .scheduler-shown-value { padding: 9px 12px; }
+        .scheduler-profile-sublist {
+            grid-column: 1 / -1; min-width: 0; padding: 9px 12px; border-radius: 8px;
+            border: 1px solid var(--ui-border); overflow-wrap: anywhere;
+        }
+        .scheduler-profile-sublist > div {
+            max-height: 240px; overflow: auto; margin-top: 8px; padding: 2px 4px; display: grid; gap: 6px;
+        }
+        .scheduler-profile-cost {
+            display: grid; align-items: center; grid-template-columns: minmax(0, 1fr) minmax(90px, 22%);
+            gap: 8px; min-width: 0;
+        }
+        .scheduler-profile #scheduler-profile-status { margin: 6px 0 0; }
+        #scheduler-editor-error { overflow-wrap: anywhere; }
+        #scheduler-dialog.scheduler-profile footer { justify-content: flex-end; }
+        #scheduler-profile-reset { margin-inline-end: auto; }
+        @media (max-width: 760px) {
+            .scheduler-profile-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 8px; }
+            #scheduler-dialog.scheduler-profile { padding: 12px; }
+            .scheduler-profile .scheduler-step { padding: 10px; }
+            #scheduler-profile-reset { width: 100%; }
+        }
     </style>
 </head>
 <body>
@@ -106,9 +144,13 @@
                     <label><input name="enabled" type="checkbox"> Включить расписание</label>
                 </div>
                 <div class="scheduler-fields" id="scheduler-task-info" hidden></div>
-                <p class="hint">Выполнение начинается с первого шага. Подходит первое совпавшее условие. Если ни одно не подошло, выполняется переход «Иначе».</p>
+                <p class="hint" id="scheduler-help">Выполнение начинается с первого шага. Подходит первое совпавшее условие. Если ни одно не подошло, выполняется переход «Иначе».</p>
+                <p class="hint" id="scheduler-profile-status" role="status" hidden></p>
                 <div id="scheduler-steps"></div>
                 <footer>
+                    <button class="action-button" id="scheduler-profile-reset" type="button" hidden>Вернуть настройки провайдера</button>
+                    <button class="action-button" id="scheduler-profile-run" type="button" hidden>Запустить</button>
+                    <button class="action-button" id="scheduler-profile-edit" type="button" hidden>Редактировать</button>
                     <button class="action-button" id="scheduler-add-step" type="button">Добавить шаг</button>
                     <button class="action-button" id="scheduler-save" type="submit">Сохранить</button>
                     <button class="action-button" id="scheduler-cancel" type="button">Отмена</button>
