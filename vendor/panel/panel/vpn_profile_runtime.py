@@ -1231,7 +1231,7 @@ def _manual_slot(temporary):
 
 @contextmanager
 def manual_check(names):
-    """Keep selected profiles alive for the duration of a manual check."""
+    """Keep profiles alive and report whether this check needs a temporary core."""
     from profile_requirements import required_profiles
     from proxy_manager import read
     from vpn_clients import LOCK as clients_lock
@@ -1242,11 +1242,11 @@ def manual_check(names):
         profiles = names.intersection(node["proxy"]["name"] for node in db["nodes"] if node.get("provider_profile"))
         temporary = profiles - required_profiles(db) if profiles else set()
     if not profiles:
-        yield
+        yield False
         return
 
     with _manual_slot(temporary), _pin_profiles(profiles):
-        yield
+        yield bool(temporary)
 
 
 @contextmanager

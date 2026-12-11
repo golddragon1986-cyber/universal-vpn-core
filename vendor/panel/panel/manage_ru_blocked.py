@@ -18,6 +18,7 @@ import shutil
 import time
 import threading
 from urllib.parse import parse_qs, urlencode, quote, urlsplit
+from urllib.error import HTTPError
 from urllib.request import urlopen
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from panel_events import VpnProbe, send_stream
@@ -427,7 +428,20 @@ def check_proxy_delay(name, *, url=DELAY_TEST_URL, timeout_ms=5000, expected=Non
 def check_manual_proxy_delay(name):
     from vpn_profile_runtime import manual_check
 
-    with manual_check((name,)):
+    with manual_check((name,)) as temporary:
+        # A cold profile can answer the local SOCKS greeting while Mihomo's
+        # provider check still returns 503. Retry only fast startup failures
+        # while the same core is pinned, never a full network timeout.
+        if temporary:
+            deadline = time.monotonic() + 1.5
+            for pause in (0.1, 0.2, 0.4):
+                try:
+                    return check_proxy_delay(name)
+                except HTTPError as error:
+                    error.close()
+                    if error.code != 503 or time.monotonic() + pause > deadline:
+                        raise
+                    time.sleep(pause)
         return check_proxy_delay(name)
 
 

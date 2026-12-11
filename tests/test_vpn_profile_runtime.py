@@ -9,6 +9,7 @@ import tempfile
 from threading import Event
 import unittest
 from unittest.mock import MagicMock, Mock, call, patch
+from urllib.error import HTTPError
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vendor/panel/panel"))
@@ -225,6 +226,36 @@ class VpnProfileLifecycleTests(unittest.TestCase):
         self.assertFalse(runtime._INSTANCES)
         self.assertFalse(runtime._MANUAL_TEMPORARY)
         self.assertEqual([call.args[0] for call in self.stop.call_args_list], [first, last])
+
+    def test_cold_profile_retries_startup_503_with_one_core(self):
+        import manage_ru_blocked as panel
+
+        self.add_profile("cold")
+        errors = [HTTPError("http://localhost", 503, "not ready", {}, None) for _ in range(3)]
+        with patch.object(panel, "check_proxy_delay", side_effect=[*errors, 75]) as check, \
+                patch.object(panel.time, "sleep") as pause:
+            self.assertEqual(panel.check_manual_proxy_delay("cold"), 75)
+        self.assertEqual(check.call_count, 4)
+        self.assertEqual(pause.call_args_list, [call(0.1), call(0.2), call(0.4)])
+        self.launch.assert_called_once()
+        self.stop.assert_called_once()
+        self.assertFalse(runtime._INSTANCES)
+
+    def test_probe_retries_only_temporary_profiles_and_only_quick_503(self):
+        import manage_ru_blocked as panel
+
+        self.add_profile("cold")
+        self.add_profile("active", enabled=True)
+        self.required.return_value = {"active"}
+        for name, status in (("cold", 404), ("active", 503), ("physical", 503)):
+            error = HTTPError("http://localhost", status, "unavailable", {}, None)
+            with self.subTest(name=name), patch.object(panel, "check_proxy_delay", side_effect=error) as check:
+                with self.assertRaises(HTTPError):
+                    panel.check_manual_proxy_delay(name)
+                check.assert_called_once_with(name)
+        with patch.object(panel, "check_proxy_delay", side_effect=TimeoutError) as check, self.assertRaises(TimeoutError):
+            panel.check_manual_proxy_delay("cold")
+        check.assert_called_once_with("cold")
 
     def test_proxy_delay_endpoint_starts_unbound_profile_around_manual_probe(self):
         import manage_ru_blocked
