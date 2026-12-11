@@ -88,6 +88,7 @@ test('scheduler handles provider view, editing, validation, reset and inactive p
         assert.ok((await dialog.locator('.scheduler-profile-sublist summary').first().textContent()).includes(group));
         assert.equal(await dialog.locator('.scheduler-profile-sublist[open]').count(), 0);
         assert.ok((await dialog.innerText()).includes(pool.host));
+        assert.ok((await dialog.innerText()).includes('Allowed failure rate, %'));
         assert.ok(!(await dialog.innerText()).includes(members.at(-1)));
         await checkGrid(dialog, width);
         await dialog.locator('#scheduler-profile-run').click();

@@ -1905,7 +1905,7 @@ window.uiCatalog = {
   "Настройки провайдера": "Provider settings",
   "Локальные настройки": "Local settings",
   "Серверов в группе": "Servers in group",
-  "Допустимая доля ошибок, %": "Allowed failure rate, %",
+  "Допустимая доля ошибок": "Allowed failure rate",
   "Через запятую": "Comma-separated",
   "Поправки по серверам": "Server weights",
   "Без ограничений": "No limit",
