@@ -834,6 +834,7 @@ class _Instance:
     dns_server: object = None
     dns_geosite: tuple | None = None
     selected_tags: tuple[str, ...] = ()
+    initial_pool_ready: threading.Event = field(default_factory=threading.Event)
 
 
 def selected_pool_tags(name):
@@ -978,6 +979,7 @@ def _observe(instance):
                     raise RuntimeError("Не удалось обновить пул маршрутов профиля Mihomo") from None
                 needs_sync = False
                 instance.selected_tags = desired
+                instance.initial_pool_ready.set()
         return {"success": True, "changed": changed, "selected_count": len(desired), "selected": list(desired)}
 
     with ThreadPoolExecutor(max_workers=min(probe.get("parallel", 4), len(entries))) as pool:
@@ -987,6 +989,7 @@ def _observe(instance):
 
 def _stop(instance):
     instance.stopped.set()
+    instance.initial_pool_ready.set()
     if instance.dns_server:
         _DNS_INSTANCES.pop(_group_dns_port(instance.port), None)
         instance.dns_server.shutdown()
@@ -1246,6 +1249,14 @@ def manual_check(names):
         return
 
     with _manual_slot(temporary), _pin_profiles(profiles):
+        # A cold leastLoad profile starts with just its fallback. Give the
+        # scheduler one bounded window to install the selected pool before
+        # measuring it. Never hold the client or runtime locks while waiting.
+        deadline = time.monotonic() + 2
+        for name in temporary:
+            instance = _INSTANCES.get(name)
+            if instance and not instance.model.get("balance_strategy") and instance.model["policy"].get("balancer_tag"):
+                instance.initial_pool_ready.wait(max(0, deadline - time.monotonic()))
         yield bool(temporary)
 
 

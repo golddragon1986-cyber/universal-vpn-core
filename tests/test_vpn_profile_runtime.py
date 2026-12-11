@@ -227,6 +227,24 @@ class VpnProfileLifecycleTests(unittest.TestCase):
         self.assertFalse(runtime._MANUAL_TEMPORARY)
         self.assertEqual([call.args[0] for call in self.stop.call_args_list], [first, last])
 
+    def test_only_a_cold_provider_pool_waits_for_its_first_selection(self):
+        self.add_profile("cold")["provider_profile"]["policy"]["balancer_tag"] = "auto"
+        self.add_profile("active")["provider_profile"]["policy"]["balancer_tag"] = "auto"
+        self.required.return_value = {"active"}
+        wait = Mock()
+
+        def launch(*args, **kwargs):
+            instance = self.launch_profile(*args, **kwargs)
+            instance.initial_pool_ready.wait = wait
+            return instance
+
+        self.launch.side_effect = launch
+        with runtime.manual_check(["active"]):
+            wait.assert_not_called()
+        with runtime.manual_check(["cold"]):
+            wait.assert_called_once()
+            self.assertTrue(0 < wait.call_args.args[0] <= 2)
+
     def test_cold_profile_retries_startup_503_with_one_core(self):
         import manage_ru_blocked as panel
 
@@ -441,12 +459,14 @@ class VpnProfileRuntimeTests(unittest.TestCase):
             instance = runtime._Instance(path, "example-profile", model(), 18601,
                                          Mock(poll=Mock(return_value=None)))
             def updated(home, method, uri):
+                self.assertFalse(instance.initial_pool_ready.is_set())
                 self.assertEqual((home, method, uri),
                                  (path, "PUT", "/providers/proxies/" + runtime.POOL_PROVIDER))
                 instance.stopped.set()
 
             with patch.object(runtime, "_delay", return_value=40), patch.object(runtime, "_request", updated):
                 runtime._observe(instance)
+            self.assertTrue(instance.initial_pool_ready.is_set())
             self.assertIn(b"PROFILE-PICK-", (path / "pool.json").read_bytes())
             expected = runtime._pool(instance.model, ("a", "b"))
             self.assertEqual((path / "pool.json").read_bytes(), runtime._bytes(expected))
