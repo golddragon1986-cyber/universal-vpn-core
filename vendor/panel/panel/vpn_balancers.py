@@ -490,7 +490,7 @@ def change(data):
 
 def render(*, db=None, show_tasks=True):
     from scenario_side_draft import get
-    from scheduler import SCHEDULER
+    from scheduler import SCHEDULER, render_profile_editor
     from vpn_profile_runtime import selected_pool_tags
 
     with SCHEDULER.lock:
@@ -547,8 +547,12 @@ def render(*, db=None, show_tasks=True):
         query = urlencode({"tab": "scheduler", **params})
         return f'<a class="balancer-task" href="/?{escape(query)}">{_ui(label)}</a>'
 
-    def table_row(key, label, count, description, detail, *, removable=False):
+    def table_row(key, label, count, description, detail, *, removable=False, profile_task=False):
         group = escape(key)
+        task_marker = ""
+        if profile_task:
+            hidden = "" if get("profile_pools", key) else " hidden"
+            task_marker = f'<span id="balancer-draft-pool-{group}"{hidden}> ({_ui("Черновик")})</span>'
         delete = ""
         if removable:
             delete = (_ui('<form class="vpn-group-delete" method="post" action="/action" onsubmit="return confirm(\'Удалить балансировщик?\')">')
@@ -558,7 +562,7 @@ def render(*, db=None, show_tasks=True):
         return (f'<tbody><tr class="vpn-group-heading"><th scope="rowgroup" colspan="4"><div class="vpn-group-bar">'
                 f'<button type="button" class="vpn-group-toggle" aria-expanded="false" data-balancer-toggle'
                 f' aria-controls="balancer-members-{group}"><span><strong>{escape(label)}</strong> <small>({count})</small>'
-                f'<small class="vpn-group-meta">{escape(description)}</small></span></button>'
+                f'<small class="vpn-group-meta">{escape(description)}{task_marker}</small></span></button>'
                 f'<div class="vpn-group-actions"><button type="button" data-balancer-open="{group}">{_ui("Изменить")}</button>'
                 f'{delete}</div></div></th></tr><tr id="balancer-members-{group}" hidden>'
                 f'<td colspan="4" class="balancer-expanded">{detail}</td></tr></tbody>')
@@ -618,6 +622,7 @@ def render(*, db=None, show_tasks=True):
     dialogs = [strategy_editor("LOADBALANCE", "LOADBALANCE", current, strategies,
                                _ui("Состав меняется автоматически при включении и отключении соединений в разделе VPN."))]
     imported = []
+    has_task_editor = False
     choices = {"provider": _ui("По правилам провайдера") + " · leastLoad", **strategies}
     for key, node, profile in _profile_rows(db):
         sid = node["subscription"]
@@ -638,8 +643,6 @@ def render(*, db=None, show_tasks=True):
         if saved == "provider":
             target = policy.get("expected") or _ui("Автоматически")
             description += f' · {policy["balancer_tag"]} · {_ui("Цель отбора")} {target} / {len(tags)}'
-            if get("profile_pools", key):
-                description += " (" + _ui("Черновик") + ")"
         detail = f'<ol data-pool="{escape(key)}">'
         fallback = policy.get("fallback_tag") if saved == "provider" else None
         for tag in dict.fromkeys([*tags, *([fallback] if fallback in model["proxies"] else [])]):
@@ -655,15 +658,15 @@ def render(*, db=None, show_tasks=True):
                        f'<strong class="vpn-group-active" data-pool-tag="{escape(tag)}"'
                        f'{"" if tag in selected else " hidden"}>{_ui("В пуле")}</strong></div></li>')
         detail += '</ol>'
-        if saved == "provider":
-            if key in active_tasks:
-                detail += task_link("Задача отбора серверов", view_task="pool-" + key)
-            else:
-                detail += f'<small class="hint">{_ui("Задача отбора запускается вместе с профилем.")}</small>'
-            detail += task_link("Настроить отбор", edit="pool-" + key)
-        else:
+        if saved != "provider":
             detail += task_link("Создать задачу проверки", check_profile=key)
-        imported.append(table_row(key, label, len(tags), description, detail))
+        elif show_tasks:
+            if key not in active_tasks:
+                detail += f'<small class="hint">{_ui("Задача отбора запускается вместе с профилем.")}</small>'
+            detail += (f'<button type="button" class="balancer-task" data-balancer-task="pool-{escape(key)}" '
+                       f'aria-haspopup="dialog" aria-controls="scheduler-dialog">{_ui("Настроить отбор")}</button>')
+            has_task_editor = True
+        imported.append(table_row(key, label, len(tags), description, detail, profile_task=saved == "provider"))
         dialogs.append(strategy_editor(key, label, current, choices, _ui(
             "В режиме провайдера состав выбирает задача планировщика. В остальных режимах Mihomo использует всех кандидатов.")))
 
@@ -679,6 +682,7 @@ def render(*, db=None, show_tasks=True):
             + shared_row + "".join(named_row(key, row) for key, row in groups.items())
             + '</table></div>' + profile_table + '</section>'
             + editor("", DEFAULT) + "".join(editor(key, row) for key, row in groups.items()) + "".join(dialogs)
+            + (render_profile_editor(db, extra) if has_task_editor else "")
             + manager.VPN_GROUP_TABLE_STYLE + _ui('''<style>
 .balancer-toolbar{margin:12px 0}
 .balancers h3{margin:22px 0 10px}

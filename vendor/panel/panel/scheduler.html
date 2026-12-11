@@ -8,12 +8,18 @@
         #scheduler-page header, #scheduler-editor footer { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; justify-content: space-between; }
         #scheduler-page header h2, #scheduler-editor h3 { margin: 0; }
         #scheduler-editor h3 { overflow-wrap: anywhere; }
-        #scheduler-dialog {
+        #scheduler-dialog, #scheduler-clone-dialog {
             box-sizing: border-box; width: min(1040px, calc(100vw - 32px)); max-height: calc(100dvh - 32px);
             margin: auto; overflow: auto; padding: 18px; border: 1px solid var(--ui-border); border-radius: 12px;
             background: var(--ui-surface); color: var(--ui-text); box-shadow: 0 12px 35px #0006;
         }
-        #scheduler-dialog::backdrop { background: #0009; }
+        #scheduler-dialog::backdrop, #scheduler-clone-dialog::backdrop { background: #0009; }
+        #scheduler-clone-dialog { width: min(540px, calc(100vw - 32px)); overflow-wrap: anywhere; }
+        #scheduler-clone-dialog h3 { margin: 0 0 8px; }
+        #scheduler-clone-dialog select { width: 100%; min-width: 0; box-sizing: border-box; }
+        #scheduler-clone-dialog footer { display: flex; justify-content: flex-end; gap: 8px; }
+        .scheduler-task > strong { min-width: 0; flex: 1 1 180px; overflow-wrap: anywhere; }
+        .scheduler-task > .scheduler-actions { margin-inline-start: auto; }
         #scheduler-list, #scheduler-steps { display: grid; gap: 12px; margin: 14px 0; }
         .scheduler-task, .scheduler-step { border: 1px solid var(--ui-border); border-radius: 8px; background: var(--ui-surface-alt); padding: 12px; min-width: 0; }
         .scheduler-task, .scheduler-step-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; justify-content: space-between; }
@@ -167,6 +173,21 @@
                     <button class="action-button" id="scheduler-add-step" type="button">Добавить шаг</button>
                     <button class="action-button" id="scheduler-save" type="submit">Сохранить</button>
                     <button class="action-button" id="scheduler-cancel" type="button">Отмена</button>
+                </footer>
+            </form>
+        </dialog>
+        <dialog id="scheduler-clone-dialog" aria-labelledby="scheduler-clone-title">
+            <form>
+                <h3 id="scheduler-clone-title">Клонировать задачу</h3>
+                <div id="scheduler-clone-source" class="hint"></div>
+                <div class="scheduler-fields">
+                    <label>Куда скопировать <select class="panel-select" name="destination" required></select></label>
+                </div>
+                <p id="scheduler-clone-hint" class="hint"></p>
+                <p id="scheduler-clone-error" role="alert"></p>
+                <footer>
+                    <button class="action-button" type="submit">Далее</button>
+                    <button class="action-button" type="button">Отмена</button>
                 </footer>
             </form>
         </dialog>

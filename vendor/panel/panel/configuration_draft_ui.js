@@ -203,7 +203,7 @@ document.addEventListener('submit',async event=>{
  try{
   await flush();
   const result=await stage(data);
-  if(scenarioDeletion){
+  if(scenarioDeletion||(data.get('action')==='scenario_clone'&&data.has('clone_revision'))){
    if(window.parent===window)location.replace('/?tab=scenarios');
   }else if(result.created_scenario){
    const url=new URL(location.href);

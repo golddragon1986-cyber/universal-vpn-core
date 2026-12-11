@@ -419,7 +419,7 @@
         return poolOf(probeOf(step), sourceCatalog());
     }
 
-    function groupInputs(template, item, values = item.defaults) {
+    function groupInputs(template, values) {
         const inputs = emptyStep(template).inputs;
         for (const key of Object.keys(inputs)) {
             if (Object.hasOwn(values, key)) inputs[key] = structuredClone(values[key]);
@@ -427,21 +427,24 @@
         return inputs;
     }
 
+    function selectionSteps(values, sources, flow, owner = '', group = '') {
+        return ['probe', 'rank'].map(key => {
+            const template = 'profile_' + key;
+            const route = flow?.find(entry => entry.id === key);
+            const inputs = groupInputs(template, values);
+            if (key === 'probe') Object.assign(inputs, {profile: owner, group, sources: [...sources]});
+            else inputs.probe_step = 'probe';
+            return {id: key, template, inputs, conditions: structuredClone(route?.conditions ?? []),
+                next: route?.next ?? (key === 'probe' ? 'rank' : '')};
+        });
+    }
+
     function showGroup(item, switched = false) {
-        const {group, name, values, flow, sources} = profileSettings;
+        const {group, name, values, flow, sources, copyFrom} = profileSettings;
         if (!profileDrafts.has(item.group)) {
             const current = item.group === group;
-            const source = current ? values : item.defaults;
-            const steps = ['probe', 'rank'].map(key => {
-                const template = 'profile_' + key;
-                const route = current && flow?.find(entry => entry.id === key);
-                const inputs = groupInputs(template, item, source);
-                if (key === 'probe') Object.assign(inputs, {profile: taskId, group: item.group,
-                    sources: current ? sources : [item.key]});
-                else inputs.probe_step = 'probe';
-                return {id: key, template, inputs, conditions: structuredClone(route?.conditions ?? []),
-                    next: route?.next ?? (key === 'probe' ? 'rank' : '')};
-            });
+            const source = current ? values : copyFrom ? transferSelection(copyFrom, item.defaults, item.members) : item.defaults;
+            const steps = selectionSteps(source, current ? sources : [item.key], current || copyFrom ? flow : null, taskId, item.group);
             profileDrafts.set(item.group, {profile_pool: true, name, interval: source.interval, steps});
         }
         draft = profileDrafts.get(item.group);
@@ -456,6 +459,11 @@
         profileStatus.textContent = translate(item.group === group && profileSettings.custom
             ? 'Локальные настройки' : 'Настройки провайдера')
             + (profileSettings.pending ? ' · ' + translate('Черновик') : '');
+        if (copyFrom) {
+            profileStatus.textContent = translate('Исходная задача') + ' · ' + copyFrom.name + '. '
+                + translate(transferHint)
+                + (profileSettings.pending ? ' ' + translate('У получателя уже есть изменения в черновике.') : '');
+        }
         renderSteps(true);
     }
 
@@ -470,7 +478,7 @@
     function updateRankSources(id, group) {
         for (const item of draft.steps) {
             if (item.template !== 'profile_rank' || item.inputs.probe_step !== id) continue;
-            item.inputs = group ? {...groupInputs(item.template, group), probe_step: id} : emptyStep(item.template).inputs;
+            item.inputs = group ? {...groupInputs(item.template, group.defaults), probe_step: id} : emptyStep(item.template).inputs;
         }
     }
 
@@ -507,7 +515,7 @@
         step.inputs.sources = keys;
         const pool = groupOf(step);
         if (pool && !previous && !draft.profile_pool) {
-            Object.assign(step.inputs, groupInputs(step.template, pool), {sources: keys});
+            Object.assign(step.inputs, groupInputs(step.template, pool.defaults), {sources: keys});
             updateRankSources(step.id, pool);
         } else if (pool) syncPoolLimits(step, pool, previous);
         renderSteps();
@@ -593,7 +601,7 @@
         const input = select([['', translate(placeholder)], ...choices], group ? step.inputs.probe_step : '', id => {
             const selected = probes.find(item => item.id === id);
             if (selected && (!group || window.confirm(translate('Параметры выбранной группы заменят текущие настройки шага. Продолжить?')))) {
-                step.inputs = {...groupInputs(step.template, groupOf(selected)), probe_step: id};
+                step.inputs = {...groupInputs(step.template, groupOf(selected).defaults), probe_step: id};
             }
             renderSteps();
         });
@@ -696,34 +704,94 @@
     function profileControls() {
         const ready = !!profileSettings;
         runProfile.hidden = editProfile.hidden = !ready || !viewOnly;
-        resetProfile.hidden = !ready || viewOnly || !profileSettings.custom;
+        resetProfile.hidden = !ready || viewOnly || !profileSettings.custom || !!profileSettings.copyFrom;
         runProfile.disabled = saving || !snapshot.tasks[taskId] || snapshot.manual.includes(taskId)
             || snapshot.profile_running?.includes(taskId);
         editProfile.disabled = resetProfile.disabled = saving;
         saveTask.disabled = saving || (draft?.profile_pool && !ready);
     }
 
-    async function loadProfile(id) {
+    async function readProfile(id, signal) {
+        const response = await fetch(endpoint + '/profile?' + new URLSearchParams({id}), {
+            cache: 'no-store', signal,
+        });
+        const result = await response.json();
+        if (!response.ok || !result.ok || result.id !== id) throw new Error(result.message || 'Задача не найдена.');
+        return result;
+    }
+
+    // Tags such as "proxy" are local to a profile. Different profiles can use
+    // the same tag for unrelated servers, even inside one subscription.
+    const transferHint = 'Параметры проверки и отбора заменят настройки задачи выбранного балансировщика после применения черновика. Состав, резерв и поправки берутся у получателя.';
+    function transferSelection(source, target, members) {
+        const {costs, fallback, address, ...values} = source.values;
+        // A custom probe may contain a private path or a token. Do not send it via another pool.
+        const transferable = address && address === source.defaults.address;
+        return {...values, address: transferable ? address : target.address,
+            expected: Math.min(values.expected, members.length),
+            costs: target.costs, fallback: target.fallback};
+    }
+
+    function independentSelection(source, group) {
+        const values = group ? transferSelection(source, group.defaults, group.members) : source.values;
+        const steps = selectionSteps(values, group ? [group.key] : source.sources, source.flow);
+        const pool = poolOf(steps[0], data.profile_catalog);
+        if (!pool) throw new Error('Группа серверов изменилась. Обновите страницу.');
+        const task = {name: taskTitle({...source, profile_pool: true}), interval: Math.ceil(values.interval), steps};
+        if (group) return task;
+        // A user task has no owning profile. Resolve local tags to stable
+        // server keys before copying weights and the fallback.
+        const byKey = new Map(data.profile_catalog.servers.map(server => [server.key, server.tag]));
+        const tags = new Map(source.catalog.servers.map(server => [server.tag, byKey.get(server.key)]));
+        const rank = steps[1].inputs;
+        rank.expected = Math.min(rank.expected, pool.members.length);
+        rank.fallback = tags.get(rank.fallback) || '';
+        if (!pool.members.includes(rank.fallback)) rank.fallback = '';
+        rank.costs = Object.fromEntries(Object.entries(rank.costs).map(([tag, value]) => [tags.get(tag), value])
+            .filter(([tag]) => pool.members.includes(tag)));
+        return task;
+    }
+
+    function copyTask(task, scenario) {
+        const {name, interval, steps, owner_scenario: owner} = structuredClone(task);
+        const copy = {name: translate('Копия') + ' · ' + name, interval, enabled: false, steps};
+        if (scenario) {
+            copy.owner_scenario = scenario;
+            const targets = new Set(steps.filter(step => step.template === 'scenario').map(step => step.inputs.scenario));
+            const previous = owner || (targets.size === 1 && [...targets][0]);
+            for (const step of steps) {
+                if (step.template === 'scenario' && step.inputs.scenario === previous) step.inputs.scenario = scenario;
+                for (const condition of step.conditions) {
+                    if (condition.output === 'scenario' && condition.value === previous) condition.value = scenario;
+                }
+            }
+        }
+        return copy;
+    }
+
+    async function loadProfile(id, copy) {
         const controller = new AbortController();
         profileLoad = controller;
         profileStatus.textContent = translate('Загрузка…');
         profileControls();
         try {
-            const response = await fetch(endpoint + '/profile?' + new URLSearchParams({id}), {
-                cache: 'no-store', signal: controller.signal,
-            });
-            const result = await response.json();
+            const result = await readProfile(id, controller.signal);
             if (profileLoad !== controller) return;
-            if (!response.ok || !result.ok || result.id !== id) throw new Error(result.message || 'Задача не найдена.');
             editorTitle.textContent = translate('Отбор серверов') + ' · ' + result.name;
             profileStatus.textContent = translate(result.custom ? 'Локальные настройки' : 'Настройки провайдера')
                 + (result.pending ? ' · ' + translate('Черновик') : '');
             if (result.conflict) {
                 editorAlert.textContent = translate('Подписка изменилась. Показаны текущие параметры группы. Проверьте их и сохраните заново.');
             }
-            profileSettings = result;
             const item = result.catalog.groups.find(group => group.id === result.id && group.group === result.group);
             if (!item) throw new Error('Группа серверов изменилась. Обновите страницу.');
+            if (copy) {
+                if (result.conflict) throw new Error(editorAlert.textContent);
+                result.values = transferSelection(copy, result.values, result.members);
+                result.flow = copy.flow;
+                result.copyFrom = copy;
+            }
+            profileSettings = result;
             showGroup(item);
         } catch (error) {
             if (profileLoad !== controller) return;
@@ -759,6 +827,13 @@
             }
             window.configurationDraft?.updateStatus(result);
             dialog.close();
+            const marker = document.getElementById('balancer-draft-' + id);
+            if (marker) {
+                marker.hidden = !result.pending;
+                readProfile(id, AbortSignal.timeout(6000)).then(item => {
+                    if (marker.isConnected) marker.hidden = !item.pending;
+                }).catch(() => {});
+            }
         } catch (error) {
             editorAlert.textContent = translate(error.message);
             editorAlert.scrollIntoView({block: 'nearest'});
@@ -769,7 +844,7 @@
         }
     }
 
-    function showEditor(id, {scenario, check, requestedView = false} = {}) {
+    function showEditor(id, {scenario, check, requestedView = false, copy} = {}) {
         const pool = profileCards.has(id) || id?.startsWith('pool-profile-') || !!snapshot.tasks[id]?.profile_pool;
         viewOnly = requestedView;
         readOnlySteps = viewOnly || isFailoverTask(id);
@@ -778,8 +853,8 @@
         if (pool) {
             // A disabled profile can still have an editable policy without a running task.
             draft = {profile_pool: true, name: snapshot.tasks[id]?.name ?? profileCards.get(id)?.name ?? ''};
-        } else if (id) {
-            draft = structuredClone(snapshot.tasks[id]);
+        } else if (id || copy) {
+            draft = copy || structuredClone(snapshot.tasks[id]);
             // An empty saved address follows the feed. Show the current public
             // endpoint on every open, just as in the profile-owned task.
             for (const step of draft.steps) {
@@ -836,12 +911,15 @@
             : translate(id ? 'Редактировать задачу' : 'Создать задачу');
         editorAlert.textContent = '';
         delete editorAlert.dataset.sourceError;
+        if (copy && (pool ? copy.flow : copy.steps).some(step => step.conditions.some(rule => rule.reference))) {
+            editorAlert.textContent = translate('Ссылки на опубликованные результаты сохранены. Проверьте задачи и серверы в условиях.');
+        }
         steps.replaceChildren();
         if (pool) {
             editor.elements.interval.value = '';
-            loadProfile(id);
+            loadProfile(id, copy);
         }
-        else renderSteps(draft.steps[0].id);
+        else renderSteps(copy ? true : draft.steps[0].id);
         if (!dialog.open) dialog.showModal();
         dialog.scrollTop = 0;
         (viewOnly || pool ? editorTitle : fixed ? editor.elements.interval : editor.elements.name).focus();
@@ -882,7 +960,7 @@
         }
     }
 
-    function destination(step, value, onChange) {
+    function stepDestination(step, value, onChange) {
         const options = [['', translate('Завершить задачу')], ...draft.steps.map((item, index) =>
             [item.id, stepLabel(item, index)]).filter(([id]) => id !== step.id && (!draft.profile_pool || id === 'rank'))];
         const control = select(options, value, onChange);
@@ -966,7 +1044,7 @@
             label('Если', select(Object.keys(outputs).map(name => [name, name]), condition.output, v => setOutput(v, outputs))),
             label('Сравнение', select(type === 'integer' ? ops : ops.slice(0, 2), condition.op, v => { condition.op = v; })),
             label('Значение', value),
-            label('Перейти к', destination(step, condition.next, v => { condition.next = v; })),
+            label('Перейти к', stepDestination(step, condition.next, v => { condition.next = v; })),
         );
         if (!readOnlySteps) row.append(
             button('Удалить условие', () => {
@@ -1026,7 +1104,7 @@
                     if (id === 'profile_rank') {
                         const probes = draft.steps.slice(0, index).filter(item => item.template === 'profile_probe' && groupOf(item));
                         if (probes.length === 1) {
-                            step.inputs = {...groupInputs(id, groupOf(probes[0])), probe_step: probes[0].id};
+                            step.inputs = {...groupInputs(id, groupOf(probes[0]).defaults), probe_step: probes[0].id};
                         }
                     }
                     renderSteps();
@@ -1081,7 +1159,7 @@
                 card.append(pickers);
             }
             for (const condition of step.conditions) card.append(renderCondition(step, condition, spec));
-            const otherwise = destination(step, step.next, value => { step.next = value; });
+            const otherwise = stepDestination(step, step.next, value => { step.next = value; });
             const terminal = draft.profile_pool && step.template === 'profile_rank';
             if (!readOnlySteps) otherwise.disabled = fixed || terminal;
             card.append(label('Иначе', otherwise));
@@ -1226,7 +1304,11 @@
             request({action: 'set_enabled', id, revision: task.revision, enabled: !task.enabled});
         });
         if (!profilePool) actions.append(toggle);
-        actions.append(edit, run);
+        actions.append(edit);
+        if (!isFailoverTask(id) && !snapshot.tasks[id]?.steps.some(step => data.templates[step.template]?.managed)) {
+            actions.append(button('Клонировать', () => chooseCopy(id, profilePool)));
+        }
+        actions.append(run);
         if (!profilePool && id !== data.vpn_health_task_id) actions.append(remove);
         const trace = element('div', '', 'scheduler-trace');
         trace.hidden = true;
@@ -1311,7 +1393,7 @@
         }
     }
 
-    addTask.addEventListener('click', () => showEditor(null));
+    addTask?.addEventListener('click', () => showEditor(null));
     editor.elements.interval.addEventListener('input', () => {
         if (draft.profile_pool) draft.interval = editor.elements.interval.valueAsNumber;
     });
@@ -1327,14 +1409,15 @@
         profileLoad = profileSettings = null;
         profileDrafts.clear();
         closePicker();
+        viewOnly = readOnlySteps = false;
+        if (data.embedded) return;
         const url = new URL(location.href);
         const editorKeys = ['edit', 'create_scenario', 'create_balancer', 'check_profile', 'view_task'];
         if (editorKeys.some(key => url.searchParams.has(key))) {
             for (const key of editorKeys) url.searchParams.delete(key);
             history.replaceState(history.state, '', url);
         }
-        (taskRows.get(taskId)?.edit ?? addTask).focus();
-        viewOnly = readOnlySteps = false;
+        (taskRows.get(taskId)?.edit ?? addTask).focus({preventScroll: true});
     });
     dialog.addEventListener('cancel', event => {
         if (saving) event.preventDefault();
@@ -1396,6 +1479,98 @@
         draft.interval = editor.elements.interval.valueAsNumber;
         draft.enabled = editor.elements.enabled.checked;
         request({action: 'save', id: taskId, revision: draft.revision, task: draft});
+    });
+    if (data.embedded) {
+        document.addEventListener('click', event => {
+            const trigger = event.target.closest('button[data-balancer-task]');
+            if (trigger) showEditor(trigger.dataset.balancerTask);
+        });
+        return;
+    }
+
+    const cloneDialog = document.getElementById('scheduler-clone-dialog');
+    const cloneForm = cloneDialog.querySelector('form');
+    const destination = cloneForm.elements.destination;
+    const cloneError = document.getElementById('scheduler-clone-error');
+    const cloneNext = cloneForm.querySelector('[type=submit]');
+    let cloning;
+    function describeDestination() {
+        const value = destination.value;
+        let hint = 'Откроется копия с выключенным расписанием. Перед сохранением можно изменить шаги и источники.';
+        if (value.startsWith('pool-')) hint = transferHint;
+        if (value.startsWith('check:')) hint = 'Отдельная задача проверит серверы выбранной группы. Результаты можно использовать в условиях. Состав балансировщика не меняется.';
+        if (value.startsWith('scenario:')) hint = 'Копия появится в выбранном сценарии. Расписание выключено. После включения задача выполняется независимо от активного сценария.';
+        document.getElementById('scheduler-clone-hint').textContent = value ? translate(hint) : '';
+        cloneNext.disabled = !value;
+        cloneError.textContent = '';
+    }
+    function chooseCopy(id, managed) {
+        const task = snapshot.tasks[id] || profileCards.get(id);
+        cloning = {id, managed, task, controller: new AbortController()};
+        document.getElementById('scheduler-clone-source').textContent = taskTitle(task);
+        destination.replaceChildren(new Option(translate('Выберите назначение'), ''));
+        destination.options[0].disabled = true;
+        if (managed) {
+            const pools = element('optgroup');
+            pools.label = translate('Балансировщики подписок');
+            for (const [key, card] of profileCards) {
+                if (id === key) continue;
+                const group = data.profile_catalog.groups.find(item => item.id === key);
+                if (group) pools.append(new Option([group.subscription, card.name].filter(Boolean).join(' · '), key));
+            }
+            if (pools.childElementCount) destination.append(pools);
+        }
+        const checks = element('optgroup');
+        checks.label = translate('Проверка балансировщика');
+        if (managed || (task.steps.length === 1 && task.steps[0].template === 'check')) {
+            for (const group of data.profile_catalog.groups) {
+                if (!group.id) checks.append(new Option(group.name, 'check:' + group.key));
+            }
+        }
+        if (checks.childElementCount) destination.append(checks);
+        const scenarios = element('optgroup');
+        scenarios.label = translate('Сценарии');
+        for (const [key, name] of scenarioLabels) scenarios.append(new Option(name, 'scenario:' + key));
+        if (scenarios.childElementCount) destination.append(scenarios);
+        destination.add(new Option(translate('Отдельная задача'), 'standalone'));
+        destination.disabled = false;
+        destination.value = '';
+        describeDestination();
+        cloneDialog.showModal();
+    }
+    destination.addEventListener('change', describeDestination);
+    cloneForm.querySelector('[type=button]').addEventListener('click', () => cloneDialog.close());
+    cloneDialog.addEventListener('close', () => {
+        cloning?.controller.abort();
+        cloning = null;
+    });
+    cloneForm.addEventListener('submit', async event => {
+        event.preventDefault();
+        if (!cloning || !destination.value || cloneNext.disabled) return;
+        const {id, managed, task, controller} = cloning;
+        const target = destination.value;
+        cloneNext.disabled = destination.disabled = true;
+        cloneError.textContent = translate('Загрузка…');
+        try {
+            const source = managed ? await readProfile(id, controller.signal) : task;
+            if (!cloneDialog.open || controller.signal.aborted) return;
+            if (source.conflict) throw new Error('Сначала обновите настройки исходной задачи.');
+            const pool = target.startsWith('pool-');
+            const scenario = target.startsWith('scenario:') ? target.slice(9) : '';
+            const group = target.startsWith('check:') && data.profile_catalog.groups.find(item => item.key === target.slice(6));
+            const copy = pool ? source : copyTask(managed ? independentSelection(source, group) : source, scenario);
+            if (group) {
+                copy.name = translate('Копия') + ' · ' + group.name;
+                if (!managed) Object.assign(copy.steps[0].inputs,
+                    {routes: [group.group], channels: [], subscriptions: [], all_connections: false});
+            }
+            cloneDialog.close();
+            showEditor(pool ? target : null, {copy});
+        } catch (error) {
+            if (controller.signal.aborted) return;
+            cloneError.textContent = translate(error.message);
+            cloneNext.disabled = destination.disabled = false;
+        }
     });
     renderList();
     const params = new URLSearchParams(location.search);

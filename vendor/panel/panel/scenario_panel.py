@@ -6,6 +6,7 @@ import uuid
 from html import escape
 from urllib.parse import urlencode
 
+from provider_priority import SCENARIO_PREFIX
 from quick_failover import FAILOVER_CHOICE_PREFIX, configured_scenario_pairs
 from quick_scenarios import (
     FALLBACK_ROUTES, USER_SCENARIO, VPN_EXCEPTIONS, default_fallback, fallback_target, pending_exception_rules, profile,
@@ -303,36 +304,58 @@ def create_scenario(action, data, settings):
     if action == "scenario_create":
         create_profile(data, settings)
         return SCENARIO_CREATED
-    clone_scenario(settings, data.get("scenario", [""])[0])
+    original = data.get("scenario", [""])[0]
+    if original.startswith(SCENARIO_PREFIX):
+        clone_scenario(settings, original, name=data.get("name", [None])[0], revision=data.get("clone_revision", [""])[0])
+    else:
+        clone_scenario(settings, original)
     return "Копия сценария сохранена в черновик."
 
 
-def clone_scenario(settings, original, *, name=None):
+def copy_name(settings, original_name):
+    existing = {scenario_name(settings, other).casefold() for other in [*dict(SCENARIOS), *settings.get("scenario_profiles", {})]}
+    base = text("Копия") + " · " + original_name
+    name = base[:100]
+    count = 1
+    while name.casefold() in existing:
+        count += 1
+        suffix = f" {count}"
+        name = base[:100-len(suffix)] + suffix
+    return name
+
+
+def clone_scenario(settings, original, *, name=None, revision=None):
     from routing_panel import write_settings
     from service_routes_panel import read_services, write_services
     from geodata_service_files import clone_provider, remove_providers
 
-    original = scenario_id(original, settings)
+    if original.startswith(SCENARIO_PREFIX):
+        from proxy_manager import read as read_proxies
+        from scenario_subscription_clone import prepare
+
+        source = prepare(read_proxies(), original)
+        if revision != source.revision:
+            raise ValueError("Сценарий подписки изменился. Откройте клонирование заново.")
+        values, copies = source.values, source.rules
+        original_name = source.name
+    else:
+        original = scenario_id(original, settings)
+        values = deepcopy(profile(settings, original))
+        values["base"] = scenario_kind(settings, original)
+        original_name = scenario_name(settings, original)
+        copies = None
     key = next_scenario_key(settings)
     profiles = settings.setdefault("scenario_profiles", {})
-    values = deepcopy(profile(settings, original))
-    values["base"] = scenario_kind(settings, original)
     if name is None:
-        existing = {scenario_name(settings, other).casefold() for other in [*dict(SCENARIOS), *profiles]}
-        base = text("Копия") + " · " + scenario_name(settings, original)
-        name = base[:100]
-        count = 1
-        while name.casefold() in existing:
-            count += 1
-            suffix = f" {count}"
-            name = base[:100-len(suffix)] + suffix
+        name = copy_name(settings, original_name)
     else:
         name = name.strip() if isinstance(name, str) else ""
         if not name or len(name) > 100:
             raise ValueError("Укажите название сценария до 100 символов.")
     values["name"] = name
     items = read_services()
-    copies = [deepcopy(row) for row in service_rows(items, settings, scenario=original) if scenario_owner(row) == original]
+    if copies is None:
+        copies = [deepcopy(row) for row in service_rows(items, settings, scenario=original) if scenario_owner(row) == original]
     providers = {}
     try:
         for row in copies:
@@ -577,10 +600,11 @@ def render_subscription_rows(active, selected, db):
         else:
             status = ""
         url = escape(editor_url(channel, return_to_scenarios=True), quote=True)
+        clone = editor_link("clone-" + key, text("Клонировать"), button=True)
         rows.append(
             f'<tr><td><a class="rule-name-link" href="{url}" data-scenario-editor aria-haspopup="dialog">{escape(name)}</a>'
             f'<small class="scenario-list-note">{text("Подписка")} · {escape(subscription_name)}</small></td>'
-            f'<td>{status}</td><td>{escape(target_label(target, fallback))}</td><td></td></tr>'
+            f'<td>{status}</td><td>{escape(target_label(target, fallback))}</td><td><div class="scenario-actions">{clone}</div></td></tr>'
         )
     return '<tbody>' + "".join(rows) + '</tbody>' if rows else ""
 
@@ -865,7 +889,11 @@ def render(params=None, *, embedded=False):
     failover_id = edit.removeprefix("failover-") if edit.startswith("failover-") else None
     valid_failover = edit == "failover-new" or any(pair.task_id == failover_id for pair in pairs)
     valid_edit = edit == "new" or edit in dict(SCENARIOS) or edit in settings.get("scenario_profiles", {})
-    if embedded and valid_failover:
+    cloning = edit.startswith("clone-" + SCENARIO_PREFIX)
+    if embedded and cloning:
+        from scenario_subscription_clone import render_preview
+        content = render_preview(settings, db, edit.removeprefix("clone-"), label)
+    elif embedded and valid_failover:
         content = render_failover_editor(settings, items, pairs, None if edit == "failover-new" else failover_id)
     elif embedded and valid_edit:
         content = render_editor(edit, settings, items, sources, label, part_of_failover=edit in owned_scenarios(pairs))
@@ -874,7 +902,7 @@ def render(params=None, *, embedded=False):
     else:
         help_text = text("Выбранный сценарий сохраняется в черновик. Для его включения нажмите «Применить конфигурацию».")
         content = render_list(settings, items, label, pairs, db=db) + f'<p class="hint">{escape(help_text)}</p>'
-    open_editor = " data-open-scenario-editor" if (valid_edit or valid_failover) and not embedded else ""
+    open_editor = " data-open-scenario-editor" if (valid_edit or valid_failover or cloning) and not embedded else ""
     return (
         '<!doctype html><html lang="ru"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'

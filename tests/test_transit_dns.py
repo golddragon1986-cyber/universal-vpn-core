@@ -28,8 +28,8 @@ def read_name(packet, offset):
     return '', offset + 1
 
 
-sys.modules['dns_panel'] = types.SimpleNamespace(read_name=read_name)
-cache = load('dns_response_cache', 'dns_response_cache.py')
+with patch.dict(sys.modules, dns_panel=types.SimpleNamespace(read_name=read_name)):
+    cache = load('dns_response_cache', 'dns_response_cache.py')
 transit = load('transit_mode', 'transit_mode.py')
 scenarios = load('quick_scenarios', 'quick_scenarios.py')
 network_policy = load('service_network_policy', 'service_network_policy.py')

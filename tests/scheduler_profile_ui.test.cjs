@@ -57,7 +57,8 @@ function testPage(language) {
         'print(json.dumps(dict(html=i.asset("scheduler.html"), templates=s.TEMPLATES,',
         '    published_outputs=s.PUBLISHED_OUTPUTS, vpn_health_task_id=s.VPN_HEALTH_TASK_ID)))',
     ].join('\n'), language], {cwd: path.join(__dirname, '../vendor/panel/panel'), encoding: 'utf8'}));
-    const data = {...schema, main_routes: [], balance_routes: [['LOADBALANCE', 'Shared pool']], scenarios: [], connections: [],
+    const data = {...schema, main_routes: [], balance_routes: [['LOADBALANCE', 'Shared pool']],
+        scenarios: [['all', 'All'], ['blocked', 'Blocked']], connections: [],
         profile_groups: groups, profile_cards, profile_catalog: catalog(''), snapshot};
     return html.replace('</head>', () => '<style>' + read('control_shared.css') + read('panel_layout.css') +
         '</style><script>' + read('ui_catalog.js') + '\n' + read('ui_i18n.js') + '</script></head>')
@@ -315,6 +316,78 @@ test('scheduler handles provider view, editing, validation, reset and inactive p
         assert.ok(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth));
         await dialog.locator('#scheduler-cancel').click();
         assert.equal(writes.length, 4);
+        const clone = page.locator('#scheduler-clone-dialog');
+        const target = clone.locator('select');
+        const cloneAction = rows.first().getByRole('button', {name: language === 'ru' ? 'Клонировать' : 'Clone', exact: true});
+        await cloneAction.click();
+        assert.ok(await clone.locator('[type=submit]').isDisabled());
+        assert.equal(await target.locator('option[value="' + id + '"]').count(), 0);
+        assert.equal(await target.locator('option[value="' + other.id + '"]').count(), 1);
+        assert.ok(await clone.evaluate(node => node.scrollWidth <= node.clientWidth));
+        await target.selectOption(other.id);
+        await clone.locator('[type=submit]').click();
+        await field('address').waitFor();
+        assert.deepEqual(reads.slice(-2), [id, other.id]);
+        assert.equal(await field('interval').inputValue(), '120');
+        assert.equal(await field('address').inputValue(), other.defaults.address);
+        assert.equal(await field('fallback').inputValue(), 'east');
+        assert.equal(await costs.count(), 2);
+        assert.equal(writes.length, 4);
+        await dialog.locator('#scheduler-save').click();
+        await dialog.waitFor({state: 'hidden'});
+        const transfer = writes.at(-1);
+        assert.equal(transfer.id, other.id);
+        assert.equal(transfer.group, other.group);
+        assert.equal(transfer.baseline, 'rev ' + reads.length);
+        assert.deepEqual(JSON.parse(transfer.sources), ['g-2']);
+        assert.deepEqual(JSON.parse(transfer.payload), {...values, fallback: 'east', address: other.defaults.address, costs: {}});
+        assert.deepEqual(JSON.parse(transfer.flow), flow);
+        await cloneAction.click();
+        await target.selectOption('scenario:blocked');
+        await clone.locator('[type=submit]').click();
+        await field('name').waitFor();
+        assert.equal(await field('enabled').isChecked(), false);
+        assert.equal(await field('interval').inputValue(), '120');
+        assert.equal(await field('fallback').inputValue(), 's-0-1');
+        await field('name').fill('Scenario copy');
+        await dialog.locator('#scheduler-save').click();
+        await dialog.waitFor({state: 'hidden'});
+        const copied = runs.at(-1);
+        assert.equal(copied.id, null);
+        assert.equal(copied.task.owner_scenario, 'blocked');
+        assert.equal(copied.task.enabled, false);
+        assert.deepEqual(copied.task.steps[0].inputs.sources, ['g-0']);
+        assert.deepEqual(copied.task.steps[1].inputs.costs, {'s-0-0': 1.5});
+        assert.equal(copied.task.steps[1].inputs.probe_step, 'probe');
+        assert.equal(copied.task.steps[0].next, 'rank');
+        assert.ok(!('profile_pool' in copied.task));
+        await rows.filter({hasText: 'Scenario copy'}).getByRole('button', {
+            name: language === 'ru' ? 'Клонировать' : 'Clone', exact: true,
+        }).click();
+        await target.selectOption('scenario:all');
+        await clone.locator('[type=submit]').click();
+        await field('name').waitFor();
+        assert.match(await field('name').inputValue(), /^(Копия|Copy) · Scenario copy$/);
+        await dialog.locator('#scheduler-save').click();
+        await dialog.waitFor({state: 'hidden'});
+        assert.equal(runs.at(-1).id, null);
+        assert.equal(runs.at(-1).task.owner_scenario, 'all');
+        assert.equal(copied.task.owner_scenario, 'blocked');
+        assert.equal(writes.length, 5);
+        await cloneAction.click();
+        await target.selectOption('check:g-all');
+        await clone.locator('[type=submit]').click();
+        await field('name').waitFor();
+        await dialog.locator('#scheduler-save').click();
+        await dialog.waitFor({state: 'hidden'});
+        const check = runs.at(-1);
+        assert.equal(check.id, null);
+        assert.equal(check.task.enabled, false);
+        assert.deepEqual(check.task.steps[0].inputs.sources, ['g-all']);
+        assert.equal(check.task.steps[0].inputs.address, 'https://public.test/ping');
+        assert.equal(check.task.steps[1].inputs.fallback, '');
+        assert.deepEqual(check.task.steps[1].inputs.costs, {});
+        assert.equal(writes.length, 5);
         assert.deepEqual(errors, []);
         await page.close();
     }

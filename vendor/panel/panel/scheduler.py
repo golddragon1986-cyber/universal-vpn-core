@@ -949,15 +949,12 @@ def render_profile_templates():
 
 
 def render(channels):
-    from profile_pool_sources import catalog
-    from vpn_balancers import profile_groups, profile_cards
     from configuration_draft import applied
     from provider_priority import scenario_id as profile_scenario_id
     from proxy_manager import read
     from routing_panel import available_main_routes, global_info, main_route_choices, read_settings
     from scenario_panel import list_keys, scenario_name, selection
     from service_routes_panel import read_services
-    from ui_i18n import asset
     from vpn_provider_scenario import scenario_name as provider_name
 
     with applied():
@@ -972,6 +969,21 @@ def render(channels):
         except (OSError, ValueError, HTTPException):
             choices = [DIRECT_CONNECTION]
         routes = list(main_route_choices(choices, db))
+    return _render_ui(db, channels, routes, scenarios, profile_scenarios)
+
+
+def render_profile_editor(db, channels):
+    """Reuse the scheduler dialog without querying Mihomo or loading unrelated pages."""
+    from vpn_balancers import route_labels
+
+    return _render_ui(db, channels, list(route_labels(db).items()), [], [], embedded=True)
+
+
+def _render_ui(db, channels, routes, scenarios, profile_scenarios, *, embedded=False):
+    from profile_pool_sources import catalog
+    from ui_i18n import asset
+    from vpn_balancers import profile_groups, profile_cards
+
     selectable_balancers = {'LOADBALANCE', *db.get('balancers', {})}
     subscriptions = db.get('subscriptions', {})
     members = {sid: set() for sid in subscriptions}
@@ -987,7 +999,16 @@ def render(channels):
     groups = [(sid, sub.get('name') or sid, sorted(members[sid], key=str.casefold))
               for sid, sub in subscriptions.items()]
     connection_names = sorted(connections, key=lambda name: (name != DIRECT_CONNECTION, name.casefold()))
-    data = json.dumps({'templates': TEMPLATES, 'published_outputs': PUBLISHED_OUTPUTS,
+    snapshot = SCHEDULER.snapshot()
+    page = asset(Path(__file__).with_suffix('.html'))
+    if embedded:
+        # Conditions can refer to published outputs. Execution traces are only used by the task list.
+        snapshot.pop('latest', None)
+        dialog = page.index('<dialog id="scheduler-dialog"')
+        page = (page[page.index('<style>'):page.index('</head>')]
+                + page[dialog:page.index('</dialog>', dialog) + len('</dialog>')]
+                + page[page.index('<script '):page.index('</body>')])
+    data = json.dumps({'embedded': embedded, 'templates': TEMPLATES, 'published_outputs': PUBLISHED_OUTPUTS,
                        'profile_groups': profile_groups(db), 'profile_cards': profile_cards(db),
                        'profile_catalog': catalog(db),
                        'vpn_health_task_id': VPN_HEALTH_TASK_ID,
@@ -996,7 +1017,7 @@ def render(channels):
                        'connections': [(name, profile_labels.get(name, name)) for name in connection_names],
                        'subscription_groups': sorted(groups, key=lambda item: item[1].casefold()),
                        'scenarios': scenarios, 'scenario_conditions': scenarios + profile_scenarios,
-                       'snapshot': SCHEDULER.snapshot()}).replace('<', '\\u003c')
-    return (asset(Path(__file__).with_suffix('.html'))
+                       'snapshot': snapshot}).replace('<', '\\u003c')
+    return (page
             .replace('<!-- SCHEDULER_SCRIPT -->', Path(__file__).with_suffix('.js').read_text(encoding='utf-8'))
             .replace('<!-- SCHEDULER_DATA -->', data))

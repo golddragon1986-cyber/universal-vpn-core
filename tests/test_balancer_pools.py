@@ -175,14 +175,27 @@ class PoolTests(unittest.TestCase):
         self.assertIn("Авто &lt;План&gt;", shared)
         self.assertIn("FR", shared)
         self.assertNotIn("off", shared)
-        self.assertIn("view_task=pool-profile-auto", page)
+        self.assertEqual(page.count('data-balancer-task="pool-profile-auto"'), 1)
+        self.assertNotIn("view_task=pool-profile-auto", page)
         self.assertEqual(page.count('data-pool-tag="'), 6)
         self.assertIn('data-pool-tag="proxy-2">In pool', page)
         self.assertIn("edge-5.example:443", page)
         self.assertNotIn("do-not-export", page)
         self.assertNotIn("redacted", page)
-        self.assertNotIn("Удалить", page)
+        self.assertNotIn("Удалить", page.split('<script', 1)[0])
         self.assertNotIn("value=\"delete\"", page)
+
+    def test_wizard_and_non_provider_modes_do_not_load_the_task_editor(self):
+        db = sample()
+        with patch.object(scheduler.SCHEDULER, "snapshot", side_effect=AssertionError):
+            wizard = lb.render(db=db, show_tasks=False)
+            db["nodes"][0]["provider_balance_strategy"] = "round-robin"
+            manual = lb.render(db=db)
+        for page in (wizard, manual):
+            self.assertNotIn('id="scheduler-dialog"', page)
+            self.assertNotIn('data-balancer-task=', page)
+        self.assertNotIn('tab=scheduler', wizard)
+        self.assertIn('check_profile=profile-auto', manual)
 
     def test_shared_modes_round_trip_and_keep_independent_markers(self):
         source = (PANEL / "default-config.yaml").read_text(encoding="utf-8")
