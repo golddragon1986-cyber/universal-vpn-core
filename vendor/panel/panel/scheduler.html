@@ -91,8 +91,13 @@
         .scheduler-profile #scheduler-editor-title:focus { outline: none; }
         .scheduler-profile .scheduler-step > summary { font-size: 16px; }
         .scheduler-profile #scheduler-editor-settings .scheduler-fields { grid-template-columns: minmax(0, 210px); }
-        .scheduler-profile-switch { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
-        .scheduler-profile-switch select { flex: 1 1 200px; min-width: 0; width: 100%; }
+        .scheduler-task > strong { min-width: 0; overflow-wrap: anywhere; }
+        .scheduler-picker[data-sources] .scheduler-options + .scheduler-options {
+            border-top: 1px solid var(--ui-border); padding-top: 8px;
+        }
+        .scheduler-picker[data-sources] .scheduler-options label { gap: 8px; align-items: center; }
+        .scheduler-picker[data-sources] .scheduler-options label:has(:disabled) { color: var(--ui-muted); }
+        .scheduler-picker[data-sources] .scheduler-picker-chip { box-sizing: border-box; }
         .scheduler-profile-grid + .scheduler-condition { margin-top: 12px; }
         .scheduler-profile-grid > .hint { margin: 0; }
         #scheduler-editor .scheduler-profile-grid + :is(label,.scheduler-view-field) { margin-top: 12px; }
@@ -107,7 +112,7 @@
         }
         .scheduler-profile-wide { grid-column: 1 / -1; }
         .scheduler-profile-half { grid-column: span 2; }
-        #scheduler-editor .scheduler-profile-grid :is(input, select, .scheduler-shown-value) {
+        #scheduler-editor .scheduler-profile-grid :is(input:not([type="checkbox"]), select, .scheduler-shown-value) {
             width: 100%; min-width: 0; min-height: 40px; margin: 0; box-sizing: border-box;
             font-size: 15px; font-weight: 400; line-height: 20px;
         }
@@ -154,7 +159,6 @@
                 <div class="scheduler-fields" id="scheduler-task-info" hidden></div>
                 <p class="hint" id="scheduler-help">Выполнение начинается с первого шага. Подходит первое совпавшее условие. Если ни одно не подошло, выполняется переход «Иначе».</p>
                 <p class="hint" id="scheduler-profile-status" role="status" hidden></p>
-                <div id="scheduler-profile-links"></div>
                 <div id="scheduler-steps"></div>
                 <footer>
                     <button class="action-button" id="scheduler-profile-reset" type="button" hidden>Вернуть настройки провайдера</button>

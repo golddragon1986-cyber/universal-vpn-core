@@ -71,6 +71,100 @@ class ProfilePoolDraftTests(unittest.TestCase):
             form['payload'] = json.dumps({**settings['values'], 'expected': 2, 'interval': 45})
         return self.request('/api/actions/queue', form)
 
+    def mixed_editor(self):
+        extra = deepcopy(self.db['nodes'][0])
+        extra.update(source_label='Riga', provider_profile_key='key-2', proxy={'name': 'riga', 'port': 18603})
+        extra['provider_profile']['policy']['balancer_tag'] = 'country'
+        for tag, proxy in extra['provider_profile']['proxies'].items():
+            proxy.update(server=tag + '.riga.test', uuid='foreign-secret', port=443)
+        self.db['subscriptions']['sub']['provider_profiles'].append({'route': 'riga'})
+        self.db['nodes'].extend([extra, {'proxy': {'type': 'vless', 'server': 'standalone.test',
+                                                 'name': 'FR', 'uuid': 'fr-secret', 'port': 443}}])
+        current = self.request()
+        self.assertNotIn('secret', str(current))
+        groups = current['catalog']['groups']
+        own, foreign = groups[:2]
+        self.assertEqual(current['sources'], [own['key']])
+        individual = next(item for item in current['catalog']['servers'] if item['name'] == 'FR')
+        return current, foreign, individual
+
+    def source_form(self, current, sources, **values):
+        return {'action': 'profile_pool_settings', 'id': current['id'], 'baseline': current['baseline'],
+                'group': current['group'], 'sources': json.dumps(sources), 'flow': json.dumps(current['flow']),
+                'payload': json.dumps({**current['values'], **values})}
+
+    def test_inactive_profile_card_and_mixed_pool_stage_resolve_and_reset(self):
+        current, foreign, individual = self.mixed_editor()
+        cards = vpn_balancers.profile_cards(self.db)
+        self.assertEqual([item['id'] for item in cards], ['pool-example', 'pool-riga'])
+        self.assertNotIn('secret', str(cards))
+        self.assertEqual(current['values']['parallel'], 4)
+        sources = [*current['sources'], foreign['key'], individual['key']]
+        members = ['a', 'b', *foreign['members'], individual['tag']]
+        weights = {'a': 2, foreign['members'][0]: 1.5, individual['tag']: 3}
+        form = self.source_form(current, sources, expected=4, parallel=2, costs=weights, fallback=individual['tag'])
+        self.request('/api/actions/queue', form)
+        staged = self.request()
+        self.assertEqual(staged['sources'], sources)
+        self.assertEqual(staged['members'], members)
+        self.assertEqual(staged['values']['costs'], weights)
+        self.assertEqual(staged['values']['parallel'], 2)
+        self.assertEqual(staged['values']['address'], proxy_manager.TEST)
+        with draft.preview():
+            changes = draft.VIEW.get()['scenario_changes']['profile_pools']
+            self.assertNotIn('secret', str(changes))
+            db = deepcopy(self.db)
+            node, = vpn_balancers.apply_profile_settings(db, changes)
+        for build in (vpn_profile_runtime.profile_model, vpn_profile_runtime.connection_model):
+            model = build(node, db=db)
+            policy = model['policy']
+            self.assertEqual(policy['candidate_tags'], members)
+            self.assertEqual(policy['observe_tags'], members)
+            self.assertEqual(policy['cost_by_tag'], weights)
+            self.assertEqual(policy['probe']['parallel'], 2)
+            self.assertEqual(policy['probe']['url'], proxy_manager.TEST)
+            self.assertEqual(policy['fallback_tag'], individual['tag'])
+            self.assertEqual(vpn_profile_runtime._pool(model, ())['proxies'][0]['server'], 'standalone.test')
+            self.assertEqual(len({entry['name'] for entry in model['proxies'].values()}), 5)
+            raw = vpn_profile_runtime._selection_task('example', policy, members, 3)
+            checked = scheduler.validate(raw, profile_pool=True)
+            self.assertEqual(checked['steps'][0]['inputs']['sources'], sources)
+            self.assertNotIn('secret', str(raw))
+        self.assertEqual(node['provider_profile'], self.db['nodes'][0]['provider_profile'])
+        self.assertEqual(db['nodes'][1:], self.db['nodes'][1:])
+        self.assertFalse(self.edit(staged, reset=True)['pending'])
+        self.assertEqual(self.request()['members'], ['a', 'b'])
+        self.put.assert_not_called()
+
+    def test_external_change_invalidates_draft_and_missing_live_source_fails_closed(self):
+        current, foreign, individual = self.mixed_editor()
+        form = self.source_form(current, [foreign['key'], individual['key']], fallback='')
+        self.request('/api/actions/queue', form)
+        with draft.preview():
+            changes = draft.VIEW.get()['scenario_changes']['profile_pools']
+            node, = vpn_balancers.apply_profile_settings(deepcopy(self.db), changes)
+        self.db['nodes'][-1]['proxy']['server'] = 'changed.test'
+        self.assertTrue(self.request()['conflict'])
+        with self.assertRaises(ValueError):
+            draft.apply()
+        self.put.assert_not_called()
+        self.db['nodes'].pop()
+        model = vpn_profile_runtime.connection_model(node, db=self.db)
+        self.assertEqual(model['policy']['candidate_tags'], [])
+        self.assertEqual(vpn_profile_runtime._pool(model, ())['proxies'][0]['type'], 'reject')
+
+    def test_source_and_parallel_validation_reject_invalid_submissions(self):
+        current, foreign, individual = self.mixed_editor()
+        for keys, values in [([], {}), (['unknown'], {}), ([{}], {}), (None, {}),
+                             ([foreign['key']], {'fallback': 'a'}),
+                             ([individual['key']], {'costs': {'a': 1}, 'fallback': ''}),
+                             (current['sources'], {'parallel': 0}), (current['sources'], {'parallel': 17}),
+                             (current['sources'], {'parallel': True})]:
+            with self.subTest(keys=keys, values=values):
+                form = self.source_form(current, keys, **values)
+                self.request('/api/actions/queue', form, status=400)
+                self.assertFalse(draft.status()['pending'])
+
     def test_select_group_without_overrides_and_inherit_public_address(self):
         model = self.db['nodes'][0]['provider_profile']
         policy = deepcopy(model['policy'])

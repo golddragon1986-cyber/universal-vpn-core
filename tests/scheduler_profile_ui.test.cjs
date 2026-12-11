@@ -13,7 +13,7 @@ const read = name => fs.readFileSync(path.join(__dirname, '../vendor/panel/panel
 const id = 'pool-profile-abc-plan';
 const name = 'Авто-выбор · Включено';
 const members = ['Отключено', 'LOADBALANCE', '🇸🇪 SWE, 3', 'V'.repeat(160)];
-const values = {interval: 120, timeout_ms: 5000, sampling: 10, mode: 'burst', expected: 2,
+const values = {interval: 120, timeout_ms: 5000, sampling: 10, mode: 'burst', parallel: 4, expected: 2,
     max_rtt_ms: 300, tolerance: 15, baselines: [10, 25.5], costs: {Отключено: 1.5},
     fallback: 'LOADBALANCE', address: ''};
 const group = 'auto & ' + 'Группа'.repeat(16);
@@ -24,6 +24,25 @@ const alternative = {...source, group: 'secondary', members: ['west', 'east'],
     defaults: {...values, interval: 35, costs: {}, fallback: 'east', address: 'https://probe.example/check'}};
 const other = {...alternative, id: id + '-disabled', name: 'Профиль B', group: 'auto-B'};
 const groups = [source, alternative, other];
+const profile_cards = [source, other].map(({id, name, defaults}) => ({id, name, interval: defaults.interval}));
+function catalog(owner) {
+    const defaults = {...values, address: 'https://public.test/ping', costs: {}, expected: 1, fallback: ''};
+    const servers = [{key: 's-standalone', tag: 's-standalone', raw: 'FR', name: 'France', subscription: '', profile: ''}];
+    const pools = groups.map((item, index) => {
+        const members = item.members.map((raw, i) => {
+            const key = 's-' + index + '-' + i;
+            const tag = owner === item.id ? raw : key;
+            servers.push({key, tag, raw, name: item.name + ' · ' + raw, subscription: item.subscription, profile: item.id});
+            return tag;
+        });
+        const fallback = owner === item.id ? item.defaults.fallback : members[1];
+        return {...item, key: 'g-' + index, members, defaults: {...item.defaults,
+            fallback, costs: index ? {} : {[members[0]]: 1.5}}};
+    });
+    pools.push({id: '', name: 'LOADBALANCE', group: 'LOADBALANCE', key: 'g-all', members: [pools[0].members[0], 's-standalone'],
+        subscription: '', host: 'public.test', defaults});
+    return {groups: pools, servers, defaults};
+}
 const flow = [{id: 'probe', next: 'rank', conditions: []}, {id: 'rank', next: '', conditions: []}];
 const task = {name, interval: 120, enabled: true, profile_pool: true, profile_tags: members,
     steps: flow.map(step => ({...step, template: 'profile_' + step.id}))};
@@ -39,7 +58,7 @@ function testPage(language) {
         '    published_outputs=s.PUBLISHED_OUTPUTS, vpn_health_task_id=s.VPN_HEALTH_TASK_ID)))',
     ].join('\n'), language], {cwd: path.join(__dirname, '../vendor/panel/panel'), encoding: 'utf8'}));
     const data = {...schema, main_routes: [], balance_routes: [['LOADBALANCE', 'Shared pool']], scenarios: [], connections: [],
-        profile_groups: groups, snapshot};
+        profile_groups: groups, profile_cards, profile_catalog: catalog(''), snapshot};
     return html.replace('</head>', () => '<style>' + read('control_shared.css') + read('panel_layout.css') +
         '</style><script>' + read('ui_catalog.js') + '\n' + read('ui_i18n.js') + '</script></head>')
         .replace('<body>', '<body><main class="unified-main panel-content">').replace('</body>', '</main></body>')
@@ -55,11 +74,11 @@ async function checkGrid(dialog, width) {
         return {
             overflow: node.scrollWidth > node.clientWidth || rects.some(rect => rect.left < bounds.left || rect.right > bounds.right),
             heights: rects.map(rect => rect.height),
-            rows: rects.slice(2, 5).map(rect => rect.y),
+            rows: rects.slice(2, 6).map(rect => rect.bottom),
         };
     });
     assert.equal(grid.overflow, false);
-    assert.equal(grid.heights.length, 10);
+    assert.equal(grid.heights.length, 11);
     assert.ok(grid.heights.every(height => height >= 40));
     assert.equal(new Set(grid.rows).size, width < 760 ? 2 : 1);
 }
@@ -83,7 +102,8 @@ test('scheduler handles provider view, editing, validation, reset and inactive p
                 const key = url.searchParams.get('id');
                 reads.push(key);
                 const profile = key === id ? pool : {...other, ok: true, values: other.defaults};
-                return route.fulfill({json: {...profile, groups, flow, id: key, baseline: 'rev ' + reads.length}});
+                return route.fulfill({json: {...profile, groups, flow, catalog: catalog(key),
+                    sources: key === id ? ['g-0'] : ['g-2'], id: key, baseline: 'rev ' + reads.length}});
             }
             if (url.pathname === '/api/actions/queue') {
                 writes.push(Object.fromEntries(new URLSearchParams(request.postData())));
@@ -95,11 +115,11 @@ test('scheduler handles provider view, editing, validation, reset and inactive p
                 const payload = request.postDataJSON();
                 runs.push(payload);
                 if (payload.action === 'save') {
-                    const results = {LOADBALANCE: {success: true, time_ms: 52}};
+                    const results = {'s-0-1': {success: true, time_ms: 52}};
                     current = {...snapshot, tasks: {...snapshot.tasks, user: payload.task},
                         published_steps: {user: {s1: results}}, latest: {user: {steps: [
                             {step: 's1', output: {success: true, successful_count: 1, failed_count: 0, results}},
-                            {step: 's2', output: {success: true, selected_count: 1, selected: ['LOADBALANCE']}},
+                            {step: 's2', output: {success: true, selected_count: 1, selected: ['s-0-1']}},
                         ]}}};
                 }
                 return route.fulfill({json: {snapshot: current}});
@@ -133,15 +153,63 @@ test('scheduler handles provider view, editing, validation, reset and inactive p
         assert.equal(await dialog.locator('.scheduler-destination').count(), 2);
         assert.equal(await dialog.locator('.scheduler-destination').last().isDisabled(), true);
         assert.equal(await dialog.locator('.scheduler-step-actions button').count(), 1);
-        assert.equal(await field('group').locator('option').count(), 3);
+        assert.equal(await dialog.locator('#scheduler-profile-links').count(), 0);
+        const picker = dialog.locator('[data-sources]');
+        const trigger = picker.locator('.scheduler-picker-trigger');
+        const chips = picker.locator('.scheduler-picker-chip');
+        const open = async () => picker.locator('.scheduler-picker-control').click({position: {x: 2, y: 8}});
+        const option = key => picker.locator('input[value="' + key + '"]');
+        const costs = dialog.locator('.scheduler-profile-cost');
+        const choose = async key => { await open(); await option(key).click(); };
+        assert.equal(await chips.count(), 1);
+        assert.equal(await field('parallel').inputValue(), '4');
         await checkGrid(dialog, width);
         await field('interval').fill('45.5');
-        await field('group').selectOption({index: 2});
+        await dialog.locator('.scheduler-profile-sublist summary').last().click();
+        await open();
+        assert.equal(await picker.locator('.scheduler-options').first().locator('input').count(), 4);
+        assert.equal(await option('s-0-1').isDisabled(), true);
+        assert.equal(await option('g-2').isEnabled(), true);
+        await option('g-2').click();
+        assert.equal(await chips.count(), 2);
+        assert.equal(await dialog.locator('.scheduler-profile-sublist[open]').count(), 1);
+        assert.equal(await costs.count(), members.length + 2);
+        await dialog.locator('.scheduler-profile-sublist summary').last().click();
+        assert.equal(await field('interval').inputValue(), '45.5');
+        assert.equal(await field('address').inputValue(), 'https://public.test/ping');
+        assert.ok((await costs.last().textContent()).includes(other.name));
+        await choose('g-all');
+        assert.equal(await costs.count(), members.length + 3);
+        await chips.last().locator('button').click();
+        assert.equal(await costs.count(), members.length + 2);
+        await chips.last().locator('button').click();
+        assert.equal(await costs.count(), members.length);
+        await trigger.press('Enter');
+        const search = picker.locator('input[type="search"]');
+        await search.fill('France');
+        await search.press('Enter');
+        assert.equal(await chips.count(), 2);
+        assert.equal(await costs.count(), members.length + 1);
+        assert.equal(await costs.last().textContent(), 'France');
+        await field('fallback').selectOption('s-standalone');
+        await chips.last().locator('button').click();
+        assert.equal(await field('fallback').locator('option[value="s-standalone"]').count(), 0);
+        assert.equal(await costs.count(), members.length);
+        await chips.first().locator('button').click();
+        assert.equal(await chips.count(), 0);
+        assert.equal(await costs.count(), 0);
+        await dialog.locator('#scheduler-save').click();
+        assert.equal(writes.length, 0);
+        await choose('g-1');
         assert.equal(await field('interval').inputValue(), '35');
         assert.equal(await field('address').inputValue(), alternative.defaults.address);
         assert.equal(await field('fallback').inputValue(), 'east');
-        await field('group').selectOption({index: 1});
+        await chips.first().locator('button').click();
+        await choose('g-0');
         assert.equal(await field('interval').inputValue(), '45.5');
+        assert.equal(await costs.count(), members.length);
+        await field('address').fill('');
+        await field('parallel').fill('2');
         await dialog.locator('.scheduler-step-actions button').click();
         await dialog.locator('.scheduler-condition select').nth(1).selectOption('failed_count');
         await dialog.locator('.scheduler-condition select').nth(2).selectOption('ge');
@@ -162,41 +230,52 @@ test('scheduler handles provider view, editing, validation, reset and inactive p
         assert.equal(await field('interval').inputValue(), '45.5');
         await dialog.locator('#scheduler-save').click();
         await dialog.waitFor({state: 'hidden'});
-        const {payload, flow: savedFlow, ...metadata} = writes[1];
+        const {payload, flow: savedFlow, sources, ...metadata} = writes[1];
+        assert.deepEqual(JSON.parse(sources), ['g-0']);
         assert.deepEqual(JSON.parse(savedFlow), [{id: 'probe', next: '', conditions: [
             {output: 'failed_count', op: 'ge', value: 3, next: 'rank'}]}, flow[1]]);
         assert.deepEqual(metadata, {action: 'profile_pool_settings', id, group, baseline: 'rev 2'});
-        assert.deepEqual(JSON.parse(payload), {...values, interval: 45.5, mode: 'simple', fallback: 'backup',
+        assert.deepEqual(JSON.parse(payload), {...values, interval: 45.5, mode: 'simple', parallel: 2, fallback: 'backup',
             baselines: [5, 17.5], costs: {...values.costs, LOADBALANCE: 1.2}});
         assert.equal(await page.evaluate(() => window.updated.revision), 3);
-        await page.locator('.scheduler-actions button').first().click();
+        await page.locator('.scheduler-actions').first().locator('button').nth(1).click();
         await dialog.locator('#scheduler-profile-reset').click();
         await dialog.waitFor({state: 'hidden'});
         assert.deepEqual(writes.at(-1), {action: 'profile_pool_settings', id, group, baseline: 'rev 3', reset: '1'});
-        await go('edit=' + id);
-        await field('group').waitFor();
-        await field('interval').fill('33');
-        page.once('dialog', d => d.dismiss());
-        await dialog.locator('#scheduler-profile-links button').click();
-        assert.equal(await field('interval').inputValue(), '33');
-        page.once('dialog', d => d.accept());
-        await dialog.locator('#scheduler-profile-links button').click();
+        const rows = page.locator('.scheduler-task');
+        assert.equal(await rows.count(), 2);
+        const inactive = rows.filter({hasText: other.name});
+        assert.ok((await inactive.innerText()).includes(language === 'ru' ? 'Профиль неактивен' : 'Inactive profile'));
+        assert.ok(await inactive.locator('button').last().isDisabled());
+        await inactive.locator('button').first().click();
+        await dialog.locator('.scheduler-step').last().waitFor();
+        assert.ok(await dialog.locator('#scheduler-profile-run').isDisabled());
+        await dialog.locator('#scheduler-profile-edit').click();
         await field('address').waitFor();
-        assert.equal(reads.at(-1), id + '-disabled');
+        assert.equal(reads.at(-1), other.id);
         assert.equal(writes.length, 3);
         assert.equal(await field('address').inputValue(), other.defaults.address);
-        await go('edit=' + other.id);
-        await field('group').waitFor();
-        await dialog.locator('#scheduler-cancel').click();
+        await choose('s-standalone');
+        await dialog.locator('#scheduler-save').click();
+        await dialog.waitFor({state: 'hidden'});
+        assert.deepEqual(JSON.parse(writes.at(-1).sources), ['g-2', 's-standalone']);
+        assert.equal(writes.at(-1).id, other.id);
+        assert.equal(writes.at(-1).group, other.group);
         await page.locator('#scheduler-add').click();
         const cards = dialog.locator('.scheduler-step');
         await field('name').fill('Обычная задача');
         await cards.first().locator('select').first().selectOption('profile_probe');
-        await field('group').selectOption({index: 1});
+        await choose('g-0');
         await dialog.locator('#scheduler-add-step').click();
         await cards.last().locator('select').first().selectOption('profile_rank');
         assert.equal(await field('probe_step').inputValue(), 's1');
         assert.equal(await field('address').inputValue(), '');
+        await choose('s-standalone');
+        assert.equal(await costs.count(), members.length + 1);
+        await choose('g-2');
+        assert.equal(await costs.count(), members.length + 3);
+        await chips.last().locator('button').click();
+        assert.equal(await costs.count(), members.length + 1);
         await cards.last().locator('.scheduler-step-actions button').first().click();
         await cards.last().locator('.scheduler-condition select').nth(1).selectOption('selected_count');
         await cards.last().locator('.scheduler-condition input').fill('2');
@@ -209,28 +288,33 @@ test('scheduler handles provider view, editing, validation, reset and inactive p
         assert.equal(saved.action, 'save');
         const [probe, rank] = saved.task.steps;
         assert.equal(probe.template, 'profile_probe');
-        assert.equal(probe.inputs.profile, id);
-        assert.equal(probe.inputs.group, group);
-        assert.equal(probe.inputs.address, '');
+        assert.equal(probe.inputs.profile, '');
+        assert.equal(probe.inputs.group, '');
+        assert.deepEqual(probe.inputs.sources, ['g-0', 's-standalone']);
+        assert.equal(probe.inputs.address, 'https://public.test/ping');
         assert.equal(rank.template, 'profile_rank');
         assert.equal(rank.inputs.probe_step, probe.id);
         assert.equal(rank.conditions[0].output, 'selected_count');
-        const user = page.locator('.scheduler-task').last();
-        assert.equal(await user.locator('.scheduler-outcomes li > span:first-child').first().textContent(), 'LOADBALANCE');
-        assert.equal(await user.locator('.scheduler-outcomes li > span:first-child').last().textContent(), 'LOADBALANCE');
-        assert.ok((await user.innerText()).includes('LOADBALANCE'));
+        const user = page.locator('.scheduler-task').filter({hasText: 'Обычная задача'});
+        const output = 'Подписка · ' + name + ' · LOADBALANCE';
+        assert.equal(await user.locator('.scheduler-outcomes li > span:first-child').first().textContent(), output);
+        assert.equal(await user.locator('.scheduler-outcomes li > span:first-child').last().textContent(), output);
+        assert.ok((await user.innerText()).includes(output));
         assert.ok(!(await user.innerText()).includes('selected_count'));
-        await page.locator('.scheduler-actions').first().locator('button').first().click();
+        await page.locator('.scheduler-actions').first().locator('button').nth(1).click();
         await cards.first().locator('.scheduler-step-actions button').first().click();
         const reference = cards.first().locator('.scheduler-condition select');
         await reference.first().selectOption('published');
         await reference.nth(1).selectOption('user');
         await reference.nth(2).selectOption('s1');
-        assert.deepEqual(await reference.nth(3).locator('option').allTextContents().then(xs => xs.slice(1)), members);
-        await reference.nth(3).selectOption('LOADBALANCE');
+        const available = await reference.nth(3).locator('option').allTextContents();
+        assert.equal(available.length, 1 + members.length + 1);
+        assert.ok(available.includes(output));
+        assert.ok(available.includes('France'));
+        await reference.nth(3).selectOption('s-0-1');
         assert.ok(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth));
         await dialog.locator('#scheduler-cancel').click();
-        assert.equal(writes.length, 3);
+        assert.equal(writes.length, 4);
         assert.deepEqual(errors, []);
         await page.close();
     }

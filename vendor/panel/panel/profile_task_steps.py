@@ -1,6 +1,9 @@
-"""Measure and rank a subscription group for a user task without changing its live pool."""
+"""Measure and rank a user task's sources without changing any live pool."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
+import hashlib
+from http.client import HTTPException
 import time
 
 import profile_pool_settings as settings
@@ -14,38 +17,112 @@ _CHANGED = "Группа серверов изменилась. Обновите
 _UNAVAILABLE = "Профиль недоступен для проверки."
 
 
-def _group(profile, group):
-    key, node, _ = vpn_balancers._profile_group(proxy_manager.read(), profile)
+def source_model(db, keys):
+    """Resolve the current sources. Only an unmixed profile may use its private probe."""
+    import profile_pool_sources as sources
+
+    selected = sources.resolve(db, "", keys)
+    policy = sources.defaults()
+    tags = list(selected)
+    policy.update(balancer_tag="custom", candidate_tags=tags, observe_tags=tags)
+    if original := sources.policy_for_group(db, keys[0]):
+        if len(keys) == 1:
+            policy["probe"] = dict(original["probe"])
+        elif address := settings.public_address(original):
+            policy["probe"] = {**policy["probe"], "url": address}
+    return {"policy": policy, "proxies": {tag: row["proxy"] for tag, row in selected.items()}}, selected
+
+
+def _selection(profile, group, keys):
+    db = proxy_manager.read()
+    if keys:
+        model, selected = source_model(db, keys)
+        # A provider may replace an endpoint under the same tag. Retain only
+        # a fingerprint of its settings in the history and between steps.
+        revision = hashlib.sha256(runtime._bytes([keys, model])).hexdigest()
+        return model, selected, revision
+    _, node, _ = vpn_balancers._profile_group(db, profile)
     model = settings.selected_model(node["provider_profile"], {"group": group})
-    if model["policy"].get("balancer_tag") != group or not settings.members(model, group):
+    tags = settings.members(model, group)
+    if not tags:
         raise ValueError(_CHANGED)
     # Endpoint replacements may keep the same tag. Never key samples by tag alone.
     revision = vpn_balancers._pool_revision({**node, "provider_profile": model})
-    return key, model, revision
+    rows = {tag: {"profile": profile, "raw": tag, "proxy": model["proxies"][tag]} for tag in tags}
+    return model, rows, revision
 
 
-def _measure(key, model, tags, probe):
-    timeout = probe["timeout_seconds"]
-    with runtime.manual_check((key,)):
-        instance = runtime._INSTANCES.get(key)
+def _provider_delay(name, url, timeout):
+    # USER-MANAGED also contains disabled individual connections, so there
+    # is no need to enable them or launch a second core to probe them.
+    try:
+        delay = proxy_manager.delay(name, url=url, timeout_ms=round(timeout * 1000))
+    except (OSError, ValueError, HTTPException):
+        return None
+    return delay if type(delay) is int and delay > 0 else None
+
+
+def _batches(selected, probe):
+    """Share live cores and start at most one temporary profile at a time."""
+    live, cold = {}, {}
+    public = not probe.get("connectivity") and settings.public_address({"probe": probe})
+    for tag, row in selected.items():
+        key = row["profile"].removeprefix("pool-")
+        if not key or key in runtime._INSTANCES:
+            live.setdefault(key, {})[tag] = row
+        elif public and row.get("node"):
+            # An identical managed node can be tested without starting the
+            # unbound profile. Keep private probe URLs on their own core.
+            live.setdefault("", {})[tag] = {"raw": row["node"]}
+        else:
+            cold.setdefault(key, {})[tag] = row
+    for key, rows in cold.items():
+        yield {**live, key: rows}
+        live = {}
+    if live:
+        yield live
+
+
+def _targets(batch, instances):
+    targets = {tag: (None, row["raw"]) for tag, row in batch.get("", {}).items()}
+    for key, instance in instances.items():
         if not instance or instance.stopped.is_set() or instance.process.poll() is not None:
             raise ValueError(_UNAVAILABLE)
-        proxies = model["proxies"]
-        if any(instance.model["proxies"].get(tag) != proxies[tag] for tag in tags):
-            raise ValueError(_CHANGED)
+        for tag, row in batch[key].items():
+            proxy = instance.model["proxies"].get(row["raw"])
+            if not proxy or {**proxy, "name": row["proxy"]["name"]} != row["proxy"]:
+                raise ValueError(_CHANGED)
+            targets[tag] = (instance.home, proxy["name"])
+    return targets
 
-        def measure(tag):
-            delay = runtime._delay(instance.home, proxies[tag]["name"], probe["url"], timeout)
-            return tag, time.monotonic(), delay
 
-        with ThreadPoolExecutor(max_workers=min(4, len(tags))) as pool:
-            measurements = list(pool.map(measure, tags))
-        network_down = (probe.get("connectivity") and any(delay is None for _, _, delay in measurements)
-                        and runtime._delay(instance.home, "DIRECT", probe["connectivity"], timeout) is None)
-        if (runtime._INSTANCES.get(key) is not instance or instance.stopped.is_set()
-                or instance.process.poll() is not None):
-            raise ValueError(_CHANGED)
-    return measurements, network_down
+def _measure(selected, probe, parallel):
+    measurements = {}
+    network_down = False
+    timeout = probe["timeout_seconds"]
+
+    def measure(target):
+        tag, (home, name) = target
+        delay = (_provider_delay(name, probe["url"], timeout) if home is None
+                 else runtime._delay(home, name, probe["url"], timeout))
+        return tag, (time.monotonic(), delay)
+
+    with ThreadPoolExecutor(max_workers=min(parallel, len(selected))) as pool:
+        for batch in _batches(selected, probe):
+            keys = tuple(key for key in batch if key)
+            pinned = runtime.manual_check(keys) if keys else nullcontext()
+            with pinned:
+                instances = {key: runtime._INSTANCES.get(key) for key in keys}
+                targets = _targets(batch, instances)
+                measurements.update(pool.map(measure, targets.items()))
+                if (probe.get("connectivity") and instances
+                        and any(measurements[tag][1] is None for tag in targets)):
+                    home = next(iter(instances.values())).home
+                    network_down = runtime._delay(home, "DIRECT", probe["connectivity"], timeout) is None
+                if any(runtime._INSTANCES.get(key) is not obj or obj.stopped.is_set() or obj.process.poll() is not None
+                       for key, obj in instances.items()):
+                    raise ValueError(_CHANGED)
+    return [(tag, *measurements[tag]) for tag in selected], network_down
 
 
 class ProfileRun:
@@ -64,13 +141,14 @@ class ProfileRun:
 
     def _probe(self, step_id, inputs):
         self.probes.pop(step_id, None)
-        profile, group = inputs["profile"], inputs["group"]
-        key, model, revision = _group(profile, group)
-        tags = settings.members(model, group)
+        binding = inputs.get("profile"), inputs.get("group"), list(inputs.get("sources") or ())
+        model, selected, revision = _selection(*binding)
+        group = model["policy"]["balancer_tag"]
         fields = {name: inputs[name] for name in ("address", "mode", "timeout_ms", "sampling")}
+        fields["parallel"] = inputs.get("parallel", 4)
         probe = settings.effective(model, settings.make_settings(model, group, fields))["probe"]
-        measured, network_down = _measure(key, model, tags, probe)
-        if _group(profile, group)[2] != revision:
+        measured, network_down = _measure(selected, probe, fields["parallel"])
+        if _selection(*binding)[2] != revision:
             raise ValueError(_CHANGED)
         previous, samples = self.history.get(step_id, (None, {}))
         if revision != previous:
@@ -84,17 +162,18 @@ class ProfileRun:
             results[tag] = {"success": delay is not None, "time_ms": delay if delay is not None else -1}
         self.history[step_id] = revision, window
         scoring = {"mode": inputs["mode"], "sampling": inputs["sampling"], "interval_seconds": self.interval}
-        self.probes[step_id] = profile, group, revision, scoring, window
+        self.probes[step_id] = binding, revision, scoring, window
         times = [value["time_ms"] for value in results.values() if value["success"]]
         return {"success": bool(times), "time_ms": min(times, default=-1), "successful_count": len(times),
-                "failed_count": len(tags) - len(times), "results": results}
+                "failed_count": len(results) - len(times), "results": results}
 
     def _rank(self, step_id, inputs):
         source = self.probes.get(inputs["probe_step"])
         if source is None:
             raise ValueError("Шаг проверки серверов не выполнен в этом запуске.")
-        profile, group, revision, probe, window = source
-        _, model, current = _group(profile, group)
+        binding, revision, probe, window = source
+        model, _, current = _selection(*binding)
+        group = model["policy"]["balancer_tag"]
         if current != revision:
             raise ValueError(_CHANGED)
         fields = {name: inputs[name] for name in ("expected", "max_rtt_ms", "tolerance", "baselines",

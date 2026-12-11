@@ -321,15 +321,20 @@ def profile_proxy(name, nodes):
     return {"name": name, "type": "socks5", "server": "127.0.0.1", "port": port, "udp": True}
 
 
-def _with_balance_strategy(node, model):
+def _with_balance_strategy(node, model, db=None):
     strategy = node.get("provider_balance_strategy", "provider")
     if not model or (strategy == "provider" and not node.get("provider_pool_settings")):
         return model
     if strategy == "provider":
-        from profile_pool_settings import effective, selected_model
+        from profile_pool_settings import effective, selected_model, with_sources
 
         settings = node["provider_pool_settings"]
         model = selected_model(model, settings)
+        if settings.get("sources"):
+            if db is None:
+                from proxy_manager import read
+                db = read()
+            model = with_sources(model, "pool-" + node["proxy"]["name"], settings["sources"], db)
         policy = effective(model, settings)
         if settings.get("flow") and settings.get("group") == policy.get("balancer_tag"):
             policy = {**policy, "task_flow": settings["flow"]}
@@ -348,13 +353,13 @@ def _with_balance_strategy(node, model):
     return {**model, "balance_strategy": strategy}
 
 
-def profile_model(node):
+def profile_model(node, *, db=None):
     from vpn_provider_scenario import effective_model
 
-    return _with_balance_strategy(node, effective_model(node))
+    return _with_balance_strategy(node, effective_model(node), db)
 
 
-def connection_model(node):
+def connection_model(node, *, db=None):
     source = node.get("provider_profile")
     if not source:
         return None
@@ -362,7 +367,7 @@ def connection_model(node):
         "policy": source["policy"], "proxies": source["proxies"],
         **({"pool_groups": source["pool_groups"]} if source.get("pool_groups") else {}),
         "fallback_target": source.get("fallback_target", "REJECT"), "default_target": POOL_GROUP,
-    })
+    }, db)
 
 
 def profile_direct_dns(node):
@@ -885,10 +890,12 @@ def _selection_task(label, policy, tags, capacity):
 
     params = values(policy)
     params["sampling"] = capacity
+    params["sources"] = list(policy.get("sources", ()))
     if policy.get("custom_probe_address"):
         params["address"] = ""
     return {
         "name": label, "profile_tags": tags, "enabled": True, "interval": max(1, round(params["interval"])),
+        "profile_labels": policy.get("profile_labels", {}),
         "steps": profile_steps(policy.get("balancer_tag") or "—", params, policy.get("task_flow")),
     }
 
@@ -973,7 +980,7 @@ def _observe(instance):
                 instance.selected_tags = desired
         return {"success": True, "changed": changed, "selected_count": len(desired), "selected": list(desired)}
 
-    with ThreadPoolExecutor(max_workers=min(4, len(entries))) as pool:
+    with ThreadPoolExecutor(max_workers=min(probe.get("parallel", 4), len(entries))) as pool:
         SCHEDULER.run_profile("pool-" + instance.name, task, execute,
                               lambda: max(0, min(next_check.values()) - time.monotonic()), alive)
 

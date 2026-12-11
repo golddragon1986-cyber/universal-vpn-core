@@ -569,12 +569,12 @@ def _update_provider_profiles(subscription, groups, nodes, subscription_id):
         subscription.pop("provider_profiles", None)
 
 
-def _set_profile_members(node, tag_keys):
+def _set_profile_members(node, tag_keys, db=None):
     model = node["provider_profile"]
     if node.get("provider_pool_settings"):
         from vpn_profile_runtime import connection_model
 
-        model = connection_model(node)
+        model = connection_model(node, db=db)
     policy = model["policy"]
     tags = dict.fromkeys(tag for tag in [*policy["candidate_tags"], policy["fallback_tag"]] if tag)
     node["provider_profile_tags"] = list(tags)
@@ -585,7 +585,7 @@ def sync_profile_members(db, node):
     """Update the subscription's disclosure row after changing the active pool."""
     if not (tag_keys := node.get("provider_profile_tag_keys")):
         return
-    _set_profile_members(node, tag_keys.items())
+    _set_profile_members(node, tag_keys.items(), db)
     subscription = db.get("subscriptions", {}).get(node["subscription"], {})
     for profile in subscription.get("provider_profiles", ()):
         if profile.get("route") == node["proxy"]["name"]:

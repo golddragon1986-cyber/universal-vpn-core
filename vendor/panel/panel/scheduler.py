@@ -49,13 +49,16 @@ TEMPLATES = {
     },
     'profile_probe': {
         'name': 'Проверка серверов профиля',
-        'help': 'Отбор начинается после всех проверок текущей серии. Размер выборки задаёт число последних замеров на сервер в пакетном режиме.',
+        'help': 'Добавляйте группы и отдельные серверы в пул. При значении 1 серверы проверяются по очереди, при 4 — до четырёх одновременно. Отбор начинается после завершения всей серии.',
         'inputs': {
-            'profile': {'type': 'profile', 'label': 'Профиль подписки'},
-            'group': {'type': 'group', 'label': 'Группа балансировки'},
+            'sources': {'type': 'sources', 'label': 'Группы и серверы', 'default': []},
+            # Legacy single-group bindings keep their public result keys until membership changes.
+            'profile': {'type': 'profile', 'label': 'Профиль подписки', 'default': ''},
+            'group': {'type': 'group', 'label': 'Группа балансировки', 'default': ''},
             'address': {'type': 'probe_url', 'label': 'Адрес для проверки', 'default': ''},
-            'mode': {'type': 'option', 'label': 'Режим проверки',
-                     'options': {'burst': 'Пакетный', 'simple': 'Обычный'}, 'default': 'burst'},
+            'mode': {'type': 'option', 'label': 'Оценка задержки',
+                     'options': {'burst': 'По серии замеров', 'simple': 'По последнему замеру'}, 'default': 'burst'},
+            'parallel': {'type': 'integer', 'label': 'Одновременных проверок', 'min': 1, 'max': 16, 'default': 4},
             'timeout_ms': {'type': 'integer', 'label': 'Таймаут, мс', 'min': 1, 'max': 60000, 'default': 5000},
             'sampling': {'type': 'integer', 'label': 'Размер выборки', 'min': 1, 'max': 128, 'default': 3},
         },
@@ -64,7 +67,7 @@ TEMPLATES = {
     },
     'profile_rank': {
         'name': 'Отбор серверов профиля',
-        'help': 'В пакетном режиме приоритет у серверов с меньшим разбросом задержки, при равенстве — с меньшей средней задержкой. В обычном режиме важен последний замер. Порог расширяет пул за счёт серверов с оценкой ниже порога. Оставьте поле пустым, чтобы ограничить размер пула.',
+        'help': 'По серии замеров сравнивается разброс задержки, при равенстве — средняя задержка. По последнему замеру выигрывает меньшая задержка. Пороги могут расширить пул сверх цели. Оставьте их пустыми, чтобы ограничить размер пула.',
         'inputs': {
             'probe_step': {'type': 'probe_step', 'label': 'Шаг проверки'},
             'expected': {'type': 'integer', 'label': 'Целевой размер пула', 'min': 0, 'default': 1},
@@ -138,6 +141,9 @@ TEMPLATES = {
 
 def input_value(value, field):
     kind = field['type']
+    if kind == 'sources':
+        from profile_pool_settings import checked_sources
+        return checked_sources(value, allow_empty=True)
     if kind in ('probe_url', 'delays', 'weights', 'fallback'):
         from profile_pool_settings import checked_field
         return checked_field(kind, value)
@@ -207,12 +213,20 @@ def validate(raw, *, profile_pool=False):
             channel = inputs.get('channel')
             if isinstance(channel, str) and channel.strip():
                 inputs = {'route': 'CHANNEL-' + channel}
+        if template == 'profile_probe':
+            inputs = {'sources': [], 'parallel': 4, **inputs}
+            if inputs['sources'] and not profile_pool:
+                if inputs.get('profile') or inputs.get('group'):
+                    raise ValueError('Выберите группу или сервер.')
+                inputs.update(profile='', group='')
         if template == 'profile_rank':
             source = inputs.get('probe_step')
             if not isinstance(source, str) or clean.get(source, {}).get('template') != 'profile_probe':
                 raise ValueError('Выберите предшествующий шаг проверки серверов профиля.')
         inputs = {field: input_value(inputs.get(field), rules) for field, rules in spec['inputs'].items()
-                  if not (profile_pool and field == 'profile')}
+                  if not (profile_pool and field == 'profile')
+                  and not (template == 'profile_probe' and inputs.get('sources') and not profile_pool
+                           and field in ('profile', 'group'))}
         if template == 'check':
             if not (inputs['all_connections'] or inputs['channels'] or inputs['subscriptions'] or inputs['routes']):
                 raise ValueError('Выберите соединение, подписку или балансировщик.')
@@ -320,13 +334,19 @@ def check_profile_bindings(task):
     for step in task['steps']:
         inputs = step['inputs']
         if step['template'] == 'profile_probe':
-            _, node, _ = _profile_group(db, inputs['profile'])
-            model = settings.selected_model(node['provider_profile'], inputs)
-            if not settings.members(model, inputs['group']):
+            if inputs.get('sources'):
+                from profile_task_steps import source_model
+                model, _ = source_model(db, inputs['sources'])
+                group = model['policy']['balancer_tag']
+            else:
+                _, node, _ = _profile_group(db, inputs['profile'])
+                model = settings.selected_model(node['provider_profile'], inputs)
+                group = inputs['group']
+            if not settings.members(model, group):
                 raise ValueError('Группа серверов изменилась. Обновите страницу.')
             if inputs['address'] == settings.public_address(model['policy']):
                 inputs['address'] = ''
-            checked[step['id']] = model, inputs['group']
+            checked[step['id']] = model, group
         elif step['template'] == 'profile_rank':
             model, group = checked[inputs['probe_step']]
             settings.make_settings(model, group, {k: v for k, v in inputs.items() if k != 'probe_step'})
@@ -702,7 +722,8 @@ class Scheduler:
         if (not key.startswith('pool-') or not definition['enabled'] or
                 tuple(step['template'] for step in definition['steps']) != PROFILE_TEMPLATES):
             raise ValueError('Некорректная задача.')
-        definition.update(profile_pool=True, profile_tags=list(task.get('profile_tags', ())), revision=1)
+        definition.update(profile_pool=True, profile_tags=list(task.get('profile_tags', ())),
+                          profile_labels=dict(task.get('profile_labels', {})), revision=1)
         wake = Event()
         registration = (definition, wake)
         with self.lock:
@@ -906,16 +927,16 @@ def render_profile_templates():
     for template in PROFILE_TEMPLATES:
         spec = TEMPLATES[template]
         inputs = ''.join(f'<dd><code>{key}</code> — {title(field["label"])}</dd>'
-                         for key, field in spec['inputs'].items())
+                         for key, field in spec['inputs'].items() if field['type'] not in ('profile', 'group'))
         outputs = ''.join(f'<dd><code>{key}</code> · {kind}</dd>' for key, kind in spec['outputs'].items())
         if template == 'profile_probe':
             outputs += '<dd><code>results</code> · ' + title('Результаты по тегам серверов доступны в условиях других задач.') + '</dd>'
-            notes = ['В задаче профиля ручной запуск проверяет все серверы сразу. По расписанию каждый сервер проверяется в свой срок. В пользовательской задаче каждый запуск проверяет всю выбранную группу.']
+            notes = ['Задача профиля запускается вместе с ним. Вручную проверяются все его участники, по расписанию — те, для кого подошёл срок. В пользовательской задаче каждый запуск проверяет весь пул. Размер выборки задаёт число последних замеров на сервер.']
         else:
             outputs += '<dd><code>selected</code> · ' + title('Выбранные серверы') + '</dd>'
             notes = [
-                'Планировщик исключает серверы, достигшие предела задержки или превысившие допустимую долю ошибок. Нулевое значение отключает соответствующий фильтр. Доля ошибок учитывается только в пакетном режиме.',
-                'Для пакетного режима оценка равна стандартному отклонению задержки, умноженному на квадратный корень из поправки. При единственном успешном замере вместо отклонения берётся половина задержки. В обычном режиме используется последняя задержка с той же поправкой.',
+                'Максимальная задержка и допустимая доля ошибок исключают неподходящие серверы. Ноль отключает соответствующий фильтр. Доля ошибок учитывается только при оценке по серии замеров.',
+                'При оценке по серии берётся стандартное отклонение задержки. Если успешный замер один, берётся половина его задержки. При оценке по последнему замеру берётся его задержка. В обоих случаях результат умножается на квадратный корень из поправки сервера.',
                 'Например, при цели 2 и пороге 150 мс в пул войдут четыре сервера, если у четырёх оценка ниже 150 мс. Без порогов останутся максимум два.',
                 'В задаче профиля результат обновляет пул. В пользовательской задаче он доступен для условий и переходов без изменения рабочего пула.',
             ]
@@ -928,7 +949,8 @@ def render_profile_templates():
 
 
 def render(channels):
-    from vpn_balancers import profile_groups
+    from profile_pool_sources import catalog
+    from vpn_balancers import profile_groups, profile_cards
     from configuration_draft import applied
     from provider_priority import scenario_id as profile_scenario_id
     from proxy_manager import read
@@ -966,7 +988,8 @@ def render(channels):
               for sid, sub in subscriptions.items()]
     connection_names = sorted(connections, key=lambda name: (name != DIRECT_CONNECTION, name.casefold()))
     data = json.dumps({'templates': TEMPLATES, 'published_outputs': PUBLISHED_OUTPUTS,
-                       'profile_groups': profile_groups(db),
+                       'profile_groups': profile_groups(db), 'profile_cards': profile_cards(db),
+                       'profile_catalog': catalog(db),
                        'vpn_health_task_id': VPN_HEALTH_TASK_ID,
                        'main_routes': routes,
                        'balance_routes': [(key, label) for key, label in routes if key in selectable_balancers],

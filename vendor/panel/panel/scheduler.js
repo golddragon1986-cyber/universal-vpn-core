@@ -44,7 +44,8 @@
     let profileSettings;
     let profileLoad;
     const profileDrafts = new Map();
-    const profileLinks = document.getElementById('scheduler-profile-links');
+    const profileCards = new Map((data.profile_cards ?? []).map(card =>
+        [card.id, {...card, profile_pool: true, steps: [], enabled: false}]));
 
     function element(tag, text = '', className = '') {
         const node = document.createElement(tag);
@@ -149,31 +150,19 @@
         if (restoreFocus) trigger.focus();
     }
 
-    function connectionTree(inputs, index) {
-        const selectedChannels = new Set(inputs.channels);
-        const selectedSubscriptions = new Set(inputs.subscriptions);
-        const selectedRoutes = new Set(inputs.routes);
-        const subscriptions = new Map((data.subscription_groups ?? []).map(([id, name, members]) => [id, {name, members}]));
-        for (const id of selectedSubscriptions) {
-            if (!subscriptions.has(id)) subscriptions.set(id, {name: id, members: []});
-        }
-        const grouped = new Set([...subscriptions.values()].flatMap(({members}) => members));
-        const channels = new Set(connectionLabels.keys());
-        for (const name of selectedChannels) channels.add(name);
-        const title = translate('Соединения, подписки и балансировщики');
-        const allTitle = translate('Все соединения');
+    function picker(title, empty, id) {
         const panel = element('div', '', 'scheduler-picker');
         const heading = element('label', title);
         const anchor = element('div', '', 'scheduler-picker-anchor');
         const control = element('div', '', 'scheduler-picker-control');
         const chips = element('div', '', 'scheduler-picker-chips');
-        const placeholder = element('span', translate('Выберите соединение, подписку или балансировщик.'), 'scheduler-picker-placeholder');
+        const placeholder = element('span', translate(empty), 'scheduler-picker-placeholder');
         const trigger = element('button', '', 'scheduler-picker-trigger');
         trigger.type = 'button';
-        trigger.id = 'scheduler-connections-toggle-' + index;
+        trigger.id = 'scheduler-connections-toggle-' + id;
         heading.htmlFor = trigger.id;
         const menu = element('div', '', 'scheduler-picker-menu');
-        menu.id = 'scheduler-connections-menu-' + index;
+        menu.id = 'scheduler-connections-menu-' + id;
         menu.hidden = true;
         trigger.setAttribute('aria-expanded', 'false');
         trigger.setAttribute('aria-controls', menu.id);
@@ -202,6 +191,43 @@
         control.append(chips, trigger);
         anchor.append(control, menu);
         panel.append(heading, anchor);
+        const filter = element('input');
+        filter.type = 'search';
+        filter.placeholder = translate('Фильтр по названию');
+        filter.setAttribute('aria-label', filter.placeholder + ' · ' + title);
+        filter.addEventListener('keydown', event => {
+            if (event.key === 'Enter') event.preventDefault();
+        });
+        function chip(name, remove) {
+            const tag = element('span', '', 'scheduler-picker-chip');
+            const close = element('button', '×', 'scheduler-chip-remove');
+            close.type = 'button';
+            close.setAttribute('aria-label', translate('Убрать из выбора') + ' ' + name);
+            close.addEventListener('click', () => {
+                remove();
+                trigger.focus();
+            });
+            tag.append(element('span', name), close);
+            return tag;
+        }
+        return {panel, menu, filter, chips, placeholder, chip, trigger};
+    }
+
+    function connectionTree(inputs, index) {
+        const selectedChannels = new Set(inputs.channels);
+        const selectedSubscriptions = new Set(inputs.subscriptions);
+        const selectedRoutes = new Set(inputs.routes);
+        const subscriptions = new Map((data.subscription_groups ?? []).map(([id, name, members]) => [id, {name, members}]));
+        for (const id of selectedSubscriptions) {
+            if (!subscriptions.has(id)) subscriptions.set(id, {name: id, members: []});
+        }
+        const grouped = new Set([...subscriptions.values()].flatMap(({members}) => members));
+        const channels = new Set(connectionLabels.keys());
+        for (const name of selectedChannels) channels.add(name);
+        const title = translate('Соединения, подписки и балансировщики');
+        const allTitle = translate('Все соединения');
+        const {panel, menu, filter, chips, placeholder, chip} =
+            picker(title, 'Выберите соединение, подписку или балансировщик.', index);
         const all = checkbox(allTitle, checked => {
             inputs.all_connections = checked;
             syncSelection();
@@ -270,19 +296,6 @@
         if (balanceRows.length) options.append(balanceGroup);
         if (!options.childElementCount) options.append(element('p', translate('Список пуст.'), 'hint'));
 
-        function chip(name, remove) {
-            const tag = element('span', '', 'scheduler-picker-chip');
-            const close = element('button', '×', 'scheduler-chip-remove');
-            close.type = 'button';
-            close.setAttribute('aria-label', translate('Убрать из выбора') + ' ' + name);
-            close.addEventListener('click', () => {
-                remove();
-                trigger.focus();
-            });
-            tag.append(element('span', name), close);
-            return tag;
-        }
-
         function syncSelection() {
             all.box.checked = inputs.all_connections;
             const tags = [];
@@ -313,14 +326,6 @@
             chips.replaceChildren(...(tags.length ? tags : [placeholder]));
         }
         syncSelection();
-
-        const filter = element('input');
-        filter.type = 'search';
-        filter.placeholder = translate('Фильтр по названию');
-        filter.setAttribute('aria-label', filter.placeholder + ' · ' + title);
-        filter.addEventListener('keydown', event => {
-            if (event.key === 'Enter') event.preventDefault();
-        });
         filter.addEventListener('input', () => {
             const term = filter.value.trim().toLocaleLowerCase();
             const matches = name => name.toLocaleLowerCase().includes(term);
@@ -360,19 +365,58 @@
         return task.profile_pool ? translate('Отбор серверов') + ' · ' + task.name : task.name;
     }
 
-    function profileGroupName(item) {
-        return [item.subscription, item.name, item.group].filter(Boolean).join(' · ') + ' (' + item.members.length + ')';
+    function sourceName(item) {
+        if (!item) return translate('Источник недоступен');
+        const parts = [item.subscription, item.name];
+        if (item.members && item.group !== item.name) parts.push(item.group);
+        return parts.filter(Boolean).join(' · ') + (item.members ? ' (' + item.members.length + ')' : '');
     }
 
-    function profileGroups() {
-        return draft.profile_pool ? profileSettings.groups.filter(item => item.id === taskId) : data.profile_groups ?? [];
+    function sourceCatalog() {
+        return draft.profile_pool ? profileSettings.catalog : data.profile_catalog;
     }
 
-    function groupOf(step, groups = profileGroups()) {
-        const probe = step.template === 'profile_probe' ? step :
+    function probeOf(step) {
+        return step.template === 'profile_probe' ? step :
             draft.steps.find(item => item.id === step.inputs.probe_step && item.template === 'profile_probe');
-        if (!probe?.inputs) return;
-        return groups?.find(item => item.id === probe.inputs.profile && item.group === probe.inputs.group);
+    }
+
+    function poolOf(probe, catalog) {
+        if (!probe) return;
+        const {sources, profile, group} = probe.inputs;
+        const managed = profileSettings && catalog === profileSettings.catalog;
+        const own = catalog.groups.find(item => item.id === profile && item.group === group);
+        // Keep legacy tasks and their published tags intact until the selection changes.
+        if (!managed && profile && !sources?.length) {
+            const old = data.profile_groups.find(item => item.id === profile && item.group === group);
+            if (old && own) return {...old, keys: [own.key], label: sourceName(own), legacy: true, labels: new Map()};
+            return;
+        }
+        if (!sources?.length) return;
+        const options = new Map([...catalog.groups, ...catalog.servers].map(item => [item.key, item]));
+        const selected = sources.map(key => options.get(key));
+        if (selected.some(item => !item)) return;
+        const base = managed ? own : selected[0];
+        const included = new Set(selected.flatMap(item => item.members ?? [item.tag]));
+        if (!included.size) return;
+        const members = [...included];
+        const labels = new Map(catalog.servers.map(server => [server.tag,
+            managed && server.profile === profile ? server.raw : sourceName(server)]));
+        const defaults = {...(base?.defaults ?? catalog.defaults)};
+        // Provider-only URLs may not be inherited across VPN profiles.
+        const external = managed ? catalog.servers.some(item => included.has(item.tag) && item.profile !== profile)
+            : selected.length > 1;
+        if (external && !defaults.address) defaults.address = catalog.defaults.address;
+        defaults.expected = Math.min(defaults.expected, members.length);
+        const original = managed && selected.length === 1 && selected[0] === base;
+        if (!original && !included.has(defaults.fallback)) defaults.fallback = '';
+        defaults.costs = Object.fromEntries(Object.entries(defaults.costs).filter(([tag]) => included.has(tag)));
+        return {members, defaults, labels, keys: sources, label: selected.map(sourceName).join(' + '),
+            host: base?.host || '', external};
+    }
+
+    function groupOf(step) {
+        return poolOf(probeOf(step), sourceCatalog());
     }
 
     function groupInputs(template, item, values = item.defaults) {
@@ -380,30 +424,32 @@
         for (const key of Object.keys(inputs)) {
             if (Object.hasOwn(values, key)) inputs[key] = structuredClone(values[key]);
         }
-        if (template === 'profile_probe') Object.assign(inputs, {profile: item.id, group: item.group});
         return inputs;
     }
 
-    // The automatic task and ordinary tasks share the same steps. Only the
-    // automatic task stores its scheduler graph separately from profile values.
-    function showGroup(item) {
-        const {group, name, values, flow} = profileSettings;
+    function showGroup(item, switched = false) {
+        const {group, name, values, flow, sources} = profileSettings;
         if (!profileDrafts.has(item.group)) {
             const current = item.group === group;
             const source = current ? values : item.defaults;
-            const graph = current ? flow : null;
             const steps = ['probe', 'rank'].map(key => {
                 const template = 'profile_' + key;
-                const route = graph?.find(entry => entry.id === key);
+                const route = current && flow?.find(entry => entry.id === key);
                 const inputs = groupInputs(template, item, source);
-                if (key === 'rank') inputs.probe_step = 'probe';
+                if (key === 'probe') Object.assign(inputs, {profile: taskId, group: item.group,
+                    sources: current ? sources : [item.key]});
+                else inputs.probe_step = 'probe';
                 return {id: key, template, inputs, conditions: structuredClone(route?.conditions ?? []),
                     next: route?.next ?? (key === 'probe' ? 'rank' : '')};
             });
-            const task = {profile_pool: true, name, interval: source.interval, steps};
-            profileDrafts.set(item.group, {task, original: JSON.stringify(task)});
+            profileDrafts.set(item.group, {profile_pool: true, name, interval: source.interval, steps});
         }
-        draft = profileDrafts.get(item.group).task;
+        draft = profileDrafts.get(item.group);
+        if (switched) {
+            const probe = draft.steps[0];
+            probe.inputs.sources = [item.key];
+            syncPoolLimits(probe, groupOf(probe));
+        }
         editor.elements.interval.value = draft.interval;
         taskInfo.replaceChildren();
         if (viewOnly) taskInfo.append(label('Интервал, с', shownValue(draft.interval)));
@@ -411,27 +457,6 @@
             ? 'Локальные настройки' : 'Настройки провайдера')
             + (profileSettings.pending ? ' · ' + translate('Черновик') : '');
         renderSteps(true);
-    }
-
-    function otherProfiles() {
-        const choices = new Map();
-        for (const item of profileSettings.groups) {
-            if (item.id !== taskId) choices.set(item.id, item.name);
-        }
-        if (!choices.size) return;
-        const picker = element('select', '', 'panel-select');
-        for (const [id, name] of choices) picker.add(new Option(name, id));
-        picker.setAttribute('aria-label', translate('Другой профиль подписки'));
-        const open = button('Открыть задачу', () => {
-            if (saving) return;
-            const dirty = draft.steps[0].inputs.group !== profileSettings.group ||
-                [...profileDrafts.values()].some(entry => JSON.stringify(entry.task) !== entry.original);
-            if (dirty && !window.confirm(translate('Открыть другую задачу и потерять несохранённые изменения?'))) return;
-            openPool(picker.value, viewOnly);
-        });
-        const row = element('div', '', 'scheduler-profile-switch');
-        row.append(element('span', translate('Другой профиль подписки')), picker, open);
-        profileLinks.append(row);
     }
 
     function openPool(id, view) {
@@ -449,29 +474,121 @@
         }
     }
 
-    function profileSelector(step, group) {
-        const groups = profileGroups();
-        const choices = groups.map((item, index) => [String(index), profileGroupName(item)]);
-        const input = select([['', translate('Выберите группу')], ...choices], group ? groups.indexOf(group) : '', index => {
-            const selected = groups[index];
-            if (selected && draft.profile_pool) return showGroup(selected);
-            if (!group || window.confirm(translate('Параметры выбранной группы заменят текущие настройки шага. Продолжить?'))) {
-                step.inputs = selected ? groupInputs(step.template, selected) : emptyStep(step.template).inputs;
-                updateRankSources(step.id, selected);
-            }
-            renderSteps();
-        });
-        if (!readOnlySteps) {
-            input.required = true;
-            input.options[0].disabled = true;
+    function syncPoolLimits(step, pool, previous) {
+        if ((!step.inputs.address && pool.external) ||
+                (previous?.external && previous.defaults.address === step.inputs.address)) {
+            step.inputs.address = pool.defaults.address;
         }
-        return input;
+        const migrate = tag => previous?.legacy ?
+            sourceCatalog().servers.find(item => item.profile === previous.id && item.raw === tag)?.tag : tag;
+        for (const rank of draft.steps) {
+            if (rank.template !== 'profile_rank' || rank.inputs.probe_step !== step.id) continue;
+            const values = rank.inputs;
+            const fallback = migrate(values.fallback);
+            if (values.fallback) {
+                values.fallback = pool.members.includes(fallback) ? fallback : pool.defaults.fallback;
+            }
+            values.expected = Math.min(values.expected, pool.members.length);
+            values.costs = Object.fromEntries(Object.entries(values.costs)
+                .map(([tag, value]) => [migrate(tag), value]).filter(([tag]) => pool.members.includes(tag)));
+        }
+    }
+
+    function changeSources(step, keys) {
+        const previous = groupOf(step);
+        const catalog = sourceCatalog();
+        const own = draft.profile_pool && keys.length === 1 &&
+            catalog.groups.find(item => item.key === keys[0] && item.id === taskId);
+        if (own && own.group !== step.inputs.group) {
+            showGroup(own, true);
+            return;
+        }
+        if (!draft.profile_pool) Object.assign(step.inputs, {profile: '', group: ''});
+        step.inputs.sources = keys;
+        const pool = groupOf(step);
+        if (pool && !previous && !draft.profile_pool) {
+            Object.assign(step.inputs, groupInputs(step.template, pool), {sources: keys});
+            updateRankSources(step.id, pool);
+        } else if (pool) syncPoolLimits(step, pool, previous);
+        renderSteps();
+    }
+
+    function sourcePicker(step, pool, title) {
+        const catalog = sourceCatalog();
+        const keys = new Set(pool?.keys ?? step.inputs.sources);
+        const options = new Map([...catalog.groups, ...catalog.servers].map(item => [item.key, item]));
+        const name = key => sourceName(options.get(key));
+        if (readOnlySteps) {
+            const row = label(title, shownValue([...keys].map(name).join(' · ')));
+            row.classList.add('scheduler-profile-field', 'scheduler-profile-wide');
+            return row;
+        }
+        const id = 'sources-' + draft.steps.indexOf(step);
+        const {panel, menu, chips, placeholder, filter, chip, trigger} = picker(translate(title), 'Выберите группу или сервер', id);
+        panel.classList.add('scheduler-profile-field', 'scheduler-profile-wide');
+        panel.dataset.sources = '';
+        const groups = new Set([...keys].flatMap(key => options.get(key)?.members ?? []));
+        function toggle(key) {
+            if (!keys.delete(key)) {
+                const added = options.get(key);
+                if (added.members) {
+                    for (const value of keys) if (added.members.includes(options.get(value)?.tag)) keys.delete(value);
+                }
+                keys.add(key);
+            }
+            if (editorAlert.dataset.sourceError) {
+                editorAlert.textContent = '';
+                delete editorAlert.dataset.sourceError;
+            }
+            changeSources(step, [...keys]);
+            document.getElementById(trigger.id)?.focus({preventScroll: true});
+        }
+        for (const key of keys) chips.append(chip(name(key), () => toggle(key)));
+        if (!keys.size) chips.append(placeholder);
+        const rows = [];
+        const empty = element('p', translate('Нет совпадений'), 'hint');
+        menu.append(filter);
+        for (const [heading, items] of [['Группы', catalog.groups], ['Серверы', catalog.servers]]) {
+            const list = element('div', '', 'scheduler-options');
+            list.append(element('strong', translate(heading)));
+            const entries = items.map(item => {
+                const text = sourceName(item);
+                const {box, row} = checkbox(text, () => toggle(item.key));
+                box.value = item.key;
+                box.disabled = groups.has(item.tag);
+                box.checked = box.disabled || keys.has(item.key);
+                list.append(row);
+                return {box, row, search: text.toLocaleLowerCase()};
+            });
+            if (entries.length) {
+                rows.push({list, entries});
+                menu.append(list);
+            }
+        }
+        menu.append(empty);
+        empty.hidden = rows.length > 0;
+        filter.addEventListener('input', () => {
+            const query = filter.value.trim().toLocaleLowerCase();
+            for (const {list, entries} of rows) {
+                for (const entry of entries) entry.row.hidden = !entry.search.includes(query);
+                list.hidden = entries.every(entry => entry.row.hidden);
+            }
+            empty.hidden = rows.some(item => !item.list.hidden);
+        });
+        filter.addEventListener('keydown', event => {
+            if (event.key !== 'Enter' && event.key !== 'ArrowDown') return;
+            event.preventDefault();
+            const first = rows.flatMap(item => item.entries).find(item => !item.row.hidden && !item.box.disabled);
+            if (event.key === 'Enter') first?.box.click();
+            else first?.box.focus();
+        });
+        return panel;
     }
 
     function probeSelector(step, group) {
         const probes = draft.steps.slice(0, draft.steps.indexOf(step)).filter(item =>
             item.template === 'profile_probe' && groupOf(item));
-        const choices = probes.map(item => [item.id, (draft.steps.indexOf(item) + 1) + '. ' + profileGroupName(groupOf(item))]);
+        const choices = probes.map(item => [item.id, (draft.steps.indexOf(item) + 1) + '. ' + groupOf(item).label]);
         const placeholder = probes.length ? 'Выберите шаг проверки' : 'Сначала добавьте шаг проверки серверов профиля.';
         const input = select([['', translate(placeholder)], ...choices], group ? step.inputs.probe_step : '', id => {
             const selected = probes.find(item => item.id === id);
@@ -495,12 +612,12 @@
         return rows;
     }
 
-    function renderWeights(grid, title, values, members) {
+    function renderWeights(grid, title, values, {members, labels}) {
         const costs = profileSublist(grid, translate(title));
         const weights = new Map(Object.entries(values.costs));
         for (const tag of members) {
             const row = element(readOnlySteps ? 'div' : 'label', '', 'scheduler-profile-cost');
-            row.append(element('span', tag));
+            row.append(element('span', labels.get(tag) ?? tag));
             if (readOnlySteps) row.append(shownValue(weights.get(tag) ?? 1));
             else {
                 const weight = element('input');
@@ -521,18 +638,26 @@
     function profileField(grid, step, key, param, group) {
         const values = step.inputs;
         const type = param.type;
-        if (type === 'profile' || (type === 'probe_step' && draft.profile_pool)) return;
+        if (type === 'profile' || type === 'group' || (type === 'probe_step' && draft.profile_pool)) return;
+        if (type === 'sources') {
+            grid.append(sourcePicker(step, group, param.label));
+            if (group) {
+                const rows = profileSublist(grid, translate('Серверов в пуле') + ' ' + group.members.length);
+                for (const tag of group.members) rows.append(element('span', group.labels.get(tag) ?? tag));
+            }
+            return;
+        }
         if (type === 'weights') {
-            if (group) renderWeights(grid, param.label, values, group.members);
+            if (group) renderWeights(grid, param.label, values, group);
             return;
         }
         let input;
-        if (type === 'group') input = profileSelector(step, group);
-        else if (type === 'probe_step') input = probeSelector(step, group);
+        if (type === 'probe_step') input = probeSelector(step, group);
         else if (!group) return;
         else if (type === 'fallback') {
             const tags = new Set([...group.members, group.defaults.fallback].filter(Boolean));
-            input = select([['', translate('Нет')], ...Array.from(tags, tag => [tag, tag])],
+            if (values[key] && !tags.has(values[key])) tags.add(values[key]);
+            input = select([['', translate('Нет')], ...Array.from(tags, tag => [tag, group.labels.get(tag) ?? outputLabel(tag, true)])],
                 values[key], value => { values[key] = value; });
         } else if (type === 'delays') {
             input = readOnlySteps ? shownValue(values[key].join(', ')) : element('input');
@@ -557,13 +682,9 @@
         if (!readOnlySteps) input.name = key;
         const row = label(param.label, input);
         row.classList.add('scheduler-profile-field');
-        if (['group', 'probe_step', 'probe_url'].includes(type)) row.classList.add('scheduler-profile-wide');
-        if (['fallback', 'delays'].includes(type) || ['tolerance', 'mode'].includes(key)) row.classList.add('scheduler-profile-half');
+        if (['probe_step', 'probe_url'].includes(type)) row.classList.add('scheduler-profile-wide');
+        if (['fallback', 'delays'].includes(type) || key === 'tolerance') row.classList.add('scheduler-profile-half');
         grid.append(row);
-        if (type === 'group' && group) {
-            const rows = profileSublist(grid, translate('Серверов в группе') + ' ' + group.members.length);
-            for (const tag of group.members) rows.append(element('span', tag));
-        }
         if (type === 'probe_url') {
             const hint = [];
             if (!group.defaults.address) hint.push(translate('Адрес провайдера скрыт.'));
@@ -601,10 +722,9 @@
                 editorAlert.textContent = translate('Подписка изменилась. Показаны текущие параметры группы. Проверьте их и сохраните заново.');
             }
             profileSettings = result;
-            const item = profileGroups().find(group => group.group === result.group);
+            const item = result.catalog.groups.find(group => group.id === result.id && group.group === result.group);
             if (!item) throw new Error('Группа серверов изменилась. Обновите страницу.');
             showGroup(item);
-            otherProfiles();
         } catch (error) {
             if (profileLoad !== controller) return;
             profileSettings = null;
@@ -618,11 +738,12 @@
     async function stageProfile(reset) {
         if (saving || viewOnly || !profileSettings) return;
         const {id, baseline} = profileSettings;
-        const {profile, group, ...probe} = draft.steps[0].inputs;
+        const {profile, group, sources, ...probe} = draft.steps[0].inputs;
         const {probe_step, ...rank} = draft.steps[1].inputs;
         const body = new URLSearchParams({action: 'profile_pool_settings', id, group, baseline});
         if (reset) body.set('reset', '1');
         else {
+            body.set('sources', JSON.stringify(sources));
             body.set('payload', JSON.stringify({interval: draft.interval, ...probe, ...rank}));
             body.set('flow', JSON.stringify(draft.steps.map(({id, next, conditions}) => ({id, next, conditions}))));
         }
@@ -649,14 +770,14 @@
     }
 
     function showEditor(id, {scenario, check, requestedView = false} = {}) {
-        const pool = id?.startsWith('pool-profile-') || !!snapshot.tasks[id]?.profile_pool;
+        const pool = profileCards.has(id) || id?.startsWith('pool-profile-') || !!snapshot.tasks[id]?.profile_pool;
         viewOnly = requestedView;
         readOnlySteps = viewOnly || isFailoverTask(id);
         taskId = id;
         const fixed = id === data.vpn_health_task_id;
         if (pool) {
             // A disabled profile can still have an editable policy without a running task.
-            draft = {profile_pool: true, name: snapshot.tasks[id]?.name || ''};
+            draft = {profile_pool: true, name: snapshot.tasks[id]?.name ?? profileCards.get(id)?.name ?? ''};
         } else if (id) {
             draft = structuredClone(snapshot.tasks[id]);
             // An empty saved address follows the feed. Show the current public
@@ -700,7 +821,6 @@
         profileLoad?.abort();
         profileLoad = profileSettings = null;
         profileDrafts.clear();
-        profileLinks.replaceChildren();
         profileControls();
         saveTask.textContent = translate(pool ? 'Сохранить в черновик' : 'Сохранить');
         addStep.hidden = fixed || readOnlySteps || pool;
@@ -715,6 +835,7 @@
             ? translate('Шаги задачи') + ' · ' + taskTitle(draft)
             : translate(id ? 'Редактировать задачу' : 'Создать задачу');
         editorAlert.textContent = '';
+        delete editorAlert.dataset.sourceError;
         steps.replaceChildren();
         if (pool) {
             editor.elements.interval.value = '';
@@ -805,6 +926,9 @@
         })));
         if (reference) {
             const tasks = Object.entries(snapshot.tasks).map(([id, task]) => [id, taskTitle(task)]);
+            if (!snapshot.tasks[reference.task] && profileCards.has(reference.task)) {
+                tasks.push([reference.task, taskTitle(profileCards.get(reference.task)) + ' · ' + translate('Профиль неактивен')]);
+            }
             const task = select([['', translate('Выберите задачу')], ...tasks], reference.task, v => {
                 reference.task = v;
                 reference.channel = '';
@@ -821,13 +945,16 @@
                 renderSteps();
             });
             const probe = source?.steps.find(item => item.id === reference.step && item.template === 'profile_probe');
-            const tags = source?.profile_pool ? source.profile_tags : probe && groupOf(probe, data.profile_groups)?.members;
-            const channels = tags ? new Map(tags.map(tag => [tag, tag])) : new Map([...data.connections, ...balanceLabels]);
+            const tags = source?.profile_pool ? source.profile_tags : probe && poolOf(probe, data.profile_catalog)?.members;
+            const channels = tags ? new Map(tags.map(tag => [tag, outputLabel(tag, true, source)]))
+                : new Map([...data.connections, ...balanceLabels]);
             const savedOutputs = reference.step
                 ? snapshot.published_steps?.[reference.task]?.[reference.step]
                 : snapshot.published?.[reference.task];
-            for (const name of Object.keys(savedOutputs ?? {})) {
-                if (!channels.has(name)) channels.set(name, name);
+            const used = new Set(Object.keys(savedOutputs ?? {}));
+            if (reference.channel) used.add(reference.channel);
+            for (const name of used) {
+                if (!channels.has(name)) channels.set(name, outputLabel(name, !!tags || profileCards.has(reference.task), source));
             }
             const channel = select([['', translate('Выберите источник результата')], ...channels], reference.channel,
                 v => { reference.channel = v; });
@@ -864,6 +991,8 @@
         closePicker();
         const expanded = new Set(Array.from(steps.querySelectorAll('.scheduler-step[open]'),
             card => card.dataset.stepId));
+        const expandedLists = new Set(Array.from(steps.querySelectorAll('.scheduler-profile-sublist[open]'),
+            list => list.closest('.scheduler-step').dataset.stepId));
         if (openStep === true) draft.steps.forEach(step => expanded.add(step.id));
         else if (openStep) expanded.add(openStep);
         steps.replaceChildren();
@@ -976,12 +1105,21 @@
                 if (!draft.profile_pool) actions.append(drop);
                 card.append(actions);
             }
+            const sublist = card.querySelector('.scheduler-profile-sublist');
+            if (sublist && expandedLists.has(step.id)) sublist.open = true;
             steps.append(card);
         }
     }
 
-    function outputLabel(name, profilePool) {
-        return profilePool ? name : balanceLabels.get(name) ?? connectionLabel(name);
+    const sourceLabels = new Map((data.profile_catalog?.servers ?? []).map(item => [item.tag, sourceName(item)]));
+
+    function outputLabel(name, profilePool, task) {
+        if (task?.profile_pool && Object.hasOwn(task.profile_labels ?? {}, name)) return task.profile_labels[name];
+        const source = /^_*s-[a-f0-9]{24}$/.test(name);
+        if (profilePool || source) {
+            return sourceLabels.get(name) ?? (source ? translate('Источник недоступен') : name);
+        }
+        return balanceLabels.get(name) ?? connectionLabel(name);
     }
 
     function renderTrace(last, task) {
@@ -998,7 +1136,7 @@
                     : output.changed ? 'Состав изменён' : 'Состав не изменился'));
                 else if (!output.success) parts.push(translate('Нет результатов проверки'));
                 const summary = element('div', parts.join(' · '), 'hint');
-                if (selected.length) summary.append(element('div', selected.join(' · ')));
+                if (selected.length) summary.append(element('div', selected.map(tag => outputLabel(tag, true, task)).join(' · ')));
                 if (step.error) summary.append(element('div', translate(step.error)));
                 trace.append(summary);
                 continue;
@@ -1028,7 +1166,7 @@
             for (const [name, result] of Object.entries(results)) {
                 const status = result.success ? result.time_ms + ' ' + translate('мс') : translate('Недоступно');
                 const row = element('li');
-                row.append(element('span', outputLabel(name, profilePool)), element('span', status));
+                row.append(element('span', outputLabel(name, profilePool, task)), element('span', status));
                 outcomes.append(row);
             }
             details.append(outcomes);
@@ -1037,11 +1175,11 @@
         return trace;
     }
 
-    function renderVariables(outputs, profilePool) {
+    function renderVariables(outputs, profilePool, task) {
         const variables = element('ul', '', 'scheduler-outcomes');
         for (const [channel, output] of Object.entries(outputs)) {
             const item = element('li');
-            const target = element('span', outputLabel(channel, profilePool));
+            const target = element('span', outputLabel(channel, profilePool, task));
             if (!profilePool && balanceLabels.has(channel)) target.title = channel;
             item.append(target, element('code', 'success = ' + output.success + ' · time_ms = ' + output.time_ms));
             variables.append(item);
@@ -1072,12 +1210,12 @@
         trace.hidden = !children.length;
     }
 
-    function createTaskRow(id) {
+    function createTaskRow(id, profilePool) {
         const row = element('article', '', 'scheduler-task');
         const title = element('strong'), status = element('span', '', 'hint');
         const actions = element('div', '', 'scheduler-actions');
         const run = button('Запустить', () => request({action: 'run', id}));
-        const profilePool = snapshot.tasks[id].profile_pool;
+        if (profilePool) actions.append(button('Просмотр', () => openPool(id, true)));
         const edit = button('Редактировать', () => showEditor(id));
         const remove = button('Удалить', () => {
             if (window.confirm(translate('Удалить задачу?')))
@@ -1102,17 +1240,20 @@
 
     function renderList() {
         const focused = document.activeElement;
-        const tasks = Object.entries(snapshot.tasks);
-        for (const id of taskRows.keys()) if (!Object.hasOwn(snapshot.tasks, id)) taskRows.delete(id);
-        const children = tasks.map(([id, task]) => {
-            if (!taskRows.has(id)) taskRows.set(id, createTaskRow(id));
+        const tasks = new Map(Object.entries(snapshot.tasks));
+        // Keep each imported profile editable without scheduling or starting an idle VPN.
+        for (const [id, card] of profileCards) if (!tasks.has(id)) tasks.set(id, card);
+        for (const id of taskRows.keys()) if (!tasks.has(id)) taskRows.delete(id);
+        const children = Array.from(tasks, ([id, task]) => {
+            if (!taskRows.has(id)) taskRows.set(id, createTaskRow(id, task.profile_pool));
             const card = taskRows.get(id);
             const running = snapshot.running === id || snapshot.profile_running?.includes(id);
-            const status = running ? 'Выполняется'
+            const idle = !Object.hasOwn(snapshot.tasks, id);
+            const status = idle ? 'Профиль неактивен' : running ? 'Выполняется'
                 : snapshot.manual.includes(id) ? 'В очереди' : task.enabled ? 'Включено' : 'Отключено';
             card.title.textContent = taskTitle(task);
             card.status.textContent = `${translate(status)} · ${task.interval} ${translate('сек.')}`;
-            card.run.disabled = running || snapshot.manual.includes(id);
+            card.run.disabled = idle || running || snapshot.manual.includes(id);
             card.remove.disabled = running;
             card.toggle.textContent = translate(task.enabled ? 'Отключить' : 'Включить');
             const last = snapshot.latest[id];
@@ -1129,11 +1270,11 @@
                 for (const [index, step] of task.steps.entries()) {
                     if (!perStep[step.id] || !Object.keys(perStep[step.id]).length) continue;
                     outcomes.push(element('div', stepLabel(step, index) + ' · ' + step.id, 'hint'),
-                        renderVariables(perStep[step.id], step.template === 'profile_probe'));
+                        renderVariables(perStep[step.id], step.template === 'profile_probe', task));
                 }
                 if (!outcomes.length && Object.keys(published).length) {
                     const hasProbe = task.steps.some(step => step.template === 'profile_probe');
-                    outcomes.push(renderVariables(published, hasProbe));
+                    outcomes.push(renderVariables(published, hasProbe, task));
                 }
                 card.published.hidden = !outcomes.length;
                 card.variables.replaceChildren(...outcomes);
@@ -1240,6 +1381,16 @@
     editor.addEventListener('submit', event => {
         event.preventDefault();
         if (viewOnly) return;
+        const invalid = draft.steps.findIndex(step => step.template === 'profile_probe' && !groupOf(step));
+        if (invalid >= 0) {
+            const step = draft.steps[invalid];
+            const card = steps.children[invalid];
+            card.open = true;
+            editorAlert.dataset.sourceError = 'true';
+            editorAlert.textContent = translate(step.inputs.sources?.length ? 'Источник недоступен' : 'Выберите группу или сервер');
+            card.querySelector('[data-sources] .scheduler-picker-trigger').focus();
+            return;
+        }
         if (draft.profile_pool) return stageProfile(false);
         draft.name = editor.elements.name.value;
         draft.interval = editor.elements.interval.valueAsNumber;

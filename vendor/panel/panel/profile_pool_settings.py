@@ -29,6 +29,45 @@ def members(model, group):
                               if isinstance(tag, str) and tag and isinstance(proxies.get(tag), dict)))
 
 
+def checked_sources(keys, *, allow_empty=False):
+    if (not isinstance(keys, list) or (not keys and not allow_empty)
+            or any(not isinstance(key, str) or not key.strip() for key in keys)):
+        raise ValueError("Выберите группу или сервер.")
+    return list(dict.fromkeys(keys))
+
+
+def with_sources(model, owner, keys, db, *, strict=False):
+    """Resolve references in memory. Keep the provider's original outbounds for rules and DNS."""
+    if not keys:
+        return model
+    from profile_pool_sources import defaults, resolve
+
+    try:
+        selected = resolve(db, owner, keys)
+    except ValueError:
+        if strict:
+            raise
+        # A disappeared source must not silently route through the provider's default candidates.
+        selected = {}
+    tags = list(selected)
+    policy = model["policy"]
+    fallback = policy.get("fallback_tag", "")
+    if fallback not in selected:
+        fallback = ""
+    probe = dict(policy.get("probe", {}))
+    if any(item["profile"] != owner for item in selected.values()) and not public_address(policy):
+        probe["url"] = defaults()["probe"]["url"]
+    proxies = {**model["proxies"], **{tag: item["proxy"] for tag, item in selected.items()}}
+    weights = policy.get("cost_by_tag", {})
+    policy = {**policy, "candidate_tags": tags, "observe_tags": tags, "probe": probe,
+              "expected": min(len(tags), policy.get("expected", 0)),
+              "cost_by_tag": {tag: weights[tag] for tag in tags if tag in weights},
+              "fallback_tag": fallback, "sources": keys,
+              "profile_labels": {tag: item["name"] for tag, item in selected.items()}}
+    return {**model, "policy": policy, "proxies": proxies,
+            "fallback_target": proxies[fallback]["name"] if fallback else "REJECT"}
+
+
 def public_address(policy):
     """Show plain probe endpoints but never return provider tokens or private paths."""
     address = policy.get("probe", {}).get("url", "")
@@ -53,6 +92,7 @@ def values(policy):
         "interval": probe.get("interval_seconds", 120),
         "timeout_ms": max(1, min(60000, round(probe.get("timeout_seconds", 5) * 1000))),
         "sampling": min(128, probe.get("sampling", 1)),
+        "parallel": probe.get("parallel", 4),
         "mode": "burst" if probe.get("mode") == "burst" else "simple",
         "expected": policy.get("expected", 0), "max_rtt_ms": policy.get("max_rtt_ms", 0),
         "tolerance": round(policy.get("tolerance", 0) * 100, 10),
@@ -139,6 +179,7 @@ def make_settings(model, group, submitted):
     _number(data["interval"], 1, 86400)
     _number(data["timeout_ms"], 1, 60000, integer=True)
     _number(data["sampling"], 1, 128, integer=True)
+    _number(data["parallel"], 1, 16, integer=True)
     _number(data["expected"], 0, len(tags), integer=True)
     _number(data["max_rtt_ms"], 0, 60000)
     _number(data["tolerance"], 0, 100)
@@ -167,7 +208,8 @@ def effective(model, settings):
         return policy
     edits = settings.get("values", {})
     probe = dict(policy.get("probe", {}))
-    for key, target in (("mode", "mode"), ("sampling", "sampling"), ("interval", "interval_seconds")):
+    for key, target in (("mode", "mode"), ("sampling", "sampling"), ("interval", "interval_seconds"),
+                        ("parallel", "parallel")):
         if key in edits:
             probe[target] = edits[key]
     if "timeout_ms" in edits:
