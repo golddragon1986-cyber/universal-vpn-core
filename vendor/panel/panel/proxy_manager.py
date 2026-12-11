@@ -593,12 +593,13 @@ def render(navigation="", *, subscription_controls=None, subscription_groups=Non
                +''.join(connections)+'</tbody>')
  script = _ui('''<script>
 document.addEventListener('DOMContentLoaded',()=>{
- const cells=[...document.querySelectorAll('[data-vpn-traffic]')];let pending=false;
+ let pending=false;
  const size=n=>{const units=['Б','КБ','МБ','ГБ','ТБ'];let i=0;while(n>=1024&&i<units.length-1){n/=1024;i++;}return n.toLocaleString('ru-RU',{maximumFractionDigits:i?2:0})+' '+units[i];};
- async function traffic(){if(pending)return;pending=true;try{
+ async function traffic(){if(pending)return;pending=true;const cells=document.querySelectorAll('[data-vpn-traffic]');try{
   const response=await fetch('/api/vpn-traffic',{cache:'no-store'});if(!response.ok)throw Error();const data=await response.json();
   for(const cell of cells){const value=data.servers[cell.dataset.vpnTraffic]||{download:0,upload:0};cell.textContent='↓ '+size(value.download)+' / ↑ '+size(value.upload);cell.title=data.status+' · Учёт с '+data.since;}
  }catch(e){for(const cell of cells)cell.title='Нет связи со счётчиками трафика';}finally{pending=false;}}
+ document.addEventListener('vpn-rows-updated',traffic);
  traffic();const timer=setInterval(traffic,30000);window.addEventListener('pagehide',()=>clearInterval(timer));
 });
 function updateSubscriptionGroups(panel){

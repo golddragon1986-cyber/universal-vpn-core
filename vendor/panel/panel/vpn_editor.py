@@ -65,7 +65,8 @@ document.addEventListener('click',event=>{
  const close=event.target.closest('[data-close-editor]');
  if(close)document.getElementById(close.dataset.closeEditor)?.close();
 });
-document.addEventListener('DOMContentLoaded',()=>{
+(()=>{
+function refreshVpnFlags(){
  const cells=[...document.querySelectorAll('.vpn-country[data-vpn-host]')];
  function paintFlag(cell,code){
   const icon=document.createElement('img');
@@ -80,6 +81,7 @@ document.addEventListener('DOMContentLoaded',()=>{
  }
  let tries=0;
  async function countries(){
+  if(!cells[0]?.isConnected)return;
   try{const response=await fetch('/api/vpn-countries',{cache:'no-store'});if(!response.ok)return;
    const data=await response.json();let missing=0;
    for(const cell of cells){const code=data.countries?.[cell.dataset.vpnHost];
@@ -92,7 +94,10 @@ document.addEventListener('DOMContentLoaded',()=>{
   }catch(error){}
  }
  if(cells.length)countries();
-});
+}
+document.addEventListener('DOMContentLoaded',refreshVpnFlags);
+document.addEventListener('vpn-rows-updated',refreshVpnFlags);
+})();
 </script>''')
 
 

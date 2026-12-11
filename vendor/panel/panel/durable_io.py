@@ -8,8 +8,8 @@ def sync_dir(path):
     finally:os.close(fd)
 
 def replace(source,target):
-    from configuration_draft import capture_write
-    if capture_write(target,Path(source).read_bytes()):
+    from configuration_draft import capture_write, staging
+    if staging() and capture_write(target,Path(source).read_bytes()):
         os.unlink(source);return
     fd=os.open(source,os.O_RDONLY)
     try:os.fsync(fd)

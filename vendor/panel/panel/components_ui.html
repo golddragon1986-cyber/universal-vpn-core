@@ -14,6 +14,8 @@
 <p class="component-help">Mihomo обслуживает DNS и маршрутизацию, поэтому его нельзя удалить. Перед заменой ядра и VPN-клиентов выбранная сборка проверяется с текущей конфигурацией. Несовместимая сборка не заменяет работающую.</p>
 </section>
 <style>
+.component-catalog-toolbar .catalog-warning{color:var(--ui-warning,#b46912);overflow-wrap:anywhere}
+@media(prefers-color-scheme:dark){.component-catalog-toolbar .catalog-warning{color:#ffd37a}}
 .component-update[hidden],.component-version-form button[hidden]{display:none!important}
 .component-version-note[hidden]{display:none}
 body .components-panel .component-update{margin:8px 0 0}
@@ -32,10 +34,17 @@ body .components-panel .component-update button:not(:disabled):hover{background:
 (()=>{
 const button=document.getElementById('component-check-all'),status=document.getElementById('component-catalog-status');
 let check, sending=false, known=false, expired=false, watchdog, retry, reading;
-function catalogNote(data,id,alpine){
- const error=data.errors[id]||(alpine?data.errors.alpine:'');
- const cached=data.stale?.[id];
- return [window.uiText(error),cached && 'Проверено: '+cached].filter(Boolean).join(' · ');
+function catalogWarnings(data){
+ const messages=[];
+ for(const id of Object.keys(data.errors||{})){
+  const name={alpine:'Alpine',mihomo:'Mihomo','sing-box':'sing-box',xray:'Xray'}[id]||id;
+  const cached=id==='alpine'
+   ? Object.entries(data.stale||{}).find(([key])=>!['mihomo','sing-box','xray'].includes(key))?.[1]
+   : data.stale?.[id];
+  const note=cached?'Показаны данные из кеша от '+cached:'Нет сохранённых данных';
+  messages.push(name+' — '+'Не удалось обновить список версий'+'. '+note);
+ }
+ return messages;
 }
 function show(data){
  if(data.unchecked)return;
@@ -49,13 +58,15 @@ function show(data){
    if(latest)update.querySelector('button').textContent='Обновить до '+latest.version;
   }
   const note=row.querySelector('.component-version-note');
-  note.textContent=catalogNote(data,id,true)||(!versions.length?'Проверьте доступные версии':'');
+  note.textContent=!versions.length&&!data.errors?.alpine?'Проверьте доступные версии':'';
   note.hidden=!note.textContent;
  }
  let total=0;
  for(const row of document.querySelectorAll('[data-component]')){
   const id=row.dataset.component,select=row.querySelector('select'),install=row.querySelector('.install-selected'),note=row.querySelector('.component-version-note'),old=select.value;
   select.replaceChildren(new Option('Выберите версию',''));
+  const installed=data.installed_versions?.[id];
+  if(installed&&row.cells?.[1])row.cells[1].textContent=installed;
   const versions=data.items[id]||[];
   for(const version of versions){const option=new Option(version.version+' · '+window.uiText(version.source)+(version.note?' · '+window.uiText(version.note):''),version.id);option.disabled=!version.installable;select.add(option);}
   select.disabled=!versions.length;
@@ -73,13 +84,14 @@ function show(data){
   }
   select.onchange=updateAction;
   updateAction();
-  note.textContent=catalogNote(data,id,id==='openvpn'||id==='wireguard-tools')
-   ||(!versions.length?'Нет сборок для этой архитектуры':'');
+  const source=id==='openvpn'||id==='wireguard-tools'?'alpine':id;
+  note.textContent=!versions.length&&!data.errors?.[source]?'Нет сборок для этой архитектуры':'';
   note.hidden=!note.textContent;
   total+=versions.length;
  }
- const failures=Object.keys(data.errors||{}).length;
- status.textContent='Проверено: '+data.checked_at+' · '+data.architecture+' · Версий: '+total+(failures?' · Есть ошибки каталогов':'');
+ const warnings=catalogWarnings(data);
+ status.textContent=['Проверено: '+data.checked_at+' · '+data.architecture+' · Версий: '+total,...warnings].join(' · ');
+ status.className=warnings.length?'catalog-warning':'';
 }
 function controls(){
  const running=check?.status==='running'&&!expired;

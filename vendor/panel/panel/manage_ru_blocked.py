@@ -615,14 +615,14 @@ async function checkProxyHealth(button) {
     button.dataset.checking = "0";
   }
 }
-async function refreshProxyHealth() {
-  if (document.hidden || healthRequest || window.panelEvents?.connected) return;
+async function refreshProxyHealth(force = false) {
+  if (document.hidden || healthRequest || (force !== true && window.panelEvents?.connected)) return;
   healthRequest = true;
   try {
     const response = await fetch("/api/vpn-health?labels=1", {cache: "no-store"});
     if (!response.ok) return;
     const results = await response.json();
-    if (!window.panelEvents?.connected) {
+    if (force === true || !window.panelEvents?.connected) {
       proxyHealth = results;
       restoreProxyHealth();
     }

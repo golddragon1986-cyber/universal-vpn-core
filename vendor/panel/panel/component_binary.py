@@ -7,7 +7,8 @@ from storage_space import require
 
 ROOT=Path('/etc/mihomo')
 def run(args):
-    p=subprocess.run(args,capture_output=True,text=True,timeout=40)
+    # The first musl start can take more than 40s under memory.high on ARM.
+    p=subprocess.run(args,capture_output=True,text=True,timeout=100 if args[1:]==['version'] else 40)
     if p.returncode:raise ValueError('Выбранная версия не совместима с архитектурой или текущей конфигурацией')
     return p.stdout.strip()
 
@@ -54,7 +55,7 @@ def restart(component):
         vpn_clients.ensure_runtime(component, restart=True)
         return vpn_clients.NAMES[component] + ' перезапущен'
 
-def install_binary(component,candidate,version):
+def install_binary(component,candidate,version,*,temporary=False):
     from sing_box_update import digest
     if component=='sing-box':
         from sing_box_update import install,BINARY,CONFIG
@@ -65,6 +66,11 @@ def install_binary(component,candidate,version):
         if actual!='sing-box version '+version.removeprefix('v'):raise ValueError('Версия sing-box не совпадает с выбранной')
         if CONFIG.exists():run([str(candidate),'check','-c',str(CONFIG)])
         BINARY.parent.mkdir(parents=True,exist_ok=True)
+        # A verified, freshly extracted candidate on this filesystem can be
+        # published atomically without a second 80+ MiB file and cache footprint.
+        if temporary and candidate.stat().st_dev==BINARY.parent.stat().st_dev:
+            replace(candidate,BINARY)
+            return 'sing-box установлен: '+version+'. Сохранённые настройки не изменены'
         require(BINARY.parent,candidate.stat().st_size,'Установка sing-box')
         with tempfile.NamedTemporaryFile(dir=BINARY.parent,delete=False) as f:temp=Path(f.name)
         try:shutil.copy2(candidate,temp);temp.chmod(0o755);replace(temp,BINARY)
@@ -89,7 +95,11 @@ def install_binary(component,candidate,version):
     with tempfile.TemporaryDirectory(prefix='.component-update-',dir=destination.parent) as temp:
         old=Path(temp)/'old';new=Path(temp)/'new';existed=destination.exists()
         if existed:shutil.copy2(destination,old)
-        shutil.copy2(candidate,new);new.chmod(0o755)
+        if temporary and candidate.stat().st_dev==new.parent.stat().st_dev:
+            os.replace(candidate,new)
+        else:
+            shutil.copy2(candidate,new)
+        new.chmod(0o755)
         try:
             replace(new,destination)
             if component=='mihomo':os.kill(old_state['pid'],signal.SIGHUP);core_ready(old_state,version)

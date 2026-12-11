@@ -152,7 +152,8 @@ more.addEventListener("click",async()=>{
 });
 
 try{wasPending=sessionStorage.getItem("mihomo-actions-pending")==="1";}catch(e){}
-const viewRefreshJobs=new Set();
+const viewRefreshJobs=new Map(),dirtyActions=new Set();
+let refreshFailures=0;
 const deleteJobs=new Map();
 const inlineVpnJobs=new Map();
 let subscriptionAddPending=false;
@@ -237,24 +238,86 @@ function offerRouteTransfer(message,data){
  dialog.append(title,summary,form);document.body.append(dialog);
  dialog.addEventListener("close",()=>dialog.remove(),{once:true});dialog.showModal();
 }
-const vpnHeaderJobs=new Set();
-async function refreshVpnHeader(){
- const response=await fetch(location.href,{cache:"no-store"});
- if(!response.ok)throw new Error("Не удалось обновить список VPN");
+// Read one authoritative snapshot after the last mutation in a batch.
+// All handlers on the replaceable tables are delegated or rebound by the events below.
+async function refreshSections(actions){
+ const vpn=document.body.dataset.page==="proxies"&&actions.every(action=>/^(vpn_|proxy_|subscription_)/.test(action));
+ const components=document.body.dataset.page==="components"&&actions.every(action=>action==="component_change");
+ if(!vpn&&!components){reloadView();return;}
+ const response=await fetch(location.href,{cache:"no-store",signal:AbortSignal.timeout(15000)});
+ if(!response.ok)throw Error("Не удалось обновить отображение");
  const page=new DOMParser().parseFromString(await response.text(),"text/html");
- const selector=".unified-topbar .unified-health-group";
- const current=document.querySelector(selector),updated=page.querySelector(selector);
- if(!current||!updated)throw new Error("Список VPN недоступен");
- current.replaceChildren(...updated.childNodes);
- const counter=document.querySelector(".panel-vpn-health summary span");
- const newCounter=page.querySelector(".panel-vpn-health summary span");
- if(counter&&newCounter)counter.textContent=newCounter.textContent;
- restoreProxyHealth();
+ if(!canRefresh()||pushedStatus?.running||pushedStatus?.queued)return false;
+ const position=window.panelView?.position();
+ function replace(selector){
+  const current=document.querySelector(selector),updated=page.querySelector(selector);
+  if(current&&updated)current.replaceChildren(...updated.childNodes);
+ }
+ if(vpn){
+  const selector=".proxy-manager .proxy-table-wrap";
+  const table=document.querySelector(selector),updated=page.querySelector(selector);
+  if(!table||!updated?.querySelector(".proxy-manager-table"))throw Error("Список VPN недоступен");
+  const state=subscriptionState(),left=table.scrollLeft;
+  const selected=new Set([...table.querySelectorAll('input[name="selected"]:checked')].map(box=>box.value));
+  replace(selector);
+  replace(".proxy-manager .vpn-subscription-filters");
+  for(const box of table.querySelectorAll('input[name="selected"]'))box.checked=selected.has(box.value);
+  restoreSubscriptionView(state);
+  table.scrollLeft=left;
+  const dialogs='dialog.vpn-editor,dialog[id^="vpn-edit-sub-"],dialog[id^="vpn-auto-"]';
+  for(const dialog of document.querySelectorAll(dialogs))dialog.remove();
+  document.querySelector(".proxy-manager").after(...page.querySelectorAll(dialogs));
+  for(const dialog of document.querySelectorAll(dialogs)){
+   const form=dialog.querySelector("form");
+   if(form)editorValues.set(form,formValues(form));
+  }
+  replace(".unified-topbar .unified-health-group");
+  replace(".panel-vpn-health summary span");
+  const draft=page.getElementById("configuration-state");
+  if(draft)window.configurationDraft?.updateStatus(JSON.parse(draft.textContent));
+  if(actions.includes("subscription_add")){
+   const form=document.querySelector("#vpn-add-sub form");
+   if(form&&!form.dataset.queueDirty){form.reset();form.querySelector(".quick-vpn-status")?.remove();}
+  }
+  if(actions.includes("vpn_import")){
+   const form=document.querySelector(".vpn-import-form");
+   if(form&&!form.dataset.queueDirty)form.reset();
+  }
+  document.dispatchEvent(new Event("vpn-rows-updated"));
+  window.restoreProxyHealth?.();
+  window.refreshProxyHealth?.(true);
+ }else{
+  if(!page.querySelector(".components-table tbody [data-component]"))throw Error("Нет данных о компонентах");
+  replace(".components-table tbody");
+  replace(".components-panel > p:nth-of-type(2)");
+  renderComponentLocks();
+  window.dispatchEvent(new Event("component-rows-updated"));
+ }
+ if(position)window.panelView.reposition(position);
+ return true;
+}
+function canRefresh(){
+ return !requests&&!inlineVpnJobs.size&&!viewRefreshJobs.size&&!document.querySelector("dialog[open]");
+}
+// Only the newest 30 jobs are returned by status. A slow job can already be
+// outside this window when its terminal event arrives.
+async function trackedJobs(data){
+ const rows=[...data.jobs],oldest=rows.at(-1)?.id;
+ const ids=new Set([...viewRefreshJobs.keys(),...inlineRouteJobs.keys(),...maintenanceJobs.keys()]);
+ for(const id of ids){
+  if((oldest&&id>=oldest)||rows.some(job=>job.id===id))continue;
+  const response=await fetch("/api/actions/history?before="+(id+1),{cache:"no-store",signal:AbortSignal.timeout(12000)});
+  if(!response.ok)throw Error("История недоступна");
+  const older=(await response.json()).jobs.filter(job=>ids.has(job.id));
+  rows.push(...older);
+  if(!older.some(job=>job.id===id))rows.push({id,status:"failed",message:"Задание не найдено"});
+ }
+ return rows;
 }
 let expandNewSubscriptions=false;
 const subscriptionViewKey="mihomo-subscription-view";
 function subscriptionControls(){
- const panel=document.querySelector(".subscription-table")?.closest(".proxy-manager");
+ const panel=document.querySelector(".subscription-table.vpn-connections-compact")?.closest(".proxy-manager");
  if(!panel)return null;
  return {
   panel,
@@ -264,38 +327,63 @@ function subscriptionControls(){
  };
 }
 function tlsNode(details){return details.closest("form").elements.namedItem("name").value;}
-function saveSubscriptionView(){
+function subscriptionState(){
  const view=subscriptionControls();
- if(!view)return;
- sessionStorage.setItem(subscriptionViewKey,JSON.stringify({
+ if(!view)return null;
+ const profiles=[];
+ for(const group of view.groups){
+  const row=group.querySelector('.vpn-balanced-profile-toggle[aria-expanded="true"]')?.closest("tr");
+  if(row)profiles.push([group.dataset.vpnGroup,row.querySelector('input[name="selected"]').value]);
+ }
+ return {
+  profiles,
   existingGroups:expandNewSubscriptions ? view.groups.map(group=>group.dataset.vpnGroup) : null,
   groups:view.groups.filter(group=>group.querySelector(".vpn-group-toggle").getAttribute("aria-expanded")==="true").map(group=>group.dataset.vpnGroup),
   tls:view.tls.filter(details=>details.open).map(tlsNode),
   filters:Object.fromEntries(view.filters.map(filter=>[filter.dataset.vpnFilter,filter.value]))
- }));
+ };
+}
+function restoreSubscriptionView(state){
+ const view=subscriptionControls();
+ if(!view||!state)return;
+ const profiles=new Map(state.profiles);
+ const newGroups=new Set(state.existingGroups ? view.groups.filter(group=>!state.existingGroups.includes(group.dataset.vpnGroup)).map(group=>group.dataset.vpnGroup) : []);
+ for(const group of view.groups){
+  group.querySelector(".vpn-group-toggle").setAttribute("aria-expanded",String(newGroups.has(group.dataset.vpnGroup)||state.groups.includes(group.dataset.vpnGroup)));
+  const active=profiles.get(group.dataset.vpnGroup);
+  if(active)for(const button of group.querySelectorAll(".vpn-balanced-profile-toggle")){
+   button.setAttribute("aria-expanded",String(button.closest("tr").querySelector('input[name="selected"]').value===active));
+  }
+ }
+ for(const details of view.tls)details.open=state.tls.includes(tlsNode(details));
+ for(const filter of view.filters){
+  const value=state.filters[filter.dataset.vpnFilter];
+  if(newGroups.size)filter.selectedIndex=0;
+  else if([...filter.options].some(option=>option.value===value))filter.value=value;
+ }
+ updateSubscriptionGroups(view.panel);
+ for(const group of view.groups){
+  if(newGroups.has(group.dataset.vpnGroup))group.querySelector(".vpn-group-actions button[data-subscription]")?.click();
+ }
 }
 document.addEventListener("DOMContentLoaded",()=>{
  try{
-  const view=subscriptionControls(),state=JSON.parse(sessionStorage.getItem(subscriptionViewKey));
+  const state=JSON.parse(sessionStorage.getItem(subscriptionViewKey));
   sessionStorage.removeItem(subscriptionViewKey);
-  if(!view||!state)return;
-  const newGroups=new Set(state.existingGroups ? view.groups.filter(group=>!state.existingGroups.includes(group.dataset.vpnGroup)).map(group=>group.dataset.vpnGroup) : []);
-  for(const group of view.groups)group.querySelector(".vpn-group-toggle").setAttribute("aria-expanded",String(newGroups.has(group.dataset.vpnGroup)||state.groups.includes(group.dataset.vpnGroup)));
-  for(const details of view.tls)details.open=state.tls.includes(tlsNode(details));
-  for(const filter of view.filters){
-   const value=state.filters[filter.dataset.vpnFilter];
-   if(newGroups.size)filter.selectedIndex=0;
-   else if([...filter.options].some(option=>option.value===value))filter.value=value;
-  }
-  updateSubscriptionGroups(view.panel);
-  for(const group of view.groups){
-   if(newGroups.has(group.dataset.vpnGroup)){
-    group.querySelector(".vpn-group-actions button[data-subscription]")?.click();
-   }
-  }
+  restoreSubscriptionView(state);
  }catch(e){}
 });
-function reloadView(){if(reloading)return;reloading=true;try{sessionStorage.removeItem("mihomo-actions-pending");saveSubscriptionView();}catch(e){}location.reload();}
+function reloadView(){
+ if(reloading)return;
+ reloading=true;
+ try{
+  sessionStorage.removeItem("mihomo-actions-pending");
+  const state=subscriptionState();
+  if(state)sessionStorage.setItem(subscriptionViewKey,JSON.stringify(state));
+ }catch(e){}
+ try{window.panelView?.remember();}catch(e){}
+ location.reload();
+}
 window.reloadPanelView=reloadView;
 refresh.addEventListener("click",reloadView);
 for(const kind of ["input","change"])document.addEventListener(kind,e=>{const f=e.target.form;if(f)f.dataset.queueDirty="1";});
@@ -313,7 +401,8 @@ function optimistic(form,data){
   button.value=on?"0":"1";
   const row=form.closest("tr"),box=row?.querySelector('input[name="selected"]');
   if(box)box.dataset.balanceEnabled=on?"1":"0";
-  row?.closest(".proxy-manager")?.querySelector('[data-vpn-filter="status"]')?.dispatchEvent(new Event("change",{bubbles:true}));
+  const panel=row?.closest(".proxy-manager");
+  if(panel?.querySelector("[data-vpn-filter]"))updateSubscriptionGroups(panel);
  }
  if(action==="service_toggle"&&button){const on=(button.querySelector("span")?.textContent||button.textContent).trim()!=="Включено";button.textContent=on?"Включено":"Отключено";button.style.background=on?"#16803c":"#c62828";}
  if(action==="service_delete"||action==="delete")form.closest("tr")?.remove();
@@ -354,6 +443,16 @@ document.addEventListener("submit",async event=>{
  try{
   const r=await fetch("/api/actions/queue",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:data});
   const result=await r.json();if(!r.ok||!result.ok)throw new Error(result.message||"Не удалось добавить действие");
+  if(!result.job_id){
+   // Draft-only endpoints return a revision immediately, with no background job.
+   if(!Number.isInteger(result.revision))throw Error("Задание не найдено");
+   window.configurationDraft?.updateStatus(result);
+   form.closest("dialog")?.close();
+   if(action.startsWith("route_")&&window.refreshRouteResults){
+    try{await window.refreshRouteResults();}catch{reloadView();}
+   }else reloadView();
+   return;
+  }
   if(scenario)scenarioJobs.set(result.job_id,form);
   if(editorValues.has(form))editorJobs.set(result.job_id,{form,baseline});
   const dialog=form.closest("dialog");
@@ -362,15 +461,11 @@ document.addEventListener("submit",async event=>{
    inlineVpnJobs.set(result.job_id,{form,button,dialog,action,quickWait});
   }else if(dialog?.open)dialog.close();
   if(["subscription_delete","proxy_delete","proxy_delete_selected"].includes(data.get("action")))deleteJobs.set(result.job_id,data);
-  if(["subscription_add","subscription_refresh","subscription_info_refresh","subscription_delete","subscription_automation","subscription_edit"].includes(data.get("action")))viewRefreshJobs.add(result.job_id);
-  if(connectionEdit||["proxy_import","proxy_enable_selected","proxy_delete","proxy_delete_selected","component_change","balancer_change"].includes(action))viewRefreshJobs.add(result.job_id);
-  if(["service_geodata_import","service_refresh_geodata","service_update_source","service_set_target","service_move","service_reorder","service_toggle","service_delete","service_save"].includes(data.get("action")))viewRefreshJobs.add(result.job_id);
-  if(form.closest("#quick-vpn"))viewRefreshJobs.add(result.job_id);
-  if(form.classList.contains("domain-toggle"))viewRefreshJobs.add(result.job_id);
-  if(["dns_flush","core_restart"].includes(data.get("action"))){maintenanceJobs.set(result.job_id,form);form.dataset.inlineBusy="1";maintenanceLock(form,true);}
-  if(["dns_save","configuration_apply","geodata_source_download","quick_scenario"].includes(action))viewRefreshJobs.add(result.job_id);
-  if(action==="route_apply"&&window.refreshRouteRows){inlineRouteJobs.set(result.job_id,{form,baseline,action});form.dataset.inlineBusy="1";form.inert=true;}
-  if(["proxy_balance","proxy_enable_selected","proxy_delete","proxy_delete_selected"].includes(data.get("action"))&&!form.closest("#quick-vpn"))vpnHeaderJobs.add(result.job_id);
+  if(["dns_flush","core_restart"].includes(action)){
+   maintenanceJobs.set(result.job_id,form);form.dataset.inlineBusy="1";maintenanceLock(form,true);
+  }else if(action==="route_apply"&&window.refreshRouteRows){
+   inlineRouteJobs.set(result.job_id,{form,baseline,action});form.dataset.inlineBusy="1";form.inert=true;
+  }else viewRefreshJobs.set(result.job_id,action);
   if(component)submittedComponents.add(component);
   if(new URLSearchParams(new FormData(form)).toString()===baseline)delete form.dataset.queueDirty;
   if(!waitForCompletion)optimistic(form,data);
@@ -401,7 +496,7 @@ async function poll(){
   let data=pushedStatus;
   pushedStatus=null;
   if(!data){
-   const r=await fetch("/api/actions/status",{cache:"no-store"});if(!r.ok)return;
+   const r=await fetch("/api/actions/status",{cache:"no-store",signal:AbortSignal.timeout(12000)});if(!r.ok)throw Error();
    data=await r.json();
    if(pushedStatus){data=pushedStatus;pushedStatus=null;}
   }
@@ -409,12 +504,15 @@ async function poll(){
   const checking=data.catalog_check?.status==="running";
   queuePending=pending+Number(checking);
   window.dispatchEvent(new CustomEvent("component-catalog-status",{detail:data.catalog_check}));
-  for(const job of data.jobs){
+  const tracked=await trackedJobs(data);
+  for(const job of tracked){
    const form=scenarioJobs.get(job.id);
-   if(!form||job.status!=="failed")continue;
-   scenarioJobs.delete(job.id);restoreScenario(form);window.configurationDraft?.preparingScenario(false);
+   if(!form||!["done","failed"].includes(job.status))continue;
+   scenarioJobs.delete(job.id);
+   if(job.status==="done")continue;
+   restoreScenario(form);window.configurationDraft?.preparingScenario(false);
   }
-  for(const job of data.jobs){
+  for(const job of tracked){
    const waiting=inlineVpnJobs.get(job.id);
    if(!waiting||!["done","failed"].includes(job.status))continue;
    inlineVpnJobs.delete(job.id);
@@ -434,13 +532,13 @@ async function poll(){
   }
   subscriptionAddPending=data.jobs.some(job=>job.label==="Добавление VPN-подписки"&&["queued","running"].includes(job.status));
   renderSubscriptionAddLock();
-  for(const job of data.jobs){
+  for(const job of tracked){
    const editor=editorJobs.get(job.id);
    if(!editor||!["done","failed"].includes(job.status))continue;
    editorJobs.delete(job.id);
    if(job.status==="done")editorValues.set(editor.form,editor.baseline);
   }
-  for(const job of data.jobs){
+  for(const job of tracked){
    const form=maintenanceJobs.get(job.id);if(!form||!["done","failed"].includes(job.status))continue;
    maintenanceJobs.delete(job.id);delete form.dataset.inlineBusy;maintenanceLock(form,false);
    let note=document.getElementById(form.id+'-result');
@@ -448,7 +546,7 @@ async function poll(){
    note.textContent=(job.status==='failed'?'Ошибка: ':'')+job.message;
    if(!pending&&!requests&&!maintenanceJobs.size){wasPending=false;try{sessionStorage.removeItem('mihomo-actions-pending');}catch(e){}}
   }
-  for(const job of data.jobs){
+  for(const job of tracked){
    const context=inlineRouteJobs.get(job.id);if(!context||!["done","failed"].includes(job.status))continue;
    try{await window.refreshRouteRows(context,job);}catch(error){document.getElementById("route-inline-status").textContent=error.message;retryStatus=true;continue;}
    inlineRouteJobs.delete(job.id);delete context.form.dataset.inlineBusy;context.form.inert=false;
@@ -456,7 +554,7 @@ async function poll(){
    if(context.action==="route_apply")window.routeDraftBusy?.(false);
    if(!pending&&!requests&&!inlineRouteJobs.size){wasPending=false;try{sessionStorage.removeItem("mihomo-actions-pending");}catch(e){}}
   }
-   for(const job of data.jobs){
+   for(const job of tracked){
     const deletion=deleteJobs.get(job.id);
     if(!deletion||!["done","failed"].includes(job.status))continue;
     deleteJobs.delete(job.id);
@@ -465,21 +563,19 @@ async function poll(){
      offerRouteTransfer(job.message,deletion);
     }
    }
-   if(!requests && !inlineVpnJobs.size && data.jobs.some(job=>viewRefreshJobs.has(job.id) && job.status==="done")){
-   reloadView();return;
-  }
-  for(const job of data.jobs)if(job.status==="failed" && viewRefreshJobs.delete(job.id)){
-   window.configurationDraft?.applyFailed(job.message);
-   if(document.body.dataset.page==="quick-setup" && !job.message?.includes("Каналы используются напрямую:")){
-    window.alert(job.message||"Действие не выполнено");
+  for(const job of tracked){
+   const action=viewRefreshJobs.get(job.id);
+   if(!action||!["done","failed"].includes(job.status))continue;
+   viewRefreshJobs.delete(job.id);
+   // Failed optimistic toggles also need the server's value.
+   if(job.status==="done"||action==="proxy_balance")dirtyActions.add(action);
+   if(job.status==="failed"){
+    if(action==="configuration_apply"||action==="quick_scenario")window.configurationDraft?.applyFailed(job.message);
+    if(document.body.dataset.page==="quick-setup"&&!job.message?.includes("Каналы используются напрямую:")){
+     window.alert(job.message||"Действие не выполнено");
+    }
    }
   }
-  const vpnDone=data.jobs.filter(job=>vpnHeaderJobs.has(job.id)&&job.status==="done");
-  if(vpnDone.length){
-   await refreshVpnHeader();
-   for(const job of vpnDone)vpnHeaderJobs.delete(job.id);
-  }
-  for(const job of data.jobs)if(job.status==="failed")vpnHeaderJobs.delete(job.id);
   activeComponents=new Set(data.active_components||[]);
   for(const component of acknowledged)submittedComponents.delete(component);
   renderComponentLocks();
@@ -493,20 +589,32 @@ async function poll(){
   else{box.hidden=false;title.textContent="Очередь пуста";refresh.hidden=true;}
   mergeRecent(data);
   reviewFailures();renderQueueCount();
- }catch(error){retryStatus=Boolean(inlineRouteJobs.size||vpnHeaderJobs.size);if(wasPending){box.hidden=false;title.textContent="Ожидаем связь с панелью. Принятые действия сохранены в очереди.";}}
+  if(!pending&&dirtyActions.size&&canRefresh()){
+   try{
+    if(await refreshSections([...dirtyActions])){
+     dirtyActions.clear();refreshFailures=0;refresh.hidden=true;
+    }
+   }catch(error){
+    if(++refreshFailures>=3&&canRefresh()){reloadView();return;}
+    retryStatus=true;
+   }
+  }
+ }catch(error){retryStatus=Boolean(inlineRouteJobs.size||viewRefreshJobs.size||dirtyActions.size);if(wasPending){box.hidden=false;title.textContent="Ожидаем связь с панелью. Принятые действия сохранены в очереди.";}}
  finally{
   polling=false;
   if(!reloading&&!document.hidden){
-   const active=queuePending||wasPending||requests||inlineRouteJobs.size||maintenanceJobs.size;
+   const active=queuePending||wasPending||requests||inlineRouteJobs.size||maintenanceJobs.size||viewRefreshJobs.size||dirtyActions.size;
    if(pollAgain||pushedStatus)pollTimer=setTimeout(poll,0);
    else if(retryStatus||!window.panelEvents?.connected)pollTimer=setTimeout(poll,retryStatus||active?ACTIVE_POLL_MS:IDLE_POLL_MS);
+   else if(active)pollTimer=setTimeout(poll,4000);
   }
   pollAgain=false;
  }
 }
 window.panelEvents?.addEventListener("queue",event=>{pushedStatus=event.detail;poll();});
 window.addEventListener("component-catalog-requested",poll);
-window.panelEvents?.addEventListener("connected",()=>clearTimeout(pollTimer));
+window.panelEvents?.addEventListener("connected",poll);
+document.addEventListener("close",()=>{if(dirtyActions.size)poll();},true);
 window.panelEvents?.addEventListener("disconnected",()=>{if(!document.hidden)poll();});
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)poll();else clearTimeout(pollTimer);});
 pollTimer=setTimeout(()=>{if(!window.panelEvents?.connected)poll();},2000);

@@ -178,7 +178,11 @@ def convert(p,engine):
             if key in p:out[key]=p[key]
         if typ=='ss':out['method']=p['cipher']
         if typ=='vmess':
-            out['security']=p.get('cipher','auto');out['alter_id']=p.get('alterId',0)
+            # sing-box 1.14 on ARM can close both TCP and WS VMess streams
+            # with auto. Resolve only the automatic choice for this adapter.
+            cipher=p.get('cipher','auto')
+            out['security']='aes-128-gcm' if cipher=='auto' else cipher
+            out['alter_id']=p.get('alterId',0)
         if typ=='socks5':out['version']='5'
         if p.keys() & extra_keys:
             password = p.get('obfs-password')

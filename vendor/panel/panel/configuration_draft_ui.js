@@ -1,3 +1,89 @@
+// Save only display state on the current history entry. Never serialize editor fields.
+(()=>{
+ const key='uvpncView';
+ const panels='[data-balancer-toggle],[data-scenario-pair-toggle]';
+ const rowKeys=['data-vpn-traffic','data-component','data-system-component','data-vpn-group'];
+ const rows=rowKeys.map(attr=>'['+attr+']').join(',');
+ function disclosures(){
+  const result=new Map(),counts=new Map();
+  for(const item of document.querySelectorAll('details')){
+   if(item.closest('dialog,#config-queue-list'))continue;
+   const title=item.querySelector(':scope > summary')?.textContent.replace(/\s+/g,' ').replace(/\s*\(\d+\)\s*$/,'').trim();
+   const name=item.id?'#'+item.id:item.dataset.vpnSection?'vpn:'+item.dataset.vpnSection:item.className+'|'+title;
+   const index=counts.get(name)||0;counts.set(name,index+1);
+   result.set(name+'|'+index,item);
+  }
+  return result;
+ }
+ function position(){
+  const state={x:scrollX,y:scrollY};
+  if(scrollY<1)return state;
+  for(const item of document.querySelectorAll(rows)){
+   const box=item.getBoundingClientRect();
+   if(!box.height||box.top<0||box.top>innerHeight)continue;
+   const attr=rowKeys.find(key=>item.hasAttribute(key));
+   state.anchor={attr,value:item.getAttribute(attr),top:box.top};
+   break;
+  }
+  return state;
+ }
+ function reposition(state){
+  let y=state.y;
+  const anchor=state.anchor;
+  if(anchor&&rowKeys.includes(anchor.attr)){
+   const target=document.querySelector('['+anchor.attr+'="'+CSS.escape(anchor.value)+'"]');
+   if(target?.getClientRects().length)y=scrollY+target.getBoundingClientRect().top-anchor.top;
+  }
+  window.scrollTo({left:state.x,top:y,behavior:'instant'});
+ }
+ function remember(){
+  const state={...position(),open:[...disclosures()].map(([key,item])=>[key,item.open]),
+   groups:[...document.querySelectorAll(panels)].map(el=>[el.getAttribute('aria-controls'),el.getAttribute('aria-expanded')==='true']),
+   scrollMode:history.scrollRestoration};
+  history.replaceState({...history.state,[key]:state},'');
+  history.scrollRestoration='manual';
+ }
+ window.panelView={position,reposition,remember};
+ window.reloadPanelView=()=>{try{remember();}catch{}location.reload();};
+ const saved=history.state?.[key];
+ if(!saved)return;
+ const clean={...history.state};delete clean[key];history.replaceState(clean,'');
+ document.addEventListener('DOMContentLoaded',()=>{
+  const items=disclosures();
+  for(const [name,open] of saved.open){
+   const el=items.get(name);
+   if(el)el.open=open;
+  }
+  const expanded=new Map(saved.groups);
+  for(const toggle of document.querySelectorAll(panels)){
+   const id=toggle.getAttribute('aria-controls'),content=document.getElementById(id);
+   if(!content||!expanded.has(id))continue;
+   toggle.setAttribute('aria-expanded',String(expanded.get(id)));
+   content.hidden=!expanded.get(id);
+  }
+  // Wait for subscription filters, wizard steps and lazy domain lists to lay out.
+  let stopped=false,observer;
+  const events=['wheel','touchstart','pointerdown','keydown'];
+  function stop(){
+   stopped=true;observer?.disconnect();
+   for(const name of events)window.removeEventListener(name,stop,true);
+   history.scrollRestoration=saved.scrollMode||'auto';
+  }
+  function restore(){
+   if(stopped)return;
+   reposition(saved);
+   if(saved.anchor||Math.abs(scrollY-saved.y)<1)stop();
+  }
+  for(const name of events)window.addEventListener(name,stop,{capture:true,passive:true});
+  requestAnimationFrame(()=>{
+   if(stopped)return;
+   reposition(saved);
+   observer=new ResizeObserver(restore);observer.observe(document.body);
+   requestAnimationFrame(restore);
+   setTimeout(()=>{if(!stopped)stop();},3000);
+  });
+ });
+})();
 (()=>{
 const initial=document.getElementById('configuration-state');
 const readOnly=document.documentElement.hasAttribute('data-panel-preview');
@@ -131,9 +217,9 @@ document.addEventListener('submit',async event=>{
   else if(ruleEditor)ruleEditor.close('saved');
   else if(scenarioRules&&window.refreshScenarioRules){
    try{await window.refreshScenarioRules(scenarioRules,data.get('action')==='service_delete');}
-   catch{location.reload();}
+   catch{window.reloadPanelView();}
   }
-  else location.reload();
+  else window.reloadPanelView();
  }
  catch(e){
   if(status)status.textContent=window.uiText?.(e.message)||e.message;
@@ -217,7 +303,7 @@ document.addEventListener('DOMContentLoaded',()=>{
    controls();return;
   }
   clearTimeout(timer);edits.clear();await chain;
-  try{await post('/api/configuration/discard',new URLSearchParams({discard:'1'}));sessionStorage.removeItem('uvpnc-manual-route-draft-v1');location.reload();}catch(e){error=e.message;controls();}
+  try{await post('/api/configuration/discard',new URLSearchParams({discard:'1'}));sessionStorage.removeItem('uvpnc-manual-route-draft-v1');window.reloadPanelView();}catch(e){error=e.message;controls();}
  });
  controls();
 });

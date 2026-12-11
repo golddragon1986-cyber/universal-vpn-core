@@ -89,12 +89,13 @@ test('missing queue events trigger a final bounded read without permanent pollin
 });
 
 test('new rows reload component metadata, showing Alpine errors and the last successful date', async () => {
-    const ui = harness([catalog(), {...catalog(), errors: {alpine:'offline'}, stale: {musl:'2026-02-01'}}]);
+    const ui = harness([catalog(), {...catalog(), errors: {alpine:"Command ['apk', 'list'] timed out"}, stale: {musl:'2026-02-01'}}]);
     await flush();
     ui.events.dispatchEvent(new Event('component-rows-updated'));
     await flush();
-    assert.match(ui.note.textContent, /offline.*2026-02-01/);
-    assert.equal(ui.note.hidden, false);
+    assert.match(ui.status.textContent, /Alpine.*из кеша от 2026-02-01/);
+    assert.doesNotMatch(ui.status.textContent, /Command|timed out/);
+    assert.equal(ui.note.hidden, true);
 });
 
 test('a delayed running response cannot overwrite a completed check', async () => {

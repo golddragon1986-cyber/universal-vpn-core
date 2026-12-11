@@ -1,6 +1,7 @@
 """Version catalogs are read-only metadata; only explicit install changes binaries."""
 import codecs,gzip,hashlib,json,os,platform,re,shutil,subprocess,tarfile,tempfile,threading,time,zipfile
 from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import contextmanager
 from http.client import IncompleteRead
 from pathlib import Path
 from urllib.error import HTTPError
@@ -13,7 +14,9 @@ LOCK=threading.Lock()
 REPOS={'mihomo':'MetaCubeX/mihomo','sing-box':'SagerNet/sing-box','xray':'XTLS/Xray-core'}
 PACKAGES={'openvpn':'openvpn','wireguard-tools':'wireguard-tools-wg'}
 MAX_BINARY=150_000_000
-CATALOG_TIMEOUT=25
+CATALOG_TIMEOUT=35
+APK_UPDATE_TIMEOUT=28
+APK_INDEX_TTL=15*60
 # A late socket from a previous check must not spawn unbounded background work.
 SOURCES=ThreadPoolExecutor(max_workers=len(REPOS)+1,thread_name_prefix='component-source')
 
@@ -56,7 +59,9 @@ def releases(response,deadline=None):
                 buffer=buffer[end:];yield item;continue
         if deadline is not None and time.monotonic()>=deadline:
             raise TimeoutError('GitHub timeout')
-        chunk=response.read(65536)
+        # A GitHub release can contain hundreds of assets. Each partial object
+        # forces raw_decode to start over, so avoid retrying it every 64 KiB.
+        chunk=response.read(256*1024)
         if not chunk:raise EOFError('Каталог релизов загрузился не полностью')
         total+=len(chunk)
         if total>60_000_000 or len(buffer)>2_000_000:raise ValueError('Каталог релизов слишком большой')
@@ -112,14 +117,50 @@ def github_versions(component,previous,etag,deadline):
         time.sleep(.35)
 
 
-def alpine_versions():
-    import vpn_components as c
+def apk_index_signature():
+    # A changed repository or removed APK index invalidates a recent refresh.
     try:
-        update=subprocess.run(['apk','update'],capture_output=True,timeout=15)
-    except subprocess.TimeoutExpired as exc:
-        raise TimeoutError('Репозиторий Alpine не ответил за 15 секунд') from exc
-    if update.returncode:
-        raise ValueError('Не удалось обновить индексы Alpine')
+        cache=Path('/var/cache/apk')
+        indices=[*cache.glob('APKINDEX*.tar.gz'),*cache.glob('*.adb')]
+        if not indices:
+            return None
+        files=[*Path('/etc/apk').glob('repositories'),*Path('/etc/apk/repositories.d').glob('*.list'),*indices]
+        digest=hashlib.sha256()
+        for path in sorted(files):
+            stat=path.stat()
+            digest.update(f'{path}:{stat.st_size}:{stat.st_mtime_ns}\n'.encode())
+        return digest.hexdigest()
+    except OSError:
+        return None
+
+
+def fresh_apk_index(prior):
+    index=prior.get('apk_index') or {}
+    updated=index.get('updated')
+    return ('alpine' not in prior.get('errors',{}) and isinstance(updated,(int,float))
+            and 0<=time.time()-updated<APK_INDEX_TTL
+            and bool(index.get('signature')) and index['signature']==apk_index_signature())
+
+
+def alpine_versions(*,refresh_index=True):
+    import vpn_components as c
+    if not refresh_index:
+        # Keep the already parsed result as long as both the APK indexes and
+        # the set of locally installed system components are unchanged.
+        saved=cached_catalog()
+        installed=c.package_versions(installed=True)
+        keys=set(PACKAGES)|{key for key,(_,package,_) in c.SYSTEM_PACKAGES.items() if package in installed}
+        if fresh_apk_index(saved) and keys==saved['items'].keys()-REPOS.keys():
+            return {key:remote_entries(saved,key) for key in keys}
+        refresh_index=not fresh_apk_index(saved)
+    if refresh_index:
+        try:
+            update=subprocess.run(['apk','update'],capture_output=True,timeout=APK_UPDATE_TIMEOUT)
+        except subprocess.TimeoutExpired as exc:
+            raise TimeoutError(f'Репозиторий Alpine не ответил за {APK_UPDATE_TIMEOUT} секунд') from exc
+        if update.returncode:
+            raise ValueError('Не удалось обновить индексы Alpine')
+    # Always enumerate local packages again, including after an install/remove.
     installed=c.package_versions(installed=True)
     available=c.package_versions(installed=False)
     packages={**PACKAGES,**{key:package for key,(_,package,_) in c.SYSTEM_PACKAGES.items() if package in installed}}
@@ -131,7 +172,9 @@ def alpine_versions():
 def local_versions(component):
     import vpn_components as c
     if component=='sing-box' and c.LOCAL_SING_BOX.is_file():
-        version=c.run([str(c.LOCAL_SING_BOX),'version'],timeout=5).splitlines()[0].removeprefix('sing-box version ')
+        output=c.native_version(c.LOCAL_SING_BOX)
+        if not output:return []
+        version=output.splitlines()[0].removeprefix('sing-box version ')
         result=[{'id':'installed:'+version,'version':version,'source':'Установленная совместимая сборка','installable':True,'note':'ML-KEM'}]
         path=Path('/etc/mihomo/updates/sing-box/release.json')
         if path.is_file():
@@ -139,7 +182,9 @@ def local_versions(component):
             result.insert(0,{'id':'prepared:'+prepared['version'],'version':prepared['version'],'source':'Подготовленная совместимая сборка','installable':True,'note':'ML-KEM'})
         return result
     if component=='mihomo':
-        version=c.run(['/mihomo','-v'],timeout=5).splitlines()[0].split()[2]
+        output=c.native_version('/mihomo')
+        if not output or len(output.splitlines()[0].split())<3:return []
+        version=output.splitlines()[0].split()[2]
         return [{'id':'installed:'+version,'version':version,'source':'Установленная сборка','installable':True,'note':''}]
     return []
 
@@ -177,7 +222,8 @@ def catalog(refresh=False):
               'items':{},'errors':{},'etags':{},'stale':{},'sing_box_abi':sing_box_abi()}
         require_many([('/var/cache/apk',16*1024*1024),(tempfile.gettempdir(),16*1024*1024)],'Обновление каталога приложений')
         deadline=time.monotonic()+CATALOG_TIMEOUT
-        jobs={'alpine':SOURCES.submit(alpine_versions)}
+        reuse_index=fresh_apk_index(prior)
+        jobs={'alpine':SOURCES.submit(alpine_versions,refresh_index=not reuse_index)}
         for key in REPOS:
             jobs[key]=SOURCES.submit(github_versions,key,remote_entries(prior,key),
                                      prior.get('etags',{}).get(key),deadline)
@@ -190,6 +236,10 @@ def catalog(refresh=False):
                     raise TimeoutError(source+' timeout')
                 if source=='alpine':
                     data['items'].update(task.result())
+                    # Never move the expiry forward on a cache hit, or mark a
+                    # timed-out update successful if it finishes in the background.
+                    data['apk_index']=prior['apk_index'] if reuse_index else {
+                        'updated':time.time(),'checked_at':data['checked_at'],'signature':apk_index_signature()}
                 else:
                     entries,etag=task.result()
                     data['items'][source]=entries
@@ -200,11 +250,14 @@ def catalog(refresh=False):
                 if source in prior.get('etags',{}):
                     data['etags'][source]=prior['etags'][source]
                 keys=(PACKAGES.keys() | (prior['items'].keys() - REPOS.keys())) if source=='alpine' else [source]
+                last_check=prior.get('checked_at')
+                if source=='alpine':
+                    last_check=prior.get('apk_index',{}).get('checked_at',last_check)
                 for key in keys:
                     entries=remote_entries(prior,key)
                     data['items'][key]=entries
                     if entries:
-                        data['stale'][key]=prior.get('stale',{}).get(key,prior.get('checked_at'))
+                        data['stale'][key]=prior.get('stale',{}).get(key,last_check)
         for key in REPOS:
             data['items'][key]=local_versions(key)+data['items'][key]
         write(CACHE,json.dumps(data).encode())
@@ -232,7 +285,8 @@ def public_catalog(refresh=False):
             if latest is not None:
                 items[key].remove(latest)
                 items[key].insert(0, latest)
-    return {**{k:v for k,v in data.items() if k not in ('routeros','etags','sing_box_abi')}, 'items':items}
+    return {**{k:v for k,v in data.items() if k not in ('routeros','etags','sing_box_abi','apk_index')},
+            'items':items,'installed_versions':installed}
 
 
 def newer_version(item, current):
@@ -249,6 +303,57 @@ def newer_version(item, current):
         return tuple(map(int, match[1].split('.'))) if match else ()
     left, right = numbers(candidate), numbers(current)
     return bool(left and right and left + (0,) * (4-len(left)) > right + (0,) * (4-len(right)))
+
+@contextmanager
+def release_stream(component,archive):
+    if component=='mihomo':
+        with archive.open('rb') as footer:
+            footer.seek(-4,2)
+            unpacked=int.from_bytes(footer.read(4),'little')
+        with gzip.open(archive,'rb') as stream:
+            yield stream,unpacked
+    elif component=='sing-box':
+        # Read the binary in place. Finish scanning before chmod so a second
+        # matching member after the binary still invalidates the archive.
+        found=False
+        with tarfile.open(archive,'r|gz') as tar:
+            for member in tar:
+                if not member.isfile() or Path(member.name).name!='sing-box':
+                    continue
+                if found or not 0<member.size<=MAX_BINARY:
+                    raise ValueError('Некорректный архив sing-box')
+                found=True
+                with tar.extractfile(member) as stream:
+                    yield stream,member.size
+        if not found:
+            raise ValueError('Некорректный архив sing-box')
+    else:
+        with zipfile.ZipFile(archive) as bundle:
+            members=[x for x in bundle.infolist() if not x.is_dir() and Path(x.filename).name=='xray']
+            if len(members)!=1 or members[0].file_size>MAX_BINARY:
+                raise ValueError('Некорректный архив Xray')
+            with bundle.open(members[0]) as stream:
+                yield stream,members[0].file_size
+
+
+# On a small RouterOS container page cache counts towards memory.high.
+# Only evict pages of our two private, disposable release files.
+CACHE_BATCH = 8 * 1024 * 1024
+
+def release_pages(target, archive=None):
+    if not hasattr(os,'posix_fadvise') or not hasattr(os,'POSIX_FADV_DONTNEED'):
+        return
+    target.flush()
+    os.fsync(target.fileno())
+    try:
+        os.posix_fadvise(target.fileno(),0,0,os.POSIX_FADV_DONTNEED)
+        if archive:
+            with archive.open('rb') as source:
+                os.posix_fadvise(source.fileno(),0,0,os.POSIX_FADV_DONTNEED)
+    except OSError:
+        # Some filesystems don't implement the optional cache hint.
+        pass
+
 
 def download(component,item,directory):
     expected=item['sha256']
@@ -270,35 +375,25 @@ def download(component,item,directory):
             if size>MAX_BINARY:raise ValueError('Слишком большой файл обновления')
             require(directory,len(chunk),'Скачивание '+component)
             target.write(chunk);h.update(chunk)
+            if size//CACHE_BATCH != (size-len(chunk))//CACHE_BATCH:release_pages(target)
+        release_pages(target)
     if h.hexdigest()!=expected:raise ValueError('SHA256 загруженного файла не совпадает')
     binary=directory/'binary'
-    if component=='mihomo':
-        with archive.open('rb') as footer:footer.seek(-4,2);unpacked=int.from_bytes(footer.read(4),'little')
-        stream=gzip.open(archive,'rb')
-    elif component=='sing-box':
-        tar=tarfile.open(archive,'r:gz');members=[x for x in tar.getmembers() if x.isfile() and Path(x.name).name=='sing-box']
-        if len(members)!=1 or members[0].size>MAX_BINARY:tar.close();raise ValueError('Некорректный архив sing-box')
-        unpacked=members[0].size;stream=tar.extractfile(members[0])
-    else:
-        zip=zipfile.ZipFile(archive);members=[x for x in zip.infolist() if not x.is_dir() and Path(x.filename).name=='xray']
-        if len(members)!=1 or members[0].file_size>MAX_BINARY:zip.close();raise ValueError('Некорректный архив Xray')
-        unpacked=members[0].file_size;stream=zip.open(members[0])
-    try:
+    with release_stream(component,archive) as (stream,unpacked):
         if unpacked>MAX_BINARY:raise ValueError('Распакованный файл слишком большой')
         binary_budget(component,directory,0,unpacked)
         total=0
-        with stream,binary.open('wb') as target:
+        with binary.open('wb') as target:
             while True:
                 chunk=stream.read(1024*1024)
                 if not chunk:break
                 total+=len(chunk)
-                if total>MAX_BINARY:raise ValueError('Распакованный файл слишком большой')
+                if total>unpacked:raise ValueError('Распакованный файл слишком большой')
                 require(directory,len(chunk),'Распаковка '+component)
                 target.write(chunk)
-    finally:
-        stream.close()
-        if component=='sing-box':tar.close()
-        elif component=='xray':zip.close()
+                if total//CACHE_BATCH != (total-len(chunk))//CACHE_BATCH:release_pages(target,archive)
+            release_pages(target,archive)
+        if total!=unpacked:raise ValueError('Неполный файл обновления')
     binary.chmod(0o755)
     return binary
 
@@ -327,4 +422,4 @@ def install(component,selected):
     with tempfile.TemporaryDirectory(prefix='component-release-') as temp:
         binary=download(component,entry,Path(temp))
         from component_binary import install_binary
-        return install_binary(component,binary,entry['version'])
+        return install_binary(component,binary,entry['version'],temporary=True)

@@ -192,13 +192,13 @@
         opener?.focus({preventScroll: true});
         if (saved) {
             const tab = url.searchParams.get("tab");
-            if (tab === "routes") window.refreshRouteResults().catch(() => location.reload());
+            if (tab === "routes") window.refreshRouteResults().catch(() => window.reloadPanelView());
             else if (tab === "quick-setup") {
                 const dnsStep = opener?.closest("#quick-dns");
                 if (dnsStep) dnsStep.dispatchEvent(new Event("wizard-dns-open"));
                 else window.reloadPanelView();
             }
-            else if (["dns", "geodata", "scenarios", "services", "vpn"].includes(tab)) location.reload();
+            else if (["dns", "geodata", "scenarios", "services", "vpn"].includes(tab)) window.reloadPanelView();
         }
         saved = false;
     });
