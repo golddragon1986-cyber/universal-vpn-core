@@ -79,7 +79,8 @@
 :while (!$panelReady && [/system resource get uptime] < $deadline) do={
     :delay 2s
     :do {
-        :local probe [/tool fetch url="http://172.31.41.2:9091/" output=none as-value idle-timeout=5s]
+        # The root URL redirects to the setup wizard on a clean install.
+        :local probe [/tool fetch url="http://172.31.41.2:9091/api/panel-update/local" output=none as-value idle-timeout=5s]
         :if (($probe->"code") = 200) do={ :set panelReady true }
     } on-error={}
 }
