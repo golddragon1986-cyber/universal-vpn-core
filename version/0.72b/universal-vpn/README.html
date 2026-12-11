@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Установка Universal VPN Core 0.72b</title>
+<style>
+body{max-width:52rem;margin:2rem auto;padding:0 1rem;font:1rem/1.6 system-ui,sans-serif}
+pre{overflow:auto;padding:1rem;border:1px solid #999;border-radius:.4rem}
+</style>
+</head>
+<body>
+<h1>Установка Universal VPN Core · ARMv7 и ARM64 · 0.72b</h1>
+<p>Образы поставляются с панелью 0.7.2 и патченым Mihomo 1.19.34. При первом запуске открывается мастер быстрой настройки с исходным маршрутом DIRECT. Добавьте VPN-подключения, подписки и балансировщики через панель.</p>
+<p>Комплект подходит для внутреннего хранилища и внешнего диска. Установщик читает <code>architecture-name</code> и выбирает <code>universal-vpn-core-armv7.tar</code> для <code>arm</code> или <code>universal-vpn-core-arm64.tar</code> для <code>arm64</code>. Скопируйте четыре скрипта и образ для своего роутера в папку <code>universal-vpn</code>. Оба образа можно держать в одной папке. Если установщик обнаружит прежнюю установку, сохраните настройки панели перед полным удалением по разделу 5. Полное удаление стирает данные контейнера.</p>
+<h2>Что изменилось в 0.72b</h2>
+<ul>
+<li>VPN-подключения и сценарии можно редактировать через форму и полный JSON. Правки сценариев сохраняются в общий черновик.</li>
+<li>Сценарии подписок можно клонировать в редактируемые локальные сценарии. Задачи отбора можно переносить между балансировщиками подписок и копировать для сценариев.</li>
+<li>В «Балансировщиках» виден состав групп из подписок. Пул проверки можно собрать из групп и отдельных серверов. В редакторе отбора настраиваются параллельность, пороги и резерв.</li>
+<li>Импорт подписок пропускает отдельные несовместимые записи и различает сценарии Happ и отдельные серверы. Расширено преобразование конфигураций для Xray и sing-box.</li>
+<li>После выполнения действий в очереди панель сохраняет раскрытые группы и положение страницы. Проверка версий компонентов выполняет запросы параллельно.</li>
+</ul>
+<h2>Возможности конфигурации</h2>
+<ul>
+<li>Основной маршрут, сценарии, правила, DNS, ручные IP-маршруты и настройки клиентов сохраняются в черновик. Для включения изменений нажмите «Применить конфигурацию».</li>
+<li>DNS-группы задают порядок обращения к серверам, последовательный или параллельный режим, зоны и маршрут. NXDOMAIN завершает запрос.</li>
+<li>Для DNS и правил можно выбрать «Основной маршрут». Такие записи следуют его переключению. Явно заданный маршрут сохраняется.</li>
+<li>На вкладке GeoDAT можно загрузить файлы <code>.dat</code> и <code>.mrs</code> или добавить ссылки на источники. Образы содержат ссылки на встроенные источники. Файлы загружаются при подготовке сценария или вручную.</li>
+</ul>
+<h2>1. Подготовка</h2>
+<p>Сохраните резервную копию RouterOS. Выполните в терминале MikroTik:</p>
+<blockquote>
+<pre><code class="language-routeros">/system resource print
+/system package print
+/system device-mode print
+/file print where name=&quot;flash&quot;
+/disk print
+/interface list member print
+</code></pre>
+</blockquote>
+<p>Если пакет <code>container</code> отсутствует, скачайте пакет для установленной версии RouterOS и архитектуры, указанной в <code>architecture-name</code> (<code>arm</code> или <code>arm64</code>). Загрузите NPK в корень списка <strong>WinBox → Files</strong> и перезагрузите роутер. <a href="https://mikrotik.com/download">Загрузки MikroTik</a>.</p>
+<p>Если в Device Mode указано <code>container: no</code>, выполните в терминале MikroTik и подтвердите изменение по подсказке роутера:</p>
+<blockquote>
+<pre><code class="language-routeros">/system device-mode update container=yes
+</code></pre>
+</blockquote>
+<p>Скопируйте папку <code>universal-vpn</code> в корень внешнего диска ext4 или во внутреннее хранилище. На роутере должна быть одна копия каждого установочного скрипта. Для внутренней памяти используйте каталог <code>flash</code>, если он есть в WinBox → Files. Иначе используйте корень Files. <a href="https://manual.mikrotik.com/docs/system-information-and-utilities/files/#storage-details">Документация MikroTik по хранилищу</a>.</p>
+<p>Установщик задаёт мягкий порог памяти контейнера <strong>160 МиБ</strong> и жёсткий лимит <strong>200 МиБ</strong>. Требуется версия RouterOS с поддержкой параметра <code>memory-max</code>.</p>
+<p>После копирования архива для <code>rootfs</code> и <code>data</code> требуется <strong>200 МиБ</strong> свободного места на ARMv7 и <strong>256 МиБ</strong> на ARM64. При нехватке внутренней памяти установщик ищет один подходящий внешний диск ext4. Архив и скрипты остаются в исходной папке. Если архив скопирован на внешний диск, этот диск должен быть доступен для записи и иметь требуемый запас места. Установщик остановится при нехватке места, нескольких подходящих дисках для автоматического переноса или нескольких копиях образа.</p>
+<p>Автоматический установщик из GitHub проверяет свободное место перед загрузкой образа. Минимум составляет <strong>256 МиБ</strong> на ARMv7 и <strong>320 МиБ</strong> на ARM64.</p>
+<p>Установщик настраивает HTTPS REST на порту 8443 для панели и ограничивает доступ адресом контейнера. Для установки служба www-ssl должна быть отключена и иметь штатные настройки порта, сертификата и доступных адресов. Маршруты из правил появятся после включения маршрутизации скриптом 02-enable-routing.rsc и синхронизации панели.</p>
+<p>Установщик определяет клиентские сети по IPv4-адресам интерфейсов из списка <code>LAN</code>. Если список доверенных интерфейсов называется иначе, задайте одинаковое значение <code>lan</code> в обоих скриптах. Список <code>WAN</code> должен включать выходы в интернет. Подсети <code>172.31.41.0/24</code> и <code>198.18.0.0/16</code> должны быть свободны.</p>
+<h2>2. Установка</h2>
+<p>Проверьте скрипт в терминале MikroTik:</p>
+<blockquote>
+<pre><code class="language-routeros">{
+    :local scriptName &quot;01-install.rsc&quot;
+    :local scriptPath (&quot;universal-vpn/&quot; . $scriptName)
+    :if ([:len [/file find where name=&quot;flash&quot;]] &gt; 0) do={ :set scriptPath (&quot;flash/&quot; . $scriptPath) }
+    :local hits [:len [/file find where name=$scriptPath]]
+    :foreach disk in=[/disk find where mount-filesystem=yes] do={
+        :local mount [/disk get $disk mount-point]
+        :if ([:len $mount] &gt; 0 &amp;&amp; $mount != &quot;flash&quot;) do={
+            :local candidate ($mount . &quot;/universal-vpn/&quot; . $scriptName)
+            :if ([:len [/file find where name=$candidate]] = 1) do={ :set scriptPath $candidate; :set hits ($hits + 1) }
+        }
+    }
+    :if ($hits != 1) do={ :error &quot;Expected exactly one copy of the script in universal-vpn&quot; }
+    /import file-name=$scriptPath verbose=yes dry-run
+}
+</code></pre>
+</blockquote>
+<p>Если проверка прошла без ошибок, выполните:</p>
+<blockquote>
+<pre><code class="language-routeros">{
+    :local scriptName &quot;01-install.rsc&quot;
+    :local scriptPath (&quot;universal-vpn/&quot; . $scriptName)
+    :if ([:len [/file find where name=&quot;flash&quot;]] &gt; 0) do={ :set scriptPath (&quot;flash/&quot; . $scriptPath) }
+    :local hits [:len [/file find where name=$scriptPath]]
+    :foreach disk in=[/disk find where mount-filesystem=yes] do={
+        :local mount [/disk get $disk mount-point]
+        :if ([:len $mount] &gt; 0 &amp;&amp; $mount != &quot;flash&quot;) do={
+            :local candidate ($mount . &quot;/universal-vpn/&quot; . $scriptName)
+            :if ([:len [/file find where name=$candidate]] = 1) do={ :set scriptPath $candidate; :set hits ($hits + 1) }
+        }
+    }
+    :if ($hits != 1) do={ :error &quot;Expected exactly one copy of the script in universal-vpn&quot; }
+    /import file-name=$scriptPath
+}
+/container print detail where name=&quot;universal-vpn-core&quot;
+</code></pre>
+</blockquote>
+<p>Установщик ждёт окончания распаковки и сообщает об успехе, когда контейнер переходит в <code>S</code> (остановлен). Если за 15 минут контейнер не перешёл в <code>S</code>, проверьте его статус и журнал контейнера. После успешного завершения запустите контейнер:</p>
+<blockquote>
+<pre><code class="language-routeros">/container start [find where name=&quot;universal-vpn-core&quot; and interface=&quot;uvpn-main-veth&quot;]
+/log print follow where topics~&quot;container&quot;
+</code></pre>
+</blockquote>
+<p>Дождитесь <code>STARTUP READY</code>, нажмите Ctrl+C и откройте панель с ПК из локальной сети по адресу роутера на порту <code>19091</code> (например, <code>http://192.168.88.1:19091/</code>). Установщик выводит адрес панели для вашего роутера. Проверьте DNS на клиентском ПК:</p>
+<blockquote>
+<pre><code class="language-powershell">nslookup example.com 172.31.41.2
+</code></pre>
+</blockquote>
+<p>После чистой установки основной маршрут — DIRECT. Домены вне списков маршрутизации должны получать реальный адрес вне <code>198.18.0.0/16</code>.</p>
+<h2>3. Подключение клиентов</h2>
+<p>Когда контейнер запущен и DNS отвечает, проверьте скрипт в терминале MikroTik:</p>
+<blockquote>
+<pre><code class="language-routeros">{
+    :local scriptName &quot;02-enable-routing.rsc&quot;
+    :local scriptPath (&quot;universal-vpn/&quot; . $scriptName)
+    :if ([:len [/file find where name=&quot;flash&quot;]] &gt; 0) do={ :set scriptPath (&quot;flash/&quot; . $scriptPath) }
+    :local hits [:len [/file find where name=$scriptPath]]
+    :foreach disk in=[/disk find where mount-filesystem=yes] do={
+        :local mount [/disk get $disk mount-point]
+        :if ([:len $mount] &gt; 0 &amp;&amp; $mount != &quot;flash&quot;) do={
+            :local candidate ($mount . &quot;/universal-vpn/&quot; . $scriptName)
+            :if ([:len [/file find where name=$candidate]] = 1) do={ :set scriptPath $candidate; :set hits ($hits + 1) }
+        }
+    }
+    :if ($hits != 1) do={ :error &quot;Expected exactly one copy of the script in universal-vpn&quot; }
+    /import file-name=$scriptPath verbose=yes dry-run
+}
+</code></pre>
+</blockquote>
+<p>После успешной проверки выполните:</p>
+<blockquote>
+<pre><code class="language-routeros">{
+    :local scriptName &quot;02-enable-routing.rsc&quot;
+    :local scriptPath (&quot;universal-vpn/&quot; . $scriptName)
+    :if ([:len [/file find where name=&quot;flash&quot;]] &gt; 0) do={ :set scriptPath (&quot;flash/&quot; . $scriptPath) }
+    :local hits [:len [/file find where name=$scriptPath]]
+    :foreach disk in=[/disk find where mount-filesystem=yes] do={
+        :local mount [/disk get $disk mount-point]
+        :if ([:len $mount] &gt; 0 &amp;&amp; $mount != &quot;flash&quot;) do={
+            :local candidate ($mount . &quot;/universal-vpn/&quot; . $scriptName)
+            :if ([:len [/file find where name=$candidate]] = 1) do={ :set scriptPath $candidate; :set hits ($hits + 1) }
+        }
+    }
+    :if ($hits != 1) do={ :error &quot;Expected exactly one copy of the script in universal-vpn&quot; }
+    /import file-name=$scriptPath
+}
+/ip route print detail where comment=&quot;uvpn-main: routing&quot;
+/ip firewall nat print stats where comment=&quot;uvpn-main: routing&quot;
+</code></pre>
+</blockquote>
+<p>Ожидается маршрут <code>198.18.0.0/16</code> через <code>172.31.41.2</code>. Обычные IPv4 DNS-запросы клиентов по TCP/UDP 53 перенаправляются в контейнер. Настройки DHCP и DNS самого роутера сохраняются. Скрипт также включает автозапуск контейнера.</p>
+<h2>4. Откат маршрутизации</h2>
+<p>Выполните в терминале MikroTik:</p>
+<blockquote>
+<pre><code class="language-routeros">{
+    :local scriptName &quot;03-disable-routing.rsc&quot;
+    :local scriptPath (&quot;universal-vpn/&quot; . $scriptName)
+    :if ([:len [/file find where name=&quot;flash&quot;]] &gt; 0) do={ :set scriptPath (&quot;flash/&quot; . $scriptPath) }
+    :local hits [:len [/file find where name=$scriptPath]]
+    :foreach disk in=[/disk find where mount-filesystem=yes] do={
+        :local mount [/disk get $disk mount-point]
+        :if ([:len $mount] &gt; 0 &amp;&amp; $mount != &quot;flash&quot;) do={
+            :local candidate ($mount . &quot;/universal-vpn/&quot; . $scriptName)
+            :if ([:len [/file find where name=$candidate]] = 1) do={ :set scriptPath $candidate; :set hits ($hits + 1) }
+        }
+    }
+    :if ($hits != 1) do={ :error &quot;Expected exactly one copy of the script in universal-vpn&quot; }
+    /import file-name=$scriptPath
+}
+</code></pre>
+</blockquote>
+<p>Контейнер и его данные сохраняются. Удаляются маршрут Fake-IP и правила перенаправления DNS.</p>
+<h2>5. Полное удаление</h2>
+<p>Скрипт удаляет контейнер, его настройки и каталоги <code>rootfs</code> и <code>data</code>, включая профили. Архив и установочные скрипты остаются на исходном носителе.</p>
+<p>Проверьте скрипт в терминале MikroTik:</p>
+<blockquote>
+<pre><code class="language-routeros">{
+    :local scriptName &quot;04-uninstall.rsc&quot;
+    :local scriptPath (&quot;universal-vpn/&quot; . $scriptName)
+    :if ([:len [/file find where name=&quot;flash&quot;]] &gt; 0) do={ :set scriptPath (&quot;flash/&quot; . $scriptPath) }
+    :local hits [:len [/file find where name=$scriptPath]]
+    :foreach disk in=[/disk find where mount-filesystem=yes] do={
+        :local mount [/disk get $disk mount-point]
+        :if ([:len $mount] &gt; 0 &amp;&amp; $mount != &quot;flash&quot;) do={
+            :local candidate ($mount . &quot;/universal-vpn/&quot; . $scriptName)
+            :if ([:len [/file find where name=$candidate]] = 1) do={ :set scriptPath $candidate; :set hits ($hits + 1) }
+        }
+    }
+    :if ($hits != 1) do={ :error &quot;Expected exactly one copy of the script in universal-vpn&quot; }
+    /import file-name=$scriptPath verbose=yes dry-run
+}
+</code></pre>
+</blockquote>
+<p>После успешной проверки выполните:</p>
+<blockquote>
+<pre><code class="language-routeros">{
+    :local scriptName &quot;04-uninstall.rsc&quot;
+    :local scriptPath (&quot;universal-vpn/&quot; . $scriptName)
+    :if ([:len [/file find where name=&quot;flash&quot;]] &gt; 0) do={ :set scriptPath (&quot;flash/&quot; . $scriptPath) }
+    :local hits [:len [/file find where name=$scriptPath]]
+    :foreach disk in=[/disk find where mount-filesystem=yes] do={
+        :local mount [/disk get $disk mount-point]
+        :if ([:len $mount] &gt; 0 &amp;&amp; $mount != &quot;flash&quot;) do={
+            :local candidate ($mount . &quot;/universal-vpn/&quot; . $scriptName)
+            :if ([:len [/file find where name=$candidate]] = 1) do={ :set scriptPath $candidate; :set hits ($hits + 1) }
+        }
+    }
+    :if ($hits != 1) do={ :error &quot;Expected exactly one copy of the script in universal-vpn&quot; }
+    /import file-name=$scriptPath
+}
+</code></pre>
+</blockquote>
+<p>После сообщения об успешном удалении проверьте состояние:</p>
+<blockquote>
+<pre><code class="language-routeros">/container print where interface=&quot;uvpn-main-veth&quot;
+/interface print where name~&quot;^uvpn-main-&quot;
+/ip address print where comment=&quot;uvpn-main: base&quot;
+/ip route print where comment=&quot;uvpn-main: routing&quot;
+/ip firewall nat print where comment~&quot;^uvpn-main:&quot;
+/ip firewall filter print where comment~&quot;^uvpn-main:&quot;
+/container mounts print where list=&quot;uvpn-main&quot;
+/container envs print where list=&quot;uvpn-main&quot;
+/ip firewall address-list print where list=&quot;uvpn-main-lan&quot;
+/file print where name~&quot;universal-vpn.install-marker&quot;
+</code></pre>
+</blockquote>
+<p>Списки должны быть пустыми или содержать только заголовки. На носителе, указанном установщиком в строке Storage, проверьте, что каталоги <code>rootfs</code> и <code>data</code> исчезли. На клиентском ПК проверьте обычный DNS:</p>
+<blockquote>
+<pre><code class="language-powershell">nslookup example.com
+</code></pre>
+</blockquote>
+<p>Архив <code>SEED-STATE.tgz</code> содержит ссылки на источники GeoDAT, пустой список правил и метаданные версии панели.</p>
+</body>
+</html>
