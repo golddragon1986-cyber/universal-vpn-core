@@ -179,6 +179,8 @@ def transfer_route(document, ref, destination):
 
 def required_profiles(db):
     """Keep enabled profiles and profiles directly bound to an applied route."""
+    from balancer_conditions import eligible
+
     profiles = {node["proxy"]["name"]: node for node in db["nodes"] if node.get("provider_profile")}
     overrides = db.get("balance_overrides", {})
     # Match the generated LOADBALANCE membership. Named subscription pools are a
@@ -187,7 +189,7 @@ def required_profiles(db):
     for balancer in db.get("balancers", {}).values():
         for member in balancer.get("members", ()):
             kind, _, name = member.partition(":")
-            if kind == "node" and name in profiles and not profiles[name].get("stale"):
+            if kind == "node" and name in profiles and eligible(profiles[name], db, balancer.get("conditions", {})):
                 required.add(name)
     if pending := profiles.keys() - required:
         routes = {ref.route for ref in applied_references() if ref.enabled and ref.keeps_profile}

@@ -24,7 +24,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import urlopen
 
 from vpn_profile_config import BITTORRENT_RULE, DNS_FAILURE, DNS_INHERIT, DNS_REJECT, profile_default_target
@@ -321,19 +321,35 @@ def profile_proxy(name, nodes):
     return {"name": name, "type": "socks5", "server": "127.0.0.1", "port": port, "udp": True}
 
 
+def _with_balance_strategy(node, model):
+    strategy = node.get("provider_balance_strategy", "provider")
+    if not model or strategy == "provider":
+        return model
+    policy = model["policy"]
+    # A subscription update may replace a pool with a single endpoint.
+    if not policy.get("balancer_tag") or len(policy["candidate_tags"]) < 2:
+        return model
+    from vpn_balancers import STRATEGIES
+
+    if not isinstance(strategy, str) or strategy not in STRATEGIES:
+        raise ValueError("Проверьте стратегию и состав балансировщика.")
+    return {**model, "balance_strategy": strategy}
+
+
 def profile_model(node):
     from vpn_provider_scenario import effective_model
 
-    return effective_model(node)
+    return _with_balance_strategy(node, effective_model(node))
 
 
 def connection_model(node):
     source = node.get("provider_profile")
     if not source:
         return None
-    return {"policy": source["policy"], "proxies": source["proxies"],
-            "fallback_target": source.get("fallback_target", "REJECT"),
-            "default_target": POOL_GROUP}
+    return _with_balance_strategy(node, {
+        "policy": source["policy"], "proxies": source["proxies"],
+        "fallback_target": source.get("fallback_target", "REJECT"), "default_target": POOL_GROUP,
+    })
 
 
 def profile_direct_dns(node):
@@ -572,6 +588,27 @@ def _profile_dns_config(model):
     return dns
 
 
+def _native_pool(model):
+    """Keep the original named outbounds available to explicit rules and DNS."""
+    strategy = model["balance_strategy"]
+    policy = model["policy"]
+    probe = policy["probe"]
+    try:
+        names = [model["proxies"][tag]["name"] for tag in policy["candidate_tags"]]
+    except KeyError as error:
+        raise ValueError("Проверьте стратегию и состав балансировщика.") from error
+    group = {
+        "name": POOL_GROUP, "proxies": names, "url": probe["url"], "lazy": False,
+        "interval": max(10, round(probe["interval_seconds"])),
+        "timeout": min(60_000, max(1, round(1000 * probe["timeout_seconds"]))),
+    }
+    if strategy in ("url-test", "fallback"):
+        group["type"] = strategy
+    else:
+        group.update(type="load-balance", strategy=strategy)
+    return group
+
+
 def _config(model, proxy, home, *, bittorrent=None):
     enabled = _use_bittorrent(model) if bittorrent is None else bittorrent
     cfg = {
@@ -601,6 +638,9 @@ def _config(model, proxy, home, *, bittorrent=None):
         ] + _dns_group_listeners(model),
         "rules": profile_rules(model, bittorrent=enabled),
     }
+    if model.get("balance_strategy"):
+        del cfg["proxy-providers"]
+        cfg["proxy-groups"] = [_native_pool(model)]
     for key in ("hosts", "sniffer", "geodata-mode"):
         if model.get(key) is not None:
             cfg[key] = model[key]
@@ -707,7 +747,8 @@ def _prepare(home, model, proxy, *, bittorrent=None):
     for filename in sorted(remaining):
         source = _geo_asset(filename, geo_sources) if geo_sources else _geo_asset(filename)
         _profile_geo_link(home, source, filename)
-    _write(home / "pool.json", _bytes(_pool(model, ())))
+    if not model.get("balance_strategy"):
+        _write(home / "pool.json", _bytes(_pool(model, ())))
     _write(home / "config.json", (json.dumps(config, ensure_ascii=False) + "\n").encode())
 
 
@@ -741,7 +782,7 @@ def _request(home, method, path, timeout=2):
     try:
         connection.request(method, path)
         response = connection.getresponse()
-        body = response.read(64 * 1024)
+        body = response.read(1024 * 1024 if path == "/proxies" else 64 * 1024)
         if not 200 <= response.status < 300:
             raise OSError("Profile controller returned " + str(response.status))
         return json.loads(body) if body else {}
@@ -774,10 +815,83 @@ class _Instance:
     dns_group_ports: dict = field(default_factory=dict)
     dns_server: object = None
     dns_geosite: tuple | None = None
+    selected_tags: tuple[str, ...] = ()
+
+
+def selected_pool_tags(name):
+    """Render a snapshot without waiting for profile startup, I/O or probes."""
+    instance = _INSTANCES.get(name)
+    if not instance or instance.stopped.is_set() or instance.process.poll() is not None:
+        return ()
+    return instance.selected_tags
+
+
+def pool_selections():
+    return {name: selected_pool_tags(name) for name, instance in tuple(_INSTANCES.items())
+            if instance.model.get("policy", {}).get("balancer_tag")}
+
+
+def _native_tags(model, proxies):
+    policy = model["policy"]
+    url = policy["probe"]["url"]
+    now = proxies.get(POOL_GROUP, {}).get("now")
+    single = model["balance_strategy"] in ("url-test", "fallback")
+    selected = []
+    for tag in policy["candidate_tags"]:
+        name = model["proxies"][tag]["name"]
+        info = proxies.get(name, {})
+        sample = (info.get("extra") or {}).get(url, info)
+        if sample.get("alive") and (not single or name == now):
+            selected.append(tag)
+    return tuple(selected)
+
+
+def _observe_native(instance):
+    # Mihomo probes and selects the servers. Only read its local status here.
+    while not instance.stopped.is_set() and instance.process.poll() is None:
+        try:
+            proxies = _request(instance.home, "GET", "/proxies", timeout=1)["proxies"]
+            instance.selected_tags = _native_tags(instance.model, proxies)
+        except (*_ERRORS, KeyError, TypeError, AttributeError):
+            instance.selected_tags = ()
+        instance.stopped.wait(5)
+
+
+def _fallback_tags(model):
+    tag = model["policy"]["fallback_tag"]
+    if tag in model["proxies"]:
+        return (tag,)
+    return tuple(key for key, proxy in model["proxies"].items()
+                 if proxy["name"] == model.get("fallback_target"))
+
+
+def _selection_task(label, policy, tags, capacity):
+    """Expose the effective policy without putting probe tokens or proxy keys in the API."""
+    probe = policy["probe"]
+    costs = ", ".join(f"{tag} × {cost:g}" for tag, cost in policy["cost_by_tag"].items())
+    baselines = ", ".join(f"{value:g}" for value in policy["baselines_ms"])
+    return {
+        "name": label, "profile_tags": tags, "enabled": True, "interval": max(1, round(probe["interval_seconds"])),
+        "steps": [
+            {"id": "probe", "template": "profile_probe", "next": "rank", "inputs": {
+                "members": ", ".join(tags), "host": urlsplit(probe["url"]).hostname or "—",
+                "timeout_ms": str(min(60_000, max(1, round(probe["timeout_seconds"] * 1000)))),
+                "sampling": str(capacity), "mode": probe["mode"],
+            }},
+            {"id": "rank", "template": "profile_rank", "inputs": {
+                "expected": str(policy["expected"] or 1), "max_rtt_ms": f'{policy["max_rtt_ms"]:g}' if policy["max_rtt_ms"] else "—",
+                "tolerance": f'{policy["tolerance"] * 100:g}%' if policy["tolerance"] else "—",
+                "baselines": baselines or "—", "costs": costs or "—", "fallback": policy["fallback_tag"] or "—",
+            }},
+        ],
+    }
 
 
 def _observe(instance):
     model = instance.model
+    if model.get("balance_strategy"):
+        return _observe_native(instance)
+    instance.selected_tags = _fallback_tags(model)
     policy = model["policy"]
     probe = policy["probe"]
     entries = [(tag, model["proxies"][tag]["name"]) for tag in policy["observe_tags"]
@@ -787,45 +901,70 @@ def _observe(instance):
     interval = probe["interval_seconds"]
     capacity = min(probe["sampling"], 128)
     history = {tag: deque(maxlen=capacity) for tag, _ in entries}
-    previous_pool = ()
+    from proxy_manager import health_labels
+    from scheduler import SCHEDULER
+
+    # The task is owned by this profile generation. Never save its probes,
+    # credentials or short-lived history in the user's scheduler-tasks.json.
+    next_check = dict.fromkeys(history, time.monotonic())
+    latest = {}
+    # A previous generation may be relaunched from its old directory during rollback.
+    # Confirm the first selection even when it happens to be the fallback.
+    needs_sync = True
+    task = _selection_task(health_labels([instance.name]).get(instance.name) or instance.name,
+                           policy, list(history), capacity)
+
+    def alive():
+        return not instance.stopped.is_set() and instance.process.poll() is None
 
     def measure(entry):
         tag, name = entry
         delay = _delay(instance.home, name, probe["url"], probe["timeout_seconds"])
         return tag, time.monotonic(), delay
 
-    # One initial measurement per member warms up the route.
-    next_check = {tag: time.monotonic() for tag, _ in entries}
-    with ThreadPoolExecutor(max_workers=min(4, len(entries))) as pool:
-        while not instance.stopped.is_set() and instance.process.poll() is None:
-            now = time.monotonic()
-            due = [entry for entry in entries if next_check[entry[0]] <= now]
-            if not due:
-                instance.stopped.wait(min(next_check.values()) - now)
-                continue
-            measurements = list(pool.map(measure, due))
-            has_failure = any(delay is None for _, _, delay in measurements)
-            network_down = (has_failure and probe["connectivity"] and _delay(
-                instance.home, "DIRECT", probe["connectivity"], probe["timeout_seconds"],
-            ) is None)
-            for tag, measured, delay in measurements:
-                if delay is not None or not network_down:
-                    history[tag].append((measured, delay))
-                spread = random.uniform(0.75, 1.25) if probe["mode"] == "burst" else 1
-                next_check[tag] = measured + interval * spread
-            selected = rank_outbounds(policy, {tag: tuple(samples) for tag, samples in history.items()})
-            if selected == previous_pool:
-                continue
+    def collect(force):
+        now = time.monotonic()
+        due = [entry for entry in entries if force or next_check[entry[0]] <= now]
+        measurements = list(pool.map(measure, due))
+        network_down = (probe.get("connectivity") and any(delay is None for _, _, delay in measurements)
+                        and _delay(instance.home, "DIRECT", probe["connectivity"], probe["timeout_seconds"]) is None)
+        for tag, measured, delay in measurements:
+            if delay is not None or not network_down:
+                history[tag].append((measured, delay))
+            latest[tag] = {"success": delay is not None, "time_ms": delay if delay is not None else -1}
+            spread = random.uniform(0.75, 1.25) if probe["mode"] == "burst" else 1
+            next_check[tag] = measured + interval * spread
+        times = [result["time_ms"] for result in latest.values() if result["success"]]
+        return {"success": bool(times), "time_ms": min(times, default=-1), "successful_count": len(times),
+                "failed_count": len(latest) - len(times), "results": dict(latest)}
+
+    def execute(template, inputs):
+        nonlocal needs_sync
+        if template == "profile_probe":
+            return collect(inputs.get("force", False))
+        if template != "profile_rank":
+            raise ValueError("Unknown profile task step")
+        selected = rank_outbounds(policy, {tag: tuple(samples) for tag, samples in history.items()})
+        desired = selected or _fallback_tags(model)
+        changed = desired != instance.selected_tags
+        if changed or needs_sync:
             with instance.pool_lock:
-                if instance.stopped.is_set():
-                    return
+                if not alive():
+                    return {"success": False, "changed": False, "selected_count": 0, "selected": []}
                 try:
                     _write(instance.home / "pool.json", _bytes(_pool(model, selected)))
                     _request(instance.home, "PUT", "/providers/proxies/" + POOL_PROVIDER)
                 except _ERRORS:
-                    _LOG.warning("Не удалось обновить пул маршрутов профиля Mihomo")
-                else:
-                    previous_pool = selected
+                    # Do not publish a selection that the local core has not accepted.
+                    needs_sync = True
+                    raise RuntimeError("Не удалось обновить пул маршрутов профиля Mihomo") from None
+                needs_sync = False
+                instance.selected_tags = desired
+        return {"success": True, "changed": changed, "selected_count": len(desired), "selected": list(desired)}
+
+    with ThreadPoolExecutor(max_workers=min(4, len(entries))) as pool:
+        SCHEDULER.run_profile("pool-" + instance.name, task, execute,
+                              lambda: max(0, min(next_check.values()) - time.monotonic()), alive)
 
 
 def _stop(instance):
@@ -937,7 +1076,7 @@ def _launch(home, name, model, port, *, bittorrent=False):
         _stop(instance)
         raise
     threading.Thread(target=_observe, args=(instance,), daemon=True,
-                     name="mihomo-profile-observatory").start()
+                     name="profile-pool-task").start()
     return instance
 
 
@@ -1022,6 +1161,11 @@ def _validate_profile_model(model, proxy):
 def validate_scenario_models(nodes):
     for node in nodes:
         _validate_profile_model(profile_model(node), node["proxy"])
+
+
+def validate_connection_models(nodes):
+    for node in nodes:
+        _validate_profile_model(connection_model(node), node["proxy"])
 
 
 def apply_profile_updates(db, nodes, *, validate_scenario=False):

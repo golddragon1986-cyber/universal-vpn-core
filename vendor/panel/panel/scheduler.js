@@ -17,6 +17,8 @@
     const alert = document.getElementById('scheduler-error');
     const endpoint = '/api/scheduler';
     const balanceLabels = new Map(data.balance_routes);
+    const connectionLabels = new Map(data.connections);
+    const connectionLabel = id => connectionLabels.get(id) ?? id;
     const mainRouteLabels = new Map(data.main_routes);
     const scenarioLabels = new Map(data.scenarios);
     const subscriptionLabels = new Map((data.subscription_groups ?? []).map(([id, name]) => [id, name]));
@@ -146,7 +148,7 @@
             if (!subscriptions.has(id)) subscriptions.set(id, {name: id, members: []});
         }
         const grouped = new Set([...subscriptions.values()].flatMap(({members}) => members));
-        const channels = new Set(data.connections.map(([id]) => id));
+        const channels = new Set(connectionLabels.keys());
         for (const name of selectedChannels) channels.add(name);
         const title = translate('Соединения, подписки и балансировщики');
         const allTitle = translate('Все соединения');
@@ -214,7 +216,7 @@
         }
 
         function channelRow(name, subscription) {
-            const control = checkbox(name, checked => setChannel(name, checked));
+            const control = checkbox(connectionLabel(name), checked => setChannel(name, checked));
             channelRows.push({...control, name, subscription});
             return control.row;
         }
@@ -292,7 +294,7 @@
             for (const {name, subscription, box} of channelRows) {
                 box.disabled = all.box.checked || selectedSubscriptions.has(subscription);
                 box.checked = box.disabled || selectedChannels.has(name);
-                if (!box.disabled && box.checked) tags.push(chip(name, () => setChannel(name, false)));
+                if (!box.disabled && box.checked) tags.push(chip(connectionLabel(name), () => setChannel(name, false)));
             }
             for (const {id, name, box} of balanceRows) {
                 box.checked = selectedRoutes.has(id);
@@ -312,10 +314,11 @@
         filter.addEventListener('input', () => {
             const term = filter.value.trim().toLocaleLowerCase();
             const matches = name => name.toLocaleLowerCase().includes(term);
+            const matchesChannel = name => matches(name) || matches(connectionLabel(name));
             const matchingSubscriptions = new Set(subscriptionRows.filter(item => matches(item.name)).map(item => item.id));
             for (const item of subscriptionRows) {
                 if (term && item.openBeforeSearch === null) item.openBeforeSearch = item.group.open;
-                const matchMember = item.members.some(matches);
+                const matchMember = item.members.some(matchesChannel);
                 item.group.hidden = !matchingSubscriptions.has(item.id) && !matchMember;
                 if (term && matchMember && !matchingSubscriptions.has(item.id)) item.group.open = true;
                 if (!term && item.openBeforeSearch !== null) {
@@ -324,7 +327,7 @@
                 }
             }
             for (const {name, subscription, row} of channelRows) {
-                row.hidden = !matches(name) && !matchingSubscriptions.has(subscription);
+                row.hidden = !matchesChannel(name) && !matchingSubscriptions.has(subscription);
             }
             for (const {name, row} of balanceRows) row.hidden = !matches(name) && !matches(balanceTitle);
             balanceGroup.hidden = balanceRows.every(({row}) => row.hidden);
@@ -343,8 +346,12 @@
         return snapshot.scenario_pairs?.some(pair => pair.task_id === id) ?? false;
     }
 
-    function showEditor(id, scenario = null, requestedView = false) {
-        viewOnly = requestedView;
+    function taskTitle(task) {
+        return task.profile_pool ? translate('Отбор серверов') + ' · ' + task.name : task.name;
+    }
+
+    function showEditor(id, {scenario, check, requestedView = false} = {}) {
+        viewOnly = requestedView || !!snapshot.tasks[id]?.profile_pool;
         readOnlySteps = viewOnly || isFailoverTask(id);
         taskId = id;
         const fixed = id === data.vpn_health_task_id;
@@ -356,6 +363,12 @@
             if (scenario) {
                 draft.owner_scenario = scenario;
                 first.inputs.scenario = scenario;
+            } else if (check) {
+                draft.name = translate('Проверка') + ' ' + check.name;
+                draft.interval = 120;
+                first.inputs.address = 'https://www.gstatic.com/generate_204';
+                first.inputs.all_connections = false;
+                first.inputs[check.field] = [check.id];
             }
         }
         editor.elements.name.value = draft.name;
@@ -373,7 +386,7 @@
             label('Расписание', shownValue(translate(draft.enabled ? 'Включено' : 'Отключено'))),
         );
         editorTitle.textContent = viewOnly
-            ? translate('Шаги задачи') + ' · ' + draft.name
+            ? translate('Шаги задачи') + ' · ' + taskTitle(draft)
             : translate(id ? 'Редактировать задачу' : 'Создать задачу');
         editorAlert.textContent = '';
         steps.replaceChildren();
@@ -461,21 +474,25 @@
             }
         })));
         if (reference) {
-            const tasks = Object.entries(snapshot.tasks).map(([id, task]) => [id, task.name]);
+            const tasks = Object.entries(snapshot.tasks).map(([id, task]) => [id, taskTitle(task)]);
             const task = select([['', translate('Выберите задачу')], ...tasks], reference.task, v => {
                 reference.task = v;
                 reference.channel = '';
-                delete reference.step;
+                if (snapshot.tasks[v]?.profile_pool) reference.step = 'probe';
+                else delete reference.step;
                 renderSteps();
             });
-            const sourceSteps = (snapshot.tasks[reference.task]?.steps ?? []).flatMap((step, index) =>
-                step.template === 'check' ? [[step.id, stepLabel(step, index) + ' · ' + step.id]] : []);
+            const source = snapshot.tasks[reference.task];
+            const sourceSteps = (source?.steps ?? []).flatMap((step, index) =>
+                ['check', 'profile_probe'].includes(step.template) ? [[step.id, stepLabel(step, index) + ' · ' + step.id]] : []);
             const step = select([['', translate('Без указания шага')], ...sourceSteps], reference.step, v => {
                 if (v) reference.step = v;
                 else delete reference.step;
                 renderSteps();
             });
-            const channels = new Map([...data.connections, ...balanceLabels]);
+            const channels = source?.profile_pool
+                ? new Map((source.profile_tags ?? []).map(tag => [tag, tag]))
+                : new Map([...data.connections, ...balanceLabels]);
             const savedOutputs = reference.step
                 ? snapshot.published_steps?.[reference.task]?.[reference.step]
                 : snapshot.published?.[reference.task];
@@ -485,7 +502,8 @@
             const channel = select([['', translate('Выберите источник результата')], ...channels], reference.channel,
                 v => { reference.channel = v; });
             if (!readOnlySteps) task.required = channel.required = true;
-            row.append(label('Задача-источник', task), label('Шаг-источник', step), label('Соединение или балансировщик', channel));
+            row.append(label('Задача-источник', task), label('Шаг-источник', step),
+                label(source?.profile_pool ? 'Тег сервера' : 'Соединение или балансировщик', channel));
         }
         row.append(
             label('Если', select(Object.keys(outputs).map(name => [name, name]), condition.output, v => setOutput(v, outputs))),
@@ -504,7 +522,7 @@
 
     function connectionSummary(inputs) {
         const targets = [
-            ...(inputs.all_connections ? [translate('Все соединения')] : inputs.channels),
+            ...(inputs.all_connections ? [translate('Все соединения')] : inputs.channels.map(connectionLabel)),
             ...inputs.subscriptions.map(id => subscriptionLabels.get(id) ?? id),
             ...inputs.routes.map(id => balanceLabels.get(id) ?? id),
         ];
@@ -608,12 +626,29 @@
         }
     }
 
-    function renderTrace(last) {
+    function outputLabel(name, profilePool) {
+        return profilePool ? name : balanceLabels.get(name) ?? connectionLabel(name);
+    }
+
+    function renderTrace(last, profilePool) {
         const trace = element('div', '', 'scheduler-trace');
         for (const step of last.steps) {
             const {results, ...output} = step.output;
+            if (profilePool && step.step === 'rank') {
+                const selected = output.selected ?? [];
+                const status = !output.success ? 'Не удалось обновить состав'
+                    : output.changed ? 'Состав изменён' : 'Состав не изменился';
+                const summary = element('div', [translate(data.templates.profile_rank.name),
+                    translate('Выбрано серверов') + ' ' + (output.selected_count ?? selected.length),
+                    translate(status)].join(' · '), 'hint');
+                if (selected.length) summary.append(element('div', selected.join(' · ')));
+                if (step.error) summary.append(element('div', translate(step.error)));
+                trace.append(summary);
+                continue;
+            }
+            const stepName = profilePool && step.step === 'probe' ? translate(data.templates.profile_probe.name) : step.step;
             if (!results) {
-                trace.append(element('div', step.step + ' · ' + JSON.stringify(output)
+                trace.append(element('div', stepName + ' · ' + (profilePool ? translate('Нет результатов проверки') : JSON.stringify(output))
                     + (step.error ? ' (' + translate(step.error) + ')' : ''), 'hint'));
                 continue;
             }
@@ -624,7 +659,7 @@
             if (output.empty_subscriptions_count) {
                 counts.push(translate('Подписок без соединений') + ' ' + output.empty_subscriptions_count);
             }
-            const title = [step.step, ...counts].join(' · ');
+            const title = [stepName, ...counts].join(' · ');
             if (!Object.keys(results).length) {
                 trace.append(element('div', title, 'hint'));
                 continue;
@@ -636,7 +671,7 @@
             for (const [name, result] of Object.entries(results)) {
                 const status = result.success ? result.time_ms + ' ' + translate('мс') : translate('Недоступно');
                 const row = element('li');
-                row.append(element('span', balanceLabels.get(name) ?? name), element('span', status));
+                row.append(element('span', outputLabel(name, profilePool)), element('span', status));
                 outcomes.append(row);
             }
             details.append(outcomes);
@@ -645,12 +680,12 @@
         return trace;
     }
 
-    function renderVariables(outputs) {
+    function renderVariables(outputs, profilePool) {
         const variables = element('ul', '', 'scheduler-outcomes');
         for (const [channel, output] of Object.entries(outputs)) {
             const item = element('li');
-            const target = element('span', balanceLabels.get(channel) ?? channel);
-            if (balanceLabels.has(channel)) target.title = channel;
+            const target = element('span', outputLabel(channel, profilePool));
+            if (!profilePool && balanceLabels.has(channel)) target.title = channel;
             item.append(target, element('code', 'success = ' + output.success + ' · time_ms = ' + output.time_ms));
             variables.append(item);
         }
@@ -665,8 +700,8 @@
         });
     }
 
-    function updateTrace(trace, last) {
-        const next = last ? renderTrace(last) : null;
+    function updateTrace(trace, last, profilePool) {
+        const next = last ? renderTrace(last, profilePool) : null;
         const existing = new Map(Array.from(trace.querySelectorAll('details[data-result]'),
             details => [details.dataset.result, details]));
         const children = Array.from(next?.children ?? [], node => {
@@ -685,7 +720,8 @@
         const title = element('strong'), status = element('span', '', 'hint');
         const actions = element('div', '', 'scheduler-actions');
         const run = button('Запустить', () => request({action: 'run', id}));
-        const edit = button('Редактировать', () => showEditor(id));
+        const profilePool = snapshot.tasks[id].profile_pool;
+        const edit = button(profilePool ? 'Шаги задачи' : 'Редактировать', () => showEditor(id));
         const remove = button('Удалить', () => {
             if (window.confirm(translate('Удалить задачу?')))
                 request({action: 'delete', id, revision: snapshot.tasks[id].revision});
@@ -694,8 +730,9 @@
             const task = snapshot.tasks[id];
             request({action: 'set_enabled', id, revision: task.revision, enabled: !task.enabled});
         });
-        actions.append(toggle, edit, run);
-        if (id !== data.vpn_health_task_id) actions.append(remove);
+        if (!profilePool) actions.append(toggle);
+        actions.append(edit, run);
+        if (!profilePool && id !== data.vpn_health_task_id) actions.append(remove);
         const trace = element('div', '', 'scheduler-trace');
         trace.hidden = true;
         const published = element('details', '', 'scheduler-trace');
@@ -713,17 +750,18 @@
         const children = tasks.map(([id, task]) => {
             if (!taskRows.has(id)) taskRows.set(id, createTaskRow(id));
             const card = taskRows.get(id);
-            const status = snapshot.running === id ? 'Выполняется'
+            const running = snapshot.running === id || snapshot.profile_running?.includes(id);
+            const status = running ? 'Выполняется'
                 : snapshot.manual.includes(id) ? 'В очереди' : task.enabled ? 'Включено' : 'Отключено';
-            card.title.textContent = task.name;
+            card.title.textContent = taskTitle(task);
             card.status.textContent = `${translate(status)} · ${task.interval} ${translate('сек.')}`;
-            card.run.disabled = snapshot.running === id || snapshot.manual.includes(id);
-            card.remove.disabled = snapshot.running === id;
+            card.run.disabled = running || snapshot.manual.includes(id);
+            card.remove.disabled = running;
             card.toggle.textContent = translate(task.enabled ? 'Отключить' : 'Включить');
             const last = snapshot.latest[id];
             const traceVersion = JSON.stringify(last);
             if (traceVersion !== card.traceVersion) {
-                updateTrace(card.trace, last);
+                updateTrace(card.trace, last, task.profile_pool);
                 card.traceVersion = traceVersion;
             }
             const perStep = snapshot.published_steps?.[id] ?? {};
@@ -734,9 +772,9 @@
                 for (const [index, step] of task.steps.entries()) {
                     if (!perStep[step.id] || !Object.keys(perStep[step.id]).length) continue;
                     outcomes.push(element('div', stepLabel(step, index) + ' · ' + step.id, 'hint'),
-                        renderVariables(perStep[step.id]));
+                        renderVariables(perStep[step.id], task.profile_pool));
                 }
-                if (!outcomes.length && Object.keys(published).length) outcomes.push(renderVariables(published));
+                if (!outcomes.length && Object.keys(published).length) outcomes.push(renderVariables(published, task.profile_pool));
                 card.published.hidden = !outcomes.length;
                 card.variables.replaceChildren(...outcomes);
                 card.publishedVersion = version;
@@ -777,7 +815,7 @@
     dialog.addEventListener('close', () => {
         closePicker();
         const url = new URL(location.href);
-        const editorKeys = ['edit', 'create_scenario', 'view_task'];
+        const editorKeys = ['edit', 'create_scenario', 'create_balancer', 'check_profile', 'view_task'];
         if (editorKeys.some(key => url.searchParams.has(key))) {
             for (const key of editorKeys) url.searchParams.delete(key);
             history.replaceState(history.state, '', url);
@@ -839,14 +877,24 @@
     const viewTask = params.get('view_task');
     const edit = params.get('edit');
     const scenario = params.get('create_scenario');
+    const balancer = params.get('create_balancer');
+    const profile = params.get('check_profile');
     if (viewTask) {
-        if (Object.hasOwn(snapshot.tasks, viewTask)) showEditor(viewTask, null, true);
+        if (Object.hasOwn(snapshot.tasks, viewTask)) showEditor(viewTask, {requestedView: true});
         else alert.textContent = translate('Задача не найдена.');
     } else if (edit && Object.hasOwn(snapshot.tasks, edit)) {
         showEditor(edit);
     } else if (scenario) {
-        if (data.scenarios.some(([key]) => key === scenario)) showEditor(null, scenario);
+        if (scenarioLabels.has(scenario)) showEditor(null, {scenario});
         else alert.textContent = translate('Сценарий не найден.');
+    } else if (balancer !== null) {
+        if (balanceLabels.has(balancer)) {
+            showEditor(null, {check: {field: 'routes', id: balancer, name: balanceLabels.get(balancer)}});
+        } else alert.textContent = translate('Балансировщик не найден.');
+    } else if (profile !== null) {
+        if (profile.startsWith('profile-') && connectionLabels.has(profile)) {
+            showEditor(null, {check: {field: 'channels', id: profile, name: connectionLabel(profile)}});
+        } else alert.textContent = translate('Соединение не найдено');
     }
     setInterval(async () => {
         if (document.hidden || loading || saving) return;

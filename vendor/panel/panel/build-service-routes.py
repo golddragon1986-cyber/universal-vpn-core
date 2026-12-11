@@ -39,24 +39,8 @@ def replace_marked_block(text, begin, end, content):
     return text
 
 def read_proxy_names(manager_db):
-    names = []
-    in_proxies = False
-    with open(PROVIDER_FILE, encoding="utf-8") as f:
-        for line in f:
-            if re.match(r"^proxies:\s*(?:#.*)?$", line):
-                in_proxies = True
-                continue
-            if in_proxies and line and not line[0].isspace() and not line.startswith("#"):
-                break
-            if in_proxies:
-                match = re.match(r"^\s+-\s+name:\s*(.*?)\s*(?:#.*)?$", line)
-                if match:
-                    name = match.group(1).strip()
-                    if len(name) >= 2 and name[0] == name[-1] and name[0] in ("'", '"'):
-                        name = name[1:-1]
-                    if not name or "," in name or "\n" in name:
-                        raise SystemExit("ERROR: invalid proxy name in srv.yaml")
-                    names.append(name)
+    from vpn_balancers import srv_names
+    names = srv_names(PROVIDER_FILE)
     names.extend(item["proxy"]["name"] for item in manager_db["nodes"])
     if len(set(names)) != len(names):
         raise SystemExit("ERROR: duplicate proxy names")
@@ -79,7 +63,7 @@ manager_db = read_managed_proxies()
 proxy_names = read_proxy_names(manager_db)
 group_names = make_group_names(proxy_names)
 from retired_routes import disable_missing
-from vpn_balancers import labels, policy_groups
+from vpn_balancers import configure_shared_group, labels, policy_groups, shared_members
 balancer_names = labels(manager_db)
 disable_missing([*group_names.values(), *balancer_names], group_names.keys())
 
@@ -254,12 +238,7 @@ selector_block = SELECTOR_BEGIN + "\n"
 if selector_lines:
     selector_block += "\n".join(selector_lines) + "\n"
 selector_block += SELECTOR_END
-managed_by_name = {n["proxy"]["name"]: n for n in manager_db.get("nodes", [])}
-overrides = manager_db.get("balance_overrides", {})
-balance_lines = [
-    f"      - {group_names[name]}" for name in proxy_names
-    if overrides.get(name, managed_by_name.get(name, {}).get("balance", True))
-]
+balance_lines = [f"      - {group_names[name]}" for name in shared_members(manager_db, proxy_names)]
 if not balance_lines:
     balance_lines = ["      - DIRECT"]
 balance_block = BALANCE_BEGIN + "\n" + "\n".join(balance_lines) + "\n" + BALANCE_END
@@ -292,13 +271,7 @@ if legacy_fake in updated and updated.index(legacy_fake) < updated.index(FAKE_BE
     updated = updated.replace(FAKE_END + "\n", FAKE_END + "\n" + legacy_fake, 1)
 updated = replace_marked_block(updated, SELECTOR_BEGIN, SELECTOR_END, selector_block)
 updated = replace_marked_block(updated, BALANCE_BEGIN, BALANCE_END, balance_block)
-health = ('    url: https://www.gstatic.com/generate_204\n'
-          '    interval: 120\n    timeout: 5000\n    lazy: false\n    expected-status: 204\n')
-match = re.search(r'(?ms)^  - name: LOADBALANCE\n.*?(?=^  - name:|^  # BEGIN SERVICE-CHANNEL-GROUPS|^rules:|\Z)', updated)
-if not match:raise SystemExit('Missing LOADBALANCE group')
-block = re.sub(r'^    (url|interval|timeout|lazy|expected-status):.*\n', '', match.group(), flags=re.M)
-block = block.replace('    strategy: round-robin\n', '    strategy: round-robin\n'+health, 1)
-updated = updated[:match.start()] + block + updated[match.end():]
+updated = configure_shared_group(updated, manager_db)
 
 from network_priority import apply as apply_network_priority
 updated = apply_network_priority(updated)

@@ -804,6 +804,10 @@ def execute_queued_action(payload):
             result = stage(payload["body"], lambda _: prepare(scenario, report), scenario=True)
         return result["message"]
     from configuration_draft import staging
+    if staging() and action == "balancer_strategy":
+        from vpn_balancers import stage_strategy
+
+        return stage_strategy(data)
     if staging() and action in {"scenario_failover_json_save", "scenario_failover_delete",
                                 "subscription_scenario_json_save", "subscription_scenario_save", "scenario_json_save"}:
         if action.startswith("subscription_"):
@@ -996,6 +1000,10 @@ class Handler(BaseHTTPRequestHandler):
 
                 readers["dashboard"] = dashboard_state
             send_stream(self, readers)
+            return
+        if path == "/api/balancers/selection":
+            from vpn_profile_runtime import pool_selections
+            self.send_json(pool_selections())
             return
         if path == "/api/vpn-health":
             params = parse_qs(urlsplit(self.path).query)
@@ -1703,7 +1711,11 @@ class Handler(BaseHTTPRequestHandler):
                     if path=="/api/actions/queue":self.send_json(result)
                     else:
                         message = result["message"] if action in {"scenario_delete", "scenario_failover_delete"} or result["message"] == SCENARIO_SAVED else "Изменения сохранены в черновик"
-                        self.redirect_message(message, "services" if action.startswith("service_") else "routes" if action.startswith("route_") else "scenarios" if action.startswith("scenario_") else "domains")
+                        tab = ("balancers" if action == "balancer_strategy" else
+                               "services" if action.startswith("service_") else
+                               "routes" if action.startswith("route_") else
+                               "scenarios" if action.startswith("scenario_") else "domains")
+                        self.redirect_message(message, tab)
                     return
                 target="/action"
             job=QUEUE.submit(LABELS[action],{"path":target,"body":raw})

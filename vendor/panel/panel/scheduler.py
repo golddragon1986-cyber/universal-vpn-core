@@ -24,6 +24,7 @@ VPN_HEALTH_TASK_ID = 'vpn-health'
 VPN_HEALTH_TASK_NAME = 'Проверка активных соединений VPN'
 QUICK_SETUP_FAILOVER_TASK_ID = 'quick-setup-failover'
 FAILOVER_TASK_PREFIX = 'scenario-failover-'
+PROFILE_TEMPLATES = ('profile_probe', 'profile_rank')
 OPERATORS = {'eq': eq, 'ne': ne, 'lt': lt, 'le': le, 'gt': gt, 'ge': ge}
 PUBLISHED_OUTPUTS = {'success': 'boolean', 'time_ms': 'integer'}
 TEMPLATES = {
@@ -45,6 +46,32 @@ TEMPLATES = {
         },
         'outputs': {'success': 'boolean', 'time_ms': 'integer', 'successful_count': 'integer',
                     'failed_count': 'integer', 'empty_subscriptions_count': 'integer'},
+    },
+    'profile_probe': {
+        'name': 'Проверка серверов профиля',
+        'managed': True,
+        'inputs': {
+            'members': {'type': 'text', 'label': 'Серверы'},
+            'host': {'type': 'text', 'label': 'Адрес для проверки'},
+            'timeout_ms': {'type': 'text', 'label': 'Таймаут, мс'},
+            'sampling': {'type': 'text', 'label': 'Размер выборки'},
+            'mode': {'type': 'text', 'label': 'Режим проверки'},
+        },
+        'outputs': {'success': 'boolean', 'successful_count': 'integer', 'failed_count': 'integer',
+                    'time_ms': 'integer'},
+    },
+    'profile_rank': {
+        'name': 'Отбор серверов профиля',
+        'managed': True,
+        'inputs': {
+            'expected': {'type': 'text', 'label': 'Сколько выбрать'},
+            'max_rtt_ms': {'type': 'text', 'label': 'Максимальная задержка, мс'},
+            'tolerance': {'type': 'text', 'label': 'Допуск'},
+            'baselines': {'type': 'text', 'label': 'Базовые задержки'},
+            'costs': {'type': 'text', 'label': 'Поправки'},
+            'fallback': {'type': 'text', 'label': 'Резервный сервер'},
+        },
+        'outputs': {'success': 'boolean', 'selected_count': 'integer', 'changed': 'boolean'},
     },
     'channel': {
         'name': 'Смена активного канала',
@@ -126,7 +153,7 @@ def input_value(value, field):
     raise ValueError('Укажите допустимое значение каждого входа шага.')
 
 
-def validate(raw):
+def validate(raw, *, profile_pool=False):
     if not isinstance(raw, dict):
         raise ValueError('Некорректная задача.')
     name = raw.get('name')
@@ -151,6 +178,8 @@ def validate(raw):
         template = step.get('template')
         if not isinstance(key, str) or not key or key in clean or not isinstance(template, str) or template not in TEMPLATES:
             raise ValueError('Выберите шаблон для каждого шага.')
+        if (template in PROFILE_TEMPLATES) != profile_pool:
+            raise ValueError('Эта задача управляется балансировщиком.')
         spec = TEMPLATES[template]
         inputs = step.get('inputs')
         if not isinstance(inputs, dict):
@@ -260,6 +289,10 @@ def run(task, execute, published=None, *, published_steps=None):
             if type(value) is type(compare) and OPERATORS[condition['op']](value, compare):
                 target = condition['next']
                 break
+        # A failed measurement cycle has no new sample to rank. A completed
+        # cycle with zero healthy servers still needs the configured fallback.
+        if error and step['template'] == 'profile_probe':
+            target = ''
         trace.append({'step': key, 'output': result, 'next': target, 'error': error})
         key = target
     return trace
@@ -331,6 +364,8 @@ class Scheduler:
         self.published_steps = {}
         self.running = None
         self.running_task = None
+        self.profile_tasks = {}
+        self.profile_running = set()
         self.vpn_health_defaults = None
         self.failover_pauses = {}
 
@@ -486,6 +521,17 @@ class Scheduler:
         action, key = request.get('action'), request.get('id')
         if not isinstance(action, str):
             raise ValueError('Некорректная операция планировщика.')
+        if isinstance(key, str) and key.startswith('pool-'):
+            with self.lock:
+                if key not in self.profile_tasks:
+                    raise ValueError('Задача не найдена.')
+                if action != 'run':
+                    raise ValueError('Эта задача управляется балансировщиком.')
+                if key in self.profile_running or key in self.manual:
+                    raise ValueError('Задача уже выполняется.')
+                self.manual.add(key)
+                self.profile_tasks[key][1].set()
+                return key
         with applied(), self.lock:
             tasks = self.read()
             if key is not None and (not isinstance(key, str) or key not in tasks):
@@ -549,11 +595,85 @@ class Scheduler:
             tasks = self.read()
             pairs = [pair._asdict() for key, task in tasks.items() if is_failover_task_id(key)
                      if (pair := scenario_pair(task, task_id=key))]
+            tasks.update({key: task for key, (task, _) in self.profile_tasks.items()})
             return {'tasks': tasks, 'running': self.running, 'manual': sorted(self.manual),
+                    'profile_running': sorted(self.profile_running),
                     'scenario_pairs': pairs,
                     'latest': {key: self.latest[key] for key in tasks if key in self.latest},
                     'published': {key: self.published[key] for key in tasks if key in self.published},
                     'published_steps': {key: self.published_steps[key] for key in tasks if key in self.published_steps}}
+
+    def _publish(self, key, trace):
+        """Publish the complete trace and unambiguous per-channel results under self.lock."""
+        by_step = {step['step']: results for step in trace
+                   if (results := step['output'].get('results')) is not None}
+        counts = Counter(channel for results in by_step.values() for channel in results)
+        channels = {channel: value for results in by_step.values() for channel, value in results.items()
+                    if counts[channel] == 1}
+        self.latest[key] = {'finished': time.time(), 'steps': trace}
+        self.published[key] = channels
+        self.published_steps[key] = by_step
+
+    def run_profile(self, key, task, execute, next_delay, alive):
+        """Run in the profile's worker. Its policy, not the scheduler file, owns this task."""
+        definition = validate(task, profile_pool=True)
+        if (not key.startswith('pool-') or not definition['enabled'] or
+                tuple(step['template'] for step in definition['steps']) != PROFILE_TEMPLATES):
+            raise ValueError('Некорректная задача.')
+        definition.update(profile_pool=True, profile_tags=list(task.get('profile_tags', ())), revision=1)
+        wake = Event()
+        registration = (definition, wake)
+        with self.lock:
+            if not alive():
+                return
+            if previous := self.profile_tasks.get(key):
+                previous[1].set()
+            self.profile_tasks[key] = registration
+            self.manual.discard(key)
+            self.profile_running.discard(key)
+            self._forget_results(key)
+
+        def step(template, inputs):
+            with self.lock:
+                if self.profile_tasks.get(key) is not registration:
+                    return {'success': False}
+            if not alive():
+                return {'success': False}
+            if manual and template == 'profile_probe':
+                inputs = {**inputs, 'force': True}
+            return execute(template, inputs)
+
+        try:
+            while alive():
+                delay = next_delay()
+                with self.lock:
+                    if self.profile_tasks.get(key) is not registration:
+                        return
+                    manual = key in self.manual
+                    if manual or delay <= 0:
+                        self.manual.discard(key)
+                        self.profile_running.add(key)
+                if not manual and delay > 0:
+                    wake.wait(min(1, delay))
+                    wake.clear()
+                    continue
+                trace = run(definition, step)
+                with self.lock:
+                    if self.profile_tasks.get(key) is not registration:
+                        return
+                    self._publish(key, trace)
+                    self.profile_running.discard(key)
+                if any(row['error'] for row in trace):
+                    wake.wait(1)
+                    wake.clear()
+        finally:
+            # A replacement worker may already be running under the same channel ID.
+            with self.lock:
+                if self.profile_tasks.get(key) is registration:
+                    del self.profile_tasks[key]
+                    self.profile_running.discard(key)
+                    self.manual.discard(key)
+                    self._forget_results(key)
 
     def start(self, queue, probe, get_channels):
         Thread(target=self._loop, args=(queue, probe, get_channels), name='task-scheduler', daemon=True).start()
@@ -583,25 +703,19 @@ class Scheduler:
                     if chosen:
                         self.running, self.running_task = chosen
                         self.manual.discard(self.running)
-                        published = {key: self.published[key] for key in tasks if key in self.published}
-                        published_steps = {key: self.published_steps[key] for key in tasks if key in self.published_steps}
+                        sources = tasks.keys() | self.profile_tasks.keys()
+                        published = {key: self.published[key] for key in sources if key in self.published}
+                        published_steps = {key: self.published_steps[key] for key in sources if key in self.published_steps}
                 if chosen is None:
                     self.wake.wait(1)
                     self.wake.clear()
                     continue
                 key, task = chosen
                 trace = run(task, execute, published, published_steps=published_steps)
-                by_step = {step['step']: results for step in trace
-                           if (results := step['output'].get('results')) is not None}
-                counts = Counter(channel for results in by_step.values() for channel in results)
-                channels = {channel: value for results in by_step.values() for channel, value in results.items()
-                            if counts[channel] == 1}
                 with self.lock:
                     current = self.read().get(key)
                     if current == task:
-                        self.latest[key] = {'finished': time.time(), 'steps': trace}
-                        self.published[key] = channels
-                        self.published_steps[key] = by_step
+                        self._publish(key, trace)
                     if current and current['enabled']:
                         self.due[key] = time.monotonic() + current['interval']
                     else:

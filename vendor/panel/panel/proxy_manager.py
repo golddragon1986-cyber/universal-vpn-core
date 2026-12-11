@@ -567,7 +567,9 @@ def render(navigation="", *, subscription_controls=None, subscription_groups=Non
     row_attrs+=' data-vpn-profile-member'
    if synthetic:
     values=balance_profile or {}
-    details=' · '.join([_ui('Балансировка')]+[values[key] for key in ('protocol','transport','security') if values.get(key)])
+    policy=(n.get('provider_profile') or {}).get('policy',{})
+    kind='Балансировка' if policy.get('balancer_tag') and len(policy.get('candidate_tags',()))>1 else 'Профиль'
+    details=' · '.join([_ui(kind)]+[values[key] for key in ('protocol','transport','security') if values.get(key)])
    else:
     details=' · '.join(connection_details(n))
    name_cell+=f'<small class="vpn-connection-meta">{e(details)}{stale}</small>'
