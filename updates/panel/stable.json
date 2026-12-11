@@ -1,7 +1,7 @@
 {
-  "version": "0.7.2",
+  "version": "0.7.3",
   "tag": "v0.72b",
-  "url": "https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.72b/panel.tar.gz",
-  "sha256": "5d999262fde188212dde3f2ae972a70f71c9c0e83d63d9bd0879fb16e717ec82",
-  "size": 825544
+  "url": "https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/main/version/panel/0.7.3/panel.tar.gz",
+  "sha256": "22ef11c426a47d47d30eecdbdf042e07ba6cf4c0fd1b9aff4d04fa3abb9600e8",
+  "size": 825716
 }
