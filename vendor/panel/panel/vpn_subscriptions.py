@@ -897,17 +897,26 @@ def refresh(subscription_id, name=None, url=None, engine=None, profile=None, *,
             retained.update(previous_routes.values())
         elif route_groups := [group for group in _profile_groups if "happ_routing" in group
                               or group["source"].get("routing") or group["source"].get("dns")]:
+            from vpn_happ_routing import compile_happ_profile, geo_sources
             from vpn_profile_config import compile_profile
             from vpn_profile_runtime import profile_omitted_rules, profile_proxy
+
+            routing_header = happ_metadata.get("routing", {}).get("profile")
             compiled = []
             for group in route_groups:
                 try:
                     if "happ_routing" in group:
-                        from vpn_happ_routing import compile_happ_profile
-
                         model = compile_happ_profile(group["happ_routing"], group["happ_proxy"])
                     else:
                         model = compile_profile(group["source"])
+                        # The Happ header can distribute the data used by the
+                        # rules in each JSON profile without supplying its rules.
+                        if model is not None and routing_header:
+                            from vpn_profile_runtime import _geo_assets
+
+                            sources = geo_sources(routing_header, _geo_assets(model), explicit_only=True)
+                            if sources:
+                                model["geo_sources"] = sources
                 except ValueError:
                     model = None
                     incompatible_profiles.add(group["key"])

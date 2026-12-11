@@ -99,15 +99,19 @@ def profile_snapshot(profile):
     return source_policy_snapshot({"routing": {"rules": rules}})
 
 
-def _geo_sources(profile, source):
+def geo_sources(profile, assets, *, explicit_only=False):
     from vpn_profile_runtime import _geo_urls
 
     result = {}
     revision = str(profile.get("LastUpdated", ""))
     for field, asset in (("Geoipurl", _GEOIP), ("Geositeurl", _GEOSITE)):
-        if asset not in source["assets"]:
+        if asset not in assets:
             continue
-        source_url = profile.get(field) or _GEO_RELEASE + asset.lower()
+        source_url = profile.get(field)
+        if not source_url:
+            if explicit_only:
+                continue
+            source_url = _GEO_RELEASE + asset.lower()
         if source_url in _geo_urls(asset):
             continue
         if (not isinstance(source_url, str) or len(source_url) > 4096
@@ -219,7 +223,7 @@ def compile_happ_profile(profile, proxy):
     """Compile the profile for a single already normalized Mihomo endpoint."""
     routing = _routing(profile)
     snapshot = source_policy_snapshot({"routing": routing})
-    geo_sources = _geo_sources(profile, snapshot)
+    sources = geo_sources(profile, snapshot["assets"])
     global_proxy = _flag(profile, "GlobalProxy", default=True)
     if routing["domainStrategy"] == "IPIfNonMatch":
         rules = _route_rules({**routing, "domainStrategy": "AsIs"}, _ACTIONS, None, None)
@@ -232,5 +236,5 @@ def compile_happ_profile(profile, proxy):
     policy = {"candidate_tags": [_ENDPOINT], "observe_tags": [], "fallback_tag": _ENDPOINT, "probe": {}}
     return {"policy": policy, "proxies": {_ENDPOINT: {**deepcopy(proxy), "name": _OUTBOUND}},
             "rules": rules, "default_target": POOL if global_proxy else "DIRECT", "fallback_target": _OUTBOUND,
-            "dns": dns, "hosts": hosts, "sniffer": {}, "omitted_rules": [], "geo_sources": geo_sources,
+            "dns": dns, "hosts": hosts, "sniffer": {}, "omitted_rules": [], "geo_sources": sources,
             "ordered_dns_policy": True}

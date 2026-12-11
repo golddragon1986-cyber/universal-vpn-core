@@ -2,7 +2,7 @@
 
 Контейнер VPN для MikroTik RouterOS на ARMv7 и ARM64.
 
-Текущий выпуск с панелью 0.7.2 и патченым Mihomo 1.19.34. [Universal VPN Core 0.72b](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/tag/v0.72b)
+Текущий выпуск с панелью 0.7.3 и патченым Mihomo 1.19.34. [Universal VPN Core 0.72b](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/tag/v0.72b)
 
 Панель поддерживает подписки Happ и Mihomo YAML, маршруты и сценарии с DNS-группами и GeoDAT, а также автопереключение каналов и сценариев. Мастер проводит через настройку до проверки и применения конфигурации. Панель показывает состояние подключений, журналы и счётчики трафика, сохраняет настройки в резервную копию и обновляет компоненты.
 

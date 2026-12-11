@@ -1,3 +1,4 @@
+import base64
 import json
 import sys
 import unittest
@@ -6,6 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
+from urllib.parse import urlsplit
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'vendor/panel/panel'))
@@ -57,8 +59,11 @@ class SubscriptionProfilesTests(unittest.TestCase):
         return [{**pool, "remarks": name} for name in ("Blocked", "Except RU", "All")] + [
             {"remarks": name, "outbounds": [node]} for name, node in zip(("SV", "FL", "FR"), servers)]
 
-    def refresh_mixed(self, db, entries, validate=None):
-        with (patch.object(subscriptions, "fetch", return_value=(json.dumps(entries), None, {})),
+    def refresh_mixed(self, db, entries, validate=None, *, headers=None):
+        body = json.dumps(entries).encode()
+        with (patch.object(subscriptions, "subscription_target", side_effect=lambda url: (urlsplit(url), 443, [])),
+              patch.object(subscriptions, "fetch_subscription_response",
+                           return_value=(200, None, body, None, headers or {})),
               patch.object(subscriptions, "pinned_channels", return_value=set()),
               patch.object(subscriptions.manager, "read", side_effect=lambda: deepcopy(db)),
               patch.object(subscriptions.manager, "save", side_effect=db.update),
@@ -108,6 +113,47 @@ class SubscriptionProfilesTests(unittest.TestCase):
             for n in db["nodes"]:
                 if model := n.get("provider_profile"):
                     self.assertEqual(model["proxies"]["node-fr"]["encryption"], physical["FR"]["encryption"])
+
+    def test_happ_json_refresh_uses_geodat_from_routing_header(self):
+        db = database()
+        db["subscriptions"]["sid"]["engine"] = "mihomo"
+        db["nodes"] = []
+        entries = self.mixed_feed()
+        for profile in entries[:2]:
+            profile["outbounds"] = [*profile["outbounds"], {"tag": "direct", "protocol": "freedom"}]
+        entries[0]["routing"] = {**entries[0]["routing"], "rules": [
+            {"type": "field", "domain": ["geosite:provider-blocked"], "balancerTag": "auto"},
+            *entries[0]["routing"]["rules"],
+        ]}
+        entries[1]["routing"] = {**entries[1]["routing"], "rules": [
+            {"type": "field", "ip": ["geoip:provider-country"], "outboundTag": "direct"},
+            *entries[1]["routing"]["rules"],
+        ]}
+        # Simulate the installed database from before support for header assets.
+        self.refresh_mixed(db, entries)
+        previous = {node["source_label"]: node["proxy"]["name"] for node in db["nodes"]}
+
+        header = {"Geositeurl": "https://geo.example.test/custom-site.dat",
+                  "Geoipurl": "https://geo.example.test/custom-ip.dat", "LastUpdated": 1796760750,
+                  "DirectSites": ["geosite:header-policy"]}
+        encoded = base64.b64encode(json.dumps(header).encode()).decode("ascii")
+        message = self.refresh_mixed(db, entries, headers={"Routing": "happ://routing/onadd/" + encoded,
+                                                           "Routing-Enable": "true"})
+        self.assertIn("Сценариев: 3. Отдельных серверов: 3.", message)
+        self.assertEqual({node["source_label"]: node["proxy"]["name"] for node in db["nodes"]}, previous)
+        models = {node["source_label"]: node["provider_profile"] for node in db["nodes"]
+                  if node.get("provider_profile")}
+        self.assertEqual(models["Blocked"]["geo_sources"], {
+            "GeoSite.dat": {"url": header["Geositeurl"], "revision": str(header["LastUpdated"])},
+        })
+        self.assertEqual(models["Except RU"]["geo_sources"], {
+            "GeoIP.dat": {"url": header["Geoipurl"], "revision": str(header["LastUpdated"])},
+        })
+        self.assertNotIn("geo_sources", models["All"])
+        self.assertIn("GEOSITE,provider-blocked,PROFILE-POOL", models["Blocked"]["rules"])
+        self.assertIn("GEOIP,provider-country,DIRECT,no-resolve", models["Except RU"]["rules"])
+        for model in models.values():
+            self.assertNotIn("header-policy", json.dumps(model["rules"]))
 
     def test_partial_json_only_updates_complete_and_accepted_groups(self):
         db = database()
