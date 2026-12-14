@@ -1,0 +1,351 @@
+// Reuse the panel editors and their normal save behavior on every step.
+(()=>{
+'use strict';
+const pages=['RouterOS','VPN','Основной маршрут','Сценарии','DNS','Клиенты','Проверка и применение'];
+const make=(tag,cls,...kids)=>{const e=el(tag,cls);e.append(...kids);return e};
+const line=(...kids)=>make('div','flex wrap',...kids);
+const spread=(...kids)=>make('div','spread',...kids);
+const stack=(...kids)=>make('div','stack',...kids);
+const panel=(...kids)=>make('div','box list stack',...kids);
+const hint=v=>el('div','hint',v);
+const heading=v=>el('h2','',v);
+const field=(label,control)=>make('label','form-field',hint(label),control);
+function pick(rows,value){
+  const c=el('select');c.append(...rows.map(([key,name])=>new Option(name,key)));if(value!=null)c.value=value;return c
+}
+function act(text,fn,disabled=false,main=false){
+  const ctl=button(text,async()=>{
+    if(ctl.disabled)return;
+    ctl.disabled=true;const original=ctl.textContent;ctl.textContent='Подождите…';
+    try{await fn(ctl)}catch(error){toast(error.message,true)}
+    finally{ctl.disabled=disabled;if(ctl.textContent==='Подождите…')ctl.textContent=original}
+  },disabled);
+  if(main)ctl.classList.add('primary');return ctl
+}
+const run=(module,action,args={})=>window.moduleRun(module,action,args);
+async function save(module,action,args){
+  const out=await window.moduleEdit(module,action,args);
+  toast(out.message||(out.applied?'Изменения применены':'Изменения в черновике'))
+}
+const number=v=>v==null||v===''||!Number.isFinite(Number(v))?null:Number(v);
+const bytes=v=>size(number(v));
+const unit=(v,suffix)=>number(v)===null?'—':fmt(Number(v))+suffix;
+const caption=item=>item?.name||item?.label||item?.id||'Сценарий';
+const nodeLabel=n=>[n.subscription,n.label||n.name].filter(Boolean).join(' · ');
+const channels=v=>{
+  const names=new Map(list(v.nodes).map(r=>[r.channel||'CHANNEL-'+r.name,nodeLabel(r)]));
+  const options=list(v.channels).map(k=>[k,names.get(k)||list(v.targets).find(t=>t.value===k)?.label||
+    ({LOADBALANCE:'Общий пул',TRANSIT:'Через роутер',DIRECT:'Напрямую',REJECT:'Заблокировать'}[k]||k)]);
+  for(const entry of list(v.scenarios).filter(i=>!i.custom&&!i.builtin&&i.profile)){
+    if(!options.some(([k])=>k==='CHANNEL-'+entry.profile))options.push(['profile:'+entry.id,caption(entry)+' · вместе со сценарием'])
+  }
+  return options
+};
+const planned=v=>list(v.scenarios).find(i=>i.id===(v.planned||v.active));
+const selected=v=>channels(v).find(([k])=>k===v.preferred)?.[1]||v.preferred||'—';
+const host=()=>$('wizard');
+const tableBox=id=>{const box=el('div');box.id='wizard-'+id;return box};
+const fresh=()=>latest||{};
+const stateKey=v=>JSON.stringify([v.revision,v.active,v.planned,v.pending,v.channel,v.router_configured]);
+const stateStore='uvpn-lab-wizard-step';
+let step=0;
+try{const saved=Number(sessionStorage.getItem(stateStore));if(Number.isInteger(saved)&&saved>=0&&saved<pages.length)step=saved}catch{}
+let latest=null,router=null,report=null,last='',forced='',deferred=false,device='',vpnStep=null;
+function navigate(index){
+  step=Math.min(pages.length-1,Math.max(0,index));
+  try{sessionStorage.setItem(stateStore,String(step))}catch{}
+  paint(true);
+  host().scrollIntoView({block:'start'});
+  if(step===6)window.renderSpeed?.(fresh())
+}
+function navButtons(next){
+  const box=line();
+  if(step>0)box.append(button('Назад',()=>navigate(step-1)));
+  if(step<6)box.append(act('Далее',async()=>{
+    const activeStep=step;
+    if(next)await next();
+    if(step===activeStep)navigate(activeStep+1)
+  },false,true));
+  return box
+}
+function card(title,next,...kids){
+  return panel(spread(heading(title),navButtons(next)),...kids)
+}
+async function inspect(){
+  router=await run('router','inspect');return router
+}
+function topology(v){
+  const checks=tableBox('resources'),detail=tableBox('topology'),advice=el('div');
+  const reload=act('Проверить RouterOS',async()=>{await inspect();paint(true)});
+  const intro=hint(v.router_configured?'Подключение настроено. Проверка читает параметры роутера и состояние маршрутов.':'Параметры подключения RouterOS ещё не настроены. Остальные шаги мастера доступны.');
+  const result=stack(card('Ресурсы и подключение',null,line(reload),intro,advice,checks),panel(heading('Путь трафика'),detail));
+  const draw=()=>{
+    const system=typeof dash==='object'?dash.system||{}:{};
+    const points=[
+      ['Устройство настройки',v.peer||'Адрес не определён'],
+      ['Панель',location.host],
+      ['RouterOS REST','172.31.41.1 · HTTPS 8443'],
+      ['Контейнер','172.31.41.2 · DNS 53'],
+      ['Ядро',system.core||'Mihomo'],
+      ['Сценарий в черновике',caption(planned(v))],
+      ['Выход',selected(v)]
+    ];
+    table(detail.id,['Участок','Значение'],points);
+    if(!router)return;
+    const r=router,limits=[[number(r.cores),4,'ядра CPU'],[number(r.free_memory),256*1024**2,'свободная ОЗУ'],[number(system.storage_free),128*1024**2,'свободное хранилище']];
+    const low=limits.filter(([n,min])=>n!=null&&n<min).map(([, ,name])=>name);
+    advice.className=low.length?'warn':'positive';
+    advice.textContent=low.length?'Подойдёт облегчённая настройка. Ниже рекомендуемого уровня · '+low.join(', '):
+      limits.some(([n])=>n==null)?'Не все ресурсы определены. Проверьте значения вручную.':'Ресурсов достаточно для работы панели.';
+    table(checks.id,['Ресурс','Значение'],[
+      ['Плата и архитектура',[r.model,r.architecture].filter(Boolean).join(' · ')],['RouterOS',r.version],
+      ['Ядра · текущая частота · загрузка',[unit(r.cores,''),unit(r.cpu_mhz,' МГц'),unit(r.cpu_load,' %')].join(' · ')],
+      ['ОЗУ роутера · свободно / всего',bytes(r.free_memory)+' / '+bytes(r.total_memory)],
+      ['Диск роутера · свободно / всего',bytes(r.free_disk)+' / '+bytes(r.total_disk)],
+      ['Хранилище данных · свободно / всего',bytes(system.storage_free)+' / '+bytes(system.storage_total)],
+      ['Маршруты через контейнер',list(r.routes).length],
+      ['Активный маршрут FakeIP',list(r.routes).some(item=>item.active&&item.network==='198.18.0.0/16')?'Есть':'Не найден']
+    ]);
+  };
+  return [result,draw]
+}
+// Keep the panel instances when navigating away so that filters, expanded
+// profiles and selected rows survive both step changes and status refreshes.
+function vpn(v){
+  if(!vpnStep){
+    const keys=['subscriptions','connections','balancers'];
+    const sectionNames=['Подписки','Соединения','Балансировщики'];
+    const view=new URL(location.href).searchParams.get('view');
+    const storage='uvpn-lab-wizard-vpn';
+    let opened=[keys.includes(view)?view:keys[0]];
+    try{
+      const saved=JSON.parse(sessionStorage.getItem(storage));
+      if(Array.isArray(saved)&&(!keys.includes(view)||saved.includes(view)))opened=saved
+    }catch{}
+    const controls=navButtons(),next=controls.lastElementChild;
+    const sections=keys.map((key,i)=>{
+      const fold=make('details','box',el('summary','',sectionNames[i]));
+      fold.dataset.vpnSection=key;fold.open=opened.includes(key);
+      return fold
+    });
+    const panel=stack(spread(heading('VPN и подписки'),controls),...sections);
+    const busy=new Set();
+    function sync(){
+      next.hidden=!list(fresh().health_nodes).length||dash.core_online===false;
+      next.disabled=busy.size>0;
+      sections.forEach(section=>{section.inert=busy.size>0&&!busy.has(section)})
+    }
+    const renderers=sections.map((section,i)=>{
+      const key=keys[i];
+      if(key==='balancers'){
+        const host=stack();section.append(host);
+        return state=>window.renderWizardBalancers(state,host)
+      }
+      const manager=window.createWizardVPN(key,loading=>{
+        if(loading)busy.add(section);else busy.delete(section);
+        sync()
+      });
+      section.append(manager.root);
+      return manager.render
+    });
+    sections.forEach((section,i)=>{
+      section.ontoggle=()=>{
+        try{sessionStorage.setItem(storage,JSON.stringify(sections.filter(d=>d.open).map(d=>d.dataset.vpnSection)))}catch{}
+        if(section.open&&section.isConnected)renderers[i](fresh())
+      }
+    });
+    vpnStep={panel,refresh(state){
+      sync();
+      sections.forEach((section,i)=>{if(section.open||busy.has(section))renderers[i](state)})
+    }}
+  }
+  return [vpnStep.panel,()=>vpnStep.refresh(v)]
+}
+async function choose(v,id,keep){
+  if(!id){deferred=true;return}
+  deferred=false;
+  const previous=forced;
+  if((v.planned||v.active)!==id)await save('scenario','select',{key:id,keep_channel:!!keep});
+  if(keep && previous && fresh().preferred!==previous && list(fresh().channels).includes(previous)){
+    await save('channel','select',{name:previous})
+  }else if(!keep)forced=''
+}
+function route(v){
+  const c=pick(channels(v),v.preferred);
+  const status=hint('');
+  const describe=()=>{
+    const item=list(v.nodes).find(n=>c.value===(n.channel||'CHANNEL-'+n.name));
+    status.textContent=c.value.startsWith('profile:')?'При выборе канала его сценарий будет предложен на следующем шаге.':
+      item?.profile?'В этом соединении есть сценарий. Его можно изменить на следующем шаге.':
+      'Выбранный канал используется для правил с основным маршрутом.'
+  };
+  c.onchange=describe;describe();
+  const next=async()=>{
+    if(!c.value)throw new Error('Укажите основной маршрут');
+    if(c.value.startsWith('profile:'))await choose(v,c.value.slice(8),false);
+    else{
+      if(v.preferred!==c.value)await save('channel','select',{name:c.value});
+      forced=c.value.startsWith('CHANNEL-profile-')?'':c.value
+    }
+  };
+  return [card('Основной маршрут',next,field('Канал или балансировщик',c),status,line(act('Сохранить выбор',next)))]
+}
+
+let preparingScenario='';
+function scenario(v){
+  const entries=list(v.scenarios);
+  const options=entries.map(r=>[r.id,[r.builtin?'Встроенный':r.custom?'Мой сценарий':r.subscription||'Подписка',caption(r)].join(' · ')]);
+  const blank=entries.find(r=>r.id==='0000000000000000');
+  if(blank)options.find(([key])=>key===blank.id)[1]='Базовый сценарий';
+  options.push(['','Настроить позже']);
+  const c=pick(options,preparingScenario||(deferred?'':v.planned||v.active));
+  const note=hint(''),tools=line();
+  const status=()=>{
+    const r=entries.find(x=>x.id===c.value);
+    note.textContent=!r?'Сохраним текущие настройки маршрутизации. Вы сможете настроить сценарий в панели.':
+      ({all:'Внешние запросы идут через основной маршрут.',blocked:'Заблокированные ресурсы через VPN, остальное напрямую.',
+        'outside-ru':'Российские сети и домены напрямую, остальное через основной маршрут.',whitelist:'Исключения из белых списков идут напрямую.'}[r.kind]||
+        'Правила, балансировщик и DNS берутся из выбранного профиля.');
+    tools.replaceChildren();
+    if(['outside-ru','whitelist','blocked'].includes(r?.kind)){
+      const ready=r.kind==='blocked'&&v.network?.blocked_ready;
+      if(r.kind==='blocked')note.textContent+=ready?' Наборы доменов и сети Telegram готовы.':' Сначала загрузите два списка доменов и сети Telegram.';
+      tools.append(act(ready?'Обновить GeoDAT':'Подготовить GeoDAT',async()=>{
+        preparingScenario=r.id;
+        try{await save('geo','preset',{key:r.kind})}finally{preparingScenario=''}
+      }))
+    }
+    if(r&&(v.planned||v.active)===r.id)tools.append(button('Параметры и JSON',()=>openSettings()));
+    if(window.wizardFailover)tools.append(act('Автопереключение',()=>window.wizardFailover(fresh())))
+  };
+  c.onchange=status;status();
+  const next=()=>choose(v,c.value,true);
+  return [card('Сценарии маршрутизации',next,field('Сценарий',c),note,tools,
+    line(act('Сохранить выбор',next)),hint('Сценарий и канал можно менять независимо, если новый профиль содержит выбранный канал.'))]
+}
+function network(v,page){
+  const n=v.network||{},dns=page==='dns';
+  const title=dns?'Группы и режим DNS':'Устройства и политики';
+  const extra=stack();
+  const box=card(title,null);
+  if(dns){
+    const settings=v.draft||v.settings;
+    const mode=pick([['fake-ip','FakeIP'],['redir-host','RealIP']],settings?.mode);
+    const saveMode=act(window.subscriptionScenario?.(v,v.planned||v.active)?'Применить режим':'Сохранить режим',async()=>{
+      const out=await request('native/draft',{id:v.active,revision:v.revision,settings:{...settings,mode:mode.value}});
+      await refresh(true);toast(out.message||(out.applied?'Изменения применены':'Режим DNS сохранён в черновике'))
+    },!settings);
+    box.append(spread(field('Режим DNS сценария',mode),line(saveMode,button('Параметры и JSON',()=>openSettings()))),
+      hint('Серверы сценария · '+(list(v.dns?.upstreams).join(', ')||'Определяются профилем')),
+      hint('Режим DNS · '+(v.dns?.mode==='fake-ip'?'FakeIP':'RealIP')+' · политик '+(n.summary?.policies||0)))
+  }else{
+    const peer=v.peer,valid=peer&&/^\d{1,3}(?:\.\d{1,3}){3}$/.test(peer);
+    const existing=list(n.clients).find(r=>r.address===peer);
+    const status=hint(existing?'Политика уже есть в списке.':'Можно добавить это устройство и выбрать для него политику в списке клиентов.');
+    const check=act('Проверить политику',async()=>{
+      const answer=await run('network','lookup',{address:peer});
+      const c=answer.client;
+      status.textContent=c?[c.address,c.name||'',window.clientPolicyLabel(v,c.route)].filter(Boolean).join(' · '):
+        'Отдельной политики нет. Используются правила сценария.'
+    },!valid);
+    const add=act('Добавить это устройство',()=>save('network','upsert',{kind:'clients',row:{id:'wizard-'+peer.replaceAll('.','-'),name:'Устройство настройки',address:peer,route:'RULES',list:'',enabled:true}}),!valid||!!existing);
+    box.append(spread(el('b','',peer||'Адрес устройства не определён'),line(check,add)),status)
+  }
+  return [stack(box,extra),()=>window.renderNetwork?.(v,page,extra)]
+}
+async function checkDevice(out){
+  const ctl=new AbortController(),timeout=setTimeout(()=>ctl.abort(),10000);
+  const start=performance.now();
+  out.textContent='Проверяем HTTPS с этого устройства…';
+  try{
+    const res=await fetch('https://speed.cloudflare.com/__down?bytes=1024',{
+      cache:'no-store',signal:ctl.signal,credentials:'omit',referrerPolicy:'no-referrer',redirect:'error'
+    });
+    if(!res.ok||(await res.arrayBuffer()).byteLength!==1024)throw new Error('Некорректный ответ HTTPS');
+    device='HTTPS доступен · '+Math.round(performance.now()-start)+' мс'
+  }catch(error){device=error.name==='AbortError'?'Проверка HTTPS превысила 10 секунд':'Ошибка HTTPS · '+error.message}
+  finally{clearTimeout(timeout);out.textContent=device}
+}
+async function refreshReport(v){
+  const result={key:stateKey(v),errors:[]};
+  const fetchPart=async(key,task)=>{
+    try{result[key]=await task()}catch(e){result.errors.push(e.message)}
+  };
+  await fetchPart('router',inspect);
+  if(result.router)await fetchPart('diff',()=>run('network','router_diff'));
+  await fetchPart('sets',()=>run('network','rule_counts'));
+  await fetchPart('domains',()=>run('network','domains',{page:0}));
+  if(result.key===stateKey(fresh())){report=result;paint(true)}
+}
+function summary(v){
+  const box=tableBox('report'),changes=tableBox('edits'),output=hint(device||'Проверка HTTPS загрузит 1024 байта с speed.cloudflare.com через действующий маршрут устройства.');
+  const reportNow=report?.key===stateKey(v)?report:null;
+  const refresh=act('Обновить отчёт',()=>refreshReport(v));
+  const buttons=line(refresh,act('Проверить это устройство',()=>checkDevice(output)),
+    button('Отменить черновик',()=>askDraft('discard'),!v.pending),
+    act('Применить конфигурацию',()=>askDraft('apply'),!v.pending,true));
+  const result=card('Проверка и применение',null,buttons,output,box,changes);
+  if(!reportNow)result.append(hint('Обновите отчёт для сравнения с RouterOS и проверки действующих наборов правил.'));
+  else if(reportNow.errors.length)result.append(el('div','warn',Array.from(new Set(reportNow.errors)).join(' · ')));
+  result.append(hint('Доменов в наборе и записей в кеше может быть разное количество. Кеш заполняется при фактических запросах.'));
+  const draw=()=>{
+    const net=v.network||{},stat=net.summary||{},rows=list(net.routes),rules=list(v.rules),providers=list(v.geodata);
+    const diff=reportNow?.diff,sets=reportNow?.sets?.counts,domains=reportNow?.domains;
+    const edits=list(diff?.changes),manual=edits.filter(r=>r.what==='Маршрут');
+    const cnt=t=>manual.filter(r=>r.action===t).length;
+    const cache=reportNow?.router||router;
+    const fake=list(stat.fake_sets),known=fake.filter(k=>Number.isFinite(sets?.[k]));
+    const domainsCount=known.reduce((sum,key)=>sum+sets[key],0);
+    const finite=fake.length&&known.length===fake.length?fmt(domainsCount)+' · наборов '+known.length:fake.length?'Наборов '+fake.length+' · требуется отчёт':'Нет наборов с явным FakeIP';
+    const items=[
+      ['Состояние',v.pending?'Общий черновик':'Изменения применены'],
+      ['Сценарий',caption(planned(v))],
+      ['Основной маршрут',selected(v)],
+      ['Подписки / соединения / включено',[list(v.subs).length,list(v.nodes).length,list(v.nodes).filter(n=>n.enabled).length].join(' / ')],
+      ['Правила ядра / наборы',rules.length+' / '+providers.length],
+      ['Ручные маршруты в черновике',rows.length+' · включено '+rows.filter(r=>r.enabled).length],
+      ['Из них для RouterOS',rows.filter(r=>r.enabled&&r.export).length],
+      ['Действующие маршруты через контейнер',cache?list(cache.routes).length:'Нет данных'],
+      ['Ожидают применения в RouterOS',diff?edits.length+' · маршруты +'+cnt('Добавить')+' / изменить '+cnt('Изменить')+' / удалить '+cnt('Удалить'):'Сравнение не выполнено'],
+      ['DNS · режим и серверы',(v.dns?.mode==='fake-ip'?'FakeIP':'RealIP')+' · серверов '+(stat.upstreams||0)+' · политик '+(stat.policies||0)],
+      ['FakeIP сценария',v.dns?.mode!=='fake-ip'?'Используется RealIP':stat.fake_default?'По умолчанию для всех доменов, кроме исключений':'Явных доменных условий '+(stat.fake_names||0)],
+      ['Доменные правила FakeIP в активном ядре',v.dns?.mode==='fake-ip'?finite:'Используется RealIP'],
+      ['Индекс RU-BLOCKED',domains?(domains.reindex?'Требуется восстановить индекс':domains.total+' · включено '+domains.enabled):'Нет данных'],
+      ['Кеш DNS RouterOS · занято / лимит',cache?.cache_used!=null&&cache?.cache_limit!=null?cache.cache_used+' / '+cache.cache_limit+' КиБ':'Нет данных'],
+      ['Политики клиентов / действия DHCP',list(net.clients).length+' / '+list(net.dhcp).length],
+      ['Применение политик клиентов',v.router_configured?'Mihomo и RouterOS через REST':'Только Mihomo · RSC для ручного импорта'],
+      ['Устройство настройки',v.peer||'Адрес не определён']
+    ];
+    table(box.id,['Параметр','Значение'],items);
+    if(edits.length)table(changes.id,['RouterOS','Адрес','Операция','Было','Будет'],edits.map(i=>[i.what,i.key,i.action,i.from,i.to]))
+  };
+  return [result,draw]
+}
+function paint(force=false){
+  const v=fresh(),root=host(),speed=$('quick-speed');
+  if(!root||!v.active)return;
+  if(speed)speed.hidden=step!==6;
+  const key=stateKey(v)+':'+step;
+  if(step===1&&vpnStep&&root.contains(vpnStep.panel)&&!force){
+    vpnStep.refresh(v);last=key;return
+  }
+  if(key===last&&!force)return;
+  const tabs=line(...pages.map((title,i)=>{
+    const buttonForStep=button(title,()=>navigate(i));
+    if(i===step){buttonForStep.classList.add('primary');buttonForStep.setAttribute('aria-current','step')}
+    return buttonForStep
+  }));
+  tabs.setAttribute('aria-label','Этапы настройки');tabs.setAttribute('role','group');
+  const [content,draw]=[topology,vpn,route,scenario,v=>network(v,'dns'),v=>network(v,'clients'),summary][step](v);
+  const opened=new Set();
+  if(step!==1&&!(vpnStep&&root.contains(vpnStep.panel))){
+    for(const d of root.querySelectorAll('details[open]'))opened.add(d.querySelector('summary')?.textContent)
+  }
+  root.replaceChildren(spread(heading('Быстрая настройка'),hint('Шаг '+(step+1)+' из '+pages.length)),tabs,content);
+  draw?.();
+  if(opened.size)for(const d of root.querySelectorAll('details'))if(opened.has(d.querySelector('summary')?.textContent))d.open=true;
+  last=key
+}
+window.renderWizard=v=>{latest=v;paint()};
+if(typeof page!=='undefined'&&page==='quick-setup'&&typeof state!=='undefined')window.renderWizard(state);
+})();

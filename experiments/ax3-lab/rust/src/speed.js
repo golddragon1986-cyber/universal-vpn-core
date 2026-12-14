@@ -1,0 +1,107 @@
+// Read-only speed diagnostics. Keep completed passes on cancellation.
+(() => {
+  'use strict';
+  const choices = {all:'Все маршруты', scenario:'По сценарию', DIRECT:'Напрямую', selected:'Основной маршрут'};
+  let view, target='all', data, issue='', busy=false, reading=false, serial=0, timer;
+  const visible = () => $('quick-speed') && !$('quick-speed').closest('[hidden]') && !document.hidden;
+  const live = () => window.telemetryLive?.()===true;
+  function routeLabel(report,key) {
+    if (key==='selected') {
+      const row=list(view.nodes).find(n=>n.channel===report.selected);
+      return row?.label||list(view.targets).find(t=>t.value===report.selected)?.label||report.selected||choices.selected;
+    }
+    if(key==='scenario') {
+      const s=list(view.scenarios).find(r=>r.id===report.scenario);
+      return s?'Сценарий · '+(s.name||s.label||s.id):choices.scenario;
+    }
+    return choices[key]||key;
+  }
+  function resultCell(row,stream,index){
+    const pass=list(list(row.results).find(g=>g.streams===stream)?.passes)[index];
+    const current=data.current;
+    if(!pass)return current?.route===row.route&&current.streams===stream&&current.pass===index+1?'Замер…':'—';
+    const box=el('div');
+    if(Number.isFinite(pass.mbps))box.append(el('strong','',fmt(pass.mbps,1)+' Мбит/с'));
+    else box.append(el('span','negative',list(pass.errors).join('. ')||'Нет данных'));
+    if(pass.retries)box.append(el('br'),el('small','dim','Повторов подключения — '+pass.retries));
+    return box;
+  }
+  function paint() {
+    if(!visible()||!view)return;
+    const host=$('quick-speed'), applied=view.channel||view.preferred;
+    if(!stamp('quick-speed',[data,issue,busy,view.pending,applied,view.active]))return;
+    const box=el('div','box stack'), controls=el('div','flex wrap'), running=!!data?.running;
+    const title=el('h2','','Скорость соединения');
+    const select=el('select'); select.setAttribute('aria-label','Маршруты измерения');
+    for(const [key,name] of Object.entries(choices))select.add(new Option(name,key));
+    select.value=target;
+    select.onchange=()=>{target=select.value};
+    select.disabled=running||busy;
+    const stop=data?.status==='stopping';
+    const action=button(stop?'Остановка…':running?'Остановить измерение':'Измерить скорость',
+      ()=>send(running?'stop':'start',running?{run_id:data.run_id}:{route:target}),busy||stop);
+    action.className=running?'danger':'primary';
+    controls.append(select,action);
+    const status=el('div','dim');
+    status.setAttribute('role','status');
+    if(issue)status.append(el('span','warn',issue));
+    else if(running) {
+      const step=data.current;
+      const label=stop?'Остановка…':step?routeLabel(data,step.route)+' · '+step.streams+' '+(step.streams===1?'поток':'потока')+' · проход '+step.pass:'Подключение…';
+      status.append(el('span','',label+' · '+data.done+' из '+data.total));
+    }else if(data?.status==='canceled')status.textContent='Измерение остановлено. Завершённые проходы сохранены.';
+    else if(data?.status==='error')status.append(el('span','negative',data.error));
+    else if(data?.status==='done')status.textContent='Измерение завершено.';
+    else status.textContent='Проверяем только сценарий, прямое соединение и выбранный маршрут.';
+    box.append(title,controls,status);
+    if(view.pending)box.append(el('p','warn','Измерение использует действующую конфигурацию. Чтобы проверить изменения, сначала примените черновик.'));
+    const rows=list(data?.routes);
+    if(rows.length){
+      const region=el('div');region.id='quick-speed-results';box.append(region);
+    }
+    box.append(el('p','hint','Загрузка по HTTPS с speedtest.wtnet.de через одно ядро Mihomo. До 6 секунд и 25 МиБ на поток. Два прохода в 1 и 4 потока, до 250 МиБ на маршрут.'));
+    host.replaceChildren(box);
+    if(rows.length)table('quick-speed-results',
+      ['Маршрут','1 поток · 1','1 поток · 2','4 потока · 1','4 потока · 2'],
+      rows.map(row=>[routeLabel(data,row.route),resultCell(row,1,0),resultCell(row,1,1),resultCell(row,4,0),resultCell(row,4,1)]));
+  }
+  function fallback(delay=0){
+    clearTimeout(timer);timer=null;
+    if(!live()&&visible()&&!busy&&!reading)timer=setTimeout(()=>send('status'),delay);
+  }
+  async function send(action,args={}){
+    const poll=action==='status';
+    clearTimeout(timer);timer=null;
+    if(busy||poll&&(reading||live()||!visible()))return;
+    const id=++serial,before=data;
+    reading=poll;
+    if(!poll){busy=true;paint()}
+    try{
+      const answer=await window.moduleRun('speed',action,args);
+      if(id!==serial)return;
+      // A stream update may already include passes completed after start/stop.
+      if(before===data||action==='start'&&data?.run_id!==answer.run_id||
+         action==='stop'&&data?.run_id===answer.run_id&&data.running)data=answer;
+      issue='';
+    } catch(e) {
+      if(id!==serial||poll&&before!==data)return;
+      issue=e.message||'Не удалось получить состояние измерения';
+    }finally{
+      if(id===serial){
+        busy=false;reading=false;paint();
+        fallback(issue?3000:data?.running?1250:20000);
+      }
+    }
+  }
+  window.addEventListener('uvpnc-telemetry',({detail})=>{
+    if(!live()){if(!timer)fallback();return}
+    clearTimeout(timer);timer=null;
+    // Keep the latest full result while the wizard displays another step.
+    if(detail?.speed){data=detail.speed;issue='';paint()}
+  });
+  window.renderSpeed=state=>{
+    view=state;
+    paint();
+    if(!timer&&!live())fallback();
+  };
+})();

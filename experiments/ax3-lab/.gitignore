@@ -1,0 +1,5 @@
+/rust/target/
+/target/
+*.exe
+*.tar
+*.log

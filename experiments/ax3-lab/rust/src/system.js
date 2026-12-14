@@ -1,0 +1,473 @@
+(()=>{
+'use strict';
+const ui=(title,...nodes)=>{const a=el('div','box stack');a.append(el('h2','',title),...nodes);return a};
+const note=t=>el('p','hint',t);
+const row=(...nodes)=>{const a=el('div','flex wrap');a.append(...nodes);return a};
+const link=(title,tab)=>{const a=el('a','button',title);a.dataset.page=tab;a.href='?tab='+tab;return a};
+const field=(label,control)=>{const a=el('label','form-field');a.append(el('span','',label),control);return a};
+const input=(value='',type='text')=>{const a=el('input');a.type=type;a.value=value;return a};
+function select(items,value){const a=el('select');for(const [v,label] of items)a.add(new Option(label,v));if(value!=null)a.value=value;return a}
+function act(title,fn,disabled=false){
+ const b=button(title,async()=>{b.disabled=true;const label=b.textContent;b.textContent='Выполняется…';
+ try{await fn()}catch(err){toast(err.message,true)}finally{b.disabled=false;b.textContent=label}},disabled);return b
+}
+const run=(action,args)=>moduleRun('system',action,args);
+async function save(module,action,args){
+ const result=await moduleEdit(module,action,args);
+ toast(result.message||'Изменения в черновике')
+}
+function library(v){
+ if(!stamp('scenarios-extra',[v.revision,v.active,v.pending]))return;
+ const host=$('scenarios-extra');
+ const entries=list(v.scenarios);
+ function nameDialog(action,item){
+  const d=el('dialog'),f=el('form','dialog-card stack'),n=input(action==='clone'?label(item)+' · копия':action==='rename'?label(item):'');
+  const error=el('p','negative');n.required=true;n.maxLength=100;
+  const submit=el('button','primary','Сохранить в черновик');
+  f.append(el('h2','',({clone:'Клонировать сценарий',rename:'Переименовать сценарий',create:'Новый сценарий'})[action]),field('Название',n),note(action==='create'?'Локальные адреса остаются доступны. После выбора настройте правила и DNS.':'Сценарий использует транспорт исходного профиля.'),error,row(submit,button('Отмена',()=>d.close())));
+  f.onsubmit=async e=>{e.preventDefault();submit.disabled=true;
+    try{await save('library',action,{key:item.id,name:n.value});d.close()}catch(err){error.textContent=err.message}finally{submit.disabled=false}};
+  d.append(f);document.body.append(d);d.onclose=()=>d.remove();d.showModal();n.select()
+ }
+ const actions=row(button('Новый сценарий',()=>nameDialog('create',current())),link('Автопереключение','scheduler'));
+ host.replaceChildren(actions);
+ const nodes=$('scenarios-list').children;
+ if(!entries.some(item=>item.kind==='blocked'))actions.append(act(v.network?.blocked_ready?'Обновить GeoDAT':'Загрузить GeoDAT',()=>save('geo','preset',{key:'blocked'})));
+ [...nodes].forEach((a,i)=>{
+   const item=entries[i];if(!item)return;
+   const choice=a.lastElementChild;
+   choice.classList.add('scenario-choice');
+   const box=el('div','scenario-tools');
+   if(item.builtin||item.custom)a.querySelector('small')?.replaceChildren(item.builtin?'Встроенный сценарий':'Пользовательский сценарий');
+   if(['whitelist','outside-ru'].includes(item.kind)&&item.builtin)box.append(act('Обновить GeoDAT',()=>save('geo','preset',{key:item.kind})));
+   if(item.kind==='blocked')box.append(act(v.network?.blocked_ready?'Обновить GeoDAT':'Загрузить GeoDAT',()=>save('geo','preset',{key:'blocked'})));
+   if(item.custom)box.append(button('Переименовать',()=>nameDialog('rename',item)),act('Удалить',async()=>{if(confirm('Удалить сценарий «'+label(item)+'»?'))await save('library','delete',{key:item.id})},item.id===v.active));
+   const controls=row(box,choice,button('Изменить',()=>openSettings(item)),button('Клонировать',()=>nameDialog('clone',item)));
+   controls.classList.add('scenario-actions');
+   a.append(controls)
+ })
+}
+// Shared by the GeoDAT page and the scenario editor. The server resolves
+// the chosen pair to a public MRS. Never trust a URL in a search result.
+window.metaCubePicker=route=>{
+ const root=el('div','stack'),q=input('','search'),results=select([]),key=input(),status=el('small','hint');
+ q.placeholder='Например, google или www.youtube.com';q.maxLength=253;key.maxLength=64;
+ status.setAttribute('role','status');
+ const selected=el('div','stack');
+ selected.append(field('Категория MetaCubeX',results),field('Название набора',key));
+ let matches=[],seq=0;
+ function choose(){
+  const item=matches[results.selectedIndex];
+  selected.hidden=!item;
+  key.value=item?('meta-'+item.kind+'-'+item.name.replace(/!/g,'not-').replace(/[^A-Za-z0-9_-]+/g,'-')).slice(0,64):'';
+ }
+ function reset(){seq++;matches=[];results.replaceChildren();choose();status.textContent=''}
+ async function search(refresh){
+  reset();
+  if(!q.value.trim()){status.textContent='Введите название категории или домен';return}
+  const id=seq;
+  status.textContent=refresh?'Обновление индекса…':'Поиск по индексу…';
+  try{
+   const r=await moduleRun('geo','index_search',{query:q.value.trim(),download_route:route.value,refresh});
+   if(id!==seq)return;
+   matches=list(r.results);
+   results.replaceChildren(...matches.map((v,i)=>new Option((v.kind==='geoip'?'GeoIP':'GeoSite')+' · '+v.name+' · '+fmt(v.count)+' · '+v.match,i)));
+   choose();
+   status.textContent=(r.stale?'Не удалось обновить индекс. Используется сохранённая копия. ':'')+
+    (matches.length?'Найдено категорий · '+matches.length:'Совпадений нет');
+  }catch(e){if(id===seq)status.textContent=e.message}
+ }
+ q.oninput=reset;results.onchange=choose;
+ q.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();search(false)}};
+ root.append(field('Категория или домен',q),row(button('Найти в MetaCubeX',()=>search(false)),button('Обновить индекс и найти',()=>search(true))),status,selected);
+ reset();
+ return {root,selected,args(){
+  const item=matches[results.selectedIndex];
+  if(!item)throw Error('Выберите категорию MetaCubeX');
+  if(!key.value.trim())throw Error('Укажите название набора');
+  return {meta:{kind:item.kind,name:item.name},download_route:route.value,key:key.value.trim(),target:''}
+ }};
+};
+function geo(v){
+ const host=$('geodata');
+ if(!stamp('geodata',[v.revision,v.active,v.planned,v.pending,v.geodata]))return;
+ const query=(action,args)=>moduleRun('geo',action,args);
+ const kinds=[['domain','Домены'],['ipcidr','IP и подсети']];
+ const targets=[['','Без правила'],['SELECTOR','Основной маршрут'],['DIRECT','Напрямую'],['TRANSIT','Через роутер'],['REJECT','Блокировать']];
+ const typeLabel=t=>kinds.find(x=>x[0]===t)?.[1]||({classical:'Смешанные правила'}[t]||t);
+ const split=t=>t.trim().split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+ function details(title,...nodes){
+  const block=el('details','box'),content=el('div','stack');
+  content.append(...nodes);block.append(el('summary','',title),content);return block
+ }
+ const title=note('Загрузка каталога…'),grid=el('div'),find=input('','search');
+ grid.id='geo-items';find.placeholder='Набор, категория, источник или файл';
+ find.style.flex='1 1 270px';find.setAttribute('aria-label','Фильтр источников и наборов');
+ const scope=select([['','Все наборы'],['live','В ядре'],['registered','Источники'],['editable','Пользовательские'],...kinds,['classical','Смешанные правила']]);
+ scope.setAttribute('aria-label','Вид набора');
+ let data=list(v.geodata),seq=0;
+ const sourceGrid=el('div'),groups=new Map([['blocked','Заблокированные ресурсы'],['outside-ru','Всё кроме России'],['whitelist','Белые списки']]);
+ sourceGrid.id='geo-builtins';
+ function listSources(rows){
+  table(sourceGrid.id,['Источник','Сценарий','Тип','Состояние','Действие'],list(rows).map(r=>{
+   const saved=data.find(x=>r.key===x.key&&x.preset);
+   const name=el('a','link',r.key);name.href=r.url;name.target='_blank';name.rel='noopener noreferrer';
+   const format=r.category==='*'?'MRS':'GeoDAT';
+   const action=act(saved?'Обновить':'Скачать',()=>save('geo','builtin',{key:r.key}));
+   return [name,groups.get(r.scenario),typeLabel(r.kind)+' · '+format,saved?.available?size(saved.bytes):'Не загружен',action]
+  }))
+ }
+ const attached=()=>host.contains(grid);
+ function inspect(name,action,params,initial=''){
+  const dialog=el('dialog'),body=el('div','dialog-card stack'),q=input(initial,'search'),limit=select([25,100,200].map(n=>[n,'По '+n]),100);
+  const state=note(''),results=el('div'),nav=row();
+  q.placeholder='Домен, IP, подсеть или фрагмент записи';
+  dialog.style.setProperty('--dialog-width','780px');results.style.overflowWrap='anywhere';
+  let request=0;
+  async function load(offset=0){
+   const id=++request;
+   state.textContent='Читаю набор…';results.replaceChildren();nav.replaceChildren();
+   try{
+    const p=await query(action,{...params,query:q.value.trim(),limit:+limit.value,offset});
+    if(id!==request||!dialog.open)return;
+    const end=p.offset+p.rows.length;
+    state.textContent='Найдено '+p.count+' из '+p.total+(p.count?' · '+(p.offset+1)+'–'+end:'');
+    const values=el('ol');values.start=p.offset+1;
+    values.append(...p.rows.map(x=>el('li','',x)));
+    results.replaceChildren(p.count?values:empty('Совпадений нет'));dialog.scrollTop=0;
+    nav.replaceChildren(button('В начало',()=>load(0),!p.offset),button('Назад',()=>load(Math.max(0,p.offset-p.limit)),!p.offset),
+     note('Страница '+(Math.floor(p.offset/p.limit)+1)+' из '+Math.max(1,Math.ceil(p.count/p.limit))),
+     button('Далее',()=>load(end),end>=p.count))
+   }catch(e){if(id===request)state.textContent=e.message}
+  }
+  limit.onchange=()=>load();q.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();load()}};
+  body.append(row(el('h2','',name),button('Закрыть',()=>dialog.close())),q,row(button('Найти',()=>load()),limit,state),results,nav);
+  dialog.append(body);document.body.append(dialog);dialog.onclose=()=>{request++;dialog.remove()};dialog.showModal();load()
+ }
+ const source=select([['','Новый источник']]),key=input(),kind=select(kinds),format=select([['dat','GeoDAT'],['mrs','MRS'],['inline','Список вручную']]);
+ const url=input('','url'),mirrors=el('textarea'),file=input('','file'),manual=el('textarea'),category=input(),target=select(targets);
+ key.placeholder='Латиница, цифры, дефис и подчёркивание';key.maxLength=64;
+ url.placeholder='https://…';mirrors.rows=2;manual.rows=6;file.accept='.dat,.mrs';
+ const tags=el('datalist');tags.id='geo-tags';category.setAttribute('list',tags.id);
+ const remote=el('div','stack'),cat=el('div','stack'),textArea=field('По одной записи в строке',manual),upload=field('Или локальный файл до 8 МиБ',file);
+ remote.append(field('HTTPS-адрес файла',url),field('Зеркала, по одному адресу в строке',mirrors));
+ async function args(){
+  const item={key:key.value.trim(),kind:kind.value,target:target.value,category:format.value==='mrs'?'*':category.value.trim()};
+  if(source.value)return {...item,source:source.value};
+  if(format.value==='inline')return {...item,category:'',text:manual.value};
+  if(file.files.length){
+   const f=file.files[0];if(f.size>8388608)throw Error('Файл превышает 8 МиБ');
+   const encoded=await new Promise((ok,fail)=>{const r=new FileReader();r.onload=()=>ok(String(r.result).split(',')[1]);r.onerror=()=>fail(Error('Не удалось прочитать файл'));r.readAsDataURL(f)});
+   return {...item,upload:encoded}
+  }
+  return {...item,url:url.value.trim(),mirrors:split(mirrors.value)}
+ }
+ const fetchTags=act('Загрузить категории',async()=>{
+  const r=await query('categories',await args());
+  tags.replaceChildren(...r.categories.map(x=>new Option(x,x)));
+  catStatus.textContent='Категорий · '+r.categories.length+'  /  '+size(r.bytes);category.focus();try{category.showPicker?.()}catch{}
+ });
+ const catStatus=note('');cat.append(field('Категория GeoDAT',category),tags,row(fetchTags,catStatus));
+ const register=act('Сохранить источник',async()=>save('geo','register',{...await args(),category:format.value==='mrs'?'*':''}));
+ const preview=act('Предпросмотр',async()=>inspect(category.value||key.value||'Содержимое','preview',await args()));
+ const add=act('Добавить набор в черновик',async()=>save('geo','add',await args()));
+ function mode(){
+  const src=data.find(r=>r.key===source.value),saved=!!src;
+  if(saved){format.value=src.category==='*'?'mrs':'dat';kind.value=src.kind}
+  const inline=format.value==='inline';
+  format.disabled=kind.disabled=saved;remote.hidden=register.hidden=saved||inline||!!file.files.length;
+  upload.hidden=saved||inline;textArea.hidden=!inline;cat.hidden=format.value!=='dat';preview.hidden=inline;
+  category.value='';tags.replaceChildren();catStatus.textContent=''
+ }
+ source.onchange=format.onchange=file.onchange=kind.onchange=url.onchange=mode;mode();
+ const create=details('Добавить источник или набор',field('Источник',source),field('Название',key),row(field('Тип',kind),field('Формат',format)),remote,upload,textArea,cat,
+  note('Сохранённый источник можно использовать для нескольких категорий. Из GeoDAT на диск попадает только выбранный набор.'),field('Маршрут для набора',target),row(register,preview,add));
+ function choose(item){
+  source.value=item.key;mode();create.open=true;create.scrollIntoView({block:'start'});key.focus()
+ }
+ function actions(item){
+  const params={key:item.key},buttons=row();
+  if(item.registered)buttons.append(button('Выбрать',()=>choose(item)));
+  else if(item.available)buttons.append(button('Открыть',()=>inspect(item.key,'browse',params)));
+  if(!item.editable)return buttons;
+  const more=el('details'),menu=el('div','stack');
+  if(!item.registered){
+   const route=select(targets,item.target);
+   menu.append(field('Маршрут',route),act('Сохранить маршрут',()=>save('geo','target',{...params,target:route.value})));
+   if(!item.local)menu.append(act('Обновить',()=>save('geo','refresh',params)))
+  }
+  if(!item.local){
+   const list=el('textarea');list.rows=3;
+   menu.append(field('Заменить зеркала · сейчас '+(item.mirrors||0),list),act('Сохранить зеркала',async()=>{
+    if(!item.mirrors||confirm('Заменить все зеркала этого источника?'))await save('geo','mirrors',{...params,mirrors:split(list.value)})
+   }))
+  }
+  menu.append(act('Удалить',async()=>{if(confirm('Убрать «'+item.key+'» из черновика?'))await save('geo','delete',params)}));
+  more.append(el('summary','','Настроить'),menu);buttons.append(more);return buttons
+ }
+ function filtered(){
+  const q=find.value.trim().toLowerCase(),f=scope.value;
+  return data.filter(r=>(!f||r.kind===f||r[f]===true)&&[r.key,r.category,r.origin,r.file].join(' ').toLowerCase().includes(q))
+ }
+ function draw(){
+  const items=filtered(),seen=new Set();
+  const bytes=items.reduce((sum,r)=>{if(!r.file||seen.has(r.file))return sum;seen.add(r.file);return sum+(r.bytes||0)},0);
+  title.textContent='Показано '+items.length+' из '+data.length+' · файлов '+seen.size+' · '+size(bytes);
+  table('geo-items',['Набор и источник','Тип и категория','Файл и записи','Привязки','Действия'],items.map(r=>{
+   const name=el('div','stack'),desc=el('div','stack'),meta=el('div','stack'),bindings=list(r.bindings);
+   const origin=r.origin||(r.local?'Локальный набор':/^PROFILE-|^vpn-/.test(r.key)?'Профиль подписки':'Конфигурация');
+   name.append(el('strong','',r.key),note(origin));
+   desc.append(el('span','',typeLabel(r.kind)),note([String(r.format||'').toUpperCase(),r.category==='*'?'':r.category].filter(Boolean).join(' · ')));
+   if(r.registered)meta.append(badge('Источник'));
+   else{
+    meta.append(badge(r.changed?'В черновике':r.live?'В ядре':'В конфигурации',r.live&&!r.changed?'positive':'dim'));
+    if(r.file){
+     const label=note((r.file.startsWith(r.key+'.')?'':r.file+' · ')+size(r.bytes));
+     label.title=r.file;meta.append(label)
+    }
+    if(r.count!=null)meta.append(note('Записей · '+fmt(r.count)))
+   }
+   const refs=bindings.length?details('Связей · '+bindings.length,...bindings.map(x=>note(x))):note(targets.find(t=>t[0]===r.target)?.[1]||'—');
+   if(bindings.length){refs.className='geo-bindings';refs.querySelector('summary').textContent='Связи ('+bindings.length+')'}
+   return [name,desc,meta,refs,actions(r)]
+  }),'Подходящих наборов нет')
+ }
+ find.oninput=scope.onchange=draw;
+ const status=note(''),global=input('','search'),matches=el('div','stack'),progress=note('');
+ global.placeholder='Домен, IP или подсеть';
+ const stop=button('Остановить',()=>{seq++;stop.hidden=true;progress.textContent='Поиск остановлен'});stop.hidden=true;
+ const search=act('Искать по содержимому',async()=>{
+  const q=global.value.trim();if(!q)throw Error('Введите домен, IP или подсеть');
+  const sets=filtered().filter(x=>x.available&&!x.registered),n=++seq;
+  matches.replaceChildren();stop.hidden=false;let found=0,failed=0;
+  for(let i=0;i<sets.length;i++){
+   const key=sets[i].key;progress.textContent='Проверяю '+(i+1)+' из '+sets.length+' · '+key;
+   try{
+    const p=await query('browse',{key,query:q,limit:4});
+    if(!attached()||seq!==n)return;
+    if(p.count){found++;matches.append(row(button(key+' · '+p.count,()=>inspect(key,'browse',{key},q)),note(p.rows.join(' · '))))}
+   }catch(e){failed++;matches.append(note(key+' · '+e.message))}
+   if(!attached()||seq!==n)return
+  }
+  progress.textContent='Наборов с совпадениями · '+found+' из '+sets.length+(failed?' · ошибок '+failed:'');stop.hidden=true
+ });
+ global.onkeydown=e=>{if(e.key==='Enter')search.click()};
+ async function refreshCatalog(){
+  const result=await query('catalog',{});
+  if(!attached())return;
+  data=result.rows;
+  status.textContent=(result.online?'Получены данные работающего ядра':'Число записей ядра недоступно')+(result.pending?' · Есть изменения в черновике':'');
+  const selected=source.value;
+  source.replaceChildren(new Option('Новый источник',''),...data.filter(r=>r.registered).map(r=>new Option(r.key+' · '+typeLabel(r.kind),r.key)));
+  source.value=selected;listSources(result.builtins);draw()
+ }
+ const presets=ui('Встроенные источники GeoDAT',note('Скачайте или обновите нужный набор. Изменения попадут в общий черновик.'),sourceGrid);
+ const via=select([['DIRECT','Напрямую'],['SELECTOR','Основной маршрут']]),meta=window.metaCubePicker(via),dest=select(targets);
+ const index=details('Каталог MetaCubeX',note('Поиск выполняется на роутере. При первом запросе панель загрузит индекс, затем будет обновлять его раз в неделю.'),
+  field('Маршрут загрузки',via),meta.root);
+ meta.selected.append(field('Маршрут для набора',dest),row(
+  act('Предпросмотр',()=>{const p=meta.args();inspect(p.meta.name,'preview',p)}),
+  act('Добавить набор в черновик',()=>save('geo','add',{...meta.args(),target:dest.value}))));
+ const summary=row(title,act('Обновить список',refreshCatalog));summary.className='spread';
+ const catalog=details('Источники и наборы правил',summary,status,row(find,scope),
+  details('Поиск по содержимому',note('Поиск выполняется по показанным наборам. Фильтры каталога ограничивают область поиска.'),row(global,search,stop),progress,matches),grid);
+ catalog.id='geo-catalog';
+ catalog.open=!!$('geo-catalog')?.open;
+ host.replaceChildren(create,index,catalog,presets);
+ draw();refreshCatalog().catch(e=>{status.textContent=e.message})
+}
+function backups(){
+ const portable=window.portableBackup;
+ const mode=select([['portable','Переносимая, с паролем'],['local','Для текущего тома']],portable?'portable':'local');
+ const password=()=>{const p=input('','password');p.autocomplete='new-password';p.maxLength=256;p.spellcheck=false;return p};
+ const secret=password(),repeat=password(),unlock=password(),file=input('','file');
+ file.accept='.json,application/json';
+ const mrs=input('','checkbox');mrs.checked=true;mrs.style.width='auto';
+ const include=el('label','flex');include.append(mrs,'Включить используемые файлы MRS');
+ const encrypted=el('div','stack'),keys=el('div','cols'),legacy=note('Локальная копия зашифрована ключом текущего тома. Для восстановления нужны исходные профили и файлы MRS.');
+ keys.append(field('Пароль от 12 символов',secret),field('Повторите пароль',repeat));
+ encrypted.append(note('Пароль обрабатывается в браузере. Пользуйтесь доверенной сетью и отдельным паролем. Если его потерять, открыть файл не получится.'),keys,include,
+  note('Сохраняются подписки, соединения, настройки сценариев, DNS, правила, балансировщики и задачи. На новом томе предварительно установите нужные VPN-клиенты. Если отключить MRS, файлы правил должны уже быть на томе.'));
+ mode.onchange=()=>{encrypted.hidden=mode.value==='local';legacy.hidden=!encrypted.hidden;secret.value=repeat.value=''};mode.onchange();
+ const status=note('');status.setAttribute('role','status');
+ const download=act('Скачать копию',async()=>{
+   let data,old=0;
+   status.textContent='';
+   if(mode.value==='local')data=await run('backup');
+   else{
+     if(!portable)throw Error('Модуль шифрования недоступен. Перезагрузите страницу');
+     if(secret.value.length<12)throw Error('Укажите пароль длиной от 12 символов');
+     if(secret.value!==repeat.value)throw Error('Пароли не совпадают');
+     const password=secret.value;secret.value=repeat.value='';
+     const make=async(action,args)=>{const reply=await run(action,args);old=reply.legacy_profiles||0;return reply};
+     data=await portable.download(make,password,mrs.checked);
+   }
+   const a=el('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(data)],{type:'application/json'}));a.download='uvpnc-rust-'+(data.format===portable?.format?'portable-':'')+data.created+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);
+   status.textContent=old?'Копия сохранена. Старых профилей с привязкой к исходному тому — '+old+'. Для их восстановления нужен исходный том.':'Копия подготовлена для скачивания.';
+   status.className=old?'negative':'hint';
+ });
+ const unlockRow=field('Пароль переносимой копии',unlock);unlockRow.hidden=true;
+ const chosen=note('Выберите файл .json до 12 МиБ');
+ chosen.setAttribute('role','status');chosen.style.whiteSpace='pre-line';
+ let source=null,python=null;
+ const scope='Частичный импорт Python 0.7.3 добавит только новые HTTPS-подписки и обычные соединения Mihomo. Соединения останутся выключенными, автоматизация подписок не запустится. Профили, сценарии, правила, DNS, задачи, скрипты и системные файлы не переносятся.';
+ const check=act('Проверить состав',async()=>{
+   const selected=python;
+   if(!selected)return;
+   selected.confirmation=null;add.hidden=true;
+   chosen.textContent='Проверяем состав копии Python…';
+   try{
+     const r=await run('legacy_preview',{archive:selected.archive});
+     if(python!==selected)return;
+     const counts='Проверено файлов — '+r.files+'. Новых подписок — '+r.subscriptions+', соединений — '+r.nodes+'.\nПропущено профилей — '+r.profiles+', конфликтов и зависимых записей — '+r.conflicts+', неподдерживаемых записей — '+r.unsupported+'.';
+     selected.confirmation=r.confirmation;
+     add.hidden=!(r.nodes||r.subscriptions);
+     chosen.textContent=counts+'\n'+scope+(add.hidden?'\nНет новых совместимых записей.':'')
+   }catch(err){
+     if(python===selected)chosen.textContent='Не удалось проверить копию. '+err.message
+   }
+ });
+ const add=act('Добавить в черновик',async()=>{
+   const selected=python;
+   if(!selected?.confirmation||!confirm(chosen.textContent+'\nПодтвердить частичный импорт в общий черновик?'))return;
+   file.disabled=check.disabled=true;
+   try{
+     await save('system','restore',{format:'mihomo-control-backup',archive:selected.archive,confirmation:selected.confirmation,confirm_partial:true});
+     python=null;file.value='';check.hidden=add.hidden=true;restore.hidden=false;
+     chosen.textContent='Совместимые записи добавлены в черновик.'
+   }finally{file.disabled=check.disabled=false}
+ });
+ check.hidden=add.hidden=true;
+ file.onchange=async()=>{
+   source=python=null;unlock.value='';unlockRow.hidden=check.hidden=add.hidden=true;
+   restore.hidden=false;chosen.textContent='';
+   const selected=file.files[0];
+   if(!selected||selected.size>12*1024*1024){chosen.textContent='Выберите файл .json до 12 МиБ';return}
+   let body,raw;
+   try{raw=await selected.text();body=JSON.parse(raw)}catch{if(file.files[0]===selected)chosen.textContent='Файл не является JSON';return}
+   if(file.files[0]!==selected)return;
+   if(body?.format==='mihomo-control-backup'){
+     restore.hidden=true;
+     if(body.version!==2||body.scope!=='settings-and-databases'){chosen.textContent='Для импорта нужна копия Python 0.7.3 версии 2';return}
+     if(new Blob([JSON.stringify({archive:raw})]).size>12*1024*1024-4096){chosen.textContent='После упаковки запрос превышает лимит панели 12 МиБ. Импорт отменён.';return}
+     python={archive:raw};check.hidden=false;
+     chosen.textContent=scope+'\nКопия содержит данные доступа. Кнопка «Проверить состав» отправит весь незашифрованный файл на эту панель. Используйте доверенную сеть.';
+     return
+   }
+   if(body?.format==='uvpnc.rust/1')chosen.textContent='Локальная копия для исходного тома';
+   else if(body?.format==='uvpnc.rust/2'&&portable){unlockRow.hidden=false;chosen.textContent='Переносимая копия с паролем'}
+   else{chosen.textContent='Неизвестный формат или недоступен модуль шифрования';return}
+   source=body
+ };
+ const restore=act('Загрузить в черновик',async()=>{
+    if(!source)throw Error('Выберите корректный файл копии');
+    const {format,nonce,data,created}=source;
+    let body;
+    if(format==='uvpnc.rust/1'){
+        if(![nonce,data].every(v=>typeof v==='string')||!Number.isSafeInteger(created))throw Error('Неверный формат локальной копии');
+        body={format,nonce,data,created}
+    }else{
+        if(!unlock.value)throw Error('Введите пароль копии');
+        const password=unlock.value;unlock.value='';
+        body=await portable.restore(run,source,password)
+    }
+    await save('system','restore',body)
+ });
+ $('backup').replaceChildren(
+    ui('Резервная копия',note('В копию попадают только применённые настройки.'),field('Тип копии',mode),encrypted,legacy,row(download),status),
+    ui('Восстановление',file,chosen,unlockRow,row(check,add,restore),note('Изменения попадут в общий черновик. До применения проверьте настройки и выбранный сценарий.'))
+ );
+}
+let logMode='actions',logFilter='',watchingConnections=false;
+const logVisible=()=>page==='logs'&&!document.hidden&&$('action-log-fold').open;
+function watchConnections(){
+ const wanted=logVisible()&&logMode==='connections';
+ if(wanted===watchingConnections)return;
+ watchingConnections=wanted;
+ window.dispatchEvent(new CustomEvent('uvpnc-connections',{detail:wanted}));
+}
+function switchLog(mode){
+ logMode=mode;
+ watchConnections();
+ showLog();
+}
+function showLog(){
+ if(window.telemetryLive?.()&&logMode==='connections'){
+   const host=$('action-log');
+   host.ticket=null;
+   if(host.logView?.actions!==false)host.logView=logPanel(host,'logs',false);
+   return
+ }
+ logs('logs').catch(fail);
+}
+async function logs(p,incoming){
+ if(p==='logs'&&!logVisible())return;
+ const host=$(p==='logs'?'action-log':p);
+ const actions=p==='queue'||logMode==='actions';
+ if(Array.isArray(incoming))host.ticket=null;
+ else{
+   if(host.ticket?.actions===actions)return;
+   const ticket=host.ticket={actions};
+   try{
+     const result=await run(actions?'events':'connections');
+     if(host.ticket!==ticket||page!==p||p==='logs'&&!logVisible())return;
+     incoming=list(actions?result.entries:result.rows);
+   }catch(error){if(host.ticket===ticket)throw error;return}
+   finally{if(host.ticket===ticket)host.ticket=null}
+ }
+ if(host.logView?.actions!==actions||!host.logView.grid.isConnected)host.logView=logPanel(host,p,actions);
+ host.logView.update(incoming);
+}
+function logPanel(host,p,actions){
+ let rows=[];
+ const grid=el('div');grid.id=p+'-grid';
+ const filter=input(logFilter,'search');filter.placeholder='Поиск';filter.oninput=()=>{logFilter=filter.value;paint()};
+ const head=row(act('Обновить',()=>logs(p)));
+ if(p!=='queue')head.prepend(button('Операции',()=>switchLog('actions')),button('Соединения',()=>switchLog('connections')));
+ if(actions)head.append(act('Очистить завершённые',async()=>{if(confirm('Очистить журнал операций?')){await run('clear');await logs(p)}}));
+ const titles={vpn:'VPN',network:'Сеть',geo:'GeoDAT',library:'Сценарии',automation:'Задачи',router:'RouterOS',speed:'Скорость',system:'Система',channel:'Маршрут'};
+ const verbs={draft:'Черновик',discard:'Отмена',apply:'Применение',probe:'Проверка соединения',switch:'Смена сценария',policy:'Условия отбора',pool:'Проверка пула',versions:'Получение версий',restore:'Восстановление',backup:'Создание копии',clone:'Клонирование',select:'Выбор',refresh:'Обновление',start:'Запуск',stop:'Остановка'};
+ const labels={done:'Готово',queued:'Ожидает',canceled:'Отменено',running:'Выполняется',error:'Ошибка',interrupted:'Прервано'};
+ function paint(){
+   const term=logFilter.toLowerCase();
+   const data=term?rows.filter(r=>JSON.stringify(r).toLowerCase().includes(term)):rows;
+   const scroll=grid.firstElementChild?.scrollTop||0;
+   if(actions)table(grid.id,['Начало','Раздел','Операция','Результат','Время'],data.map(r=>[new Date(r.at*1000).toLocaleString('ru-RU'),titles[r.module]||'Панель',verbs[r.action]||r.action,badge(labels[r.state],r.state==='done'?'positive':r.state==='error'?'negative':'dim'),r.ms!=null?fmt(r.ms)+' мс':'—']));
+   else table(grid.id,['Клиент','Протокол','Назначение','Правило','Маршрут','↓ / ↑'],data.map(r=>[r.source,r.network,r.host||r.port,r.rule,r.route,size(r.download)+' / '+size(r.upload)]))
+   if(grid.firstElementChild)grid.firstElementChild.scrollTop=scroll;
+ }
+ if(p==='logs')host.replaceChildren(head,filter,grid);
+ else host.replaceChildren(ui('Очередь операций',head,filter,grid));
+ return {actions,grid,update(items){
+   // The queue repeats active jobs for its elapsed-time column. This log has no timer.
+   if(actions&&!stamp(grid.id,[items,document.documentElement.lang]))return;
+   rows=items;paint();
+ }};
+}
+let last='';
+const fail=e=>toast(e.message,true);
+$('action-log-fold').addEventListener('toggle',()=>{
+ watchConnections();
+ if(logVisible())showLog();
+});
+document.addEventListener('visibilitychange',watchConnections);
+window.addEventListener('uvpnc-telemetry',({detail})=>{
+ if(!logVisible())return;
+ if(logMode==='connections'&&detail?.connection_error)toast(detail.connection_error,true);
+ const rows=logMode==='actions'?detail?.entries:detail?.connections;
+ if(Array.isArray(rows))logs('logs',rows).catch(fail);
+});
+window.renderSystem=(v,p)=>{
+ const changed=last!==p;last=p;
+ if(changed)watchConnections();
+ if(!changed&&!['logs','queue','quick-setup','components'].includes(p)&&$(p)._systemRev===v.revision)return;
+ $(p)._systemRev=v.revision;
+ if(p==='scenarios')library(v);
+ if(p==='geodata')geo(v);
+ if(p==='backup')backups();
+ if(p==='logs'&&(changed||!window.telemetryLive?.()))logs(p).catch(fail);
+ if(p==='queue'){if(window.renderQueue)window.renderQueue(v);else logs(p).catch(fail)}
+ if(p==='components')window.renderReleases?.(v,changed);
+ if(p==='quick-setup'){window.renderWizard?.(v);window.renderSpeed?.(v)}
+}
+})();

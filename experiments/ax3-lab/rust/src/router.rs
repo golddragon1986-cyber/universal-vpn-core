@@ -1,0 +1,1722 @@
+//! Fixed RouterOS REST operations. A durable inverse journal brackets publication
+//! of the new panel generation. Existing ACLs, management lists and foreign routes
+//! are never managed implicitly.
+use base64::{engine::general_purpose::STANDARD, Engine};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::{Ipv4Addr, ToSocketAddrs};
+use std::path::Path;
+use std::time::Duration;
+use ureq::tls::{Certificate, RootCerts, TlsConfig};
+
+mod capture;
+mod clients;
+pub(crate) use clients::validate_captured;
+pub use clients::Captured;
+
+type Checked<T> = Result<T, &'static str>;
+const BASE: &str = "https://172.31.41.1:8443/rest";
+const GATEWAY: &str = "172.31.41.2";
+const BYPASS: &str = "uvpn-main-direct";
+const LEASE: &str = "ip/dhcp-server/lease";
+const ROUTE: &str = "ip/route";
+const RULE: &str = "routing/rule";
+const ACL: &str = "ip/firewall/address-list";
+const PIN: &str = "uvpn-main: dhcp-pin";
+const ROUTE_TAG: &str = "uvpn-main: native route";
+const RETURN_TAG: &str = "uvpn-main: native return";
+const CONFIG: &str = "/etc/mihomo/clients/routeros.json";
+const JOURNAL: &str = "/etc/mihomo/native/router-pending.json";
+const REST_PASSWORD: &str = "MIHOMO_ROUTEROS_REST_PASSWORD";
+const REST_CA: &str = "MIHOMO_ROUTEROS_REST_CA";
+
+fn env_ready() -> bool {
+    [REST_PASSWORD, REST_CA]
+        .iter()
+        .all(|k| std::env::var(k).is_ok_and(|s| !s.trim().is_empty()))
+}
+pub fn configured() -> bool {
+    env_ready() || Path::new(CONFIG).is_file()
+}
+
+fn credentials() -> Checked<(String, String, String)> {
+    if env_ready() {
+        return Ok((
+            "uvpn-main-panel".into(),
+            std::env::var(REST_PASSWORD).map_err(|_| "Нет пароля RouterOS")?,
+            std::env::var(REST_CA)
+                .map_err(|_| "Нет сертификата RouterOS")?
+                .replace("\\n", "\n"),
+        ));
+    }
+    let file = crate::native::read(CONFIG).map_err(|_| "Не задано подключение к RouterOS")?;
+    if file["url"] != BASE || file["gateway"] != GATEWAY {
+        return Err("Проверьте параметры RouterOS");
+    }
+    let field = |k: &str| {
+        file[k]
+            .as_str()
+            .filter(|v| !v.is_empty())
+            .ok_or("Заполните параметры подключения RouterOS")
+    };
+    let ca = Path::new(field("ca")?)
+        .canonicalize()
+        .map_err(|_| "Нет сертификата RouterOS")?;
+    if !ca.starts_with("/etc/mihomo/clients")
+        || !ca
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.len() < 128 * 1024)
+    {
+        return Err("Проверьте сертификат RouterOS");
+    }
+    Ok((
+        field("user")?.into(),
+        field("password")?.into(),
+        std::fs::read_to_string(ca).map_err(|_| "Ошибка чтения сертификата RouterOS")?,
+    ))
+}
+
+struct Session {
+    agent: ureq::Agent,
+    auth: String,
+}
+impl Session {
+    fn new() -> Checked<Self> {
+        Self::from_credentials(credentials()?, Duration::from_secs(8))
+    }
+    fn from_credentials(
+        (user, pass, pem): (String, String, String),
+        timeout: Duration,
+    ) -> Checked<Self> {
+        let cert =
+            Certificate::from_pem(pem.as_bytes()).map_err(|_| "Ошибка сертификата RouterOS")?;
+        let tls = TlsConfig::builder()
+            .root_certs(RootCerts::new_with_certs(&[cert]))
+            .build();
+        let agent = ureq::Agent::config_builder()
+            .proxy(None)
+            .https_only(true)
+            .tls_config(tls)
+            .max_redirects(0)
+            .timeout_global(Some(timeout))
+            .build()
+            .into();
+        Ok(Self {
+            agent,
+            auth: format!("Basic {}", STANDARD.encode(format!("{user}:{pass}"))),
+        })
+    }
+}
+trait Rest {
+    fn send(&self, path: &str, method: &str, body: &Value) -> Checked<Value>;
+    fn get(&self, path: &str) -> Checked<Value> {
+        self.send(path, "GET", &Value::Null)
+    }
+}
+impl Rest for Session {
+    fn send(&self, path: &str, method: &str, body: &Value) -> Checked<Value> {
+        let url = format!("{BASE}/{path}");
+        let mut response = match method {
+            "GET" => self
+                .agent
+                .get(url)
+                .header("Authorization", &self.auth)
+                .call(),
+            "DELETE" => self
+                .agent
+                .delete(url)
+                .header("Authorization", &self.auth)
+                .call(),
+            "POST" => self
+                .agent
+                .post(url)
+                .header("Authorization", &self.auth)
+                .header("Content-Type", "application/json")
+                .send(body.to_string()),
+            "PUT" => self
+                .agent
+                .put(url)
+                .header("Authorization", &self.auth)
+                .header("Content-Type", "application/json")
+                .send(body.to_string()),
+            "PATCH" => self
+                .agent
+                .patch(url)
+                .header("Authorization", &self.auth)
+                .header("Content-Type", "application/json")
+                .send(body.to_string()),
+            _ => return Err("Недоступная операция RouterOS"),
+        }
+        .map_err(|e| match e {
+            ureq::Error::StatusCode(401 | 403) => "Проверьте права пользователя RouterOS",
+            ureq::Error::StatusCode(_) => "RouterOS отклонил запрос",
+            ureq::Error::Timeout(_) => "Истекло время ожидания RouterOS",
+            _ => "Нет соединения с RouterOS по HTTPS",
+        })?;
+        if !response.status().is_success() {
+            return Err("RouterOS не подтвердил операцию");
+        }
+        if method != "GET" {
+            // Drain the reply to reuse the TLS session across a policy batch.
+            let _ = response
+                .body_mut()
+                .with_config()
+                .limit(128 * 1024)
+                .read_to_vec();
+            return Ok(Value::Null);
+        }
+        serde_json::from_reader(
+            response
+                .body_mut()
+                .with_config()
+                .limit(if path == "system/resource" {
+                    64 * 1024
+                } else {
+                    4 * 1024 * 1024
+                })
+                .reader(),
+        )
+        .map_err(|_| "Ошибка ответа RouterOS")
+    }
+}
+fn yes(v: &Value) -> bool {
+    v == true || v == "true" || v == "yes"
+}
+fn list(v: &Value) -> Checked<&Vec<Value>> {
+    v.as_array().ok_or("Некорректный список RouterOS")
+}
+fn s<'a>(row: &'a Value, k: &str) -> &'a str {
+    row[k].as_str().unwrap_or_default()
+}
+fn rid(r: &Value) -> Checked<&str> {
+    let id = s(r, ".id");
+    if (2..=18).contains(&id.len())
+        && id.starts_with('*')
+        && id[1..].bytes().all(|c| c.is_ascii_hexdigit())
+    {
+        Ok(id)
+    } else {
+        Err("Некорректный идентификатор RouterOS")
+    }
+}
+/// Mirror RouterOS local authority. Values are display-only, DNS requests
+/// always go to the router itself, including when a FWD rule names a group.
+pub fn dns_zones() -> Checked<Value> {
+    let api = Session::new()?;
+    let records = api.get("ip/dns/static")?;
+    let records = list(&records)?;
+    let groups = if records.iter().any(|r| r["type"] == "FWD") {
+        api.get("ip/dns/forwarders").unwrap_or_else(|_| json!([]))
+    } else {
+        json!([])
+    };
+    let mut result = local_dns_rows(records, list(&groups)?)?;
+    // One user refresh serves both views. The upstream list is informational
+    // and may be unavailable even when reading static records is permitted.
+    result["router_dns"] = router_dns(&api).unwrap_or(Value::Null);
+    Ok(result)
+}
+
+fn router_dns(api: &impl Rest) -> Checked<Value> {
+    use std::net::IpAddr;
+    let data = api.get("ip/dns")?;
+    let dns = data.as_array().and_then(|v| v.first()).unwrap_or(&data);
+    if !dns.is_object() {
+        return Err("Не удалось прочитать параметры DNS RouterOS");
+    }
+    let mut servers = Vec::new();
+    for field in ["servers", "dynamic-servers"] {
+        let values = &dns[field];
+        for value in values.as_array().map(Vec::as_slice).unwrap_or_else(|| std::slice::from_ref(values)) {
+            for part in value.as_str().unwrap_or_default().split(',') {
+                if let Ok(ip) = part.trim().parse::<IpAddr>() {
+                    if !servers.contains(&ip) {
+                        servers.push(ip);
+                    }
+                }
+            }
+        }
+    }
+    // Never return the raw DoH URL. Its path, credentials or query may be secret.
+    let doh = url::Url::parse(s(dns, "use-doh-server").trim()).ok().filter(|u| u.scheme() == "https");
+    let mut own = BTreeSet::new();
+    let mut addresses = |path| -> Checked<()> {
+        for row in list(&api.get(path)?)? {
+            if let Some(ip) = s(row, "address").split('/').next().and_then(|v| v.parse::<IpAddr>().ok()) {
+                own.insert(ip);
+            }
+        }
+        Ok(())
+    };
+    addresses("ip/address")?;
+    if servers.iter().any(IpAddr::is_ipv6) || matches!(doh.as_ref().and_then(url::Url::host), Some(url::Host::Ipv6(_))) {
+        addresses("ipv6/address")?;
+    }
+    let usable = |ip: &IpAddr| {
+        if own.contains(ip) || ip.is_loopback() || ip.is_multicast() || ip.is_unspecified() {
+            return false;
+        }
+        match ip {
+            IpAddr::V4(v) => !v.is_link_local() && !v.is_broadcast()
+                && !matches!(v.octets(), [198, 18, _, _] | [172, 31, 41, 1 | 2]),
+            IpAddr::V6(v) => !v.is_unicast_link_local() && v.to_ipv4_mapped().is_none(),
+        }
+    };
+    servers.retain(usable);
+    let doh_host = doh.as_ref().and_then(|u| match u.host()? {
+        url::Host::Ipv4(v) if usable(&v.into()) => Some(v.to_string()),
+        url::Host::Ipv6(v) if usable(&v.into()) => Some(v.to_string()),
+        url::Host::Domain(name) if name != "localhost" && !servers.is_empty() => Some(name.to_string()),
+        _ => None,
+    });
+    Ok(json!({"servers":servers, "doh_host":doh_host}))
+}
+
+#[cfg(test)]
+#[test]
+fn router_dns_excludes_local_addresses_and_never_exposes_doh_secrets() {
+    struct Mock;
+    impl Rest for Mock {
+        fn send(&self, path: &str, method: &str, _: &Value) -> Checked<Value> {
+            assert_eq!(method, "GET");
+            Ok(match path {
+                "ip/dns" => json!([{
+                    "servers":"10.0.0.254, 1.1.1.1,172.31.41.2,127.0.0.1,198.18.1.2",
+                    "dynamic-servers":["1.1.1.1","8.8.8.8","::1","fe80::1","2001:db8::1","2001:db8::2"],
+                    "use-doh-server":"https://name:password@dns.example.org/private?token=secret"
+                }]),
+                "ip/address" => json!([{"address":"10.0.0.254/24"}]),
+                "ipv6/address" => json!([{"address":"2001:db8::1/64"}]),
+                _ => panic!("unexpected RouterOS request"),
+            })
+        }
+    }
+    assert_eq!(router_dns(&Mock).unwrap(), json!({
+        "servers":["1.1.1.1","8.8.8.8","2001:db8::2"], "doh_host":"dns.example.org"
+    }));
+}
+
+fn local_dns_rows(records: &[Value], groups: &[Value]) -> Checked<Value> {
+    let mut rows = Vec::new();
+    let mut seen = BTreeSet::new();
+    for row in records {
+        let name = s(row, "name").trim().trim_end_matches('.').to_ascii_lowercase();
+        let regexp = s(row, "regexp");
+        let supported = regexp.is_empty() && crate::network::local_domain(&name);
+        let kind = match s(row, "type") {
+            "" => "A",
+            other => other,
+        };
+        let mut upstreams = BTreeSet::new();
+        let value = if kind == "FWD" {
+            let target = s(row, "forward-to");
+            let addresses = groups.iter().find(|r| s(r, "name") == target)
+                .and_then(|r| r.get("dns-servers")).unwrap_or(&row["forward-to"]);
+            for item in addresses.as_array().map(Vec::as_slice)
+                .unwrap_or_else(|| std::slice::from_ref(addresses)) {
+                for raw in item.as_str().unwrap_or_default().split(',') {
+                    if let Ok(ip) = raw.trim().parse::<Ipv4Addr>() {
+                        if !ip.is_loopback() && ip.to_string() != GATEWAY {
+                            upstreams.insert(ip.to_string());
+                        }
+                    }
+                }
+            }
+            target
+        } else {
+            ["address", "cname", "text", "mx-exchange", "srv-target", "ns", "ptr"]
+                .iter().map(|k| s(row, k)).find(|v| !v.is_empty()).unwrap_or("")
+        };
+        let entry = json!({"name":if name.is_empty() { regexp } else { &name },
+            "subdomains":yes(&row["match-subdomain"]), "type":kind,
+            "value":value.chars().take(256).collect::<String>(), "upstreams":upstreams,
+            "enabled":!yes(&row["disabled"]), "supported":supported});
+        if seen.insert(entry.to_string()) {
+            rows.push(entry);
+        }
+    }
+    Ok(json!({"ok":true,"rows":rows}))
+}
+
+#[cfg(test)]
+#[test]
+fn router_dns_rows_preserve_exact_names_forwarders_and_unusable_records() {
+    let fwd = json!({"name":"Example.Org.", "type":"FWD", "forward-to":"office", "match-subdomain":"true"});
+    let records = [fwd.clone(), fwd, json!({"name":"example.org","disabled":"yes"}),
+        json!({"regexp":"^test","type":"A"})];
+    let groups = [json!({"name":"office","dns-servers":"10.0.0.1,172.31.41.2,127.0.0.1,10.0.0.1"})];
+    let out = local_dns_rows(&records, &groups).unwrap();
+    let rows = out["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["name"], "example.org");
+    assert_eq!(rows[0]["subdomains"], true);
+    assert_eq!(rows[0]["upstreams"], json!(["10.0.0.1"]));
+    assert_eq!(rows[1]["enabled"], false);
+    assert_eq!(rows[2]["supported"], false);
+}
+
+fn lease_info(r: &Value) -> Value {
+    let pick = |key, alternate| {
+        let text = s(r, key);
+        if !text.is_empty() {
+            text
+        } else {
+            s(r, alternate)
+        }
+    };
+    let bound = r["status"] == "bound";
+    let address = if bound {
+        pick("active-address", "address")
+    } else {
+        s(r, "address")
+    };
+    let mac = pick("active-mac-address", "mac-address").to_ascii_uppercase();
+    let server = pick("active-server", "server");
+    let client = pick("active-client-id", "client-id");
+    let owner = if address.parse::<Ipv4Addr>().is_ok() && !mac.is_empty() {
+        format!(
+            "{:x}",
+            Sha256::digest(json!([server, mac, client, address]).to_string())
+        )
+    } else {
+        String::new()
+    };
+    let fingerprint = format!(
+        "{:x}",
+        Sha256::digest(
+            json!([
+                r[".id"],
+                address,
+                mac,
+                server,
+                client,
+                r["comment"],
+                yes(&r["dynamic"]),
+                yes(&r["disabled"])
+            ])
+            .to_string()
+        )
+    );
+    json!({"owner":owner,"address":address,"mac":mac,"host":s(r,"host-name"),"comment":s(r,"comment"),"server":server,
+        "active":bound&&!yes(&r["disabled"]),"status":s(r,"status"),"disabled":yes(&r["disabled"]),
+        "dynamic":yes(&r["dynamic"]),"seen":s(r,"last-seen"),"expires":s(r,"expires-after"),"id":fingerprint})
+}
+pub fn leases() -> Checked<Value> {
+    let data = Session::new()?.get(LEASE)?;
+    let mut result: Vec<_> = list(&data)?.iter().map(lease_info).collect();
+    result.sort_by_key(|r| {
+        (
+            s(r, "server").to_owned(),
+            s(r, "host").to_lowercase(),
+            s(r, "address").parse::<Ipv4Addr>().ok(),
+        )
+    });
+    Ok(json!({"ok":true,"leases":result}))
+}
+pub fn clients() -> Checked<Value> {
+    clients::clients()
+}
+
+/// Dedicated to the resource sampler. Reuse its TLS connection, but never
+/// carry a session across a credentials/CA change or a failed request.
+#[derive(Default)]
+pub(crate) struct DashboardSession {
+    cached: Option<([u8; 32], Session)>,
+}
+
+impl DashboardSession {
+    pub(crate) fn resources(&mut self) -> Checked<Value> {
+        let cached = self.cached.take();
+        let creds = credentials()?;
+        let mut hash = Sha256::new();
+        for part in [&creds.0, &creds.1, &creds.2] {
+            hash.update(part.len().to_le_bytes());
+            hash.update(part.as_bytes());
+        }
+        let key: [u8; 32] = hash.finalize().into();
+        let session = match cached {
+            Some((old, session)) if old == key => session,
+            _ => Session::from_credentials(creds, Duration::from_millis(1500))?,
+        };
+        let row = session.get("system/resource")?;
+        self.cached = Some((key, session));
+        Ok(row)
+    }
+}
+
+pub fn inspect() -> Checked<Value> {
+    let api = Session::new()?;
+    let resources = api.get("system/resource")?;
+    let resources = resources
+        .as_array()
+        .and_then(|v| v.first())
+        .unwrap_or(&resources);
+    let dns = api.get("ip/dns").unwrap_or(Value::Null);
+    let dns = dns.as_array().and_then(|v| v.first()).unwrap_or(&dns);
+    let route = api.get(ROUTE)?;
+    let mut routes = vec![];
+    for r in list(&route)? {
+        if s(r, "gateway").split(['%', '@']).next() == Some(GATEWAY) {
+            routes.push(json!({"network":r["dst-address"],"active":yes(&r["active"]),"table":r["routing-table"],"distance":r["distance"],"comment":r["comment"]}))
+        }
+    }
+    Ok(
+        json!({"ok":true,"model":resources["board-name"],"version":resources["version"],"architecture":resources["architecture-name"],
+        "free_memory":resources["free-memory"],"free_disk":resources["free-hdd-space"],"routes":routes,
+        "total_memory":resources["total-memory"],"total_disk":resources["total-hdd-space"],"cores":resources["cpu-count"],
+        "cpu_load":resources["cpu-load"],"cpu_mhz":resources["cpu-frequency"],"cache_used":dns["cache-used"],"cache_limit":dns["cache-size"]}),
+    )
+}
+
+#[derive(Deserialize, Serialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Dhcp {
+    id: String,
+    action: String,
+    address: Ipv4Addr,
+    mac: String,
+}
+pub fn validate(actions: &[Dhcp]) -> Checked<()> {
+    if actions.len() > 64 {
+        return Err("За одно применение доступно до 64 действий DHCP");
+    }
+    let mut seen = BTreeSet::new();
+    for a in actions {
+        if a.id.len() != 64
+            || !a.id.bytes().all(|c| c.is_ascii_hexdigit())
+            || !seen.insert(&a.id)
+            || !matches!(a.action.as_str(), "pin" | "unpin" | "enable" | "disable")
+            || a.mac.len() != 17
+            || !a
+                .mac
+                .split(':')
+                .all(|n| n.len() == 2 && n.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err("Проверьте выбранные действия DHCP");
+        }
+    }
+    Ok(())
+}
+fn requests(data: &Value) -> Checked<Vec<Dhcp>> {
+    if data["dhcp"].is_null() {
+        return Ok(vec![]);
+    }
+    let rows = Vec::<Dhcp>::deserialize(&data["dhcp"]).map_err(|_| "Неверный формат DHCP")?;
+    validate(&rows)?;
+    Ok(rows)
+}
+
+fn net_parts(text: &str, strict: bool) -> Checked<(u32, u32)> {
+    let (a, b) = text.split_once('/').unwrap_or((text, "32"));
+    let ip = u32::from(a.parse::<Ipv4Addr>().map_err(|_| "Проверьте IPv4-адрес")?);
+    let len = b
+        .parse::<u8>()
+        .ok()
+        .filter(|n| (1..=32).contains(n))
+        .ok_or("Неверная маска IPv4")?;
+    let mask = u32::MAX << (32 - len);
+    if strict && ip & mask != ip {
+        return Err("Проверьте адрес сети RouterOS");
+    }
+    Ok((ip & mask, ip | !mask))
+}
+fn overlaps(a: (u32, u32), b: (u32, u32)) -> bool {
+    a.0 <= b.1 && a.1 >= b.0
+}
+pub(crate) const EXPORT_LIMIT: usize = 128;
+pub(crate) const EXPORT_LIMIT_MESSAGE: &str =
+    "В этой сборке доступно до 128 маршрутов RouterOS вместе с сетями из правил";
+
+pub(crate) fn canonical_destination(value: &str) -> Checked<String> {
+    let (start, end) = net_parts(value, true)?;
+    Ok(format!("{}/{}", Ipv4Addr::from(start), 32 - (end ^ start).count_ones()))
+}
+
+/// Derive the RouterOS input only. Never copy these rows into editable manual
+/// routes, which are inserted before scenario rules in Mihomo's ordered policy.
+pub(crate) fn with_scenario(data: &Value, prefixes: &Value) -> Checked<Value> {
+    let mut combined = if data.is_null() { json!({}) } else { data.clone() };
+    if prefixes.is_null() {
+        return Ok(combined);
+    }
+    let nets = prefixes.as_array().ok_or("Проверьте сети сценария")?;
+    if !nets.is_empty() {
+        if combined["routes"].is_null() {
+            combined["routes"] = json!([]);
+        }
+        let rows = combined["routes"].as_array_mut().ok_or("Проверьте список маршрутов")?;
+        for prefix in nets {
+            rows.push(json!({"network":prefix,"metric":100,"enabled":true,"export":true}));
+        }
+    }
+    Ok(combined)
+}
+
+pub(crate) fn exports(data: &Value) -> Checked<BTreeMap<String, u16>> {
+    let mut result = BTreeMap::new();
+    for (net, metric) in data["routes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["enabled"] == true && r["export"] == true)
+        .map(|r| (s(r, "network").to_owned(), r["metric"].as_u64()))
+        .chain(
+            crate::network::rule_exports(data)?
+                .into_iter()
+                .map(|prefix| (prefix, Some(100))),
+        )
+    {
+        let text = if net.contains('/') {
+            net
+        } else {
+            format!("{net}/32")
+        };
+        let prefix = net_parts(&text, true)?;
+        for blocked in [
+            "0.0.0.0/8",
+            "10.0.0.0/8",
+            "100.64.0.0/10",
+            "127.0.0.0/8",
+            "169.254.0.0/16",
+            "172.16.0.0/12",
+            "192.0.0.0/24",
+            "192.0.2.0/24",
+            "192.168.0.0/16",
+            "192.88.99.0/24",
+            "198.18.0.0/15",
+            "198.51.100.0/24",
+            "203.0.113.0/24",
+            "224.0.0.0/3",
+            "1.1.1.1",
+            "8.8.8.8",
+        ] {
+            if overlaps(prefix, net_parts(blocked, true)?) {
+                return Err(
+                    "Маршрут пересекается со служебной сетью, DNS, FakeIP или локальным адресом",
+                );
+            }
+        }
+        let metric = metric
+            .filter(|n| (1..=254).contains(n))
+            .ok_or("Неверная метрика RouterOS")? as u16;
+        if result.insert(text, metric).is_some() {
+            return Err("Маршрут уже экспортируется в RouterOS");
+        }
+    }
+    if result.len() > EXPORT_LIMIT {
+        return Err(EXPORT_LIMIT_MESSAGE);
+    }
+    Ok(result)
+}
+
+fn protected(cfg: &Value, addresses: &Value) -> Checked<Vec<(u32, u32)>> {
+    let mut ranges = vec![];
+    for addr in list(addresses)? {
+        ranges.push(net_parts(s(addr, "address"), false)?);
+    }
+    let mut hosts = BTreeSet::<String>::new();
+    for proxy in cfg["proxies"].as_array().into_iter().flatten() {
+        for entity in std::iter::once(proxy).chain(proxy["peers"].as_array().into_iter().flatten())
+        {
+            let host = s(entity, "server");
+            if !host.is_empty() && !host.contains(':') {
+                hosts.insert(host.to_owned());
+            }
+        }
+    }
+    for key in [
+        "nameserver",
+        "proxy-server-nameserver",
+        "direct-nameserver",
+        "default-nameserver",
+        "fallback",
+    ] {
+        for server in cfg["dns"][key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            let text = server.split_once("://").map_or(server, |(_, v)| v);
+            let host = text.split([':', '/', '#', '?']).next().unwrap_or("");
+            if !host.is_empty() && host != "system" {
+                hosts.insert(host.to_owned());
+            }
+        }
+    }
+    if hosts.len() > 256 {
+        return Err("Слишком много адресов для безопасной проверки маршрута");
+    }
+    if hosts.is_empty() {
+        return Ok(ranges);
+    }
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("route-guard".into())
+        .spawn(move || {
+            let mut endpoints = vec![];
+            for host in hosts {
+                let Ok(addrs) = (host.as_str(), 0).to_socket_addrs() else {
+                    return;
+                };
+                for addr in addrs {
+                    if let std::net::IpAddr::V4(ip) = addr.ip() {
+                        if ip.octets()[..2] == [198, 18] {
+                            return;
+                        }
+                        let n = u32::from(ip);
+                        endpoints.push((n, n));
+                    }
+                }
+            }
+            let _ = tx.send(endpoints);
+        })
+        .map_err(|_| "Нет ресурсов для проверки маршрута")?;
+    ranges.extend(
+        rx.recv_timeout(Duration::from_secs(8))
+            .map_err(|_| "Не удалось проверить адреса VPN-серверов и DNS")?,
+    );
+    Ok(ranges)
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+enum Change {
+    Clients(capture::Delta),
+    Captured(clients::Delta),
+    Route {
+        network: String,
+        before: Option<u16>,
+        after: Option<u16>,
+    },
+    Return {
+        network: String,
+        add: bool,
+    },
+    Lease {
+        action: String,
+        before: Value,
+    },
+}
+fn lease_matches(row: &Value, id: &Value) -> bool {
+    let r = lease_info(row);
+    !s(id, "owner").is_empty() && r["owner"] == id["owner"]
+}
+fn action_label(action: &str) -> &'static str {
+    match action {
+        "enable" => "Включить",
+        "disable" => "Отключить",
+        "pin" => "Закрепить",
+        "unpin" => "Открепить",
+        _ => "Изменить",
+    }
+}
+impl Change {
+    fn display(&self) -> Value {
+        match self {
+            Self::Clients(delta) => delta.summary(),
+            Self::Captured(delta) => delta.display(),
+            Self::Route {
+                network,
+                before,
+                after,
+            } => {
+                json!({"what":"Маршрут","key":network,"action":if after.is_none(){"Удалить"}else if before.is_none(){"Добавить"}else{"Изменить"},"from":before,"to":after})
+            }
+            Self::Return { network, add } => {
+                json!({"what":"Обратный путь","key":network,"action":if *add{"Добавить"}else{"Удалить"},"to":BYPASS})
+            }
+            Self::Lease { action, before } => {
+                json!({"what":"DHCP","key":lease_info(before)["address"],"action":action_label(action),"to":lease_info(before)["mac"]})
+            }
+        }
+    }
+}
+
+fn current_route(rows: &Value, network: &str) -> Checked<Option<(String, u16)>> {
+    let mut found = None;
+    for r in list(rows)?
+        .iter()
+        .filter(|r| r["dst-address"] == network && matches!(s(r, "routing-table"), "" | "main"))
+    {
+        if found.is_some()
+            || r["comment"] != ROUTE_TAG
+            || r["gateway"] != GATEWAY
+            || yes(&r["dynamic"])
+            || yes(&r["disabled"])
+        {
+            return Err("В RouterOS уже есть независимый или изменённый маршрут для сети");
+        }
+        found = Some((
+            rid(r)?.into(),
+            s(r, "distance")
+                .parse::<u16>()
+                .ok()
+                .filter(|n| (1..=254).contains(n))
+                .ok_or("Неверная метрика активного маршрута")?,
+        ));
+    }
+    Ok(found)
+}
+fn current_return(rows: &Value, network: &str) -> Checked<Option<String>> {
+    let mut found = None;
+    for r in list(rows)?.iter().filter(|r| {
+        r["dst-address"] == network
+            && matches!(s(r, "src-address"), "172.31.41.2" | "172.31.41.2/32")
+    }) {
+        if found.is_some()
+            || r["comment"] != RETURN_TAG
+            || r["action"] != "lookup-only-in-table"
+            || r["table"] != BYPASS
+            || yes(&r["disabled"])
+        {
+            return Err("Обратный путь уже задан другим правилом RouterOS");
+        }
+        found = Some(rid(r)?.into());
+    }
+    Ok(found)
+}
+fn linked(data: &Value) -> bool {
+    data["clients"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|r| !s(r, "dhcp_owner").is_empty())
+}
+// The lease ID can change after make-static. The owner token is a hash of
+// server, MAC, client ID and the effective IP. Reject duplicates and owners
+// that happen to have inherited the same IP since the editor was opened.
+fn verify_owners(data: &Value, leases: &Value, actions: &[Dhcp]) -> Checked<()> {
+    let mut seen = BTreeSet::new();
+    let rows = list(leases)?.iter().map(lease_info).collect::<Vec<_>>();
+    for client in data["clients"].as_array().into_iter().flatten() {
+        let owner = s(client, "dhcp_owner");
+        if owner.is_empty() {
+            continue;
+        }
+        let address = s(client, "address")
+            .strip_suffix("/32")
+            .unwrap_or(s(client, "address"));
+        let mut matches = rows.iter().filter(|v| v["address"] == address);
+        let row = matches
+            .next()
+            .ok_or("DHCP-аренда клиента отсутствует в RouterOS")?;
+        if row["owner"] != owner || matches.next().is_some() || !seen.insert(owner) {
+            return Err("Владелец DHCP-адреса изменился или адрес указан неоднозначно");
+        }
+        let action = actions
+            .iter()
+            .find(|r| row["id"] == r.id)
+            .map(|a| a.action.as_str());
+        if action == Some("unpin") {
+            return Err("Сначала удалите маршрут DHCP-клиента");
+        }
+        if row["dynamic"] == true && !matches!(action, Some("pin" | "disable")) {
+            return Err("Сначала закрепите динамическую DHCP-аренду");
+        }
+        if client["enabled"] == true
+            && (action == Some("disable") || row["disabled"] == true && action != Some("enable"))
+        {
+            return Err("Отключите маршрут клиента перед отключением его DHCP-аренды");
+        }
+    }
+    Ok(())
+}
+fn plan(api: &impl Rest, old: &Value, data: &Value, cfg: &Value) -> Checked<Vec<Change>> {
+    let (before, after) = (exports(old)?, exports(data)?);
+    let mut output = vec![];
+    if before != after {
+        let routes = api.get(ROUTE)?;
+        let rules = api.get(RULE)?;
+        let guards = if !after.is_empty() {
+            if !list(&routes)?.iter().any(|r| {
+                r["routing-table"] == BYPASS && r["dst-address"] == "0.0.0.0/0" && yes(&r["active"])
+            }) {
+                return Err("Не найден активный маршрут WAN в таблице uvpn-main-direct");
+            }
+            protected(cfg, &api.get("ip/address")?)?
+        } else {
+            vec![]
+        };
+        for dest in before.keys().chain(after.keys()).collect::<BTreeSet<_>>() {
+            let (from, to) = (before.get(dest).copied(), after.get(dest).copied());
+            if from == to {
+                continue;
+            }
+            if to.is_some() {
+                let prefix = net_parts(dest, true)?;
+                if guards.iter().any(|guard| overlaps(prefix, *guard)) {
+                    return Err("Маршрут затрагивает адрес RouterOS, DNS или VPN-сервера");
+                }
+            }
+            let actual = current_route(&routes, dest)?.map(|(_, m)| m);
+            let returned = current_return(&rules, dest)?.is_some();
+            if actual != from || returned != from.is_some() {
+                return Err("Маршруты RouterOS изменились, проверьте список перед применением");
+            }
+            if from.is_none() {
+                output.push(Change::Return {
+                    network: dest.clone(),
+                    add: true,
+                });
+            }
+            output.push(Change::Route {
+                network: dest.clone(),
+                before: from,
+                after: to,
+            });
+            if to.is_none() {
+                output.push(Change::Return {
+                    network: dest.clone(),
+                    add: false,
+                });
+            }
+        }
+    }
+    output.extend(clients::plan(api, data)?.into_iter().map(Change::Captured));
+    if let Some(delta) = capture::plan(api, old, data)? {
+        output.push(Change::Clients(delta));
+    }
+    let dhcp = requests(data)?;
+    if !dhcp.is_empty() || linked(data) {
+        let leases = api.get(LEASE)?;
+        verify_owners(data, &leases, &dhcp)?;
+        for req in dhcp {
+            let row = list(&leases)?
+                .iter()
+                .find(|r| lease_info(r)["id"] == req.id)
+                .ok_or("DHCP-аренда изменилась, обновите список и черновик")?;
+            rid(row)?;
+            let info = lease_info(row);
+            if info["mac"] != req.mac
+                || info["address"] != req.address.to_string()
+                || list(&leases)?
+                    .iter()
+                    .filter(|r| lease_matches(r, &info))
+                    .count()
+                    != 1
+            {
+                return Err("Не удалось однозначно определить DHCP-клиента");
+            }
+            if req.action == "pin" || (req.action == "disable" && info["dynamic"] == true) {
+                if info["active"] != true
+                    || info["dynamic"] != true
+                    || s(row, "active-address").is_empty()
+                {
+                    return Err("Закрепить можно только активную динамическую аренду");
+                }
+            } else if info["dynamic"] == true {
+                return Err("Сначала закрепите аренду DHCP");
+            }
+            if req.action == "disable" && info["disabled"] == true
+                || req.action == "enable" && info["disabled"] == false
+            {
+                continue;
+            }
+            output.push(Change::Lease {
+                action: req.action,
+                before: row.clone(),
+            });
+        }
+    }
+    Ok(output)
+}
+
+// This flag is derived from the compiled rules, never from an editable
+// network object. The published value is the rollback baseline, even if a
+// newer compiler has already rebuilt the same active profile at boot.
+fn router_input(data: &Value, prefixes: &Value, capture: bool) -> Checked<Value> {
+    let mut result = with_scenario(data, prefixes)?;
+    if let Some(fields) = result.as_object_mut() {
+        fields.remove("scenario_capture");
+    }
+    if capture {
+        result["scenario_capture"] = true.into();
+    }
+    Ok(result)
+}
+
+fn published(state: &Value) -> Checked<Value> {
+    router_input(&state["modules"]["network"], &state["published_scenario_routes"],
+        state["published_scenario_capture"] == true)
+}
+
+fn proposed(data: &Value, view: &Value) -> Checked<Value> {
+    router_input(data, &view["network"]["scenario_exports"],
+        view["network"]["scenario_capture"] == true)
+}
+
+pub fn diff(data: &Value, view: &Value) -> Checked<Value> {
+    let state = crate::native::read(crate::native::ACTIVE)?;
+    if state["view"]["revision"] != view["revision"] {
+        return Err("Черновик изменился. Обновите список маршрутов");
+    }
+    let baseline = published(&state)?;
+    let data = proposed(data, view)?;
+    let api = Session::new()?;
+    let cfg = crate::native::read("/etc/mihomo/native/run.json")?;
+    let edits = plan(&api, &baseline, &data, &cfg)?;
+    let mut changes = vec![];
+    for edit in edits {
+        match edit {
+            Change::Clients(d) => changes.extend(d.display()),
+            _ => changes.push(edit.display()),
+        }
+    }
+    Ok(json!({"ok":true,"changes":changes}))
+}
+fn lease(api: &impl Rest, id: &Value) -> Checked<Option<Value>> {
+    let rows = api.get(LEASE)?;
+    if list(&rows)?.iter().any(|r| {
+        let v = lease_info(r);
+        v["address"] == id["address"] && v["owner"] != id["owner"]
+    }) {
+        return Err("Владелец DHCP-адреса изменился во время применения");
+    }
+    let mut matching = list(&rows)?.iter().filter(|row| lease_matches(row, id));
+    let first = matching.next().cloned();
+    if matching.next().is_some() {
+        return Err("Найдено несколько совпадающих аренд DHCP");
+    }
+    Ok(first)
+}
+fn patch(api: &impl Rest, row: &Value, fields: Value) -> Checked<()> {
+    api.send(&format!("{LEASE}/{}", rid(row)?), "PATCH", &fields)
+        .map(|_| ())
+}
+fn make_static(api: &impl Rest, row: &Value) -> Checked<()> {
+    api.send(
+        "ip/dhcp-server/lease/make-static",
+        "POST",
+        &json!({"numbers":rid(row)?}),
+    )
+    .map(|_| ())
+}
+fn restore_fields(r: &Value) -> Value {
+    let mut obj = json!({});
+    for key in [
+        "address",
+        "address-list",
+        "agent-circuit-id",
+        "agent-remote-id",
+        "allow-dual-stack-queue",
+        "always-broadcast",
+        "block-access",
+        "client-id",
+        "comment",
+        "dhcp-option",
+        "dhcp-option-set",
+        "disabled",
+        "insert-queue-before",
+        "lease-time",
+        "mac-address",
+        "parent-queue",
+        "queue-type",
+        "rate-limit",
+        "routes",
+        "server",
+        "use-src-mac",
+    ] {
+        if !r[key].is_null() && r[key] != "" {
+            obj[key] = r[key].clone();
+        }
+    }
+    obj
+}
+fn change_lease(api: &impl Rest, action: &str, before: &Value, rollback: bool) -> Checked<()> {
+    let id = lease_info(before);
+    let pin_disabled = action == "disable" && id["dynamic"] == true;
+    let action = if pin_disabled { "pin" } else { action };
+    let mut actual = lease(api, &id)?;
+    let comment = if s(before, "comment").is_empty() {
+        PIN.to_owned()
+    } else {
+        format!("{PIN} | {}", s(before, "comment"))
+    };
+    if rollback && action == "unpin" {
+        if let Some(row) = &actual {
+            if yes(&row["dynamic"]) {
+                make_static(api, row)?;
+                let saved = lease(api, &id)?.ok_or("Не удалось восстановить аренду DHCP")?;
+                patch(api, &saved, restore_fields(before))?;
+            } else if lease_info(row)["id"] != id["id"]
+                && restore_fields(row) != restore_fields(before)
+            {
+                return Err("Аренда уже изменена другим пользователем");
+            }
+        } else {
+            api.send(LEASE, "PUT", &restore_fields(before))?;
+        }
+        return lease(api, &id)?
+            .filter(|r| !yes(&r["dynamic"]))
+            .map(|_| ())
+            .ok_or("Не удалось восстановить аренду DHCP");
+    }
+    if rollback && action == "pin" && actual.as_ref().is_none_or(|r| yes(&r["dynamic"])) {
+        return Ok(());
+    }
+    let row = actual
+        .take()
+        .ok_or("DHCP-аренда изменилась во время применения")?;
+    let info = lease_info(&row);
+    if !rollback && info["id"] != id["id"] {
+        return Err("Аренда DHCP уже изменилась");
+    }
+    match action {
+        "pin" if !rollback => {
+            if info["active"] != true || info["dynamic"] != true {
+                return Err("DHCP-клиент больше не активен");
+            }
+            make_static(api, &row)?;
+            let changed = lease(api, &id)?
+                .filter(|r| !yes(&r["dynamic"]))
+                .ok_or("RouterOS не подтвердил закрепление DHCP")?;
+            if s(&changed, "comment") != s(before, "comment") {
+                return Err("Комментарий DHCP изменился при закреплении");
+            }
+            let mut fields = json!({"comment":comment});
+            if pin_disabled {
+                fields["disabled"] = true.into();
+            }
+            patch(api, &changed, fields)?;
+            if !lease(api, &id)?
+                .is_some_and(|r| r["comment"] == comment && yes(&r["disabled"]) == pin_disabled)
+            {
+                return Err("RouterOS не подтвердил метку закрепления");
+            }
+        }
+        "pin" | "unpin" => {
+            if yes(&row["dynamic"])
+                || (rollback
+                    && s(&row, "comment") != comment
+                    && s(&row, "comment") != s(before, "comment"))
+            {
+                return Err("Проверьте состояние статической аренды DHCP");
+            }
+            api.send(&format!("{LEASE}/{}", rid(&row)?), "DELETE", &Value::Null)?;
+            if lease(api, &id)?.is_some_and(|r| !yes(&r["dynamic"])) {
+                return Err("RouterOS не подтвердил открепление DHCP");
+            }
+        }
+        "enable" | "disable" => {
+            if yes(&row["dynamic"])
+                || rollback
+                    && (rid(&row)? != rid(before)? || s(&row, "comment") != s(before, "comment"))
+            {
+                return Err("Аренда DHCP изменилась");
+            }
+            let disabled = if rollback {
+                yes(&before["disabled"])
+            } else {
+                action == "disable"
+            };
+            if yes(&row["disabled"]) != disabled {
+                patch(api, &row, json!({"disabled":disabled}))?;
+            }
+            if !lease(api, &id)?.is_some_and(|r| yes(&r["disabled"]) == disabled) {
+                return Err("RouterOS не подтвердил состояние DHCP");
+            }
+        }
+        _ => return Err("Неизвестная операция DHCP"),
+    }
+    Ok(())
+}
+
+fn execute(api: &impl Rest, change: &Change, undo: bool) -> Checked<()> {
+    match change {
+        Change::Clients(delta) => capture::execute(api, delta, undo)?,
+        Change::Captured(delta) => clients::execute(api, delta, undo)?,
+        Change::Route {
+            network,
+            before,
+            after,
+        } => {
+            let (before, after) = if undo {
+                (*after, *before)
+            } else {
+                (*before, *after)
+            };
+            let row = current_route(&api.get(ROUTE)?, network)?;
+            let current = row.as_ref().map(|(_, m)| *m);
+            if current == after && undo {
+                return Ok(());
+            }
+            if current != before {
+                return Err("Маршрут изменился во время применения");
+            }
+            match (row, after) {
+                (None, Some(metric)) => {
+                    api.send(
+                        ROUTE,
+                        "PUT",
+                        &json!({"comment":ROUTE_TAG,"routing-table":"main","gateway":GATEWAY,
+                    "distance":metric.to_string(),"dst-address":network}),
+                    )?;
+                }
+                (Some((id, _)), None) => {
+                    api.send(&format!("{ROUTE}/{id}"), "DELETE", &Value::Null)?;
+                }
+                (Some((id, _)), Some(metric)) => {
+                    api.send(
+                        &format!("{ROUTE}/{id}"),
+                        "PATCH",
+                        &json!({"distance":metric.to_string()}),
+                    )?;
+                }
+                _ => return Err("Пустое изменение маршрута"),
+            }
+            if current_route(&api.get(ROUTE)?, network)?.map(|(_, m)| m) != after {
+                return Err("RouterOS не подтвердил изменение маршрута");
+            }
+        }
+        Change::Return { network, add } => {
+            let add = *add != undo;
+            let row = current_return(&api.get(RULE)?, network)?;
+            if row.is_some() == add {
+                if undo {
+                    return Ok(());
+                }
+                return Err("Обратный путь изменился во время применения");
+            }
+            if let Some(id) = row {
+                api.send(&format!("{RULE}/{id}"), "DELETE", &Value::Null)?;
+            } else {
+                api.send(RULE,"PUT",&json!({"src-address":"172.31.41.2/32","dst-address":network,"action":"lookup-only-in-table","table":BYPASS,"comment":RETURN_TAG}))?;
+            }
+            if current_return(&api.get(RULE)?, network)?.is_some() != add {
+                return Err("RouterOS не подтвердил обратный путь");
+            }
+        }
+        Change::Lease { action, before } => change_lease(api, action, before, undo)?,
+    }
+    Ok(())
+}
+
+
+// Runs only when invited by name on the isolated ax³. Never publish a draft,
+// never replace an existing RouterOS record, always unwind our two rows.
+#[cfg(all(test,target_arch="aarch64"))]
+#[test]
+#[ignore = "temporary route on dedicated lab only"]
+fn ax3_scenario_export_restore() -> Checked<()> {
+    #[allow(deprecated)] // Same TLS backend as the production RouterOS client.
+    let _=rustls::crypto::ring::default_provider().install_default();
+    const DEST:&str="93.184.216.34/32";
+    assert_eq!(std::env::var("UVPNC_LAB_CHECK").as_deref(), Ok("route-on-ax3"));
+    let api=Session::new()?;
+    let before=crate::native::read(crate::native::ACTIVE)?;
+    let cfg=crate::native::read("/etc/mihomo/native/run.json")?;
+    let baseline=json!({});
+    let export=with_scenario(&baseline,&json!([DEST]))?;
+    let changes=plan(&api,&baseline,&export,&cfg)?;
+    // Reject any additional side effect, even if another module requested it.
+    assert!(matches!(changes.as_slice(),[Change::Return{network:a,add:true},Change::Route{network:b,before:None,after:Some(100)}] if a==DEST&&b==DEST));
+    let mut trial=Journal{from:0,to:1,started:0,changes};
+    let result=(||->Checked<()>{
+        for action in &trial.changes{
+            trial.started+=1;
+            execute(&api,action,false)?;
+        }
+        let changes=plan(&api,&export,&baseline,&cfg)?;
+        if changes.len()!=2{return Err("Неверное число записей при снятии маршрута")}
+        println!("RouterOS confirmed route and return rule for lab /32");
+        Ok(())
+    })();
+    rollback(&api,&trial)?;
+    assert!(current_route(&api.get(ROUTE)?,DEST)?.is_none());
+    assert!(current_return(&api.get(RULE)?,DEST)?.is_none());
+    assert!(crate::native::read(crate::native::ACTIVE)?==before);
+    println!("RouterOS route and rule removed, active state unchanged");
+    result
+}
+
+#[derive(Deserialize, Serialize)]
+struct Journal {
+    from: u64,
+    to: u64,
+    started: usize,
+    changes: Vec<Change>,
+}
+fn rollback(api: &impl Rest, journal: &Journal) -> Checked<()> {
+    let mut ok = true;
+    for change in journal.changes[..journal.started].iter().rev() {
+        if execute(api, change, true).is_err() {
+            ok = false;
+        }
+    }
+    if ok {
+        Ok(())
+    } else {
+        Err("Не завершён откат RouterOS. Журнал сохранён, проверьте доступ к роутеру")
+    }
+}
+fn clear() -> Checked<()> {
+    match std::fs::remove_file(JOURNAL) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        _ => Err("Невозможно закрыть журнал RouterOS"),
+    }
+}
+pub fn recover(state: &Value) -> Checked<()> {
+    if !Path::new(JOURNAL)
+        .try_exists()
+        .map_err(|_| "Недоступен журнал RouterOS")?
+    {
+        return Ok(());
+    }
+    let journal = Journal::deserialize(crate::native::read(JOURNAL)?)
+        .map_err(|_| "Не удалось прочитать журнал RouterOS")?;
+    if journal.started > journal.changes.len() || journal.from >= journal.to {
+        return Err("Повреждён журнал RouterOS");
+    }
+    if state["generation"] == journal.from {
+        rollback(&Session::new()?, &journal)?;
+    } else if state["generation"] != journal.to {
+        return Err("Не совпадает поколение журнала RouterOS");
+    }
+    clear()
+}
+
+pub fn commit<F>(old: &Value, next: &mut Value, cfg: &Value, publish: F) -> Checked<()>
+where
+    F: FnOnce(&Value) -> Checked<()>,
+{
+    recover(old)?;
+    let before = &published(old)?;
+    let data = &proposed(&next["modules"]["network"], &next["view"])?;
+    next["published_scenario_routes"] = next["view"]["network"]["scenario_exports"].clone();
+    next["published_scenario_capture"] = (configured() && data["scenario_capture"] == true).into();
+    if before["scenario_capture"] == true && !configured() {
+        return Err("Для изменения перехвата LAN восстановите подключение к RouterOS");
+    }
+    if requests(data)?.is_empty()
+        && clients::requests(data)?.is_empty()
+        && !linked(data)
+        && exports(before)? == exports(data)?
+        && !(configured() && capture::needed(before, data))
+    {
+        return publish(next);
+    }
+    let api = Session::new()?;
+    let changes = plan(&api, before, data, cfg)?;
+    transact(api, old, next, changes, publish)
+}
+
+// Reconcile the applied LAN policy only. Never replay DHCP actions, publish
+// a staged profile or change service routes as a side effect of starting.
+pub(crate) fn restore_capture(old: &Value, publish: impl FnOnce(&Value) -> Checked<()>) -> Checked<()> {
+    recover(old)?;
+    let was = old["published_scenario_capture"] == true;
+    let want = old["view"]["network"]["scenario_capture"] == true;
+    if !(was || want) || !configured() {
+        return Ok(());
+    }
+    let network = &old["modules"]["network"];
+    let before = router_input(network, &Value::Null, was)?;
+    let after = router_input(network, &Value::Null, want)?;
+    let api = Session::new()?;
+    let delta = capture::plan(&api, &before, &after)?;
+    if delta.is_none() && was == want {
+        return Ok(());
+    }
+    let mut next = old.clone();
+    let generation = old["generation"].as_u64().and_then(|n| n.checked_add(1))
+        .ok_or("Недоступно поколение настроек RouterOS")?;
+    next["generation"] = generation.into();
+    for (_, pool) in next["channel_pools"].as_object_mut().into_iter().flatten() {
+        pool["generation"] = generation.into();
+    }
+    next["published_scenario_capture"] = want.into();
+    transact(api, old, &mut next, delta.into_iter().map(Change::Clients).collect(), publish)
+}
+
+fn transact(
+    api: impl Rest, old: &Value, next: &mut Value, changes: Vec<Change>,
+    publish: impl FnOnce(&Value) -> Checked<()>,
+) -> Checked<()> {
+    let mut journal = Journal {
+        from: old["generation"].as_u64().unwrap_or_default(),
+        to: next["generation"]
+            .as_u64()
+            .ok_or("Нет поколения настроек")?,
+        started: 0,
+        changes,
+    };
+    if journal.from >= journal.to {
+        return Err("Настройки уже изменились");
+    }
+    // Clear one-shot DHCP commands in the published generation only.
+    if let Some(n) = next["modules"]
+        .get_mut("network")
+        .and_then(Value::as_object_mut)
+    {
+        n.remove("dhcp");
+        n.remove("captured");
+    }
+    if next["view"]["network"].is_object() {
+        next["view"]["network"]["dhcp"] = json!([]);
+        next["view"]["network"]["captured"] = json!([]);
+    }
+    if journal.changes.is_empty() {
+        return publish(next);
+    }
+    let result = (|| -> Checked<()> {
+        for i in 0..journal.changes.len() {
+            let value = json!({"from":journal.from,"to":journal.to,"started":i+1,"changes":journal.changes});
+            crate::native::save(JOURNAL, &value)?;
+            journal.started = i + 1;
+            execute(&api, &journal.changes[i], false)?;
+        }
+        let network = &next["modules"]["network"];
+        if linked(network) {
+            verify_owners(network, &api.get(LEASE)?, &[])?
+        }
+        publish(next)
+    })();
+    if let Err(e) = result {
+        rollback(&api, &journal)?;
+        clear()?;
+        return Err(e);
+    }
+    // A committed generation is authoritative even when journal cleanup needs a retry.
+    let _ = clear();
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    struct Demo {
+        rows: RefCell<Value>,
+    }
+    impl Demo {
+        fn new() -> Self {
+            Self {
+                rows: RefCell::new(
+                    json!({(ROUTE):[{"routing-table":BYPASS,"dst-address":"0.0.0.0/0","active":"true"}],
+                (RULE):[], "ip/address":[{"address":"192.168.1.1/24"},{"address":"11.2.3.4/24"}],
+                (LEASE):[{".id":"*CA","status":"bound","dynamic":"true","host-name":"test","address":"10.0.0.35",
+                    "active-address":"10.0.0.35","mac-address":"AA:BB:CC:DD:EE:FF","active-server":"server1","server":"server1",
+                    "comment":"old","client-id":"lease-secret"}]}),
+                ),
+            }
+        }
+    }
+    impl Rest for Demo {
+        fn send(&self, path: &str, method: &str, body: &Value) -> Checked<Value> {
+            let mut rows = self.rows.borrow_mut();
+            if method == "GET" {
+                return Ok(rows[path].clone());
+            }
+            if method == "PUT" {
+                let mut row = body.clone();
+                row[".id"] = "*FF".into();
+                rows[path].as_array_mut().unwrap().push(row);
+                return Ok(Value::Null);
+            }
+            if method == "POST" {
+                assert_eq!(path, "ip/dhcp-server/lease/make-static");
+                assert_eq!(body["numbers"], rows[LEASE][0][".id"]);
+                rows[LEASE][0]["dynamic"] = "false".into();
+                rows[LEASE][0][".id"] = "*AB".into();
+                return Ok(Value::Null);
+            }
+            let (path, id) = path.rsplit_once('/').unwrap();
+            let collection = rows[path].as_array_mut().unwrap();
+            let pos = collection
+                .iter()
+                .position(|v| v[".id"] == id)
+                .ok_or("Missing")?;
+            match method {
+                "PATCH" => {
+                    for (k, v) in body.as_object().unwrap() {
+                        collection[pos][k] = v.clone();
+                    }
+                }
+                "DELETE" => {
+                    collection.remove(pos);
+                }
+                _ => unreachable!(),
+            }
+            Ok(Value::Null)
+        }
+    }
+    fn route(network: &str, metric: u16) -> Value {
+        json!({"routes":[{"network":network,"enabled":true,"metric":metric,"export":true}]})
+    }
+    fn lease_request(api: &Demo, action: &str) -> Value {
+        let r = lease_info(&api.rows.borrow()[LEASE][0]);
+        json!({"dhcp":[{"id":r["id"],"address":r["address"],"mac":r["mac"],"action":action}]})
+    }
+    #[test]
+    fn scenario_capture_is_derived_and_not_an_exported_wan_default() {
+        let data = json!({"clients":[],"scenario_capture":true});
+        let state = json!({"modules":{"network":data},"view":{"network":{"scenario_capture":true}}});
+        let prev = published(&state).unwrap();
+        let wanted = proposed(&data, &state["view"]).unwrap();
+        assert!(prev["scenario_capture"].is_null());
+        assert_eq!(wanted["scenario_capture"], true);
+        assert!(exports(&wanted).unwrap().is_empty());
+        assert!(capture::needed(&prev, &wanted));
+        let active = json!({"published_scenario_capture":true});
+        assert!(capture::needed(&published(&active).unwrap(), &prev));
+        assert!(canonical_destination("0.0.0.0/0").is_err());
+    }
+    #[test]
+    fn exported_service_uses_manual_route_guards_and_cleanup() {
+        let api = Demo::new();
+        let empty = json!({});
+        let mut data = json!({"rules":[{"id":"test","name":"service","target":"SELECTOR",
+            "condition":{"kind":"IP-CIDR","value":"9.9.9.9"},"enabled":true,"export":true}]});
+        let cfg = json!({"proxies":[{"server":"9.9.9.9"}]});
+        assert!(plan(&api, &empty, &data, &cfg).is_err());
+        let add = plan(&api, &empty, &data, &empty).unwrap();
+        assert_eq!(add.len(), 2);
+        assert!(matches!(add[0], Change::Return { add: true, .. }));
+        for change in &add {
+            execute(&api, change, false).unwrap();
+        }
+        assert_eq!(api.rows.borrow()[ROUTE][1]["distance"], "100");
+        let before = data.clone();
+        data["rules"][0]["enabled"] = false.into();
+        let cleanup = plan(&api, &before, &data, &empty).unwrap();
+        assert_eq!(cleanup.len(), 2);
+        assert!(matches!(cleanup[1], Change::Return { add: false, .. }));
+        for change in &cleanup {
+            execute(&api, change, false).unwrap();
+        }
+        assert_eq!(api.rows.borrow()[ROUTE].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn scenario_exports_share_protections_and_rollback_on_switch() {
+        let api = Demo::new();
+        let base = json!({});
+        let cfg = json!({"proxies":[{"server":"9.9.9.9"}]});
+        let nets = json!(["9.9.9.9/32"]);
+        let selected = with_scenario(&base, &nets).unwrap();
+        assert_eq!(base, json!({}));
+        assert!(plan(&api, &base, &selected, &cfg).is_err());
+        let local = with_scenario(&base, &json!(["10.1.1.1/32"])).unwrap();
+        assert!(exports(&local).is_err());
+        assert!(exports(&with_scenario(&route("9.9.9.9", 5), &nets).unwrap()).is_err());
+        let before = api.rows.borrow().clone();
+        let changes = plan(&api, &base, &selected, &base).unwrap();
+        assert_eq!(*api.rows.borrow(), before);
+        for change in &changes {
+            execute(&api, change, false).unwrap();
+        }
+        let applied = api.rows.borrow().clone();
+        assert_eq!(applied[ROUTE][1]["distance"], "100");
+        let removed = with_scenario(&base, &Value::Null).unwrap();
+        let revert = plan(&api, &selected, &removed, &base).unwrap();
+        assert_eq!(revert.len(), 2);
+        for change in &revert {
+            execute(&api, change, false).unwrap();
+        }
+        assert_eq!(*api.rows.borrow(), before);
+        let pending = Journal { from: 1, to: 2, changes: revert, started: 2 };
+        rollback(&api, &pending).unwrap();
+        assert_eq!(*api.rows.borrow(), applied);
+    }
+
+    #[test]
+    fn manual_route_cannot_take_over_local_dns_or_vpn() {
+        let api = Demo::new();
+        for network in [
+            "8.8.8.8",
+            "1.1.1.0/24",
+            "198.18.0.0/16",
+            "10.0.0.0/8",
+            "11.2.3.255/32",
+            "14.1.0.0/16",
+            "127.0.0.1",
+            "172.31.41.2/32",
+        ] {
+            assert!(
+                plan(
+                    &api,
+                    &json!({}),
+                    &route(network, 100),
+                    &json!({"proxies":[{"server":"14.1.2.3"}]})
+                )
+                .is_err(),
+                "{network}"
+            );
+        }
+        api.rows.borrow_mut()[ROUTE]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"dst-address":"9.9.9.9/32","gateway":"11.1.2.3"}));
+        assert!(plan(&api, &json!({}), &route("9.9.9.9", 10), &Value::Null).is_err());
+    }
+    #[test]
+    fn return_path_created_first_removed_last_and_recovery_idempotent() {
+        let api = Demo::new();
+        let prev = api.rows.borrow().clone();
+        let data = route("9.9.9.9", 10);
+        let empty = json!({});
+        let changes = plan(&api, &empty, &data, &Value::Null).unwrap();
+        assert_eq!(changes.len(), 2);
+        assert!(matches!(changes[0], Change::Return { add: true, .. }));
+        for c in &changes {
+            execute(&api, c, false).unwrap();
+        }
+        let updated = route("9.9.9.9", 20);
+        let patch = plan(&api, &data, &updated, &Value::Null).unwrap();
+        assert_eq!(patch.len(), 1);
+        execute(&api, &patch[0], false).unwrap();
+        assert_eq!(api.rows.borrow()[ROUTE][1]["distance"], "20");
+        execute(&api, &patch[0], true).unwrap();
+        let deletion = plan(&api, &data, &empty, &Value::Null).unwrap();
+        assert!(matches!(deletion[1], Change::Return { add: false, .. }));
+        let pending = Journal {
+            from: 1,
+            to: 2,
+            changes,
+            started: 2,
+        };
+        rollback(&api, &pending).unwrap();
+        rollback(&api, &pending).unwrap();
+        assert_eq!(*api.rows.borrow(), prev);
+    }
+    #[test]
+    fn partial_change_does_not_remove_foreign_routes() {
+        let api = Demo::new();
+        let changes = plan(&api, &json!({}), &route("9.9.9.9", 10), &Value::Null).unwrap();
+        execute(&api, &changes[0], false).unwrap();
+        api.rows.borrow_mut()[ROUTE]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"dst-address":"9.9.9.9/32","gateway":"11.1.2.3"}));
+        assert!(execute(&api, &changes[1], false).is_err());
+        assert!(rollback(
+            &api,
+            &Journal {
+                from: 2,
+                to: 3,
+                changes,
+                started: 2
+            }
+        )
+        .is_err());
+        assert_eq!(api.rows.borrow()[ROUTE][1]["gateway"], "11.1.2.3");
+        assert_eq!(api.rows.borrow()[RULE], json!([]));
+    }
+    #[test]
+    fn changed_lease_fails_before_mutation() {
+        let api = Demo::new();
+        let requested = lease_request(&api, "pin");
+        assert!(!lease_info(&api.rows.borrow()[LEASE][0])
+            .to_string()
+            .contains("lease-secret"));
+        api.rows.borrow_mut()[LEASE][0]["active-address"] = "10.0.0.42".into();
+        assert!(plan(&api, &Value::Null, &requested, &Value::Null).is_err());
+        assert!(plan(
+            &api,
+            &Value::Null,
+            &lease_request(&api, "unpin"),
+            &Value::Null
+        )
+        .is_err());
+    }
+    #[test]
+    fn dhcp_pin_with_new_id_patch_and_restore() {
+        let api = Demo::new();
+        let change = |op| {
+            plan(&api, &Value::Null, &lease_request(&api, op), &Value::Null)
+                .unwrap()
+                .remove(0)
+        };
+        let pin = change("pin");
+        execute(&api, &pin, false).unwrap();
+        assert_eq!(
+            api.rows.borrow()[LEASE][0]["comment"],
+            "uvpn-main: dhcp-pin | old"
+        );
+        let disable = change("disable");
+        execute(&api, &disable, false).unwrap();
+        assert!(yes(&api.rows.borrow()[LEASE][0]["disabled"]));
+        execute(&api, &disable, true).unwrap();
+        assert!(!yes(&api.rows.borrow()[LEASE][0]["disabled"]));
+        let unpin = change("unpin");
+        execute(&api, &unpin, false).unwrap();
+        assert_eq!(api.rows.borrow()[LEASE], json!([]));
+        execute(&api, &unpin, true).unwrap();
+        assert_eq!(
+            api.rows.borrow()[LEASE][0]["comment"],
+            "uvpn-main: dhcp-pin | old"
+        );
+    }
+
+    #[test]
+    fn owner_survives_id_change_and_rejects_recycled_ip() {
+        let api = Demo::new();
+        let before = lease_info(&api.rows.borrow()[LEASE][0]);
+        let mut linked = json!({"clients":[{"address":"10.0.0.35","enabled":true,"dhcp_owner":before["owner"]}]});
+        let commands = requests(&lease_request(&api, "pin")).unwrap();
+        assert_eq!(s(&before, "owner").len(), 64);
+        assert!(verify_owners(&linked, &api.rows.borrow()[LEASE], &[]).is_err());
+        verify_owners(&linked, &api.rows.borrow()[LEASE], &commands).unwrap();
+        let pin = plan(
+            &api,
+            &Value::Null,
+            &lease_request(&api, "pin"),
+            &Value::Null,
+        )
+        .unwrap()
+        .remove(0);
+        execute(&api, &pin, false).unwrap();
+        let after = lease_info(&api.rows.borrow()[LEASE][0]);
+        assert_ne!(before["id"], after["id"]);
+        assert_eq!(before["owner"], after["owner"]);
+        verify_owners(&linked, &api.rows.borrow()[LEASE], &[]).unwrap();
+        for action in ["unpin", "disable"] {
+            let ops = requests(&lease_request(&api, action)).unwrap();
+            assert!(verify_owners(&linked, &api.rows.borrow()[LEASE], &ops).is_err())
+        }
+        linked["clients"][0]["enabled"] = false.into();
+        verify_owners(
+            &linked,
+            &api.rows.borrow()[LEASE],
+            &requests(&lease_request(&api, "disable")).unwrap(),
+        )
+        .unwrap();
+        let disable = plan(
+            &api,
+            &Value::Null,
+            &lease_request(&api, "disable"),
+            &Value::Null,
+        )
+        .unwrap()
+        .remove(0);
+        api.rows.borrow_mut()[LEASE][0]["client-id"] = "new-owner".into();
+        assert!(execute(&api, &disable, false).is_err());
+        assert!(verify_owners(&linked, &api.rows.borrow()[LEASE], &[]).is_err());
+        assert!(!yes(&api.rows.borrow()[LEASE][0]["disabled"]));
+        assert!(execute(&api, &pin, true).is_err());
+        assert_eq!(api.rows.borrow()[LEASE][0]["client-id"], "new-owner");
+    }
+    #[test]
+    fn disable_pins_a_dynamic_lease_atomically() {
+        let api = Demo::new();
+        let op = plan(
+            &api,
+            &Value::Null,
+            &lease_request(&api, "disable"),
+            &Value::Null,
+        )
+        .unwrap()
+        .remove(0);
+        execute(&api, &op, false).unwrap();
+        let row = lease_info(&api.rows.borrow()[LEASE][0]);
+        assert_eq!(row["disabled"], true);
+        assert_eq!(row["dynamic"], false);
+        execute(&api, &op, true).unwrap();
+        assert_eq!(api.rows.borrow()[LEASE], json!([]));
+        assert!(requests(&json!({})).unwrap().is_empty());
+        assert!(clients::requests(&json!({"dhcp":[]})).unwrap().is_empty())
+    }
+}

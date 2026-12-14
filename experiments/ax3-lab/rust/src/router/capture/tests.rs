@@ -1,0 +1,481 @@
+use super::*;
+use std::cell::{Cell, RefCell};
+
+const LEGACY: &str = "uvpn-main: client policy";
+
+struct Router {
+    db: RefCell<Value>,
+    writes: Cell<usize>,
+    fail_at: Cell<usize>,
+}
+
+impl Router {
+    fn new() -> Self {
+        Self {
+            db: RefCell::new(json!({
+                "interface/list/member":[{"list":"LAN","interface":"bridge"}],
+                "ip/address":[{"address":"172.31.41.1/24"}],
+                (TABLE):[{".id":"*1","comment":LEGACY,"name":"uvpn-main-clients","fib":"true"}],
+                (ROUTE):[
+                    {".id":"*2","routing-table":BYPASS,"dst-address":"0.0.0.0/0","active":"true"},
+                    {".id":"*3","comment":LEGACY,"routing-table":"uvpn-main-clients","dst-address":"0.0.0.0/0","gateway":GATEWAY,"active":"true"}
+                ],
+                (ACL):[{".id":"*4","list":"uvpn-main-lan","address":"10.0.0.0/24","comment":"uvpn-main: base"}],
+                (FILTER):[
+                    {".id":"*5","dynamic":"true","chain":"forward","action":"passthrough"},
+                    {".id":"*6","chain":"forward","action":"fasttrack-connection"}
+                ],
+                (NAT):[{".id":"*7","chain":"dstnat","action":"jump","jump-target":"uvpn-main-client-dns","comment":LEGACY}],
+                (MANGLE):[
+                    {".id":"*8","dynamic":"true","chain":"prerouting","action":"passthrough"},
+                    {".id":"*9","chain":"prerouting","action":"jump","jump-target":"uvpn-main-clients","comment":LEGACY}
+                ]
+            })),
+            writes: Cell::new(0),
+            fail_at: Cell::new(0),
+        }
+    }
+
+    fn snapshot(&self) -> Value {
+        self.db.borrow().clone()
+    }
+}
+
+fn owned(r: &Value) -> bool {
+    s(r, "comment").starts_with(TAG)
+}
+
+impl Rest for Router {
+    fn send(&self, path: &str, method: &str, body: &Value) -> Checked<Value> {
+        let mut db = self.db.borrow_mut();
+        if method == "GET" {
+            return db.get(path).cloned().ok_or("Unknown path");
+        }
+        let seq = self.writes.get() + 1;
+        self.writes.set(seq);
+        if self.fail_at.get() == seq {
+            return Err("Interrupted");
+        }
+        match method {
+            "PUT" => {
+                let rows = db[path].as_array_mut().unwrap();
+                let mut row = body.clone();
+                assert!(owned(&row));
+                let at = if let Some(anchor) = row.as_object_mut().unwrap().remove("place-before") {
+                    let anchor = rows.iter().position(|v| v[".id"] == anchor).unwrap();
+                    assert!(!yes(&rows[anchor]["dynamic"]));
+                    anchor
+                } else {
+                    rows.len()
+                };
+                row[".id"] = format!("*{:X}", 0x100 + seq).into();
+                row["disabled"] = "false".into();
+                if path == TABLE {
+                    row["fib"] = "".into();
+                }
+                if path == ROUTE {
+                    row["active"] = "true".into();
+                    if row["gateway"] == format!("{GATEWAY}@main") {
+                        row["gateway"] = GATEWAY.into()
+                    }
+                }
+                if path == ACL {
+                    let addr = s(&row, "address").trim_end_matches("/32").to_owned();
+                    row["address"] = addr.into();
+                }
+                if row["connection-state"] == "established,related" {
+                    row["connection-state"] = "related,established".into()
+                }
+                rows.insert(at, row.clone());
+                Ok(row)
+            }
+            "DELETE" => {
+                let (table, id) = path.rsplit_once('/').unwrap();
+                let rows = db[table].as_array_mut().unwrap();
+                let pos = rows.iter().position(|r| r[".id"] == id).unwrap();
+                assert!(owned(&rows[pos]), "Removed a foreign rule");
+                rows.remove(pos);
+                Ok(Value::Null)
+            }
+            _ => panic!("Unexpected {method} {path}"),
+        }
+    }
+}
+
+fn client(id: &str, address: &str, route: &str) -> Value {
+    json!({"id":id,"name":"test","address":address,"route":route,"enabled":true})
+}
+
+fn config(route: &str) -> Value {
+    json!({"clients":[client("pc","10.0.0.35",route)]})
+}
+
+fn apply(api: &Router, old: &Value, next: &Value) {
+    let delta = plan(api, old, next).unwrap().unwrap();
+    execute(api, &delta, false).unwrap();
+    assert!(plan(api, next, next).unwrap().is_none());
+}
+
+#[test]
+fn legacy_retained_through_vpn_bypass_and_removal() {
+    let api = Router::new();
+    let original = api.snapshot();
+    let empty = json!({});
+    let vpn = config("CHANNEL-demo");
+    let wan = config("BYPASS");
+    let preview = plan(&api, &empty, &vpn).unwrap().unwrap();
+    assert_eq!(api.writes.get(), 0);
+    assert_eq!(preview.display().len(), 1);
+    apply(&api, &empty, &vpn);
+    let active = api.snapshot();
+    for path in [MANGLE, FILTER, NAT] {
+        let rows = list(&active[path]).unwrap();
+        let static_rows: Vec<_> = rows.iter().filter(|r| !yes(&r["dynamic"])).collect();
+        assert!(static_rows.len() > 1);
+        assert!(static_rows[..static_rows.len() - 1]
+            .iter()
+            .all(|r| owned(r)));
+        assert_eq!(
+            *static_rows.last().unwrap(),
+            list(&original[path]).unwrap().last().unwrap()
+        );
+    }
+    let rules = list(&active[MANGLE]).unwrap();
+    let pos = |act: &str| {
+        rules
+            .iter()
+            .position(|r| owned(r) && r["action"] == act)
+            .unwrap()
+    };
+    assert!(pos("return") < pos("mark-routing"));
+    assert!(pos("accept") < pos("mark-routing"));
+    assert!(pos("mark-routing") < pos("jump"));
+    assert_eq!(
+        rules[pos("mark-routing")]["new-routing-mark"],
+        rules[pos("jump")]["jump-target"]
+    );
+    for proto in ["tcp", "udp"] {
+        assert!(list(&active[NAT]).unwrap().iter().any(|r| owned(r)
+            && r["protocol"] == proto
+            && r["dst-port"] == "53"
+            && r["to-addresses"] == GATEWAY
+            && r["to-ports"] == DNS_PORT));
+    }
+    for key in ["src-address-list", "dst-address-list"] {
+        assert!(list(&active[FILTER]).unwrap().iter().any(|r| owned(r)
+            && r[key].is_string()
+            && r["action"] == "accept"
+            && r["connection-state"] == "related,established"));
+    }
+    assert!(plan(&api, &vpn, &config("CHANNEL-other"))
+        .unwrap()
+        .is_none());
+    apply(&api, &vpn, &wan);
+    let bypass = api.snapshot();
+    assert_eq!(bypass[TABLE], original[TABLE]);
+    assert_eq!(bypass[ROUTE], original[ROUTE]);
+    assert!(list(&bypass[MANGLE])
+        .unwrap()
+        .iter()
+        .any(|r| owned(r) && r["new-routing-mark"] == BYPASS));
+    assert_eq!(
+        list(&bypass[NAT])
+            .unwrap()
+            .iter()
+            .filter(|r| owned(r) && r["action"] == "accept")
+            .count(),
+        2
+    );
+    apply(&api, &wan, &empty);
+    assert_eq!(api.snapshot(), original);
+}
+
+#[test]
+fn first_sync_of_local_settings_splits_rule_exceptions() {
+    let api = Router::new();
+    let cfg = json!({"clients":[
+        client("group","10.0.0.32/30","SELECTOR"),
+        client("keep","10.0.0.33","RULES"),
+        client("bypass","10.0.0.34","BYPASS")
+    ]});
+    let delta = plan(&api, &cfg, &cfg).unwrap().unwrap();
+    assert!(delta.before.is_empty());
+    assert_eq!(
+        delta.after,
+        Sources::from([
+            ("10.0.0.32/32".to_owned(), false),
+            ("10.0.0.34/32".to_owned(), true),
+            ("10.0.0.35/32".to_owned(), false),
+        ])
+    );
+    execute(&api, &delta, false).unwrap();
+    assert!(plan(&api, &cfg, &cfg).unwrap().is_none());
+}
+
+#[test]
+fn interrupted_install_or_retirement_recovers_from_journal() {
+    let empty = json!({});
+    let vpn = config("SELECTOR");
+    let wan = config("BYPASS");
+    for during_retirement in [false, true] {
+        let api = Router::new();
+        let original = api.snapshot();
+        apply(&api, &empty, &vpn);
+        let changes = super::super::plan(&api, &vpn, &wan, &json!({})).unwrap();
+        assert_eq!(changes.len(), 1);
+        let install_size = Policy::new(&checked_sources(&wan).unwrap(), false)
+            .unwrap()
+            .entries
+            .len();
+        let fail = if during_retirement {
+            install_size + 3
+        } else {
+            install_size / 2
+        };
+        api.fail_at.set(api.writes.get() + fail);
+        let journal = Journal {
+            from: 5,
+            to: 6,
+            started: 1,
+            changes,
+        };
+        let saved = serde_json::to_vec(&journal).unwrap();
+        assert_eq!(
+            super::super::execute(&api, &journal.changes[0], false),
+            Err("Interrupted")
+        );
+        let loaded: Journal = serde_json::from_slice(&saved).unwrap();
+        rollback(&api, &loaded).unwrap();
+        let calls = api.writes.get();
+        rollback(&api, &loaded).unwrap();
+        assert_eq!(api.writes.get(), calls);
+        assert!(plan(&api, &vpn, &vpn).unwrap().is_none());
+        apply(&api, &vpn, &empty);
+        assert_eq!(api.snapshot(), original);
+    }
+}
+
+#[test]
+fn external_mutation_and_foreign_consumers_block_updates() {
+    let api = Router::new();
+    let vpn = config("SELECTOR");
+    let empty = json!({});
+    apply(&api, &empty, &vpn);
+    let remove = plan(&api, &vpn, &empty).unwrap().unwrap();
+    let original = api.snapshot();
+    let calls = api.writes.get();
+    let acl = list(&original[ACL])
+        .unwrap()
+        .iter()
+        .find(|r| owned(r))
+        .unwrap();
+    api.db.borrow_mut()[FILTER]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            ".id":"*A","chain":"forward","src-address-list":acl["list"],"action":"accept"
+        }));
+    assert!(plan(&api, &vpn, &empty).is_err());
+    assert!(execute(&api, &remove, false).is_err());
+    *api.db.borrow_mut() = original;
+    api.db.borrow_mut()[NAT][0]["to-ports"] = "9999".into();
+    assert!(execute(&api, &remove, false).is_err());
+    assert_eq!(api.writes.get(), calls);
+}
+
+#[test]
+fn missing_prerequisites_fail_before_writing() {
+    let api = Router::new();
+    let empty = json!({});
+    api.db.borrow_mut()[ROUTE][0]["active"] = "false".into();
+    assert!(plan(&api, &empty, &config("BYPASS")).is_err());
+    api.db.borrow_mut()["ip/address"] = json!([]);
+    assert!(plan(&api, &empty, &config("SELECTOR")).is_err());
+    api.db.borrow_mut()["interface/list/member"][0]["disabled"] = "yes".into();
+    assert!(plan(&api, &empty, &config("DIRECT")).is_err());
+    assert_eq!(api.writes.get(), 0);
+}
+
+#[test]
+fn routeros_flag_is_not_missing_fib_and_order_is_checked() {
+    let want = json!({"fib":"true"});
+    assert!(matches_entry(&want, &json!({"fib":""})));
+    assert!(!matches_entry(&want, &json!({})));
+    assert!(!matches_entry(&want, &json!({"fib":"false"})));
+    let api = Router::new();
+    let cfg = config("DIRECT");
+    apply(&api, &json!({}), &cfg);
+    api.db.borrow_mut()[MANGLE]
+        .as_array_mut()
+        .unwrap()
+        .rotate_right(1);
+    assert!(plan(&api, &cfg, &cfg).is_err());
+}
+
+#[test]
+fn scenario_reuses_lan_bindings_and_leaves_main_untouched() {
+    let api = Router::new();
+    for (i, proto) in ["udp", "tcp"].into_iter().enumerate() {
+        api.db.borrow_mut()[NAT]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                ".id":format!("*B{i}"),"chain":"dstnat","action":"dst-nat","protocol":proto,
+                "src-address-list":LAN_LIST,"in-interface-list":"LAN","dst-port":"53",
+                "to-addresses":GATEWAY,"to-ports":"53","comment":"uvpn-main: routing"
+            }));
+    }
+    let initial = api.snapshot();
+    let empty = json!({});
+    let scenario = json!({"scenario_capture":true});
+    let preview = plan(&api, &empty, &scenario).unwrap().unwrap();
+    assert_eq!(api.writes.get(), 0);
+    assert_eq!(preview.display()[0]["key"], LAN_LIST);
+    assert_eq!(preview.summary()["to"], 1);
+    apply(&api, &empty, &scenario);
+    let active = api.snapshot();
+    assert_eq!(active[ACL], initial[ACL]);
+    assert_eq!(active[NAT], initial[NAT]);
+    let route = list(&active[ROUTE])
+        .unwrap()
+        .iter()
+        .find(|r| owned(r))
+        .unwrap();
+    let name = s(route, "routing-table");
+    assert!(name.starts_with("uvpn-rc-"));
+    assert_eq!(route["gateway"], GATEWAY);
+    assert_eq!(route["dst-address"], "0.0.0.0/0");
+    assert!(list(&active[TABLE])
+        .unwrap()
+        .iter()
+        .any(|r| owned(r) && r["name"] == name));
+    let mangle = list(&active[MANGLE]).unwrap();
+    let mark = mangle
+        .iter()
+        .position(|r| owned(r) && r["action"] == "mark-routing")
+        .unwrap();
+    assert_eq!(mangle[mark]["src-address-list"], LAN_LIST);
+    assert_eq!(mangle[mark]["new-routing-mark"], name);
+    assert!(mangle[..mark].iter().any(|r| r["chain"] == name
+        && r["action"] == "return"
+        && r["dst-address-type"] == "local"));
+    for network in ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"] {
+        assert!(mangle[..mark]
+            .iter()
+            .any(|r| r["chain"] == name && r["action"] == "return" && r["dst-address"] == network));
+    }
+    for proto in ["tcp", "udp"] {
+        assert!(mangle[..mark].iter().any(|r| r["chain"] == name
+            && r["src-address-list"] == LAN_LIST
+            && r["action"] == "accept"
+            && r["protocol"] == proto
+            && r["dst-port"] == "53"));
+    }
+    assert!(mangle.iter().any(|r| r["chain"] == "prerouting"
+        && r["action"] == "jump"
+        && r["jump-target"] == name
+        && r["in-interface-list"] == "LAN"
+        && r["src-address-list"] == LAN_LIST));
+    let filters = list(&active[FILTER]).unwrap();
+    let ft = filters
+        .iter()
+        .position(|r| r["action"] == "fasttrack-connection")
+        .unwrap();
+    for (key, iface) in [
+        ("src-address-list", "in-interface-list"),
+        ("dst-address-list", "out-interface-list"),
+    ] {
+        assert!(filters[..ft].iter().any(|r| owned(r)
+            && r["chain"] == "forward"
+            && r["action"] == "accept"
+            && r[key] == LAN_LIST
+            && r[iface] == "LAN"
+            && r["connection-state"] == "related,established"
+            && r.get("out-interface").is_none()));
+    }
+    apply(&api, &scenario, &empty);
+    assert_eq!(api.snapshot(), initial);
+}
+
+#[test]
+fn scenario_changes_keep_explicit_policies_first_and_recover_older_journals() {
+    let api = Router::new();
+    let init = api.snapshot();
+    let empty = json!({});
+    let explicit = json!({"clients":[
+        client("vpn","10.0.0.35","CHANNEL-A"),
+        client("wan","10.0.0.36","BYPASS")
+    ]});
+    let mut both = explicit.clone();
+    both["scenario_capture"] = true.into();
+    // Simulate the original on-disk Delta without the new mode flags.
+    let old: Delta =
+        serde_json::from_value(json!({"before":{},"after":checked_sources(&explicit).unwrap()}))
+            .unwrap();
+    execute(&api, &old, false).unwrap();
+    assert!(plan(&api, &explicit, &explicit).unwrap().is_none());
+    let change = plan(&api, &explicit, &both).unwrap().unwrap();
+    assert_eq!(change.display().len(), 1);
+    let journal: Delta = serde_json::from_slice(&serde_json::to_vec(&change).unwrap()).unwrap();
+    execute(&api, &journal, false).unwrap();
+    let state = api.snapshot();
+    let rules = list(&state[MANGLE]).unwrap();
+    let index = |action: &str, acl: &str| {
+        rules
+            .iter()
+            .position(|r| owned(r) && r["action"] == action && r["src-address-list"] == acl)
+            .unwrap()
+    };
+    for (addr, wan) in [("10.0.0.35", false), ("10.0.0.36", true)] {
+        let row = list(&state[ACL])
+            .unwrap()
+            .iter()
+            .find(|r| owned(r) && r["address"] == addr)
+            .unwrap();
+        let acl = s(row, "list");
+        let mark = index("mark-routing", acl);
+        assert!(mark < index("mark-routing", LAN_LIST));
+        assert!(index("jump", acl) < index("jump", LAN_LIST));
+        let target = if wan {
+            BYPASS
+        } else {
+            s(&rules[index("mark-routing", LAN_LIST)], "new-routing-mark")
+        };
+        assert_eq!(rules[mark]["new-routing-mark"], target);
+        for proto in ["tcp", "udp"] {
+            let rule = list(&state[NAT])
+                .unwrap()
+                .iter()
+                .find(|r| owned(r) && r["src-address-list"] == acl && r["protocol"] == proto)
+                .unwrap();
+            assert_eq!(rule["action"], if wan { "accept" } else { "dst-nat" });
+            if !wan {
+                assert_eq!(rule["to-ports"], DNS_PORT);
+            }
+        }
+    }
+    execute(&api, &journal, true).unwrap();
+    assert!(plan(&api, &explicit, &explicit).unwrap().is_none());
+    apply(&api, &explicit, &both);
+    apply(&api, &both, &explicit);
+    apply(&api, &explicit, &empty);
+    assert_eq!(api.snapshot(), init);
+}
+
+#[test]
+fn scenario_first_sync_validates_gateway_and_reverts_interrupted_apply() {
+    let api = Router::new();
+    let initial = api.snapshot();
+    let cfg = json!({"scenario_capture":true});
+    api.db.borrow_mut()["ip/address"] = json!([]);
+    assert!(plan(&api, &cfg, &cfg).is_err());
+    assert_eq!(api.writes.get(), 0);
+    *api.db.borrow_mut() = initial.clone();
+    let change = plan(&api, &cfg, &cfg).unwrap().unwrap();
+    assert!(!change.before_scenario && change.after_scenario);
+    api.fail_at.set(5);
+    assert_eq!(execute(&api, &change, false), Err("Interrupted"));
+    execute(&api, &change, true).unwrap();
+    execute(&api, &change, true).unwrap();
+    assert_eq!(api.snapshot(), initial);
+}

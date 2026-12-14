@@ -1,0 +1,700 @@
+diff --git a/config/config.go b/config/config.go
+--- a/config/config.go
++++ b/config/config.go
+@@ -1387,7 +1387,7 @@
+ 	}
+ 
+ 	for idx, p := range policy {
+-		domain, nameservers := p.Domain, p.NameServers
++		domain := p.Domain
+ 
+ 		if strings.HasPrefix(domain, "rule-set:") {
+ 			domainSetName := domain[9:]
+@@ -1395,14 +1395,14 @@
+ 			if err != nil {
+ 				return nil, err
+ 			}
+-			policy[idx] = dns.Policy{Matcher: matcher, NameServers: nameservers}
++			policy[idx].Matcher = matcher
+ 		} else if strings.HasPrefix(domain, "geosite:") {
+ 			country := domain[8:]
+ 			matcher, err := RC.NewGEOSITE(country, adapterName)
+ 			if err != nil {
+ 				return nil, err
+ 			}
+-			policy[idx] = dns.Policy{Matcher: matcher, NameServers: nameservers}
++			policy[idx].Matcher = matcher
+ 		} else {
+ 			if _, err := trie.ValidAndSplitDomain(domain); err != nil {
+ 				return nil, fmt.Errorf("%s[%d]: %w", adapterName, idx, err)
+diff --git a/config/uvpnc_geosite_test.go b/config/uvpnc_geosite_test.go
+new file mode 100644
+--- /dev/null
++++ b/config/uvpnc_geosite_test.go
+@@ -0,0 +1,69 @@
++package config_test
++
++import (
++	"os"
++	"path/filepath"
++	"testing"
++
++	"github.com/metacubex/mihomo/component/geodata"
++	"github.com/metacubex/mihomo/component/geodata/router"
++	C "github.com/metacubex/mihomo/constant"
++	"github.com/metacubex/mihomo/dns"
++	"github.com/metacubex/mihomo/hub/executor"
++
++	"google.golang.org/protobuf/proto"
++)
++
++func TestUvpncGeoSitePolicy(t *testing.T) {
++	dir := t.TempDir()
++	oldHome, oldName := C.Path.HomeDir(), C.GeositeName
++	t.Cleanup(func() {
++		geodata.ClearGeoSiteCache()
++		C.SetHomeDir(oldHome)
++		C.GeositeName = oldName
++	})
++	C.SetHomeDir(dir)
++	geodata.ClearGeoSiteCache()
++
++	// Mihomo verifies a new GeoSite.dat by loading CN before the requested list.
++	data, err := proto.Marshal(&router.GeoSiteList{Entry: []*router.GeoSite{
++		{CountryCode: "CN", Domain: []*router.Domain{{Type: router.Domain_Full, Value: "verify.test"}}},
++		{CountryCode: "LAB", Domain: []*router.Domain{{Type: router.Domain_Domain, Value: "video.test"}}},
++	}})
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(filepath.Join(dir, "GeoSite.dat"), data, 0600); err != nil {
++		t.Fatal(err)
++	}
++
++	cfg, err := executor.ParseWithBytes([]byte(`
++geox-url:
++  geosite: ""
++dns:
++  enable: true
++  nameserver: ["rcode://success"]
++  nameserver-policy:
++    "+.local.video.test": "rcode://refused"
++    "geosite:lab": "rcode://success"
++`))
++	if err != nil {
++		t.Fatal(err)
++	}
++	policies := cfg.DNS.NameServerPolicy
++	if len(policies) != 2 || policies[1].Matcher == nil || !policies[1].Matcher.MatchDomain("cdn.local.video.test") {
++		t.Fatal("expected the GeoSite matcher to cover the local zone as well")
++	}
++	r := dns.NewResolver(dns.Config{Main: cfg.DNS.NameServer, Policy: policies})
++	for domain, want := range map[string]string{
++		"video.test":           "geosite:lab",
++		"cdn.video.test":       "geosite:lab",
++		"verify.test":          "",
++		"other.test":           "",
++		"cdn.local.video.test": "",
++	} {
++		if got := r.MatchPolicyName(domain); got != want {
++			t.Errorf("MatchPolicyName(%q) = %q, want %q", domain, got, want)
++		}
++	}
++}
+diff --git a/dns/policy.go b/dns/policy.go
+--- a/dns/policy.go
++++ b/dns/policy.go
+@@ -22,6 +22,7 @@
+ }
+ 
+ type domainMatcherPolicy struct {
++	name       string
+ 	matcher    C.DomainMatcher
+ 	dnsClients []dnsClient
+ }
+diff --git a/dns/resolver.go b/dns/resolver.go
+--- a/dns/resolver.go
++++ b/dns/resolver.go
+@@ -263,17 +263,29 @@
+ 		return nil
+ 	}
+ 
+-	domain := msgToDomain(m)
+-	if domain == "" {
+-		return nil
+-	}
+-
+-	for _, policy := range r.policy {
+-		if dnsClients := policy.Match(domain); len(dnsClients) > 0 {
+-			return dnsClients
+-		}
+-	}
+-	return nil
++	clients, _ := r.firstPolicy(msgToDomain(m))
++	return clients
++}
++
++func (r *Resolver) firstPolicy(domain string) ([]dnsClient, dnsPolicy) {
++	if domain != "" {
++		for _, policy := range r.policy {
++			if clients := policy.Match(domain); len(clients) > 0 {
++				return clients, policy
++			}
++		}
++	}
++	return nil, nil
++}
++
++// MatchPolicyName performs the same ordered selection as a DNS query without
++// sending one. An earlier exact or suffix match masks later named matchers.
++func (r *Resolver) MatchPolicyName(domain string) string {
++	_, policy := r.firstPolicy(domain)
++	if named, ok := policy.(domainMatcherPolicy); ok {
++		return named.name
++	}
++	return ""
+ }
+ 
+ func (r *Resolver) shouldOnlyQueryFallback(m *D.Msg) bool {
+@@ -580,7 +592,7 @@
+ 
+ 		for _, policy := range policies {
+ 			if policy.Matcher != nil {
+-				insertPolicy(domainMatcherPolicy{matcher: policy.Matcher, dnsClients: cacheTransform(policy.NameServers)})
++				insertPolicy(domainMatcherPolicy{name: policy.Domain, matcher: policy.Matcher, dnsClients: cacheTransform(policy.NameServers)})
+ 			} else {
+ 				if triePolicy == nil {
+ 					triePolicy = trie.New[[]dnsClient]()
+diff --git a/dns/uvpnc_match_test.go b/dns/uvpnc_match_test.go
+new file mode 100644
+--- /dev/null
++++ b/dns/uvpnc_match_test.go
+@@ -0,0 +1,34 @@
++package dns
++
++import "testing"
++
++type uvpncMatcher func(string) bool
++
++func (match uvpncMatcher) MatchDomain(domain string) bool { return match(domain) }
++
++func TestUVPNCMatchPolicyName(t *testing.T) {
++	servers := []NameServer{{Net: "rcode", Addr: "success"}}
++	first := uvpncMatcher(func(domain string) bool { return domain == "both.test" })
++	second := uvpncMatcher(func(domain string) bool { return domain != "neither.test" })
++	r := NewResolver(Config{Policy: []Policy{
++		{Domain: "exact.test", NameServers: servers},
++		{Domain: "geosite:first", Matcher: first, NameServers: servers},
++		{Domain: "+.suffix.test", NameServers: servers},
++		{Domain: "rule-set:MixedCase", Matcher: second, NameServers: servers},
++		{Domain: "later.test", NameServers: servers},
++	}})
++	for domain, want := range map[string]string{
++		"both.test":         "geosite:first",
++		"second.test":       "rule-set:MixedCase",
++		"later.test":        "rule-set:MixedCase",
++		"exact.test":        "",
++		"child.suffix.test": "",
++		"suffix.test":       "",
++		"neither.test":      "",
++		"":                  "",
++	} {
++		if got := r.MatchPolicyName(domain); got != want {
++			t.Errorf("MatchPolicyName(%q) = %q, want %q", domain, got, want)
++		}
++	}
++}
+diff --git a/hub/executor/executor.go b/hub/executor/executor.go
+--- a/hub/executor/executor.go
++++ b/hub/executor/executor.go
+@@ -42,7 +42,18 @@
+ 	"github.com/metacubex/mihomo/tunnel"
+ )
+ 
+-var mux sync.Mutex
++var mux sync.RWMutex
++
++// MatchDNSPolicy holds the ApplyConfig lock for the entire lookup. Rule-set
++// matchers consult the live provider map as well as the current resolver.
++func MatchDNSPolicy(domain string) string {
++	mux.RLock()
++	defer mux.RUnlock()
++	if current, ok := resolver.DefaultResolver.(dns.Resolvers); ok && current.Resolver != nil {
++		return current.Resolver.MatchPolicyName(domain)
++	}
++	return ""
++}
+ 
+ func readConfig(path string) ([]byte, error) {
+ 	if _, err := os.Stat(path); os.IsNotExist(err) {
+diff --git a/hub/route/connections.go b/hub/route/connections.go
+--- a/hub/route/connections.go
++++ b/hub/route/connections.go
+@@ -3,6 +3,7 @@
+ import (
+ 	"bytes"
+ 	"encoding/json"
++	"net/netip"
+ 	"strconv"
+ 	"time"
+ 
+@@ -16,6 +17,16 @@
+ func connectionRouter() http.Handler {
+ 	r := chi.NewRouter()
+ 	r.Get("/", getConnections)
++	r.Post("/uvpnc-match", uvpncMatch)
++	r.Get("/uvpnc-meter", func(w http.ResponseWriter, req *http.Request) {
++		peer, err := netip.ParseAddrPort(req.RemoteAddr)
++		if err != nil || !peer.Addr().IsLoopback() {
++			w.WriteHeader(http.StatusForbidden)
++			return
++		}
++		w.Header().Set("Cache-Control", "no-store")
++		render.JSON(w, req, statistic.MeterSnapshot())
++	})
+ 	r.Delete("/", closeAllConnections)
+ 	r.Delete("/{id}", closeConnection)
+ 	return r
+diff --git a/hub/route/uvpnc_match.go b/hub/route/uvpnc_match.go
+new file mode 100644
+--- /dev/null
++++ b/hub/route/uvpnc_match.go
+@@ -0,0 +1,59 @@
++package route
++
++import (
++	"encoding/json"
++	"io"
++	"net/netip"
++	"strings"
++
++	"github.com/metacubex/mihomo/hub/executor"
++
++	"github.com/metacubex/chi/render"
++	"github.com/metacubex/http"
++)
++
++func uvpncMatch(w http.ResponseWriter, r *http.Request) {
++	peer, err := netip.ParseAddrPort(r.RemoteAddr)
++	if err != nil || !peer.Addr().IsLoopback() {
++		render.Status(r, http.StatusForbidden)
++		render.JSON(w, r, ErrForbidden)
++		return
++	}
++
++	var request struct {
++		Domain string `json:"domain"`
++	}
++	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
++	decoder.DisallowUnknownFields()
++	if decoder.Decode(&request) != nil || decoder.Decode(new(any)) != io.EOF {
++		render.Status(r, http.StatusBadRequest)
++		render.JSON(w, r, ErrBadRequest)
++		return
++	}
++	domain := strings.TrimSuffix(request.Domain, ".")
++	if !uvpncValidDomain(domain) {
++		render.Status(r, http.StatusBadRequest)
++		render.JSON(w, r, ErrBadRequest)
++		return
++	}
++	w.Header().Set("Cache-Control", "no-store")
++	render.JSON(w, r, render.M{"policy": executor.MatchDNSPolicy(strings.ToLower(domain))})
++}
++
++// DNS names arrive in wire-compatible ASCII form, including service labels.
++func uvpncValidDomain(domain string) bool {
++	if len(domain) == 0 || len(domain) > 253 {
++		return false
++	}
++	for _, label := range strings.Split(domain, ".") {
++		if len(label) == 0 || len(label) > 63 {
++			return false
++		}
++		for _, c := range label {
++			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
++				return false
++			}
++		}
++	}
++	return true
++}
+diff --git a/hub/route/uvpnc_match_test.go b/hub/route/uvpnc_match_test.go
+new file mode 100644
+--- /dev/null
++++ b/hub/route/uvpnc_match_test.go
+@@ -0,0 +1,37 @@
++package route
++
++import (
++	"strings"
++	"testing"
++
++	"github.com/metacubex/http/httptest"
++)
++
++func TestUVPNCMatchRequest(t *testing.T) {
++	const valid = `{"domain":"example.test."}`
++	for _, test := range []struct {
++		peer, body string
++		status     int
++	}{
++		{"127.0.0.1:2000", valid, 200},
++		{"[::1]:2000", valid, 200},
++		{"192.0.2.1:2000", valid, 403},
++		{"", valid, 403},
++		{"127.0.0.1:2000", valid + valid, 400},
++		{"127.0.0.1:2000", valid + strings.Repeat(" ", 1024), 400},
++		{"127.0.0.1:2000", `{"domain":"a..test"}`, 400},
++		{"127.0.0.1:2000", `{}`, 400},
++	} {
++		r := httptest.NewRequest("POST", "/connections/uvpnc-match", strings.NewReader(test.body))
++		r.RemoteAddr = test.peer
++		r.Header.Set("X-Forwarded-For", "127.0.0.1")
++		w := httptest.NewRecorder()
++		uvpncMatch(w, r)
++		if w.Code != test.status {
++			t.Errorf("%s (%d bytes): status %d, want %d", test.peer, len(test.body), w.Code, test.status)
++		}
++		if test.status == 200 && strings.TrimSpace(w.Body.String()) != `{"policy":""}` {
++			t.Errorf("unexpected response without DNS: %s", w.Body)
++		}
++	}
++}
+diff --git a/tunnel/statistic/tracker.go b/tunnel/statistic/tracker.go
+--- a/tunnel/statistic/tracker.go
++++ b/tunnel/statistic/tracker.go
+@@ -37,6 +37,7 @@
+ 	C.Conn `json:"-"`
+ 	*TrackerInfo
+ 	manager *Manager
++	meter   trafficBuckets
+ 
+ 	pushToManager bool `json:"-"`
+ }
+@@ -56,6 +57,7 @@
+ 		tt.manager.PushDownloaded(download)
+ 	}
+ 	tt.DownloadTotal.Add(download)
++	tt.meter.credit(download, true)
+ 	return n, err
+ }
+ 
+@@ -66,6 +68,7 @@
+ 		tt.manager.PushDownloaded(download)
+ 	}
+ 	tt.DownloadTotal.Add(download)
++	tt.meter.credit(download, true)
+ 	return
+ }
+ 
+@@ -75,6 +78,7 @@
+ 			tt.manager.PushDownloaded(download)
+ 		}
+ 		tt.DownloadTotal.Add(download)
++		tt.meter.credit(download, true)
+ 	}}
+ }
+ 
+@@ -85,6 +89,7 @@
+ 		tt.manager.PushUploaded(upload)
+ 	}
+ 	tt.UploadTotal.Add(upload)
++	tt.meter.credit(upload, false)
+ 	return n, err
+ }
+ 
+@@ -95,6 +100,7 @@
+ 		tt.manager.PushUploaded(upload)
+ 	}
+ 	tt.UploadTotal.Add(upload)
++	tt.meter.credit(upload, false)
+ 	return
+ }
+ 
+@@ -104,6 +110,7 @@
+ 			tt.manager.PushUploaded(upload)
+ 		}
+ 		tt.UploadTotal.Add(upload)
++		tt.meter.credit(upload, false)
+ 	}}
+ }
+ 
+@@ -149,6 +156,7 @@
+ 		t.TrackerInfo.RulePayload = rule.Payload()
+ 	}
+ 
++	t.meter = ledger.attach(t.TrackerInfo)
+ 	manager.Join(t)
+ 	return t
+ }
+@@ -157,6 +165,7 @@
+ 	C.PacketConn `json:"-"`
+ 	*TrackerInfo
+ 	manager *Manager
++	meter   trafficBuckets
+ 
+ 	pushToManager bool `json:"-"`
+ }
+@@ -176,6 +185,7 @@
+ 		ut.manager.PushDownloaded(download)
+ 	}
+ 	ut.DownloadTotal.Add(download)
++	ut.meter.credit(download, true)
+ 	return n, addr, err
+ }
+ 
+@@ -186,6 +196,7 @@
+ 		ut.manager.PushDownloaded(download)
+ 	}
+ 	ut.DownloadTotal.Add(download)
++	ut.meter.credit(download, true)
+ 	return
+ }
+ 
+@@ -196,6 +207,7 @@
+ 		ut.manager.PushUploaded(upload)
+ 	}
+ 	ut.UploadTotal.Add(upload)
++	ut.meter.credit(upload, false)
+ 	return n, err
+ }
+ 
+@@ -241,6 +253,7 @@
+ 		ut.TrackerInfo.RulePayload = rule.Payload()
+ 	}
+ 
++	ut.meter = ledger.attach(ut.TrackerInfo)
+ 	manager.Join(ut)
+ 	return ut
+ }
+diff --git a/tunnel/statistic/uvpnc_meter.go b/tunnel/statistic/uvpnc_meter.go
+new file mode 100644
+--- /dev/null
++++ b/tunnel/statistic/uvpnc_meter.go
+@@ -0,0 +1,116 @@
++package statistic
++
++import (
++	"strings"
++	"sync"
++	"sync/atomic"
++
++	"github.com/metacubex/mihomo/common/utils"
++)
++
++// Register the four buckets once, before publishing a tracker. The hot path
++// only touches counters, including any last reads racing with Close.
++const meterLimit = 1024
++
++type bytePair struct{ down, up atomic.Uint64 }
++type trafficBuckets [4]*bytePair
++
++func (b *trafficBuckets) credit(n int64, down bool) {
++	if n <= 0 {
++		return
++	}
++	for _, counter := range b {
++		if counter == nil {
++			continue
++		}
++		if down {
++			counter.down.Add(uint64(n))
++		} else {
++			counter.up.Add(uint64(n))
++		}
++	}
++}
++
++type trafficLedger struct {
++	mu      sync.Mutex
++	session string
++	capped  bool
++	slots   [4]map[string]*bytePair
++}
++
++var ledger trafficLedger
++var dimensions = [...]string{"clients", "rules", "nodes", "routes"}
++
++func (l *trafficLedger) bucket(i int, key string) *bytePair {
++	if key == "" {
++		return nil
++	}
++	if v := l.slots[i][key]; v != nil {
++		return v
++	}
++	if l.slots[i] == nil {
++		l.slots[i] = make(map[string]*bytePair)
++	}
++	if len(l.slots[i]) >= meterLimit || len(key) > 256 {
++		l.capped = true
++		key = "__other__"
++		if v := l.slots[i][key]; v != nil {
++			return v
++		}
++	}
++	v := &bytePair{}
++	l.slots[i][key] = v
++	return v
++}
++func (l *trafficLedger) attach(info *TrackerInfo) trafficBuckets {
++	var src, node, route string
++	if m := info.Metadata; m != nil && m.SrcIP.IsValid() {
++		src = m.SrcIP.Unmap().String()
++	}
++	if chain := info.Chain; len(chain) > 0 {
++		route = chain[len(chain)-1]
++		switch chain[0] {
++		case "DIRECT", "TRANSIT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE":
++		default:
++			node = chain[0]
++			for _, hop := range chain {
++				name := strings.TrimPrefix(hop, "CHANNEL-")
++				if strings.HasPrefix(name, "profile-") {
++					node = name
++					break
++				}
++			}
++		}
++	}
++	l.mu.Lock()
++	defer l.mu.Unlock()
++	b := trafficBuckets{l.bucket(0, src), l.bucket(1, info.Rule), l.bucket(2, node), l.bucket(3, route)}
++	b.credit(info.DownloadTotal.Load(), true)
++	b.credit(info.UploadTotal.Load(), false)
++	return b
++}
++
++type TrafficSnapshot struct {
++	Session string                          `json:"session"`
++	Capped  bool                            `json:"capped"`
++	Totals  map[string]map[string][2]uint64 `json:"totals"`
++}
++
++func (l *trafficLedger) snapshot() TrafficSnapshot {
++	l.mu.Lock()
++	defer l.mu.Unlock()
++	if l.session == "" {
++		l.session = utils.NewUUIDV4().String()
++	}
++	s := TrafficSnapshot{Session: l.session, Capped: l.capped, Totals: make(map[string]map[string][2]uint64)}
++	for i, axis := range l.slots {
++		rows := make(map[string][2]uint64, len(axis))
++		for k, v := range axis {
++			rows[k] = [2]uint64{v.down.Load(), v.up.Load()}
++		}
++		s.Totals[dimensions[i]] = rows
++	}
++	return s
++}
++
++func MeterSnapshot() TrafficSnapshot { return ledger.snapshot() }
+diff --git a/tunnel/statistic/uvpnc_meter_test.go b/tunnel/statistic/uvpnc_meter_test.go
+new file mode 100644
+--- /dev/null
++++ b/tunnel/statistic/uvpnc_meter_test.go
+@@ -0,0 +1,104 @@
++package statistic
++
++import (
++	"encoding/json"
++	"net"
++	"net/netip"
++	"strings"
++	"sync"
++	"testing"
++
++	C "github.com/metacubex/mihomo/constant"
++)
++
++func TestUvpncShortAndActive(t *testing.T) {
++	var l trafficLedger
++	info := &TrackerInfo{Metadata: &C.Metadata{SrcIP: netip.MustParseAddr("10.0.0.35"), Host: "private.example"}, Rule: "DomainSuffix", Chain: C.Chain{"LAB-id-server", "profile-one", "CHANNEL-profile-one"}}
++	info.UploadTotal.Store(7)
++	var wg sync.WaitGroup
++	long := l.attach(info)
++	long.credit(512, true)
++	start := l.snapshot()
++	for i := 0; i < 100; i++ {
++		wg.Add(1)
++		go func() {
++			defer wg.Done()
++			short := l.attach(info)
++			short.credit(2048, true)
++			short.credit(4, false)
++		}()
++	}
++	wg.Wait()
++	long.credit(128, true)
++	end := l.snapshot()
++	for i, k := range []string{"10.0.0.35", "DomainSuffix", "profile-one", "CHANNEL-profile-one"} {
++		got := end.Totals[dimensions[i]][k]
++		if got != [2]uint64{512 + 128 + 100*2048, 7 + 100*11} {
++			t.Fatal(i, got)
++		}
++	}
++	if start.Session != end.Session || start.Totals["clients"]["10.0.0.35"][0] != 512 {
++		t.Fatal("unstable snapshot")
++	}
++	raw, _ := json.Marshal(end)
++	if strings.Contains(string(raw), "private.example") {
++		t.Fatal("destination exposed")
++	}
++}
++func TestUvpncTrackerPaths(t *testing.T) {
++	var l trafficLedger
++	info := &TrackerInfo{Rule: "Match", Chain: C.Chain{"DIRECT"}}
++	tcp := tcpTracker{TrackerInfo: info, meter: l.attach(info)}
++	_, r := tcp.UnwrapReader()
++	_, w := tcp.UnwrapWriter()
++	r[0](13)
++	w[0](17)
++	if got := l.snapshot().Totals["routes"]["DIRECT"]; got != [2]uint64{13, 17} {
++		t.Fatal(got)
++	}
++}
++
++type packetFixture struct{ C.PacketConn }
++
++func (packetFixture) RemoteDestination() string                 { return "" }
++func (packetFixture) Chains() C.Chain                           { return C.Chain{"udp-test"} }
++func (packetFixture) ProviderChains() C.Chain                   { return nil }
++func (packetFixture) ReadFrom(b []byte) (int, net.Addr, error)  { return len(b), nil, nil }
++func (packetFixture) WriteTo(b []byte, _ net.Addr) (int, error) { return len(b), nil }
++func (packetFixture) Close() error                              { return nil }
++
++type streamFixture struct{ C.Conn }
++
++func (streamFixture) RemoteDestination() string   { return "" }
++func (streamFixture) Chains() C.Chain             { return C.Chain{"tcp-test"} }
++func (streamFixture) ProviderChains() C.Chain     { return nil }
++func (streamFixture) Read(b []byte) (int, error)  { return len(b), nil }
++func (streamFixture) Write(b []byte) (int, error) { return len(b), nil }
++func (streamFixture) Close() error                { return nil }
++func TestUvpncClosedBeforePoll(t *testing.T) {
++	m := new(Manager)
++	before := MeterSnapshot()
++	u := NewUDPTracker(packetFixture{}, m, &C.Metadata{}, nil, 7, 5, true)
++	c := NewTCPTracker(streamFixture{}, m, &C.Metadata{}, nil, 7, 5, true)
++	b := make([]byte, 101)
++	u.ReadFrom(b)
++	u.WriteTo(b, nil)
++	u.Close()
++	u.Close()
++	c.Read(b)
++	c.Write(b)
++	c.Close()
++	c.Close()
++	if len(m.Snapshot().Connections) != 0 {
++		t.Fatal("flow still active")
++	}
++	after := MeterSnapshot()
++	for _, node := range []string{"udp-test", "tcp-test"} {
++		for _, axis := range []string{"nodes", "routes"} {
++			got, prev := after.Totals[axis][node], before.Totals[axis][node]
++			if got[0]-prev[0] != 106 || got[1]-prev[1] != 108 {
++				t.Fatal(node, axis, got, prev)
++			}
++		}
++	}
++}

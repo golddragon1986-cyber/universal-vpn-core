@@ -1,0 +1,770 @@
+//! Fixed-destination, bounded HTTPS throughput probe. The same Mihomo that
+//! services LAN clients handles all three paths. No temporary config, nested
+//! core, provider credentials, or caller-supplied URL is needed.
+use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{Ipv4Addr, Shutdown, TcpStream};
+use std::path::Path;
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64, Ordering},
+    Arc, Mutex, MutexGuard, OnceLock,
+};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const HOST: &str = "speedtest.wtnet.de";
+const PATH: &str = "/files/1000mb.rbin";
+const LIMIT: usize = 25 * 1024 * 1024;
+const PERIOD: Duration = Duration::from_secs(6);
+const IDLE: Duration = Duration::from_millis(2500);
+const CONNECT: Duration = Duration::from_secs(4);
+const ATTEMPTS: u32 = 3;
+const CANCELED: &str = "Измерение остановлено";
+const CHANGED: &str = "Конфигурация изменилась во время измерения";
+const WORKER: &str = "Не удалось запустить поток измерения";
+type Checked<T> = Result<T, &'static str>;
+
+#[derive(Clone, Copy)]
+struct Route {
+    key: &'static str,
+    listener: &'static str,
+    port: u16,
+    proxy: Option<&'static str>,
+}
+const ROUTES: [Route; 3] = [
+    Route {
+        key: "scenario",
+        listener: "lab-speed-scenario",
+        port: 19072,
+        proxy: None,
+    },
+    Route {
+        key: "DIRECT",
+        listener: "lab-speed-direct",
+        port: 19073,
+        proxy: Some("DIRECT"),
+    },
+    Route {
+        key: "selected",
+        listener: "lab-speed-selected",
+        port: 19074,
+        proxy: Some("SELECTOR"),
+    },
+];
+
+pub fn configure(cfg: &mut Value) -> Checked<()> {
+    if !cfg["proxy-groups"]
+        .as_array()
+        .is_some_and(|g| g.iter().any(|r| r["name"] == "SELECTOR"))
+    {
+        return Err("Для проверки скорости нужен SELECTOR");
+    }
+    let mut listeners = cfg
+        .get("listeners")
+        .map(|v| v.as_array().cloned().ok_or("Проверьте входы ядра"))
+        .transpose()?
+        .unwrap_or_default();
+    for route in ROUTES {
+        let mut row = json!({"name":route.listener,"listen":"127.0.0.1","port":route.port,"type":"socks","udp":false});
+        if let Some(proxy) = route.proxy {
+            row["proxy"] = proxy.into();
+        }
+        if let Some(old) = listeners.iter().find(|r| {
+            r["name"] == route.listener
+                || r["port"] == route.port
+                || r["port"].as_str().and_then(|s| s.parse::<u16>().ok()) == Some(route.port)
+        }) {
+            if old != &row {
+                return Err("Локальный вход замера скорости занят");
+            }
+        } else {
+            listeners.push(row);
+        }
+    }
+    cfg["listeners"] = listeners.into();
+    Ok(())
+}
+
+#[derive(Deserialize, PartialEq, Debug)]
+struct Active {
+    id: String,
+    channel: String,
+    generation: u64,
+}
+fn active() -> Checked<Active> {
+    let bytes = crate::snapshot(Path::new("/etc/mihomo/native/active.json"))
+        .ok_or("Не удалось получить активный маршрут")?;
+    serde_json::from_slice(&bytes).map_err(|_| "Неизвестный активный маршрут")
+}
+fn plan(active: &Active, requested: &str) -> Checked<Vec<Route>> {
+    if !matches!(requested, "all" | "scenario" | "DIRECT" | "selected") {
+        return Err("Выберите допустимый маршрут измерения");
+    }
+    if requested == "selected" && active.channel == "REJECT" {
+        return Err("Выбранный маршрут блокирует трафик");
+    }
+    let mut routes = Vec::new();
+    for r in ROUTES {
+        if requested != "all" && r.key != requested {
+            continue;
+        }
+        // Avoid testing the direct path twice if it is also the primary route.
+        if r.key == "selected"
+            && requested == "all"
+            && matches!(active.channel.as_str(), "DIRECT" | "REJECT")
+        {
+            continue;
+        }
+        routes.push(r);
+    }
+    Ok(routes)
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+// Register the raw socket *before* negotiating SOCKS or TLS. Cancellation
+// actively interrupts blocking reads and handshakes, even before first byte.
+#[derive(Default)]
+struct Stop {
+    stopped: AtomicBool,
+    sockets: Mutex<Vec<(u64, TcpStream)>>,
+    serial: AtomicU64,
+}
+impl Stop {
+    fn stop(&self) {
+        self.stopped.store(true, Ordering::Release);
+        for (_, s) in lock(&self.sockets).iter() {
+            let _ = s.shutdown(Shutdown::Both);
+        }
+    }
+    fn check(&self) -> Checked<()> {
+        if self.stopped.load(Ordering::Acquire) {
+            Err(CANCELED)
+        } else {
+            Ok(())
+        }
+    }
+    fn register(self: &Arc<Self>, socket: TcpStream) -> Checked<Connection> {
+        let mut sockets = lock(&self.sockets);
+        self.check()?;
+        socket
+            .set_read_timeout(Some(Duration::from_millis(125)))
+            .map_err(|_| WORKER)?;
+        let id = self.serial.fetch_add(1, Ordering::Relaxed);
+        sockets.push((id, socket.try_clone().map_err(|_| WORKER)?));
+        Ok(Connection {
+            socket,
+            stop: self.clone(),
+            id,
+            deadline: Instant::now() + CONNECT,
+            idle: CONNECT,
+        })
+    }
+}
+struct Connection {
+    socket: TcpStream,
+    stop: Arc<Stop>,
+    id: u64,
+    deadline: Instant,
+    idle: Duration,
+}
+impl Drop for Connection {
+    fn drop(&mut self) {
+        lock(&self.stop.sockets).retain(|(n, _)| *n != self.id);
+    }
+}
+impl Connection {
+    fn remaining(&self) -> io::Result<Duration> {
+        if self.stop.stopped.load(Ordering::Acquire) {
+            return Err(io::ErrorKind::ConnectionAborted.into());
+        }
+        let left = self
+            .deadline
+            .saturating_duration_since(Instant::now())
+            .min(self.idle);
+        if left.is_zero() {
+            Err(io::ErrorKind::TimedOut.into())
+        } else {
+            Ok(left)
+        }
+    }
+}
+impl Read for Connection {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        // On Windows a shutdown on a duplicate handle does not always wake
+        // a pending recv. Cap one wait independently of the idle deadline.
+        let until = Instant::now() + self.remaining()?;
+        loop {
+            if self.stop.stopped.load(Ordering::Acquire) {
+                return Err(io::ErrorKind::ConnectionAborted.into());
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            let short = left < Duration::from_millis(125);
+            if short {
+                self.socket.set_read_timeout(Some(left))?;
+            }
+            let result = self.socket.read(buf);
+            if short {
+                self.socket
+                    .set_read_timeout(Some(Duration::from_millis(125)))?;
+            }
+            match result {
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                    ) =>
+                {
+                    continue
+                }
+                other => return other,
+            }
+        }
+    }
+}
+impl Write for Connection {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.socket.set_write_timeout(Some(self.remaining()?))?;
+        self.socket.write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.socket.flush()
+    }
+}
+
+fn socks(s: &mut (impl Read + Write)) -> io::Result<()> {
+    s.write_all(&[5, 1, 0])?;
+    let mut greeting = [0; 2];
+    s.read_exact(&mut greeting)?;
+    if greeting != [5, 0] {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let mut request = vec![5, 1, 0, 3, HOST.len() as u8];
+    request.extend(HOST.as_bytes());
+    request.extend([1, 187]);
+    s.write_all(&request)?;
+    let mut reply = [0; 4];
+    s.read_exact(&mut reply)?;
+    if reply[..3] != [5, 0, 0] {
+        return Err(io::ErrorKind::ConnectionRefused.into());
+    }
+    let n = match reply[3] {
+        1 => 4,
+        4 => 16,
+        3 => {
+            let mut b = [0];
+            s.read_exact(&mut b)?;
+            usize::from(b[0])
+        }
+        _ => return Err(io::ErrorKind::InvalidData.into()),
+    };
+    s.read_exact(&mut [0u8; 257][..n + 2])
+}
+
+fn validate_header(reader: &mut impl BufRead) -> Checked<()> {
+    const FORMAT: &str = "Сервер не подтвердил диапазон в 25 МиБ";
+    const MAX: u64 = 16 * 1024;
+    let mut header = Vec::with_capacity(1024);
+    let mut limited = reader.take(MAX);
+    loop {
+        let n = limited
+            .read_until(b'\n', &mut header)
+            .map_err(|_| "Сервер не ответил на запрос HTTPS")?;
+        if n == 0 {
+            return Err(FORMAT);
+        }
+        if header.ends_with(b"\r\n\r\n") {
+            break;
+        }
+    }
+    let mut fields = [httparse::EMPTY_HEADER; 64];
+    let mut response = httparse::Response::new(&mut fields);
+    if !response.parse(&header).is_ok_and(|s| s.is_complete()) || response.code != Some(206) {
+        return Err(FORMAT);
+    }
+    let prefix = format!("bytes 0-{}/", LIMIT - 1);
+    let mut valid = false;
+    for h in response.headers.iter() {
+        let value = std::str::from_utf8(h.value).unwrap_or_default().trim();
+        if h.name.eq_ignore_ascii_case("Content-Range") {
+            if valid
+                || !value
+                    .strip_prefix(&prefix)
+                    .and_then(|n| n.parse::<u64>().ok())
+                    .is_some_and(|n| n >= LIMIT as u64)
+            {
+                return Err(FORMAT);
+            }
+            valid = true;
+        }
+        // Never count chunk-size metadata or encoded content as test bytes.
+        if h.name.eq_ignore_ascii_case("Transfer-Encoding")
+            || h.name.eq_ignore_ascii_case("Content-Encoding")
+                && !value.eq_ignore_ascii_case("identity")
+            || h.name.eq_ignore_ascii_case("Content-Length")
+                && value.parse::<usize>().ok() != Some(LIMIT)
+        {
+            return Err(FORMAT);
+        }
+    }
+    if valid {
+        Ok(())
+    } else {
+        Err(FORMAT)
+    }
+}
+
+fn tls_config() -> Checked<Arc<ClientConfig>> {
+    let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let config = ClientConfig::builder_with_provider(
+        rustls::crypto::CryptoProvider::get_default()
+            .cloned()
+            .ok_or("Недоступен поставщик TLS")?,
+    )
+    .with_safe_default_protocol_versions()
+    .map_err(|_| "Не удалось настроить TLS")?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    Ok(Arc::new(config))
+}
+type Download = BufReader<StreamOwned<ClientConnection, Connection>>;
+fn connect(port: u16, tls: &Arc<ClientConfig>, stop: &Arc<Stop>) -> Checked<Download> {
+    stop.check()?;
+    let socket = TcpStream::connect_timeout(
+        &(Ipv4Addr::LOCALHOST, port).into(),
+        Duration::from_millis(700),
+    )
+    .map_err(|_| "Недоступен локальный вход Mihomo")?;
+    let _ = socket.set_nodelay(true);
+    let mut tcp = stop.register(socket)?;
+    socks(&mut tcp).map_err(|_| "Ядро не смогло подключиться к серверу теста")?;
+    tcp.deadline = Instant::now() + CONNECT;
+    let mut session = ClientConnection::new(
+        tls.clone(),
+        HOST.try_into().map_err(|_| "Некорректное имя сервера")?,
+    )
+    .map_err(|_| "Не удалось открыть сеанс TLS")?;
+    session
+        .complete_io(&mut tcp)
+        .map_err(|_| "Ошибка подключения TLS к серверу теста")?;
+    tcp.deadline = Instant::now() + CONNECT;
+    let mut stream = StreamOwned::new(session, tcp);
+    let request=format!("GET {PATH} HTTP/1.1\r\nHost: {HOST}\r\nRange: bytes=0-{}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",LIMIT-1);
+    stream
+        .write_all(request.as_bytes())
+        .and_then(|_| stream.flush())
+        .map_err(|_| "Не удалось отправить запрос HTTPS")?;
+    let mut reader = BufReader::new(stream);
+    validate_header(&mut reader)?;
+    Ok(reader)
+}
+fn prepare(port: u16, tls: &Arc<ClientConfig>, stop: &Arc<Stop>) -> (Checked<Download>, u32) {
+    let mut err = WORKER;
+    for attempt in 0..ATTEMPTS {
+        for _ in 0..10 * attempt {
+            if stop.check().is_err() {
+                return (Err(CANCELED), attempt);
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        match connect(port, tls, stop) {
+            Ok(stream) => return (Ok(stream), attempt),
+            Err(e) => err = e,
+        }
+    }
+    (Err(err), ATTEMPTS - 1)
+}
+
+struct Sample {
+    bytes: usize,
+    last: Instant,
+}
+fn sample(mut download: Download, deadline: Instant) -> Checked<Sample> {
+    download.get_mut().sock.deadline = deadline;
+    download.get_mut().sock.idle = IDLE;
+    let mut buffer = vec![0; 64 * 1024];
+    let mut total = 0;
+    let mut last = None;
+    while total < LIMIT && Instant::now() < deadline {
+        let n = (LIMIT - total).min(buffer.len());
+        match download.read(&mut buffer[..n]) {
+            Ok(0) => return Err("Поток остановился раньше времени"),
+            Ok(n) => {
+                total += n;
+                last = Some(Instant::now());
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                ) =>
+            {
+                if deadline.saturating_duration_since(Instant::now()) > Duration::from_millis(50) {
+                    return Err("Поток перестал получать данные");
+                }
+                break;
+            }
+            Err(_) => return Err("Ошибка передачи данных"),
+        }
+    }
+    let last = last.ok_or("Нет данных")?;
+    if total < LIMIT && deadline.saturating_duration_since(last) >= Duration::from_millis(1500) {
+        return Err("Поток остановился к концу замера");
+    }
+    Ok(Sample { bytes: total, last })
+}
+fn throughput(start: Instant, samples: &[Sample]) -> Option<f64> {
+    let total: usize = samples.iter().map(|s| s.bytes).sum();
+    let elapsed = if samples.iter().all(|s| s.bytes == LIMIT) {
+        samples
+            .iter()
+            .map(|s| s.last)
+            .max()?
+            .saturating_duration_since(start)
+    } else {
+        PERIOD
+    };
+    if elapsed.is_zero() {
+        return None;
+    }
+    Some((total as f64 * 8. / 100_000. / elapsed.as_secs_f64()).round() / 10.)
+}
+fn parallel<T: Send, U: Send>(items: Vec<T>, f: impl Fn(T) -> U + Sync) -> Checked<Vec<U>> {
+    thread::scope(|scope| {
+        let mut handles = Vec::new();
+        let f = &f;
+        for item in items {
+            handles.push(
+                thread::Builder::new()
+                    .name("quick-stream".into())
+                    .spawn_scoped(scope, move || f(item))
+                    .map_err(|_| WORKER)?,
+            );
+        }
+        handles
+            .into_iter()
+            .map(|h| h.join().map_err(|_| WORKER))
+            .collect()
+    })
+}
+fn measure_pass(
+    port: u16,
+    streams: usize,
+    tls: &Arc<ClientConfig>,
+    stop: &Arc<Stop>,
+) -> Checked<Value> {
+    stop.check()?;
+    let prepared = parallel(vec![port; streams], |p| prepare(p, tls, stop))?;
+    stop.check()?;
+    let mut retries = 0;
+    let mut errors = Vec::new();
+    let mut opened = Vec::new();
+    for (out, attempts) in prepared {
+        retries += attempts;
+        match out {
+            Ok(s) => opened.push(s),
+            Err(e) => {
+                if !errors.contains(&e) {
+                    errors.push(e);
+                }
+            }
+        }
+    }
+    if opened.len() != streams {
+        return Ok(
+            json!({"mbps":null,"opened":opened.len(),"completed":0,"errors":errors,"retries":retries}),
+        );
+    }
+    // A single start and deadline for every stream. Neither the SOCKS/TLS
+    // startup nor a failed partial set of four streams counts as throughput.
+    let start = Instant::now();
+    let mut samples = Vec::new();
+    for result in parallel(opened, |d| sample(d, start + PERIOD))? {
+        match result {
+            Ok(s) => samples.push(s),
+            Err(e) => {
+                if !errors.contains(&e) {
+                    errors.push(e);
+                }
+            }
+        }
+    }
+    stop.check()?;
+    let mbps = if samples.len() == streams {
+        throughput(start, &samples)
+    } else {
+        None
+    };
+    Ok(
+        json!({"mbps":mbps,"opened":streams,"completed":samples.len(),"errors":errors,"retries":retries}),
+    )
+}
+
+struct Session {
+    report: Value,
+    cancel: Option<Arc<Stop>>,
+}
+fn session() -> MutexGuard<'static, Session> {
+    static RUN: OnceLock<Mutex<Session>> = OnceLock::new();
+    lock(RUN.get_or_init(|| {
+        Mutex::new(Session {
+            report: json!({"ok":true,"status":"idle","running":false,"routes":[]}),
+            cancel: None,
+        })
+    }))
+}
+fn initial(active: &Active, routes: &[Route], id: u64) -> Value {
+    let rows: Vec<_> = routes
+        .iter()
+        .map(|r| {
+            json!({"route":r.key,"results":[
+        {"streams":1,"passes":[]},{"streams":4,"passes":[]}]})
+        })
+        .collect();
+    json!({"ok":true,"status":"running","running":true,"run_id":id,"selected":active.channel,
+        "scenario":active.id,"routes":rows,"done":0,"total":4*rows.len()})
+}
+fn measure(active_at_start: &Active, routes: &[Route], stop: &Arc<Stop>) -> Checked<()> {
+    let tls = tls_config()?;
+    let mut done = 0;
+    for (index, r) in routes.iter().enumerate() {
+        for (group, streams) in [1, 4].into_iter().enumerate() {
+            for pass in 1..=2 {
+                stop.check()?;
+                if active()? != *active_at_start {
+                    return Err(CHANGED);
+                }
+                session().report["current"] = json!({"route":r.key,"streams":streams,"pass":pass});
+                let result = measure_pass(r.port, streams, &tls, stop)?;
+                if active()? != *active_at_start {
+                    return Err(CHANGED);
+                }
+                let mut s = session();
+                stop.check()?;
+                s.report["routes"][index]["results"][group]["passes"]
+                    .as_array_mut()
+                    .ok_or(WORKER)?
+                    .push(result);
+                done += 1;
+                s.report["done"] = done.into();
+            }
+        }
+    }
+    Ok(())
+}
+fn finish(s: &mut Session, result: Checked<()>) {
+    let canceled = s.cancel.take().is_some_and(|c| c.check().is_err());
+    let status = if canceled {
+        "canceled"
+    } else {
+        match result {
+            Ok(()) => "done",
+            Err(e) => {
+                s.report["error"] = e.into();
+                "error"
+            }
+        }
+    };
+    s.report["status"] = status.into();
+    s.report["running"] = false.into();
+    s.report["current"] = Value::Null;
+}
+fn cancel(s: &mut Session, args: &Value) -> Checked<Value> {
+    if let Some(stop) = &s.cancel {
+        if s.report["run_id"] != args["run_id"] {
+            return Err("Замер уже сменился. Обновите состояние");
+        }
+        stop.stop();
+        s.report["status"] = "stopping".into();
+    }
+    Ok(s.report.clone())
+}
+pub fn run(action: &str, args: &Value) -> Checked<Value> {
+    match action {
+        "status" => Ok(session().report.clone()),
+        "stop" => cancel(&mut session(), args),
+        "start" => {
+            static COUNTER: AtomicU64 = AtomicU64::new(1);
+            let mut s = session();
+            if s.cancel.is_some() {
+                return Err("Другой замер уже выполняется");
+            }
+            let current = active()?;
+            let requested = args
+                .get("route")
+                .map(|v| v.as_str().ok_or("Проверьте маршрут"))
+                .transpose()?
+                .unwrap_or("all");
+            let routes = plan(&current, requested)?;
+            let stop = Arc::new(Stop::default());
+            s.report = initial(&current, &routes, COUNTER.fetch_add(1, Ordering::Relaxed));
+            s.cancel = Some(stop.clone());
+            if thread::Builder::new()
+                .name("quick-speed".into())
+                .spawn(move || {
+                    let result = measure(&current, &routes, &stop);
+                    finish(&mut session(), result);
+                })
+                .is_err()
+            {
+                finish(&mut s, Err(WORKER));
+                return Err(WORKER);
+            }
+            Ok(s.report.clone())
+        }
+        _ => Err("Неизвестная операция измерения"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+    use std::net::TcpListener;
+    fn current() -> Active {
+        Active {
+            id: "p".into(),
+            generation: 2,
+            channel: "CHANNEL-a".into(),
+        }
+    }
+    #[test]
+    fn only_three_loopback_listeners_no_child_or_subscription_fanout() {
+        let mut cfg = json!({"proxy-groups":[{"name":"SELECTOR","proxies":["CHANNEL-a","CHANNEL-b","CHANNEL-c"]}],
+          "listeners":[{"name":"old","port":19899}]});
+        configure(&mut cfg).unwrap();
+        configure(&mut cfg).unwrap();
+        assert_eq!(cfg["listeners"].as_array().unwrap().len(), 4);
+        for i in 1..4 {
+            assert_eq!(cfg["listeners"][i]["listen"], "127.0.0.1");
+            assert_eq!(cfg["listeners"][i]["udp"], false);
+        }
+        assert!(cfg["listeners"][1]["proxy"].is_null());
+        assert_eq!(cfg["listeners"][2]["proxy"], "DIRECT");
+        assert_eq!(cfg["listeners"][3]["proxy"], "SELECTOR");
+        let routes = plan(&current(), "all").unwrap();
+        let data = initial(&current(), &routes, 11);
+        assert_eq!(data["total"], 12);
+        assert_eq!(data["selected"], "CHANNEL-a");
+        assert_eq!(plan(&current(), "selected").unwrap().len(), 1);
+        assert!(plan(&current(), "CHANNEL-b").is_err());
+        let mut direct = current();
+        direct.channel = "DIRECT".into();
+        assert_eq!(plan(&direct, "all").unwrap().len(), 2);
+        let mut conflict = json!({"proxy-groups":[{"name":"SELECTOR"}],"listeners":[{"name":"old","port":"19074"}]});
+        assert!(configure(&mut conflict).is_err());
+        assert_eq!(conflict["listeners"].as_array().unwrap().len(), 1);
+    }
+    #[test]
+    fn response_must_match_requested_range_and_preserve_prefetched_body() {
+        let reply=format!("HTTP/1.1 206 Partial Content\r\ncontent-range: bytes 0-{}/1000000000\r\nContent-Length: {LIMIT}\r\n\r\nbody",LIMIT-1);
+        let mut input = BufReader::new(Cursor::new(reply.as_bytes()));
+        validate_header(&mut input).unwrap();
+        let mut body = String::new();
+        input.read_to_string(&mut body).unwrap();
+        assert_eq!(body, "body");
+        for bad in [
+            reply.replace("206", "200"),
+            reply.replace("0-", "1-"),
+            reply.replace("Length: ", "Length: 1"),
+            reply.replace("Length: ", "Length: \r\nTransfer-Encoding: "),
+            reply.replace("body", "").trim().to_owned(),
+        ] {
+            assert!(validate_header(&mut Cursor::new(bad.as_bytes())).is_err());
+        }
+    }
+    #[test]
+    fn speed_uses_common_deadline_or_last_full_stream() {
+        let start = Instant::now();
+        let mut samples = vec![
+            Sample {
+                bytes: LIMIT,
+                last: start + Duration::from_secs(1),
+            },
+            Sample {
+                bytes: LIMIT,
+                last: start + Duration::from_secs(2),
+            },
+        ];
+        assert_eq!(throughput(start, &samples), Some(209.7));
+        samples[0].bytes = LIMIT / 2;
+        assert_eq!(throughput(start, &samples), Some(52.4));
+        assert_eq!(throughput(start, &[]), None);
+    }
+    #[test]
+    fn cancellation_closes_blocked_sockets_preserves_results_and_rejects_stale_click() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        let token = Arc::new(Stop::default());
+        let mut s = Session {
+            report: initial(&current(), &ROUTES, 5),
+            cancel: Some(token.clone()),
+        };
+        s.report["done"] = 1.into();
+        let mut guarded = token.register(socket).unwrap();
+        let worker = thread::spawn(move || socks(&mut guarded));
+        let mut greeting = [0u8; 3];
+        peer.read_exact(&mut greeting).unwrap();
+        assert_eq!(greeting, [5, 1, 0]);
+        assert!(cancel(&mut s, &json!({"run_id":4})).is_err());
+        assert!(token.check().is_ok());
+        let started = Instant::now();
+        cancel(&mut s, &json!({"run_id":5})).unwrap();
+        assert!(worker.join().unwrap().is_err());
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(lock(&token.sockets).is_empty());
+        finish(&mut s, Err(CANCELED));
+        assert_eq!(s.report["status"], "canceled");
+        assert_eq!(s.report["done"], 1);
+        assert_eq!(s.report["running"], false);
+    }
+    #[test]
+    fn socks_forwards_hostname_without_local_resolution() {
+        struct Mock {
+            reader: Cursor<Vec<u8>>,
+            sent: Vec<u8>,
+        }
+        impl Read for Mock {
+            fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+                self.reader.read(out)
+            }
+        }
+        impl Write for Mock {
+            fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+                self.sent.extend(data);
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        for (typ, address) in [
+            (1, vec![127, 0, 0, 1]),
+            (3, vec![2, b'a', b'b']),
+            (4, vec![0; 16]),
+        ] {
+            let mut answer = vec![5, 0, 5, 0, 0, typ];
+            answer.extend(address);
+            answer.extend([0, 80, 11]);
+            let mut io = Mock {
+                reader: Cursor::new(answer),
+                sent: vec![],
+            };
+            socks(&mut io).unwrap();
+            assert_eq!(&io.sent[..8], &[5, 1, 0, 5, 1, 0, 3, HOST.len() as u8]);
+            assert_eq!(&io.sent[8..8 + HOST.len()], HOST.as_bytes());
+            assert_eq!(&io.sent[8 + HOST.len()..], &[1, 187]);
+            let mut next = [0];
+            io.read_exact(&mut next).unwrap();
+            assert_eq!(next, [11]);
+        }
+    }
+}

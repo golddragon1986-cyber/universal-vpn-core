@@ -1,0 +1,131 @@
+/* Shared service and subscription condition editor. Scope by the available
+   width of each nested row, including when a dialog occupies a narrow column. */
+.condition-ui {
+  container: condition / inline-size;
+  min-width: 0;
+  gap: 9px;
+  overflow-wrap: anywhere;
+}
+.condition-ui .condition-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+  gap: 8px;
+  align-items: end;
+}
+.condition-fields.condition-qualified {
+  grid-template-columns: 176px minmax(0, 1fr) 94px 116px;
+}
+.condition-fields.condition-qualified:has(.condition-dns) {
+  grid-template-columns: 176px minmax(0, 1fr) 94px 116px auto;
+}
+.condition-fields.condition-qualified:has(+label .condition-list) {
+  grid-template-columns: minmax(0, 1.5fr) 106px minmax(100px, 1fr) auto;
+}
+.condition-ui :is(input, select) { padding-inline: 8px; text-overflow: ellipsis }
+.condition-ui .condition-dns {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-height);
+  gap: 5px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.condition-ui .condition-dns input { margin: 0; width: 16px; height: 16px }
+.condition-ui .condition-ports:invalid { border-color: var(--red) }
+.condition-ui .condition-header, .condition-ui .condition-actions, .condition-ui .condition-help {
+  gap: 7px;
+  justify-content: flex-start;
+}
+.condition-ui .condition-count {
+  margin-inline-start: 7px;
+  padding: 1px 6px;
+  color: var(--ink);
+  background: var(--raised);
+  border-radius: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.condition-ui .condition-header select { max-width: 100%; font-weight: 600 }
+.condition-ui button { font-size: 13px; padding: 5px 9px }
+.condition-ui .condition-child {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 7px;
+}
+.condition-ui .condition-remove { font-size: 20px; width: 32px; padding: 0; margin-top: 24px }
+.condition-ui .condition-remove:hover { color: var(--red) }
+.condition-ui .condition-branch {
+  border-inline-start: 2px solid #475b77;
+  padding-inline-start: 10px;
+}
+.condition-ui .condition-children { gap: 12px }
+.condition-ui .condition-child + .condition-child { padding-top: 10px; border-top: 1px solid var(--line) }
+.condition-ui .condition-branch.condition-group + .condition-remove { margin-top: 0 }
+@container condition (max-width: 620px) {
+  .condition-ui .condition-fields.condition-qualified,
+  .condition-ui .condition-fields.condition-qualified:has(.condition-dns),
+  .condition-ui .condition-fields.condition-qualified:has(+label .condition-list) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .condition-ui .condition-branch { padding-inline-start: 5px }
+}
+@container condition (max-width: 420px) {
+  .condition-ui .condition-fields { grid-template-columns: minmax(0, 1fr) }
+  .condition-ui .condition-fields.condition-qualified label:has(.condition-kind,.condition-value) { grid-column: 1 / -1 }
+  .condition-ui .condition-child { grid-template-columns: minmax(0, 1fr); gap: 4px }
+  .condition-ui .condition-remove,
+  .condition-ui .condition-branch.condition-group + .condition-remove {
+    margin: 0;
+    grid-row: 1;
+    justify-self: end;
+    min-height: 28px;
+  }
+}
+@container condition (max-width: 220px) {
+  .condition-ui .condition-fields.condition-qualified label { grid-column: 1 / -1 }
+  .condition-ui button { overflow-wrap: anywhere }
+}
+
+/* Keep each transport paired with its own destination ports. */
+.rule-port-rows { container: rule-ports / inline-size; min-width: 0 }
+.rule-port-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
+  align-items: end;
+  gap: 8px;
+}
+.rule-port-row .form-field { min-width: 0 }
+.rule-port-row button { width: 34px; padding: 0; font-size: 19px }
+.rule-port-row button:hover { color: var(--red) }
+.rule-port-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px }
+.rule-port-actions small { flex: 1 1 230px }
+@container rule-ports (max-width: 340px) {
+  .rule-port-row { grid-template-columns: minmax(0, 1fr) auto }
+  .rule-port-row label { grid-column: 1 }
+  .rule-port-row button { grid-column: 2; grid-row: 1 }
+}
+
+/* Keep the rule fields compact while letting the card grow with the conditions. */
+dialog.rule-dialog {
+  --dialog-padding: clamp(12px, 2vw, 18px);
+  overflow-wrap: anywhere;
+}
+.rule-dialog :is(.stack, .form-grid) { min-width: 0 }
+.rule-dialog > .stack, .rule-dialog > .stack > .stack,
+.rule-dialog > .stack > .stack > .stack { gap: 10px }
+.rule-dialog .rule-entry.stack { gap: 8px 12px }
+.rule-dialog .rule-simple.stack { gap: 8px }
+.rule-dialog .rule-simple textarea { min-height: 100px }
+.rule-dialog .rule-sources { padding: 8px 10px }
+.rule-dialog .rule-footer { flex-wrap: wrap }
+.rule-dialog .rule-footer button { max-width: 100%; white-space: normal }
+@media (min-width: 700px) {
+  .rule-dialog .rule-entry.stack {
+    display: grid;
+    align-items: end;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .rule-dialog .rule-entry > :not(.form-field) { grid-column: 1 / -1 }
+  .rule-dialog .rule-pair { gap: 12px }
+}

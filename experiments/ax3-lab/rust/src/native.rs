@@ -1,0 +1,1794 @@
+//! Standalone ax³ experiment. Only the catalog can address a snapshot.
+//! The durable selection and all policy edits share one atomic commit point.
+use crate::{apply, dashboard, merge, panel, pool};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::Path;
+use std::process::Command;
+use std::sync::{Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant};
+
+#[cfg(all(test, target_arch = "aarch64"))]
+#[path = "router/ax3_scenario.rs"]
+mod active_exports;
+#[cfg(all(test, target_arch = "aarch64"))]
+#[path = "vpn/ax3_channels.rs"]
+mod active_channels;
+
+#[path = "native_draft.rs"]
+mod draft;
+#[path = "native_immediate.rs"]
+mod immediate;
+pub(crate) use immediate::immediate_request;
+
+pub(crate) const PANEL_VERSION: &str = "0.75b";
+const ROOT: &str = "/etc/mihomo/native";
+const API: &str = "http://127.0.0.1:9090";
+pub(crate) const ACTIVE: &str = "/etc/mihomo/native/active.json";
+const RUN: &str = "/etc/mihomo/native/run.json";
+const CATALOG: &str = "/etc/mihomo/native/catalog.json";
+type Checked<T> = Result<T, &'static str>;
+pub static CHANGE: Mutex<()> = Mutex::new(());
+static VIEW: RwLock<Value> = RwLock::new(Value::Null);
+static START: OnceLock<Instant> = OnceLock::new();
+static PROBE: Mutex<()> = Mutex::new(());
+
+pub fn enabled() -> bool {
+    std::env::var("UVPNC_NATIVE").as_deref() == Ok("1")
+}
+
+pub(crate) fn read(path: &str) -> Checked<Value> {
+    let bytes = crate::snapshot(Path::new(path)).ok_or("Ошибка чтения конфигурации")?;
+    serde_json::from_slice(&bytes).map_err(|_| "Ошибка формата конфигурации")
+}
+
+pub(crate) fn save(path: &str, data: &Value) -> Checked<()> {
+    let tmp = format!("{path}.next");
+    let mut options = OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let bytes = serde_json::to_vec(data).map_err(|_| "Ошибка кодирования")?;
+    if bytes.len() as u64 > crate::MAX_CONFIG {
+        return Err("Размер конфигурации превышен");
+    }
+    let result = options
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .open(&tmp)
+        .and_then(|mut f| {
+            f.write_all(&bytes)?;
+            f.sync_all()?;
+            drop(f);
+            fs::rename(&tmp, path)
+        });
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+        return Err("Не удалось сохранить изменения");
+    }
+    #[cfg(unix)]
+    if let Some(dir) = Path::new(path).parent() {
+        let _ = fs::File::open(dir).and_then(|d| d.sync_all());
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Edit {
+    id: String,
+    expected: u64,
+    max_rtt_ms: f64,
+    tolerance: f64,
+    interval_seconds: u64,
+}
+
+impl Edit {
+    fn apply(&self, id: &str, p: &mut Value) -> Checked<()> {
+        if self.id != id {
+            return Err("Сценарий уже сменился");
+        }
+        let n = p["candidate_tags"].as_array().map_or(0, Vec::len) as u64;
+        if !(1..=n).contains(&self.expected)
+            || !(0.0..=10000.).contains(&self.max_rtt_ms)
+            || !(0.0..=1.).contains(&self.tolerance)
+            || !(10..=86400).contains(&self.interval_seconds)
+        {
+            return Err("Проверьте размер пула, задержку, долю ошибок и интервал");
+        }
+        p["expected"] = self.expected.into();
+        p["max_rtt_ms"] = self.max_rtt_ms.into();
+        p["tolerance"] = self.tolerance.into();
+        p["probe"]["interval_seconds"] = self.interval_seconds.into();
+        Ok(())
+    }
+}
+
+fn display_policy(p: &Value) -> Value {
+    json!({"expected":p["expected"],"max_rtt_ms":p["max_rtt_ms"],"tolerance":p["tolerance"],
+           "interval_seconds":p["probe"]["interval_seconds"]})
+}
+
+fn public_dns(dns: &Value) -> Value {
+    let mut servers = Vec::new();
+    for server in dns["nameserver"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        let s = server.split_once("://").map_or(server, |(_, v)| v);
+        let host = s
+            .split(['/', '#', '?'])
+            .next()
+            .unwrap_or("")
+            .rsplit('@')
+            .next()
+            .unwrap_or("");
+        if !host.is_empty()
+            && host
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b".:[]-".contains(&c))
+        {
+            servers.push(host);
+        }
+    }
+    json!({"mode":dns["enhanced-mode"],"upstreams":servers})
+}
+
+// Replace the old Python forwarding stub. Keep local authority separate from
+// general lookups. A snapshot needing another local DNS process cannot run.
+fn fix_dns(dns: &mut Value, zones: &Value) -> Checked<()> {
+    let upstreams = dns["default-nameserver"].clone();
+    if let Some(policy) = dns["nameserver-policy"].as_object_mut() {
+        for (domain, target) in policy {
+            if *target == json!(["tcp://127.0.0.1:1054"]) {
+                if zones
+                    .as_array()
+                    .is_some_and(|v| v.iter().any(|z| z == domain))
+                {
+                    *target = json!(["udp://172.31.41.1:53"]);
+                } else if upstreams.as_array().is_some_and(|v| !v.is_empty()) {
+                    *target = upstreams.clone();
+                }
+            }
+        }
+    }
+    if dns.to_string().contains("://127.0.0.1:") {
+        return Err("Требуется локальная служба DNS");
+    }
+    Ok(())
+}
+
+fn public_rule(text: &str) -> Option<Value> {
+    let (left, target, no_resolve) = crate::scenario::pieces(text).ok()?;
+    let (kind, payload) = left.split_once(',').unwrap_or((left, ""));
+    Some(json!({"type":kind,"payload":payload,"target":target,"no_resolve":no_resolve}))
+}
+
+fn scenario<'a>(catalog: &'a Value, id: &str) -> Checked<&'a Value> {
+    if id.len() != 16 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Неверный идентификатор");
+    }
+    catalog["scenarios"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|s| s["id"] == id)
+        .ok_or("Нет такого сценария")
+}
+
+fn next_revision(v: &Value) -> Value {
+    v["revision"].as_u64().unwrap_or(0).saturating_add(1).into()
+}
+fn targets(catalog: &Value, config: &Value) -> Value {
+    let mut list = json!([
+        {"value":"SELECTOR","label":"Через активный профиль"},
+        {"value":"DIRECT","label":"Напрямую (DIRECT)"},
+        {"value":"REJECT","label":"Заблокировать"}
+    ]);
+    for node in catalog["nodes"].as_array().into_iter().flatten() {
+        let Some(name) = node["name"].as_str().filter(|s| !s.starts_with("profile-") || node["enabled"] == true) else {
+            continue;
+        };
+        let key = format!("CHANNEL-{name}");
+        if !key.contains([',', '\n', '\r'])
+            && config["proxy-groups"]
+                .as_array()
+                .is_some_and(|g| g.iter().any(|r| r["name"] == key))
+        {
+            let label = format!(
+                "{} · {}",
+                node["subscription"].as_str().unwrap_or("VPN"),
+                node["label"].as_str().unwrap_or(name)
+            );
+            list.as_array_mut()
+                .unwrap()
+                .push(json!({"value":key,"label":label}));
+        }
+    }
+    list
+}
+
+fn customize(id: &str, old: &Value, catalog: &mut Value, config: &mut Value) -> Checked<()> {
+    let mut options = targets(catalog, config);
+    if let Some(extra) = catalog["extra_targets"].as_array() {
+        options
+            .as_array_mut()
+            .unwrap()
+            .extend(extra.iter().cloned());
+    }
+    let original = crate::scenario::body(config)?;
+    catalog["source_rules"] = original;
+    catalog["dns_scope"] = crate::network::dns_scope(config, &options);
+    let mut params = match old["overrides"].get(id).or_else(|| {
+        catalog["seed_settings"]
+            .as_object()
+            .map(|_| &catalog["seed_settings"])
+    }) {
+        Some(saved) => {
+            crate::legacy_scenario::apply(config, saved, &options)?;
+            saved.clone()
+        }
+        None => crate::settings::defaults(config)?,
+    };
+    if config["dns"]["ipv6"] == true {
+        crate::settings::enable_aaaa(config);
+        params["ipv6"] = true.into();
+    }
+    catalog.as_object_mut().unwrap().remove("seed_settings");
+    for (key, name) in params["geo_refs"].as_object().into_iter().flatten() {
+        if catalog["rule_labels"].get(key).is_some() && name.as_str().is_some_and(|s| !s.is_empty())
+        {
+            catalog["rule_labels"][key] = name.clone();
+        }
+    }
+    catalog["settings"] = params;
+    catalog["targets"] = options;
+    catalog["draft"] = if old["id"] == id {
+        old["view"]["draft"].clone()
+    } else {
+        Value::Null
+    };
+    catalog["revision"] = next_revision(&old["view"]);
+    Ok(())
+}
+
+struct Candidate {
+    config: Value,
+    state: Value,
+    view: Value,
+}
+// Routing presets do not prescribe an outbound. Select the corresponding
+// image before flattening so only one instance of the provider pool exists.
+fn transport_source(
+    catalog: &mut Value,
+    id: &str,
+    source: String,
+    channel: &Value,
+) -> Checked<String> {
+    let Some(name) = channel
+        .as_str()
+        .and_then(|v| v.strip_prefix("CHANNEL-"))
+        .filter(|v| v.starts_with("profile-"))
+    else {
+        return Ok(source);
+    };
+    let chosen = scenario(catalog, id)?;
+    if chosen["profile"] == name || chosen["kind"].as_str().unwrap_or("").is_empty() {
+        return Ok(source);
+    }
+    let rows = catalog["scenarios"]
+        .as_array_mut()
+        .ok_or("Нет списка сценариев")?;
+    let actual = rows
+        .iter()
+        .find(|r| r["profile"] == name && r["custom"] != true && r["builtin"] != true)
+        .and_then(|r| r["id"].as_str())
+        .ok_or("Канал подписки недоступен")?
+        .to_owned();
+    let row = rows
+        .iter_mut()
+        .find(|r| r["id"] == id)
+        .ok_or("Сценарий недоступен")?;
+    row["profile"] = name.into();
+    Ok(actual)
+}
+
+fn build(id: &str, old: &Value) -> Checked<Candidate> {
+    build_view(id, old, false)
+}
+
+pub(crate) fn apply_policy_edits(edits: &Value, id: &str, model: &mut Value) -> Checked<()> {
+    if let Some(edit) = edits.get(id) {
+        let edit: Edit =
+            serde_json::from_value(edit.clone()).map_err(|_| "Ошибка настроек отбора")?;
+        edit.apply(id, &mut model["policy"])?;
+    }
+    Ok(())
+}
+
+fn build_view(id: &str, old: &Value, preview_only: bool) -> Checked<Candidate> {
+    let mut catalog = read(CATALOG)?;
+    let modules = old
+        .get("modules")
+        .filter(|v| v.is_object())
+        .cloned()
+        .unwrap_or_else(blank);
+    catalog["active"] = id.into();
+    let vpn = modules.get("vpn").cloned().unwrap_or_else(blank);
+    crate::vpn::catalog(&vpn, &mut catalog)?;
+    // A migrated catalogue may predate the neutral profile from the setup wizard.
+    // Use the same clean template, without modifying snapshots on the volume.
+    let rows = catalog["scenarios"].as_array_mut().ok_or("Нет списка сценариев")?;
+    let neutral = !rows.iter().any(|r| r["id"] == crate::bootstrap::BASE);
+    if neutral && (id == crate::bootstrap::BASE || modules["library"]["entries"]
+        .as_object().into_iter().flatten().any(|(_, r)| r["source"] == crate::bootstrap::BASE)) {
+        rows.push(json!({"id":crate::bootstrap::BASE,"profile":"","name":"Без сценария","subscription":""}));
+    }
+    let source = crate::library::resolve(&modules["library"], id, &mut catalog)?;
+    let source = if crate::vpn::channels::enabled(&vpn, &modules["main_channel"]) {
+        source
+    } else {
+        transport_source(&mut catalog, id, source, &modules["main_channel"])?
+    };
+    let source = source.as_str();
+    let dynamic = crate::vpn::prepare(&vpn, &mut catalog, source)?;
+    let row = scenario(&catalog, source)?;
+    let mut image = match dynamic {
+        Some(value) => value,
+        None if neutral && source == crate::bootstrap::BASE => crate::bootstrap::baseline(),
+        None => read(&format!("{ROOT}/{source}.json"))?,
+    };
+    let profile = image["profile"].as_str().ok_or("Нет профиля")?.to_owned();
+    let plain = profile.is_empty() && source == crate::bootstrap::BASE;
+    let channel = if plain {
+        "DIRECT".to_owned()
+    } else {
+        format!("CHANNEL-{profile}")
+    };
+    let home = image["home"]
+        .as_str()
+        .ok_or("Нет каталога пула")?
+        .to_owned();
+    let pool_path = format!("{home}/pool.json");
+    if image["id"] != source
+        || image["profile"] != row["profile"]
+        || image["channel"] != channel
+        || (!plain
+            && (!home.starts_with(&format!("/etc/mihomo/profile-runtime/{source}/"))
+                || !home
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(|s| s.len() == 16 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+                || home.contains("..")
+                || image["config"]["managed_pool_file"] != pool_path))
+    {
+        return Err("Некорректный профиль");
+    }
+    let mut state = json!({"modules":modules,"id":id,"profile":profile,"channel":channel,"home":home,
+        "generation":old["generation"].as_u64().unwrap_or(0).saturating_add(1),
+        "model":image["model"].take(),"edits":old["edits"],"overrides":old["overrides"]});
+    apply_policy_edits(&old["edits"], id, &mut state["model"])?;
+    // Only publish editor fields. An inactive task must not be instantiated
+    // just to enumerate it, and shared profile names are scoped by ID.
+    let dynamic_models: std::collections::BTreeMap<_, _> = vpn["nodes"]
+        .as_array().into_iter().flatten()
+        .filter_map(|n| Some((n["dynamic"]["id"].as_str()?, &n["dynamic"]["model"])))
+        .collect();
+    let mut profiles_meta = json!({});
+    for item in catalog["scenarios"].as_array().into_iter().flatten() {
+        let Some(k) = item["id"].as_str() else {
+            continue;
+        };
+        if k.len() != 16 || !k.bytes().all(|c| c.is_ascii_hexdigit()) {
+            continue;
+        }
+        let meta = if k == id {
+            crate::automation::pool_meta(&state["model"])
+        } else if item["custom"] == true || item["builtin"] == true {
+            continue;
+        } else if let Some(model) = dynamic_models.get(k) {
+            crate::automation::pool_meta(model)
+        } else if let Ok(other) = read(&format!("{ROOT}/{k}.json")) {
+            crate::automation::pool_meta(&other["model"])
+        } else {
+            continue;
+        };
+        if meta.is_object() {
+            profiles_meta[k] = meta
+        }
+    }
+    catalog["profiles_meta"] = profiles_meta;
+    let auto = modules.get("automation").cloned().unwrap_or_else(blank);
+    let native_pool = crate::automation::configure_strategy(
+        &auto,
+        source,
+        &mut state["model"],
+        &mut image["config"],
+    )?;
+    if !native_pool {
+        crate::automation::configure_pool(&auto, id, &mut state["model"])?;
+    }
+    catalog["pool_meta"] = crate::automation::pool_meta(&state["model"]);
+    let mut config = if plain {
+        let mut cfg = image["main"].take();
+        let obj = cfg.as_object_mut().ok_or("Нет шаблона")?;
+        obj.remove("managed");
+        obj.remove("panel_runtime");
+        cfg
+    } else {
+        if !native_pool {
+            image["config"]["pool"] = read(&pool_path)?;
+        }
+        merge::merge(
+            image["main"].take(),
+            json!({ (profile.clone()):image["config"].take() }),
+        )
+        .map_err(|_| "Не удалось объединить профиль с ядром")?
+    };
+    fix_dns(&mut config["dns"], &image["local_zones"])?;
+    config["external-controller"] = "127.0.0.1:9090".into();
+    config["profile"]["store-selected"] = false.into();
+    // The test volume has one active subscription profile. Channels of
+    // regular nodes remain available for independent health checks.
+    let mut found = false;
+    for group in config["proxy-groups"].as_array_mut().ok_or("Нет групп")? {
+        if group["name"] == "SELECTOR" {
+            let options = group["proxies"].as_array_mut().ok_or("Нет маршрутов")?;
+            if !options.iter().any(|v| v == &channel) {
+                return Err("Нет канала");
+            }
+            options.retain(|v| v != &channel);
+            options.insert(0, channel.clone().into());
+            found = true;
+        }
+        if !plain && group["name"] == "LOADBALANCE" {
+            let options = group["proxies"].as_array_mut().ok_or("Нет пула")?;
+            options.retain(|v| {
+                !v.as_str()
+                    .is_some_and(|v| v.starts_with("CHANNEL-profile-"))
+            });
+            options.push(channel.clone().into());
+        }
+    }
+    if !found {
+        return Err("Нет основной группы");
+    }
+    catalog["active_profile"] = profile.clone().into();
+    crate::vpn::apply(&vpn, &mut config, &mut catalog)?;
+    crate::vpn::channels::configure(&vpn, &mut config, &mut state)?;
+    crate::automation::apply(&auto, &mut config, &mut catalog)?;
+    check_channel(&mut config, &mut state, &mut catalog)?;
+    crate::geo::apply(&modules["geo"], &mut config, &mut catalog)?;
+    if let Some(settings) = old["overrides"].get(id) {
+        crate::library::render(
+            &modules["library"],
+            id,
+            &mut config,
+            &mut catalog,
+            preview_only,
+            Some(settings),
+        )?;
+    } else if preview_only {
+        crate::library::inspect(&modules["library"], id, &mut config, &mut catalog)?;
+    } else {
+        crate::library::apply(&modules["library"], id, &mut config, &mut catalog)?;
+    }
+    catalog["rule_labels"] = crate::rule_catalog::labels(&config, &catalog);
+    customize(id, old, &mut catalog, &mut config)?;
+    catalog["scenario_geo"] =
+        crate::scenario_geo::sources(&config, &catalog, &vpn, &modules["geo"]);
+    catalog
+        .as_object_mut()
+        .ok_or("Нет каталога")?
+        .remove("rule_categories");
+    let imported = vpn["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|node| node["dynamic"]["id"] == source)
+        .and_then(|node| node["dynamic"]["rules"].as_array())
+        .map(Vec::len);
+    catalog["panel_rules"] = crate::rule_catalog::panel_rules(
+        scenario(&catalog, id)?,
+        &catalog["source_rules"],
+        imported,
+    );
+    crate::geo::route(&mut config, &mut catalog)?;
+    crate::network::apply(
+        &modules.get("network").cloned().unwrap_or_else(blank),
+        &mut config,
+        &mut catalog,
+    )?;
+    let capture = crate::scenario_capture::configure(&mut config, &catalog)?;
+    catalog["network"]["scenario_capture"] = capture.into();
+    crate::speed::configure(&mut config)?;
+    crate::corelog::configure(&mut config)?;
+    catalog["router_configured"] = crate::router::configured().into();
+    let rules: Vec<_> = config["rules"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(public_rule)
+        .collect();
+    catalog
+        .as_object_mut()
+        .ok_or("Нет каталога")?
+        .remove("default");
+    catalog["active"] = id.into();
+    catalog["rules"] = rules.into();
+    catalog["policy"] = if native_pool {
+        Value::Null
+    } else {
+        display_policy(&state["model"]["policy"])
+    };
+    catalog["dns"] = public_dns(&config["dns"]);
+
+    Ok(Candidate {
+        config,
+        state,
+        view: catalog,
+    })
+}
+
+// Rebuilding run.json at boot is not publication of a new transaction.
+// Otherwise the journal's "to" would look committed after an interrupted apply.
+fn boot_generation(old: &Value) -> u64 {
+    old["generation"].as_u64().unwrap_or(1)
+}
+
+/// Hot reload sends a payload to the core without writing its startup file.
+/// Refresh it under CHANGE before stopping any service, using applied data only.
+pub(crate) fn snapshot_run() -> Checked<()> {
+    let old = read(ACTIVE)?;
+    let id = old["id"].as_str().ok_or("Нет активного сценария")?;
+    let candidate = build(id, &old)?;
+    save(RUN, &candidate.config)
+}
+
+pub fn prepare() -> Checked<()> {
+    if !enabled() {
+        return Err("Native mode disabled");
+    }
+    crate::bootstrap::ensure()?;
+    let old = if Path::new(ACTIVE)
+        .try_exists()
+        .map_err(|_| "Не удалось прочитать состояние")?
+    {
+        read(ACTIVE)?
+    } else {
+        let catalog = read(CATALOG)?;
+        let mut initial = json!({"id":catalog["default"],"edits":{}});
+        if let Some(strategies) = catalog["profile_strategies"].as_object() {
+            initial["modules"]["automation"]["profile_strategies"] = json!(strategies);
+        }
+        initial
+    };
+    let id = old["id"].as_str().ok_or("Нет активного сценария")?;
+    let mut candidate = build(id, &old)?;
+    candidate.state["generation"] = boot_generation(&old).into();
+    // Rebuilding a view on boot cannot change which routes RouterOS owns.
+    candidate.state["published_scenario_routes"] = old["published_scenario_routes"].clone();
+    candidate.state["published_scenario_capture"] = old["published_scenario_capture"].clone();
+    crate::vpn::channels::seed(&candidate.state)?;
+    save(RUN, &candidate.config)?;
+    candidate.state["view"] = candidate.view;
+    if old["staged"].is_object() || !old["view"]["draft"].is_null() {
+        candidate.state["staged"] = old["staged"].clone();
+        candidate.state["staged_overrides"] = old["staged_overrides"].clone();
+        candidate.state["preview"] = old["preview"].clone();
+        candidate.state["restore"] = old["restore"].clone();
+        candidate.state["planned"] = old["planned"].clone();
+        candidate.state["auto_geo"] = old["auto_geo"].clone();
+        // Keep the draft and refresh its derived view on startup.
+        // An unavailable dependency must not prevent the applied profile from booting.
+        if candidate.state["preview"].is_object() {
+            let _ = prepare_preview(&mut candidate.state, id);
+        }
+    }
+    save(ACTIVE, &candidate.state)
+}
+
+fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .proxy(None)
+        .max_redirects(0)
+        .timeout_global(Some(Duration::from_secs(8)))
+        .build()
+        .into()
+}
+fn core_request_error(path:&str, error:ureq::Error) -> &'static str {
+    let endpoint=path.split('?').next().unwrap_or("");
+    if endpoint.ends_with("/delay") || endpoint.ends_with("/healthcheck") {
+        match error {
+            ureq::Error::StatusCode(503) => return "Сервер не ответил",
+            ureq::Error::StatusCode(504) => return "Истекло время проверки сервера",
+            ureq::Error::StatusCode(404) => return "Сервер не найден в работающем ядре",
+            _ => {}
+        }
+    }
+    "Нет ответа от ядра"
+}
+
+pub(crate) fn query(path: &str) -> Checked<Value> {
+    let mut res = agent()
+        .get(format!("{API}{path}"))
+        .call()
+        .map_err(|err| core_request_error(path,err))?;
+    if res.status().as_u16() != 200 {
+        return Err("Ошибка ядра");
+    }
+    serde_json::from_reader(
+        res.body_mut()
+            .with_config()
+            .limit(if matches!(path, "/connections" | "/connections/uvpnc-meter") {
+                4 * 1024 * 1024
+            } else {
+                256 * 1024
+            })
+            .reader(),
+    )
+    .map_err(|_| "Нет ответа от ядра")
+}
+
+fn ip(args: &[&str]) -> Checked<String> {
+    let out = Command::new("/sbin/ip")
+        .arg("-4")
+        .args(args)
+        .output()
+        .map_err(|_| "Нет iproute2")?;
+    if !out.status.success() {
+        return Err("Не удалось настроить маршрут контейнера");
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn route() -> Checked<()> {
+    let mut eth = vec![];
+    let mut tun = vec![];
+    for entry in fs::read_dir("/sys/class/net")
+        .map_err(|_| "Нет интерфейсов")?
+        .flatten()
+    {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if entry.path().join("tun_flags").exists() {
+            tun.push(name)
+        } else if fs::read_to_string(entry.path().join("type")).is_ok_and(|s| s.trim() == "1") {
+            eth.push(name)
+        }
+    }
+    let ([ingress], [tunnel]) = (eth.as_slice(), tun.as_slice()) else {
+        return Err("Проверьте Ethernet и TUN");
+    };
+    ip(&["route", "replace", "table", "206", "default", "dev", tunnel])?;
+    let rules = ip(&["rule", "show"])?;
+    if let Some(line) = rules.lines().find(|line| line.starts_with("8099:")) {
+        if !line.contains(&format!("iif {ingress} lookup 206")) {
+            return Err("Конфликт правила 8099");
+        }
+    } else {
+        ip(&[
+            "rule", "add", "pref", "8099", "iif", ingress, "lookup", "206",
+        ])?;
+    }
+    Ok(())
+}
+
+fn verify(state: &Value) -> Checked<()> {
+    let name = state["channel"].as_str().ok_or("Нет маршрута")?;
+    let selected = query("/proxies/SELECTOR")?;
+    if selected["now"] != name {
+        let res = agent()
+            .put(format!("{API}/proxies/SELECTOR"))
+            .header("Content-Type", "application/json")
+            .send(json!({"name":name}).to_string())
+            .map_err(|_| "Не выбран канал")?;
+        if res.status().as_u16() != 204 || query("/proxies/SELECTOR")?["now"] != name {
+            return Err("Не выбран канал");
+        }
+    }
+    if let Some(profile) = name.strip_prefix("CHANNEL-").filter(|p| p.starts_with("profile-")) {
+        if query(&format!("/proxies/{}", pool::encode(name)))?["now"] != profile {
+            return Err("Профиль не подключён");
+        }
+    }
+    for info in state["channel_pools"].as_object().into_iter().flatten().map(|(_, v)| v) {
+        let profile = info["profile"].as_str().ok_or("Нет профиля")?;
+        let channel = format!("CHANNEL-{profile}");
+        if channel != name && query(&format!("/proxies/{}", pool::encode(&channel)))?["now"] != profile {
+            return Err("Дополнительный канал не подключён");
+        }
+    }
+    route()
+}
+fn reload(c: &Candidate) -> Checked<()> {
+    apply::reload(&c.config).map_err(|_| "Ядро отклонило изменения")?;
+    verify(&c.state)?;
+    crate::network::activate(
+        &c.state["modules"]
+            .get("network")
+            .cloned()
+            .unwrap_or_else(blank),
+        &c.config,
+        // A rollback keeps its rebuilt view on the candidate. A committed
+        // candidate has already moved that view into its persisted state.
+        c.view
+            .get("settings")
+            .unwrap_or(&c.state["view"]["settings"]),
+    )
+}
+
+fn persist(state: &Value) -> Checked<()> {
+    save(ACTIVE, state)?;
+    *VIEW.write().unwrap_or_else(|e| e.into_inner()) = presented(state);
+    Ok(())
+}
+fn publish(state: &Value) -> Checked<()> {
+    persist(state)?;
+    pool::trigger();
+    Ok(())
+}
+
+fn commit(mut next: Candidate, old: &Value) -> Checked<()> {
+    next.state["view"] = next.view.take();
+    // Reconstruct from the actual previous pool, not the boot snapshot.
+    let prev = old["id"].as_str().ok_or("Нет активного сценария")?;
+    let previous = build(prev, old)?;
+    crate::vpn::channels::seed(&next.state)?;
+    let staging = crate::vpn::stage(&next.state)?;
+    if let Err(e) = reload(&next)
+        .and_then(|_| crate::router::commit(old, &mut next.state, &next.config, publish))
+    {
+        if reload(&previous).is_err() {
+            return Err("Не удалось восстановить маршрут. Перезапустите контейнер");
+        }
+        return Err(e);
+    }
+    staging.commit();
+    Ok(())
+}
+
+// Fetch missing dependencies before entering the commit section. An edit or
+// scheduled handover during the fetch invalidates the entire prepared choice.
+fn activate(source: Option<&str>, id: &str, route: &str) -> Checked<Value> {
+    let old = read(ACTIVE)?;
+    if source.is_some_and(|src| old["id"] != src) {
+        return Err("Исходный сценарий уже изменён");
+    }
+    if source.is_some() || old["id"] != id {
+        ensure_clean(&old)?;
+        let mut input = old.clone();
+        let row = scenario(&old["view"], id)?;
+        crate::geo::ensure_scenario(&mut input["modules"], &old["overrides"], row, &old["view"])?;
+        if route.is_empty() {
+            if let Some(m) = input["modules"].as_object_mut() {
+                m.remove("main_channel");
+            }
+        } else {
+            input["modules"]["main_channel"] = route.into();
+        }
+        let _guard = CHANGE.try_lock().map_err(|_| "Уже выполняется операция")?;
+        let current = read(ACTIVE)?;
+        if current["generation"] != old["generation"] || current["id"] != old["id"]
+            || current["view"]["revision"] != old["view"]["revision"] {
+            return Err("Конфигурация изменилась во время загрузки. Повторите выбор");
+        }
+        ensure_clean(&current)?;
+        commit(build(id, &input)?, &current)?;
+    }
+    Ok(json!({"ok":true,"active":id,"message":"Сценарий применён"}))
+}
+
+pub(crate) fn transition(source: &str, id: &str, route: &str) -> Checked<Value> {
+    activate(Some(source), id, route)
+}
+
+pub(crate) fn switch(id: &str) -> Checked<Value> {
+    activate(None, id, "")
+}
+fn current_revision(old: &Value, request: &Value) -> Checked<String> {
+    let id = old["id"].as_str().ok_or("Нет активного сценария")?;
+    if request["id"] != id
+        || request["revision"].as_u64().is_none()
+        || request["revision"] != old["view"]["revision"]
+    {
+        return Err("Настройки изменились в другой вкладке. Откройте редактор заново");
+    }
+    Ok(id.into())
+}
+
+fn blank() -> Value {
+    json!({})
+}
+pub(crate) fn applied_module(name: &str) -> Checked<Value> {
+    Ok(read(ACTIVE)?["modules"]
+        .get(name)
+        .cloned()
+        .unwrap_or_else(blank))
+}
+
+fn presented(state: &Value) -> Value {
+    let mut v = if state["preview"].is_object() {
+        state["preview"].clone()
+    } else {
+        state["view"].clone()
+    };
+    // A cached view or draft may predate the running panel binary.
+    v["version"] = PANEL_VERSION.into();
+    v["revision"] = state["view"]["revision"].clone();
+    v["pending"] = (state["staged"].is_object() || !state["view"]["draft"].is_null()).into();
+    v["planned"] = state["restore"]
+        .get("id")
+        .unwrap_or(&state["planned"])
+        .clone();
+    v["draft"] = state["view"]["draft"].clone();
+    v["channel"] = state["channel"].clone();
+    v["active"] = state["id"].clone();
+    v["applied_policy"] = state["view"]["policy"].clone();
+    v["published_scenario_capture"] = (state["published_scenario_capture"] == true).into();
+    if v["pending"] == true {
+        v["changes"] = draft::summary(state);
+        v["applied_clients"] = state["view"]["network"]["clients"].clone();
+        let routes = &state["view"]["network"]["routes"];
+        if v["network"]["routes"] != *routes {
+            v["applied_routes"] = routes.clone();
+        }
+    }
+    // Only the applied channels exist in the running core, including during draft edits.
+    v["health_nodes"] = Value::Array(
+        state["view"]["nodes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|node| node["enabled"] == true)
+            .map(|n| json!({"name":n["name"],"label":n["label"],"subscription":n["subscription"],"channel":n["channel"]}))
+            .collect(),
+    );
+    v
+}
+
+fn ensure_clean(state: &Value) -> Checked<()> {
+    if state["staged"].is_object() || !state["view"]["draft"].is_null() {
+        Err("Сначала примените или отмените общий черновик")
+    } else {
+        Ok(())
+    }
+}
+
+fn as_candidate(old: &Value) -> Value {
+    let mut candidate = old.clone();
+    if old["restore"].is_object() {
+        for k in ["edits", "overrides"] {
+            candidate[k] = old["restore"][k].clone();
+        }
+    }
+    if old["staged"].is_object() {
+        candidate["modules"] = old["staged"].clone()
+    }
+    for (k, v) in old["staged_overrides"].as_object().into_iter().flatten() {
+        candidate["overrides"][k] = v.clone();
+    }
+    candidate["staged_overrides"] = Value::Null;
+    if !old["view"]["draft"].is_null() {
+        if let Some(id) = old["id"].as_str() {
+            candidate["overrides"][plan_id(old, id)] = old["view"]["draft"].clone();
+        }
+    }
+    candidate["staged"] = Value::Null;
+    candidate["preview"] = Value::Null;
+    candidate["view"]["draft"] = Value::Null;
+    candidate
+}
+fn plan_id<'a>(old: &'a Value, id: &'a str) -> &'a str {
+    old["restore"]["id"]
+        .as_str()
+        .or_else(|| old["planned"].as_str())
+        .unwrap_or(id)
+}
+fn prepare_preview(old: &mut Value, id: &str) -> Checked<()> {
+    draft::compact(old, id);
+    if ensure_clean(old).is_ok() {
+        return Ok(());
+    }
+    let input = as_candidate(old);
+    let c = build(plan_id(old, id), &input)?;
+    old["preview"] = c.view;
+    Ok(())
+}
+
+fn clear_draft(state: &mut Value) {
+    state["view"]["draft"] = Value::Null;
+    for key in ["staged", "staged_overrides", "restore", "planned", "auto_geo", "preview"] {
+        state[key] = Value::Null;
+    }
+}
+
+fn modify(path: &str, request: Value) -> Checked<Value> {
+    let _guard = CHANGE.try_lock().map_err(|_| "Уже выполняется операция")?;
+    let mut old = read(ACTIVE)?;
+    let id = current_revision(&old, &request)?;
+    let message = match path {
+        "/api/native/draft" => {
+            let key = plan_id(&old, &id);
+            if immediate::subscription(&old["view"], key) {
+                return immediate::settings(&old, key, &request["settings"]);
+            }
+            if !request["settings"].is_object() {
+                return Err("Проверьте параметры сценария");
+            }
+            old["view"]["draft"] = request["settings"].clone();
+            prepare_preview(&mut old, &id)?;
+            if ensure_clean(&old).is_ok() {
+                "Нет неприменённых изменений"
+            } else if old["view"]["draft"].is_null() {
+                "Настройки сценария совпадают с применёнными. Остальные правки сохранены"
+            } else {
+                "Настройки сохранены в общем черновике"
+            }
+        }
+        "/api/native/discard" => {
+            clear_draft(&mut old);
+            "Черновик отменён"
+        }
+        "/api/native/apply" => {
+            if ensure_clean(&old).is_ok() {
+                return Err("Нет сохранённого черновика");
+            }
+            let next = build(plan_id(&old, &id), &as_candidate(&old))?;
+            commit(next, &old)?;
+            return Ok(json!({"ok":true,"message":"Изменения применены"}));
+        }
+        _ => return Err("Неизвестная операция"),
+    };
+    old["view"]["revision"] = next_revision(&old["view"]);
+    persist(&old)?;
+    Ok(json!({"ok":true,"message":message}))
+}
+
+pub(crate) fn channel(name: &str) -> Checked<Value> {
+    subscriptions(&[], name)
+}
+// Scheduled VPN work must not apply another tab's changes or a stale probe.
+pub(crate) fn publish_subscription(before: &Value, db: Value) -> Checked<()> {
+    let _guard = CHANGE
+        .try_lock()
+        .map_err(|_| "Занято применением настроек")?;
+    let old = read(ACTIVE)?;
+    ensure_clean(&old)?;
+    let id = current_revision(
+        &old,
+        &json!({"id":before["id"], "revision":before["view"]["revision"]}),
+    )?;
+    if old["generation"] != before["generation"] {
+        return Err("Конфигурация изменилась во время проверки подписки");
+    }
+    let mut next = old.clone();
+    next["modules"]["vpn"] = db;
+    commit(build(&id, &next)?, &old)
+}
+pub(crate) fn switch_subscription(src: &str, dst: &str, route: &str) -> Checked<Value> {
+    use crate::automation::handover::{decision, Decision};
+    let _guard = CHANGE
+        .try_lock()
+        .map_err(|_| "Занято применением настроек")?;
+    let old = read(ACTIVE)?;
+    let mut view = old["view"].clone();
+    crate::vpn::usage(&mut view);
+    let proxies = query("/proxies")?;
+    let saved = old["channel"].as_str().ok_or("Нет маршрута")?;
+    match decision(&view, &proxies["proxies"], saved, src, dst, route)? {
+        Decision::Stay => return Ok(json!({"success":false})),
+        Decision::Already => return Ok(json!({"success":true})),
+        Decision::Switch => {}
+    }
+    ensure_clean(&old)?;
+    let mut input = old.clone();
+    input["modules"]["main_channel"] = route.into();
+    let id = old["id"].as_str().ok_or("Нет активного сценария")?;
+    commit(build(id, &input)?, &old)?;
+    Ok(json!({"success":true}))
+}
+
+pub(crate) fn subscriptions(changes: &[(String, bool)], route: &str) -> Checked<Value> {
+    let _guard = CHANGE
+        .try_lock()
+        .map_err(|_| "Занято применением настроек")?;
+    let old = read(ACTIVE)?;
+    ensure_clean(&old)?;
+    let mut input = old.clone();
+    let id = old["id"].as_str().ok_or("Нет активного сценария")?;
+    if !changes.is_empty() {
+        let mut db = old["modules"].get("vpn").cloned().unwrap_or_else(blank);
+        for (sub, enabled) in changes {
+            crate::vpn::edit(
+                &mut db,
+                "set_enabled",
+                &json!({"subscription":sub,"enabled":enabled}),
+                &old["view"],
+            )?;
+        }
+        input["modules"]["vpn"] = db;
+    }
+    if !route.is_empty() {
+        input["modules"]["main_channel"] = route.into()
+    }
+    commit(build(id, &input)?, &old)?;
+    Ok(json!({"ok":true}))
+}
+
+// Preview an inactive scenario against the same staged set of modules.
+// This compiles a candidate without installing it or changing the running pool.
+fn scenario_candidate(base: &Value, key: &str, settings: Option<&Value>) -> Checked<Candidate> {
+    let mut trial = as_candidate(base);
+    if let Some(value) = settings {
+        if !value.is_object() {
+            return Err("Проверьте параметры сценария");
+        }
+        trial["overrides"][key] = value.clone();
+    }
+    if key != plan_id(base, base["id"].as_str().unwrap_or_default()) {
+        if let Some(o) = trial["modules"].as_object_mut() {
+            o.remove("main_channel");
+        }
+    }
+    // An inactive template can be edited before its GeoDAT downloads. Only the
+    // scenario selected for activation must be runnable (prepare_preview/build).
+    build_view(key, &trial, true)
+}
+
+fn inspect_scenario(base: &Value, key: &str, settings: Option<&Value>) -> Checked<Value> {
+    let mut preview = scenario_candidate(base, key, settings)?.view;
+    Ok(
+        json!({"source_rules":preview["source_rules"].take(),"settings":preview["settings"].take(),"targets":preview["targets"].take(),
+        "rules":preview["rules"].take(),"dns":preview["dns"].take(),"dns_scope":preview["dns_scope"].take(),
+        "scenario_geo":preview["scenario_geo"].take(),"panel_rules":preview["panel_rules"].take(),"rule_labels":preview["rule_labels"].take(),"providers":preview["network"]["providers"].take()}),
+    )
+}
+
+// An explicit disconnect is one transaction. Keep unrelated enabled
+// transports, including a scenario's old transport if the main route differs.
+fn detach_channel(db: &mut Value, planned: &mut Value, view: &Value, action: &str, args: &Value) -> Checked<()> {
+    if args["enabled"] != false || !matches!(action, "profile_channel" | "set_enabled") {
+        return Ok(());
+    }
+    let primary = view["preferred"].as_str().and_then(|v| v.strip_prefix("CHANNEL-"))
+        .is_some_and(|name| {
+            if action == "profile_channel" {
+                args["name"] == name
+            } else if args["subscription"].is_string() {
+                view["nodes"].as_array().into_iter().flatten().any(|n|
+                    n["profile"] != true && n["name"] == name && n["subscription_id"] == args["subscription"])
+            } else {
+                args["names"].as_array().is_some_and(|names| names.iter().any(|n| n == name))
+            }
+        });
+    let current = action == "profile_channel" && args["name"].is_string()
+        && args["name"] == view["active_profile"];
+    if !primary && !current {
+        return Ok(());
+    }
+    if args["detach"] != true {
+        return Err("Подтвердите отключение основного канала");
+    }
+    if !view["draft"].is_null() {
+        return Err("Сначала примените настройки текущего сценария");
+    }
+    if primary && !current {
+        if let Some(old) = view["active_profile"].as_str().filter(|v| !v.is_empty()) {
+            crate::vpn::channels::set_independent(&mut db["vpn"], old, true)?;
+        }
+    }
+    *planned = crate::bootstrap::BASE.into();
+    db["main_channel"] = if primary { "DIRECT".into() } else { view["preferred"].clone() };
+    Ok(())
+}
+
+fn operation(edit: bool, req: Value, log: &mut Option<crate::system::Ticket>) -> Checked<Value> {
+    let base = read(ACTIVE)?;
+    let id = current_revision(&base, &req)?;
+    let module = req["module"].as_str().ok_or("Нет раздела")?;
+    let action = req["action"].as_str().ok_or("Нет действия")?;
+    let args = &req["args"];
+    if edit && module == "vpn" {
+        return immediate::vpn(&base, &req, action);
+    }
+    if edit && module == "scenario" && action == "settings" {
+        if let Some(key) = args["key"].as_str().filter(|key| immediate::subscription(&base["view"], key)) {
+            let _guard = CHANGE.lock().map_err(|_| "Занят контроллер")?;
+            let old = read(ACTIVE)?;
+            current_revision(&old, &req)?;
+            return immediate::settings(&old, key, &args["settings"]);
+        }
+    }
+    // Delay probes must use the endpoints in the running core. Avoid cloning
+    // the staged configuration or rereading ACTIVE for each row in a batch.
+    if !edit && module == "vpn" && action != "delete_preview" {
+        let data = if action == "probe" || !base["staged"].is_object() {
+            &base["modules"]["vpn"]
+        } else {
+            &base["staged"]["vpn"]
+        };
+        return crate::vpn::run(data, action, args, &presented(&base));
+    }
+    let (mut db, mut settings) = {
+        let mut candidate = as_candidate(&base);
+        (candidate["modules"].take(), candidate["overrides"].take())
+    };
+    if !db.is_object() {
+        db = blank()
+    }
+    let mut view = presented(&base);
+    if let Some(plan) = view["planned"].as_str() {
+        view["active"] = plan.to_owned().into()
+    }
+    let mut part = db.get(module).cloned().unwrap_or_else(blank);
+    if !edit {
+        return match module {
+            "scenario" if action == "lookup" => {
+                let key = args["key"].as_str().ok_or("Нет сценария")?;
+                let candidate = scenario_candidate(&base, key, None)?;
+                crate::rule_lookup::lookup(&candidate.config, args)
+            }
+            "scenario" if action == "legacy" => {
+                let key = args["key"].as_str().ok_or("Нет сценария")?;
+                let preview = inspect_scenario(&base, key, None)?;
+                let out = crate::legacy_scenario::convert(args, &preview, scenario(&view, key)?)?;
+                if let Some(settings) = out.get("settings") {
+                    inspect_scenario(&base, key, Some(settings))?;
+                }
+                Ok(out)
+            }
+            "scenario" if action == "inspect" => {
+                inspect_scenario(&base, args["key"].as_str().ok_or("Нет сценария")?, None)
+            }
+            "vpn" if action == "delete_preview" => {
+                crate::vpn::transfer::prepare(&mut db, &mut settings, &base, &view, args, false)
+            }
+            "network" => crate::network::run(&part, action, args, &view),
+            "automation" => crate::automation::run(&part, action, args, &view),
+            "geo" => crate::geo::run(&part, action, args, &view),
+            "speed" => crate::speed::run(action, args),
+            "corelog" => crate::corelog::run(action, args),
+            "upgrade" => crate::upgrade::run(action, args, log),
+            "components" => crate::components::run(action, args, log),
+            "system" => crate::system::run(action, args, &base),
+            "router" if action == "inspect" => crate::router::inspect(),
+            "router" if action == "leases" => crate::router::leases(),
+            _ => Err("Неизвестная операция"),
+        };
+    }
+    if base["restore"].is_object() {
+        return Err("Сначала примените восстановление или отмените его");
+    }
+    let mut restore = Value::Null;
+    let mut planned = base["planned"].clone();
+    let mut auto_geo = base["auto_geo"].clone();
+    let mut overrides = base["staged_overrides"].clone();
+    // Never hold the generation lock while fetching subscriptions or geodata.
+    // Validate the revision again after a slow operation.
+    match module {
+        "network" => crate::network::edit(&mut part, action, args, &view)?,
+        "automation" => crate::automation::edit(&mut part, action, args, &view)?,
+        "geo" => crate::geo::edit(&mut part, action, args, &view)?,
+        "library" => {
+            crate::library::edit(&mut part, action, args, &view, &as_candidate(&base))?;
+            if action == "delete" {
+                if let (Some(k), Some(map)) = (args["key"].as_str(), overrides.as_object_mut()) {
+                    map.remove(k);
+                }
+            }
+        }
+        "scenario" if action == "settings" => {
+            let key = args["key"].as_str().ok_or("Выберите сценарий")?;
+            scenario(&view, key)?;
+            if key == plan_id(&base, &id) {
+                return Err("Используйте редактор выбранного сценария");
+            }
+            inspect_scenario(&base, key, Some(&args["settings"]))?;
+            overrides[key] = args["settings"].clone();
+        }
+        "scenario" if action == "select" => {
+            let key = args["key"].as_str().ok_or("Выберите сценарий")?;
+            let row = scenario(&view, key)?;
+            if !base["view"]["draft"].is_null() {
+                return Err("Сначала примените настройки текущего сценария");
+            }
+            let from = if base["staged"].is_object() { &base["staged"] } else { &base["modules"] };
+            crate::geo::ensure_scenario(&mut db, &settings, row, &view)?;
+            draft::record_sources(&mut auto_geo, &from["geo"], &db["geo"]);
+            planned = key.into();
+            if let Some(channel) = args.get("channel") {
+                let name = channel
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .ok_or("Укажите канал")?;
+                // prepare_preview validates the combined choice against SELECTOR before persisting.
+                db["main_channel"] = name.into();
+            } else if args["keep_channel"] == true
+                && row["kind"]
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty())
+            {
+                db["main_channel"] = view["preferred"].clone();
+            } else if let Some(obj) = db.as_object_mut() {
+                obj.remove("main_channel");
+            }
+        }
+        "channel" if action == "select" => {
+            let value = args["name"].as_str().ok_or("Укажите канал")?;
+            if let Some(name) = value
+                .strip_prefix("CHANNEL-")
+                .filter(|n| n.starts_with("profile-") && !crate::vpn::channels::enabled(&db["vpn"], &args["name"]))
+            {
+                let item = scenario(&view, view["active"].as_str().ok_or("Нет сценария")?)?;
+                if item["profile"] != name && item["kind"].as_str().unwrap_or("").is_empty() {
+                    let source = view["scenarios"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .find(|r| {
+                            r["profile"] == name && r["custom"] != true && r["builtin"] != true
+                        })
+                        .ok_or("Нет сценария для выбранного соединения")?;
+                    if !base["view"]["draft"].is_null() {
+                        return Err("Сначала примените настройки текущего сценария");
+                    }
+                    planned = source["id"].clone();
+                }
+            }
+            db["main_channel"] = value.into();
+        }
+        "system" if action == "restore" => {
+            ensure_clean(&base)?;
+            restore = crate::system::restore(args, &base)?;
+            db = restore["modules"].take();
+        }
+        _ => return Err("Неизвестная операция"),
+    }
+    if !matches!(module, "system" | "channel" | "scenario") {
+        db[module] = part;
+    }
+    let _guard = CHANGE.lock().map_err(|_| "Занят контроллер")?;
+    let mut old = read(ACTIVE)?;
+    current_revision(&old, &req)?;
+    old["restore"] = restore;
+    old["planned"] = planned;
+    old["auto_geo"] = auto_geo;
+    old["staged_overrides"] = overrides;
+    old["staged"] = db;
+    prepare_preview(&mut old, &id)?;
+    old["view"]["revision"] = next_revision(&old["view"]);
+    persist(&old)?;
+    let pending = ensure_clean(&old).is_err();
+    Ok(
+        json!({"ok":true,"pending":pending,"message":if pending{"Изменения сохранены в общем черновике"}else{"Нет неприменённых изменений"}}),
+    )
+}
+
+fn check_channel(config: &mut Value, state: &mut Value, catalog: &mut Value) -> Checked<()> {
+    let dest = state["modules"]["main_channel"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .or_else(|| state["channel"].as_str())
+        .ok_or("Нет канала")?
+        .to_owned();
+    let active = state["profile"].as_str().ok_or("Нет профиля")?;
+    let pools: std::collections::BTreeSet<_> = state["channel_pools"]
+        .as_object().into_iter().flatten().filter_map(|(_, info)| info["profile"].as_str()).collect();
+    let available = |channel: &str| {
+        channel.strip_prefix("CHANNEL-").is_none_or(|key|
+            !key.starts_with("profile-") || key == active || pools.contains(key))
+    };
+    if !available(&dest) {
+        return Err("Для другого профиля выберите соответствующий сценарий");
+    }
+    let groups = config["proxy-groups"].as_array_mut().ok_or("Нет групп")?;
+    let selector = groups
+        .iter_mut()
+        .find(|g| g["name"] == "SELECTOR")
+        .ok_or("Нет SELECTOR")?;
+    let rows = selector["proxies"].as_array_mut().ok_or("Нет маршрутов")?;
+    if !rows.iter().any(|v| v == &dest) {
+        return Err("Основной маршрут недоступен. Выберите другой канал");
+    }
+    rows.retain(|v| v != &dest);
+    rows.insert(0, dest.clone().into());
+    catalog["channels"] = Value::Array(
+        rows.iter()
+            .filter(|v| v.as_str().is_some_and(available))
+            .cloned()
+            .collect(),
+    );
+    catalog["preferred"] = dest.clone().into();
+    state["channel"] = dest.into();
+    Ok(())
+}
+fn edit_policy(data: Value) -> Checked<Value> {
+    let edit: Edit =
+        serde_json::from_value(data.clone()).map_err(|_| "Проверьте параметры отбора")?;
+    let _guard = CHANGE.try_lock().map_err(|_| "Идёт смена профиля")?;
+    let mut state = read(ACTIVE)?;
+    let id = state["id"].as_str().ok_or("Нет профиля")?.to_owned();
+    ensure_clean(&state)?;
+    crate::router::recover(&state)?;
+    edit.apply(&id, &mut state["model"]["policy"])?;
+    state["edits"][&id] = data;
+    state["view"]["policy"] = display_policy(&state["model"]["policy"]);
+    state["view"]["revision"] = next_revision(&state["view"]);
+    state["generation"] = state["generation"]
+        .as_u64()
+        .unwrap_or(0)
+        .saturating_add(1)
+        .into();
+    publish(&state)?;
+    Ok(json!({"ok":true,"message":"Настройки сохранены. Запущена проверка пула"}))
+}
+
+fn probe_path(v: &Value, name: &str) -> Checked<String> {
+    if name == "DIRECT" {
+        return Ok("/proxies/DIRECT/delay".into());
+    }
+    if let Some(active) = v["health_nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|n| n["name"] == name)
+    {
+        let channel = active["channel"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("CHANNEL-{name}"));
+        return Ok(format!("/proxies/{}/delay", pool::encode(&channel)));
+    }
+    let node = v["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|n| n["name"] == name)
+        .ok_or("Нет соединения")?;
+    if node["profile"] == true
+        || v["scenarios"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|item| item["profile"] == name)
+    {
+        return Err("Сначала выберите сценарий");
+    }
+    Ok(format!(
+        "/providers/proxies/USER-MANAGED/{}/healthcheck",
+        pool::encode(name)
+    ))
+}
+
+pub(crate) fn probe(name: &str) -> Checked<Value> {
+    let path = probe_path(&VIEW.read().unwrap_or_else(|e| e.into_inner()), name)?;
+    probe_delay(&path)
+}
+
+pub(crate) fn probe_delay(path: &str) -> Checked<Value> {
+    let _guard = PROBE.try_lock().map_err(|_| "Уже идёт проверка")?;
+    let answer = query(&format!(
+        "{path}?url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204&timeout=5000&expected=204"
+    ))?;
+    let ms = answer["delay"]
+        .as_u64()
+        .filter(|v| *v > 0)
+        .ok_or("Сервер не ответил")?;
+    Ok(json!({"ok":true,"delay_ms":ms}))
+}
+
+pub(crate) fn active_profile() -> String {
+    let v = VIEW.read().unwrap_or_else(|e| e.into_inner());
+    v["scenarios"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|r| r["id"] == v["active"])
+        .and_then(|r| r["profile"].as_str())
+        .unwrap_or_default()
+        .to_owned()
+}
+// Stream only changing public fields. Editors fetch their full configuration
+// on initial load and when its revision changes.
+pub(crate) fn telemetry(accounting: bool) -> Value {
+    let mut data = {
+        let v = VIEW.read().unwrap_or_else(|e| e.into_inner());
+        let mut data = json!({"revision":v["revision"],"active":v["active"],"pending":v["pending"]});
+        if accounting {
+            data["subs"] = v["subs"].clone();
+        }
+        data
+    };
+    data["uptime"] = START.get_or_init(Instant::now).elapsed().as_secs().into();
+    data["queue"] = crate::system::summary();
+    data["pool"] = current_pool(&data["active"]);
+    data["runtime"] = crate::automation::reports();
+    if accounting {
+        data["traffic"] = crate::meter::snapshot();
+        crate::vpn::usage(&mut data);
+        data["clients"] = crate::vpn::clients();
+    }
+    data
+}
+
+fn current_pool(active: &Value) -> Value {
+    let task = pool::status();
+    if task["id"] == *active {
+        task
+    } else {
+        json!({"state":"queued","servers":[],"selected":[]})
+    }
+}
+
+pub(crate) fn status() -> Value {
+    let mut v = VIEW.read().unwrap_or_else(|e| e.into_inner()).clone();
+    v["uptime"] = START.get_or_init(Instant::now).elapsed().as_secs().into();
+    v["queue"] = crate::system::summary();
+    v["traffic"] = crate::meter::snapshot();
+    crate::vpn::usage(&mut v);
+    if v["vpn"].is_object() {
+        v["vpn"]["clients"] = crate::vpn::clients();
+    }
+    if v["automation"].is_object() {
+        v["automation"]["runtime"] = crate::automation::reports();
+    }
+    v["pool"] = current_pool(&v["active"]);
+    v
+}
+
+pub fn dispatch(path: &str, post: bool, body: &[u8]) -> (&'static str, Value) {
+    const BAD: &str = "400 Bad Request";
+    let args = if post {
+        match serde_json::from_slice::<Value>(body) {
+            Ok(v) if v.is_object() => v,
+            _ => return (BAD, json!({"ok":false,"message":"Нужен JSON-объект"})),
+        }
+    } else {
+        Value::Null
+    };
+    if post && crate::upgrade::pending() && !(path=="/api/native/run" && args["module"]=="upgrade" && args["action"]=="status") {
+        return ("503 Service Unavailable",json!({"ok":false,"message":"Идёт обновление компонентов"}));
+    }
+    if post && path == "/api/native/run" && args["module"] == "queue" {
+        return match crate::queue::run(args["action"].as_str().unwrap_or(""), &args["args"]) {
+            Ok(v) => ("200 OK", v),
+            Err(e) => (BAD, json!({"ok":false,"message":e,"error":e})),
+        };
+    }
+    // Older clients POST edits directly and expect a synchronous receipt.
+    // Send them through the same single consumer as the browser and scheduler.
+    if post && !crate::queue::in_worker() && immediate_request(path, &args) {
+        return match crate::queue::synchronous(path, &args) {
+            Ok(v) if v["ok"] != false => ("200 OK", v),
+            Ok(v) => (BAD, v),
+            Err(e) => (BAD, json!({"ok":false,"message":e,"error":e})),
+        };
+    }
+    let mut log = crate::system::track(post, path, &args);
+    let result = match (post, path) {
+        (false, "/api/dashboard") => {
+            let mut view = dashboard::snapshot();
+            if view.is_object() {
+                view["channels"] = crate::meter::history();
+            }
+            Ok(view)
+        }
+        (false, "/api/native/status") => Ok(status()),
+        (true, "/api/native/edit") => operation(true, args, &mut log),
+        (true, "/api/native/run") => operation(false, args, &mut log),
+        (false, "/api/native/events") => Ok(crate::system::events()),
+        (true, "/api/native/switch") => switch(args["id"].as_str().unwrap_or("")),
+        (true, "/api/native/probe") => {
+            // The compact toolbar and the full VPN editor must test the same
+            // profile, including when its channel has not been enabled.
+            let name = args["name"].as_str().unwrap_or("");
+            if name.starts_with("profile-") || args["member"].is_string() {
+                read(ACTIVE).and_then(|base| {
+                    crate::vpn::run(&base["modules"]["vpn"], "probe", &args, &presented(&base))
+                })
+            } else {
+                probe(name)
+            }
+        }
+        (true, "/api/native/draft" | "/api/native/apply" | "/api/native/discard") => {
+            modify(path, args)
+        }
+        (true, "/api/native/policy") => edit_policy(args),
+        (true, "/api/native/pool") => Ok(json!({"ok":true,"queued":pool::manual()})),
+        _ => {
+            if let Some(ticket) = log {
+                crate::system::finish(ticket, Some("Нет такого метода"));
+            }
+            return (
+                "404 Not Found",
+                json!({"ok":false,"message":"Нет такого метода"}),
+            );
+        }
+    };
+    if let Some(ticket) = log {
+        crate::system::finish(ticket, result.as_ref().err().copied());
+    }
+    match result {
+        Ok(v) => ("200 OK", v),
+        Err(e) => (BAD, json!({"ok":false,"message":e,"error":e})),
+    }
+}
+
+// Full boots recompile in native-prepare. A panel-only upgrade can instead
+// inherit an old view and a live core without protocol recognition.
+fn migrate_live_view(state: &mut Value) -> Checked<()> {
+    if state["view"]["network"]["scenario_capture"].is_boolean() {
+        return Ok(());
+    }
+    let id = state["id"].as_str().ok_or("Нет активного сценария")?;
+    let id = id.to_owned();
+    let candidate = build(&id, state)?;
+    reload(&candidate)?;
+    save(RUN, &candidate.config)?;
+    state["view"] = candidate.view;
+    if state["preview"].is_object() {
+        let _ = prepare_preview(state, &id);
+    }
+    save(ACTIVE, state)
+}
+
+// REST can lag behind TUN after RouterOS boots. Leave the local panel
+// reachable, and always retry against the latest committed generation.
+fn reconcile_ingress(state: &Value) {
+    if !crate::router::configured() || (state["view"]["network"]["scenario_capture"] != true
+        && state["published_scenario_capture"] != true) {
+        return;
+    }
+    std::thread::spawn(|| {
+        for delay in [0, 3, 10, 30, 60] {
+            std::thread::sleep(Duration::from_secs(delay));
+            let Ok(_guard) = CHANGE.lock() else { return };
+            let result = read(ACTIVE).and_then(|current| crate::router::restore_capture(&current, persist));
+            let mut view = VIEW.write().unwrap_or_else(|e| e.into_inner());
+            match result {
+                Ok(()) => {
+                    if let Some(fields) = view.as_object_mut() {
+                        fields.remove("capture_error");
+                    }
+                    break;
+                }
+                Err(message) => view["capture_error"] = message.into(),
+            }
+        }
+    });
+}
+
+pub fn serve() -> Checked<()> {
+    if !enabled() {
+        return Err("Native mode disabled");
+    }
+    let start = START.get_or_init(Instant::now);
+    let mut state = read(ACTIVE)?;
+    crate::router::recover(&state)?;
+    crate::vpn::stage(&state)?.commit();
+    crate::vpn::start();
+    loop {
+        match verify(&state) {
+            Ok(()) => break,
+            Err(e) if start.elapsed() > Duration::from_secs(45) => return Err(e),
+            Err(_) => std::thread::sleep(Duration::from_millis(250)),
+        }
+    }
+    migrate_live_view(&mut state)?;
+    crate::network::activate(
+        &state["modules"]
+            .get("network")
+            .cloned()
+            .unwrap_or_else(blank),
+        &read(RUN)?,
+        &state["view"]["settings"],
+    )?;
+    *VIEW.write().map_err(|_| "Ошибка панели")? = presented(&state);
+    reconcile_ingress(&state);
+    drop(state);
+    crate::meter::start();
+    dashboard::start();
+    pool::start();
+    crate::automation::start();
+    crate::system::start();
+    crate::corelog::start();
+    panel::serve().map_err(|_| "Ошибка запуска панели")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn failed_delay_is_not_a_core_outage() {
+        use ureq::Error::StatusCode;
+        assert_eq!(core_request_error("/proxies/a/delay?timeout=5000", StatusCode(503)), "Сервер не ответил");
+        assert_eq!(core_request_error("/providers/proxies/g/a/healthcheck?url=test", StatusCode(504)), "Истекло время проверки сервера");
+        assert_eq!(core_request_error("/connections", StatusCode(503)), "Нет ответа от ядра");
+    }
+    #[test]
+    fn header_uses_live_routes_while_draft_changes_the_profile() {
+        let state = json!({
+            "view":{"nodes":[{"name":"old","enabled":true,"channel":"CHANNEL-live"},{"name":"off","enabled":false}]},
+            "preview":{"version":"stale","nodes":[{"name":"new","profile":true,"enabled":true},{"name":"x","enabled":false}]},
+            "staged":{}
+        });
+        let view = presented(&state);
+        assert_eq!(view["version"], PANEL_VERSION);
+        assert_eq!(view["health_nodes"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            probe_path(&view, "old").unwrap(),
+            "/proxies/CHANNEL-live/delay"
+        );
+        assert_eq!(
+            probe_path(&view, "DIRECT").unwrap(),
+            "/proxies/DIRECT/delay"
+        );
+        assert_eq!(
+            probe_path(&view, "x").unwrap(),
+            "/providers/proxies/USER-MANAGED/x/healthcheck"
+        );
+        assert!(probe_path(&view, "new").is_err());
+        assert!(probe_path(&view, "not-a-node").is_err());
+    }
+
+    #[test]
+    fn private_dns_never_reaches_status() {
+        let mut dns = json!({"nameserver":["https://user:token@resolver.test/private?key=secret#PROFILE-POOL"],
+         "default-nameserver":["8.8.8.8"],"nameserver-policy":{"router.lan":["tcp://127.0.0.1:1054"],"rule-set:X":["tcp://127.0.0.1:1054"]}});
+        fix_dns(&mut dns, &json!(["router.lan"])).unwrap();
+        assert_eq!(
+            dns["nameserver-policy"]["router.lan"],
+            json!(["udp://172.31.41.1:53"])
+        );
+        assert_eq!(dns["nameserver-policy"]["rule-set:X"], json!(["8.8.8.8"]));
+        assert_eq!(public_dns(&dns)["upstreams"], json!(["resolver.test"]));
+        dns["nameserver"] = json!(["udp://127.0.0.1:11400"]);
+        assert!(fix_dns(&mut dns, &json!([])).is_err());
+    }
+    #[test]
+    fn scoped_policy_preserves_source_fields() {
+        let mut p = json!({"candidate_tags":["a","b"],"probe":{"url":"secret"}});
+        let mut e = Edit {
+            id: "A".into(),
+            expected: 2,
+            max_rtt_ms: 10.,
+            tolerance: 0.5,
+            interval_seconds: 10,
+        };
+        assert!(e.apply("B", &mut p).is_err());
+        e.expected = 3;
+        assert!(e.apply("A", &mut p).is_err());
+        e.expected = 1;
+        e.apply("A", &mut p).unwrap();
+        assert_eq!(p["probe"]["url"], "secret");
+        assert!(!display_policy(&p).to_string().contains("secret"));
+        assert_eq!(display_policy(&p)["expected"], 1);
+    }
+    #[test]
+    fn catalog_and_api_are_closed() {
+        assert!(scenario(
+            &json!({"scenarios":[{"id":"../../etc/passwd"}]}),
+            "../../etc/passwd"
+        )
+        .is_err());
+        assert_eq!(
+            dispatch("/api/native/switch", false, b"").0,
+            "404 Not Found"
+        );
+        assert_eq!(
+            dispatch("/api/native/switch", true, b"[]").0,
+            "400 Bad Request"
+        );
+        assert_eq!(
+            dispatch("/api/native/unknown", true, b"{}").0,
+            "404 Not Found"
+        );
+    }
+    #[test]
+    fn rule_targets_are_not_flags() {
+        assert_eq!(
+            public_rule("IP-CIDR,10.0.0.0/8,DIRECT,no-resolve").unwrap()["target"],
+            "DIRECT"
+        );
+        assert_eq!(
+            public_rule("IP-CIDR,10.0.0.0/8,DIRECT,no-resolve").unwrap()["no_resolve"],
+            true
+        );
+        assert_eq!(public_rule("MATCH,TRANSIT").unwrap()["target"], "TRANSIT");
+    }
+
+    #[test]
+    fn routing_presets_follow_the_chosen_transport() {
+        let id = "1111111111111111";
+        let target = "2222222222222222";
+        let mut v = json!({"scenarios":[{"id":id,"kind":"all","builtin":true,"profile":"profile-a"},{"id":target,"profile":"profile-b"}]});
+        assert_eq!(
+            transport_source(
+                &mut v,
+                id,
+                "3333333333333333".into(),
+                &json!("CHANNEL-profile-b")
+            )
+            .unwrap(),
+            target
+        );
+        assert_eq!(v["scenarios"][0]["profile"], "profile-b");
+        assert!(transport_source(&mut v, id, "".into(), &json!("CHANNEL-profile-lost")).is_err());
+    }
+    #[test]
+    fn inactive_edits_stay_in_draft_until_commit() {
+        let old = json!({"id":"one","overrides":{"one":1,"two":2},"staged_overrides":{"two":3},"view":{"draft":{"mode":"fake-ip"}}});
+        let next = as_candidate(&old);
+        assert_eq!(next["overrides"]["one"]["mode"], "fake-ip");
+        assert_eq!(next["overrides"]["two"], 3);
+        assert_eq!(old["overrides"]["two"], 2);
+        assert!(next["staged_overrides"].is_null());
+    }
+
+    #[test]
+    fn stale_editor_cannot_replace_draft() {
+        let old = json!({"id":"a","view":{"revision":3}});
+        assert_eq!(
+            current_revision(&old, &json!({"id":"a","revision":3})).unwrap(),
+            "a"
+        );
+        for bad in [
+            json!({"id":"a","revision":2}),
+            json!({"id":"b","revision":3}),
+            json!({"id":"a"}),
+        ] {
+            assert!(current_revision(&old, &bad).is_err());
+        }
+        assert_eq!(next_revision(&old["view"]), 4);
+    }
+    #[test]
+    fn restart_preserves_pending_router_transaction_generation() {
+        let old = json!({"generation":216,"staged":{"network":{}}});
+        assert_eq!(boot_generation(&old), 216);
+        assert_eq!(boot_generation(&json!({"generation":217})), 217);
+        assert_eq!(boot_generation(&json!({})), 1);
+    }
+    #[test]
+    fn independent_transport_is_a_main_client_and_network_target() {
+        let channel = "CHANNEL-profile-test";
+        let mut view = json!({"active":"p", "nodes":[{"name":"profile-test","enabled":true,
+            "subscription":"sub","independent":true,"label":"Group"}]});
+        let mut cfg = json!({"dns":{"nameserver":["1.1.1.1"]},"rules":["MATCH,DIRECT"],
+             "proxy-groups":[{"name":"SELECTOR","proxies":["DIRECT",channel]},{"name":channel}]});
+        let mut state = json!({"id":"p","profile":"profile-main","modules":{"main_channel":channel},
+            "channel_pools":{"example":{"profile":"profile-test"}}});
+        check_channel(&mut cfg,&mut state,&mut view).unwrap();
+        assert_eq!(view["channels"][0],channel);
+        assert_eq!(view["active"],"p");
+        assert_eq!(state["profile"],"profile-main");
+        view["targets"] = targets(&view,&cfg);
+        let routes = json!({"routes":[{"name":"test","id":"r","network":"192.0.2.0/24","target":channel,
+            "metric":100,"enabled":true}],"clients":[{"name":"test","id":"c","address":"10.0.0.35","route":channel,"enabled":true}]});
+        crate::network::apply(&routes,&mut cfg,&mut view).unwrap();
+        let rules = cfg["rules"].as_array().unwrap();
+        assert!(rules.iter().any(|r| r.as_str().unwrap().contains(&format!("192.0.2.0/24,{channel}"))));
+        assert!(rules.iter().any(|r| r.as_str().unwrap().contains(&format!("10.0.0.35/32,{channel}"))));
+        state["channel_pools"] = Value::Null;
+        view["nodes"][0]["enabled"] = false.into();
+        view["targets"] = targets(&view,&cfg);
+        assert!(check_channel(&mut cfg,&mut state,&mut view).is_err());
+        assert!(crate::network::apply(&routes,&mut cfg,&mut view).is_err());
+    }
+
+    #[test]
+    fn only_known_channels_can_be_selected() {
+        let v = json!({"nodes":[{"name":"a"},{"name":"b"},{"name":"profile-c"}]});
+        let c = json!({"proxy-groups":[{"name":"CHANNEL-a"},{"name":"CHANNEL-profile-c"}]});
+        assert_eq!(targets(&v, &c).as_array().unwrap().len(), 4);
+        assert_eq!(targets(&v, &c)[3]["value"], "CHANNEL-a");
+    }
+}

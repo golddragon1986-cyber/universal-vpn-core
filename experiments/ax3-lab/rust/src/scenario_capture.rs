@@ -1,0 +1,340 @@
+//! Decide whether the default LAN policy needs a path to the scenario engine.
+//! This is separate from individual clients and explicit RouterOS prefixes.
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+
+fn rows(v: &Value) -> &[Value] {
+    v.as_array().map(Vec::as_slice).unwrap_or_default()
+}
+
+fn requires_ingress(cfg: &Value, view: &Value) -> bool {
+    let selected = rows(&view["scenarios"])
+        .iter()
+        .find(|row| row["id"] == view["active"])
+        .unwrap_or(&Value::Null);
+    let kind = selected["kind"].as_str().unwrap_or_default();
+    // Built-ins can borrow a subscription's transport without selecting
+    // its scenario. In particular the blocked preset has selective FakeIP.
+    let provider = kind.is_empty()
+        && view["active_profile"]
+            .as_str()
+            .or_else(|| selected["profile"].as_str())
+            .is_some_and(|p| !p.is_empty());
+    let preferred = view["preferred"].as_str().unwrap_or("DIRECT");
+    if provider || matches!(kind, "all" | "outside-ru" | "whitelist") || preferred == "TRANSIT" {
+        return true;
+    }
+
+    let net = &view["network"];
+    let rules = rows(&cfg["rules"]);
+    let offset = net["route_start"]
+        .as_u64()
+        .map(|n| n as usize)
+        .unwrap_or_else(|| crate::settings::protected_prefix(rules));
+    let owners = rows(&net["route_owners"]);
+    let fake = cfg["dns"]["enhanced-mode"] == "fake-ip";
+    // A selective FakeIP resolver can still return real addresses for
+    // individual domain sets. Use the first applicable DNS action.
+    let mut answers = BTreeMap::new();
+    let mut default_fake = fake;
+    if fake && cfg["dns"]["fake-ip-filter-mode"] == "rule" {
+        for filter in rows(&cfg["dns"]["fake-ip-filter"])
+            .iter()
+            .filter_map(Value::as_str)
+        {
+            if let Some((expr, mode)) = filter.rsplit_once(',') {
+                if expr == "MATCH" {
+                    default_fake = mode == "fake-ip";
+                    break;
+                }
+                answers.entry(expr).or_insert(mode == "fake-ip");
+            }
+        }
+    }
+    // Inspect the effective rules, after disabled and shadowed rows were
+    // removed. Source rules with owner zero already have per-client ingress.
+    for (i, rule) in rules.iter().skip(offset).enumerate() {
+        let Ok((expr, target, _)) = crate::scenario::pieces(rule.as_str().unwrap_or_default())
+        else {
+            continue;
+        };
+        let owner = owners.get(i).and_then(Value::as_i64);
+        if owner == Some(0) || target == "PASS" {
+            continue;
+        }
+        let destination = if target == "SELECTOR" {
+            preferred
+        } else {
+            target
+        };
+        if expr == "MATCH" {
+            return destination != "DIRECT";
+        }
+        if destination == "DIRECT" {
+            continue;
+        }
+        if let Some(prefix) = expr.strip_prefix("IP-CIDR,") {
+            let exported = match owner {
+                Some(index) if index < 0 => net["routes"][(-index - 1) as usize]["export"] == true,
+                Some(index) => net["rules"][(index - 1) as usize]["export"] == true,
+                None => rows(&net["scenario_exports"])
+                    .iter()
+                    .any(|net| net == prefix),
+            };
+            if exported {
+                continue;
+            }
+        }
+        if fake {
+            // Plain domain rules use the existing 198.18/16 route. The stock
+            // blocked preset also has a separately routed Telegram IP set.
+            let set = expr.strip_prefix("RULE-SET,");
+            if kind == "blocked" && owner.is_none() && set == Some("telegram-ip") {
+                continue;
+            }
+            if (expr.starts_with("DOMAIN")
+                || expr.starts_with("GEOSITE,")
+                || set.is_some_and(|name| cfg["rule-providers"][name]["behavior"] == "domain"))
+                && answers.get(expr).copied().unwrap_or(default_fake)
+            {
+                continue;
+            }
+        }
+        return true;
+    }
+    false
+}
+
+// Extend default ports only for positive domain + port conjunctions.
+fn domain_ports(cfg: &Value) -> (BTreeSet<String>, BTreeSet<String>) {
+    let (mut tcp, mut udp) = (BTreeSet::new(), BTreeSet::new());
+    for rule in rows(&cfg["rules"])
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|s| s.starts_with("AND,") && s.contains("DST-PORT,"))
+    {
+        let Ok(tree) =
+            crate::scenario::pieces(rule).and_then(|(expr, _, _)| crate::scenario::parse(expr))
+        else {
+            continue;
+        };
+        let parts = rows(&tree["children"]);
+        if !parts.iter().any(|leaf| {
+            matches!(
+                leaf["kind"].as_str(),
+                Some("DOMAIN" | "DOMAIN-SUFFIX" | "DOMAIN-KEYWORD" | "DOMAIN-REGEX" | "GEOSITE")
+            ) || (leaf["kind"] == "RULE-SET"
+                && leaf["value"]
+                    .as_str()
+                    .is_some_and(|name| cfg["rule-providers"][name]["behavior"] == "domain"))
+        }) {
+            continue;
+        }
+        let network = parts
+            .iter()
+            .find(|p| p["kind"] == "NETWORK")
+            .and_then(|p| p["value"].as_str());
+        for port in parts
+            .iter()
+            .filter(|p| p["kind"] == "DST-PORT")
+            .filter_map(|p| p["value"].as_str())
+            .flat_map(|v| v.split('/'))
+        {
+            if network != Some("udp") {
+                tcp.insert(port.to_owned());
+            }
+            if network != Some("tcp") {
+                udp.insert(port.to_owned());
+            }
+        }
+    }
+    (tcp, udp)
+}
+
+const INVALID: &str = "Проверьте параметры распознавания протоколов Mihomo";
+
+pub(crate) fn configure(cfg: &mut Value, view: &Value) -> Result<bool, &'static str> {
+    let capture = requires_ingress(cfg, view);
+    if !capture
+        && !rows(&view["network"]["clients"])
+            .iter()
+            .any(|c| c["enabled"] == true && c["route"] == "TRANSIT")
+    {
+        return Ok(false);
+    }
+    // A real destination IP alone cannot identify the HTTPS domain. Preserve
+    // BitTorrent, skip lists and protocol-specific destination overrides.
+    let (tcp, udp) = domain_ports(cfg);
+    let sniffer = &mut cfg["sniffer"];
+    if sniffer.is_null() {
+        *sniffer = json!({});
+    }
+    let obj = sniffer.as_object_mut().ok_or(INVALID)?;
+    obj.insert("enable".into(), true.into());
+    obj.insert("force-dns-mapping".into(), true.into());
+    obj.insert("parse-pure-ip".into(), true.into());
+    obj.entry("override-destination").or_insert(false.into());
+    let protocols = obj
+        .entry("sniff")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or(INVALID)?;
+    for (protocol, defaults, extra) in [
+        ("HTTP", ["80", "8080-8880"], &tcp),
+        ("TLS", ["443", "8443"], &tcp),
+        ("QUIC", ["443", "8443"], &udp),
+    ] {
+        let key = protocols
+            .keys()
+            .find(|k| k.eq_ignore_ascii_case(protocol))
+            .cloned()
+            .unwrap_or_else(|| protocol.to_owned());
+        let ports = protocols
+            .entry(key)
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .ok_or(INVALID)?
+            .entry("ports")
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .ok_or(INVALID)?;
+        let mut present: BTreeSet<String> = ports
+            .iter()
+            .map(|p| {
+                p.as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| p.to_string())
+            })
+            .collect();
+        for port in defaults.into_iter().chain(extra.iter().map(String::as_str)) {
+            if present.insert(port.to_owned()) {
+                ports.push(port.into());
+            }
+        }
+    }
+    Ok(capture)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn view(kind: &str, profile: &str) -> Value {
+        json!({"active":"chosen","preferred":"LOADBALANCE","active_profile":profile,
+            "scenarios":[{"id":"other","kind":"all"},{"id":"chosen","kind":kind,"profile":profile}]})
+    }
+
+    #[test]
+    fn provider_captures_even_with_transit_fallback_and_no_client_overrides() {
+        let mut cfg = json!({"dns":{"enhanced-mode":"redir-host"},
+            "rules":["RULE-SET,domains,CHANNEL-profile-a","MATCH,TRANSIT"],
+            "sniffer":{"skip-domain":["office.test"],"bittorrent":true,
+                "sniff":{"TLS":{"ports":["10443","443"],"override-destination":true}}}});
+        let provider = view("", "profile-a");
+        assert!(configure(&mut cfg, &provider).unwrap());
+        let sniff = &cfg["sniffer"];
+        assert_eq!(sniff["enable"], true);
+        assert_eq!(sniff["force-dns-mapping"], true);
+        assert_eq!(sniff["parse-pure-ip"], true);
+        assert_eq!(sniff["override-destination"], false);
+        assert_eq!(sniff["bittorrent"], true);
+        assert_eq!(sniff["skip-domain"], json!(["office.test"]));
+        assert_eq!(
+            sniff["sniff"]["TLS"]["ports"],
+            json!(["10443", "443", "8443"])
+        );
+        assert_eq!(sniff["sniff"]["TLS"]["override-destination"], true);
+        assert_eq!(sniff["sniff"]["QUIC"]["ports"], json!(["443", "8443"]));
+        let before = cfg.clone();
+        configure(&mut cfg, &provider).unwrap();
+        assert_eq!(cfg, before);
+        assert!(requires_ingress(
+            &json!({"rules":["MATCH,DIRECT"]}),
+            &provider
+        ));
+    }
+
+    #[test]
+    fn neutral_direct_and_scoped_clients_do_not_force_the_lan() {
+        let mut v = view("", "");
+        v["preferred"] = "DIRECT".into();
+        let mut cfg = crate::bootstrap::baseline()["main"].clone();
+        assert!(!configure(&mut cfg, &v).unwrap());
+        assert!(cfg["sniffer"].is_null());
+        v["preferred"] = "TRANSIT".into();
+        assert!(requires_ingress(&cfg, &v));
+        v["preferred"] = "DIRECT".into();
+        v["network"] = json!({"route_owners":[0,-1],"route_start":0,"routes":[{"export":true}],
+            "clients":[{"enabled":true,"route":"TRANSIT"}]});
+        cfg["rules"] = json!([
+            "SRC-IP-CIDR,10.0.0.2/32,TRANSIT",
+            "IP-CIDR,203.0.113.0/24,REJECT,no-resolve",
+            "MATCH,SELECTOR"
+        ]);
+        assert!(!configure(&mut cfg, &v).unwrap());
+        assert_eq!(cfg["sniffer"]["enable"], true);
+        v["network"]["routes"][0]["export"] = false.into();
+        assert!(requires_ingress(&cfg, &v));
+    }
+
+    #[test]
+    fn blocked_fake_ip_can_borrow_a_profile_without_capturing_the_lan() {
+        let mut cfg = json!({"dns":{"enhanced-mode":"fake-ip"},
+            "rules":["RULE-SET,blocked-from-ru,SELECTOR","RULE-SET,telegram-ip,SELECTOR","MATCH,DIRECT"],
+            "rule-providers":{"blocked-from-ru":{"behavior":"domain"},"telegram-ip":{"behavior":"ipcidr"}}});
+        let v = view("blocked", "profile-a");
+        assert!(!configure(&mut cfg, &v).unwrap());
+        assert!(cfg["sniffer"].is_null());
+        cfg["dns"]["fake-ip-filter-mode"] = "rule".into();
+        cfg["dns"]["fake-ip-filter"] = json!(["RULE-SET,blocked-from-ru,fake-ip", "MATCH,real-ip"]);
+        assert!(!requires_ingress(&cfg, &v));
+        cfg["dns"]["fake-ip-filter"] = json!(["RULE-SET,blocked-from-ru,real-ip", "MATCH,fake-ip"]);
+        assert!(requires_ingress(&cfg, &v));
+        cfg["dns"]["enhanced-mode"] = "redir-host".into();
+        assert!(requires_ingress(&cfg, &v));
+        for kind in ["all", "outside-ru", "whitelist"] {
+            assert!(requires_ingress(
+                &json!({"rules":["MATCH,DIRECT"]}),
+                &view(kind, "")
+            ));
+        }
+    }
+
+    #[test]
+    fn domain_port_predicates_are_transport_specific() {
+        let mut cfg = json!({"rules":[
+            "AND,((DOMAIN-SUFFIX,test.org),(NETWORK,tcp),(DST-PORT,10443)),REJECT",
+            "AND,((DOMAIN,example.org),(NETWORK,udp),(DST-PORT,15443-15445)),REJECT",
+            "MATCH,DIRECT"
+        ]});
+        configure(&mut cfg, &view("custom", "")).unwrap();
+        let protocols = &cfg["sniffer"]["sniff"];
+        assert_eq!(protocols["TLS"]["ports"], json!(["443", "8443", "10443"]));
+        assert_eq!(
+            protocols["QUIC"]["ports"],
+            json!(["443", "8443", "15443-15445"])
+        );
+    }
+
+    #[test]
+    fn custom_conditions_and_effective_fallback() {
+        let v = view("custom", "");
+        for expr in [
+            "DOMAIN-SUFFIX,example.org",
+            "PROTOCOL,bittorrent",
+            "AND,((NETWORK,tcp),(DST-PORT,443))",
+        ] {
+            assert!(requires_ingress(
+                &json!({"rules":[format!("{expr},REJECT"),"MATCH,DIRECT"]}),
+                &v
+            ));
+        }
+        assert!(requires_ingress(&json!({"rules":["MATCH,SELECTOR"]}), &v));
+        assert!(!requires_ingress(&json!({"rules":["MATCH,DIRECT"]}), &v));
+        assert!(configure(
+            &mut json!({"sniffer":{"sniff":true},"rules":["MATCH,REJECT"]}),
+            &v
+        )
+        .is_err());
+    }
+}

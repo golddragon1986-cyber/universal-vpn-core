@@ -1,0 +1,1282 @@
+//! Import only proxy definitions. Do not copy rules, scripts, tunnels or
+//! provider URLs from remotely supplied documents into the active config.
+use super::{s, Checked, LIMIT};
+use base64::{
+    engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD},
+    Engine,
+};
+use serde_json::{json, Value};
+use std::net::IpAddr;
+use url::Url;
+
+const BAD: &str = "Некорректное соединение или неподдерживаемые параметры";
+const MAX: usize = 200;
+
+pub(super) fn decode(src: &str) -> Checked<String> {
+    let v: String = src.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    [STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD]
+        .iter()
+        .find_map(|e| e.decode(&v).ok())
+        .and_then(|b| String::from_utf8(b).ok())
+        .ok_or(BAD)
+}
+
+fn unquote(src: &str) -> Checked<String> {
+    // application/x-www-form-urlencoded would convert '+' in keys to spaces.
+    let mut bytes = src.bytes();
+    let mut out = Vec::new();
+    while let Some(c) = bytes.next() {
+        if c != b'%' {
+            out.push(c);
+            continue;
+        }
+        let mut digit = || {
+            bytes
+                .next()
+                .and_then(|c| (c as char).to_digit(16))
+                .ok_or(BAD)
+        };
+        out.push((digit()? * 16 + digit()?) as u8);
+    }
+    String::from_utf8(out).map_err(|_| BAD)
+}
+fn number(v: &Value) -> Checked<u64> {
+    v.as_u64().or_else(|| s(v).parse().ok()).ok_or(BAD)
+}
+fn flag(v: &Value) -> Checked<bool> {
+    match v.as_bool() {
+        Some(b) => Ok(b),
+        None => match s(v).to_ascii_lowercase().as_str() {
+            "1" | "true" => Ok(true),
+            "0" | "false" => Ok(false),
+            _ => Err(BAD),
+        },
+    }
+}
+fn put(to: &mut Value, key: &str, v: &Value) {
+    if !v.is_null() && v != "" {
+        to[key] = v.clone()
+    }
+}
+fn csv(v: &Value) -> Value {
+    if v.is_array() {
+        return v.clone();
+    }
+    Value::Array(
+        s(v).split(',')
+            .map(str::trim)
+            .filter(|x| !x.is_empty())
+            .map(Value::from)
+            .collect(),
+    )
+}
+fn compatible_uuid(v: &Value) -> bool {
+    let id = s(v).replace('-', "");
+    id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit()) && id.bytes().any(|c| c != b'0')
+}
+fn wgkey(v: &Value) -> bool {
+    STANDARD.decode(s(v)).is_ok_and(|b| b.len() == 32)
+}
+
+fn safe_tree(v: &Value, depth: usize) -> bool {
+    if depth > 20 {
+        return false;
+    }
+    match v {
+        Value::Array(a) => a.len() < 1024 && a.iter().all(|v| safe_tree(v, depth + 1)),
+        Value::Object(o) => {
+            o.len() <= 256
+                && o.iter().all(
+                    |(k, v)| match k.to_ascii_lowercase().replace('_', "-").as_str() {
+                        "certificate" | "ca" | "ca-file" | "cert-file" | "private-key-file"
+                        | "key-file" | "dialer-proxy" | "interface-name" | "routing-mark"
+                        | "state-dir" | "planet" | "listeners" | "mapped-listeners"
+                        | "privatekey" | "statedir" | "mappedlisteners" | "provider" | "script"
+                        | "command" | "__proto__" | "prototype" | "constructor" => false,
+                        "private-key" => {
+                            depth == 0
+                                && o.get("type").is_some_and(|v| v == "wireguard")
+                                && wgkey(v)
+                        }
+                        _ => safe_tree(v, depth + 1),
+                    },
+                )
+        }
+        Value::String(t) => t.len() <= 8192 && !t.contains(['\0', '\r', '\n']),
+        _ => true,
+    }
+}
+fn keyed(p: &Value) -> Checked<Value> {
+    let mut other = p.clone();
+    if let Some(value) = other.as_object_mut().ok_or(BAD)?.remove("private-key") {
+        let key = value.as_str().ok_or(BAD)?;
+        if p["type"] == "ssh" {
+            // Mihomo interprets a non-PEM SSH key as a filesystem path.
+            if key.len() > 32768
+                || ![
+                    "OPENSSH PRIVATE KEY",
+                    "RSA PRIVATE KEY",
+                    "EC PRIVATE KEY",
+                    "PRIVATE KEY",
+                    "ENCRYPTED PRIVATE KEY",
+                ]
+                .iter()
+                .any(|kind| {
+                    key.trim().starts_with(&format!("-----BEGIN {kind}-----"))
+                        && key.trim().ends_with(&format!("-----END {kind}-----"))
+                })
+            {
+                return Err("Для SSH укажите приватный ключ целиком, без ссылки на файл");
+            }
+        } else {
+            for raw in [key, s(&p["public-key"])] {
+                if raw.len() > 4096
+                    || !STANDARD
+                        .decode(raw)
+                        .is_ok_and(|der| der.len() > 48 && der[0] == 0x30)
+                {
+                    return Err(BAD);
+                }
+            }
+        }
+    }
+    Ok(other)
+}
+fn overlay(mut p: Value) -> Checked<Value> {
+    let name = if p["name"].is_null() {
+        s(&p["type"])
+    } else {
+        s(&p["name"])
+    };
+    super::label(name)?;
+    if name.contains(['/', '\\']) || matches!(name, "." | "..") {
+        return Err(BAD);
+    }
+    p["name"] = name.into();
+    match s(&p["type"]) {
+        "tailscale" => {
+            if s(&p["auth-key"]).is_empty() {
+                return Err("Укажите ключ авторизации Tailscale");
+            }
+            if !p["control-url"].is_null() {
+                super::validate_url(s(&p["control-url"]))?;
+            }
+        }
+        "zerotier" => {
+            let network = s(&p["network"]);
+            if network.len() != 16
+                || !network.bytes().all(|c| c.is_ascii_hexdigit())
+                || network == "0000000000000000"
+            {
+                return Err(BAD);
+            }
+        }
+        "easytier" => {
+            if s(&p["network-name"]).is_empty()
+                || p["enable-exit-node"] == true
+                || p["no-listener"] == false
+                || !p["proxy-networks"].is_null()
+                || !p["peers"].as_array().is_some_and(|peers| {
+                    !peers.is_empty()
+                        && peers.iter().all(|entry| {
+                            Url::parse(s(entry)).is_ok_and(|url| {
+                                url.host().is_some()
+                                    && matches!(
+                                        url.scheme(),
+                                        "tcp" | "udp" | "quic" | "ws" | "wss" | "wg"
+                                    )
+                                    && url.username().is_empty()
+                                    && url.password().is_none()
+                            })
+                        })
+                })
+            {
+                return Err(
+                    "Для EasyTier нужны имя сети и адреса узлов. Поддерживается режим клиента.",
+                );
+            }
+            p["no-listener"] = true.into();
+        }
+        _ => return Err(BAD),
+    }
+    Ok(p)
+}
+pub(super) fn check(mut p: Value) -> Checked<Value> {
+    if !p.is_object() || p.to_string().len() > 65536 {
+        return Err(BAD);
+    }
+    let rest;
+    let fields = match s(&p["type"]) {
+        "openvpn" => {
+            rest = super::openvpn::validate(&p)?;
+            &rest
+        }
+        "ssh" | "masque" => {
+            rest = keyed(&p)?;
+            &rest
+        }
+        _ => &p,
+    };
+    if !safe_tree(fields, 0) {
+        return Err(BAD);
+    }
+    if matches!(s(&p["type"]), "tailscale" | "zerotier" | "easytier") {
+        return overlay(p);
+    }
+    let port = number(&p["port"])?;
+    if !(1..=65535).contains(&port) {
+        return Err("Порт должен быть от 1 до 65535");
+    }
+    p["port"] = port.into();
+    let host = s(&p["server"]).trim_matches(['[', ']']);
+    if host.is_empty()
+        || host.len() > 253
+        || host
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || "/@?#,\\".contains(c))
+        || host.parse::<IpAddr>().is_ok_and(|a| a.is_unspecified())
+        || (host.contains(':') && host.parse::<IpAddr>().is_err())
+    {
+        return Err("Неверный адрес VPN-сервера");
+    }
+    p["server"] = host.to_string().into();
+    let need = |key: &str| !s(&p[key]).is_empty();
+    let kind = s(&p["type"]);
+    let net = s(&p["network"]);
+    let valid = match kind {
+        "vless" | "vmess" | "trojan" => {
+            let auth = if kind == "trojan" {
+                need("password")
+            } else {
+                compatible_uuid(&p["uuid"])
+            };
+            let transport = match net {
+                "" | "tcp" | "ws" | "grpc" => true,
+                "h2" | "http" => kind != "trojan",
+                "xhttp" => {
+                    kind == "vless"
+                        && matches!(
+                            s(&p["xhttp-opts"]["mode"]),
+                            "" | "auto" | "stream-up" | "stream-one" | "packet-up"
+                        )
+                }
+                _ => false,
+            };
+            let ro = &p["reality-opts"];
+            auth && transport
+                && (ro.is_null() || (p["tls"] == true && !s(&ro["public-key"]).is_empty()))
+        }
+        "ss" | "ssr" => {
+            if s(&p["cipher"]).starts_with("2022-") {
+                let len = match s(&p["cipher"]) {
+                    "2022-blake3-aes-128-gcm" => 16,
+                    "2022-blake3-aes-256-gcm" | "2022-blake3-chacha20-poly1305" => 32,
+                    _ => return Err(BAD),
+                };
+                if !s(&p["password"])
+                    .split(':')
+                    .all(|k| STANDARD.decode(k).is_ok_and(|b| b.len() == len))
+                {
+                    return Err("Неверный размер ключа Shadowsocks 2022");
+                }
+            }
+            need("cipher") && need("password")
+        }
+        "wireguard" => {
+            wgkey(&p["private-key"])
+                && (wgkey(&p["public-key"])
+                    || p["peers"].as_array().is_some_and(|a| {
+                        !a.is_empty() && a.iter().all(|v| wgkey(&v["public-key"]))
+                    }))
+                && (need("ip") || need("ipv6"))
+                && (!need("pre-shared-key") || wgkey(&p["pre-shared-key"]))
+        }
+        "tuic" => need("token") || compatible_uuid(&p["uuid"]) && need("password"),
+        "hysteria2" => {
+            need("password")
+                && match s(&p["obfs"]) {
+                    "" => !need("obfs-password"),
+                    "salamander" => need("obfs-password"),
+                    _ => false,
+                }
+        }
+        "anytls" | "mieru" => need("password"),
+        "snell" => need("psk"),
+        "ssh" => need("username") && (need("password") || need("private-key")),
+        "shadowquic" => need("password"),
+        "sudoku" => need("key"),
+        "masque" => {
+            need("private-key")
+                && need("public-key")
+                && (need("ip") || need("ipv6") || net == "h3-l4proxy")
+        }
+        "gost-relay" | "trusttunnel" => true,
+        "socks5" | "http" | "hysteria" | "openvpn" => true,
+        _ => false,
+    };
+    if !valid {
+        return Err(BAD);
+    }
+    if p["name"].is_null() {
+        p["name"] = p["server"].clone()
+    }
+    if s(&p["name"]).trim().is_empty() || s(&p["name"]).chars().count() > 220 {
+        return Err(BAD);
+    }
+    Ok(p)
+}
+
+fn transport(p: &mut Value, q: &Value) -> Checked<()> {
+    let net = s(&q["type"]).to_ascii_lowercase();
+    let net = match net.as_str() {
+        "" | "raw" => "tcp",
+        "websocket" => "ws",
+        "http-upgrade" => "httpupgrade",
+        "splithttp" => "xhttp",
+        v => v,
+    };
+    let net = match s(&q["headerType"]) {
+        "" | "none" => net,
+        "http" if net == "tcp" => "http",
+        _ => return Err(BAD),
+    };
+    let path = if s(&q["path"]).is_empty() {
+        json!("/")
+    } else {
+        q["path"].clone()
+    };
+    let host = &q["host"];
+    p["network"] = net.into();
+    let allowed = match net {
+        "tcp" => Vec::new(),
+        "ws" | "httpupgrade" => {
+            p["network"] = "ws".into();
+            let mut opts = json!({"path":path});
+            if !s(host).is_empty() {
+                opts["headers"] = json!({"Host":host})
+            }
+            if net == "httpupgrade" {
+                opts["v2ray-http-upgrade"] = true.into()
+            }
+            if !q["ed"].is_null() {
+                opts["max-early-data"] = number(&q["ed"])?.into()
+            }
+            put(&mut opts, "early-data-header-name", &q["eh"]);
+            p["ws-opts"] = opts;
+            vec!["path", "host", "ed", "eh"]
+        }
+        "grpc" => {
+            if !matches!(s(&q["mode"]), "" | "single" | "gun") {
+                return Err(BAD);
+            }
+            p["grpc-opts"] = json!({"grpc-service-name":s(&q["serviceName"])});
+            vec!["serviceName", "mode"]
+        }
+        "http" | "h2" => {
+            if net == "http" {
+                p["http-opts"] = json!({"path":csv(&path)});
+                if !s(host).is_empty() {
+                    p["http-opts"]["headers"] = json!({"Host":csv(host)})
+                }
+            } else {
+                p["h2-opts"] = json!({"path":path});
+                if !s(host).is_empty() {
+                    p["h2-opts"]["host"] = csv(host)
+                }
+            }
+            vec!["path", "host"]
+        }
+        "xhttp" => {
+            let mut opts = json!({"path":path,"mode":"auto"});
+            put(&mut opts, "host", host);
+            put(&mut opts, "mode", &q["mode"]);
+            put(&mut opts, "x-padding-bytes", &q["x_padding_bytes"]);
+            if !q["extra"].is_null() {
+                let extra: Value = serde_json::from_str(s(&q["extra"])).map_err(|_| BAD)?;
+                for (key, v) in extra.as_object().ok_or(BAD)? {
+                    if !matches!(
+                        key.as_str(),
+                        "headers"
+                            | "mode"
+                            | "xPaddingBytes"
+                            | "xPaddingKey"
+                            | "xPaddingHeader"
+                            | "xPaddingPlacement"
+                            | "xPaddingMethod"
+                            | "uplinkHTTPMethod"
+                            | "sessionPlacement"
+                            | "sessionKey"
+                            | "sessionTable"
+                            | "sessionLength"
+                            | "sessionIDPlacement"
+                            | "sessionIDKey"
+                            | "sessionIDTable"
+                            | "sessionIDLength"
+                            | "seqPlacement"
+                            | "seqKey"
+                            | "uplinkDataPlacement"
+                            | "uplinkDataKey"
+                            | "uplinkChunkSize"
+                            | "scMaxEachPostBytes"
+                            | "scMinPostsIntervalMs"
+                            | "noGRPCHeader"
+                            | "xPaddingObfsMode"
+                    ) {
+                        return Err(BAD);
+                    }
+                    let mut field = String::new();
+                    for c in key
+                        .replace("sessionID", "session")
+                        .replace("HTTP", "Http")
+                        .replace("GRPC", "Grpc")
+                        .chars()
+                    {
+                        if c.is_ascii_uppercase() {
+                            field.push('-')
+                        }
+                        field.push(c.to_ascii_lowercase());
+                    }
+                    if key == "mode" && q["mode"].is_string() && v != &q["mode"] {
+                        return Err(BAD);
+                    }
+                    opts[field] = if v.is_number() {
+                        v.to_string().into()
+                    } else {
+                        v.clone()
+                    };
+                }
+            }
+            p["xhttp-opts"] = opts;
+            vec!["path", "host", "mode", "x_padding_bytes", "extra"]
+        }
+        _ => return Err(BAD),
+    };
+    for key in [
+        "path",
+        "host",
+        "ed",
+        "eh",
+        "mode",
+        "serviceName",
+        "authority",
+        "x_padding_bytes",
+        "extra",
+    ] {
+        if !allowed.contains(&key) && !s(&q[key]).is_empty() {
+            return Err(BAD);
+        }
+    }
+    Ok(())
+}
+
+fn tls(p: &mut Value, q: &Value, sec: &str) -> Checked<()> {
+    let optional = matches!(s(&p["type"]), "vless" | "vmess");
+    if optional {
+        p["tls"] = true.into()
+    }
+    put(
+        p,
+        if optional || p["type"] == "http" || p["type"] == "socks5" {
+            "servername"
+        } else {
+            "sni"
+        },
+        &q["sni"],
+    );
+    if !q["alpn"].is_null() {
+        p["alpn"] = csv(&q["alpn"])
+    }
+    put(p, "client-fingerprint", &q["fp"]);
+    for key in ["insecure", "allowInsecure", "allow_insecure"] {
+        if !q[key].is_null() {
+            p["skip-cert-verify"] = flag(&q[key])?.into()
+        }
+    }
+    if sec == "reality" {
+        if p["type"] != "vless" || s(&q["pbk"]).is_empty() {
+            return Err(BAD);
+        }
+        let mut ro = json!({"public-key":q["pbk"]});
+        put(&mut ro, "short-id", &q["sid"]);
+        if q["spx"] != "/" {
+            put(&mut ro, "spider-x", &q["spx"])
+        }
+        let key = "support-x25519mlkem768";
+        if !q[key].is_null() {
+            ro[key] = flag(&q[key])?.into()
+        } else if std::env::var("MIHOMO_REALITY_COMPAT").as_deref() == Ok("1") {
+            ro[key] = true.into()
+        }
+        p["reality-opts"] = ro;
+    }
+    Ok(())
+}
+
+fn wg(address: &Value, p: &mut Value, fields: &Value) -> Checked<()> {
+    for subnet in csv(address).as_array().ok_or(BAD)? {
+        let ip = s(subnet)
+            .split('/')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .parse::<IpAddr>()
+            .map_err(|_| BAD)?;
+        let key = if ip.is_ipv4() { "ip" } else { "ipv6" };
+        if !p[key].is_null() {
+            return Err(BAD);
+        }
+        p[key] = ip.to_string().into();
+    }
+    for (key, to) in [
+        ("publickey", "public-key"),
+        ("presharedkey", "pre-shared-key"),
+        ("privatekey", "private-key"),
+    ] {
+        put(p, to, &fields[key]);
+    }
+    for (key, to) in [
+        ("mtu", "mtu"),
+        ("keepalive", "persistent-keepalive"),
+        ("persistentkeepalive", "persistent-keepalive"),
+    ] {
+        if !fields[key].is_null() {
+            p[to] = number(&fields[key])?.into()
+        }
+    }
+    if !fields["dns"].is_null() {
+        p["dns"] = csv(&fields["dns"]);
+        p["remote-dns-resolve"] = true.into()
+    }
+    if !fields["allowedips"].is_null() {
+        p["allowed-ips"] = csv(&fields["allowedips"])
+    }
+    Ok(())
+}
+
+fn wg_ini(text: &str, name: &str) -> Checked<Value> {
+    let mut section = "";
+    let mut fields = json!({});
+    let mut opts = json!({});
+    let mut v3 = false;
+    for line in text
+        .lines()
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && !v.starts_with(['#', ';']))
+    {
+        match line {
+            "[Interface]" if section.is_empty() => {
+                section = "interface";
+                continue;
+            }
+            "[Peer]" if section == "interface" => {
+                section = "peer";
+                continue;
+            }
+            _ => {}
+        }
+        let (k, v) = line.split_once('=').ok_or(BAD)?;
+        let k = k.trim().to_ascii_lowercase();
+        let k = k.as_str();
+        let v = json!(v.trim());
+        if !fields[k].is_null() || !opts[k].is_null() {
+            return Err(BAD);
+        }
+        if section == "peer"
+            && matches!(
+                k,
+                "publickey" | "presharedkey" | "allowedips" | "endpoint" | "persistentkeepalive"
+            )
+        {
+            fields[k] = v;
+            continue;
+        }
+        if section != "interface" {
+            return Err(BAD);
+        }
+        match k {
+            "privatekey" | "address" | "dns" | "mtu" | "listenport" | "version" => fields[k] = v,
+            "jc" | "jmin" | "jmax" | "s1" | "s2" | "s3" | "s4" => opts[k] = number(&v)?.into(),
+            "h1" | "h2" | "h3" | "h4" | "i1" | "i2" | "i3" | "i4" | "i5" => opts[k] = v,
+            _ => {
+                let key = match k {
+                    "headerprotectionkey" => "header-protection-key",
+                    "contentpaddingaddition" => "content-padding-addition",
+                    "randomtrailers" => "random-trailers",
+                    "disablecookies" => "disable-cookies",
+                    "rekeyaftertime" => "rekey-after-time",
+                    "rekeytimeout" => "rekey-timeout",
+                    "rejectaftertime" => "reject-after-time",
+                    "keepalivetimeout" => "keepalive-timeout",
+                    "maxhandshakeattempts" => "max-handshake-attempts",
+                    _ => return Err(BAD),
+                };
+                v3 = true;
+                opts[key] = if matches!(k, "randomtrailers" | "disablecookies") {
+                    flag(&v)?.into()
+                } else {
+                    v
+                };
+            }
+        }
+    }
+    let endpoint = Url::parse(&format!("wg://{}", s(&fields["endpoint"]))).map_err(|_| BAD)?;
+    let mut p = json!({"name":name,"type":"wireguard","server":endpoint.host_str(),"port":endpoint.port(),"udp":true});
+    wg(&fields["address"], &mut p, &fields)?;
+    if opts != json!({}) {
+        opts["version"] = if !fields["version"].is_null() {
+            number(&fields["version"])?.into()
+        } else {
+            json!(if v3 { 3 } else { 2 })
+        };
+        p["amnezia-wg-option"] = opts;
+    }
+    Ok(p)
+}
+
+fn vmess(text: &str) -> Checked<Value> {
+    let mut q: Value = serde_json::from_str(&decode(text)?).map_err(|_| BAD)?;
+    if !q.is_object() {
+        return Err(BAD);
+    }
+    let mut p = json!({"type":"vmess","name":q["ps"],"server":q["add"],"port":q["port"],"uuid":q["id"],"alterId":number(&q["aid"]).unwrap_or(0),"cipher":q["scy"].as_str().unwrap_or("auto"),"udp":true});
+    if q["tls"] == "tls" {
+        tls(&mut p, &q, "tls")?
+    }
+    if q["net"] == "grpc" {
+        q["serviceName"] = q["path"].take();
+        if !matches!(s(&q["type"]), "" | "none" | "gun" | "single") {
+            return Err(BAD);
+        }
+    } else {
+        q["headerType"] = q["type"].take()
+    }
+    q["type"] = q["net"].take();
+    transport(&mut p, &q)?;
+    Ok(p)
+}
+
+fn uri(line: &str) -> Checked<Value> {
+    let (scheme, rest) = line.split_once("://").ok_or(BAD)?;
+    let (rest, label) = rest.split_once('#').unwrap_or((rest, ""));
+    let label = unquote(label)?;
+    let scheme = scheme.to_ascii_lowercase();
+    let kind = match scheme.as_str() {
+        "vpn" => {
+            return wg_ini(
+                decode(rest)?.trim_start_matches('\u{feff}'),
+                if label.is_empty() {
+                    "AmneziaWG"
+                } else {
+                    &label
+                },
+            )
+        }
+        "vmess" => return vmess(rest),
+        "wg" | "wireguard" => "wireguard",
+        "socks" | "socks5" => "socks5",
+        "http" | "https" => "http",
+        "hy2" | "hysteria2" => "hysteria2",
+        "vless" | "tuic" | "trojan" | "ss" | "anytls" => &scheme,
+        _ => return Err(BAD),
+    };
+    let (authority, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let legacy;
+    let (creds, host) = if kind == "ss" && !authority.contains('@') {
+        // Legacy SS encodes the entire authority. Its decoded password is
+        // literal, so percent escapes inside it must survive unchanged.
+        legacy = decode(authority.trim_end_matches('/'))?;
+        let (creds, host) = legacy.rsplit_once('@').ok_or(BAD)?;
+        (creds.to_owned(), host)
+    } else {
+        let (creds, host) = authority.rsplit_once('@').unwrap_or(("", authority));
+        (unquote(creds)?, host)
+    };
+    let u = Url::parse(&format!("vpn://{host}")).map_err(|_| BAD)?;
+    if !matches!(u.path(), "" | "/") {
+        return Err(BAD);
+    }
+    let port = u.port().or(match scheme.as_str() {
+        "https" | "hy2" | "hysteria2" => Some(443),
+        "http" => Some(80),
+        _ => None,
+    });
+    let mut p = json!({"name":if label.is_empty(){u.host_str().ok_or(BAD)?}else{&label},"type":kind,"server":u.host_str(),"port":port,"udp":true});
+    let mut q = json!({});
+    for (index, (k, v)) in url::form_urlencoded::parse(query.as_bytes()).enumerate() {
+        if v.is_empty() {
+            continue;
+        }
+        let k = k.as_ref();
+        if index >= 100 {
+            return Err(BAD);
+        }
+        let allowed = match k {
+            "sni" | "insecure" | "allowInsecure" | "alpn" | "fp" | "security" => {
+                kind != "wireguard" && kind != "ss"
+            }
+            "type" | "headerType" => matches!(kind, "vless" | "trojan" | "ss"),
+            "path" | "host" | "serviceName" | "authority" | "mode" | "ed" | "eh" => {
+                matches!(kind, "vless" | "trojan")
+            }
+            "encryption"
+            | "flow"
+            | "pbk"
+            | "sid"
+            | "spx"
+            | "packetEncoding"
+            | "support-x25519mlkem768"
+            | "extra"
+            | "x_padding_bytes" => kind == "vless",
+            "obfs" | "obfs-password" => kind == "hysteria2",
+            "allow_insecure" | "congestion_control" | "udp_relay_mode" => kind == "tuic",
+            "address" | "publickey" | "presharedkey" | "allowedips" | "mtu" | "dns"
+            | "keepalive" => kind == "wireguard",
+            _ => false,
+        };
+        if !allowed {
+            return Err(BAD);
+        }
+        if k == "alpn" && !q[k].is_null() {
+            q[k] = format!("{},{}", s(&q[k]), v).into()
+        } else if q[k].is_null() {
+            q[k] = v.as_ref().into()
+        } else {
+            return Err(BAD);
+        }
+    }
+    let sec = s(&q["security"]);
+    match kind {
+        "vless" => {
+            p["uuid"] = creds.into();
+            for key in ["flow", "encryption"] {
+                put(&mut p, key, &q[key])
+            }
+            if !matches!(s(&q["packetEncoding"]), "" | "xudp" | "packetaddr") {
+                return Err(BAD);
+            }
+            put(&mut p, "packet-encoding", &q["packetEncoding"]);
+            match sec {
+                "" | "none" => {}
+                "tls" | "reality" => tls(&mut p, &q, sec)?,
+                _ => return Err(BAD),
+            }
+            transport(&mut p, &q)?;
+        }
+        "wireguard" => {
+            p["private-key"] = creds.into();
+            wg(&q["address"], &mut p, &q)?
+        }
+        "ss" => {
+            if !matches!(s(&q["type"]), "" | "raw" | "tcp")
+                || !matches!(s(&q["headerType"]), "" | "none")
+            {
+                return Err(BAD);
+            }
+            let creds = if creds.contains(':') {
+                creds
+            } else {
+                decode(&creds)?
+            };
+            let (cipher, pass) = creds.split_once(':').ok_or(BAD)?;
+            p["cipher"] = cipher.into();
+            p["password"] = pass.into();
+        }
+        "socks5" | "http" => {
+            if !creds.is_empty() {
+                let (user, pw) = creds.split_once(':').unwrap_or((&creds, ""));
+                p["username"] = user.into();
+                p["password"] = pw.into();
+            }
+            if scheme == "https" || sec == "tls" {
+                p["tls"] = true.into()
+            }
+            tls(&mut p, &q, "tls")?;
+        }
+        _ => {
+            if !matches!(sec, "" | "tls") {
+                return Err(BAD);
+            }
+            tls(&mut p, &q, "tls")?;
+            if kind == "tuic" {
+                let (user, pw) = creds.split_once(':').ok_or(BAD)?;
+                p["uuid"] = user.into();
+                p["password"] = pw.into();
+                put(&mut p, "congestion-controller", &q["congestion_control"]);
+                put(&mut p, "udp-relay-mode", &q["udp_relay_mode"]);
+            } else {
+                p["password"] = creds.into();
+                if kind == "trojan" {
+                    transport(&mut p, &q)?
+                }
+                if kind == "hysteria2" {
+                    for k in ["obfs", "obfs-password"] {
+                        put(&mut p, k, &q[k])
+                    }
+                }
+            }
+        }
+    }
+    Ok(p)
+}
+
+pub(super) fn xray(x: &Value, label: &str) -> Checked<Value> {
+    if !x["proxySettings"].is_null() || x["mux"]["enabled"] == true {
+        return Err(BAD);
+    }
+    let protocol = s(&x["protocol"]);
+    let kind = match protocol {
+        "vless" | "vmess" | "trojan" | "http" => protocol,
+        "shadowsocks" => "ss",
+        "socks" => "socks5",
+        _ => return Err(BAD),
+    };
+    let settings = &x["settings"];
+    let stream = &x["streamSettings"];
+    if !stream["sockopt"]["dialerProxy"].is_null() {
+        return Err(BAD);
+    }
+    let mut endpoint = settings;
+    for k in ["vnext", "servers"] {
+        if let Some(all) = settings[k].as_array() {
+            if all.len() != 1 {
+                return Err(BAD);
+            }
+            endpoint = &all[0];
+        }
+    }
+    let user = if let Some(a) = endpoint["users"].as_array() {
+        if a.len() != 1 {
+            return Err(BAD);
+        }
+        &a[0]
+    } else {
+        endpoint
+    };
+    let mut p = json!({"name":if !label.is_empty(){label}else{x["tag"].as_str().unwrap_or(kind)},"type":kind,"server":endpoint["address"],"port":endpoint["port"],"udp":true});
+    match kind {
+        "vless" | "vmess" => {
+            p["uuid"] = user["id"].clone();
+            put(&mut p, "flow", &user["flow"]);
+            if user["encryption"] != "none" {
+                put(&mut p, "encryption", &user["encryption"])
+            }
+            if kind == "vmess" {
+                p["alterId"] = number(&user["alterId"]).unwrap_or(0).into();
+                p["cipher"] = user["security"].as_str().unwrap_or("auto").into();
+            }
+        }
+        "ss" => {
+            p["cipher"] = user["method"].clone();
+            p["password"] = user["password"].clone()
+        }
+        "trojan" => p["password"] = user["password"].clone(),
+        _ => {
+            put(&mut p, "username", &user["user"]);
+            put(&mut p, "password", &user["pass"])
+        }
+    }
+    let sec = s(&stream["security"]);
+    let mut q = json!({});
+    match sec {
+        "tls" | "reality" => {
+            let t = &stream[format!("{sec}Settings")];
+            for (from, to) in [
+                ("serverName", "sni"),
+                ("fingerprint", "fp"),
+                ("alpn", "alpn"),
+                ("allowInsecure", "insecure"),
+                ("publicKey", "pbk"),
+                ("password", "pbk"),
+                ("shortId", "sid"),
+                ("spiderX", "spx"),
+            ] {
+                put(&mut q, to, &t[from])
+            }
+            tls(&mut p, &q, sec)?;
+            if matches!(kind, "http" | "socks5") {
+                p["tls"] = true.into()
+            }
+            if kind == "ss" {
+                return Err(BAD);
+            }
+        }
+        "" | "none" if kind != "trojan" => {}
+        _ => return Err(BAD),
+    }
+    let net = s(&stream["network"]);
+    let t = &stream[format!("{net}Settings")];
+    q["type"] = net.into();
+    match net {
+        "" | "tcp" | "raw" => {
+            if !matches!(s(&t["header"]["type"]), "" | "none") {
+                return Err(BAD);
+            }
+        }
+        "ws" | "httpupgrade" | "xhttp" | "splithttp" => {
+            put(&mut q, "path", &t["path"]);
+            put(&mut q, "host", &t["headers"]["Host"]);
+            put(&mut q, "host", &t["host"]);
+            put(&mut q, "mode", &t["mode"]);
+            if t["extra"].is_object() {
+                q["extra"] = t["extra"].to_string().into()
+            }
+        }
+        "grpc" if t["multiMode"] != true => {
+            put(&mut q, "serviceName", &t["serviceName"]);
+            put(&mut q, "authority", &t["authority"])
+        }
+        _ => return Err(BAD),
+    }
+    if matches!(kind, "vless" | "vmess" | "trojan") {
+        transport(&mut p, &q)?;
+        if let Some(headers) = t["headers"].as_object() {
+            if net == "ws" {
+                p["ws-opts"]["headers"] = headers.clone().into()
+            }
+        }
+    } else if !matches!(net, "" | "tcp" | "raw") {
+        return Err(BAD);
+    }
+    Ok(p)
+}
+
+#[derive(Default)]
+pub(super) struct Feed {
+    pub proxies: Vec<Value>,
+    pub skipped: usize,
+    pub routed: usize,
+    pub documents: Vec<Value>,
+    pub xray_json: bool,
+    pub happ: Value,
+}
+
+impl Feed {
+    fn add(&mut self, candidate: Checked<Value>) -> Checked<()> {
+        if self.proxies.len() + self.skipped + self.routed >= MAX {
+            return Err("Не более 200 соединений за один импорт");
+        }
+        match candidate.and_then(check) {
+            Ok(mut p) => {
+                if p["name"] == p["server"] || p["name"] == p["type"] {
+                    p["name"] = format!(
+                        "{} {}",
+                        s(&p["type"]).to_ascii_uppercase(),
+                        self.proxies.len() + 1
+                    )
+                    .into();
+                }
+                self.proxies.push(p)
+            }
+            Err(_) => self.skipped += 1,
+        }
+        Ok(())
+    }
+    fn document(&mut self, data: Value) -> Checked<()> {
+        let items = match data {
+            Value::Array(a) => a,
+            mut object if object["proxies"].is_array() => {
+                object["proxies"].take().as_array().cloned().ok_or(BAD)?
+            }
+            v => vec![v],
+        };
+        if items.len() > MAX {
+            return Err("Не более 200 соединений за один импорт");
+        }
+        for item in items {
+            if let Some(xs) = item["outbounds"].as_array() {
+                self.xray_json = true;
+                let mut candidates = xs.iter().filter(|v| {
+                    !matches!(
+                        s(&v["protocol"]),
+                        "blackhole" | "freedom" | "dns" | "loopback"
+                    )
+                });
+                // Never convert a provider scenario to a plain endpoint,
+                // or replace a compiled balancer with one of its members.
+                if let Some(x) = candidates.next() {
+                    if candidates.next().is_some()
+                        || item["routing"]["balancers"]
+                            .as_array()
+                            .is_some_and(|a| !a.is_empty())
+                        || item["routing"]["rules"]
+                            .as_array()
+                            .is_some_and(|a| !a.is_empty())
+                    {
+                        self.routed += 1;
+                        self.documents.push(item);
+                    } else {
+                        self.add(xray(x, s(&item["remarks"])))?
+                    }
+                }
+            } else if item["protocol"].is_string() {
+                self.xray_json = true;
+                self.add(xray(&item, ""))?
+            } else if let Some(text) = item.as_str() {
+                self.add(uri(text))?
+            } else {
+                self.add(Ok(item))?
+            }
+        }
+        Ok(())
+    }
+}
+
+// Check parser events before serde_yaml can expand aliases. Only the top-level
+// proxies list is imported. Unrelated sections (such as proxy-groups and rules)
+// are skipped via IgnoredAny by the derived deserializer below.
+fn check_yaml(text: &str) -> Checked<()> {
+    use std::mem::MaybeUninit;
+    use unsafe_libyaml as yaml;
+    const INVALID: &str = "Некорректный YAML";
+    const UNSUPPORTED: &str = "Ссылки, теги и якоря в списке proxies не поддерживаются";
+    if text.lines().count() > 30_000 {
+        return Err("В YAML больше 30 000 строк");
+    }
+    if !text.contains(['&', '*', '!']) {
+        return Ok(());
+    }
+    let mut storage = MaybeUninit::<yaml::yaml_parser_t>::uninit();
+    let parser = storage.as_mut_ptr();
+    // SAFETY: the parser and UTF-8 input stay in place until parser_delete.
+    // Read only the union field matching the event, prior to event_delete.
+    // No pointers into the parser or the event escape the loop.
+    unsafe {
+        if yaml::yaml_parser_initialize(parser).fail {
+            return Err(INVALID);
+        }
+        yaml::yaml_parser_set_encoding(parser, yaml::YAML_UTF8_ENCODING);
+        yaml::yaml_parser_set_input_string(parser, text.as_ptr(), text.len() as u64);
+        let mut depth = 0usize;
+        let mut key = true;
+        let mut proxies = false;
+        let result = loop {
+            let mut slot = MaybeUninit::<yaml::yaml_event_t>::uninit();
+            let event = slot.as_mut_ptr();
+            if yaml::yaml_parser_parse(parser, event).fail {
+                break Err(INVALID);
+            }
+            let kind = (*event).type_;
+            let mut reject = false;
+            match kind {
+                yaml::YAML_MAPPING_START_EVENT | yaml::YAML_SEQUENCE_START_EVENT => {
+                    let special = if kind == yaml::YAML_MAPPING_START_EVENT {
+                        let map = &(*event).data.mapping_start;
+                        !map.anchor.is_null() || !map.tag.is_null()
+                    } else {
+                        let seq = &(*event).data.sequence_start;
+                        !seq.anchor.is_null() || !seq.tag.is_null()
+                    };
+                    reject = (depth == 1 && key) || ((depth == 0 || proxies) && special);
+                    depth += 1;
+                }
+                yaml::YAML_MAPPING_END_EVENT | yaml::YAML_SEQUENCE_END_EVENT => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 1 {
+                        key = true;
+                        proxies = false;
+                    }
+                }
+                yaml::YAML_ALIAS_EVENT => {
+                    reject = proxies || depth == 0 || (depth == 1 && key);
+                    if depth == 1 {
+                        key = true;
+                    }
+                }
+                yaml::YAML_SCALAR_EVENT => {
+                    let scalar = &(*event).data.scalar;
+                    reject = (proxies || (depth == 1 && key))
+                        && (!scalar.anchor.is_null() || !scalar.tag.is_null());
+                    if depth == 1 {
+                        proxies = key
+                            && scalar.length == 7
+                            && std::slice::from_raw_parts(scalar.value, 7) == b"proxies";
+                        key = !key;
+                    }
+                }
+                _ => {}
+            }
+            yaml::yaml_event_delete(event);
+            if reject {
+                break Err(UNSUPPORTED);
+            }
+            if kind == yaml::YAML_STREAM_END_EVENT {
+                break Ok(());
+            }
+        };
+        yaml::yaml_parser_delete(parser);
+        result
+    }
+}
+
+pub(super) fn expand(text: &str) -> String {
+    let t = text.trim_start_matches('\u{feff}').trim();
+    if !t.is_empty()
+        && t.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_+/= \t\r\n".contains(&c))
+    {
+        if let Ok(decoded) = decode(t) {
+            return decoded.trim_start_matches('\u{feff}').trim().to_string();
+        }
+    }
+    t.to_string()
+}
+pub(super) fn parse(text: &str, label: &str) -> Checked<Feed> {
+    if text.len() > LIMIT {
+        return Err("Источник превышает 2 МиБ");
+    }
+    let text = expand(text);
+    let mut feed = Feed::default();
+    let text = text.trim();
+    if text.starts_with("[Interface]") {
+        feed.add(wg_ini(text, label))?;
+    } else if text.lines().any(|line| {
+        matches!(
+            line.split_whitespace().next(),
+            Some("remote" | "--remote" | "<ca>")
+        )
+    }) {
+        feed.proxies
+            .push(check(super::openvpn::parse(text, label)?)?);
+    } else if let Ok(json) = serde_json::from_str(text) {
+        feed.document(json)?;
+    } else if text
+        .lines()
+        .any(|line| line.trim_start().starts_with("proxies:"))
+        || text.starts_with('{')
+    {
+        #[derive(serde::Deserialize)]
+        struct ProxyList {
+            proxies: Option<Vec<serde_yaml::Value>>,
+        }
+        check_yaml(text)?;
+        let doc: ProxyList = serde_yaml::from_str(text).map_err(|_| "Некорректный YAML")?;
+        for entry in doc.proxies.ok_or("Нет списка proxies")? {
+            feed.add(serde_json::to_value(entry).map_err(|_| BAD))?;
+        }
+    } else {
+        for line in text
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("happ://routing/"))
+        {
+            feed.add(uri(line))?;
+        }
+    }
+    if feed.proxies.is_empty() && feed.routed == 0 {
+        return Err("Нет поддерживаемых соединений. Проверьте формат и параметры транспорта.");
+    }
+    Ok(feed)
+}
+
+#[cfg(test)]
+mod import_tests {
+    use super::*;
+    #[test]
+    fn yaml_proxies_ignore_unrelated_template_syntax_and_literal_punctuation() {
+        let list = r#"
+templates: &base { interval: 60 }
+proxy-groups: [{ <<: *base, filter: ".*" }]
+proxies:
+  - {name: "Plan ! VPN", type: http, server: example.test, port: 8080, password: "p & * !"} # !!!
+rules: ["MATCH,DIRECT"]
+"#;
+        let feed = parse(list, "").unwrap();
+        assert_eq!(feed.proxies.len(), 1);
+        assert_eq!(feed.proxies[0]["password"], "p & * !");
+        for raw in [
+            "base: &a {type: http}\nproxies: [*a]",
+            "proxies: [&a {name: test}]",
+            "proxies: !!seq []",
+            "proxies: [{name: !!str test}]",
+            "base: &a []\nproxies: *a",
+            "base: &a []\n{proxies: *a}",
+            "proxies: [{name: test, port: &p 80}, *p]",
+        ] {
+            assert!(check_yaml(raw).is_err(), "{raw}");
+        }
+        assert_eq!(
+            check_yaml(&"#\n".repeat(30001)),
+            Err("В YAML больше 30 000 строк")
+        );
+    }
+
+    #[test]
+    fn shadowsocks_legacy_password_is_literal() {
+        for password in ["p%2F:a+@z", "100%"] {
+            let raw = format!("aes-128-gcm:{password}@example.test:47109");
+            let uri = format!("ss://{}#legacy", STANDARD.encode(raw));
+            let feed = parse(&uri, "").unwrap();
+            let node = &feed.proxies[0];
+            assert_eq!(node["password"], password);
+            assert_eq!(node["cipher"], "aes-128-gcm");
+            assert_eq!(node["server"], "example.test");
+            assert_eq!(node["port"], 47109);
+        }
+    }
+
+    #[test]
+    fn shadowsocks_sip002_decodes_userinfo_once() {
+        let raw = "aes-128-gcm:p%2F:a+@zxy?z";
+        for userinfo in [
+            URL_SAFE_NO_PAD.encode(raw),
+            STANDARD.encode(raw),
+            "aes-128-gcm:p%252F%3Aa+%40zxy%3Fz".to_owned(),
+        ] {
+            let uri =
+                format!("ss://{userinfo}@example.test:47109/?type=tcp&headerType=none#SS%20AEAD");
+            let feed = parse(&uri, "").unwrap();
+            let node = &feed.proxies[0];
+            assert_eq!(node["password"], "p%2F:a+@zxy?z");
+            assert_eq!(node["cipher"], "aes-128-gcm");
+            assert_eq!(node["name"], "SS AEAD");
+        }
+    }
+
+    #[test]
+    fn shadowsocks_2022_accepts_percent_encoded_keys() {
+        let key = STANDARD.encode([0xfb; 16]);
+        let encoded = key
+            .replace('+', "%2B")
+            .replace('/', "%2F")
+            .replace('=', "%3D");
+        let uri = format!("ss://2022-blake3-aes-128-gcm:{encoded}@example.test:443");
+        let feed = parse(&uri, "").unwrap();
+        assert_eq!(feed.proxies[0]["password"], key);
+        assert!(parse(&format!("{uri}/?plugin=unsupported"), "").is_err());
+    }
+
+    #[test]
+    fn mihomo_json_extended_protocols() {
+        let mut der = [0u8; 96];
+        der[0] = 0x30;
+        let key = STANDARD.encode(der);
+        let doc = json!({"proxies":[
+            {"type":"ssh","server":"example.test","port":22,"username":"u","password":"p"},
+            {"type":"gost-relay","server":"example.test","port":443},
+            {"type":"sudoku","server":"example.test","port":443,"key":"test"},
+            {"type":"trusttunnel","server":"example.test","port":443},
+            {"type":"shadowquic","server":"example.test","port":443,"password":"test"},
+            {"type":"masque","server":"example.test","port":443,"private-key":key,"public-key":key,"ip":"192.0.2.2"},
+            {"type":"tailscale","auth-key":"token"},
+            {"type":"zerotier","network":"0123456789abcdef"},
+            {"type":"easytier","network-name":"name","network-secret":"token","peers":["tcp://example.test:11010"]},
+            {"type":"ssh","server":"example.test","port":22,"username":"u","private-key":"/etc/test"},
+            {"type":"tailscale","state-dir":"../../private","auth-key":"token"},
+            {"type":"zerotier","network":"0123456789abcdef","planet":"/etc/test"},
+            {"type":"easytier","network-name":"name","peers":["file:///etc/test"]},
+            {"type":"easytier","network-name":"name","peers":["tcp://example.test:11010"],"listeners":["tcp://0.0.0.0:9090"]}
+        ]});
+        let feed = parse(&doc.to_string(), "VPN").unwrap();
+        assert_eq!(feed.proxies.len(), 9);
+        assert_eq!(feed.skipped, 5);
+        let mut db = json!({"nodes":[],"subscriptions":{}});
+        super::super::ingest(&mut db, "", feed, false).unwrap();
+        let mut view = json!({"scenarios":[]});
+        super::super::render(&db, &mut view).unwrap();
+        let public = view.to_string();
+        for secret in ["0123456789abcdef", "token", "example.test", &key] {
+            assert!(!public.contains(secret))
+        }
+        super::super::validate_backup(&mut db).unwrap();
+    }
+}

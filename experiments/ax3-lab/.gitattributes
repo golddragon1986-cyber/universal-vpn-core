@@ -1,0 +1,2 @@
+native-entrypoint.sh text eol=lf
+mihomo-1.19.34-accounting-dns.patch text eol=lf whitespace=-blank-at-eol,-space-before-tab

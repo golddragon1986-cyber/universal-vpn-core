@@ -1,0 +1,1643 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="referrer" content="no-referrer">
+<title>Обзор · Universal VPN Core</title>
+<link rel="icon" type="image/svg+xml" sizes="any" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 3v5a5 5 0 0 0 10 0V3' stroke='%233565e8' stroke-width='4' stroke-linecap='round' fill='none'/%3E%3Cpath fill='%23ff702f' d='m8 3 2 1v3L8 8 6 7V4z'/%3E%3Cpath fill='%23ffae49' d='m6 4 2 1v3L6 7z'/%3E%3Cpath fill='%23ffe5ab' d='m6 4 2-1 2 1-2 1z'/%3E%3C/svg%3E">
+<style>
+:root{--bg:#0e1420;--surface:#171f2d;--alt:#1c2636;--raised:#232f41;--line:#303e52;--ink:#eff4ff;--muted:#a9b9cf;--blue:#729fff;--green:#57dfaf;--orange:#ffab79;--red:#ff929d;--lilac:#bf9dff;--bar:62px;--control-height:36px;--inset:clamp(12px,1.3vw,17px);font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums;color:var(--ink);background:#090f18}
+*{box-sizing:border-box}
+body,h1,h2,h3,p,dl,dd,figure{margin:0}
+body{max-width:1290px;margin:auto;background:var(--bg);border-inline:1px solid var(--line);min-height:100vh;overflow-wrap:anywhere}
+[hidden]{display:none!important}
+a{color:inherit;text-decoration:none}
+button,input,select,.button{font:inherit;color:inherit;min-width:0;max-width:100%;border:1px solid #3b4a60;border-radius:8px;background:var(--raised);padding:6px 12px;min-height:var(--control-height);line-height:1.35}
+input,select{background:#121b29}
+input:not([type=checkbox],[type=radio]),select{height:var(--control-height)}
+input:is([type=checkbox],[type=radio]){min-height:0;flex-shrink:0;accent-color:var(--blue)}
+input[type=file]{padding:4px 8px;line-height:26px}
+input[type=file]::file-selector-button{height:24px;padding:0 10px;margin-right:10px}
+button,.button{overflow-wrap:normal}
+input::placeholder{color:var(--muted)}
+button,.button,select{cursor:pointer}
+button,.button{display:inline-flex;align-items:center;justify-content:center;gap:7px;font-weight:600;line-height:1.35}
+button:hover:enabled,.button:hover{background:#304058;border-color:#536888}
+button:disabled{opacity:.63;cursor:default}
+.primary{background:#315fe3;border-color:#477aff;color:white}
+.primary:enabled:hover{background:#3a6bf9}
+a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid var(--blue);outline-offset:3px}
+svg{display:block;width:18px;height:18px;flex-shrink:0;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+small,.small{font-size:12px}
+.dim,small,dt{color:var(--muted)}
+.positive{color:var(--green)}
+.negative{color:var(--red)}
+.warn{color:var(--orange)}
+.flex,.spread,.brand,nav a{display:flex;align-items:center;gap:10px;min-width:0}
+.spread{justify-content:space-between}
+.wrap,.spread{flex-wrap:wrap}
+.flex>* ,.spread>*{min-width:0}
+.stack,.cols,.metrics,.overview{display:grid;gap:16px;min-width:0;align-content:start}
+.stack{grid-template-columns:minmax(0,1fr)}
+.cols{grid-template-columns:repeat(2,minmax(0,1fr))}
+.metrics,.overview{grid-template-columns:minmax(0,2fr) minmax(255px,1fr)}
+.overview{align-items:stretch}
+#action-log-fold>summary{cursor:pointer;font-size:16px;font-weight:650}
+#action-log-fold[open]>summary{margin-bottom:14px}
+header{height:var(--bar);position:sticky;top:0;z-index:5;display:flex;align-items:center;justify-content:space-between;padding:0 20px;gap:14px;background:var(--surface);border-bottom:1px solid var(--line)}
+.brand{font-size:16px;font-weight:740;letter-spacing:-.3px}
+.brand svg{height:35px;width:35px;stroke:none}
+header button{padding:6px 8px}
+.shell{display:grid;grid-template-columns:202px minmax(0,1fr)}
+nav{position:sticky;top:var(--bar);min-height:calc(100dvh - var(--bar));display:flex;flex-direction:column;align-self:start;padding:10px 9px;gap:2px;background:var(--surface);border-right:1px solid var(--line)}
+nav a{border-radius:8px;padding:clamp(5px,calc(2.5dvh - 13px),9px) 10px;font-weight:580;color:#d4deed;line-height:20px;white-space:nowrap}
+nav svg{color:var(--muted)}
+nav a:hover{background:var(--raised)}
+nav a[aria-current]{background:#263b64;color:#f5f8ff}
+nav a[aria-current] svg{color:#8ab1ff}
+nav .group{color:var(--muted);font-size:12px;font-weight:600;margin:9px 10px 1px}
+main{min-width:0;padding:23px}
+.title{margin-bottom:18px;min-height:var(--control-height)}
+h1{font-size:24px;line-height:1.25;letter-spacing:-.65px}
+h2{font-size:16px;line-height:1.4;letter-spacing:-.15px}
+h3{font-size:14px}
+.box{min-width:0;background:var(--surface);border:1px solid var(--line);border-radius:13px;padding:17px}
+.card{padding:15px 16px}
+.card>span{display:flex;align-items:center;gap:7px;font-size:13px;color:var(--muted);font-weight:550}
+.card b{display:block;font-size:24px;font-weight:670;letter-spacing:-.55px;margin:6px 0 1px}
+.card b em{font-size:13px;font-weight:500;letter-spacing:0;color:var(--muted);font-style:normal}
+#rx svg,.receive{color:var(--blue)}
+#tx svg,.send{color:var(--green)}
+#connections svg{color:var(--orange)}
+
+.status{display:inline-flex;align-items:center;gap:7px;line-height:1.4;font-weight:570;font-size:13px}
+.status:before,.key:before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor;flex:none}
+.key{display:inline-flex;align-items:center;gap:6px;font-size:12px}
+.legend{display:flex;gap:8px 16px;flex-wrap:wrap;margin:11px 0 5px}
+.key:before{height:3px;width:13px;border-radius:2px}
+.figure{position:relative;height:172px;margin-top:8px}
+canvas{display:block;width:100%;height:100%}
+.tooltip{position:absolute;top:4px;background:#0a1220f5;padding:6px 10px;border:1px solid var(--line);border-radius:6px;font-size:12px;white-space:pre-line;pointer-events:none}
+#period{padding:4px 8px;min-height:var(--control-height);font-size:12px}
+.side{gap:13px}
+.side .box{display:grid;gap:13px}
+.link{color:#97b7ff;font-size:13px;font-weight:600}
+.link:hover{text-decoration:underline}
+.current{display:flex;align-items:center;gap:10px;font-size:17px;line-height:1.35;font-weight:660}
+.current svg{width:37px;height:37px;background:#263b64;color:#9abdff;border-radius:10px;padding:8px}
+.subrow{display:grid;gap:6px;padding:12px 0;border-top:1px solid var(--line)}
+.subrow:first-child{padding-top:0;border-top:0}
+.subrow:last-child{padding-bottom:0}
+#subscriptions-summary{grid-template-columns:minmax(0,1fr)}
+#brief-subs{font-size:14px;line-height:1.45}
+#brief-subs:has(.subrow:nth-child(3)){display:grid;grid-template-columns:minmax(0,1fr)}
+#brief-subs .subrow{align-content:center;grid-template-columns:minmax(0,1fr);gap:4px}
+#brief-subs .subrow+.subrow{padding-top:15px}
+#brief-subs .subrow:not(:last-child){padding-bottom:15px}
+#brief-subs .spread{align-items:baseline;gap:3px 10px}
+#brief-subs h3{font-size:16px;font-weight:650}
+#brief-subs .sub-head{margin-bottom:4px}
+#brief-subs .sub-value{margin-left:auto;text-align:right;font-weight:550}
+#brief-subs progress{height:7px;margin:4px 0}
+#brief-subs .sub-expiry{margin-top:3px}
+progress{height:6px;width:100%;overflow:hidden;border:0;border-radius:8px;background:#2c394f;accent-color:var(--blue)}
+progress::-webkit-progress-bar{background:#2c394f}
+progress::-webkit-progress-value{background:var(--blue);border-radius:6px}
+progress::-moz-progress-bar{background:var(--blue)}
+dl>div{display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:9px 0;border-bottom:1px solid var(--line)}
+dl>div:first-child{padding-top:0}
+dl>div:last-child{padding-bottom:0;border-bottom:0}
+dt{font-size:13px}
+dd{font-weight:560;text-align:right}
+.list{padding:0;overflow:hidden}
+.list-head{padding:16px}
+.table{max-width:100%;overflow:auto}
+table{width:100%;border-collapse:collapse;font-size:13px;text-align:left}
+th{font-size:12px;color:#c4d2e8;font-weight:600;background:var(--raised)}
+th,td{padding:12px 16px;vertical-align:middle;border-bottom:1px solid var(--line)}
+tbody tr:last-child td{border-bottom:0}
+tbody tr:hover{background:var(--alt)}
+td{min-width:75px}
+td:first-child{min-width:130px}
+td:last-child,th:last-child{text-align:right}
+td button{padding:6px 10px}
+td small{display:block}
+td .status{white-space:nowrap}
+.pager{padding:12px 16px;border-top:1px solid var(--line)}
+.pager button{min-width:88px}
+.segments{display:flex;gap:5px;background:var(--surface);padding:4px;border:1px solid var(--line);border-radius:10px;max-width:100%;justify-self:start}
+.segments button{background:transparent;color:var(--muted);border:0;min-height:34px;padding:6px 14px}
+.segments button[aria-pressed=true]{color:white;background:#2c456e}
+.search{width:min(290px,100%);flex:1 1 190px}
+.filter{flex:0 1 230px}
+.scenario{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px var(--inset);border-bottom:1px solid var(--line)}
+.scenario:last-child{border-bottom:0}
+.scenario.selected{background:#1b3337}
+.scenario .status,.scenario button{flex:none}
+.scenario h3{margin-bottom:3px}
+.hint{color:var(--muted);font-size:13px}
+.empty{padding:24px 14px;text-align:center;color:var(--muted);font-size:13px}
+.warning{padding:11px 14px;border:1px solid #76554c;border-radius:9px;background:#32262a;color:#ffd2bc;margin-bottom:16px}
+/* The native modal covers the viewport. Its card grows with the form,
+   so the margins and the form share one scroll position, even on touch. */
+html:has(dialog:modal){overflow:hidden;scrollbar-gutter:stable}
+dialog:modal{
+  position:fixed;inset:0;width:100%;height:100%;max-width:none;max-height:none;
+  margin:0;padding:14px clamp(8px,2vw,14px);border:0;background:transparent;color:var(--ink);
+  display:flex;flex-direction:column;align-items:center;overflow:auto;overscroll-behavior:contain
+}
+dialog>.dialog-card{
+  flex:none;margin-block:auto;width:min(100%,var(--dialog-width,440px));min-width:0;
+  background:var(--surface);border:1px solid #485b75;border-radius:14px;
+  padding:var(--dialog-padding,22px);box-shadow:0 18px 70px #0007
+}
+@supports(field-sizing:content){
+  dialog:modal textarea{field-sizing:content;min-width:0;max-width:100%;overflow-y:hidden;resize:none!important}
+}
+dialog::backdrop{background:#030712bf}
+dialog p{margin:14px 0 22px}
+dialog .flex{justify-content:flex-end}
+#toast{pointer-events:none;position:fixed;z-index:8;bottom:18px;right:max(18px,calc((100vw - 1250px)/2));max-width:min(440px,calc(100vw - 36px));padding:12px 16px;border:1px solid var(--line);background:#223044;border-radius:10px;box-shadow:0 8px 32px #0006}
+@media(max-width:1060px){
+  .shell{grid-template-columns:186px minmax(0,1fr)}
+  main{padding:17px}.overview,.metrics{grid-template-columns:minmax(0,1fr) 238px;gap:12px}
+  .box:not(.list){padding:13px}.card b{font-size:21px}.metrics{gap:9px}
+  nav a{font-size:13px;padding-inline:7px;gap:7px}.card>span{font-size:12px}
+}
+#menu-toggle{display:none}
+@media(min-width:926px) and (max-height:790px){
+  nav{padding-block:7px;gap:1px}nav .group{margin-top:5px}
+}
+@media(min-width:926px) and (max-height:680px){
+  nav{position:static}
+}
+@media(max-width:925px){
+  .shell{display:block}
+  header{padding:0 15px}
+  nav{position:static;min-height:0;gap:4px;border-right:0;border-bottom:1px solid var(--line);padding:7px 10px;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(158px,100%),1fr))}
+  nav:not(.open){display:none}
+  #menu-toggle{display:inline-flex}
+  nav a{padding-block:9px}
+  nav a{white-space:nowrap;flex:none;font-size:13px}
+  nav .group{display:none}
+}
+@media(max-width:735px){
+  :root{--bar:55px}
+  .cols{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .metrics{grid-template-columns:minmax(0,2fr) minmax(130px,1fr)}
+  .overview{grid-template-columns:minmax(0,1fr)}
+  header{gap:8px}.brand{font-size:14px;gap:7px}.brand svg{width:30px;height:30px}
+  main{padding:14px}h1{font-size:21px}.title{margin-bottom:14px}.card b{font-size:21px}
+  .figure{height:164px}
+  .segments{justify-self:stretch}.segments button{flex:1}
+  th,td{padding:10px 12px}
+}
+@media(max-width:520px){
+  .cols,.side{grid-template-columns:minmax(0,1fr)}
+  main{padding:12px}
+  .metrics{gap:8px}
+  .box:not(.list){padding:12px}
+  .card>span{gap:5px}
+  .card>span svg{width:15px}
+  .card b{font-size:19px}
+  .card b em,.card small{font-size:11px}
+  .scenario{padding:12px;gap:8px}
+  .stack{gap:12px}.segments button{font-size:13px;padding:7px}
+  #active-card{order:-1}
+  .filter{flex:1 1 100%}
+  .status{font-size:12px}.title{gap:6px}
+  .box.list table:not(.wide){display:block}
+  table:not(.wide) :is(tbody,tr){display:block;width:100%}
+  table:not(.wide) thead{display:none}
+  table:not(.wide) tr{padding:12px;border-top:1px solid var(--line)}
+  table:not(.wide) td{padding:4px 0;border:0;width:100%;display:flex;align-items:center;justify-content:space-between;gap:10px;text-align:right}
+  table:not(.wide) td:before{content:attr(data-label);font-size:12px;color:var(--muted);text-align:left;flex-shrink:0}
+  table:not(.wide) td:first-child{font-size:14px;font-weight:630;text-align:left}
+  table:not(.wide) td:first-child:before{display:none}
+}
+#policy{margin-top:5px}
+@media(min-width:736px){
+  .overview-left{grid-template-rows:max-content auto auto;align-content:stretch}
+  .overview-left>.box{display:flex;flex-direction:column}
+  .overview .side{grid-template-rows:max-content auto;align-content:stretch}
+  #subscriptions-summary{grid-template-rows:max-content 1fr auto}
+  .overview .figure{height:clamp(174px,20dvh,260px);flex:1 0 auto}
+  .overview .figure canvas{position:absolute;inset:0}
+  #usage-table{max-height:420px;overflow:auto}
+  #usage-table table{table-layout:fixed}#usage-table th:first-child{width:37%}
+}
+#draft-bar{margin-bottom:16px;border-color:#516e9d;background:#1a2a44;padding:14px 16px}
+#draft-bar .flex{gap:7px}
+#draft-bar{flex-wrap:wrap;gap:12px}
+#draft-bar>div:first-child{min-width:0;flex:1 1 270px;overflow-wrap:anywhere}
+#draft-discard{color:#ffb1b8}
+#scenario-editor{--dialog-width:990px;--dialog-padding:19px}
+#scenario-editor label{display:grid;grid-template-columns:minmax(0,1fr);align-content:end;gap:6px;min-width:0;font-size:13px;font-weight:540}
+#scenario-editor :is(input,textarea,select){width:100%;font-size:14px;font-weight:400}
+textarea{background:#121b29;color:var(--ink);border:1px solid #3b4a60;padding:10px 12px;border-radius:8px;resize:vertical;font:inherit;min-height:75px}
+textarea:focus-visible{outline:2px solid var(--blue);outline-offset:3px}
+#json-pane{font:14px/1.5 ui-monospace,Consolas,monospace!important;min-height:min(66dvh,480px);tab-size:2}
+#extra-block .hint{margin:5px 0 11px}
+#extra-rules{display:grid;gap:8px}
+.extra{display:grid;gap:7px;grid-template-columns:153px minmax(0,1.3fr) minmax(0,1fr) auto;align-items:end}
+.extra .flex{gap:5px}.extra button{width:34px;padding:4px 8px}
+#scenario-editor .stack,#options-pane{gap:14px}
+@media(max-width:735px){
+  .extra{grid-template-columns:minmax(0,1fr) minmax(0,1fr);padding:10px 0;border-top:1px solid var(--line)}
+  .extra :is(select,input){padding:6px 5px}
+  .extra label:nth-child(2){grid-column:1/-1;grid-row:1}
+  #scenario-editor{--dialog-padding:14px}
+  .extra .flex{grid-column:1/-1}
+  #draft-bar button{font-size:13px;padding:7px 9px}
+}
+#chart-controls{margin-top:12px}#chart-controls select{flex:1 1 155px;text-overflow:ellipsis;font-size:13px}
+#overview .legend{min-width:0;flex-wrap:wrap}#legend-a,#legend-b{overflow-wrap:anywhere;max-width:100%}
+
+#home-routes{gap:9px}
+#home-routes select{width:100%;text-overflow:ellipsis}
+#home-routes label{min-width:0}
+#home-routes :is(option,optgroup){color:var(--ink);font-weight:400;background:var(--surface)}
+#home-routes :is(select,option).is-current{color:var(--green);font-weight:700}
+#home-routes :is(select,option):disabled:not(.is-current){color:var(--muted)}
+#home-routes [role=status]:empty{display:none}
+:is(#routes,#clients,#dns,#rules) .box.list.stack{padding:var(--inset)}
+#overview .legend .key{min-width:0;overflow-wrap:anywhere}
+.tooltip{max-width:100%;overflow-wrap:anywhere}
+#system a{color:var(--blue)}
+#system a:hover{text-decoration:underline}
+#chart-controls select{width:0}
+#geodata .box>summary{cursor:pointer;font-weight:600}
+#geodata details[open]>summary{margin-bottom:12px}
+#geodata td .stack,#geodata label.stack{gap:5px}
+#geodata td button,#geodata td summary{white-space:nowrap}
+#geodata td .geo-bindings summary{cursor:pointer;color:#97b7ff}
+#geodata td .geo-bindings .stack{margin-top:5px}
+#geodata td .stack .hint{font-size:12px}
+#geodata td .flex{gap:5px}
+#geodata :is(input,textarea){max-width:100%}
+#geodata .stack>textarea{width:100%;resize:vertical}
+#geodata #geo-items td .status{font-size:12px}
+#network-effective-routes td button{border:0;background:none;color:#a6c5ff;padding:3px 0;min-height:28px;font-weight:520;text-align:left;justify-content:start}
+#network-effective-routes td button:hover{text-decoration:underline}
+@media(min-width:736px){
+  :is(#geo-items,#geo-builtins,#network-effective-routes) :is(td,th){padding:9px 10px}
+  #geo-items td:nth-child(4){min-width:100px}
+  #geo-items td:nth-child(5){width:124px}
+  #geo-items td:last-child>.flex{align-items:flex-end;flex-direction:column}
+  #geo-items td:last-child details[open]{width:min(190px,100%)}
+  #geo-items td:last-child summary{cursor:pointer}
+  #geo-items td:last-child details[open]>.stack{gap:8px;text-align:left}
+  #network-effective-routes td:first-child{width:74px;min-width:48px;color:var(--muted)}
+  #network-effective-routes th:first-child,#network-effective-routes th:last-child{white-space:nowrap}
+  #network-effective-routes td:nth-child(2){min-width:153px;white-space:nowrap}
+  #network-effective-routes td:nth-child(3){width:24%}
+  #network-effective-routes td:nth-child(4){width:23%}
+}
+@media(max-width:735px){
+  #geodata td .stack{justify-items:end}
+  #geodata td:first-child .stack{justify-items:start}
+  #geodata td .flex{justify-content:flex-end}
+}
+@media(max-width:520px){header{padding-inline:9px;gap:5px}.brand{font-size:13px;gap:5px}.brand svg{width:24px}header .flex{gap:5px}}
+.toolbar{margin-left:auto;white-space:nowrap;gap:8px}
+.toolbar>button[aria-expanded=true]{background:#253e6e;border-color:#6594fd}
+.toolbar .count:empty{display:none}
+#vpn-total{color:var(--green)}
+#queue-count.warn{color:var(--orange)}
+#language-toggle{min-width:61px}
+.toolbar-pop{position:absolute;right:14px;top:calc(100% + 6px);width:min(450px,calc(100% - 28px));max-height:calc(100vh - var(--bar) - 16px);max-height:min(630px,calc(100dvh - var(--bar) - 16px));display:flex;flex-direction:column;background:var(--surface);border:1px solid #405068;border-radius:12px;box-shadow:0 12px 40px #03081680;white-space:normal;overflow:auto;overscroll-behavior:contain}
+.toolbar-pop>.spread{padding:10px 14px;gap:6px;border-bottom:1px solid var(--line);flex:none}
+.toolbar-pop>.spread a,.toolbar-pop>.spread button{font-size:13px;font-weight:600;color:#a6c4ff}
+.toolbar-pop>.spread a:hover{text-decoration:underline}
+.toolbar-pop>.spread button{padding:4px 8px;min-height:31px}
+.toolbar-pop>.hint{padding:9px 14px;flex:none;margin:0}
+.toolbar-list{display:grid;overflow-y:auto;min-height:56px;overscroll-behavior:contain;padding:4px 8px;scrollbar-width:thin}
+.toolbar-list button.health-row{width:100%;justify-content:space-between;text-align:left;background:transparent;border-color:transparent;padding:9px 7px;gap:14px}
+.toolbar-list button.health-row:hover:enabled{background:var(--raised)}
+.health-row span{min-width:0}.health-row b{white-space:nowrap;flex-shrink:0}
+.health-row small{display:block;font-weight:400;margin-bottom:3px}
+#recent-jobs{list-style:none;margin:0}
+#recent-jobs li{padding:9px 6px}
+#recent-jobs li+li{border-top:1px solid var(--line)}
+#recent-jobs small{display:block;margin-top:3px}
+.job-details{margin-top:5px;font-size:12px;line-height:1.55;overflow-wrap:anywhere}
+.job-details summary{cursor:pointer;color:var(--blue);font-size:13px}
+.job-details[open]{background:var(--bg);border-radius:8px;padding:8px 10px}
+.job-details p{margin-block:5px;line-height:1.4}
+#recent-jobs p{white-space:pre-wrap;font-size:13px}
+#queue-more{margin:4px 12px 10px;flex:none}
+@media(max-width:620px){.brand-title{display:none}header .brand{margin-right:auto}.toolbar>button{padding-inline:7px;gap:5px}.toolbar-pop{right:7px;width:calc(100% - 14px)}}
+@media(max-width:420px){header .toolbar{gap:4px}.toolbar>button{font-size:13px;padding:7px 6px;gap:4px}#language-toggle svg{display:none}#language-toggle{min-width:34px}}
+@media(max-width:360px){header{padding-inline:5px;gap:4px}.toolbar>button{padding-inline:4px;font-size:12px}#menu-toggle{padding-inline:6px}header .brand svg{width:20px}}
+/* A label can wrap independently of the controls in the same row. */
+.form-field{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;min-width:0;align-content:end}
+.form-field>span{font-size:13px;color:var(--muted)}
+.form-field>:is(input,textarea,select){width:100%;text-overflow:ellipsis}
+.form-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(224px,100%),1fr));gap:12px;align-items:end;min-width:0}
+.form-grid>.full{grid-column:1/-1}
+.form-grid .form-grid{grid-column:1/-1}
+dialog .form-grid{grid-template-columns:repeat(auto-fit,minmax(min(255px,100%),1fr))}
+dialog .form-grid .form-grid{grid-template-columns:repeat(auto-fit,minmax(min(205px,100%),1fr))}
+.flex:has(>.form-field),.spread:has(>.form-field,.form-grid){align-items:flex-end}
+.flex>.form-field,.spread>.form-field,.spread>.form-grid{flex:1 1 224px}
+:is(.flex,.spread)>input[type=search]{flex:1 1 210px}
+:is(.flex,.spread)>select{max-width:100%;text-overflow:ellipsis}
+#quick-speed .flex>select{flex:1 1 240px}
+#wizard{scroll-margin-top:calc(var(--bar) + 10px)}
+#wizard .box.list.stack{padding:var(--inset)}
+#wizard [data-vpn-section]>summary{cursor:pointer;font-weight:650}
+#wizard [data-vpn-section][open]>summary{margin-bottom:var(--inset)}
+#wizard .vpn-panel .v-heading>.flex{width:100%;justify-content:space-between}
+#wizard .vpn-panel .v-heading input{flex:1 1 190px}
+@media(max-width:600px){
+  #wizard [data-vpn-section]{padding:10px}
+  #wizard .vpn-panel .v-heading .flex>*{width:100%}
+}
+#wizard .box .spread>.flex:last-child,td:last-child>.flex{justify-content:flex-end}
+#wizard .box .spread>.flex:has(>input[type=search]){flex:1 1 380px}
+#wizard :is(.stack,.box)>:is(div,p):empty:not([id]),.box>.hint:empty{display:none}
+#core .list>.hint{padding:0 var(--inset) var(--inset)}
+#dns-servers .subrow{grid-template-columns:max-content minmax(0,1fr);align-items:baseline;gap:14px}
+#dns-servers .subrow>span{text-align:right;font-weight:560}
+#dns-extra .box>.spread:first-child button.primary{min-width:min(178px,100%)}
+#overview .box>.spread:first-child{min-height:var(--control-height)}
+main{padding-top:10px}
+#overview .metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+#overview .duplex{container-type:inline-size}
+#overview .metrics .duplex .card{padding:15px clamp(9px,4cqw,16px)}
+#overview .duplex b{font-size:clamp(18px,7cqw,24px)}
+#overview .duplex em,#overview .duplex small{font-size:clamp(11px,3.8cqw,13px)}
+@media(max-width:1120px){
+  #overview .metrics{grid-template-columns:minmax(0,1.55fr) minmax(140px,1fr)}
+}
+@media(max-width:735px){
+  #overview .overview-left{display:contents}
+  #overview .metrics{order:-2}
+  #overview .side{display:contents}
+}
+@media(min-width:521px) and (max-width:735px){
+  #overview .overview{grid-template-columns:repeat(2,minmax(0,1fr))}
+  #overview :is(.metrics,.overview-left>.box,#subscriptions-summary,#usage-card){grid-column:1/-1}
+  #active-card,#system-card{order:-1}
+}
+#dns-params .dns-choices{display:grid;grid-template-columns:minmax(0,2fr) minmax(145px,1fr) auto;gap:12px;align-items:end}
+#dns-params .dns-choices>*{min-width:0}
+#dns-params select{width:100%;text-overflow:ellipsis}
+@media(max-width:825px){#dns-params .dns-choices{grid-template-columns:minmax(0,1fr)}}
+#json-tools{justify-content:flex-start}
+#json-tools label{display:flex;flex-direction:row;align-items:center;font-weight:400}
+#json-tools input[type=checkbox]{flex-shrink:0;margin:0}
+#json-result:empty{display:none}
+#scenario-editor #json-import{width:auto}
+#scenario-editor .sr-ipv6{display:flex;align-items:center;justify-content:flex-start;gap:8px;cursor:pointer}
+#scenario-editor #scenario-ipv6{flex:none;width:16px;height:16px;margin:0}
+#json-result{overflow-wrap:anywhere}
+#json-pane[aria-invalid=true]{border-color:var(--red)}
+#overview .duplex{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));padding:0}
+#overview .duplex .card{min-width:0;overflow-wrap:anywhere}
+#overview .duplex #tx{border-left:1px solid var(--line)}
+#overview .metrics .card{display:flex;flex-direction:column}
+#overview .metrics .card b{margin-top:auto;padding-top:6px}
+#overview .metrics .card small{margin-top:0}
+@media(max-width:565px){
+  #overview .metrics{grid-template-columns:minmax(0,1fr)}
+  #overview .metrics .card{padding:10px 12px}
+  #overview #connections{display:flex;flex-direction:row;align-items:center;gap:10px;justify-content:space-between;flex-wrap:wrap}
+  #overview #connections b{margin:0;padding:0}
+}
+#scenarios-list{container-type:inline-size}
+.scenario>.scenario-actions{justify-content:flex-end;gap:8px}
+.scenario-actions>.scenario-choice{min-width:90px;justify-content:center}
+.scenario-actions>.scenario-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.scenario-actions>.scenario-tools:empty{display:none}
+@container (min-width:790px){
+  .scenario{display:grid;grid-template-columns:minmax(0,1fr) auto}
+}
+@container (max-width:789px){
+  .scenario{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+  .scenario>.scenario-actions{justify-content:start}
+  .scenario-actions>.scenario-tools{order:1}
+}
+@container (max-width:420px){
+  .scenario>.scenario-actions{display:grid;grid-template-columns:1fr 1fr 1.24fr;gap:6px}
+  .scenario-actions>.scenario-tools{grid-column:1/-1;justify-content:start}
+  .scenario-actions>.scenario-choice{min-width:0}
+  .scenario-actions button{padding-inline:4px;font-size:12px}
+}
+@media(max-width:520px){
+  .form-grid,dialog .form-grid,dialog .form-grid .form-grid{grid-template-columns:minmax(0,1fr)}
+  .box.list table:not(.wide) td{min-width:0}
+  #queue .flex:has(>input[type=search]){display:grid;grid-template-columns:auto minmax(0,1fr)}
+  #queue .flex:has(>input[type=search]) :is(input,select){grid-column:1/-1;width:100%}
+  #quick-speed .flex>select,#quick-speed .flex>button{width:100%}
+  #wizard :is(.spread,.flex)>:is(input[type=search],select){width:100%}
+  #geodata .flex>select{flex:1 1 180px}
+}
+.sr-wide{grid-column:1/-1}
+#sr-panel,#rule-table{container-type:inline-size}
+#rule-table{padding-inline:var(--inset)}
+.sr-section{padding:10px 0 12px;font-size:15px}
+.sr-section:not(:first-child){margin-top:10px}
+.sr-line .sr-preview{min-width:0;text-align:left}
+.sr-line .sr-preview>.sr-link{min-height:0;max-width:100%}
+.sr-line .sr-preview>:is(small,.sr-explain){display:block;font-size:12px;line-height:1.55;margin-top:3px}
+.sr-line .sr-preview>:empty{display:none}
+.sr-line .sr-preview .link{min-height:0;width:auto;font-size:12px;padding:0}
+.sr-line .sr-preview .sr-tools{display:flex;gap:6px;flex-wrap:wrap;margin-top:5px}
+.sr-line .sr-preview .sr-tools:empty{display:none}
+.sr-line>select{min-width:0;width:100%}
+.sr-index{color:var(--muted);font-variant-numeric:tabular-nums;padding-inline-start:18px}
+.sr-status{justify-self:center}
+.sr-route{min-width:0;overflow-wrap:anywhere}
+.sr-default{display:grid;align-items:center;gap:12px;grid-template-columns:repeat(2,minmax(0,1fr));padding:16px 0}
+.sr-default .sr-link{font-weight:600}
+.sr-default .sr-route{justify-self:end;text-align:right}
+#sr-panel>p{margin:0}
+#sr-geo{gap:8px}
+#sr-geo table{table-layout:fixed}
+#sr-geo td,#sr-geo th{padding:9px 5px;overflow-wrap:anywhere}
+#sr-geo th:nth-child(1){width:34%}
+#sr-geo th:nth-child(2){width:16%}
+#sr-geo th:nth-child(3){width:23%}
+#sr-geo td a{color:var(--blue, #97b7ff);font-size:13px}
+#sr-geo .flex{gap:6px}
+#sr-geo td button{font-size:12px;padding:4px 8px;min-height:29px}
+#sr-geo>details{border:1px solid var(--line);border-radius:8px;padding:10px}
+#sr-geo summary{cursor:pointer}
+#scenario-dns:empty{display:none}
+.dns-scope-address{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:baseline}
+.dns-scope-address b{min-width:0}
+.dns-scope-group .flex{flex-wrap:wrap}
+.dns-scope-group .spread{gap:6px}
+#scenario-editor #sr-geo td .stack{gap:3px}
+#scenario-editor #sr-geo td .flex{justify-content:flex-start}
+#scenario-editor .rule-sources label{display:flex;align-items:center}
+#scenario-editor .rule-sources input[type=checkbox]{width:auto}
+.sr-line,.sr-line .sr-link{scroll-margin-block:calc(var(--bar) + 10px) 80px}
+.sr-line{display:grid;align-items:center;gap:10px;grid-template-columns:103px minmax(0,1.35fr) 62px minmax(0,1fr) 102px 36px;padding:10px 0;border-bottom:1px solid var(--line)}
+.sr-head{font-size:12px;color:var(--muted);padding:4px 0 8px}
+.sr-line>select,#sr-default{padding-inline:7px;text-overflow:ellipsis}
+.sr-move{display:flex;gap:4px}
+.sr-move button,.sr-delete{width:30px;padding:3px}
+.sr-delete{color:var(--red)}
+.sr-count,.sr-head>span:nth-child(3),.sr-head>span:nth-child(5){text-align:center}
+.sr-off .sr-link,.sr-off .sr-count{opacity:.68}
+.sr-toggle{font-size:13px;padding:4px 7px}
+.sr-toggle[aria-pressed=true]{color:var(--green)}
+.sr-link{display:block;color:var(--blue);background:transparent;text-align:left;border:none;padding:0;line-height:1.45;overflow-wrap:anywhere;white-space:normal}
+.sr-link:hover{text-decoration:underline}
+.sr-link small{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;font-weight:400}
+.sr-detail{overflow-wrap:anywhere}
+.sr-code{font-size:13px;color:var(--muted);margin:5px 0 0}
+.sr-code code{display:block;white-space:pre-wrap;overflow-wrap:anywhere;margin-top:8px;line-height:1.55}
+.sr-code summary{cursor:pointer}
+.sr-preview{min-width:0;overflow-wrap:anywhere;white-space:normal}
+#sr-foot{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:end;gap:10px}
+#sr-foot button{justify-self:start}
+#scenario-editor>.stack>.sr-save{position:sticky;bottom:0;padding:10px 0 16px;background:var(--surface);border-top:1px solid var(--line);z-index:1}
+@container (max-width:710px){
+  .sr-line{grid-template-columns:103px minmax(0,1fr) 102px 36px;gap:7px}
+  .sr-head{display:none}
+  .sr-line>:is(.sr-link,.sr-preview){grid-column:1/4;grid-row:1}
+  .sr-line.sr-static{grid-template-columns:max-content minmax(0,1fr) max-content}
+  .sr-static .sr-index{grid-area:1/1;align-self:start;padding:0}
+  .sr-static .sr-index::after{content:'.'}
+  .sr-static .sr-preview{grid-area:1/2/2/-1}
+  .sr-static .sr-status{grid-area:2/3;justify-self:end}
+  .sr-static .sr-route{grid-area:3/1/4/-1}
+  .sr-delete{grid-column:4;grid-row:1}
+  .sr-count{grid-column:1/3;grid-row:2;text-align:left;font-size:12px;color:var(--muted)}
+  .sr-count::before{content:'Записей · '}
+  .sr-move{grid-row:3}
+  .sr-line>select{grid-column:2/3;grid-row:3}
+  .sr-toggle{grid-row:3;grid-column:3/5}
+}
+@container (max-width:475px){
+  .sr-line{grid-template-columns:98px minmax(0,1fr) 80px 30px;gap:6px}
+  .sr-line>select{grid-column:1/-1;grid-row:4}
+  #sr-foot,.sr-default{grid-template-columns:minmax(0,1fr)}
+  .sr-default .sr-route{justify-self:start;text-align:left}
+  #sr-foot button{order:1}
+}
+.sr-controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:end}
+.sr-controls label{display:grid;grid-template-columns:minmax(0,1fr);align-content:end;gap:6px;min-width:0;font-size:13px;font-weight:540}
+.sr-controls input,.sr-controls select{width:100%;min-width:0}
+#sr-main .list-head select{width:100%;text-overflow:ellipsis}
+#sr-main .list-head button{font-size:13px;padding:6px 9px}
+#sr-scope{margin:0}
+.sr-explain{color:var(--muted)}
+.sr-explain summary,.sr-appendix summary{cursor:pointer;overflow-wrap:anywhere}
+.sr-explain summary:hover,.sr-appendix summary:hover{color:var(--blue)}
+.sr-explain[open]>summary{color:var(--ink)}
+.sr-group{border-left:2px solid var(--line);margin-top:7px;padding-left:9px;font-size:13px;text-align:left;color:var(--ink)}
+.sr-group .hint{display:block}
+.sr-group ul{margin:4px 0 0;padding-left:14px}
+.sr-values{display:grid;gap:4px;margin-top:5px;font-variant-numeric:tabular-nums}
+.sr-appendix{border-top:1px solid var(--line);margin:0;padding:12px 16px;font-size:13px;overflow-wrap:anywhere}
+.sr-appendix>summary{color:var(--muted)}
+.sr-appendix pre{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6;font-size:12px}
+.sr-edge{padding-top:10px}
+#sr-panel-rules:has(>[hidden]){display:none}
+#sr-panel-rules .sr-appendix{padding-inline:0}
+@media(max-width:1039px){
+ #sr-main .list-head{padding:12px}
+}
+.rule-entry,.rule-simple,.rule-sources,.rule-picks,.rule-pair>*{min-width:0}
+.rule-entry.stack,.rule-simple.stack{gap:9px}
+.rule-entry .form-field,.rule-picks .flex{margin:0}
+.rule-entry .form-field>:is(input,textarea,select){min-width:0;width:100%}
+.rule-entry textarea{border:1px solid var(--line);border-radius:8px;color:var(--ink);background:var(--bg);resize:vertical;min-height:96px;font:14px/1.5 monospace;padding:10px}
+.rule-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.rule-sources{border:1px solid var(--line);border-radius:8px;background:var(--alt);padding:10px;overflow-wrap:anywhere}
+.rule-sources summary,.sr-tools summary{cursor:pointer;color:var(--blue);font-weight:550}
+.rule-sources input[type=search]{width:100%;margin-block:10px}
+.rule-picks{display:grid;gap:7px}
+.rule-picks input{flex-shrink:0}
+.rule-picks label{cursor:pointer;min-height:28px}
+.rule-picks span{overflow-wrap:anywhere}
+#rule-table .sr-preview .sr-group{color:var(--ink)}
+#rule-table .sr-values{grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr))}
+#rule-table .sr-group:has(.sr-group){padding-left:6px}
+#rule-table .sr-group li{margin-top:5px}
+.sr-find{display:flex;flex-wrap:wrap;gap:6px}
+.sr-find input{flex:1 1 155px}
+.sr-find>button{flex:none}
+.sr-result:empty{display:none}
+.sr-result{font-size:13px;color:var(--muted)}
+.sr-result.negative{color:var(--red)}
+#sr-main .list-head{gap:9px}
+#sr-main .list-head .spread{gap:8px}
+.sr-line .sr-link>small{margin-top:3px}
+@media(max-width:735px){
+  #sr-main .sr-controls,.rule-pair{grid-template-columns:minmax(0,1fr)}
+}
+@media(max-width:590px){
+  .sr-find>button{flex:1 1 auto}
+}
+</style>
+<link rel="stylesheet" href="/assets/condition_editor.css">
+</head>
+<body>
+<header>
+  <button type="button" id="menu-toggle" aria-label="Разделы панели" aria-controls="sections" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M3 12h18M3 19h18"/></svg></button>
+  <a class="brand" aria-label="Universal VPN Core" href="?tab=overview" data-page="overview">
+    <svg viewBox="0 0 64 64" aria-hidden="true">
+      <linearGradient id="brand-u" x2="0" y2="1">
+        <stop stop-color="#55c5ff"/>
+        <stop offset="1" stop-color="#3565e8"/>
+      </linearGradient>
+      <path d="M12 10v25a20 20 0 0 0 40 0V10" stroke="url(#brand-u)" stroke-width="12"/>
+      <path fill="#ff702f" d="M32 10 42 16v12l-10 6-10-6V16z"/>
+      <path fill="#ffae49" d="m22 16 10 6v12l-10-6z"/>
+      <path fill="#ffe5ab" d="m22 16 10-6 10 6-10 6z"/>
+    </svg>
+    <span class="brand-title">Universal VPN Core</span>
+  </a>
+  <div class="flex toolbar">
+    <button type="button" id="vpn-count" aria-expanded="false" aria-controls="vpn-health"><span>VPN</span><span id="vpn-total" class="count"></span></button>
+    <section hidden id="vpn-health" class="toolbar-pop" aria-labelledby="health-title">
+      <div class="spread"><strong id="health-title">Активные подключения</strong><a data-page="vpn" href="?tab=vpn&amp;view=subscriptions">Подписки</a></div>
+      <div class="toolbar-list" id="vpn-health-list"></div>
+      <p class="hint">Нажмите на подключение, чтобы проверить задержку.</p>
+    </section>
+    <button type="button" id="queue-count" aria-expanded="false" aria-controls="queue-recent"><span>Очередь</span><span class="count" id="queue-total" aria-live="polite"></span></button>
+    <section hidden id="queue-recent" class="toolbar-pop" aria-labelledby="queue-title">
+      <div class="spread"><strong id="queue-title">Последние действия</strong><a data-page="queue" href="?tab=queue">Вся очередь</a></div>
+      <div class="spread"><small id="queue-summary" role="status">Проверяем состояние…</small><button type="button" id="queue-refresh">Обновить отображение</button></div>
+      <ol class="toolbar-list" id="recent-jobs"></ol>
+      <button type="button" hidden id="queue-more">Показать ещё</button>
+    </section>
+    <button type="button" id="language-toggle" title="English" translate="no"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg><span>EN</span></button>
+  </div>
+</header>
+<div class="shell">
+<nav id="sections" aria-label="Разделы панели">
+  <a data-page="overview" href="?tab=overview"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>Главная</a>
+  <span class="group">Конфигурация</span>
+  <a data-page="vpn" href="?tab=vpn"><svg viewBox="0 0 24 24"><path d="M12 2 4 5v6c0 5 3 8 8 11 5-3 8-6 8-11V5zM9 12l2 2 4-5"/></svg>VPN</a>
+  <a data-page="scenarios" href="?tab=scenarios"><svg viewBox="0 0 24 24"><circle cx="6" cy="5" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="6" cy="19" r="2.5"/><path d="M6 8v8m0-1c0-5 12 0 12-6"/></svg>Сценарии</a>
+  <a data-page="balancers" href="?tab=balancers"><svg viewBox="0 0 24 24"><path d="M12 3v17M7 21h10M3 7l9-2 9 2M5 7l-4 9h8zm14 0-4 9h8z"/></svg>Балансировка</a>
+  <a data-page="rules" href="?tab=rules"><svg viewBox="0 0 24 24"><path d="M3 5h4m4 0h10M3 12h10m4 0h4M3 19h2m4 0h12"/><circle cx="9" cy="5" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="7" cy="19" r="2"/></svg>Правила</a>
+  <a data-page="dns" href="?tab=dns"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>DNS</a>
+  <a data-page="geodata" href="?tab=geodata"><svg viewBox="0 0 24 24"><path d="M3 5q9-6 18 0v14q-9 6-18 0zM3 5q9 6 18 0M3 12q9 6 18 0"/></svg>GeoDAT</a>
+  <a data-page="routes" href="?tab=routes"><svg viewBox="0 0 24 24"><path d="M4 5h16l-4-4M20 5l-4 4M20 19H4l4-4M4 19l4 4"/></svg>Маршруты</a>
+  <a data-page="clients" href="?tab=clients"><svg viewBox="0 0 24 24"><path d="M4 3h16v13H4zM12 16v5m-6 0h12"/></svg>Клиенты</a>
+  <a data-page="scheduler" href="?tab=scheduler"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 1-9 9 9 9 0 0 1 9-9M12 7v5l4 3"/></svg>Планировщик</a>
+  <a data-page="templates" href="?tab=templates"><svg viewBox="0 0 24 24"><path d="M5 4h14v16H5zM9 9h6m-6 5h6"/></svg>Шаблоны</a>
+  <span class="group">Система</span>
+  <a data-page="core" href="?tab=core"><svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/></svg>Состояние ядра</a>
+  <a data-page="components" href="?tab=components"><svg viewBox="0 0 24 24"><path d="M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10"/></svg>Компоненты</a>
+  <a data-page="logs" href="?tab=logs"><svg viewBox="0 0 24 24"><path d="M5 3h14v18H5zM9 8h6m-6 4h6m-6 4h4"/></svg>Логи</a>
+  <a data-page="backup" href="?tab=backup"><svg viewBox="0 0 24 24"><path d="M3 4h18v5H3zM5 9v11h14V9M10 13h4"/></svg>Резервная копия</a>
+  <a data-page="quick-setup" href="?tab=quick-setup"><svg viewBox="0 0 24 24"><path d="M4 12l6 6 10-12M3 21h18"/></svg>Быстрая настройка</a>
+  <a data-page="queue" href="?tab=queue"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg>Очередь</a>
+</nav>
+<main>
+<div id="health" role="status" class="warning" hidden></div>
+<div id="draft-bar" class="box spread" hidden>
+  <div><h3>Есть неприменённые изменения</h3><small id="draft-for"></small></div>
+  <div class="flex wrap"><button id="draft-open">Открыть черновик</button><button id="draft-discard">Отменить</button><button id="draft-apply" class="primary">Применить</button></div>
+</div>
+<div id="failure" class="warning" role="alert" hidden></div>
+<div id="loading" class="empty">Получаем данные…</div>
+<section id="overview" class="stack" hidden>
+  <div class="overview">
+    <div class="stack overview-left">
+      <div class="metrics">
+        <div class="box duplex">
+          <div class="card" id="rx"><span><svg viewBox="0 0 24 24"><path d="M12 3v13m-5-5 5 5 5-5M4 17v4h16v-4"/></svg>Приём</span><b>—</b><small></small></div>
+          <div class="card" id="tx"><span><svg viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M4 17v4h16v-4"/></svg>Передача</span><b>—</b><small></small></div>
+        </div>
+        <div class="box card" id="connections"><span><svg viewBox="0 0 24 24"><path d="M6 3a3 3 0 1 0 0 6 3 3 0 0 0 0-6m12 12a3 3 0 1 0 0 6 3 3 0 0 0 0-6M6 9v9h9m3-3V6H9"/></svg>Соединения</span><b>—</b><small></small></div>
+      </div>
+      <div class="box">
+        <div class="spread"><h2>Скорость трафика</h2><select aria-label="Период для обоих графиков" id="period"><option value="5">5 мин</option><option value="15" selected>15 мин</option><option value="60">1 час</option></select></div>
+        <div class="flex wrap" id="chart-controls">
+          <select aria-label="Канал" id="chart-first"></select>
+          <select aria-label="Сравнить с каналом" id="chart-second"></select>
+          <select aria-label="Направление" id="chart-direction"><option value="both">Приём и передача</option><option value="0">Приём</option><option value="1">Передача</option></select>
+        </div>
+        <div class="legend"><span class="key receive" id="legend-a">Приём</span><span class="key send" id="legend-b">Передача</span><small>Мбит/с</small></div><small id="chart-note" hidden></small>
+        <div class="figure"><canvas id="traffic" role="img" aria-label="График приёма и передачи"></canvas><div class="tooltip" hidden></div></div>
+      </div>
+      <div class="box">
+        <div class="spread"><h2>Нагрузка на роутер</h2><small id="resource-source"></small></div>
+        <div class="legend"><span class="key warn" id="cpu-key">Процессор</span><span class="key" style="color:var(--lilac)" id="ram-key">ОЗУ роутера</span><span class="key" style="color:#57dfaf" id="container-key">ОЗУ контейнера</span></div>
+        <div class="figure"><canvas id="resources" role="img" aria-label="График нагрузки процессора и оперативной памяти"></canvas><div class="tooltip" hidden></div></div>
+      </div>
+    </div>
+    <aside class="stack side">
+      <div class="box" id="active-card">
+        <div class="spread"><h2>Текущий сценарий</h2></div>
+        <div class="current"><svg viewBox="0 0 24 24"><path d="m3 11 18-8-8 18-2-8zM11 13 21 3"/></svg><span id="active"></span></div>
+        <dl id="active-info"></dl>
+        <div id="home-routes" class="stack"></div>
+      </div>
+      <div class="box" id="subscriptions-summary">
+        <div class="spread"><h2>Подписки</h2><a class="link" data-page="vpn" href="?tab=vpn">Все</a></div><div id="brief-subs"></div>
+        <div class="spread" id="subs-pages" hidden>
+          <button type="button" id="subs-prev" aria-controls="brief-subs" aria-label="Предыдущие подписки">‹</button>
+          <small id="subs-range" aria-live="polite"></small>
+          <button type="button" id="subs-next" aria-controls="brief-subs" aria-label="Следующие подписки">›</button>
+        </div>
+      </div>
+    </aside>
+    <div class="box stack" id="usage-card">
+      <div class="spread"><h2>Учёт трафика</h2>
+        <select id="usage-kind" aria-label="Разбивка трафика"><option value="nodes">Соединения VPN</option><option value="clients">Клиенты</option><option value="routes">Маршруты</option><option value="rules">Типы правил</option></select>
+      </div>
+      <div id="usage-table"></div><p class="hint" id="usage-status"></p>
+    </div>
+    <div class="box stack" id="system-card">
+      <div class="spread"><h2>Система</h2><a class="link" data-page="core" href="?tab=core">Подробнее</a></div>
+      <dl id="system"></dl>
+    </div>
+  </div>
+</section>
+<section id="vpn" class="stack" hidden>
+  <div class="stack" id="vpn-extra"></div>
+</section>
+<section id="scenarios" class="stack" hidden>
+  <div class="box list" id="scenarios-list"></div>
+<div class="stack" id="scenarios-extra"></div>
+</section>
+<section id="balancers" class="stack" hidden>
+<div class="stack" id="balancers-extra"></div>
+</section>
+<section id="rules" class="stack" hidden>
+  <div class="box list" id="sr-main">
+    <div class="stack list-head">
+      <div class="sr-controls">
+        <label>Сценарий<select id="sr-choose" aria-label="Сценарий для просмотра"></select></label>
+        <div class="stack" style="gap:6px"><label for="rule-search">Найти правило</label><div class="sr-find"><input type="search" id="rule-search" placeholder="Домен, IP-адрес, условие или группа" aria-label="Поиск по правилам"><button id="sr-lookup" type="button">Размеры наборов</button></div></div>
+      </div>
+      <div class="spread">
+        <small id="rule-count"></small>
+        <div class="flex wrap"><button id="sr-edit">Редактировать сценарий</button><button id="sr-add-service" title="Общее правило для всех сценариев">Добавить правило</button><button id="sr-new" class="primary">Добавить в сценарий</button></div>
+      </div>
+      <p class="hint" id="sr-scope"></p>
+      <p class="sr-result" id="sr-result" role="status"></p>
+      <div id="sr-loading" role="status" hidden>Загружаем правила сценария…</div>
+    </div>
+    <div id="sr-rule-body">
+      <div id="rule-table"></div>
+      <div class="spread pager" id="pager"><button id="prev">← Назад</button><small id="position"></small><button id="next">Далее →</button></div>
+      <div id="sr-diagnostics"></div>
+    </div>
+  </div>
+  <div class="stack" id="rules-extra"></div>
+</section>
+<section id="dns" class="stack" hidden>
+  <div class="box stack" id="dns-params"></div>
+<div class="stack" id="dns-extra"></div>
+</section>
+<section id="core" class="stack" hidden>
+  <div class="cols"><div class="box stack"><h2>Контейнер</h2><dl id="core-info"></dl></div><div class="box stack"><h2>Ресурсы</h2><dl id="capacity"></dl></div></div>
+  <div class="box list"><div class="list-head"><h2>Процессы</h2></div><div id="processes"></div><p class="hint">Доля CPU рассчитана по всем ядрам между двумя обновлениями.</p></div>
+  <div class="box stack"><h2>Трафик Mihomo</h2><dl id="network"></dl><p class="hint">Общие счётчики учитывают трафик с запуска ядра. Разбивка по протоколам относится к текущим соединениям.</p></div>
+  <p class="hint">Показатели процессов и ресурсов обновляются каждые 2 секунды. Управление пакетами находится в разделе «Компоненты».</p>
+</section>
+<section hidden class="stack" id="geodata"></section>
+<section hidden class="stack" id="routes"></section>
+<section hidden class="stack" id="clients"></section>
+<section hidden class="stack" id="scheduler"></section>
+<section hidden class="stack" id="templates"></section>
+<section hidden class="stack" id="components"><div id="packages" class="stack"></div><div class="stack" id="release-components"></div></section>
+<section hidden class="stack" id="logs"><details class="box" id="action-log-fold"><summary>Журнал действий</summary><div id="action-log" class="stack"></div></details><div class="stack" id="core-log"></div></section>
+<section hidden class="stack" id="backup"></section>
+<section hidden class="stack" id="quick-setup"><div class="stack" id="wizard"></div><div class="stack" id="quick-speed"></div></section>
+<section hidden class="stack" id="queue"></section>
+</main></div>
+<dialog id="confirm" aria-labelledby="confirm-title">
+  <div class="dialog-card">
+  <h2 id="confirm-title">Сменить сценарий?</h2>
+  <p>Применить «<strong id="confirm-name"></strong>» ко всем подключённым клиентам? Во время смены маршрута возможен перерыв связи.</p>
+  <div class="flex"><button id="cancel" autofocus>Отмена</button><button id="apply" class="primary">Переключить</button></div>
+  </div>
+</dialog>
+<div id="toast" role="status" hidden></div>
+<dialog id="scenario-editor" aria-labelledby="editor-heading">
+  <div class="dialog-card stack">
+    <div><h2 id="editor-heading">Настройки сценария</h2><div class="dim" id="editor-name"></div></div>
+    <div class="segments"><button id="options-view" aria-pressed="true">Параметры</button><button id="json-view" aria-pressed="false">JSON</button></div>
+    <div id="options-pane" class="stack">
+      <section id="sr-geo" class="stack"></section>
+      <div id="sr-panel" class="stack" hidden>
+        <div class="spread"><h3>Правила сценария · <span id="sr-total"></span></h3><button id="sr-add">Создать правило</button></div>
+        <p class="hint">Сверху вниз до первого совпадения. Нажмите на условие, чтобы изменить его. Записи — отдельные условия внутри правила.</p>
+        <div id="sr-rows"></div>
+        <div id="sr-panel-rules"></div>
+        <div class="spread pager" id="sr-pages" hidden><button id="sr-prev">← Назад</button><small id="sr-position"></small><button id="sr-next">Далее →</button></div>
+        <div id="sr-foot"><button id="sr-reset">Вернуть правила провайдера</button>
+          <label>Маршрут по умолчанию · остальной трафик<select id="sr-default"></select></label>
+        </div>
+      </div>
+      <details id="sr-raw"><summary>Правила сценария</summary>
+        <p class="hint">По одному правилу на строку. Последнее правило MATCH задаёт исходный маршрут. Правила локальной сети защищены и применяются первыми.</p>
+        <textarea id="scenario-routing" rows="7" spellcheck="false" aria-label="Правила сценария"></textarea>
+        <button id="source-reset">Вернуть правила источника</button>
+      </details>
+      <details id="extra-block">
+        <summary>Дополнительные правила перед сценарием</summary><button id="add-rule">Добавить правило</button>
+        <p class="hint">Обрабатываются сверху вниз перед правилами провайдера.</p>
+        <div id="extra-rules"></div>
+      </details>
+      <div class="cols">
+        <label>Режим DNS<select id="dns-mode"><option value="fake-ip">FakeIP</option><option value="redir-host">RealIP (redir-host)</option></select></label>
+        <label>Маршрут по умолчанию<select id="fallback"></select></label>
+      </div>
+      <div>
+        <label class="sr-ipv6"><input type="checkbox" id="scenario-ipv6" aria-describedby="ipv6-hint">Разрешить IPv6 в DNS (AAAA)</label>
+        <small id="ipv6-hint">Для реальных адресов IPv6 выберите RealIP. Устройство должно иметь маршрут IPv6.</small>
+      </div>
+      <label>Серверы DNS<textarea rows="3" id="upstreams" spellcheck="false" placeholder="1.1.1.1&#10;https://8.8.8.8/dns-query"></textarea>
+        <small id="dns-help"></small>
+      </label>
+      <div id="scenario-dns"></div>
+    </div>
+    <div id="json-tools" class="flex wrap" hidden></div>
+    <textarea id="json-pane" aria-label="JSON настроек сценария" spellcheck="false" hidden></textarea>
+    <div id="editor-error" class="negative" role="alert" hidden></div>
+    <div class="flex wrap sr-save"><button id="editor-cancel">Отмена</button><button id="draft-save" class="primary">Сохранить в черновик</button></div>
+  </div>
+</dialog>
+<dialog id="draft-confirm" aria-labelledby="draft-title">
+  <div class="dialog-card">
+  <h2 id="draft-title"></h2>
+  <p id="draft-question"></p>
+  <div class="flex"><button id="draft-back" autofocus>Назад</button><button id="draft-submit" class="primary"></button></div>
+  </div>
+</dialog>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const list=v=>Array.isArray(v)?v:[];
+const fmt=(n,d=0)=>Number.isFinite(n)?n.toLocaleString('ru-RU',{maximumFractionDigits:d}):'—';
+const txt=x=>typeof x==='string'&&x.trim()?x.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g,' '):Number.isFinite(x)?String(x):'—';
+const timestamp=(s,date=false)=>Number.isFinite(s)&&s>0?new Date(s*1000).toLocaleString('ru-RU',date?{day:'numeric',month:'short',year:'numeric'}:{hour:'2-digit',minute:'2-digit',second:'2-digit'}):'—';
+const size=n=>{if(!Number.isFinite(n)||n<0)return '—';const i=Math.min(4,Math.max(0,Math.floor(Math.log2(n||1)/10)));return fmt(n/1024**i,1)+' '+['Б','КиБ','МиБ','ГиБ','ТиБ'][i]};
+const kib=n=>size(Number.isFinite(n)?n*1024:null);
+const mib=n=>Number.isFinite(n)&&n>=0?fmt(n/1024**2,1)+' МиБ':'—';
+const pct=n=>Number.isFinite(n)?fmt(n,1)+' %':'—';
+const uptime=n=>Number.isFinite(n)?(n>=86400?Math.floor(n/86400)+' дн. ':'')+Math.floor(n/3600%24)+' ч '+Math.floor(n/60%60)+' мин':'—';
+const text=(id,value)=>{$(id).textContent=txt(value)};
+function el(tag,cls='',value){
+  const node=document.createElement(tag);
+  if(cls)node.className=cls;
+  if(value!==undefined)node.textContent=txt(value);
+  return node
+}
+function button(label,fn,disabled=false){
+  const b=el('button','',label); b.type='button'; b.disabled=disabled; b.onclick=fn; return b
+}
+function badge(label,cls='dim'){return el('span','status '+cls,label)}
+function empty(label){return el('div','empty',label)}
+function stamp(id,values){
+  const host=$(id),key=JSON.stringify(values);
+  if(host._key===key)return false;host._key=key;return true
+}
+function info(id,rows){
+  const items=rows.filter(Boolean).map(([label,value])=>{
+    const row=el('div'),dd=el('dd');dd.append(value instanceof Node?value:txt(value));row.append(el('dt','',label),dd);return row
+  });
+  $(id).replaceChildren(...items)
+}
+function table(id,head,rows,message='Пока нет данных',wide=false){
+  if(!rows.length){$(id).replaceChildren(empty(message));return}
+  const zone=el('div','table'),t=el('table',wide?'wide':''),top=t.createTHead().insertRow(),body=t.createTBody();
+  for(const name of head){const th=el('th','',name);th.scope='col';top.append(th)}
+  rows.forEach(data=>{
+    const tr=body.insertRow();
+    data.forEach((v,i)=>{const td=tr.insertCell();td.dataset.label=head[i];td.append(v instanceof Node?v:txt(v))})
+  });
+  zone.append(t);$(id).replaceChildren(zone)
+}
+let state={},dash={},lab={},page='overview',rulePage=0,loaded=false;
+let busy='',switchTo='',pending=false,retry=false,timer,toastTimer;
+const apiErrors=new Map();
+const pages=Array.from(document.querySelectorAll('nav a'));
+const current=()=>list(state.scenarios).find(s=>s.id===state.active);
+const label=s=>txt(s?.name||s?.label||s?.id);
+const modes=new Map([['fake-ip','FakeIP'],['redir-host','RealIP'],['real-ip','RealIP']]);
+const dnsMode=()=>modes.get(state.dns?.mode)||txt(state.dns?.mode);
+function toast(message,error=false){
+  clearTimeout(toastTimer); $('toast').className=error?'negative':'positive';text('toast',message);$('toast').hidden=false;
+  toastTimer=setTimeout(()=>{$('toast').hidden=true},error?9000:4400)
+}
+async function request(path,data){
+  const ctl=new AbortController(),timeout=setTimeout(()=>ctl.abort(),data?90000:12000);
+  try{
+    const opts={cache:'no-store',signal:ctl.signal,credentials:'same-origin',redirect:'error'};
+    if(data)Object.assign(opts,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+    const response=await fetch('/api/'+path,opts);
+    const result=await response.json().catch(()=>null);
+    if(!response.ok||result===null||result.ok===false||data&&path!=='native/run'&&result.ok!==true)
+      throw new Error(typeof result?.message==='string'?result.message:'Запрос не выполнен (HTTP '+response.status+')');
+    return result
+  }catch(error){
+    if(error.name==='AbortError')throw new Error('Время ожидания истекло. Проверьте текущее состояние.');
+    if(error instanceof TypeError)throw new Error('Не удалось связаться с панелью.');
+    throw error
+  }finally{clearTimeout(timeout)}
+}
+// One visible document owns one read-only SSE connection. Only ask for
+// the expensive series that are actually displayed. Mutations still use HTTP.
+let feed=null,feedKey='',streamReady=false,watchdog,reconnect,queueOpen=false,connectionsOpen=false;
+function telemetryLive(){return streamReady}
+function telemetryEvent(frame){window.dispatchEvent(new CustomEvent('uvpnc-telemetry',{detail:frame}))}
+function stopStream(){
+  clearTimeout(watchdog);clearTimeout(reconnect);
+  feed?.close();feed=null;feedKey='';streamReady=false
+}
+function syncStream(){
+  if(!loaded||document.hidden||typeof EventSource!=='function')return;
+  const channels=page==='overview'&&($('chart-first').value||$('chart-second').value);
+  const key='?tab='+encodeURIComponent(page)+(channels?'&channels=1':'')+
+    (queueOpen&&page!=='queue'&&page!=='logs'?'&queue=1':'')+(connectionsOpen&&page==='logs'?'&connections=1':'');
+  if(feedKey===key)return;
+  stopStream();
+  const since=['overview','core','quick-setup'].includes(page)&&dash.sampled_at?'&since='+dash.sampled_at:'';
+  const source=feed=new EventSource('/api/native/stream'+key+since);
+  feedKey=key;
+  const lost=()=>{
+    if(feed!==source)return;
+    stopStream();
+    telemetryEvent({});
+    if(!document.hidden){
+      reconnect=setTimeout(syncStream,3000);
+      if(!timer)pollLater()
+    }
+  };
+  source.onerror=lost;
+  source.onmessage=event=>{
+    if(feed!==source)return;
+    let frame;
+    try{frame=JSON.parse(event.data)}catch{return lost()}
+    if(!Number.isFinite(frame?.now))return lost();
+    clearTimeout(watchdog);watchdog=setTimeout(lost,8000);
+    if(!streamReady){
+      streamReady=true;
+      if(!apiErrors.size){clearTimeout(timer);timer=null}
+    }
+    ingest(frame);
+    telemetryEvent(frame)
+  };
+  watchdog=setTimeout(lost,8000)
+}
+window.addEventListener('uvpnc-queue',e=>{queueOpen=!!e.detail;queueMicrotask(syncStream)});
+window.addEventListener('uvpnc-connections',e=>{connectionsOpen=!!e.detail;queueMicrotask(syncStream)});
+function appendSample(key,row){
+  if(!Number.isFinite(row?.[0]))return;
+  const rows=dash[key]??=[];
+  if(rows.length&&rows.at(-1)[0]>=row[0])return;
+  rows.push(row);
+  while(rows.length>3602||rows[0][0]<row[0]-3600)rows.shift()
+}
+function ingest(frame){
+  const {state:delta,stats,rate,resource,channel}=frame;
+  const configChanged=delta?.revision>state.revision;
+  if(configChanged&&!pending)refresh(true);
+  if(delta&&!configChanged&&delta.revision===state.revision){
+    for(const key of ['uptime','queue','pool','subs','traffic'])if(key in delta)state[key]=delta[key];
+    if(delta.runtime&&state.automation)state.automation.runtime=delta.runtime;
+    if(delta.clients&&state.vpn)state.vpn.clients=delta.clients;
+    if(delta.queue||delta.runtime||delta.pool)window.renderToolbar?.(state);
+    if((delta.runtime||delta.pool)&&['scheduler','balancers'].includes(page))window.renderAutomation?.(state,page);
+    if(page==='vpn'&&(delta.runtime||delta.pool||delta.traffic||delta.clients||delta.subs))window.renderVPN?.(state);
+    if(page==='clients'&&delta.traffic)window.renderNetwork?.(state,page);
+    if(page==='overview'){
+      if(delta.traffic)renderTotals(delta.traffic);
+      if(delta.subs)subscriptions();
+      if(delta.pool)overviewProfile()
+    }
+  }
+  if(stats){
+    const {traffic,resources,channels,...summary}=stats;
+    if(dash.system?.resource_source&&summary.system?.resource_source!==dash.system.resource_source)dash.resources=[];
+    Object.assign(dash,summary);
+    // Retain full-resolution points and fill only gaps with stored history.
+    for(const row of list(traffic))if(frame.now-row[0]>4||!rate&&frame.now-(dash.fastRate??0)>4)appendSample('traffic',row);
+    for(const row of list(resources))if(!resource||frame.now-row[0]>4)appendSample('resources',row);
+    for(const row of list(channels))if(frame.now-row[0]>5||!channel&&frame.now-(dash.fastChannel??0)>5)appendSample('channels',row);
+    if(page==='overview')overviewSystem();
+    if(page==='quick-setup')window.renderSystem?.(state,page)
+  }
+  dash.now=frame.now;
+  if(rate){
+    const [ts,pair,[download,upload]]=rate;
+    dash.fastRate=ts;dash.core_online=true;
+    dash.network={...dash.network,download,upload};
+    appendSample('traffic',[ts,[pair]])
+  }else if(rate===null)dash.core_online=false;
+  if(resource){
+    (dash.system??={}).resource_source=resource.source;
+    dash.system.resource_online=resource.sample[1]!=null||resource.sample[2]!=null;
+    appendSample('resources',resource.sample)
+  }
+  if(channel){dash.fastChannel=channel[0];appendSample('channels',channel)}
+  if(frame.lab){lab=frame.lab;if(page==='core')core()}
+  if(frame.lab||stats||rate===null||rate&&$('health').hidden===false)renderHealth();
+  if(page==='overview'&&(stats||rate!==undefined||resource||channel)){liveMetrics();charts()}
+}
+function pollLater(){
+  clearTimeout(timer);timer=null;
+  if(document.hidden||streamReady&&!apiErrors.size)return;
+  const polling=page==='balancers'&&[state.pool,...Object.values(state.pool?.channels||{})]
+    .some(pool=>['queued','checking'].includes(pool?.state));
+  timer=setTimeout(()=>{timer=null;refresh(polling)},polling?2000:15000)
+}
+function planRefresh(){syncStream();pollLater()}
+async function refresh(onlyState=false){
+  if(pending){retry=true;return}
+  pending=true;
+  const jobs=[['native/status','конфигурация',value=>{if(!loaded||value.revision>=state.revision)state=value;loaded=true}]];
+  if(!onlyState)jobs.push(['dashboard','показатели',value=>{if(!loaded||!dash.sampled_at)dash=value;else ingest({stats:value,now:value.now})}],['lab/status','процессы',value=>lab=value]);
+  try{
+    await Promise.all(jobs.map(async ([path,title,assign])=>{
+      try{const response=await request(path);assign(response);apiErrors.delete(title)}
+      catch{apiErrors.set(title,true)}
+    }));
+    $('failure').hidden=!apiErrors.size;
+    if(apiErrors.size)text('failure','Не удалось обновить данные ('+[...apiErrors.keys()].join(', ')+'). Следующая попытка автоматически.');
+    render()
+  }finally{
+    pending=false;
+    if(retry){retry=false;refresh()}else planRefresh()
+  }
+}
+function toggleMenu(open){
+  $('sections').classList.toggle('open',open);
+  $('menu-toggle').setAttribute('aria-expanded',String(open))
+}
+$('menu-toggle').onclick=()=>{
+  const open=!$('sections').classList.contains('open');
+  toggleMenu(open);
+  if(open)window.scrollTo(0,0)
+};
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape'&&!document.querySelector('dialog[open]')&&$('sections').classList.contains('open')){
+    toggleMenu(false);$('menu-toggle').focus()
+  }
+});
+// Use the same cancel path as Esc, including the saving guards on individual editors.
+let backdropStart=null;
+function onBackdrop(event){
+  const d=event.target;
+  if(!(d instanceof HTMLDialogElement)||!d.open||d.inert)return null;
+  // Only the empty area of the full-screen dialog is a backdrop.
+  // Exclude the scrollbar, including when it is dragged.
+  return event.clientX>=d.clientLeft&&event.clientX<d.clientLeft+d.clientWidth&&
+         event.clientY>=d.clientTop&&event.clientY<d.clientTop+d.clientHeight?d:null
+}
+document.addEventListener('pointerdown',e=>{backdropStart=e.button===0?onBackdrop(e):null},true);
+document.addEventListener('pointercancel',()=>{backdropStart=null},true);
+document.addEventListener('click',e=>{
+  const d=backdropStart;backdropStart=null;
+  if(!d||d!==onBackdrop(e))return;
+  if(d.requestClose)d.requestClose();
+  else if(d.dispatchEvent(new Event('cancel',{cancelable:true})))d.close()
+},true);
+function route(){
+  window.closeToolbar?.();
+  $('toast').hidden=true;
+  const url=new URL(location.href),raw=url.searchParams.get('tab'),target=({home:'overview',domains:'dns',services:'rules',proxies:'vpn',jobs:'templates'})[raw]||raw;
+  const chosen=pages.find(a=>a.dataset.page===target)||pages[0];
+  page=chosen.dataset.page;
+  for(const a of pages){
+    if(a===chosen)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');
+    $(a.dataset.page).hidden=!loaded||a!==chosen
+  }
+  document.querySelector('main').setAttribute('aria-label',chosen.textContent.trim());
+  document.title=chosen.textContent+' · Universal VPN Core';
+  window.scrollTo(0,0);
+  toggleMenu(false);
+  render();planRefresh()
+}
+document.addEventListener('click',e=>{
+  const a=e.target.closest('a[data-page]');
+  if(!a||e.defaultPrevented||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey||e.button!==0)return;
+  e.preventDefault();history.pushState(null,'',a.href);route()
+});
+window.addEventListener('popstate',route);
+function suspendStream(){
+  clearTimeout(timer);timer=null;stopStream()
+}
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden)suspendStream();
+  else if(!loaded||typeof EventSource!=='function')refresh();
+  else planRefresh()
+});
+window.addEventListener('pagehide',suspendStream);
+window.addEventListener('pageshow',e=>{if(e.persisted)planRefresh()});
+function subscription(s){
+  const row=el('div','subrow'),head=el('div','spread'),name=el('h3','',s.name);
+  head.append(name);
+  row.append(head);
+  const count=Number.isFinite(s.count)?(Number.isFinite(s.enabled)?'Включено '+fmt(s.enabled)+' из '+fmt(s.count):'Серверов '+fmt(s.count)):'';
+  const used=Number.isFinite(s.used_bytes);
+  function stat(label,value,cls=''){
+    const line=el('div','spread sub-stat');
+    line.append(el('span','dim',label),el('span','sub-value '+cls,value));row.append(line);return line
+  }
+  head.classList.add('sub-head');
+  if(count)head.append(el('span','sub-value '+(s.enabled>0?'positive':'dim'),count));
+  if(used)stat('Использовано',size(s.used_bytes));
+  if(s.total_bytes===0||s.total_bytes>0)stat('Лимит',s.total_bytes===0?'без лимита':size(s.total_bytes));
+  if(used&&s.total_bytes>0)stat('Осталось',size(Math.max(0,s.total_bytes-s.used_bytes)),s.used_bytes>=s.total_bytes?'warn':'');
+  if(s.total_bytes>0&&used){
+    const bar=el('progress');bar.max=s.total_bytes;bar.value=s.used_bytes;bar.setAttribute('aria-label','Использовано по подписке '+txt(s.name));row.append(bar)
+  }
+  if(Number.isFinite(s.expire)){
+    const hours=Math.ceil((s.expire-Date.now()/1000)/3600),ended=s.expire>0&&hours<=0;
+    const left=hours>24?Math.ceil(hours/24)+' дн.':hours+' ч';
+    const caption=ended?'Срок истёк':'Действует до',date=new Date(s.expire*1000);
+    let expires;
+    if(s.expire>0){
+      expires=stat(caption,date.toLocaleDateString('ru-RU',{timeZone:'Europe/Moscow'}),ended?'warn':'');
+      if(!ended)stat('Осталось времени',left)
+    }else{
+      expires=el('div','dim','Без срока действия');
+      row.append(expires)
+    }
+    expires.classList.add('sub-expiry');
+    if(s.expire>0)expires.title=date.toLocaleString('ru-RU',{timeZone:'Europe/Moscow'})+' МСК';
+  }
+  return row
+}
+let subPage=0;
+$('subs-prev').onclick=()=>{subPage--;subscriptions()};
+$('subs-next').onclick=()=>{subPage++;subscriptions()};
+function subscriptions(){
+  const id='brief-subs',data=list(state.subs),limit=3;
+  const pages=Math.ceil(data.length/limit);
+  subPage=Math.max(0,Math.min(subPage,pages-1));
+  $('subs-pages').hidden=pages<2;
+  $('subs-prev').disabled=subPage===0;
+  $('subs-next').disabled=subPage>=pages-1;
+  const first=subPage*limit;
+  const visible=data.slice(first,first+limit);
+  if(pages>1)text('subs-range',(first+1)+'–'+(first+visible.length)+' из '+data.length)
+  if(!stamp(id,[visible,visible.map(s=>s.expire>0&&Math.ceil((s.expire-Date.now()/1000)/3600)),subPage]))return;
+  $(id).replaceChildren(...(visible.length?visible.map(subscription):[empty('Нет подписок')]))
+}
+function metric(id,value,unit,detail){
+  const host=$(id),b=host.querySelector('b');
+  b.replaceChildren(txt(value));if(value!=='—'&&unit)b.append(el('em','',' '+unit));
+  host.querySelector('small').textContent=detail
+}
+function overview(){
+  liveMetrics();overviewProfile();overviewSystem();
+  homeRoutes();subscriptions();charts();renderTotals(state.traffic||{})
+}
+function liveMetrics(){
+  const latest=list(dash.traffic).at(-1);
+  const speeds=dash.core_online===false||dash.now-latest?.[0]>45?[]:latest?.[1]?.[0]||[];
+  const network=dash.network||{},connections=list(dash.connections),sys=dash.system||{};
+  metric('rx',fmt(speeds[0],2),'Мбит/с','Всего '+size(network.download));
+  metric('tx',fmt(speeds[1],2),'Мбит/с','Всего '+size(network.upload));
+  metric('connections',fmt(connections[0]),'','TCP '+fmt(connections[1])+' · UDP '+fmt(connections[2]));
+  const source=sys.resource_source;
+  text('resource-source',source?(source+(sys.resource_online===false?' · нет свежих данных':'')):'Нет данных')
+}
+function overviewProfile(){
+  const active=current(),pool=state.pool||{};
+  text('active',active?label(active):state.active);
+  info('active-info',[active?.subscription&&['Подписка',active.subscription],['Режим DNS',dnsMode()],list(pool.servers).length&&['В пуле',list(pool.selected).length+' из '+list(pool.servers).length]]);
+}
+function overviewSystem(){
+  const sys=dash.system||{};
+  const link=(value,url,title)=>{
+    if(!value||!url)return value;
+    const a=el('a','link',value);a.href=url;a.title=title;a.target='_blank';a.rel='noopener noreferrer';return a
+  };
+  const webfig=new URL('/webfig/',location.origin);webfig.port='';
+  const firmware=String(sys.firmware||'').split(/\s/)[0],version=String(sys.core||'').match(/^v?(\d+\.\d+\.\d+)/)?.[1];
+  info('system',[
+    ['Модель',link(sys.model,webfig,'WebFig')],
+    ['Архитектура',sys.architecture],
+    ['RouterOS',link(sys.firmware,firmware&&'https://mikrotik.com/download/changelogs?channelFilter=&versionFilter='+encodeURIComponent(firmware),'Изменения RouterOS')],
+    ['Mihomo',link(sys.core,version&&'https://github.com/MetaCubeX/mihomo/releases/tag/v'+version,'Версия Mihomo')],
+    ['Панель',link(state.version||sys.panel,'?tab=components','Версия панели и компоненты')],
+    sys.image&&['Образ',sys.image],['Время работы',uptime(state.uptime)],
+    ['Размер контейнера',size(sys.container_size)],
+    ['Свободно на диске',size(sys.storage_free)+(sys.storage_total?' из '+size(sys.storage_total):'')] ]);
+}
+$('usage-kind').onchange=()=>renderTotals(state.traffic||{});
+function renderTotals(m){
+ const kind=$('usage-kind').value;
+ const names=new Map(list(state.nodes).map(r=>[r.name,[r.subscription,r.label].filter(Boolean).join(' · ')]));
+ const rows=Object.entries(m[kind]||{}).sort((a,b)=>b[1].download+b[1].upload-a[1].download-a[1].upload);
+ table('usage-table',[$('usage-kind').selectedOptions[0].label,'Принято','Отправлено','Суммарно'],rows.map(([k,r])=>[(k==='__other__'?'Прочие':names.get(k)||k),size(r.download),size(r.upload),size(r.download+r.upload)]),'Нет замеров для этого раздела');
+ text('usage-status',(m.online?'Последний опрос в '+timestamp(m.sampled):'Нет свежих данных')+'. Суммы сохраняются на диске.'+(m.source==='core'?' Ядро учитывает и завершённые соединения.':' Доступны только замеры открытых соединений.')+(m.capped?(m.source==='core'?' Достигнут лимит записей, новые ключи объединены в «Прочие».':' Достигнут лимит в 4096 соединений.'):'')+(m.live_capped?' Отображаются первые 4096 открытых соединений.':'')+(m.save_error?' Ошибка сохранения счётчиков.':''))
+}
+function chart(id,data,names,colors,percent){
+  const canvas=$(id),ctx=canvas.getContext('2d'),tip=canvas.nextElementSibling;
+  const w=canvas.clientWidth,h=canvas.clientHeight;if(!w||!h)return;
+  const dpi=Math.min(3,window.devicePixelRatio||1);canvas.width=Math.round(w*dpi);canvas.height=Math.round(h*dpi);
+  ctx.scale(dpi,dpi);ctx.font='11px system-ui';ctx.lineJoin='round';ctx.lineCap='round';
+  const end=dash.now||Date.now()/1000,span=+$('period').value*60,start=end-span;
+  const points=data.filter(p=>p[0]>=start&&p[0]<=end&&p.slice(1).some(Number.isFinite));
+  const top=11,bottom=h-23,left=39,right=w-12;
+  let ceiling=100;
+  if(!percent){
+    const max=Math.max(0.04,...points.flatMap(p=>p.slice(1)).filter(Number.isFinite));
+    const step=Math.pow(10,Math.floor(Math.log10(max/4)));
+    ceiling=Math.ceil(max/(step*4))*step*4
+  }
+  const x=t=>left+(t-start)/span*(right-left);
+  const y=v=>bottom-Math.max(0,Math.min(1,v/ceiling))*(bottom-top);
+  const line=(x1,y1,x2,y2,color)=>{ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.strokeStyle=color;ctx.lineWidth=1;ctx.stroke()};
+  const paint=focus=>{
+    ctx.clearRect(0,0,w,h);ctx.fillStyle='#9fb0c6';ctx.textAlign='right';
+    for(let i=0;i<5;i++){
+      const n=ceiling*i/4,l=y(n);line(left,l,right,l,'#2c3a4d');ctx.fillText(fmt(n,ceiling<0.4?3:ceiling<4?2:1)+(percent?'%':''),left-6,l+4,left-6)
+    }
+    const ticks=w<380?2:4;
+    for(let i=0;i<=ticks;i++){
+      ctx.textAlign=i===ticks?'right':i===0?'left':'center';
+      ctx.fillText(timestamp(start+span*i/ticks).slice(0,5),left+(right-left)*i/ticks,h-2)
+    }
+    if(!points.length){ctx.textAlign='center';ctx.fillText(window.uiText('Ожидаем первый замер'),(left+right)/2,(top+bottom)/2);return}
+    colors.forEach((color,index)=>{
+      const k=index+1;let prev=0,last;
+      ctx.beginPath();
+      for(const p of points){
+        if(!Number.isFinite(p[k])){prev=0;continue}
+        const pt=[x(p[0]),y(p[k])];
+        if(!prev||p[0]-prev>45)ctx.moveTo(...pt);else ctx.lineTo(...pt);
+        prev=p[0];last=pt
+      }
+      ctx.lineWidth=2;ctx.strokeStyle=color;ctx.stroke();
+      if(last){ctx.fillStyle=color;ctx.beginPath();ctx.arc(...last,3,0,Math.PI*2);ctx.fill()}
+    });
+    if(focus){
+      const vx=x(focus[0]);line(vx,top,vx,bottom,'#b1cce0');
+      const values=percent?[pct(focus[1]),mib(focus[4]),mib(focus[5])]:focus.slice(1).map(v=>fmt(v,2)+' Мбит/с');
+      tip.textContent=timestamp(focus[0])+'\n'+names.map((n,i)=>n+'  '+values[i]).join('\n');
+      tip.hidden=false;tip.style.left=Math.max(0,Math.min(w-tip.offsetWidth,vx>w/2?vx-tip.offsetWidth-8:vx+8))+'px'
+    }
+  };
+  function hover(px){
+    canvas._hover=px;
+    tip.hidden=true;
+    paint(px==null||!points.length?null:points.reduce((a,b)=>Math.abs(x(a[0])-px)<Math.abs(x(b[0])-px)?a:b))
+  }
+  hover(canvas._hover);
+  canvas.onpointermove=e=>hover(e.offsetX);
+  canvas.onpointerleave=canvas.onpointercancel=()=>hover(null)
+}
+for(const key of ['chart-first','chart-second','chart-direction'])$(key).onchange=()=>{charts();syncStream()};
+function charts(){
+  if(page!=='overview'||!loaded)return;
+  const first=$('chart-first'),second=$('chart-second'),direction=$('chart-direction');
+  const samples=list(dash.channels);
+  const channels=new Map(list(state.nodes).map(r=>[r.name,[r.subscription,r.label||r.name].filter(Boolean).join(' · ')]));
+  for(const [,sample] of samples)for(const key of Object.keys(sample))
+    if(!channels.has(key))channels.set(key,key==='__other__'?'Прочие':key);
+  const nodes=[...channels];
+  if(stamp('chart-controls',nodes)){
+    for(const ctrl of [first,second]){
+      const selected=ctrl.value;
+      ctrl.replaceChildren(new Option(ctrl===first?'Весь трафик Mihomo':'Без сравнения',''),...nodes.map(([v,n])=>new Option(n,v)));
+      if(channels.has(selected))ctrl.value=selected
+    }
+  }
+  if(second.value===first.value)second.value='';
+  for(const option of second.options)option.disabled=!!option.value&&option.value===first.value;
+  const compare=!!second.value;
+  direction.options[0].disabled=compare;
+  if(compare&&direction.value==='both')direction.value='0';
+  const both=direction.value==='both',axis=Number(direction.value);
+  const names=compare?[first.selectedOptions[0].label,second.selectedOptions[0].label]:
+    both?['Приём','Передача']:[direction.selectedOptions[0].label];
+  // A channel is sampled independently of Mihomo's aggregate tick.
+  const aggregate=list(dash.traffic),perChannel=first.value||compare;
+  let index=0,previous=0;
+  function averageThrough(time){
+    // Compare the same interval on both curves in one pass. Ledger history
+    // uses integer seconds, whereas streamed samples have subsecond stamps.
+    let sum=0,count=0;
+    const end=Number.isInteger(time)?time+0.999:time;
+    const begin=previous&&end-previous<45?previous:end-2;
+    while(index<aggregate.length&&aggregate[index][0]<=end){
+      const [ts,row]=aggregate[index++];
+      if(ts>begin&&Number.isFinite(row[0][axis])){sum+=row[0][axis];count++}
+    }
+    previous=end;
+    return count?sum/count:null
+  }
+  const traffic=(perChannel?samples:aggregate).map(([time,p])=>{
+    const total=perChannel&&!first.value?averageThrough(time):null;
+    const rate=(c,i)=>c.value?(p[c.value]?.[i]??0)/1e6:perChannel?total:p[0][i];
+    return compare?[time,rate(first,axis),rate(second,axis)]:both?[time,rate(first,0),rate(first,1)]:[time,rate(first,axis)]
+  });
+  const point=traffic.at(-1),fresh=dash.core_online!==false&&point&&dash.now-point[0]<=45;
+  $('legend-b').hidden=names.length===1;
+  names.forEach((name,i)=>text(i?'legend-b':'legend-a',name+' · '+(fresh?fmt(point[i+1],2):'—')));
+  $('chart-note').hidden=!!fresh&&point.slice(1).every(Number.isFinite);
+  text('chart-note',!point?'Ожидаем первый замер':'Нет свежих данных по выбранным каналам');
+  const share=(used,total)=>total>0&&Number.isFinite(used)?used/total*100:null;
+  // Plot percentages, but keep the historical bytes for the hovered sample.
+  const res=list(dash.resources).map(([time,cpu,used,total,container,limit])=>
+    [time,cpu,share(used,total),share(container,limit||total),used,container]);
+  const last=dash.system?.resource_online===false?[]:list(dash.resources).at(-1)||[];
+  const memory=(used,total)=>size(used)+(total?' из '+size(total):'');
+  text('cpu-key','Процессор '+pct(last[1]));
+  text('ram-key','ОЗУ роутера '+memory(last[2],last[3]));
+  text('container-key','ОЗУ контейнера '+memory(last[4]??lab.memory?.total,last[5]));
+  $('container-key').title=last[5]?'Доля от лимита контейнера':'Доля от всей памяти роутера';
+  chart('traffic',traffic,names,['#729fff','#57dfaf'].slice(0,names.length),false);
+  chart('resources',res,['Процессор','ОЗУ роутера','ОЗУ контейнера'],['#ffab79','#bf9dff','#57dfaf'],true)
+}
+$('period').onchange=charts;
+window.addEventListener('resize',charts);
+if(window.ResizeObserver){
+  const chartResize=new ResizeObserver(charts);
+  for(const id of ['traffic','resources'])chartResize.observe($(id).parentElement)
+}
+function scenarios(){
+  const data=list(state.scenarios);
+  if(!stamp('scenarios-list',[data,state.active,state.revision,!!state.pending,apiErrors.has('конфигурация')]))return;
+  $('scenarios-extra')._key=null;$('scenarios')._systemRev=null;
+  const rows=data.map(s=>{
+    const isActive=s.id===state.active;
+    const row=el('div','scenario'+(isActive?' selected':'')),title=el('div');
+    title.append(el('h3','',label(s)));
+    if(s.subscription||s.profile)title.append(el('small','',s.subscription||s.profile));
+    const action=button(busy==='switch'&&switchTo===s.id?'Применяем…':'Выбрать',()=>{
+      switchTo=s.id;text('confirm-name',label(s));$('confirm').showModal()
+    },!!state.pending||!!busy||!s.id||apiErrors.has('конфигурация'));
+    row.append(title,isActive?badge('Активен','positive'):action);return row
+  });
+  $('scenarios-list').replaceChildren(...(data.length?rows:[empty('Нет подготовленных сценариев')]))
+}
+$('cancel').onclick=()=>$('confirm').close();
+$('apply').onclick=async()=>{
+  if(busy)return;
+  if(state.pending){$('confirm').close();toast('Примените или отмените черновик перед сменой сценария.',true);return}
+  $('confirm').close();busy='switch';render();
+  try{
+    const out=await request('native/switch',{id:switchTo});
+    if(out.active&&out.active!==switchTo)throw new Error('Ядро не подтвердило выбор сценария.');
+    toast(out.message||'Сценарий применён')
+  }catch(e){toast(e.message,true)}
+  finally{await refresh();busy='';switchTo='';render()}
+};
+function rules(){
+  const q=$('rule-search').value.trim().toLowerCase(),limit=50;
+  scenarioRules.renderRules(q,rulePage*limit,limit)
+}
+$('rule-search').oninput=()=>{rulePage=0;rules()};
+$('prev').onclick=()=>{rulePage--;rules();window.scrollTo(0,0)};
+$('next').onclick=()=>{rulePage++;rules();window.scrollTo(0,0)};
+
+let previousTicks=new Map(),sampleAt=0;
+function core(){
+  const sys=dash.system||{},net=dash.network||{},res=list(dash.resources).at(-1)||[];
+  info('core-info',[['Панель',state.version||sys.panel],['Архитектура',sys.architecture],['Mihomo',sys.core],['Экземпляров Mihomo',lab.mihomo_count??dash.mihomo_count],['Время работы',uptime(state.uptime)]]);
+  const mem=lab.memory||{},total=mem.total??res[4];
+  const router=sys.resource_source==='RouterOS'&&sys.resource_online!==false;
+  const available=router&&Number.isFinite(res[2])&&res[3]>0?size(res[3]-res[2]):kib(lab.mem_available_kib);
+  const capacity=[['Процессор',pct(router?res[1]:lab.cpu?.usage_percent_since_last_sample??res[1])],['Ядер',sys.cores??lab.cpu?.cores],['ОЗУ контейнера',size(total)],['Доступно на роутере',available],['Свободно на диске',size(sys.storage_free)+(sys.storage_total?' из '+size(sys.storage_total):'')]];
+  const rows=[];
+  const fresh=new Map(),stamp=lab.cpu?.total_ticks||0;
+  let pss=0,allPss=true;
+  const add=(name,item)=>{
+    if(!item)return;
+    const id=item.pid+'@'+item.start_ticks,previous=previousTicks.get(id);
+    const value=Number.isFinite(previous)&&stamp>sampleAt&&item.cpu_ticks>=previous?100*(item.cpu_ticks-previous)/(stamp-sampleAt):null;
+    rows.push([name,item.pid,kib(item.rss_kib),kib(item.pss_kib),value===null?'—':fmt(value,2)+' %',fmt(item.cpu_ticks)]);
+    fresh.set(id,item.cpu_ticks);
+    if(Number.isFinite(item.pss_kib))pss+=item.pss_kib;else allPss=false;
+  };
+  add('Панель Rust',lab.rust);add('Супервизор',lab.supervisor);list(lab.mihomo).forEach(item=>add('Mihomo',item));list(lab.validators).forEach(item=>add('Проверка',item));add('Служба панели',lab.backend);
+  list(lab.clients).forEach(item=>add(item.name==='xray'?'Xray':item.name,item));
+  if([total,mem.anon,mem.file].every(n=>Number.isFinite(n)&&n>=0)){
+    // memory.current and memory.stat can be sampled at different instants.
+    const anon=Math.min(mem.anon,total),file=Math.min(mem.file,total-anon);
+    const shared=Number.isFinite(mem.shmem)&&mem.shmem>=0?Math.min(mem.shmem,file):null;
+    capacity.splice(3,0,['Память программ',size(anon)],
+      ...(shared===null?[]:[['Общая память',size(shared)]]),
+      ['Файловый кеш',size(file-(shared??0))],['Ядро и прочее',size(total-anon-file)]);
+  }
+  const bounds=[['Мягкий лимит ОЗУ',mem.high],['Лимит ОЗУ',mem.limit]];
+  const metrics=[];
+  if(Number.isFinite(mem.peak))metrics.push([mem.sampled_peak?'Пик ОЗУ по замерам':'Пик ОЗУ контейнера',size(mem.peak)]);
+  for(const [name,value] of bounds)if(value==='max'||Number.isFinite(value))metrics.push([name,value==='max'?'Без ограничения':size(value)]);
+  if(Number.isFinite(mem.events?.oom_kill))metrics.push(['Завершено из-за нехватки ОЗУ',mem.events.oom_kill]);
+  capacity.splice(3,0,...metrics);
+  if(rows.length&&allPss){
+    rows.push(['Всего по процессам','—','—',kib(pss),'—','—']);
+    const diff=total-pss*1024;
+    if(Number.isFinite(diff))capacity.push(['ОЗУ контейнера минус PSS',(diff<0?'−':'+')+size(Math.abs(diff))]);
+  }
+  info('capacity',capacity);
+  table('processes',['Процесс','PID','ОЗУ · RSS','ОЗУ · PSS','Доля CPU','Такты CPU'],rows);
+  if(stamp>sampleAt){previousTicks=fresh;sampleAt=stamp}
+  info('network',[['Принято / отправлено',size(net.download)+' / '+size(net.upload)],['TCP',size(net.tcp_download)+' / '+size(net.tcp_upload)],['UDP',size(net.udp_download)+' / '+size(net.udp_upload)]])
+}
+let draftEdit=null,confirmation=null;
+const actions=['draft-open','draft-apply','draft-discard'];
+const ruleKinds=['DOMAIN','DOMAIN-SUFFIX','IP-CIDR'];
+function updateDraftBar(){
+  const allowed=state.settings&&Number.isInteger(state.revision)&&state.active;
+  const disabled=!!busy||apiErrors.has('конфигурация');
+  $('sr-edit').disabled=!allowed||disabled;
+  $('draft-open').hidden=!state.draft;$('draft-bar').hidden=!allowed||!state.pending;
+  const sections={vpn:'Подписки и соединения VPN',library:'Сценарии',main_channel:'Основной маршрут',geo:'GeoDAT',network:'Сетевые настройки',automation:'Балансировка и планировщик',restore:'Восстановление из копии'};
+  const changes=list(state.changes?.sections).map(k=>sections[k]).filter(Boolean);
+  for(const key of list(state.changes?.scenarios)){
+    const row=list(state.scenarios).find(s=>s.id===key);
+    changes.push(row?'Сценарий «'+label(row)+'»':'Настройки сценария');
+  }
+  text('draft-for',[...changes,'Пока действует прежняя конфигурация'].join(' · '));
+  for(const id of actions)$(id).disabled=disabled;
+  text('draft-apply',busy==='apply'?'Применяем…':'Применить');
+  text('draft-discard',busy==='discard'?'Отменяем…':'Отменить');
+  $('apply').disabled=disabled||!!state.pending;
+  if($('scenario-editor').open&&stale(draftEdit))editorError('Настройки изменились. Скопируйте свои правки и откройте редактор повторно.')
+}
+function stale(version){
+  return !version||version.id!==state.active||version.revision!==state.revision
+}
+function editorError(message=''){
+  $('editor-error').textContent=message;
+  $('editor-error').hidden=!message;
+  if(message)$('editor-error').scrollIntoView({block:'nearest'})
+}
+function targetChoices(control,value,inherit=false){
+  const choices=draftEdit.targets.map(t=>new Option(txt(t.label||t.value),t.value));
+  if(inherit)choices.unshift(new Option('Как у провайдера','inherit'));
+  control.replaceChildren(...choices);
+  if(value!==undefined)control.value=value
+}
+function updateButtons(){
+  const rows=Array.from($('extra-rules').children);
+  rows.forEach((row,i)=>{
+    const buttons=row.querySelectorAll('button');
+    buttons[0].disabled=!i;buttons[1].disabled=i===rows.length-1
+  });
+  $('add-rule').disabled=rows.length>=64||!draftEdit.targets.length
+}
+function addRule(rule={}){
+  const row=el('div','extra'),type=el('select'),input=el('input'),target=el('select'),buttons=el('div','flex');
+  type.replaceChildren(...ruleKinds.map(t=>new Option(t,t)));type.value=rule.type||'DOMAIN-SUFFIX';
+  input.value=rule.payload||'';input.spellcheck=false;
+  type.onchange=()=>{input.placeholder=type.value==='IP-CIDR'?'192.0.2.0/24':'example.org'};type.onchange();
+  targetChoices(target,rule.target);
+  for(const [name,field] of [['Тип',type],['Условие',input],['Маршрут',target]]){
+    const l=el('label','',name);l.append(field);row.append(l)
+  }
+  for(const [icon,title,action] of [
+    ['↑','Переместить выше',()=>row.previousElementSibling?.before(row)],
+    ['↓','Переместить ниже',()=>row.nextElementSibling?.after(row)],
+    ['×','Удалить правило',()=>row.remove()]
+  ]){
+    const control=button(icon,()=>{action();updateButtons()});
+    control.title=title;control.setAttribute('aria-label',title);buttons.append(control)
+  }
+  row.append(buttons);$('extra-rules').append(row);return input
+}
+$('source-reset').onclick=()=>{$('scenario-routing').value=draftEdit.source.join('\n')};
+function fillSettings(data){
+  if(draftEdit.legacy&&!data.legacy)throw new Error('В текущем сценарии есть параметры 0.7.3. Сохраните раздел legacy.');
+  scenarioRules.fill(draftEdit.context,data,draftEdit);
+  draftEdit.legacy=data.legacy;
+  $('scenario-routing').value=(data.routing||draftEdit.source).join('\n');
+  $('scenario-ipv6').checked=data.ipv6===true;
+  draftEdit.hasIPv6=Object.hasOwn(data,'ipv6');
+  $('dns-mode').value=data.mode;$('upstreams').value=data.upstreams.join('\n');
+  targetChoices($('fallback'),data.fallback,true);
+  $('extra-rules').replaceChildren();data.rules.forEach(addRule);
+  $('extra-block').open=data.rules.length>0;
+  $('extra-block').hidden=!data.rules.length&&!$('sr-panel').hidden;
+  window.scenarioDNS?.fill(draftEdit.context,data,draftEdit);
+  updateButtons()
+}
+function readSettings(){
+  const upstreams=$('upstreams').value.split('\n').map(s=>s.trim()).filter(Boolean);
+  const rules=Array.from($('extra-rules').children,row=>({
+    type:row.children[0].querySelector('select').value,payload:row.querySelector('input').value.trim(),
+    target:row.children[2].querySelector('select').value
+  }));
+  const profile=scenarioRules.read();
+  const withDNS=settings=>{
+    if(draftEdit.hasIPv6||$('scenario-ipv6').checked)settings.ipv6=$('scenario-ipv6').checked;
+    return window.scenarioDNS?.read(settings)??settings;
+  };
+  if(profile)return withDNS({mode:$('dns-mode').value,upstreams,rules,...profile});
+  const routing=$('scenario-routing').value.split('\n').map(s=>s.trim()).filter(Boolean);
+  return withDNS({mode:$('dns-mode').value,upstreams,rules,fallback:$('fallback').value,routing,...(draftEdit.legacy?{legacy:draftEdit.legacy}:{})});
+}
+const ipv4=value=>value.split('.').length===4&&value.split('.').every(n=>/^(0|[1-9]\d{0,2})$/.test(n)&&+n<256);
+function checkedSettings(data,saving){
+  function exact(obj,keys){
+    return obj&&typeof obj==='object'&&!Array.isArray(obj)&&Object.keys(obj).length===keys.split('|').length&&keys.split('|').every(key=>Object.hasOwn(obj,key))
+  }
+  const known=value=>draftEdit.targets.some(t=>t.value===value);
+  if(data&&Object.hasOwn(data,'routing')&&(!Array.isArray(data.routing)||data.routing.length>2048||!data.routing.length||data.routing.some(r=>typeof r!=='string'||/[\n\r]/.test(r))))throw new Error('В routing укажите список строк с правилами.');
+  if(draftEdit.legacy&&!data?.legacy)throw new Error('Сохраните раздел legacy с настройками 0.7.3.');
+  const keys=(data&&Object.hasOwn(data,'routing')?'fallback|mode|routing|rules|upstreams':'fallback|mode|rules|upstreams')+(data&&Object.hasOwn(data,'legacy')?'|legacy':'')+
+    (typeof data?.ipv6==='boolean'?'|ipv6':'')+(data&&Array.isArray(data.dns_groups)?'|dns_groups':'')+(data?.geo_refs&&typeof data.geo_refs==='object'?'|geo_refs':'');
+  if(!exact(data,keys)||!Array.isArray(data.upstreams)||!Array.isArray(data.rules))
+    throw new Error('В JSON нужны mode, fallback и два списка upstreams и rules.');
+  if(!['redir-host','fake-ip'].includes(data.mode))throw new Error('Режим DNS должен быть fake-ip или redir-host.');
+  if(data.fallback!=='inherit'&&!known(data.fallback))throw new Error('Маршрут по умолчанию недоступен.');
+  if(data.upstreams.length>8||!data.upstreams.length&&!draftEdit.privateDNS)
+    throw new Error('Укажите от 1 до 8 серверов DNS.');
+  for(const s of data.upstreams){
+    if(typeof s!=='string'||s.trim()!==s||!s||/[\r\n]/.test(s))throw new Error('Каждый сервер DNS нужно указать отдельной строкой.');
+    if(saving&&!ipv4(s)&&!/^https:\/\/[a-zA-Z0-9.-]+\/(?:dns-query|resolve)?$/.test(s))
+      throw new Error('Для DNS используйте общедоступный IPv4 или HTTPS с путём /dns-query, /resolve или /.')
+  }
+  if(data.rules.length>64)throw new Error('Можно добавить не более 64 правил.');
+  data.rules.forEach((r,i)=>{
+    if(!exact(r,'payload|target|type')||!ruleKinds.includes(r.type)||typeof r.payload!=='string'||/[\r\n]/.test(r.payload)||!known(r.target))
+      throw new Error('Проверьте поля type, payload и target в правиле № '+(i+1)+'.');
+    if(!saving)return;
+    const value=r.payload.trim();
+    if(!value||value!==r.payload||/[\s,]/.test(value))throw new Error('Проверьте условие правила № '+(i+1)+'.');
+    if(r.type==='IP-CIDR'){
+      const parts=value.split('/');
+      if(parts.length!==2||!ipv4(parts[0])||!/^(?:[0-9]|[12][0-9]|3[0-2])$/.test(parts[1]))
+        throw new Error('В правиле № '+(i+1)+' укажите IPv4 с длиной префикса, например 192.0.2.0/24.')
+    }
+  });
+  return data
+}
+function settingsView(json){
+  $('options-pane').hidden=json;$('json-pane').hidden=!json;$('json-tools').hidden=!json;
+  $('options-view').setAttribute('aria-pressed',String(!json));$('json-view').setAttribute('aria-pressed',String(json))
+}
+function subscriptionScenario(snapshot,key){
+  const scenario=list(snapshot.scenarios).find(row=>row.id===key);
+  return !!(scenario?.profile&&!scenario.custom&&!scenario.builtin&&
+    list(snapshot.nodes).some(n=>n.profile&&n.subscription_id&&n.name===scenario.profile));
+}
+async function openSettings(item){
+  const key=item?.id&&item?.name?item.id:(state.planned||state.active);
+  const external=key!==(state.planned||state.active);
+  const revision=state.revision;
+  let data=state;
+  if(external){
+     try{data=await window.moduleRun("scenario","inspect",{key})}
+     catch(err){toast(err.message,true);return}
+     if(revision!==state.revision){toast("Список сценариев изменился, откройте редактор повторно.",true);return}
+  }
+  if($('scenario-editor').open)return;
+  if(!state.settings||busy)return;
+  const context={scenario_geo:data.scenario_geo,geodata:data.geodata||state.geodata,dns_scope:data.dns_scope,panel_rules:data.panel_rules,rule_labels:data.rule_labels,providers:data.providers||data.network?.providers,targets:data.targets};
+  const immediate=subscriptionScenario(state,key);
+  draftEdit={id:state.active,key,external,revision,context,saveLabel:immediate?'Сохранить и применить':'Сохранить в черновик',originalLegacy:!!(data.draft||data.settings).legacy,legacy:(data.draft||data.settings).legacy,source:list(data.source_rules),targets:list(data.targets),privateDNS:list(data.settings.upstreams).length===0};
+  text('editor-name',label(list(state.scenarios).find(i=>i.id===key)||current()));text('editor-heading',state.pending&&!immediate?'Черновик сценария':'Настройки сценария');
+  text('draft-save',draftEdit.saveLabel);
+  text('dns-help',draftEdit.privateDNS?'Оставьте поле пустым, чтобы сохранить исходный DNS. Или укажите до 8 общедоступных IPv4 или адресов HTTPS.':'От 1 до 8 общедоступных IPv4 или адресов HTTPS, по одному в строке. Допустимые пути /dns-query, /resolve, /.');
+  editorError();
+  try{fillSettings(data.draft||data.settings)}catch(e){toast(e.message,true);return}
+  settingsView(false);
+  $('scenario-editor').showModal();$('scenario-editor').scrollTop=0;
+  if(page==='rules')$($('sr-panel').hidden?'extra-block':'sr-panel').scrollIntoView({block:'start'})
+}
+$('sr-edit').onclick=()=>openSettings(list(state.scenarios).find(p=>p.id===$('sr-choose').value));
+$('draft-open').onclick=()=>openSettings();
+$('add-rule').onclick=()=>{const input=addRule();updateButtons();input.focus()};
+$('editor-cancel').onclick=()=>$('scenario-editor').close();
+$('scenario-editor').oncancel=e=>{if(busy==='draft'||$('scenario-editor').inert)e.preventDefault()};
+$('draft-save').onclick=async()=>{
+  if(busy)return;
+  if(stale(draftEdit))return editorError('Сценарий изменился. Откройте редактор заново.');
+  try{
+    if(!$('json-pane').hidden&&!await window.scenarioJSON.toForm())return;
+    const settings=checkedSettings(readSettings(),true);
+    if(!settings.legacy&&JSON.stringify(settings.routing)===JSON.stringify(draftEdit.source))delete settings.routing;
+    busy='draft';editorError();$('scenario-editor').inert=true;text('draft-save','Сохраняем…');
+    const out=draftEdit.external?
+      await request('native/edit',{module:'scenario',action:'settings',args:{key:draftEdit.key,settings},id:draftEdit.id,revision:draftEdit.revision}):
+      await request('native/draft',{id:draftEdit.id,revision:draftEdit.revision,settings});
+    $('scenario-editor').close();toast(out.message||(out.applied?'Изменения применены':'Черновик сохранён'));await refresh(true)
+  }catch(error){editorError(error instanceof SyntaxError?'Ошибка синтаксиса JSON. Проверьте скобки и запятые.':error.message)}
+  finally{busy='';$('scenario-editor').inert=false;text('draft-save',draftEdit.saveLabel);render()}
+};
+function askDraft(action){
+  if(busy||!state.pending)return;
+  const apply=action==='apply';
+  confirmation={id:state.active,revision:state.revision,action};
+  text('draft-title',apply?'Применить изменения?':'Отменить черновик?');
+  text('draft-question',apply?'Изменения общего черновика вступят в силу для подключённых клиентов. Возможен краткий перерыв связи.':'Все неприменённые изменения в общем черновике будут удалены.');
+  text('draft-submit',apply?'Применить':'Удалить черновик');$('draft-confirm').showModal()
+}
+$('draft-discard').onclick=()=>askDraft('discard');
+$('draft-apply').onclick=()=>askDraft('apply');
+$('draft-back').onclick=()=>$('draft-confirm').close();
+$('draft-submit').onclick=async()=>{
+  $('draft-confirm').close();
+  if(busy)return;
+  if(stale(confirmation)||!state.pending){toast('Черновик изменился. Проверьте его перед продолжением.',true);return}
+  const {action,id,revision}=confirmation;
+  busy=action;render();
+  try{
+    const out=await request('native/'+action,{id,revision});
+    toast(out.message||(action==='apply'?'Настройки применены':'Черновик отменён'))
+  }catch(error){toast(error.message,true)}
+  finally{await refresh();busy='';render()}
+};
+
+function renderHealth(){
+  const online=page==='overview'&&dash.core_online!=null?dash.core_online:
+    lab.status==='ready'||lab.status===undefined&&(lab.mihomo_count??dash.mihomo_count)>0;
+  const alarm=apiErrors.has('конфигурация')||apiErrors.has('процессы');
+  $('health').hidden=!loaded||alarm||online;
+  text('health','Проверьте состояние ядра');
+  $('loading').hidden=loaded||alarm;
+}
+function render(){
+  renderHealth();
+  if(!loaded)return;
+  $(page).hidden=false;updateDraftBar();
+  window.renderToolbar?.(state);
+  ({overview,scenarios,rules,core})[page]?.();
+  if(page==='vpn')window.renderVPN?.(state);
+  if(['scheduler','templates','balancers'].includes(page))window.renderAutomation?.(state,page);
+  if(['routes','clients','dns','rules'].includes(page))window.renderNetwork?.(state,page);
+  window.renderSystem?.(state,page);
+  if(page==='logs')window.renderCorelog?.(state);
+}
+
+async function moduleRequest(edit,module,action,args={}){
+ const requestBody={module,action,args,id:state.active,revision:state.revision};
+ const result=await request(edit?'native/edit':'native/run',requestBody);
+ if(edit){
+   const next=await request('native/status');
+   if(next.revision>=state.revision)state=next;
+   render();
+ }
+ return result;
+}
+window.moduleEdit=(...args)=>moduleRequest(true,...args);
+window.moduleRun=(...args)=>moduleRequest(false,...args);
+</script>
+<script src="/assets/vpn.js"></script>
+<script src="/assets/automation.js"></script>
+<script src="/assets/network.js"></script>
+<script src="/assets/rule_form.js"></script>
+<script src="/assets/client_leases.js"></script>
+<script src="/assets/clients.js"></script>
+<script src="/assets/speed.js"></script>
+<script src="/assets/corelog.js"></script>
+<script src="/assets/upgrade.js"></script>
+<script src="/assets/components.js"></script>
+<script src="/assets/home_routes.js"></script>
+<script src="/assets/wizard.js"></script>
+<script src="/assets/portable.js"></script>
+<script src="/assets/system.js"></script>
+<script src="/assets/scenario_geo.js"></script>
+<script src="/assets/scenario_rules.js"></script>
+<script src="/assets/legacy_scenario.js"></script>
+<script src="/assets/queue.js"></script>
+<script src="/assets/toolbar.js"></script>
+<script src="/assets/i18n.js"></script>
+<script>route();refresh();</script>
+</body>
+</html>
