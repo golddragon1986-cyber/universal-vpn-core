@@ -1,4 +1,4 @@
-name: Attach panel update to core release
+name: Attach the legacy Python panel to 0.72b
 
 on:
   release:
@@ -9,7 +9,8 @@ permissions:
 
 jobs:
   panel:
-    if: startsWith(github.event.release.tag_name, 'v')
+    # Native releases use an independent runtime. Never move Python clients onto it.
+    if: github.event.release.tag_name == 'v0.72b'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
