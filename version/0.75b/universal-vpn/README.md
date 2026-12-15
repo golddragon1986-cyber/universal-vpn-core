@@ -43,35 +43,60 @@
 
 ## Автоматическая установка из GitHub
 
-Загрузчик выбирает единственный подходящий диск ext4 с правом записи. Если такого диска нет, он проверяет внутреннее хранилище. До загрузки необходимо 256 МиБ для ARMv7 или 320 МиБ для ARM64. При нескольких подходящих дисках используйте ручную установку. Каталог `universal-vpn` на выбранном диске должен быть свободен.
+**UPX для ARM32 и ARM64.** Архив скачивается на временный диск в ОЗУ. Для начала установки нужно 192 МиБ свободного ОЗУ и 65 МиБ на накопителе для ARM32 или 81 МиБ для ARM64. Загрузчик сначала выбирает внутреннюю память. Если места мало, он ищет один доступный для записи диск ext4. Образ и настройки остаются на выбранном накопителе. После распаковки загрузчик освобождает временный диск.
+
+Для UPX используйте команду ниже. Старая команда с `/v0.75b/scripts/install-latest.rsc` и скрипты в разделе Assets относятся к первоначальному установщику. Четыре образа 0.75b остались прежними.
+
+**Обычные образы.** Загрузчик сначала ищет один диск ext4 с правом записи, затем проверяет внутреннюю память. До загрузки нужно 256 МиБ на ARM32 или 320 МиБ на ARM64.
+
+Если подходят несколько внешних дисков и требуется выбрать один из них, используйте ручную установку. Каталог `universal-vpn` на целевом диске должен отсутствовать. При установке UPX проверьте, что в других каталогах `universal-vpn` нет прежнего `01-install.rsc`, образов и рабочих данных. Загрузчик оставляет существующие файлы на месте.
 
 Выполните **одну** из команд в терминале MikroTik. Загрузчик сам определит архитектуру.
 
 **Обычный образ**
 
 ```routeros
-{ :global uvpn075Package "plain"; /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/v0.75b/scripts/install-latest.rsc" dst-path="uvpn-install-075.rsc" check-certificate=yes; /import file-name="uvpn-install-075.rsc" }
+{ :global uvpn075Package "plain"; /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/3972e66b534a2fc1df9e86b9b3619311f9e14a19/scripts/install-latest.rsc" dst-path="uvpn-install-075.rsc" check-certificate=yes; /import file-name="uvpn-install-075.rsc" }
 ```
 
 **Сжатый образ UPX**
 
 ```routeros
-{ :global uvpn075Package "upx"; /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/v0.75b/scripts/install-latest.rsc" dst-path="uvpn-install-075.rsc" check-certificate=yes; /import file-name="uvpn-install-075.rsc" }
+{ :global uvpn075Package "upx"; /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/3972e66b534a2fc1df9e86b9b3619311f9e14a19/scripts/install-latest.rsc" dst-path="uvpn-install-075.rsc" check-certificate=yes; /import file-name="uvpn-install-075.rsc" }
 ```
 
-Команда загружает с GitHub четыре скрипта и один образ из выпуска `v0.75b`, сверяет размеры файлов, устанавливает контейнер и ждёт распаковки. После сверки идентификатора образа скрипт включает автозапуск. Перед включением клиентских маршрутов он проверяет панель, число процессов Mihomo и DNS.
+Команда загружает с GitHub четыре скрипта и один образ 0.75b, сверяет размеры файлов, устанавливает контейнер и ждёт распаковки. Для UPX используется исправленный `01-install.rsc`, закреплённый за конкретным коммитом. После сверки идентификатора образа скрипт включает автозапуск. Перед включением клиентских маршрутов он проверяет панель, число процессов Mihomo и DNS.
 
 ## Ручная установка
 
-1. Скачайте из [релиза](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/tag/v0.75b) **один** TAR своей архитектуры, [01-install.rsc](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.75b/01-install.rsc), [02-enable-routing.rsc](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.75b/02-enable-routing.rsc), [03-disable-routing.rsc](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.75b/03-disable-routing.rsc) и [04-uninstall.rsc](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.75b/04-uninstall.rsc). Сверьте SHA-256 с [SHA256SUMS](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.75b/SHA256SUMS). Например, в PowerShell в каталоге загрузки выполните `Get-FileHash -Algorithm SHA256 -Path *.tar,*.rsc`.
-2. В WinBox → Files создайте пустой каталог `universal-vpn` в корне выбранного диска ext4. Для внутренней памяти используйте `flash/universal-vpn`, если есть каталог `flash`, иначе `universal-vpn`. Загрузите в него четыре скрипта и TAR без переименования и распаковки. Сразу после загрузки на диске должно оставаться 160 МиБ для ARMv7 или 192 МиБ для ARM64.
-3. Подставьте **свой путь** вместо `usb1-part1/universal-vpn` во всех примерах ниже. Выполните первую команду и дождитесь сообщения `Image verified`.
+Скачайте из [выпуска 0.75b](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/tag/v0.75b) один TAR своей архитектуры, `02-enable-routing.rsc`, `03-disable-routing.rsc` и `04-uninstall.rsc`. Сверьте эти файлы с `SHA256SUMS` из выпуска. Для проверки в PowerShell выполните `Get-FileHash -Algorithm SHA256 -Path *.tar,*.rsc`.
+
+**1. Подготовьте постоянный каталог.** В WinBox → Files создайте пустой `universal-vpn` в корне выбранного ext4. Для внутренней памяти используйте `flash/universal-vpn`, если есть каталог `flash`, иначе `universal-vpn`. Положите сюда скрипты 02–04.
+
+**2. Выберите вариант.**
+
+- **Обычный.** Добавьте в тот же каталог `01-install.rsc` из Assets и обычный TAR без переименования и распаковки. После копирования на диске должно оставаться 160 МиБ для ARM32 или 192 МиБ для ARM64.
+- **UPX.** Сохраните [исправленный 01-install.rsc](https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/5770a139655c7721173ad9fe83a235fdb09c68b0/version/0.75b/universal-vpn/01-install.rsc) в постоянный каталог со скриптами. Его SHA-256 равен `7d04d4c240369156a3336cdf795a9c9b23319411de031f2183280f90dd377301`. Внутри постоянного каталога должны быть только скрипты. После копирования оставьте минимум 64 МиБ для ARM32 или 80 МиБ для ARM64. На других накопителях не должно быть второго `universal-vpn/01-install.rsc`. Создайте отдельный временный диск для TAR следующей командой.
+
+```routeros
+/disk add type=tmpfs slot=uvpn075ram tmpfs-max-size=48M smb-sharing=no media-sharing=no
+```
+
+Дождитесь появления диска `uvpn075ram` в Files и загрузите туда только `universal-vpn-core-armv7-upx.tar` или `universal-vpn-core-arm64-upx.tar` без переименования. После загрузки должно оставаться не менее 128 МиБ свободного ОЗУ. При перезагрузке файлы на [tmpfs](https://manual.mikrotik.com/docs/hardware/disks/) исчезают. Если такой диск уже существует, сначала выясните, кому он принадлежит.
+
+**3. Запустите установку.** Подставьте **свой путь** вместо `usb1-part1/universal-vpn` во всех примерах ниже. Выполните первую команду и дождитесь сообщения `Image verified`.
 
 ```routeros
 /import file-name="usb1-part1/universal-vpn/01-install.rsc"
 ```
 
-4. Только после успешной проверки запустите контейнер и включите маршрутизацию.
+**4. Для ручной установки UPX** после сообщения `Image verified` удалите только созданный на шаге 2 диск с архивом. Если извлечение ещё идёт или на диске есть другие данные, оставьте его на месте. При автоматической установке загрузчик делает это сам.
+
+```routeros
+/disk remove [find where slot="uvpn075ram" and type="tmpfs" and mount-point="uvpn075ram"]
+```
+
+**5. Только после успешной проверки** запустите контейнер и включите маршрутизацию.
 
 ```routeros
 /container start [find where name="universal-vpn-core" and interface="uvpn-main-veth"]
