@@ -25,26 +25,30 @@
 
 ## Установка из GitHub
 
-Понадобятся RouterOS с пакетом `container`, разрешения `container` и `fetch`, настроенные списки интерфейсов `LAN` и `WAN`. Перед запуском проверьте [место на диске, сетевые параметры и порядок удаления](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.75b/version/0.75b/universal-vpn/README.md).
+Понадобятся RouterOS с пакетом `container`, разрешения `container` и `fetch`, настроенные списки интерфейсов `LAN` и `WAN`. Перед запуском проверьте [место на диске, сетевые параметры и порядок удаления](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/f7cac8ea134e858c29058912294e462a5daaf3bb/version/0.75b/universal-vpn/README.md).
 
 Выполните **одну** из команд в терминале MikroTik. Загрузчик сам определит архитектуру.
 
 **Обычный образ**
 
 ```routeros
-{ :global uvpn075Package "plain"; /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/v0.75b/scripts/install-latest.rsc" dst-path="uvpn-install-075.rsc" check-certificate=yes; /import file-name="uvpn-install-075.rsc" }
+{ :global uvpn075Package "plain"; /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/3972e66b534a2fc1df9e86b9b3619311f9e14a19/scripts/install-latest.rsc" dst-path="uvpn-install-075.rsc" check-certificate=yes; /import file-name="uvpn-install-075.rsc" }
 ```
+
+**UPX для ARM32 и ARM64.** Архив скачивается на временный диск в ОЗУ. Для начала установки нужно 192 МиБ свободного ОЗУ и 65 МиБ на накопителе для ARM32 или 81 МиБ для ARM64. Загрузчик сначала выбирает внутреннюю память. Если места мало, он ищет один доступный для записи диск ext4. Образ и настройки остаются на выбранном накопителе. После распаковки загрузчик освобождает временный диск.
+
+Для UPX используйте команду ниже. Старая команда с `/v0.75b/scripts/install-latest.rsc` и скрипты в разделе Assets относятся к первоначальному установщику. Четыре образа 0.75b остались прежними.
 
 **Сжатый образ UPX**
 
 ```routeros
-{ :global uvpn075Package "upx"; /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/v0.75b/scripts/install-latest.rsc" dst-path="uvpn-install-075.rsc" check-certificate=yes; /import file-name="uvpn-install-075.rsc" }
+{ :global uvpn075Package "upx"; /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/3972e66b534a2fc1df9e86b9b3619311f9e14a19/scripts/install-latest.rsc" dst-path="uvpn-install-075.rsc" check-certificate=yes; /import file-name="uvpn-install-075.rsc" }
 ```
 
 Дождитесь сообщения об успешном завершении. Откройте с доверенного устройства в LAN адрес из отчёта, например `http://192.168.88.1:19091/`. В мастере добавьте подписку или соединение, выберите основной маршрут и сценарий.
 
 ## Ручная установка и удаление
 
-Для ручной установки скачайте один TAR и [01-install.rsc](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.75b/01-install.rsc), [02-enable-routing.rsc](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.75b/02-enable-routing.rsc), [03-disable-routing.rsc](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.75b/03-disable-routing.rsc), [04-uninstall.rsc](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.75b/04-uninstall.rsc). Сверьте файлы с [SHA256SUMS](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.75b/SHA256SUMS).
+Для ручной установки UPX скачайте [исправленный 01-install.rsc](https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/5770a139655c7721173ad9fe83a235fdb09c68b0/version/0.75b/universal-vpn/01-install.rsc) и следуйте инструкции ниже. Его SHA-256 равен `7d04d4c240369156a3336cdf795a9c9b23319411de031f2183280f90dd377301`. Для обычного варианта берите все файлы из Assets. Образы и файлы из Assets сверяйте с [SHA256SUMS](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.75b/SHA256SUMS).
 
-[Полная инструкция по установке и удалению](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.75b/version/0.75b/universal-vpn/README.md) · [Исходники изменённого Mihomo](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.75b/mihomo-v1.19.35-uvpnc-source.tar.gz) · [Сведения о сборках](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.75b/BUILD-INFO.json)
+[Полная инструкция по установке и удалению](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/f7cac8ea134e858c29058912294e462a5daaf3bb/version/0.75b/universal-vpn/README.md) · [Исходники изменённого Mihomo](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.75b/mihomo-v1.19.35-uvpnc-source.tar.gz) · [Сведения о сборках](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.75b/BUILD-INFO.json)
