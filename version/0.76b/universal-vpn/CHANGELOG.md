@@ -7,12 +7,16 @@
 
 В 0.76b изменились базовая система Alpine, исполняемые файлы и комплект установочных скриптов. Обновление панели или отдельного компонента не заменяет весь образ. Скрипты сверяют идентификатор образа и метку своей версии, чтобы защитить существующую установку. Для 0.75b сохранена [отдельная инструкция](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.76b/version/0.75b/universal-vpn/README.md).
 
+## Обновление установщика ARM32 UPX · 16 декабря 2026 года
+
+Снижены минимальные требования к свободной памяти перед загрузкой до 96 МиБ ОЗУ и 48 МиБ на накопителе. После копирования файлов требуется 64 МиБ ОЗУ и 47 МиБ на диске. Образы и требования других вариантов остались прежними. Используйте [обновлённую команду или инструкцию по ручной установке](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/main/version/0.76b/universal-vpn/README.md).
+
 ## Изменения относительно 0.75b
 
 - Alpine Linux 3.25.1, Rust 1.100.1, Go 1.27.5. Из системной части убраны 13 пакетов, включая остаточные зависимости Python, tcpdump и ethtool.
 - Один Mihomo v1.19.35 с патчами REALITY, BitTorrent, учёта трафика и DNS. Дополнительные VPN-клиенты не входят в образы. При первом запуске выбран DIRECT, подписок и соединений нет.
 - В ARM64 уменьшено выравнивание файлов всех 115 модулей xtables. Сохранены APK, сертификаты, iptables и nftables. Для сжатых образов применён UPX 5.3.1 с LZMA.
-- Загрузчик получает все четыре скрипта и выбранный TAR из одного выпуска. Для UPX архив временно размещается в ОЗУ. Образ и настройки остаются на постоянном накопителе.
+- Для ARM32 UPX загрузчик использует исправленный `01-install.rsc` той же версии. Все образы, скрипты 02–04 и установщик для остальных вариантов берутся из выпуска 0.76b. При установке UPX архив временно хранится в ОЗУ, а образ и настройки остаются на постоянном накопителе.
 
 **Оба образа ARM64 рассчитаны на ядро со страницами 4 КиБ.** Для устройств со страницами 16 или 64 КиБ эти сборки не подходят. Если места хватает, выбирайте обычный образ. UPX экономит место на накопителе и требует больше оперативной памяти при работе.
 
@@ -22,4 +26,4 @@
 
 Все четыре финальных образа прошли запуск в QEMU с 256 МиБ ОЗУ. Проверены версия панели, один процесс Mihomo, интерфейс TUN, маршрут по умолчанию в таблице 206 и API учёта трафика. Установочные скрипты прошли статическую проверку. Полный цикл установки 0.76b на физическом RouterOS не проверялся.
 
-[Установка и удаление](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.76b/version/0.76b/universal-vpn/README.md) · [Контрольные суммы](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.76b/SHA256SUMS) · [Сведения о сборках](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.76b/BUILD-INFO.json) · [Исходники Mihomo](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.76b/mihomo-v1.19.35-uvpnc-source.tar.gz) · [Сборка из исходников](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.76b/experiments/ax3-lab/BUILD-0.76b.md)
+[Установка и удаление](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/main/version/0.76b/universal-vpn/README.md) · [Контрольные суммы исходных Assets](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.76b/SHA256SUMS) · [Сведения о сборках](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.76b/BUILD-INFO.json) · [Исходники Mihomo](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.76b/mihomo-v1.19.35-uvpnc-source.tar.gz) · [Сборка из исходников](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.76b/experiments/ax3-lab/BUILD-0.76b.md)

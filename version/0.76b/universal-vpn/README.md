@@ -50,35 +50,47 @@
 **Обычный образ.** Приоритет у внешнего диска ext4. Перед загрузкой нужно 256 МиБ свободного места для ARM32 или 320 МиБ для ARM64.
 
 ```routeros
-{ :global uvpn076Package "plain"; /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/8f15b6204bf3fbabe8b7d1b86135691f79d34ab1/scripts/install-latest.rsc" dst-path="uvpn-install-076.rsc" check-certificate=yes; /import file-name="uvpn-install-076.rsc" }
+{ :global uvpn076Package "plain"; /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/9ec313b64c89e796f29e52f229883fa91cc27c91/scripts/install-latest.rsc" dst-path="uvpn-install-076.rsc" check-certificate=yes; /import file-name="uvpn-install-076.rsc" }
 ```
 
-**UPX.** Приоритет у внутреннего накопителя. Перед загрузкой нужно 192 МиБ свободной ОЗУ и 65 МиБ на диске для ARM32 или 81 МиБ для ARM64. Временный диск `uvpn076ram` создаётся автоматически.
+**UPX.** Загрузчик сначала проверяет внутренний накопитель. Временный диск `uvpn076ram` для архива он создаёт в ОЗУ.
+
+| Вариант | Свободная ОЗУ до загрузки | ОЗУ после загрузки TAR | Место до загрузки | Место после копирования скриптов |
+|---|---:|---:|---:|---:|
+| ARM32 UPX | 96 МиБ | 64 МиБ | 48 МиБ | 47 МиБ |
+| ARM64 UPX | 192 МиБ | 128 МиБ | 81 МиБ | 80 МиБ |
+
+Это пороги установки. Для работы VPN с подписками и правилами оставьте дополнительную ОЗУ. Для ARM32 UPX используйте команду ниже. В первоначальных скриптах из Assets действуют прежние пороги.
 
 ```routeros
-{ :global uvpn076Package "upx"; /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/8f15b6204bf3fbabe8b7d1b86135691f79d34ab1/scripts/install-latest.rsc" dst-path="uvpn-install-076.rsc" check-certificate=yes; /import file-name="uvpn-install-076.rsc" }
+{ :global uvpn076Package "upx"; /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/9ec313b64c89e796f29e52f229883fa91cc27c91/scripts/install-latest.rsc" dst-path="uvpn-install-076.rsc" check-certificate=yes; /import file-name="uvpn-install-076.rsc" }
 ```
 
-Загрузчик сверяет размеры файлов с метаданными выпуска. После проверки идентификатора образа скрипт включает автозапуск. До подключения клиентских маршрутов он проверяет панель, число процессов Mihomo и DNS.
+Для ARM32 UPX загрузчик проверяет размер исправленного скрипта по значению из закреплённой ревизии. Размеры остальных файлов он сверяет с метаданными выпуска. После проверки идентификатора образа скрипт включает автозапуск. До подключения клиентских маршрутов он проверяет панель, число процессов Mihomo и DNS.
 
 Дождитесь сообщения об успешной установке. Откройте показанный в терминале адрес панели с устройства в LAN, например `http://192.168.88.1:19091/`. В «Быстрой настройке» добавьте подписку или соединение, выберите основной маршрут, сценарий, DNS и клиентов.
 
 ## Ручная установка
 
-Скачайте из [выпуска 0.76b](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/tag/v0.76b) один подходящий TAR и четыре скрипта `01-install.rsc`, `02-enable-routing.rsc`, `03-disable-routing.rsc`, `04-uninstall.rsc`. Сверьте файлы с [SHA256SUMS](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.76b/SHA256SUMS). В PowerShell используйте `Get-FileHash -Algorithm SHA256 -Path *.tar,*.rsc`.
+Из [выпуска 0.76b](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/tag/v0.76b) скачайте один подходящий TAR и скрипты `02-enable-routing.rsc`, `03-disable-routing.rsc`, `04-uninstall.rsc`. Выберите первый скрипт по варианту образа.
+
+- **ARM32 UPX.** Скачайте [исправленный 01-install.rsc](https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/73d9366be06ef37d9f251765ea051349ede182f5/version/0.76b/universal-vpn/01-install.rsc) и сохраните его под именем `01-install.rsc`. SHA-256 этого файла — `79356cb5721b84feb4fdd14109a51e212c8ad72dac9f2d022fc9113f05711ed3`.
+- **ARM64 UPX и оба обычных образа.** Скачайте `01-install.rsc` из Assets.
+
+Сверьте файлы из Assets с [SHA256SUMS](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.76b/SHA256SUMS), а исправленный скрипт — с указанной выше суммой. В PowerShell выполните `Get-FileHash -Algorithm SHA256 -Path *.tar,*.rsc`.
 
 **1. Подготовьте постоянный каталог.** В WinBox → Files создайте пустой `universal-vpn` в корне выбранного ext4. Для внутренней памяти используйте `flash/universal-vpn`, если есть каталог `flash`, иначе `universal-vpn`. Положите сюда скрипты 02–04.
 
 **2. Выберите вариант.**
 
 - **Обычный.** Добавьте в тот же каталог `01-install.rsc` из Assets и обычный TAR без переименования и распаковки. После копирования на диске должно оставаться 160 МиБ для ARM32 или 192 МиБ для ARM64.
-- **UPX.** Добавьте в постоянный каталог `01-install.rsc` из того же выпуска. В этом каталоге должны быть только скрипты. После копирования оставьте минимум 64 МиБ для ARM32 или 80 МиБ для ARM64. Проверьте отсутствие других каталогов с `universal-vpn/01-install.rsc`. Создайте отдельный временный диск для TAR следующей командой.
+- **UPX.** Добавьте в постоянный каталог выбранный для вашей архитектуры `01-install.rsc`. В этом каталоге должны быть только скрипты. После копирования оставьте минимум 47 МиБ для ARM32 или 80 МиБ для ARM64. Проверьте отсутствие других каталогов с `universal-vpn/01-install.rsc`. Создайте отдельный временный диск для TAR следующей командой.
 
 ```routeros
 /disk add type=tmpfs slot=uvpn076ram tmpfs-max-size=48M smb-sharing=no media-sharing=no
 ```
 
-Дождитесь появления диска `uvpn076ram` в Files и загрузите туда только `universal-vpn-core-armv7-upx.tar` или `universal-vpn-core-arm64-upx.tar` без переименования. После загрузки должно оставаться не менее 128 МиБ свободного ОЗУ. При перезагрузке файлы на [tmpfs](https://manual.mikrotik.com/docs/hardware/disks/) исчезают. Если такой диск уже существует, сначала выясните, кому он принадлежит.
+Дождитесь появления диска `uvpn076ram` в Files и загрузите туда только `universal-vpn-core-armv7-upx.tar` или `universal-vpn-core-arm64-upx.tar` без переименования. После загрузки должно оставаться не менее 64 МиБ свободной ОЗУ для ARM32 или 128 МиБ для ARM64. При перезагрузке файлы на [tmpfs](https://manual.mikrotik.com/docs/hardware/disks/) исчезают. Если такой диск уже существует, сначала выясните, кому он принадлежит.
 
 **3. Запустите установку.** Подставьте **свой путь** вместо `usb1-part1/universal-vpn` во всех примерах ниже. Выполните первую команду и дождитесь сообщения `Image verified`.
 
@@ -98,6 +110,8 @@
 /container start [find where name="universal-vpn-core" and interface="uvpn-main-veth"]
 /import file-name="usb1-part1/universal-vpn/02-enable-routing.rsc"
 ```
+
+При установке UPX во внутреннюю память после распаковки должно оставаться не менее 16 МиБ свободного места. Иначе контейнер останется остановленным.
 
 ## Проверка и первый запуск
 
@@ -136,4 +150,4 @@
 
 Скрипт проверит маркер и владельца ресурсов, остановит контейнер, удалит его правила, выделенные служебные объекты и рабочие данные. Файлы выпуска и сам каталог `universal-vpn` останутся. Для повторной установки с GitHub проверьте содержимое и освободите этот путь. Пакет Container, device mode и собственные настройки администратора скрипт не сбрасывает.
 
-[Установка и удаление](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.76b/version/0.76b/universal-vpn/README.md) · [Контрольные суммы](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.76b/SHA256SUMS) · [Сведения о сборках](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.76b/BUILD-INFO.json) · [Исходники Mihomo](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.76b/mihomo-v1.19.35-uvpnc-source.tar.gz) · [Сборка из исходников](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.76b/experiments/ax3-lab/BUILD-0.76b.md)
+[Установка и удаление](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/main/version/0.76b/universal-vpn/README.md) · [Контрольные суммы исходных Assets](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.76b/SHA256SUMS) · [Сведения о сборках](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.76b/BUILD-INFO.json) · [Исходники Mihomo](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.76b/mihomo-v1.19.35-uvpnc-source.tar.gz) · [Сборка из исходников](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.76b/experiments/ax3-lab/BUILD-0.76b.md)
