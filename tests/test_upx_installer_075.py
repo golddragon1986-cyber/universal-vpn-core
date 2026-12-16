@@ -6,7 +6,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 RELEASE = ROOT / "version/0.75b/universal-vpn"
-LOADER = (ROOT / "scripts/install-latest.rsc").read_text(encoding="utf-8")
+LOADER = (RELEASE / "install-latest.rsc").read_text(encoding="utf-8")
 SETUP = (RELEASE / "01-install.rsc").read_text(encoding="utf-8")
 
 
@@ -18,10 +18,10 @@ class UpxInstall(unittest.TestCase):
         sha = hashlib.sha256(SETUP.encode()).hexdigest()
         setup_url = re.search(r':local upxInstaller "([^"]+)"', LOADER)[1]
         loader_url = re.search(r'/tool fetch url="([^"]+)"',
-                                (ROOT / "scripts/install-from-github.rsc").read_text())[1]
+                                (RELEASE / "install-from-github.rsc").read_text())[1]
         self.assertRegex(setup_url, r"/[0-9a-f]{40}/version/0\.75b/universal-vpn/01-install\.rsc$")
         self.assertRegex(loader_url, r"/[0-9a-f]{40}/scripts/install-latest\.rsc$")
-        for doc in (ROOT / "README.md", RELEASE / "README.md", RELEASE / "CHANGELOG.md"):
+        for doc in (RELEASE / "README.md", RELEASE / "CHANGELOG.md"):
             body = doc.read_text(encoding="utf-8")
             self.assertIn(sha, body)
             self.assertIn(setup_url, body)

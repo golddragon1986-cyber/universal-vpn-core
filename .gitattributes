@@ -1,2 +1,6 @@
 vendor/panel/**/*.sh text eol=lf
 patches/mihomo-bittorrent.patch text eol=lf whitespace=-blank-at-eol,-space-before-tab
+scripts/install-latest.rsc text eol=lf
+scripts/install-from-github.rsc text eol=lf
+version/0.76b/universal-vpn/* text eol=lf
+version/0.75b/universal-vpn/install-*.rsc text eol=lf
