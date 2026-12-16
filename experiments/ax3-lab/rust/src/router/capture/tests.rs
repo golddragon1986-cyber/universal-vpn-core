@@ -111,6 +111,17 @@ impl Rest for Router {
                 rows.insert(at, row.clone());
                 Ok(row)
             }
+            "PATCH" => {
+                let (table, id) = path.rsplit_once('/').unwrap();
+                assert_eq!(table, MANGLE);
+                assert_eq!(body, &json!({"connection-nat-state":"!dstnat"}));
+                let row = db[table].as_array_mut().unwrap().iter_mut()
+                    .find(|r| r[".id"] == id).unwrap();
+                assert!(owned(row) && row["chain"] == "prerouting" && row["action"] == "jump");
+                assert_ne!(row["connection-nat-state"], "!dstnat");
+                row["connection-nat-state"] = "!dstnat".into();
+                Ok(row.clone())
+            }
             "DELETE" => {
                 let (table, id) = path.rsplit_once('/').unwrap();
                 let rows = db[table].as_array_mut().unwrap();
@@ -136,6 +147,82 @@ fn apply(api: &Router, old: &Value, next: &Value) {
     let delta = plan(api, old, next).unwrap().unwrap();
     execute(api, &delta, false).unwrap();
     assert!(plan(api, next, next).unwrap().is_none());
+}
+
+fn jumps(db: &mut Value) -> impl Iterator<Item = &mut Value> {
+    db[MANGLE].as_array_mut().unwrap().iter_mut()
+        .filter(|r| owned(r) && r["action"] == "jump")
+}
+
+#[test]
+fn guarded_jumps_keep_forwarded_replies_out_of_every_lan_scope() {
+    let api = Router::new();
+    let data = json!({"scenario_capture":true, "clients":[
+        client("vpn","10.0.0.35","SELECTOR"), client("wan","10.0.0.36","BYPASS")
+    ]});
+    apply(&api, &json!({}), &data);
+    let original = api.snapshot();
+    {
+        let mut db = api.db.borrow_mut();
+        assert_eq!(jumps(&mut db).count(), 3);
+        assert!(jumps(&mut db).all(|r| r["connection-nat-state"] == "!dstnat"));
+        let mut rows = jumps(&mut db);
+        rows.next().unwrap().as_object_mut().unwrap().remove("connection-nat-state");
+        rows.next().unwrap()["connection-nat-state"] = "".into();
+    }
+    let writes = api.writes.get();
+    assert!(plan(&api, &data, &data).unwrap().is_none());
+    assert!(plan(&api, &data, &json!({})).unwrap().is_some());
+    assert_eq!(api.writes.get(), writes);
+    api.fail_at.set(writes + 2);
+    assert!(restore(&api, &data, &data).is_err());
+    assert!(restore(&api, &data, &data).unwrap().is_none());
+    assert!(restore(&api, &data, &data).unwrap().is_none());
+    assert_eq!(api.writes.get(), writes + 3);
+    assert_eq!(api.snapshot(), original);
+}
+
+#[test]
+fn restore_repairs_only_existing_explicit_overrides() {
+    let api = Router::new();
+    let data = config("SELECTOR");
+    let mut state = json!({"modules":{"network":config("RULES")}});
+    assert!(!needs_capture_restore(&state));
+    state["modules"]["network"] = data.clone();
+    assert!(needs_capture_restore(&state));
+    state["modules"]["network"]["clients"][0]["enabled"] = false.into();
+    assert!(!needs_capture_restore(&state));
+    assert!(restore(&api, &data, &data).unwrap().is_none());
+    assert_eq!(api.writes.get(), 0);
+    apply(&api, &json!({}), &data);
+    let original = api.snapshot();
+    jumps(&mut api.db.borrow_mut()).next().unwrap().as_object_mut().unwrap()
+        .remove("connection-nat-state");
+    assert!(restore(&api, &data, &data).unwrap().is_none());
+    assert_eq!(api.snapshot(), original);
+}
+
+#[test]
+fn restore_never_patches_conflicting_or_incomplete_policies() {
+    let api = Router::new();
+    let data = json!({"scenario_capture":true,"clients":[client("vpn","10.0.0.35","SELECTOR")]});
+    apply(&api, &json!({}), &data);
+    let writes = api.writes.get();
+    let mut old = api.snapshot();
+    for r in jumps(&mut old) {
+        r.as_object_mut().unwrap().remove("connection-nat-state");
+    }
+    for (field, value) in [("connection-nat-state","dstnat"), ("src-address-list","other"),
+                            ("disabled","true"), ("invalid","true"), (".id","bad")] {
+        let mut db = old.clone();
+        jumps(&mut db).last().unwrap()[field] = value.into();
+        api.db.replace(db);
+        assert!(restore(&api, &data, &data).is_err());
+    }
+    old[FILTER].as_array_mut().unwrap().remove(1);
+    api.db.replace(old);
+    assert!(restore(&api, &data, &data).is_err());
+    assert_eq!(api.writes.get(), writes);
 }
 
 #[test]

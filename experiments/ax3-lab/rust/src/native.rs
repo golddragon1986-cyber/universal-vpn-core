@@ -1554,8 +1554,7 @@ fn migrate_live_view(state: &mut Value) -> Checked<()> {
 // REST can lag behind TUN after RouterOS boots. Leave the local panel
 // reachable, and always retry against the latest committed generation.
 fn reconcile_ingress(state: &Value) {
-    if !crate::router::configured() || (state["view"]["network"]["scenario_capture"] != true
-        && state["published_scenario_capture"] != true) {
+    if !crate::router::configured() || !crate::router::needs_capture_restore(state) {
         return;
     }
     std::thread::spawn(|| {

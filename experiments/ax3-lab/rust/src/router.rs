@@ -1477,20 +1477,28 @@ where
     transact(api, old, next, changes, publish)
 }
 
+pub(crate) fn needs_capture_restore(state: &Value) -> bool {
+    state["view"]["network"]["scenario_capture"] == true
+        || state["published_scenario_capture"] == true
+        || state["modules"]["network"]["clients"].as_array().is_some_and(|rows| {
+            rows.iter().any(|r| r["enabled"] == true && r["route"] != "RULES")
+        })
+}
+
 // Reconcile the applied LAN policy only. Never replay DHCP actions, publish
 // a staged profile or change service routes as a side effect of starting.
 pub(crate) fn restore_capture(old: &Value, publish: impl FnOnce(&Value) -> Checked<()>) -> Checked<()> {
     recover(old)?;
     let was = old["published_scenario_capture"] == true;
     let want = old["view"]["network"]["scenario_capture"] == true;
-    if !(was || want) || !configured() {
+    if !configured() || !needs_capture_restore(old) {
         return Ok(());
     }
     let network = &old["modules"]["network"];
     let before = router_input(network, &Value::Null, was)?;
     let after = router_input(network, &Value::Null, want)?;
     let api = Session::new()?;
-    let delta = capture::plan(&api, &before, &after)?;
+    let delta = capture::restore(&api, &before, &after)?;
     if delta.is_none() && was == want {
         return Ok(());
     }

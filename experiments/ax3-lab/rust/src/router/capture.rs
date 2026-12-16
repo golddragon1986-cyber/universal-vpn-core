@@ -203,10 +203,13 @@ impl Policy {
                 "new-routing-mark":if *wan{BYPASS}else{name.as_str()},"passthrough":"false"}),
                 );
             }
+            // Replies from LAN servers to forwarded ports belong to the inbound
+            // connection. Leave their return path to RouterOS.
             for (acl, _) in scopes {
                 emit(
                     MANGLE,
-                    json!({"chain":"prerouting","in-interface-list":"LAN","src-address-list":acl,"action":"jump","jump-target":name}),
+                    json!({"chain":"prerouting","in-interface-list":"LAN","src-address-list":acl,
+                        "connection-nat-state":"!dstnat","action":"jump","jump-target":name}),
                 );
             }
         }
@@ -225,6 +228,12 @@ fn matches_entry(expected: &Value, actual: &Value) -> bool {
             return true;
         }
         match k.as_str() {
+            // Old generations omitted this one matcher. Never relax DNS filters.
+            "connection-nat-state" => {
+                want == "!dstnat" && expected["chain"] == "prerouting"
+                    && expected["action"] == "jump" && !yes(&actual["invalid"])
+                    && (actual.get(k.as_str()).is_none() || got == "")
+            }
             "address" | "dst-address" => {
                 s(actual, k).trim_end_matches("/32") == s(expected, k).trim_end_matches("/32")
             }
@@ -308,6 +317,13 @@ impl Snapshot {
                     .count()
             })
             .sum()
+    }
+    // Only after validate(): any other value than absent/empty or !dstnat conflicts.
+    fn legacy_jumps<'a>(&'a self, p: &'a Policy) -> impl Iterator<Item = &'a Value> {
+        self.rows(MANGLE).iter().filter(move |r| {
+            s(r, "comment").starts_with(&p.tag) && r["chain"] == "prerouting"
+                && r["action"] == "jump" && r["connection-nat-state"] != "!dstnat"
+        })
     }
     fn prerequisites(&self, api: &impl Rest, sources: &Sources, scenario: bool) -> Checked<()> {
         if sources.is_empty() && !scenario {
@@ -409,15 +425,39 @@ impl Snapshot {
 }
 
 pub(super) fn plan(api: &impl Rest, old: &Value, data: &Value) -> Checked<Option<Delta>> {
-    if !needed(old, data) {
+    Ok(inspect(api, old, data)?.0)
+}
+
+// Startup only, after journal recovery. A per-row PATCH preserves IDs and order,
+// and a retry after interruption only updates the remaining unguarded jumps.
+pub(super) fn restore(api: &impl Rest, old: &Value, data: &Value) -> Checked<Option<Delta>> {
+    let (delta, ids) = inspect(api, old, data)?;
+    if !ids.is_empty() {
+        for id in ids {
+            api.send(&format!("{MANGLE}/{id}"), "PATCH", &json!({"connection-nat-state":"!dstnat"}))?;
+        }
+        let (pending, remaining) = inspect(api, old, data)?;
+        if pending.is_some() || !remaining.is_empty() {
+            return Err(NOT_READY);
+        }
+    }
+    // Explicit overrides from older releases may have been local only.
+    if old["scenario_capture"] != true && data["scenario_capture"] != true {
         return Ok(None);
+    }
+    Ok(delta)
+}
+
+fn inspect(api: &impl Rest, old: &Value, data: &Value) -> Checked<(Option<Delta>, Vec<String>)> {
+    if !needed(old, data) {
+        return Ok((None, vec![]));
     }
     let mut before = checked_sources(old)?;
     let after = checked_sources(data)?;
     let mut before_scenario = old["scenario_capture"] == true;
     let after_scenario = data["scenario_capture"] == true;
     if before.is_empty() && after.is_empty() && !before_scenario && !after_scenario {
-        return Ok(None);
+        return Ok((None, vec![]));
     }
     let prev = Policy::new(&before, before_scenario)?;
     let next = Policy::new(&after, after_scenario)?;
@@ -432,17 +472,21 @@ pub(super) fn plan(api: &impl Rest, old: &Value, data: &Value) -> Checked<Option
         return Err(CONFLICT);
     }
     if before == after && before_scenario == after_scenario {
-        return Ok(None);
+        let ids = live.legacy_jumps(&prev)
+            .map(|r| rid(r).map(str::to_owned))
+            .collect::<Checked<_>>()?;
+        return Ok((None, ids));
     }
     if live.count(&next) > 0 {
         return Err(CONFLICT);
     }
-    Ok(Some(Delta {
+    let delta = Delta {
         before,
         after,
         before_scenario,
         after_scenario,
-    }))
+    };
+    Ok((Some(delta), vec![]))
 }
 
 pub(super) fn execute(api: &impl Rest, d: &Delta, undo: bool) -> Checked<()> {
@@ -482,7 +526,7 @@ pub(super) fn execute(api: &impl Rest, d: &Delta, undo: bool) -> Checked<()> {
                 break;
             }
         }
-        if !live.ready(&target) {
+        if !live.ready(&target) || live.legacy_jumps(&target).next().is_some() {
             return Err(NOT_READY);
         }
     }
