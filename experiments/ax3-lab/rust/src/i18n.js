@@ -22,6 +22,8 @@
   function fragment(text) {
     if (catalog.has(text)) return catalog.get(text);
     if (!ru.test(text)) return text;
+    const memory=/^(ОЗУ процессов \(PSS\)|ОЗУ Linux|ОЗУ роутера)(\s+[\d—].*)$/u.exec(text);
+    if(memory)return lookup(memory[1])+fragment(memory[2]);
     if (/^Очередь [!\d]+$/.test(text)) return 'Queue '+text.slice(8);
     if (/^Сценарии подписки \(\d+\)$/.test(text)) return text.replace('Сценарии подписки','Subscription scenarios');
     if (/^Не удалось обновить данные \(.+\)\. Следующая попытка автоматически\.$/.test(text))
@@ -195,6 +197,11 @@ window.panelI18n.add({
   "Весь трафик Mihomo": "All Mihomo traffic",
   "Без сравнения": "No comparison",
   "ОЗУ контейнера": "Container RAM",
+  "ОЗУ контейнера (cgroup)": "Container RAM (cgroup)",
+  "ОЗУ процессов (PSS)": "Process RAM (PSS)",
+  "ОЗУ Linux": "Linux RAM",
+  "Доступно в Linux": "Available in Linux",
+  "Доля от всей памяти Linux": "Share of total Linux RAM",
   "Пик ОЗУ по замерам": "Peak sampled RAM",
   "Пик ОЗУ контейнера": "Peak container RAM",
   "Мягкий лимит ОЗУ": "Memory high watermark",

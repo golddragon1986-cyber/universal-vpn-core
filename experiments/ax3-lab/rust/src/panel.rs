@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 mod usage;
 mod telemetry;
+pub(crate) use telemetry::processes as process_snapshot;
 
 const SOCKET: &str = "/tmp/uvpnc-panel.sock";
 const RULES: &str = "/etc/mihomo/rules";
@@ -513,6 +514,40 @@ fn memory_bound(value: &str) -> Option<Value> {
     }
 }
 
+// Match the rows shown in Core. A missing rollup invalidates the total;
+// RSS and cgroup charges have different meanings and cannot fill the gap.
+fn process_pss_bytes(lab: &Value) -> Option<u64> {
+    let optional = [&lab["supervisor"], &lab["backend"]]
+        .into_iter()
+        .filter(|item| !item.is_null());
+    let groups = ["mihomo", "validators", "clients"].into_iter()
+        .flat_map(|key| lab[key].as_array().into_iter().flatten());
+    std::iter::once(&lab["rust"])
+        .chain(optional)
+        .chain(groups)
+        .try_fold(0_u64, |sum, item| sum.checked_add(item["pss_kib"].as_u64()?))?
+        .checked_mul(1024)
+}
+
+#[test]
+fn pss_is_one_total_of_all_visible_processes_in_bytes() {
+    let mut sample = json!({
+        "rust":{"pss_kib":7316}, "supervisor":{"pss_kib":1024},
+        "mihomo":[{"pss_kib":50192,"rss_kib":50196}],
+        "memory":{"total":20869120}
+    });
+    assert_eq!(process_pss_bytes(&sample), Some(58532 * 1024));
+    sample["clients"] = json!([{"pss_kib":30},{"pss_kib":10}]);
+    sample["validators"] = json!([{"pss_kib":8}]);
+    sample["backend"] = json!({"pss_kib":20});
+    assert_eq!(process_pss_bytes(&sample), Some(58600 * 1024));
+    sample["clients"][1] = json!({"rss_kib":11,"pss_kib":null});
+    assert_eq!(process_pss_bytes(&sample), None);
+    assert_eq!(process_pss_bytes(&json!({"rust":{"pss_kib":0}})), Some(0));
+    assert_eq!(process_pss_bytes(&json!({"rust":{"pss_kib":u64::MAX}})), None);
+    assert_eq!(process_pss_bytes(&json!({"memory":{"total":9999}})), None);
+}
+
 fn lab_status() -> Value {
     let pid = std::process::id();
     let mut mihomo = vec![];
@@ -567,7 +602,7 @@ fn lab_status() -> Value {
         }
     }
     let compatibility_socket = Path::new(SOCKET).exists();
-    json!({
+    let mut result = json!({
         "ok":true,"panel":"rust","pid":pid,
         "python_count":python, "standalone": crate::native::enabled(),
         "status":if (compatibility_socket || crate::native::enabled()) && !mihomo.is_empty() {"ready"} else {"degraded"},
@@ -579,7 +614,9 @@ fn lab_status() -> Value {
         "mem_available_kib":kib(Path::new("/proc/meminfo"),"MemAvailable:"),
         "requests":{"active":ACTIVE.load(Ordering::Relaxed),"native":NATIVE.load(Ordering::Relaxed),
                     "compat":COMPAT.load(Ordering::Relaxed)}
-    })
+    });
+    result["pss_bytes"] = process_pss_bytes(&result).into();
+    result
 }
 
 fn native(w: &mut impl Write, target: &str, cookie: &[u8]) -> Option<io::Result<()>> {
@@ -587,7 +624,7 @@ fn native(w: &mut impl Write, target: &str, cookie: &[u8]) -> Option<io::Result<
     let path = target.split('?').next()?;
     let value = match path {
         "/api/subscription-usage" => usage::response(rules, cookie)?,
-        "/api/lab/status" => lab_status(),
+        "/api/lab/status" => process_snapshot(),
         "/api/configuration/status" => draft_status(&optional(
             &rules.join(".configuration-draft/manifest.json"),
             br#"{"files":{},"revision":0}"#,

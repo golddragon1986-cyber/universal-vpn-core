@@ -8,7 +8,6 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::fs;
 use std::io::{BufRead, BufReader};
-use std::path::Path;
 use std::sync::{Mutex, Once};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -247,44 +246,6 @@ pub(crate) fn sampled_peak(bytes: u64) -> u64 {
     PEAK.fetch_max(bytes, Ordering::Relaxed).max(bytes)
 }
 
-fn cgroup(path: &str) -> Option<u64> {
-    fs::read_to_string(path).ok()?.trim().parse().ok()
-}
-
-fn rss(path: &Path) -> Option<u64> {
-    bytes(&fs::read_to_string(path.join("status")).ok()?, "VmRSS:")
-}
-
-fn core_memory(root: &Path) -> (Option<usize>, Option<u64>) {
-    let Ok(entries) = fs::read_dir(root) else {
-        return (None, None);
-    };
-    let mut count = 0;
-    let mut total = Some(0u64);
-    for entry in entries.flatten() {
-        if entry.file_name().to_string_lossy().parse::<u32>().is_err() {
-            continue;
-        }
-        let path = entry.path();
-        if !fs::read_to_string(path.join("comm")).is_ok_and(|comm| comm.trim() == "mihomo") {
-            continue;
-        }
-        let Ok(cmd) = fs::read(path.join("cmdline")) else {
-            continue;
-        };
-        if cmd.is_empty()
-            || cmd
-                .split(|&v| v == 0)
-                .any(|arg| arg == b"-t" || arg == b"convert-ruleset")
-        {
-            continue;
-        }
-        count += 1;
-        total = total.and_then(|n| n.checked_add(rss(&path)?));
-    }
-    (Some(count), total)
-}
-
 #[derive(Clone, Copy, Default)]
 struct Space {
     available: u64,
@@ -319,6 +280,7 @@ struct Resources {
     total: Option<u64>,
     container: Option<u64>,
     limit: Option<u64>,
+    pss: Option<u64>,
 }
 
 #[derive(Clone, Default)]
@@ -418,17 +380,23 @@ impl ResourceSampler {
 }
 
 impl Resources {
+    // Keep the original cgroup counters at indices 4 and 5 for old clients.
+    // Both the stored history and the live stream use this exact layout.
+    fn row(&self, at: f64) -> Value {
+        json!([at, self.cpu, self.used, self.total, self.container, self.limit, self.pss])
+    }
+
     fn read(last_cpu: &mut Option<Cpu>, router: bool) -> Self {
-        let container = cgroup("/sys/fs/cgroup/memory.current");
-        if let Some(n) = container {
-            sampled_peak(n);
-        }
-        let limit = cgroup("/sys/fs/cgroup/memory.max").filter(|&n| n > 0);
+        let lab = crate::panel::process_snapshot();
+        let container = lab["memory"]["total"].as_u64();
+        let limit = lab["memory"]["limit"].as_u64().filter(|&n| n > 0);
+        let pss = lab["pss_bytes"].as_u64();
         if router {
             *last_cpu = None;
             return Self {
                 container,
                 limit,
+                pss,
                 ..Self::default()
             };
         }
@@ -444,6 +412,7 @@ impl Resources {
             total,
             container,
             limit,
+            pss,
         }
     }
 }
@@ -508,7 +477,11 @@ struct System {
 
 impl System {
     fn read(device: Device, router: bool) -> Self {
-        let (mihomo_count, mihomo_rss) = core_memory(Path::new("/proc"));
+        let lab = crate::panel::process_snapshot();
+        let mihomo_count = lab["mihomo"].as_array().map(Vec::len);
+        let mihomo_rss = lab["mihomo"].as_array().and_then(|items| {
+            items.iter().try_fold(0_u64, |sum, p| sum.checked_add(p["rss_kib"].as_u64()?))?.checked_mul(1024)
+        });
         Self {
             core: None,
             device,
@@ -519,7 +492,7 @@ impl System {
             data: space(c"/etc/mihomo"),
             root: space(c"/"),
             container_size: DISK_USAGE.lock().ok().and_then(|v| *v),
-            rust_rss: rss(Path::new("/proc/self")),
+            rust_rss: lab["rust"]["rss_kib"].as_u64().and_then(|v| v.checked_mul(1024)),
             mihomo_rss,
             mihomo_count,
         }
@@ -617,7 +590,7 @@ impl History {
             self.resources
                 .iter()
                 .filter(|(t, _)| *t >= since && *t <= at)
-                .map(|(t, r)| json!([t, r.cpu, r.used, r.total, r.container, r.limit]))
+                .map(|(t, r)| r.row(*t))
                 .collect(),
         );
         result
@@ -726,7 +699,7 @@ pub(crate) fn resource_point() -> Option<Value> {
         return None;
     }
     Some(json!({"source":if router {"RouterOS"} else {"Linux"},
-                "sample":[at,r.cpu,r.used,r.total,r.container,r.limit]}))
+                "sample":r.row(at)}))
 }
 
 /// Unix times in seconds, memory and network counters in bytes, rates in Mbit/s.
@@ -867,6 +840,7 @@ mod tests {
             total: Some(22),
             container: Some(1234),
             limit: None,
+            pss: Some(5678),
         };
         let mut r = point;
         let mut history = History::default();
@@ -891,7 +865,7 @@ mod tests {
         assert_eq!(ok["system"]["resource_online"], true);
         assert_eq!(
             ok["resources"][0],
-            json!([0.0, 0.0, 983040, 1048576, 1234, null])
+            json!([0.0, 0.0, 983040, 1048576, 1234, null, 5678])
         );
         assert!(!ok.to_string().contains("not-public"));
         assert!(!ok.to_string().contains("private"));
@@ -899,7 +873,7 @@ mod tests {
         let error = record(15, true, r, device);
         assert_eq!(
             error["resources"][1],
-            json!([15.0, null, null, null, 1234, null])
+            json!([15.0, null, null, null, 1234, null, 5678])
         );
         assert_eq!(error["system"]["resource_source"], "RouterOS");
         assert_eq!(error["system"]["resource_online"], false);
@@ -927,7 +901,7 @@ mod tests {
         assert_eq!(local["system"]["model"], Value::Null);
         assert_eq!(
             local["resources"],
-            json!([[120.0, 10.0, 11, 22, 1234, null]])
+            json!([[120.0, 10.0, 11, 22, 1234, null, 5678]])
         );
     }
 
@@ -988,6 +962,7 @@ mod tests {
             total: Some(8192),
             container: Some(1024),
             limit: None,
+            pss: None,
         };
         history.record(
             next,
@@ -1000,7 +975,7 @@ mod tests {
         assert_eq!(result["traffic"], json!([[310.0, [[10.0, 4.0]]]]));
         assert_eq!(
             result["resources"][1],
-            json!([310.0, 12.5, 3072, 8192, 1024, null])
+            json!([310.0, 12.5, 3072, 8192, 1024, null, null])
         );
         assert_eq!(result["series"], json!([""]));
         assert_eq!(result["network"]["upload"], 5_000_200);

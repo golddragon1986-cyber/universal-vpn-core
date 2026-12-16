@@ -673,7 +673,7 @@ main{padding-top:10px}
       </div>
       <div class="box">
         <div class="spread"><h2>Нагрузка на роутер</h2><small id="resource-source"></small></div>
-        <div class="legend"><span class="key warn" id="cpu-key">Процессор</span><span class="key" style="color:var(--lilac)" id="ram-key">ОЗУ роутера</span><span class="key" style="color:#57dfaf" id="container-key">ОЗУ контейнера</span></div>
+        <div class="legend"><span class="key warn" id="cpu-key">Процессор</span><span class="key" style="color:var(--lilac)" id="ram-key">ОЗУ роутера</span><span class="key" style="color:#57dfaf" id="container-key">ОЗУ процессов (PSS)</span></div>
         <div class="figure"><canvas id="resources" role="img" aria-label="График нагрузки процессора и оперативной памяти"></canvas><div class="tooltip" hidden></div></div>
       </div>
     </div>
@@ -968,7 +968,7 @@ function ingest(frame){
   }
   if(stats){
     const {traffic,resources,channels,...summary}=stats;
-    if(dash.system?.resource_source&&summary.system?.resource_source!==dash.system.resource_source)dash.resources=[];
+    if(dash.system?.resource_source&&summary.system?.resource_source&&summary.system.resource_source!==dash.system.resource_source)dash.resources=[];
     Object.assign(dash,summary);
     // Retain full-resolution points and fill only gaps with stored history.
     for(const row of list(traffic))if(frame.now-row[0]>4||!rate&&frame.now-(dash.fastRate??0)>4)appendSample('traffic',row);
@@ -985,9 +985,13 @@ function ingest(frame){
     appendSample('traffic',[ts,[pair]])
   }else if(rate===null)dash.core_online=false;
   if(resource){
+    if(dash.system?.resource_source&&resource.source!==dash.system.resource_source)dash.resources=[];
     (dash.system??={}).resource_source=resource.source;
-    dash.system.resource_online=resource.sample[1]!=null||resource.sample[2]!=null;
     appendSample('resources',resource.sample)
+  }
+  if(stats||resource){
+    const last=latestResources();
+    (dash.system??={}).resource_online=Number.isFinite(last[1])||Number.isFinite(last[2])
   }
   if(channel){dash.fastChannel=channel[0];appendSample('channels',channel)}
   if(frame.lab){lab=frame.lab;if(page==='core')core()}
@@ -1189,6 +1193,10 @@ function renderTotals(m){
  table('usage-table',[$('usage-kind').selectedOptions[0].label,'Принято','Отправлено','Суммарно'],rows.map(([k,r])=>[(k==='__other__'?'Прочие':names.get(k)||k),size(r.download),size(r.upload),size(r.download+r.upload)]),'Нет замеров для этого раздела');
  text('usage-status',(m.online?'Последний опрос в '+timestamp(m.sampled):'Нет свежих данных')+'. Суммы сохраняются на диске.'+(m.source==='core'?' Ядро учитывает и завершённые соединения.':' Доступны только замеры открытых соединений.')+(m.capped?(m.source==='core'?' Достигнут лимит записей, новые ключи объединены в «Прочие».':' Достигнут лимит в 4096 соединений.'):'')+(m.live_capped?' Отображаются первые 4096 открытых соединений.':'')+(m.save_error?' Ошибка сохранения счётчиков.':''))
 }
+function latestResources(){
+  const row=list(dash.resources).at(-1);
+  return row&&Math.abs(dash.now-row[0])<=45?row:[]
+}
 function chart(id,data,names,colors,percent){
   const canvas=$(id),ctx=canvas.getContext('2d'),tip=canvas.nextElementSibling;
   const w=canvas.clientWidth,h=canvas.clientHeight;if(!w||!h)return;
@@ -1239,7 +1247,8 @@ function chart(id,data,names,colors,percent){
   function hover(px){
     canvas._hover=px;
     tip.hidden=true;
-    paint(px==null||!points.length?null:points.reduce((a,b)=>Math.abs(x(a[0])-px)<Math.abs(x(b[0])-px)?a:b))
+    const nearest=px==null||!points.length?null:points.reduce((a,b)=>Math.abs(x(a[0])-px)<Math.abs(x(b[0])-px)?a:b);
+    paint(nearest&&Math.abs(x(nearest[0])-px)<=Math.max(3,45*(right-left)/span)?nearest:null)
   }
   hover(canvas._hover);
   canvas.onpointermove=e=>hover(e.offsetX);
@@ -1297,16 +1306,19 @@ function charts(){
   text('chart-note',!point?'Ожидаем первый замер':'Нет свежих данных по выбранным каналам');
   const share=(used,total)=>total>0&&Number.isFinite(used)?used/total*100:null;
   // Plot percentages, but keep the historical bytes for the hovered sample.
-  const res=list(dash.resources).map(([time,cpu,used,total,container,limit])=>
-    [time,cpu,share(used,total),share(container,limit||total),used,container]);
-  const last=dash.system?.resource_online===false?[]:list(dash.resources).at(-1)||[];
+  // PSS and host usage share the host denominator. The old six-field
+  // format contains only cgroup counters; leave gaps for missing PSS.
+  const res=list(dash.resources).map(([time,cpu,used,total,,,pss])=>
+    [time,cpu,share(used,total),share(pss,total),used,pss]);
+  const last=latestResources(),linux=dash.system?.resource_source==='Linux';
+  const ramName=linux?'ОЗУ Linux':'ОЗУ роутера',pssName='ОЗУ процессов (PSS)';
   const memory=(used,total)=>size(used)+(total?' из '+size(total):'');
   text('cpu-key','Процессор '+pct(last[1]));
-  text('ram-key','ОЗУ роутера '+memory(last[2],last[3]));
-  text('container-key','ОЗУ контейнера '+memory(last[4]??lab.memory?.total,last[5]));
-  $('container-key').title=last[5]?'Доля от лимита контейнера':'Доля от всей памяти роутера';
+  text('ram-key',ramName+' '+memory(last[2],last[3]));
+  text('container-key',pssName+' '+mib(last[6]));
+  $('container-key').title=linux?'Доля от всей памяти Linux':'Доля от всей памяти роутера';
   chart('traffic',traffic,names,['#729fff','#57dfaf'].slice(0,names.length),false);
-  chart('resources',res,['Процессор','ОЗУ роутера','ОЗУ контейнера'],['#ffab79','#bf9dff','#57dfaf'],true)
+  chart('resources',res,['Процессор',ramName,pssName],['#ffab79','#bf9dff','#57dfaf'],true)
 }
 $('period').onchange=charts;
 window.addEventListener('resize',charts);
@@ -1355,20 +1367,18 @@ function core(){
   const sys=dash.system||{},net=dash.network||{},res=list(dash.resources).at(-1)||[];
   window.renderVethCard?.($('core-veth'),state.veth);
   info('core-info',[['Панель',state.version||sys.panel],['Архитектура',sys.architecture],['Mihomo',sys.core],['Экземпляров Mihomo',lab.mihomo_count??dash.mihomo_count],['Время работы',uptime(state.uptime)]]);
-  const mem=lab.memory||{},total=mem.total??res[4];
+  const mem=lab.memory||{},total=mem.total??res[4],pss=lab.pss_bytes;
   const router=sys.resource_source==='RouterOS'&&sys.resource_online!==false;
   const available=router&&Number.isFinite(res[2])&&res[3]>0?size(res[3]-res[2]):kib(lab.mem_available_kib);
-  const capacity=[['Процессор',pct(router?res[1]:lab.cpu?.usage_percent_since_last_sample??res[1])],['Ядер',sys.cores??lab.cpu?.cores],['ОЗУ контейнера',size(total)],['Доступно на роутере',available],['Свободно на диске',size(sys.storage_free)+(sys.storage_total?' из '+size(sys.storage_total):'')]];
+  const capacity=[['Процессор',pct(router?res[1]:lab.cpu?.usage_percent_since_last_sample??res[1])],['Ядер',sys.cores??lab.cpu?.cores],['ОЗУ процессов (PSS)',mib(pss)],['ОЗУ контейнера (cgroup)',size(total)],[router?'Доступно на роутере':'Доступно в Linux',available],['Свободно на диске',size(sys.storage_free)+(sys.storage_total?' из '+size(sys.storage_total):'')]];
   const rows=[];
   const fresh=new Map(),stamp=lab.cpu?.total_ticks||0;
-  let pss=0,allPss=true;
   const add=(name,item)=>{
     if(!item)return;
     const id=item.pid+'@'+item.start_ticks,previous=previousTicks.get(id);
     const value=Number.isFinite(previous)&&stamp>sampleAt&&item.cpu_ticks>=previous?100*(item.cpu_ticks-previous)/(stamp-sampleAt):null;
     rows.push([name,item.pid,kib(item.rss_kib),kib(item.pss_kib),value===null?'—':fmt(value,2)+' %',fmt(item.cpu_ticks)]);
     fresh.set(id,item.cpu_ticks);
-    if(Number.isFinite(item.pss_kib))pss+=item.pss_kib;else allPss=false;
   };
   add('Панель Rust',lab.rust);add('Супервизор',lab.supervisor);list(lab.mihomo).forEach(item=>add('Mihomo',item));list(lab.validators).forEach(item=>add('Проверка',item));add('Служба панели',lab.backend);
   list(lab.clients).forEach(item=>add(item.name==='xray'?'Xray':item.name,item));
@@ -1376,7 +1386,7 @@ function core(){
     // memory.current and memory.stat can be sampled at different instants.
     const anon=Math.min(mem.anon,total),file=Math.min(mem.file,total-anon);
     const shared=Number.isFinite(mem.shmem)&&mem.shmem>=0?Math.min(mem.shmem,file):null;
-    capacity.splice(3,0,['Память программ',size(anon)],
+    capacity.splice(4,0,['Память программ',size(anon)],
       ...(shared===null?[]:[['Общая память',size(shared)]]),
       ['Файловый кеш',size(file-(shared??0))],['Ядро и прочее',size(total-anon-file)]);
   }
@@ -1385,12 +1395,8 @@ function core(){
   if(Number.isFinite(mem.peak))metrics.push([mem.sampled_peak?'Пик ОЗУ по замерам':'Пик ОЗУ контейнера',size(mem.peak)]);
   for(const [name,value] of bounds)if(value==='max'||Number.isFinite(value))metrics.push([name,value==='max'?'Без ограничения':size(value)]);
   if(Number.isFinite(mem.events?.oom_kill))metrics.push(['Завершено из-за нехватки ОЗУ',mem.events.oom_kill]);
-  capacity.splice(3,0,...metrics);
-  if(rows.length&&allPss){
-    rows.push(['Всего по процессам','—','—',kib(pss),'—','—']);
-    const diff=total-pss*1024;
-    if(Number.isFinite(diff))capacity.push(['ОЗУ контейнера минус PSS',(diff<0?'−':'+')+size(Math.abs(diff))]);
-  }
+  capacity.splice(4,0,...metrics);
+  if(rows.length&&Number.isFinite(pss))rows.push(['Всего по процессам','—','—',mib(pss),'—','—']);
   info('capacity',capacity);
   table('processes',['Процесс','PID','ОЗУ · RSS','ОЗУ · PSS','Доля CPU','Такты CPU'],rows);
   if(stamp>sampleAt){previousTicks=fresh;sampleAt=stamp}

@@ -34,7 +34,7 @@ impl Drop for Viewer {
 
 // /proc includes the PSS of each process. Share one sample among tabs and
 // old HTTP clients so their reads cannot interfere with each other's CPU deltas.
-pub(super) fn processes() -> Value {
+pub(crate) fn processes() -> Value {
     static CACHE: Mutex<Option<(Instant, Value)>> = Mutex::new(None);
     let mut cached = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((at, value)) = &*cached {
