@@ -27,7 +27,7 @@ fn managed_tls_name_has_one_pinned_destination_and_legacy_keeps_ip() {
 
 #[test]
 fn status_cannot_select_accounts_or_scheduler_script() {
-    for path in ["user", "user/group", "system/script", "system/scheduler/*9",
+    for path in ["user", "user/group", "system/script/run", "system/script/*1", "system/script?name=other", "system/scheduler/*9",
                  "ip/address?disabled=false", "ip/../user", "/ip/address"] {
         assert!(veth_resource(path).is_err(), "{path}");
     }
@@ -36,6 +36,8 @@ fn status_cannot_select_accounts_or_scheduler_script() {
         assert_eq!(veth_resource(path).unwrap(), path);
     }
     let scheduler = veth_resource("system/scheduler").unwrap();
+    assert_eq!(veth_resource("system/script").unwrap(),
+               "system/script?name=uvpn-main-veth-change&.proplist=.id,name,comment");
     assert!(scheduler.contains("name=uvpn-main-veth-change"));
     assert!(scheduler.contains(".proplist=") && !scheduler.contains("on-event"));
 }

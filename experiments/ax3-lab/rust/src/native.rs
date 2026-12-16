@@ -1096,7 +1096,7 @@ fn operation(edit: bool, req: Value, log: &mut Option<crate::system::Ticket>) ->
     let module = req["module"].as_str().ok_or("Нет раздела")?;
     let action = req["action"].as_str().ok_or("Нет действия")?;
     let args = &req["args"];
-    if !edit && module=="system" && matches!(action, "veth-check" | "veth-apply") {
+    if !edit && module=="system" && matches!(action, "veth-check" | "veth-apply" | "veth-cancel") {
         return crate::veth::action(action, args, &base);
     }
     if edit && module == "vpn" {
@@ -1463,6 +1463,7 @@ pub fn dispatch(path: &str, post: bool, body: &[u8]) -> (&'static str, Value) {
         return ("503 Service Unavailable",json!({"ok":false,"message":"Идёт обновление компонентов"}));
     }
     if post && crate::veth::moving()
+        && !(path=="/api/native/run" && args["module"]=="system" && args["action"]=="veth-cancel")
         && !(path=="/api/native/run" && args["module"]=="queue"
              && matches!(args["action"].as_str(),Some("events"|"result"|"ack"))) {
         return ("409 Conflict",json!({"ok":false,"message":"Дождитесь завершения смены сети VETH"}));

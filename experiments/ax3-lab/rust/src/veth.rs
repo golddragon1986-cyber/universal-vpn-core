@@ -161,16 +161,17 @@ fn values(v: &Value) -> Vec<&str> {
 }
 // Check both ends of a range, including wider and narrower prefixes. Never
 // silently discard a different address just because it is on our bridge.
-fn preflight(old: &Network, new: &Network, read: impl Fn(&str) -> Checked<Value>) -> Checked<()> {
+fn preflight(old: &Network, new: &Network, read: impl Fn(&str) -> Checked<Value>) -> Checked<bool> {
     if old == new {
         return Err("Эти адреса уже используются контейнером");
     }
     let tasks = read("system/scheduler")?;
-    if !rows(&tasks)?.iter().any(|r| {
-        s(r, "name") == WORKER && s(r, "comment") == "uvpn-main: veth worker" && !disabled(r)
-    }) {
-        return Err(UNAVAILABLE);
-    }
+    let owned = |r: &Value| s(r, "name") == WORKER && s(r, "comment") == "uvpn-main: veth worker";
+    let manual = match rows(&tasks)? {
+        [t] if owned(t) && !disabled(t) && t["invalid"] != true && t["invalid"] != "true" => false,
+        [] if rows(&read("system/script")?)?.iter().any(owned) => true,
+        _ => return Err(UNAVAILABLE),
+    };
     let interfaces = read("interface/veth")?;
     let mut matched = false;
     for r in rows(&interfaces)? {
@@ -253,7 +254,7 @@ fn preflight(old: &Network, new: &Network, read: impl Fn(&str) -> Checked<Value>
             return Err("Подсеть содержит DNS-сервер RouterOS. Укажите другой адрес");
         }
     }
-    Ok(())
+    Ok(manual)
 }
 
 // Approval is per pair and tied to the active generation. Only a short
@@ -296,10 +297,10 @@ fn outcome(note: &str) -> Value {
     let (state, message) = match state {
         "applied" => ("applied", ""),
         "failed" => ("failed", code(fields.next().unwrap_or(""))),
-        "pending" | "running" => ("pending", WAIT),
+        "manual" | "pending" | "running" => ("pending", WAIT),
         _ => ("idle", ""),
     };
-    json!({"id":id,"state":state,"message":message})
+    json!({"id":id,"state":state,"message":message,"manual":note.starts_with("manual,")})
 }
 #[derive(Default)]
 struct Watch {
@@ -397,6 +398,11 @@ pub(crate) fn action(action: &str, args: &Value, base: &Value) -> Checked<Value>
     if !managed() {
         return Err(NOT_MANAGED);
     }
+    if action == "veth-cancel" {
+        crate::router::veth_cancel(s(args, "id"))?;
+        record("idle".into());
+        return Ok(json!({"ok":true}));
+    }
     let new = Network::parse(s(args, "cidr"), s(args, "gateway"))?;
     let old = current();
     let revision = &base["view"]["revision"];
@@ -416,7 +422,7 @@ pub(crate) fn action(action: &str, args: &Value, base: &Value) -> Checked<Value>
     if note != "idle" && !note.starts_with("applied,") && !note.starts_with("failed,") {
         return Err(BUSY);
     }
-    preflight(old, &new, crate::router::veth_read)?;
+    let manual = preflight(old, &new, crate::router::veth_read)?;
     if !applying {
         let key = random()?;
         *PREVIEW.lock().map_err(|_| BUSY)? = Some(Preview {
@@ -425,7 +431,9 @@ pub(crate) fn action(action: &str, args: &Value, base: &Value) -> Checked<Value>
             revision: revision.clone(),
             started: Instant::now(),
         });
-        return Ok(json!({"ok":true,"current":describe(old),"target":describe(&new),"token":key}));
+        return Ok(
+            json!({"ok":true,"current":describe(old),"target":describe(&new),"token":key,"manual":manual}),
+        );
     }
     let _guard = crate::native::CHANGE.try_lock().map_err(|_| BUSY)?;
     let active = crate::native::read(crate::native::ACTIVE)?;
@@ -435,12 +443,16 @@ pub(crate) fn action(action: &str, args: &Value, base: &Value) -> Checked<Value>
     }
     let id = random()?[..16].to_owned();
     let pending = format!(
-        "pending,{id},{},{},{},{}",
-        new.cidr, new.gateway, old.cidr, old.gateway
+        "{},{id},{},{},{},{}",
+        if manual { "manual" } else { "pending" },
+        new.cidr,
+        new.gateway,
+        old.cidr,
+        old.gateway
     );
     crate::router::veth_submit(&pending)?;
     record(pending);
-    Ok(json!({"ok":true,"pending":true,"id":id}))
+    Ok(json!({"ok":true,"pending":true,"id":id,"manual":manual}))
 }
 
 #[cfg(test)]
@@ -526,7 +538,7 @@ mod tests {
             &Network::parse("172.31.41.42/24", "").unwrap(),
             &Network::parse(&old.cidr, "172.31.41.254").unwrap(),
         ] {
-            assert_eq!(preflight(&old, n, |p| Ok(fixture(&old, p))), Ok(()))
+            assert_eq!(preflight(&old, n, |p| Ok(fixture(&old, p))), Ok(false))
         }
         assert!(preflight(&old, &old, |_| panic!()).is_err());
         for path in ["interface/veth", "ip/address", "system/scheduler"] {
@@ -598,6 +610,22 @@ mod tests {
         p.started -= Duration::from_secs(181);
         assert!(!p.accepts(&p.key, &new, &json!(4)));
     }
+    #[test]
+    fn scheduler_disabled_requires_owned_script_and_manual_confirmation() {
+        let (old, new) = pair();
+        let manual = |p: &str| {
+            Ok(match p {
+                "system/scheduler" => json!([]),
+                "system/script" => json!([{"name":WORKER,"comment":"uvpn-main: veth worker"}]),
+                _ => fixture(&old, p),
+            })
+        };
+        assert_eq!(preflight(&old, &new, manual), Ok(true));
+        assert_eq!(outcome("manual,000000000000000a,x")["manual"], true);
+        assert_eq!(outcome("running,000000000000000a,x")["manual"], false);
+        assert_eq!(preflight(&old, &new, |_| Ok(json!([]))), Err(UNAVAILABLE));
+    }
+
     #[test]
     fn outcomes_do_not_echo_arbitrary_router_text() {
         let id = "000000000000000a";

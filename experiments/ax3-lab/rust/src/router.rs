@@ -279,6 +279,7 @@ fn veth_resource(path: &str) -> Checked<&str> {
         "ip/address" | ROUTE | "interface/veth" | ACL | LEASE | "ip/arp" | "ip/dns"
         | "ip/pool" | "interface/bridge/port" => Ok(path),
         "system/scheduler" => Ok("system/scheduler?name=uvpn-main-veth-change&.proplist=.id,name,disabled,invalid,comment,interval,next-run"),
+        "system/script" => Ok("system/script?name=uvpn-main-veth-change&.proplist=.id,name,comment"),
         _ => Err("Недоступная операция RouterOS"),
     }
 }
@@ -319,7 +320,7 @@ fn validate_veth_request(value: &str) -> Checked<()> {
         return Err(BAD);
     }
     let mut fields = value.split(',');
-    let (Some("pending"), Some(id), Some(cidr), Some(gateway)) =
+    let (Some("pending" | "manual"), Some(id), Some(cidr), Some(gateway)) =
         (fields.next(), fields.next(), fields.next(), fields.next())
     else {
         return Err(BAD);
@@ -352,12 +353,21 @@ fn enqueue_veth(api: &impl Rest, value: &str) -> Checked<()> {
     Ok(())
 }
 
+static VETH_SUBMIT:std::sync::Mutex<()>=std::sync::Mutex::new(());
+pub(crate) fn veth_cancel(request:&str)->Checked<()> {
+    if !crate::veth::managed() || request.len()!=16 || !request.bytes().all(|c|c.is_ascii_hexdigit()) {return Err(VETH_SLOT_ERROR)}
+    let _guard=VETH_SUBMIT.try_lock().map_err(|_|VETH_BUSY)?;
+    let api=Session::new()?;
+    let (id,comment)=veth_slot(&api)?;
+    if !comment.starts_with(&format!("manual,{request},")){return Err(VETH_BUSY)}
+    api.send(&format!("{ACL}/{id}"),"PATCH",&json!({"comment":"idle"}))?;
+    Ok(())
+}
 pub(crate) fn veth_submit(value: &str) -> Checked<()> {
-    static SUBMIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
     if !crate::veth::managed() {
         return Err(VETH_SLOT_ERROR);
     }
-    let _guard = SUBMIT.try_lock().map_err(|_| VETH_BUSY)?;
+    let _guard = VETH_SUBMIT.try_lock().map_err(|_| VETH_BUSY)?;
     enqueue_veth(&Session::new()?, value)
 }
 

@@ -76,6 +76,20 @@ function vethNotice(message,kind='warn',action){
 }
 function followVeth(disconnected=false){
   clearTimeout(pollVeth);
+  if(waiting?.manual&&!disconnected){
+    const id=waiting.id;
+    const cancel=button('Отменить заявку',async()=>{
+      if(!waiting||waiting.id!==id)return;
+      cancel.disabled=true;
+      try{
+        await run('system','veth-cancel',{id});
+        clearTimeout(pollVeth);track(null);vethNotice('');await refresh(true)
+      }catch{cancel.disabled=false;refresh(true)}
+    });
+    vethNotice('Подтвердите в терминале RouterOS командой /system script run uvpn-main-veth-change','warn',cancel);
+    pollVeth=setTimeout(()=>refresh(true),4000);
+    return
+  }
   const retry=Date.now()-waiting.since>120000;
   vethNotice(retry?'Смена сети VETH пока не подтверждена. Проверьте доступность панели.':
     disconnected?'Ожидаем восстановления связи с панелью…':'Меняем сеть VETH. Ожидаем подтверждения от RouterOS…',
@@ -85,13 +99,13 @@ function followVeth(disconnected=false){
 window.observeVeth=v=>{
   if(posting)return;
   const change=v?.change,id=change?.id;
-  if(!waiting&&change?.state==='pending')track({id:id||'',since:Date.now()});
+  if(!waiting&&change?.state==='pending')track({id:id||'',manual:!!change.manual,since:Date.now()});
   if(!waiting)return;
   if(!v)return followVeth(true);
   // A stale status response must not complete a new request. An interrupted
   // POST has no id; wait for a new server-side operation before accepting it.
   const matches=id&&(waiting.id?waiting.id===id:id!==waiting.before);
-  if(matches&&change.state==='pending'&&!waiting.id)track({...waiting,id});
+  if(matches&&change.state==='pending'&&(!waiting.id||!!waiting.manual!==!!change.manual))track({...waiting,id,manual:!!change.manual});
   if(matches&&['applied','failed'].includes(change.state)){
     clearTimeout(pollVeth);
     const failed=change.state==='failed',message=failed?'Не удалось изменить сеть VETH.':'Сеть VETH изменена.';
@@ -184,7 +198,7 @@ function editVeth(current){
       checked={cidr:target.cidr,gateway:target.gateway,token};
       const pair=(label,key)=>spread(hint(label),el('b','',current[key]+' → '+target[key]));
       preview.replaceChildren(pair('IPv4 контейнера / маска','cidr'),pair('Шлюз RouterOS (IPv4)','gateway'),pair('Подсеть VETH','network'),
-        el('div','warn','Изменения вступят в силу сразу. Во время перезапуска контейнера панель и VPN будут временно недоступны.'));
+        el('div','warn',data.manual?'Планировщик RouterOS отключён. Для перезапуска потребуется подтверждение в терминале роутера. Панель и VPN будут временно недоступны.':'Изменения вступят в силу сразу. Во время перезапуска контейнера панель и VPN будут временно недоступны.'));
       title.textContent='Подтвердите смену сети VETH';
       fields.hidden=check.hidden=true;preview.hidden=back.hidden=apply.hidden=false;
     }catch(err){reset(err.message)}
@@ -198,7 +212,7 @@ function editVeth(current){
     track({id:'',cidr,gateway,before:state.veth.change?.id||'',since:Date.now()});
     try{
       const result=await run('system','veth-apply',checked);
-      if(result.id)track({...waiting,id:result.id})
+      if(result.id)track({...waiting,id:result.id,manual:!!result.manual})
     }catch(err){
       if(!err.unconfirmed){track(null);reset(err.message);return}
     }finally{
