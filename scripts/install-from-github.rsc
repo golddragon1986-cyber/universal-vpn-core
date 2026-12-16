@@ -1,5 +1,5 @@
 {
-# Compatibility entry point for the historical GitHub installation command.
-/tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/3972e66b534a2fc1df9e86b9b3619311f9e14a19/scripts/install-latest.rsc" dst-path="uvpn-install-075.rsc" check-certificate=yes
-/import file-name="uvpn-install-075.rsc"
+# Universal VPN Core 0.76b. Plain image by default.
+/tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/8f15b6204bf3fbabe8b7d1b86135691f79d34ab1/scripts/install-latest.rsc" dst-path="uvpn-install-076.rsc" check-certificate=yes
+/import file-name="uvpn-install-076.rsc"
 }

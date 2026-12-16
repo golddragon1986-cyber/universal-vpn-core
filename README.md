@@ -1,60 +1,56 @@
 # Universal VPN Core
 
-Контейнер VPN для MikroTik RouterOS на ARMv7 и ARM64. [Текущий выпуск 0.75b](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/tag/v0.75b)
+Контейнер VPN для MikroTik RouterOS на ARMv7 и ARM64. [Текущий выпуск 0.76b](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/tag/v0.76b).
 
 > [!CAUTION]
-> **С более ранних версий обновиться до 0.75b нельзя. Нужна чистая установка.**
+> **Только чистая установка. Обновление поверх предыдущих версий, включая 0.75b, не поддерживается.**
 >
-> Сохраните на компьютере резервные копии RouterOS и панели, адреса подписок и свои правила. Удалите прежнюю установку скриптом **её версии**. При установке 0.75b используйте новый пустой каталог данных. Не подключайте к нему старый том `/etc/mihomo`.
+> Сохраните на компьютере резервные копии RouterOS и панели, адреса подписок, сценарии и правила. Для удаления используйте скрипт установленной версии. Подготовьте пустой каталог. Старый том `/etc/mihomo` подключать к новой установке нельзя.
 
-Прежняя панель обновлялась архивом Python `panel.tar.gz`. В 0.75b панель и служба запуска собраны на Rust и входят в образ. Изменились запуск Mihomo, формат рабочего состояния и управление маршрутами RouterOS. Старый обновлятор не заменяет эти части контейнера. Перенос старого каталога целиком может привести к расхождению настроек панели и правил на роутере.
-
-**Что можно перенести.** После чистой установки в разделе «Резервная копия» можно импортировать из копии Python-панели 0.7.3 формата 2 новые HTTPS-подписки и обычные соединения Mihomo. Соединения останутся выключенными, автоматизация подписок не запустится. Профили, сценарии, правила, DNS, задачи и скрипты настройте заново.
+В 0.76b изменились базовая система Alpine, исполняемые файлы и комплект установочных скриптов. Обновление панели или отдельного компонента не заменяет весь образ. Скрипты сверяют идентификатор образа и метку своей версии, чтобы защитить существующую установку. Для 0.75b сохранена [отдельная инструкция](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.76b/version/0.75b/universal-vpn/README.md).
 
 ## Что изменилось
 
-- Панель на Rust с мастером настройки, очередью операций и потоковыми графиками скорости и нагрузки.
-- Один экземпляр Mihomo v1.19.35 с патчами REALITY, BitTorrent, учёта трафика и DNS. Дополнительные VPN-клиенты в образ не входят.
-- Сценарии с RealIP при необходимости автоматически создают отдельную таблицу RouterOS с маршрутом через контейнер. Явные политики клиентов имеют приоритет. Для выборочного FakeIP предусмотрен маршрут `198.18.0.0/16`.
-- Все четыре образа поставляются без пользовательских данных, подписок и готовых VPN-подключений.
+- Alpine Linux 3.25.1, Rust 1.100.1, Go 1.27.5. Из системной части убраны 13 пакетов, включая остаточные зависимости Python, tcpdump и ethtool.
+- Один Mihomo v1.19.35 с патчами REALITY, BitTorrent, учёта трафика и DNS. Дополнительные VPN-клиенты не входят в образы. При первом запуске выбран DIRECT, подписок и соединений нет.
+- В ARM64 уменьшено выравнивание файлов всех 115 модулей xtables. Сохранены APK, сертификаты, iptables и nftables. Для сжатых образов применён UPX 5.3.1 с LZMA.
+- Загрузчик получает все четыре скрипта и выбранный TAR из одного выпуска. Для UPX архив временно размещается в ОЗУ. Образ и настройки остаются на постоянном накопителе.
+
+В тесте сборки-кандидата с пустой конфигурацией после запуска на ext4 у ARM64 занято около 78 МиБ вместо 92 МиБ в 0.75b. С UPX получилось около 32 МиБ вместо 51 МиБ. Для ARM32 соответствующие значения составили около 73 и 27 МиБ. Это измерения в QEMU. Оставляйте место для распаковки, кеша и пользовательских данных.
 
 ## Выбор образа
 
-| RouterOS | Без сжатия | Сжатие UPX |
+| Архитектура RouterOS | Обычный TAR | TAR с UPX |
 |---|---|---|
-| `arm` · ARM32, ARMv7 | [armv7.tar](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.75b/universal-vpn-core-armv7.tar) · 30,77 МиБ | [armv7-upx.tar](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.75b/universal-vpn-core-armv7-upx.tar) · 26,15 МиБ |
-| `arm64` · ARM64 | [arm64.tar](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.75b/universal-vpn-core-arm64.tar) · 31,84 МиБ | [arm64-upx.tar](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.75b/universal-vpn-core-arm64-upx.tar) · 28,03 МиБ |
+| `arm` · ARM32, ARMv7 | [armv7.tar](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.76b/universal-vpn-core-armv7.tar) · 27,88 МиБ | [armv7-upx.tar](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.76b/universal-vpn-core-armv7-upx.tar) · 19,23 МиБ |
+| `arm64` · ARM64 | [arm64.tar](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.76b/universal-vpn-core-arm64.tar) · 28,54 МиБ | [arm64-upx.tar](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.76b/universal-vpn-core-arm64-upx.tar) · 20,73 МиБ |
 
-Указан размер TAR для скачивания. При достаточном месте выбирайте обычный образ. UPX уменьшает размер установленных файлов панели и Mihomo, но при запуске им может потребоваться больше ОЗУ.
+Указан объём загрузки. Установщику требуется дополнительное место для распаковки.
+
+**Оба образа ARM64 рассчитаны на ядро со страницами 4 КиБ.** Для устройств со страницами 16 или 64 КиБ эти сборки не подходят. Если места хватает, выбирайте обычный образ. UPX экономит место на накопителе и требует больше оперативной памяти при работе.
 
 ## Установка из GitHub
 
-Понадобятся RouterOS с пакетом `container`, разрешения `container` и `fetch`, настроенные списки интерфейсов `LAN` и `WAN`. Перед запуском проверьте [место на диске, сетевые параметры и порядок удаления](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/f7cac8ea134e858c29058912294e462a5daaf3bb/version/0.75b/universal-vpn/README.md).
+Для установки нужны RouterOS 7.25.x с пакетом `container`, разрешения `container` и `fetch` в device mode, доверенная сеть `LAN` и настроенный `WAN`. Перед установкой проверьте [ограничения и сетевые параметры](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.76b/version/0.76b/universal-vpn/README.md). Автоматическая установка меняет настройки RouterOS и включает перенаправление трафика после проверки готовности.
 
-Выполните **одну** из команд в терминале MikroTik. Загрузчик сам определит архитектуру.
+Выполните **одну** команду в терминале MikroTik. Архитектуру загрузчик определит сам.
 
-**Обычный образ**
-
-```routeros
-{ :global uvpn075Package "plain"; /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/3972e66b534a2fc1df9e86b9b3619311f9e14a19/scripts/install-latest.rsc" dst-path="uvpn-install-075.rsc" check-certificate=yes; /import file-name="uvpn-install-075.rsc" }
-```
-
-**UPX для ARM32 и ARM64.** Архив скачивается на временный диск в ОЗУ. Для начала установки нужно 192 МиБ свободного ОЗУ и 65 МиБ на накопителе для ARM32 или 81 МиБ для ARM64. Загрузчик сначала выбирает внутреннюю память. Если места мало, он ищет один доступный для записи диск ext4. Образ и настройки остаются на выбранном накопителе. После распаковки загрузчик освобождает временный диск.
-
-Для UPX используйте команду ниже. Старая команда с `/v0.75b/scripts/install-latest.rsc` и скрипты в разделе Assets относятся к первоначальному установщику. Четыре образа 0.75b остались прежними.
-
-**Сжатый образ UPX**
+**Обычный образ.** Приоритет у внешнего диска ext4. Перед загрузкой нужно 256 МиБ свободного места для ARM32 или 320 МиБ для ARM64.
 
 ```routeros
-{ :global uvpn075Package "upx"; /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/3972e66b534a2fc1df9e86b9b3619311f9e14a19/scripts/install-latest.rsc" dst-path="uvpn-install-075.rsc" check-certificate=yes; /import file-name="uvpn-install-075.rsc" }
+{ :global uvpn076Package "plain"; /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/8f15b6204bf3fbabe8b7d1b86135691f79d34ab1/scripts/install-latest.rsc" dst-path="uvpn-install-076.rsc" check-certificate=yes; /import file-name="uvpn-install-076.rsc" }
 ```
 
-Дождитесь сообщения об успешном завершении. Откройте с доверенного устройства в LAN адрес из отчёта, например `http://192.168.88.1:19091/`. В мастере добавьте подписку или соединение, выберите основной маршрут и сценарий.
+**UPX.** Приоритет у внутреннего накопителя. Перед загрузкой нужно 192 МиБ свободной ОЗУ и 65 МиБ на диске для ARM32 или 81 МиБ для ARM64. Временный диск `uvpn076ram` создаётся автоматически.
 
-## Ручная установка и удаление
+```routeros
+{ :global uvpn076Package "upx"; /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/8f15b6204bf3fbabe8b7d1b86135691f79d34ab1/scripts/install-latest.rsc" dst-path="uvpn-install-076.rsc" check-certificate=yes; /import file-name="uvpn-install-076.rsc" }
+```
 
-Для ручной установки UPX скачайте [исправленный 01-install.rsc](https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/5770a139655c7721173ad9fe83a235fdb09c68b0/version/0.75b/universal-vpn/01-install.rsc) и следуйте инструкции ниже. Его SHA-256 равен `7d04d4c240369156a3336cdf795a9c9b23319411de031f2183280f90dd377301`. Для обычного варианта берите все файлы из Assets. Образы и файлы из Assets сверяйте с [SHA256SUMS](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.75b/SHA256SUMS).
+Дождитесь сообщения об успешной установке. Откройте показанный в терминале адрес панели с устройства в LAN, например `http://192.168.88.1:19091/`. В «Быстрой настройке» добавьте подписку или соединение, выберите основной маршрут, сценарий, DNS и клиентов.
 
-[Полная инструкция по установке и удалению](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/f7cac8ea134e858c29058912294e462a5daaf3bb/version/0.75b/universal-vpn/README.md) · [Исходники изменённого Mihomo](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.75b/mihomo-v1.19.35-uvpnc-source.tar.gz) · [Сведения о сборках](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.75b/BUILD-INFO.json)
+## Документация и файлы
 
-[Сборка из исходников](experiments/ax3-lab/BUILD-0.75b.md) · [Инструкция для прежнего выпуска 0.72b](version/0.72b/universal-vpn/README.md)
+[Установка и удаление](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.76b/version/0.76b/universal-vpn/README.md) · [Контрольные суммы](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.76b/SHA256SUMS) · [Сведения о сборках](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.76b/BUILD-INFO.json) · [Исходники Mihomo](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.76b/mihomo-v1.19.35-uvpnc-source.tar.gz) · [Сборка из исходников](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.76b/experiments/ax3-lab/BUILD-0.76b.md)
+
+Все четыре финальных образа прошли запуск в QEMU с 256 МиБ ОЗУ. Проверены версия панели, один процесс Mihomo, интерфейс TUN, маршрут по умолчанию в таблице 206 и API учёта трафика. Установочные скрипты прошли статическую проверку. Полный цикл установки 0.76b на физическом RouterOS не проверялся.
