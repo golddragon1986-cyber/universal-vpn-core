@@ -37,6 +37,7 @@ mod scenario;
 mod settings;
 mod speed;
 mod system;
+mod veth;
 mod vpn;
 
 const CONFIG: &str = "/lab/runtime/config.json";
@@ -219,6 +220,7 @@ fn loopback(s: &str) -> Option<SocketAddr> {
 }
 
 fn main() -> io::Result<()> {
+    veth::validate_on_boot().map_err(io::Error::other)?;
     #[allow(deprecated)] // ring supports the portable ARM64 musl toolchain.
     let _ = rustls::crypto::ring::default_provider().install_default();
     let args: Vec<_> = std::env::args().collect();

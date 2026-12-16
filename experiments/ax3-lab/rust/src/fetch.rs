@@ -163,7 +163,8 @@ mod tests {
     fn deny_local_targets() {
         for s in [
             "127.0.0.1",
-            "172.31.41.1",
+            crate::veth::current().gateway.as_str(),
+            crate::veth::current().ip.as_str(),
             "169.254.169.254",
             "10.0.0.253",
             "198.18.11.1",

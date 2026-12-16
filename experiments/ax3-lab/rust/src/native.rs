@@ -23,7 +23,7 @@ mod draft;
 mod immediate;
 pub(crate) use immediate::immediate_request;
 
-pub(crate) const PANEL_VERSION: &str = "0.76b";
+pub(crate) const PANEL_VERSION: &str = "0.76b-veth1";
 const ROOT: &str = "/etc/mihomo/native";
 const API: &str = "http://127.0.0.1:9090";
 pub(crate) const ACTIVE: &str = "/etc/mihomo/native/active.json";
@@ -152,7 +152,7 @@ fn fix_dns(dns: &mut Value, zones: &Value) -> Checked<()> {
                     .as_array()
                     .is_some_and(|v| v.iter().any(|z| z == domain))
                 {
-                    *target = json!(["udp://172.31.41.1:53"]);
+                    *target = json!([format!("udp://{}:53", crate::veth::current().gateway)]);
                 } else if upstreams.as_array().is_some_and(|v| !v.is_empty()) {
                     *target = upstreams.clone();
                 }
@@ -343,7 +343,7 @@ fn build_view(id: &str, old: &Value, preview_only: bool) -> Checked<Candidate> {
     let mut image = match dynamic {
         Some(value) => value,
         None if neutral && source == crate::bootstrap::BASE => crate::bootstrap::baseline(),
-        None => read(&format!("{ROOT}/{source}.json"))?,
+        None => crate::bootstrap::snapshot(source)?,
     };
     let profile = image["profile"].as_str().ok_or("Нет профиля")?.to_owned();
     let plain = profile.is_empty() && source == crate::bootstrap::BASE;
@@ -1096,6 +1096,9 @@ fn operation(edit: bool, req: Value, log: &mut Option<crate::system::Ticket>) ->
     let module = req["module"].as_str().ok_or("Нет раздела")?;
     let action = req["action"].as_str().ok_or("Нет действия")?;
     let args = &req["args"];
+    if !edit && module=="system" && matches!(action, "veth-check" | "veth-apply") {
+        return crate::veth::action(action, args, &base);
+    }
     if edit && module == "vpn" {
         return immediate::vpn(&base, &req, action);
     }
@@ -1431,6 +1434,7 @@ fn current_pool(active: &Value) -> Value {
 
 pub(crate) fn status() -> Value {
     let mut v = VIEW.read().unwrap_or_else(|e| e.into_inner()).clone();
+    v["veth"] = crate::veth::status();
     v["uptime"] = START.get_or_init(Instant::now).elapsed().as_secs().into();
     v["queue"] = crate::system::summary();
     v["traffic"] = crate::meter::snapshot();
@@ -1457,6 +1461,11 @@ pub fn dispatch(path: &str, post: bool, body: &[u8]) -> (&'static str, Value) {
     };
     if post && crate::upgrade::pending() && !(path=="/api/native/run" && args["module"]=="upgrade" && args["action"]=="status") {
         return ("503 Service Unavailable",json!({"ok":false,"message":"Идёт обновление компонентов"}));
+    }
+    if post && crate::veth::moving()
+        && !(path=="/api/native/run" && args["module"]=="queue"
+             && matches!(args["action"].as_str(),Some("events"|"result"|"ack"))) {
+        return ("409 Conflict",json!({"ok":false,"message":"Дождитесь завершения смены сети VETH"}));
     }
     if post && path == "/api/native/run" && args["module"] == "queue" {
         return match crate::queue::run(args["action"].as_str().unwrap_or(""), &args["args"]) {
@@ -1647,7 +1656,7 @@ mod tests {
         fix_dns(&mut dns, &json!(["router.lan"])).unwrap();
         assert_eq!(
             dns["nameserver-policy"]["router.lan"],
-            json!(["udp://172.31.41.1:53"])
+            json!([format!("udp://{}:53", crate::veth::current().gateway)])
         );
         assert_eq!(dns["nameserver-policy"]["rule-set:X"], json!(["8.8.8.8"]));
         assert_eq!(public_dns(&dns)["upstreams"], json!(["resolver.test"]));

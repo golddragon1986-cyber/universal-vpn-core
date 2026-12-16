@@ -181,6 +181,11 @@ impl Rule<'_> {
     }
 }
 
+pub(crate) fn service_guard(cidr: &str) -> bool {
+    let net = crate::veth::current();
+    cidr == net.network || cidr.strip_suffix("/32").is_some_and(|ip| ip == net.ip || ip == net.gateway)
+}
+
 // Keep the complete contiguous management / private-network prelude.  A
 // subscription image can start directly with the private OR; a clean volume
 // also has explicit loopback and container-subnet guards ahead of it.
@@ -202,16 +207,13 @@ pub(crate) fn protected_prefix(rules: &[Value]) -> usize {
                 | "127.0.0.1/32"
                 | "169.254.0.0/16"
                 | "172.16.0.0/12"
-                | "172.31.41.0/24"
-                | "172.31.41.1/32"
-                | "172.31.41.2/32"
                 | "192.168.0.0/16"
                 | "224.0.0.0/4"
                 | "255.255.255.255/32"
                 | "::1/128"
                 | "fc00::/7"
                 | "fe80::/10"
-        )
+        ) || service_guard(cidr)
     }
     rules
         .iter()
@@ -349,7 +351,7 @@ mod tests {
                     "DOMAIN-SUFFIX,lan,real-ip","DOMAIN-SUFFIX,local,real-ip","MATCH,real-ip"
                 ],
                 "nameserver":["https://1.1.1.1/dns-query"],"direct-nameserver":["https://1.1.1.1/dns-query"],
-                "nameserver-policy":{"router.lan":["udp://172.31.41.1:53"]}
+                "nameserver-policy":{"router.lan":[format!("udp://{}:53", crate::veth::current().gateway)]}
             },
             "rules":[LOCAL,"RULE-SET,service,PROFILE-PRIORITY-X","MATCH,DIRECT"]
         })
@@ -562,7 +564,7 @@ mod tests {
     fn protected_prefix_stops_at_non_system_rules() {
         let rows=json!([
             "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
-            "IP-CIDR,172.31.41.0/24,DIRECT,no-resolve",LOCAL,
+            format!("IP-CIDR,{},DIRECT,no-resolve", crate::veth::current().network),LOCAL,
             "OR,((IP-CIDR,0.0.0.0/8),(IP-CIDR,10.0.0.0/8),(IP-CIDR,::1/128),(IP-CIDR,fc00::/7)),TRANSIT,no-resolve",
             "GEOIP,private,DIRECT",
             "OR,((IP-CIDR,10.0.0.0/8),(IP-CIDR,9.9.9.0/24)),TRANSIT",

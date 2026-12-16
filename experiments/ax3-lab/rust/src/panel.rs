@@ -810,6 +810,9 @@ fn handle(client: TcpStream) -> io::Result<()> {
                   include_bytes!("native.html")),
                 "/api/native/stream" => return telemetry::serve(&client,request.target),
                 "/api/lab/status" => return send_json(&mut w,"200 OK",telemetry::processes()),
+                "/api/native/veth-health" if crate::veth::managed() && client.peer_addr()?.ip().to_string()==crate::veth::current().gateway => {
+                    return send_json(&mut w,"200 OK",crate::veth::health());
+                }
                 _ => {}
             }
         }

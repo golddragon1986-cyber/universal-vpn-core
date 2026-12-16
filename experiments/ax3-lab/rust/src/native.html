@@ -359,6 +359,14 @@ dialog .form-grid .form-grid{grid-template-columns:repeat(auto-fit,minmax(min(20
 #wizard .box .spread>.flex:has(>input[type=search]){flex:1 1 380px}
 #wizard :is(.stack,.box)>:is(div,p):empty:not([id]),.box>.hint:empty{display:none}
 #core .list>.hint{padding:0 var(--inset) var(--inset)}
+#veth-progress{margin-bottom:var(--inset)}
+#veth-editor{--dialog-width:650px}
+#veth-editor .veth-preview{gap:10px}
+#veth-editor .veth-preview>.spread{padding:10px 0;border-bottom:1px solid var(--line)}
+#veth-editor .veth-preview b{overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+#veth-editor .veth-actions{justify-content:flex-end}
+.veth-info{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(185px,100%),1fr));gap:12px}
+.veth-info>div{display:grid;gap:4px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 #dns-servers .subrow{grid-template-columns:max-content minmax(0,1fr);align-items:baseline;gap:14px}
 #dns-servers .subrow>span{text-align:right;font-weight:560}
 #dns-extra .box>.spread:first-child button.primary{min-width:min(178px,100%)}
@@ -641,6 +649,7 @@ main{padding-top:10px}
   <div class="flex wrap"><button id="draft-open">Открыть черновик</button><button id="draft-discard">Отменить</button><button id="draft-apply" class="primary">Применить</button></div>
 </div>
 <div id="failure" class="warning" role="alert" hidden></div>
+<div id="veth-progress" class="box spread" role="status" hidden></div>
 <div id="loading" class="empty">Получаем данные…</div>
 <section id="overview" class="stack" hidden>
   <div class="overview">
@@ -735,6 +744,7 @@ main{padding-top:10px}
 </section>
 <section id="core" class="stack" hidden>
   <div class="cols"><div class="box stack"><h2>Контейнер</h2><dl id="core-info"></dl></div><div class="box stack"><h2>Ресурсы</h2><dl id="capacity"></dl></div></div>
+  <div id="core-veth" class="box stack"></div>
   <div class="box list"><div class="list-head"><h2>Процессы</h2></div><div id="processes"></div><p class="hint">Доля CPU рассчитана по всем ядрам между двумя обновлениями.</p></div>
   <div class="box stack"><h2>Трафик Mihomo</h2><dl id="network"></dl><p class="hint">Общие счётчики учитывают трафик с запуска ядра. Разбивка по протоколам относится к текущим соединениям.</p></div>
   <p class="hint">Показатели процессов и ресурсов обновляются каждые 2 секунды. Управление пакетами находится в разделе «Компоненты».</p>
@@ -873,12 +883,15 @@ async function request(path,data){
     if(data)Object.assign(opts,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
     const response=await fetch('/api/'+path,opts);
     const result=await response.json().catch(()=>null);
-    if(!response.ok||result===null||result.ok===false||data&&path!=='native/run'&&result.ok!==true)
-      throw new Error(typeof result?.message==='string'?result.message:'Запрос не выполнен (HTTP '+response.status+')');
+    if(!response.ok||result===null||result.ok===false||data&&path!=='native/run'&&result.ok!==true){
+      const error=new Error(typeof result?.message==='string'?result.message:'Запрос не выполнен (HTTP '+response.status+')');
+      error.unconfirmed=result===null||response.status>=500&&!result.message;
+      throw error
+    }
     return result
   }catch(error){
-    if(error.name==='AbortError')throw new Error('Время ожидания истекло. Проверьте текущее состояние.');
-    if(error instanceof TypeError)throw new Error('Не удалось связаться с панелью.');
+    if(error.name==='AbortError'||error instanceof TypeError)
+      throw Object.assign(new Error(error.name==='AbortError'?'Время ожидания истекло. Проверьте текущее состояние.':'Не удалось связаться с панелью.'),{unconfirmed:true});
     throw error
   }finally{clearTimeout(timeout)}
 }
@@ -992,12 +1005,16 @@ function planRefresh(){syncStream();pollLater()}
 async function refresh(onlyState=false){
   if(pending){retry=true;return}
   pending=true;
-  const jobs=[['native/status','конфигурация',value=>{if(!loaded||value.revision>=state.revision)state=value;loaded=true}]];
+  const jobs=[['native/status','конфигурация',value=>{
+    if(!loaded||value.revision>=state.revision)state=value;
+    else if(value.veth)state.veth=value.veth;
+    loaded=true;window.observeVeth?.(value.veth)
+  }]];
   if(!onlyState)jobs.push(['dashboard','показатели',value=>{if(!loaded||!dash.sampled_at)dash=value;else ingest({stats:value,now:value.now})}],['lab/status','процессы',value=>lab=value]);
   try{
     await Promise.all(jobs.map(async ([path,title,assign])=>{
       try{const response=await request(path);assign(response);apiErrors.delete(title)}
-      catch{apiErrors.set(title,true)}
+      catch{apiErrors.set(title,true);if(path==='native/status')window.observeVeth?.(null)}
     }));
     $('failure').hidden=!apiErrors.size;
     if(apiErrors.size)text('failure','Не удалось обновить данные ('+[...apiErrors.keys()].join(', ')+'). Следующая попытка автоматически.');
@@ -1336,6 +1353,7 @@ $('next').onclick=()=>{rulePage++;rules();window.scrollTo(0,0)};
 let previousTicks=new Map(),sampleAt=0;
 function core(){
   const sys=dash.system||{},net=dash.network||{},res=list(dash.resources).at(-1)||[];
+  window.renderVethCard?.($('core-veth'),state.veth);
   info('core-info',[['Панель',state.version||sys.panel],['Архитектура',sys.architecture],['Mihomo',sys.core],['Экземпляров Mihomo',lab.mihomo_count??dash.mihomo_count],['Время работы',uptime(state.uptime)]]);
   const mem=lab.memory||{},total=mem.total??res[4];
   const router=sys.resource_source==='RouterOS'&&sys.resource_online!==false;

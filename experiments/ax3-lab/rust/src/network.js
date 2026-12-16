@@ -66,12 +66,11 @@ const names={
   hosts:['Локальные DNS-записи','DNS-запись','Добавить запись'],
   zones:['Локальные зоны RouterOS','Зона','Добавить зону']
 };
-const help={
+const generalHelp={
   routes:'Меньшая метрика имеет приоритет. При равной метрике выбирается более узкая сеть, затем первое правило. У сетей из правил сервисов метрика 100.',
   clients:'Первым применяется самый конкретный адрес клиента. Политика «По правилам» исключает устройство из более широкой политики. Аренды DHCP можно закреплять, откреплять, включать и отключать в отдельном блоке.',
   groups:'Без доменов группа работает как общая. При отсутствии включённых общих групп используются серверы сценария. Для FakeIP учитывается первая подходящая группа.',
-  hosts:'Статические записи Mihomo возвращают реальные IP-адреса. После применения можно очистить кеш и проверить результат.',
-  zones:'Включённые зоны используют DNS RouterOS (172.31.41.1) и реальные IP. Изменения сохраняются в черновике панели. Записи на роутере не меняются.'
+  hosts:'Статические записи Mihomo возвращают реальные IP-адреса. После применения можно очистить кеш и проверить результат.'
 };
 // Older saved views can still contain the original internal target labels.
 const targetLabel=(id,label)=>({TRANSIT:'Через роутер',DIRECT:'Напрямую',LOADBALANCE:'Общий пул VPN',
@@ -466,6 +465,9 @@ let serial=0;
 const dnsSelection={key:'',follow:true};
 function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
   const net=s.network,targets=list(net.targets).map(x=>[x.value,targetLabel(x.value,x.label)]);
+  const ip=s.veth?.ip||'—',gateway=s.veth?.gateway||'—';
+  const help={...generalHelp,zones:'Включённые зоны используют реальные IP. Правки сохраняются в черновике панели, записи роутера не меняются. · DNS RouterOS · '+gateway};
+  const clientRange=()=>note('Указывайте адреса LAN вне служебной подсети VETH · '+(s.veth?.network||'—'));
   const connected=!!s.router_configured,clientOptions=clientChoices(s);
   const serviceTargets=[...targets.filter(([v])=>v!=='PASS'),['PASS','Продолжить проверку (PASS)']];
   const options=kind=>kind==='rules'?serviceTargets:kind==='clients'?clientOptions:
@@ -525,7 +527,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
           const address=input(data.address,'10.0.0.35 или 10.0.0.10-10.0.0.20'),group=clientContext?listSelector(clientContext,data.list):input(data.list||'');
           if(existing&&clientContext)group.disabled=true;
           form.append(field('Частный IPv4-адрес, сеть или диапазон LAN',address),field('Название списка',group),field('Политика',route,true));
-          fields.append(clientHint(route));
+          fields.append(clientHint(route),clientRange());
           extra=()=>({address:address.value.trim(),list:group.value.trim(),route:route.value})
         }else if(kind==='rules'){
           const ui=window.ruleForm.attach(data,list(net.providers).map(k=>[k,s.rule_labels?.[k]||k]),route);
@@ -604,7 +606,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
     const group=ctx&&listSelector(ctx,ctx.group);
     if(group)form.append(field('Список RouterOS',group));
     dialog.content.append(form);
-    if(kind==='clients')dialog.content.append(clientHint(route));
+    if(kind==='clients')dialog.content.append(clientHint(route),clientRange());
     dialog.content.append(field('По одному адресу или сети в строке. Название после пробела.',text));
     dialog.save('Добавить в черновик',async()=>{
       check();
@@ -906,7 +908,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
       case 'clients':return [two(row.name||row.address,row.list),row.address,label(row.route,kind)];
       case 'rules':return [row.name,shortCondition(row.condition),label(row.target)];
       case 'hosts':return [row.name,row.addresses.join(', ')];
-      case 'zones':return [row.name,'RouterOS · 172.31.41.1']
+      case 'zones':return [row.name,'RouterOS · '+gateway]
     }
   }
   function dnsGroups(){
@@ -1193,7 +1195,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
     const pages=note(''),nav=line(prev,page,pages,next);
     const add=primary(names.routes[2],()=>editor('routes'));
     const ingress=s.capture_error?el('div','negative','Перехват LAN · '+s.capture_error)
-      :s.published_scenario_capture?note('Перехват LAN включён. Для клиентов по сценарию действует отдельная таблица RouterOS с маршрутом 0.0.0.0/0 через 172.31.41.2.')
+      :s.published_scenario_capture?note('Перехват LAN включён. Маршрут для клиентов по сценарию в отдельной таблице RouterOS · 0.0.0.0/0 → '+ip)
       :net.scenario_capture&&!s.pending?el('div','warning',s.router_configured?'Ожидается подтверждение перехвата LAN от RouterOS.':'Для автоматического перехвата LAN настройте подключение к RouterOS.')
       :note('Общий перехват LAN выключен. Для передачи трафика в контейнер нужны отдельные маршруты или политики клиентов.');
     const section=block(spread(el('h2','','Маршруты внутри контейнера'),line(button('Списком',()=>bulk('routes')),add)),
@@ -1384,7 +1386,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
           enabled=>enabled?picked.add(row.id):picked.delete(row.id)))
       }
       boxes.style.cssText='gap:12px;padding:4px';
-      const override=checkbox('Перенаправлять DNS выбранных клиентов контейнера на 172.31.41.2:53',b=>dns=b);
+      const override=checkbox('Перенаправлять DNS выбранных клиентов в контейнер · '+ip+':53',b=>dns=b);
       const preview=primary('Подготовить файлы',dlg.guard(async()=>{
         check();
         const keys=Array.from(picked);
@@ -1399,7 +1401,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
         const file='uvpn-clients-'+output.id;
         const networks=el('details');
         networks.append(el('summary','','Адресов в плане · '+output.addresses+' · подсетей · '+output.networks.length));
-        for(const row of output.networks)networks.append(note(row.source+' · '+(row.bypass?'uvpn-main-direct':'172.31.41.2')));
+        for(const row of output.networks)networks.append(note(row.source+' · '+(row.bypass?'uvpn-main-direct':ip)));
         result.replaceChildren(networks,field('Просмотр скрипта',kind),display,
           line(button('Скачать откат',()=>download(file+'-rollback.rsc',output.rollback)),
             button('Скачать подключение',()=>download(file+'.rsc',output.install))),
@@ -1598,7 +1600,7 @@ window.renderNetwork=(s,page,embedded=null)=>{
   if(!['routes','clients','rules','dns'].includes(page) || !s.network)return;
   const root=embedded||byId(page==='dns'||page==='rules'?page+'-extra':page);
   if(!root)return;
-  const key=JSON.stringify([s.active,s.network,(page==='routes'||page==='dns')&&s.revision,!!s.router_configured,(page==='clients'||page==='routes')&&!!s.pending]);
+  const key=JSON.stringify([s.active,s.network,s.veth?.cidr,s.veth?.gateway,(page==='routes'||page==='dns')&&s.revision,!!s.router_configured,(page==='clients'||page==='routes')&&!!s.pending]);
   if(key!==last){last=key;serial++}
   if(page==='clients'||root._network!==key){createContext(s,embedded?'wizard-':'')(page,root);root._network=key}
   if(page==='clients')return; // Counters also update on client-side filter and page changes.

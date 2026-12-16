@@ -388,7 +388,7 @@ function make(root,embedded){
      connected=!!view.router_configured;updated=0;snapshot={clients:[],lists:{},live:false};
      leases=[];leaseError=routerError='';liveDHCP=false;
    }
-   const generation=JSON.stringify([view.active,view.revision,view.pending,connected]);
+   const generation=JSON.stringify([view.active,view.revision,view.pending,connected,view.veth?.cidr,view.veth?.gateway]);
    if(generation!==lastGeneration){
      lastGeneration=generation;
      footer.replaceChildren(ctx.find(),connected?ctx.changes():ctx.policyExport());

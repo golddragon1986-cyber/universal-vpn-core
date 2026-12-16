@@ -351,7 +351,11 @@ pub(super) fn lookup(args: &Value, net: &Network) -> Checked<Value> {
         }
         key => {
             let servers = match key {
-                "router" => vec![Endpoint::Udp("172.31.41.1:53".parse().unwrap())],
+                "router" => vec![Endpoint::Udp(
+                    format!("{}:53", crate::veth::current().gateway)
+                        .parse()
+                        .map_err(|_| "Неверный адрес шлюза RouterOS")?,
+                )],
                 "listener" => vec![Endpoint::Udp("127.0.0.1:53".parse().unwrap())],
                 _ => {
                     let group = net

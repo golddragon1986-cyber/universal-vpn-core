@@ -59,6 +59,11 @@ impl Zone {
     }
 }
 
+pub(super) fn router_dns(address: &str) -> bool {
+    let host = address.split_once('#').map_or(address, |(host, _)| host);
+    crate::veth::current().is_router_dns(host)
+}
+
 // Read the actual scenario policy after native::fix_dns. Keep derived rows
 // out of the stored draft. A manual override can be removed to restore it.
 pub(super) fn local_zones(net: &mut Network, cfg: &mut Value, shown: &mut Value) -> Checked<()> {
@@ -88,19 +93,7 @@ pub(super) fn local_zones(net: &mut Network, cfg: &mut Value, shown: &mut Value)
                 .as_array()
                 .map(Vec::as_slice)
                 .unwrap_or_else(|| std::slice::from_ref(&*target));
-            if servers.is_empty()
-                || !servers.iter().all(|v| {
-                    matches!(
-                        v.as_str().and_then(|s| s.split('#').next()),
-                        Some(
-                            "172.31.41.1"
-                                | "172.31.41.1:53"
-                                | "udp://172.31.41.1:53"
-                                | "tcp://172.31.41.1:53"
-                        )
-                    )
-                })
-            {
+            if servers.is_empty() || !servers.iter().all(|v| v.as_str().is_some_and(router_dns)) {
                 return true;
             }
             let items: Vec<_> = name
@@ -619,7 +612,7 @@ pub(super) fn compile(
             key,
             z.resolver
                 .clone()
-                .unwrap_or_else(|| json!(["udp://172.31.41.1:53"])),
+                .unwrap_or_else(|| json!([format!("udp://{}:53", crate::veth::current().gateway)])),
         );
         filters.push(z.filter().into());
     }
@@ -846,10 +839,13 @@ mod tests {
 
     #[test]
     fn router_zones_merge_with_draft_without_duplicates_or_public_fallback() {
+        let gateway = &crate::veth::current().gateway;
+        let udp = format!("udp://{gateway}:53");
+        let tcp = format!("tcp://{gateway}:53");
         let base = json!({"dns":{"enhanced-mode":"fake-ip","fake-ip-filter-mode":"rule",
             "fake-ip-filter":["DOMAIN,host.office.org,real-ip","MATCH,fake-ip"],
-            "nameserver-policy":{"Host.Office.org.":["tcp://172.31.41.1:53"],
-                "+.office.org":["udp://172.31.41.1:53"],"other.org":["1.1.1.1"]}}});
+            "nameserver-policy":{"Host.Office.org.":[tcp],
+                "+.office.org":[udp],"other.org":["1.1.1.1"]}}});
         let mut cfg = base.clone();
         let mut shown = json!({});
         let mut net =
@@ -862,8 +858,8 @@ mod tests {
         assert_eq!(net.zones.len(), 2);
         compile(&net, &mut cfg, &[], &mut shown).unwrap();
         let policy = &cfg["dns"]["nameserver-policy"];
-        assert_eq!(policy["host.office.org"], json!(["tcp://172.31.41.1:53"]));
-        assert_eq!(policy["+.office.org"], json!(["udp://172.31.41.1:53"]));
+        assert_eq!(policy["host.office.org"], json!([tcp]));
+        assert_eq!(policy["+.office.org"], json!([udp]));
         assert_eq!(policy["other.org"], json!(["1.1.1.1"]));
         let filters = cfg["dns"]["fake-ip-filter"].as_array().unwrap();
         assert_eq!(

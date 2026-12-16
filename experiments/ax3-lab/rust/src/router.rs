@@ -6,19 +6,26 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::{Ipv4Addr, ToSocketAddrs};
+use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs};
 use std::path::Path;
 use std::time::Duration;
 use ureq::tls::{Certificate, RootCerts, TlsConfig};
+use ureq::unversioned::{
+    resolver::{ResolvedSocketAddrs, Resolver},
+    transport::{DefaultConnector, NextTimeout},
+};
 
 mod capture;
 mod clients;
+#[cfg(test)]
+mod veth_tests;
 pub(crate) use clients::validate_captured;
 pub use clients::Captured;
 
 type Checked<T> = Result<T, &'static str>;
-const BASE: &str = "https://172.31.41.1:8443/rest";
-const GATEWAY: &str = "172.31.41.2";
+const REST_NAME: &str = "uvpn-main-router.invalid";
+const REST_PORT: u16 = 8443;
+const VETH_REQUEST: &str = "uvpn-main-veth-request";
 const BYPASS: &str = "uvpn-main-direct";
 const LEASE: &str = "ip/dhcp-server/lease";
 const ROUTE: &str = "ip/route";
@@ -32,6 +39,60 @@ const JOURNAL: &str = "/etc/mihomo/native/router-pending.json";
 const REST_PASSWORD: &str = "MIHOMO_ROUTEROS_REST_PASSWORD";
 const REST_CA: &str = "MIHOMO_ROUTEROS_REST_CA";
 
+// From RouterOS's point of view the gateway for client routes is the veth IP.
+fn veth_ip() -> &'static str {
+    &crate::veth::current().ip
+}
+
+/// Keep the TLS identity stable across network changes. Never send this name
+/// to the system resolver or accept an alternate destination from a redirect.
+#[derive(Debug)]
+struct RouterEndpoint {
+    authority: String,
+    socket: SocketAddr,
+}
+
+impl RouterEndpoint {
+    fn new(gateway: &str, managed: bool) -> Checked<Self> {
+        let ip = gateway.parse::<Ipv4Addr>().map_err(|_| "Проверьте шлюз RouterOS")?;
+        let host = if managed { REST_NAME } else { gateway };
+        Ok(Self {
+            authority: format!("{host}:{REST_PORT}"),
+            socket: (ip, REST_PORT).into(),
+        })
+    }
+
+    fn current() -> Checked<Self> {
+        Self::new(&crate::veth::current().gateway, crate::veth::managed())
+    }
+
+    fn base(&self) -> String {
+        format!("https://{}/rest", self.authority)
+    }
+
+    fn destination(&self, uri: &ureq::http::Uri) -> Result<SocketAddr, ureq::Error> {
+        if uri.scheme_str() != Some("https")
+            || uri.authority().map(|a| a.as_str()) != Some(self.authority.as_str())
+        {
+            return Err(ureq::Error::HostNotFound);
+        }
+        Ok(self.socket)
+    }
+}
+
+impl Resolver for RouterEndpoint {
+    fn resolve(
+        &self,
+        uri: &ureq::http::Uri,
+        _: &ureq::config::Config,
+        _: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        let mut addresses = self.empty();
+        addresses.push(self.destination(uri)?);
+        Ok(addresses)
+    }
+}
+
 fn env_ready() -> bool {
     [REST_PASSWORD, REST_CA]
         .iter()
@@ -41,7 +102,7 @@ pub fn configured() -> bool {
     env_ready() || Path::new(CONFIG).is_file()
 }
 
-fn credentials() -> Checked<(String, String, String)> {
+fn credentials(endpoint: &RouterEndpoint) -> Checked<(String, String, String)> {
     if env_ready() {
         return Ok((
             "uvpn-main-panel".into(),
@@ -52,7 +113,10 @@ fn credentials() -> Checked<(String, String, String)> {
         ));
     }
     let file = crate::native::read(CONFIG).map_err(|_| "Не задано подключение к RouterOS")?;
-    if file["url"] != BASE || file["gateway"] != GATEWAY {
+    if file["gateway"] != veth_ip()
+        || (file["url"] != endpoint.base()
+            && file["url"] != format!("https://{}/rest", endpoint.socket))
+    {
         return Err("Проверьте параметры RouterOS");
     }
     let field = |k: &str| {
@@ -81,13 +145,16 @@ fn credentials() -> Checked<(String, String, String)> {
 struct Session {
     agent: ureq::Agent,
     auth: String,
+    base: String,
 }
 impl Session {
     fn new() -> Checked<Self> {
-        Self::from_credentials(credentials()?, Duration::from_secs(8))
+        let endpoint = RouterEndpoint::current()?;
+        Self::from_credentials(credentials(&endpoint)?, endpoint, Duration::from_secs(8))
     }
     fn from_credentials(
         (user, pass, pem): (String, String, String),
+        endpoint: RouterEndpoint,
         timeout: Duration,
     ) -> Checked<Self> {
         let cert =
@@ -95,16 +162,16 @@ impl Session {
         let tls = TlsConfig::builder()
             .root_certs(RootCerts::new_with_certs(&[cert]))
             .build();
-        let agent = ureq::Agent::config_builder()
+        let config = ureq::Agent::config_builder()
             .proxy(None)
             .https_only(true)
             .tls_config(tls)
             .max_redirects(0)
             .timeout_global(Some(timeout))
-            .build()
-            .into();
+            .build();
         Ok(Self {
-            agent,
+            base: endpoint.base(),
+            agent: ureq::Agent::with_parts(config, DefaultConnector::default(), endpoint),
             auth: format!("Basic {}", STANDARD.encode(format!("{user}:{pass}"))),
         })
     }
@@ -117,7 +184,7 @@ trait Rest {
 }
 impl Rest for Session {
     fn send(&self, path: &str, method: &str, body: &Value) -> Checked<Value> {
-        let url = format!("{BASE}/{path}");
+        let url = format!("{}/{path}", self.base);
         let mut response = match method {
             "GET" => self
                 .agent
@@ -201,6 +268,99 @@ fn rid(r: &Value) -> Checked<&str> {
         Err("Некорректный идентификатор RouterOS")
     }
 }
+
+const VETH_SLOT_ERROR: &str = "Проверьте служебную запись смены сети контейнера на RouterOS";
+const VETH_BUSY: &str = "Дождитесь завершения предыдущей смены сети контейнера";
+
+// Keep the list of allowed resources closed. In particular, do not fetch
+// scheduler scripts, arbitrary record IDs, user accounts or an injected query.
+fn veth_resource(path: &str) -> Checked<&str> {
+    match path {
+        "ip/address" | ROUTE | "interface/veth" | ACL | LEASE | "ip/arp" | "ip/dns"
+        | "ip/pool" | "interface/bridge/port" => Ok(path),
+        "system/scheduler" => Ok("system/scheduler?name=uvpn-main-veth-change&.proplist=.id,name,disabled,invalid,comment,interval,next-run"),
+        _ => Err("Недоступная операция RouterOS"),
+    }
+}
+
+pub(crate) fn veth_read(path: &str) -> Checked<Value> {
+    let resource = veth_resource(path)?;
+    Session::new()?.get(resource)
+}
+
+fn veth_slot(api: &impl Rest) -> Checked<(String, String)> {
+    let data = api.get(&format!(
+        "{ACL}?list={VETH_REQUEST}&.proplist=.id,list,address,disabled,dynamic,comment"
+    ))?;
+    let [row] = list(&data)?.as_slice() else {
+        return Err(VETH_SLOT_ERROR);
+    };
+    if row["list"] != VETH_REQUEST
+        || row["address"] != "127.0.0.1"
+        || !yes(&row["disabled"])
+        || yes(&row["dynamic"])
+    {
+        return Err(VETH_SLOT_ERROR);
+    }
+    let comment = row["comment"].as_str().ok_or(VETH_SLOT_ERROR)?;
+    Ok((rid(row)?.into(), comment.into()))
+}
+
+pub(crate) fn veth_comment() -> Checked<String> {
+    if !crate::veth::managed() {
+        return Err(VETH_SLOT_ERROR);
+    }
+    Ok(veth_slot(&Session::new()?)?.1)
+}
+
+fn validate_veth_request(value: &str) -> Checked<()> {
+    const BAD: &str = "Проверьте параметры заявки на смену сети контейнера";
+    if value.len() > 128 {
+        return Err(BAD);
+    }
+    let mut fields = value.split(',');
+    let (Some("pending"), Some(id), Some(cidr), Some(gateway)) =
+        (fields.next(), fields.next(), fields.next(), fields.next())
+    else {
+        return Err(BAD);
+    };
+    let current = crate::veth::current();
+    if id.len() != 16
+        || !id.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+        || fields.next() != Some(current.cidr.as_str())
+        || fields.next() != Some(current.gateway.as_str())
+        || fields.next().is_some()
+    {
+        return Err(BAD);
+    }
+    let proposed = crate::veth::Network::parse(cidr, gateway)?;
+    if proposed.cidr != cidr || proposed.gateway != gateway {
+        return Err(BAD);
+    }
+    Ok(())
+}
+
+fn enqueue_veth(api: &impl Rest, value: &str) -> Checked<()> {
+    validate_veth_request(value)?;
+    let (id, comment) = veth_slot(api)?;
+    if comment != "idle" && !comment.starts_with("applied,") && !comment.starts_with("failed,") {
+        return Err(VETH_BUSY);
+    }
+    // The RouterOS worker can restart this container immediately after PATCH.
+    // Never replay it here. A later status read resolves an ambiguous response.
+    api.send(&format!("{ACL}/{id}"), "PATCH", &json!({"comment": value}))?;
+    Ok(())
+}
+
+pub(crate) fn veth_submit(value: &str) -> Checked<()> {
+    static SUBMIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    if !crate::veth::managed() {
+        return Err(VETH_SLOT_ERROR);
+    }
+    let _guard = SUBMIT.try_lock().map_err(|_| VETH_BUSY)?;
+    enqueue_veth(&Session::new()?, value)
+}
+
 /// Mirror RouterOS local authority. Values are display-only, DNS requests
 /// always go to the router itself, including when a FWD rule names a group.
 pub fn dns_zones() -> Checked<Value> {
@@ -260,7 +420,8 @@ fn router_dns(api: &impl Rest) -> Checked<Value> {
         }
         match ip {
             IpAddr::V4(v) => !v.is_link_local() && !v.is_broadcast()
-                && !matches!(v.octets(), [198, 18, _, _] | [172, 31, 41, 1 | 2]),
+                && !matches!(v.octets(), [198, 18, _, _])
+                && !crate::veth::current().contains(*v),
             IpAddr::V6(v) => !v.is_unicast_link_local() && v.to_ipv4_mapped().is_none(),
         }
     };
@@ -283,7 +444,7 @@ fn router_dns_excludes_local_addresses_and_never_exposes_doh_secrets() {
             assert_eq!(method, "GET");
             Ok(match path {
                 "ip/dns" => json!([{
-                    "servers":"10.0.0.254, 1.1.1.1,172.31.41.2,127.0.0.1,198.18.1.2",
+                    "servers":format!("10.0.0.254, 1.1.1.1,{},{},127.0.0.1,198.18.1.2",veth_ip(),crate::veth::current().gateway),
                     "dynamic-servers":["1.1.1.1","8.8.8.8","::1","fe80::1","2001:db8::1","2001:db8::2"],
                     "use-doh-server":"https://name:password@dns.example.org/private?token=secret"
                 }]),
@@ -318,7 +479,7 @@ fn local_dns_rows(records: &[Value], groups: &[Value]) -> Checked<Value> {
                 .unwrap_or_else(|| std::slice::from_ref(addresses)) {
                 for raw in item.as_str().unwrap_or_default().split(',') {
                     if let Ok(ip) = raw.trim().parse::<Ipv4Addr>() {
-                        if !ip.is_loopback() && ip.to_string() != GATEWAY {
+                        if !ip.is_loopback() && !crate::veth::current().contains(ip) {
                             upstreams.insert(ip.to_string());
                         }
                     }
@@ -346,7 +507,7 @@ fn router_dns_rows_preserve_exact_names_forwarders_and_unusable_records() {
     let fwd = json!({"name":"Example.Org.", "type":"FWD", "forward-to":"office", "match-subdomain":"true"});
     let records = [fwd.clone(), fwd, json!({"name":"example.org","disabled":"yes"}),
         json!({"regexp":"^test","type":"A"})];
-    let groups = [json!({"name":"office","dns-servers":"10.0.0.1,172.31.41.2,127.0.0.1,10.0.0.1"})];
+    let groups = [json!({"name":"office","dns-servers":format!("10.0.0.1,{},127.0.0.1,10.0.0.1",veth_ip())})];
     let out = local_dns_rows(&records, &groups).unwrap();
     let rows = out["rows"].as_array().unwrap();
     assert_eq!(rows.len(), 3);
@@ -429,16 +590,18 @@ pub(crate) struct DashboardSession {
 impl DashboardSession {
     pub(crate) fn resources(&mut self) -> Checked<Value> {
         let cached = self.cached.take();
-        let creds = credentials()?;
+        let endpoint = RouterEndpoint::current()?;
+        let creds = credentials(&endpoint)?;
         let mut hash = Sha256::new();
-        for part in [&creds.0, &creds.1, &creds.2] {
+        let destination = endpoint.socket.to_string();
+        for part in [&creds.0, &creds.1, &creds.2, &endpoint.authority, &destination] {
             hash.update(part.len().to_le_bytes());
             hash.update(part.as_bytes());
         }
         let key: [u8; 32] = hash.finalize().into();
         let session = match cached {
             Some((old, session)) if old == key => session,
-            _ => Session::from_credentials(creds, Duration::from_millis(1500))?,
+            _ => Session::from_credentials(creds, endpoint, Duration::from_millis(1500))?,
         };
         let row = session.get("system/resource")?;
         self.cached = Some((key, session));
@@ -458,7 +621,7 @@ pub fn inspect() -> Checked<Value> {
     let route = api.get(ROUTE)?;
     let mut routes = vec![];
     for r in list(&route)? {
-        if s(r, "gateway").split(['%', '@']).next() == Some(GATEWAY) {
+        if s(r, "gateway").split(['%', '@']).next() == Some(veth_ip()) {
             routes.push(json!({"network":r["dst-address"],"active":yes(&r["active"]),"table":r["routing-table"],"distance":r["distance"],"comment":r["comment"]}))
         }
     }
@@ -484,7 +647,8 @@ pub fn validate(actions: &[Dhcp]) -> Checked<()> {
     }
     let mut seen = BTreeSet::new();
     for a in actions {
-        if a.id.len() != 64
+        if crate::veth::current().contains(a.address)
+            || a.id.len() != 64
             || !a.id.bytes().all(|c| c.is_ascii_hexdigit())
             || !seen.insert(&a.id)
             || !matches!(a.action.as_str(), "pin" | "unpin" | "enable" | "disable")
@@ -742,7 +906,7 @@ fn current_route(rows: &Value, network: &str) -> Checked<Option<(String, u16)>> 
     {
         if found.is_some()
             || r["comment"] != ROUTE_TAG
-            || r["gateway"] != GATEWAY
+            || r["gateway"] != veth_ip()
             || yes(&r["dynamic"])
             || yes(&r["disabled"])
         {
@@ -762,8 +926,8 @@ fn current_route(rows: &Value, network: &str) -> Checked<Option<(String, u16)>> 
 fn current_return(rows: &Value, network: &str) -> Checked<Option<String>> {
     let mut found = None;
     for r in list(rows)?.iter().filter(|r| {
-        r["dst-address"] == network
-            && matches!(s(r, "src-address"), "172.31.41.2" | "172.31.41.2/32")
+        let source = s(r, "src-address");
+        r["dst-address"] == network && source.strip_suffix("/32").unwrap_or(source) == veth_ip()
     }) {
         if found.is_some()
             || r["comment"] != RETURN_TAG
@@ -1150,7 +1314,7 @@ fn execute(api: &impl Rest, change: &Change, undo: bool) -> Checked<()> {
                     api.send(
                         ROUTE,
                         "PUT",
-                        &json!({"comment":ROUTE_TAG,"routing-table":"main","gateway":GATEWAY,
+                        &json!({"comment":ROUTE_TAG,"routing-table":"main","gateway":veth_ip(),
                     "distance":metric.to_string(),"dst-address":network}),
                     )?;
                 }
@@ -1182,7 +1346,7 @@ fn execute(api: &impl Rest, change: &Change, undo: bool) -> Checked<()> {
             if let Some(id) = row {
                 api.send(&format!("{RULE}/{id}"), "DELETE", &Value::Null)?;
             } else {
-                api.send(RULE,"PUT",&json!({"src-address":"172.31.41.2/32","dst-address":network,"action":"lookup-only-in-table","table":BYPASS,"comment":RETURN_TAG}))?;
+                api.send(RULE,"PUT",&json!({"src-address":format!("{}/32",veth_ip()),"dst-address":network,"action":"lookup-only-in-table","table":BYPASS,"comment":RETURN_TAG}))?;
             }
             if current_return(&api.get(RULE)?, network)?.is_some() != add {
                 return Err("RouterOS не подтвердил обратный путь");
@@ -1533,7 +1697,7 @@ mod tests {
             "11.2.3.255/32",
             "14.1.0.0/16",
             "127.0.0.1",
-            "172.31.41.2/32",
+            veth_ip(),
         ] {
             assert!(
                 plan(

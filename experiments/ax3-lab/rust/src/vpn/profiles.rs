@@ -6,7 +6,6 @@ use std::net::IpAddr;
 mod happ;
 
 const BAD: &str = "Не удалось безопасно перенести профиль, его правила или балансировщик";
-const ROOT: &str = "/etc/mihomo/native";
 const PROBE: &str = "https://www.google.com/generate_204";
 
 pub(super) fn digest(v: impl AsRef<[u8]>) -> String {
@@ -863,12 +862,10 @@ fn image(mut base: Value, n: &Value) -> Checked<Value> {
             rules.push(r.clone());
             continue;
         }
-        if raw.starts_with("IP-CIDR,")
-            && raw
-                .split(',')
-                .nth(1)
-                .is_some_and(|x| x.starts_with("127.") || x.starts_with("172.31.41."))
-            && raw.split(',').nth(2) == Some("DIRECT")
+        let mut fields = raw.split(',');
+        if fields.next() == Some("IP-CIDR")
+            && fields.next().is_some_and(|x| x.starts_with("127.") || crate::settings::service_guard(x))
+            && fields.next() == Some("DIRECT")
         {
             rules.push(r.clone())
         }
@@ -986,7 +983,7 @@ pub(super) fn definition(n: &Value) -> Checked<Value> {
     if n["dynamic"]["id"] == id {
         return Ok(n["dynamic"].clone());
     }
-    let src = crate::native::read(&format!("{ROOT}/{id}.json"))?;
+    let src = crate::bootstrap::snapshot(&id)?;
     if src["id"] != id || src["profile"] != node_name(n) {
         return Err(BAD);
     }
@@ -1119,7 +1116,7 @@ pub fn prepare(data: &Value, catalog: &mut Value, id: &str) -> Checked<Option<Va
         if default.len() != 16 || !default.bytes().all(|c| c.is_ascii_hexdigit()) {
             return Err(BAD);
         }
-        let base = crate::native::read(&format!("{ROOT}/{default}.json"))?;
+        let base = crate::bootstrap::snapshot(default)?;
         image(base, n)?
     } else {
         definition(n)?

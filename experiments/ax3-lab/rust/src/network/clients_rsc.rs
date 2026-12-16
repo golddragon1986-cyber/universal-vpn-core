@@ -23,7 +23,7 @@ pub(super) fn validate_lan(p: Prefix) -> Checked<()> {
     if !first.is_private() || !last.is_private() || first.octets()[0] != last.octets()[0] {
         return Err("Выберите частные IPv4-адреса клиентов LAN");
     }
-    let service = Prefix::parse("172.31.41.0/24")?;
+    let service = Prefix::parse(&crate::veth::current().network)?;
     if p.start < service.end() && p.end() > service.start {
         return Err("Клиенты пересекаются со служебной сетью контейнера");
     }
@@ -99,7 +99,11 @@ pub(in crate::network) fn generate(net: &Network, args: &Value, view: &Value) ->
         return Err("Перенаправление DNS доступно только для клиентов через контейнер");
     }
     list.sort_unstable();
+    let veth = crate::veth::current();
+    let ip = &veth.ip;
     let mut hash = Sha256::new();
+    hash.update(veth.cidr.as_bytes());
+    hash.update(veth.gateway.as_bytes());
     hash.update([u8::from(dns)]);
     for (source, name) in &list {
         hash.update(source.as_bytes());
@@ -123,7 +127,7 @@ pub(in crate::network) fn generate(net: &Network, args: &Value, view: &Value) ->
     );
     guard(
         &mut out,
-        "[:len [/ip address find where address=\"172.31.41.1/24\" and !disabled]] != 1",
+        &format!("[:len [/ip address find where address=\"{}\" and !disabled]] != 1", veth.bridge),
         "Unexpected container subnet",
     );
     reject_existing(
@@ -197,7 +201,7 @@ pub(in crate::network) fn generate(net: &Network, args: &Value, view: &Value) ->
         );
         guard(
             &mut out,
-            "[/ping address=172.31.41.2 count=2] = 0",
+            &format!("[/ping address={ip} count=2] = 0"),
             "Container is not responding",
         );
     }
@@ -223,7 +227,7 @@ pub(in crate::network) fn generate(net: &Network, args: &Value, view: &Value) ->
             out,
             "    /routing table add name=\"{CHAIN}\" fib=yes comment=$tag"
         );
-        let _=writeln!(out,"    /ip route add dst-address=0.0.0.0/0 gateway=172.31.41.2@main routing-table=\"{CHAIN}\" comment=$tag");
+        let _=writeln!(out,"    /ip route add dst-address=0.0.0.0/0 gateway={ip}@main routing-table=\"{CHAIN}\" comment=$tag");
         out.push_str("    :delay 1s\n");
         let _=writeln!(out,"    :if ([:len [/ip route find where comment=$tag and active=yes]] != 1) do={{ :error \"Inactive container route\" }}");
     }
@@ -248,7 +252,7 @@ pub(in crate::network) fn generate(net: &Network, args: &Value, view: &Value) ->
     if dns {
         for protocol in ["udp", "tcp"] {
             let _=writeln!(out,"{mangle} src-address-list=\"{FORCED}\" protocol={protocol} dst-port=53 action=return comment=$tag");
-            let _=writeln!(out,"    /ip firewall nat add chain=dstnat in-interface-list=LAN src-address-list=\"{FORCED}\" protocol={protocol} dst-port=53 action=dst-nat to-addresses=172.31.41.2 to-ports=53 comment=$tag");
+            let _=writeln!(out,"    /ip firewall nat add chain=dstnat in-interface-list=LAN src-address-list=\"{FORCED}\" protocol={protocol} dst-port=53 action=dst-nat to-addresses={ip} to-ports=53 comment=$tag");
         }
     }
     if bypass {
@@ -301,8 +305,8 @@ mod tests {
         assert!(generate(&net, &json!({"keys":["a"]}), &json!({"pending":true})).is_err());
         for network in [
             "8.8.8.8",
-            "172.31.41.2",
-            "172.16.0.0/12",
+            crate::veth::current().ip.as_str(),
+            crate::veth::current().network.as_str(),
             "10.0.0.1;invalid",
         ] {
             assert!(export(
@@ -335,10 +339,11 @@ mod tests {
         }
         assert!(body.contains("chain=prerouting in-interface-list=LAN src-address-list="));
         assert!(body.contains("active=yes"));
-        assert_eq!(
-            body.matches("to-addresses=172.31.41.2 to-ports=53").count(),
-            2
-        );
+        let veth = crate::veth::current();
+        assert!(body.contains(&format!("address=\"{}\"", veth.bridge)));
+        assert!(body.contains(&format!("address={} count=2", veth.ip)));
+        assert!(body.contains(&format!("gateway={}@main", veth.ip)));
+        assert_eq!(body.matches(&format!("to-addresses={} to-ports=53", veth.ip)).count(), 2);
         // On RouterOS 7.25.1, !disabled also matches enabled firewall rules
         // missed by the disabled=no comparison.
         assert!(!body.contains("disabled=no"));

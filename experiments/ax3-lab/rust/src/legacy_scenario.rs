@@ -1195,7 +1195,7 @@ mod tests {
         original["dns"]["nameserver-policy"] = json!({
             "+.sample.org":["https://1.1.1.1/dns-query#CHANNEL-profile-choice"],
             "full.org":["https://1.1.1.1/dns-query#CHANNEL-profile-choice"],
-            "+.office.org":["udp://172.31.41.1:53"],
+            "+.office.org":[format!("udp://{}:53", crate::veth::current().gateway)],
             "hidden.org":["https://dns.google/secret?key=private"]
         });
         preview["dns_scope"] = crate::network::dns_scope(&original, &preview["targets"]);
@@ -1203,7 +1203,7 @@ mod tests {
         assert_eq!(safe["retained"], 2);
         assert_eq!(safe["groups"].as_array().unwrap().len(), 2);
         assert!(!safe.to_string().contains("private"));
-        assert!(!safe.to_string().contains("172.31.41"));
+        assert!(!safe.to_string().contains(&crate::veth::current().gateway));
         let doc = open(&preview, &item);
         assert_eq!(doc["dns_groups"][0]["route"], "PROFILE-POOL");
         assert_eq!(doc["dns_groups"][0]["zones"], json!(["+.sample.org","full:full.org"]));
@@ -1409,7 +1409,7 @@ mod tests {
                 "/dns_groups/0/addresses",
                 json!(["https://host.test/path?secret=hidden"]),
             ),
-            ("/dns_groups/0/addresses", json!(["172.31.41.1"])),
+            ("/dns_groups/0/addresses", json!([crate::veth::current().gateway])),
             ("/dns_groups/0/fake_ip", json!("no")),
             ("/dns_groups/0/enabled", json!(false)),
             ("/dns_groups", json!([])),

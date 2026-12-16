@@ -3,6 +3,28 @@ use std::cell::{Cell, RefCell};
 
 const LEGACY: &str = "uvpn-main: client policy";
 
+#[test]
+fn service_addresses_cannot_become_lan_sources() {
+    let net = crate::veth::current();
+    for source in [&net.network, &net.ip, &net.gateway] {
+        let clients = Sources::from([(source.clone(), false)]);
+        assert!(Policy::new(&clients, false).is_err());
+    }
+}
+
+#[test]
+fn capture_requires_the_current_router_gateway_and_prefix() {
+    let api = Router::new();
+    let snap = Snapshot::read(&api).unwrap();
+    let clients = Sources::new();
+    assert!(snap.prerequisites(&api, &clients, true).is_ok());
+    api.db.borrow_mut()["ip/address"][0]["address"] = crate::veth::current().cidr.clone().into();
+    assert!(snap.prerequisites(&api, &clients, true).is_err());
+    api.db.borrow_mut()["ip/address"][0]["address"] = crate::veth::current().bridge.clone().into();
+    api.db.borrow_mut()["ip/address"][0]["disabled"] = true.into();
+    assert!(snap.prerequisites(&api, &clients, true).is_err());
+}
+
 struct Router {
     db: RefCell<Value>,
     writes: Cell<usize>,
@@ -14,11 +36,11 @@ impl Router {
         Self {
             db: RefCell::new(json!({
                 "interface/list/member":[{"list":"LAN","interface":"bridge"}],
-                "ip/address":[{"address":"172.31.41.1/24"}],
+                "ip/address":[{"address":crate::veth::current().bridge}],
                 (TABLE):[{".id":"*1","comment":LEGACY,"name":"uvpn-main-clients","fib":"true"}],
                 (ROUTE):[
                     {".id":"*2","routing-table":BYPASS,"dst-address":"0.0.0.0/0","active":"true"},
-                    {".id":"*3","comment":LEGACY,"routing-table":"uvpn-main-clients","dst-address":"0.0.0.0/0","gateway":GATEWAY,"active":"true"}
+                    {".id":"*3","comment":LEGACY,"routing-table":"uvpn-main-clients","dst-address":"0.0.0.0/0","gateway":veth_ip(),"active":"true"}
                 ],
                 (ACL):[{".id":"*4","list":"uvpn-main-lan","address":"10.0.0.0/24","comment":"uvpn-main: base"}],
                 (FILTER):[
@@ -75,8 +97,8 @@ impl Rest for Router {
                 }
                 if path == ROUTE {
                     row["active"] = "true".into();
-                    if row["gateway"] == format!("{GATEWAY}@main") {
-                        row["gateway"] = GATEWAY.into()
+                    if row["gateway"] == format!("{}@main",veth_ip()) {
+                        row["gateway"] = veth_ip().into()
                     }
                 }
                 if path == ACL {
@@ -158,7 +180,7 @@ fn legacy_retained_through_vpn_bypass_and_removal() {
         assert!(list(&active[NAT]).unwrap().iter().any(|r| owned(r)
             && r["protocol"] == proto
             && r["dst-port"] == "53"
-            && r["to-addresses"] == GATEWAY
+            && r["to-addresses"] == veth_ip()
             && r["to-ports"] == DNS_PORT));
     }
     for key in ["src-address-list", "dst-address-list"] {
@@ -322,7 +344,7 @@ fn scenario_reuses_lan_bindings_and_leaves_main_untouched() {
             .push(json!({
                 ".id":format!("*B{i}"),"chain":"dstnat","action":"dst-nat","protocol":proto,
                 "src-address-list":LAN_LIST,"in-interface-list":"LAN","dst-port":"53",
-                "to-addresses":GATEWAY,"to-ports":"53","comment":"uvpn-main: routing"
+                "to-addresses":veth_ip(),"to-ports":"53","comment":"uvpn-main: routing"
             }));
     }
     let initial = api.snapshot();
@@ -343,7 +365,7 @@ fn scenario_reuses_lan_bindings_and_leaves_main_untouched() {
         .unwrap();
     let name = s(route, "routing-table");
     assert!(name.starts_with("uvpn-rc-"));
-    assert_eq!(route["gateway"], GATEWAY);
+    assert_eq!(route["gateway"], veth_ip());
     assert_eq!(route["dst-address"], "0.0.0.0/0");
     assert!(list(&active[TABLE])
         .unwrap()

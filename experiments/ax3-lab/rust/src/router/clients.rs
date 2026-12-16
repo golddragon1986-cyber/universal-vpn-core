@@ -46,7 +46,7 @@ fn address(raw: &str) -> Checked<String> {
     if a == 0
         || z >= 0xe0000000
         || overlaps((a, z), net_parts("127.0.0.0/8", true)?)
-        || overlaps((a, z), net_parts("172.31.41.0/24", true)?)
+        || overlaps((a, z), net_parts(&crate::veth::current().network, true)?)
     {
         return Err(BAD);
     }
@@ -119,6 +119,7 @@ struct Entry {
 impl Entry {
     fn from(r: &Value) -> Self {
         let raw = s(r, "address");
+        let parsed = address(raw);
         let dynamic = yes(&r["dynamic"]);
         let comment = s(r, "comment");
         let readonly = dynamic
@@ -127,11 +128,11 @@ impl Entry {
             || !matches!(s(r, "timeout"), "" | "none" | "none-static")
             || comment == MARKER
             || comment.starts_with("uvpn-main: rust clients ")
-            || address(raw).is_err();
+            || parsed.is_err();
         Self {
             id: s(r, ".id").into(),
             list: s(r, "list").into(),
-            address: address(raw).unwrap_or_else(|_| raw.into()),
+            address: parsed.unwrap_or_else(|_| raw.into()),
             comment: comment.into(),
             disabled: yes(&r["disabled"]),
             dynamic,
@@ -241,7 +242,7 @@ fn port(v: &Value, p: &str) -> bool {
 fn managed(nat: bool, r: &Value) -> bool {
     if nat {
         r["action"] == "dst-nat"
-            && r["to-addresses"] == GATEWAY
+            && r["to-addresses"] == veth_ip()
             && ["9090", "9091"].iter().any(|t| port(&r["to-ports"], t))
     } else {
         r["action"] == "accept" && s(r, "comment").starts_with("uvpn-main: base")
@@ -274,10 +275,11 @@ fn snapshot(api: &impl Rest) -> Checked<State> {
         let name = s(row, "src-address-list");
         if row["action"] != "dst-nat"
             || row["chain"] != "dstnat"
-            || row["to-addresses"] != GATEWAY
+            || row["to-addresses"] != veth_ip()
             || !port(&row["dst-port"], "53")
             || !(row["to-ports"].is_null() || row["to-ports"] == "" || port(&row["to-ports"], "53"))
             || !title(name)
+            || name == VETH_REQUEST
             || name.starts_with("uvpn-rc-")
         {
             continue;
@@ -730,6 +732,20 @@ mod tests {
     use super::*;
     use std::cell::{Cell, RefCell};
     const LAN: &str = "uvpn-main-lan";
+    #[test]
+    fn service_network_is_never_an_editable_client_or_a_client_list() {
+        let net = crate::veth::current();
+        let (lo, hi) = net_parts(&net.network, true).unwrap();
+        let span = format!("{}-{}", Ipv4Addr::from(lo), Ipv4Addr::from(hi));
+        for value in [&net.ip, &net.gateway, &net.network, &span] {
+            assert!(address(value).is_err(), "{value}");
+            assert!(!Entry::from(&json!({".id":"*C","address":value})).editable());
+        }
+        let api = Mock::new();
+        api.db.borrow_mut()[NAT][0]["src-address-list"] = VETH_REQUEST.into();
+        assert!(!snapshot(&api).unwrap().groups.contains_key(VETH_REQUEST));
+    }
+
     struct Mock {
         db: RefCell<Value>,
         sequence: Cell<usize>,
@@ -740,9 +756,9 @@ mod tests {
             Self {
                 db: RefCell::new(json!({
                     (NAT):[
-                        {".id":"*1","chain":"dstnat","action":"dst-nat","dst-port":"53","to-ports":"53","src-address-list":LAN,"in-interface-list":"LAN","to-addresses":GATEWAY},
-                        {".id":"*2","chain":"dstnat","action":"dst-nat","dst-port":53,"to-ports":53,"src-address-list":LAN,"in-interface":"bridge","to-addresses":GATEWAY,"disabled":true},
-                        {".id":"*3","chain":"dstnat","action":"dst-nat","dst-port":"19091","to-ports":"9091","src-address-list":LAN,"to-addresses":GATEWAY}
+                        {".id":"*1","chain":"dstnat","action":"dst-nat","dst-port":"53","to-ports":"53","src-address-list":LAN,"in-interface-list":"LAN","to-addresses":veth_ip()},
+                        {".id":"*2","chain":"dstnat","action":"dst-nat","dst-port":53,"to-ports":53,"src-address-list":LAN,"in-interface":"bridge","to-addresses":veth_ip(),"disabled":true},
+                        {".id":"*3","chain":"dstnat","action":"dst-nat","dst-port":"19091","to-ports":"9091","src-address-list":LAN,"to-addresses":veth_ip()}
                     ],
                     (FILTER):[
                         {".id":"*4","chain":"forward","action":"accept","src-address-list":LAN,"comment":"uvpn-main: base administration"},

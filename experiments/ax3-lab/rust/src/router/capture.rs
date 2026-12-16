@@ -105,15 +105,16 @@ impl Policy {
             emit(TABLE, json!({"name":name,"fib":"true"}));
             emit(
                 ROUTE,
-                json!({"dst-address":"0.0.0.0/0","routing-table":name,"gateway":format!("{GATEWAY}@main")}),
+                json!({"dst-address":"0.0.0.0/0","routing-table":name,"gateway":format!("{}@main",veth_ip())}),
             );
         }
+        let service = net_parts(&crate::veth::current().network, true)?;
         for (net, b) in sources {
             let (a, z) = net_parts(net, true)?;
             if !Ipv4Addr::from(a).is_private()
                 || !Ipv4Addr::from(z).is_private()
                 || a >> 24 != z >> 24
-                || overlaps((a, z), net_parts("172.31.41.0/24", true)?)
+                || overlaps((a, z), service)
             {
                 return Err("Проверьте сеть клиента LAN");
             }
@@ -142,7 +143,7 @@ impl Policy {
                     emit(
                         FILTER,
                         json!({"chain":"forward","action":"accept","in-interface-list":"LAN","src-address-list":acl,
-                "dst-address":GATEWAY,"protocol":protocol,"dst-port":DNS_PORT,"connection-nat-state":"dstnat"}),
+                "dst-address":veth_ip(),"protocol":protocol,"dst-port":DNS_PORT,"connection-nat-state":"dstnat"}),
                     );
                 }
             }
@@ -155,7 +156,7 @@ impl Policy {
                 "protocol":protocol,"dst-port":"53","action":"accept"});
                 if !wan {
                     rule["action"] = "dst-nat".into();
-                    rule["to-addresses"] = GATEWAY.into();
+                    rule["to-addresses"] = veth_ip().into();
                     rule["to-ports"] = DNS_PORT.into();
                 }
                 emit(NAT, rule)
@@ -227,7 +228,7 @@ fn matches_entry(expected: &Value, actual: &Value) -> bool {
             "address" | "dst-address" => {
                 s(actual, k).trim_end_matches("/32") == s(expected, k).trim_end_matches("/32")
             }
-            "gateway" => s(actual, k) == GATEWAY && s(expected, k) == format!("{GATEWAY}@main"),
+            "gateway" => s(actual, k) == veth_ip() && s(expected, k).strip_suffix("@main") == Some(veth_ip()),
             "connection-state" => {
                 s(actual, k).split(',').collect::<BTreeSet<_>>()
                     == s(expected, k).split(',').collect()
@@ -331,9 +332,9 @@ impl Snapshot {
         if (scenario || sources.values().any(|b| !*b))
             && !list(&api.get("ip/address")?)?
                 .iter()
-                .any(|r| r["address"] == "172.31.41.1/24" && !yes(&r["disabled"]))
+                .any(|r| r["address"] == crate::veth::current().bridge && !yes(&r["disabled"]))
         {
-            return Err("Нет служебной сети контейнера 172.31.41.1/24");
+            return Err("Нет служебного адреса шлюза контейнера на RouterOS");
         }
         Ok(())
     }

@@ -587,7 +587,7 @@ mod tests {
         );
         assert_eq!(p["x.com"], p["+.example.org"]);
         assert_eq!(p["full.internal"], json!(["8.8.8.8"]));
-        assert_eq!(p["+.corp.lan"], json!(["udp://172.31.41.1:53"]));
+        assert_eq!(p["+.corp.lan"], json!([format!("udp://{}:53", crate::veth::current().gateway)]));
         assert!(dns["fake-ip-filter"]
             .as_array()
             .unwrap()
@@ -676,11 +676,11 @@ mod tests {
         assert!(matches!(&plans[1].1[2], dns::Endpoint::Udp(ip) if ip.to_string() == "1.1.1.1:53"));
 
         let mut local = config();
-        local["dns"]["nameserver-policy"]["+.office.org"] = json!(["udp://172.31.41.1:53"]);
+        local["dns"]["nameserver-policy"]["+.office.org"] = json!([format!("udp://{}:53", crate::veth::current().gateway)]);
         scenario_groups(&selected, &mut local, &options).unwrap();
         assert_eq!(
             local["dns"]["nameserver-policy"]["+.office.org"],
-            json!(["udp://172.31.41.1:53"])
+            json!([format!("udp://{}:53", crate::veth::current().gateway)])
         );
 
         let mut next = selected.clone();
@@ -769,7 +769,7 @@ mod tests {
             vec![json!(local)],
             vec![
                 json!("IP-CIDR,127.0.0.0/8,DIRECT,no-resolve"),
-                json!("IP-CIDR,172.31.41.0/24,DIRECT,no-resolve"),
+                json!(format!("IP-CIDR,{},DIRECT,no-resolve", crate::veth::current().network)),
                 json!(local),
             ],
         ] {
@@ -847,7 +847,7 @@ mod tests {
         let mut cfg = config();
         cfg["rules"] = json!([
             "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
-            "IP-CIDR,172.31.41.0/24,DIRECT,no-resolve",
+            format!("IP-CIDR,{},DIRECT,no-resolve", crate::veth::current().network),
             "MATCH,DIRECT"
         ]);
         let mut v = json!({"active":"chosen","scenarios":[{"id":"chosen","kind":"blocked"}]});

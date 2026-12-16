@@ -15,7 +15,7 @@ use std::sync::{
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-const BIND: &str = "172.31.41.2:1055";
+const DNS_PORT: u16 = 1055;
 const FIRST_PORT: u16 = 24000;
 const MAX_PACKET: usize = 4096;
 const MAX_WORKERS: usize = 16;
@@ -220,17 +220,7 @@ impl Plan {
                     .as_array()
                     .map(Vec::as_slice)
                     .unwrap_or_else(|| std::slice::from_ref(value));
-                let local = targets.iter().filter_map(Value::as_str).any(|s| {
-                    matches!(
-                        s.split('#').next(),
-                        Some(
-                            "172.31.41.1"
-                                | "172.31.41.1:53"
-                                | "udp://172.31.41.1:53"
-                                | "tcp://172.31.41.1:53"
-                        )
-                    )
-                });
+                let local = targets.iter().filter_map(Value::as_str).any(dns::router_dns);
                 if local {
                     return None;
                 }
@@ -293,7 +283,7 @@ impl Plan {
             return None;
         };
         let ip = *peer.ip();
-        if !self.live.load(Acquire) || !ip.is_private() || matches!(ip.octets(), [172, 31, 41, _]) {
+        if !self.live.load(Acquire) || !ip.is_private() || crate::veth::current().contains(ip) {
             return None;
         }
         let n = u32::from(ip);
@@ -737,9 +727,10 @@ pub(super) fn activate(net: &Network, cfg: &Value) -> Checked<()> {
         *current = next;
         return Ok(());
     }
-    let udp = UdpSocket::bind(BIND).map_err(|_| "Не удалось открыть UDP 1055 для DNS клиентов")?;
+    let bind = (crate::veth::current().ip.as_str(), DNS_PORT);
+    let udp = UdpSocket::bind(bind).map_err(|_| "Не удалось открыть UDP 1055 для DNS клиентов")?;
     let tcp =
-        TcpListener::bind(BIND).map_err(|_| "Не удалось открыть TCP 1055 для DNS клиентов")?;
+        TcpListener::bind(bind).map_err(|_| "Не удалось открыть TCP 1055 для DNS клиентов")?;
     udp.set_nonblocking(true)
         .and_then(|_| tcp.set_nonblocking(true))
         .map_err(|_| "Недоступен DNS клиентов")?;
@@ -761,7 +752,7 @@ mod tests {
     }
     fn config() -> Value {
         json!({"dns":{"enhanced-mode":"fake-ip","nameserver":["https://1.1.1.1/dns-query#DIRECT"],
-            "nameserver-policy":{"+.office.org":["udp://172.31.41.1:53"],"+.site.org":["9.9.9.9#DIRECT"]}},
+            "nameserver-policy":{"+.office.org":[format!("udp://{}:53", crate::veth::current().gateway)],"+.site.org":["9.9.9.9#DIRECT"]}},
             "hosts":{"db.site.org":"10.0.0.5"},"proxy-groups":[{"name":"CHANNEL-vpn"}]})
     }
     #[test]
@@ -819,7 +810,7 @@ mod tests {
             "10.0.0.5:50500",
             "10.0.0.6:50501",
             "10.0.1.4:53",
-            "172.31.41.1:53",
+            &format!("{}:53", crate::veth::current().gateway),
             "[::1]:3000",
             "9.9.9.9:5300",
         ] {
@@ -866,7 +857,7 @@ mod tests {
         assert_eq!(cfg["listeners"].as_array().unwrap().len(), 1);
         for raw in [
             "127.0.0.1:1055",
-            "172.31.41.2:1055#DIRECT",
+            &format!("{}:{DNS_PORT}#DIRECT", crate::veth::current().ip),
             "udp://127.0.0.1:11500#DIRECT",
         ] {
             assert!(upstream(raw, &[]).is_empty());
@@ -887,10 +878,10 @@ mod tests {
         let plan = policy_plan(json!({
             "GeoSite:video,chat":["8.8.8.8#DIRECT"],
             "rule-set:VPN-A,VPN-B":["tcp://1.0.0.1:53#SELECTOR"],
-            "rule-set:LAN":"udp://172.31.41.1:53",
+            "rule-set:LAN":format!("udp://{}:53", crate::veth::current().gateway),
             "rule-set:VPN-B":"4.4.4.4",
             "site.org.,+.example.org.":"9.9.9.9",
-            "+.branch.lan.":"172.31.41.1",
+            "+.branch.lan.":crate::veth::current().gateway,
         }));
         let choose = |key: &str| plan.select("www.example.org", |_| Some(key.to_owned()));
         for key in ["geosite:video", "geosite:CHAT"] {
