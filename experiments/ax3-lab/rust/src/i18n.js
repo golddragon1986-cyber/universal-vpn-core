@@ -1888,3 +1888,34 @@ window.panelI18n.add({
   "Перехват LAN включён. Маршрут для клиентов по сценарию в отдельной таблице RouterOS": "LAN capture is on. The route for scenario clients uses a separate RouterOS table",
   "Перенаправлять DNS выбранных клиентов в контейнер": "Redirect DNS for selected clients to the container"
 });
+
+window.panelI18n.add({
+  "С запуска ядра": "Since startup",
+  "Лимиты ОЗУ": "Memory limits",
+  "Жёсткий лимит ОЗУ": "Hard memory limit",
+  "Изменение лимитов ОЗУ": "Change memory limits",
+  "Лимиты ОЗУ контейнера": "Container memory limits",
+  "Сейчас занято (cgroup)": "Current usage (cgroup)",
+  "Мягкий лимит, МиБ": "Soft limit, MiB",
+  "Жёсткий лимит, МиБ": "Hard limit, MiB",
+  "0 снимает соответствующий лимит. При превышении мягкого лимита контейнер может работать медленнее. При достижении жёсткого лимита система может завершить процессы.": "Set either value to 0 to remove that limit. The container may slow down above the soft limit. At the hard limit, the system may terminate processes.",
+  "RouterOS может перезапустить контейнер. VPN и DNS на время перезапуска будут недоступны.": "RouterOS may restart the container. VPN and DNS will be unavailable during the restart.",
+  "Применить лимиты": "Apply limits",
+  "Проверить ещё раз": "Check again",
+  "Проверяем лимиты в RouterOS…": "Checking limits in RouterOS…",
+  "Ждём запуска панели и проверяем действующие лимиты…": "Waiting for the panel to start and checking effective limits…",
+  "Лимиты ОЗУ применены": "Memory limits applied",
+  "Не удалось подтвердить лимиты. Проверьте состояние контейнера в RouterOS.": "Could not verify the limits. Check the container in RouterOS.",
+  "Передаём лимиты в RouterOS…": "Sending the limits to RouterOS…",
+  "Проверьте адрес и шлюз интерфейса uvpn-main-veth": "Check the address and gateway of uvpn-main-veth",
+  "Не удалось однозначно определить работающий контейнер VPN": "Could not identify a single running VPN container",
+  "RouterOS не вернула корректные значения памяти контейнера": "RouterOS did not return valid container memory values",
+  "Текущий лимит не кратен МиБ. Измените его в RouterOS": "The current limit is not a whole number of MiB. Change it in RouterOS.",
+  "Укажите целые значения в МиБ. Ноль снимает ограничение": "Enter whole numbers in MiB. Use zero to remove a limit.",
+  "Мягкий лимит не может превышать жёсткий": "The soft limit cannot exceed the hard limit",
+  "Подтвердите изменение лимитов ОЗУ": "Confirm the change to memory limits",
+  "Лимиты уже изменились. Откройте настройки заново": "The limits have changed. Reopen the settings.",
+  "Жёсткий лимит ниже текущего потребления ОЗУ": "The hard limit is below current memory usage",
+  "Нет подтверждения от RouterOS. Проверьте лимиты после восстановления связи": "RouterOS did not confirm the change. Check the limits when connectivity returns.",
+  "Трафик TCP и UDP показан только для активных соединений.": "TCP and UDP traffic counts only active connections."
+});

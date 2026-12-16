@@ -833,6 +833,7 @@ fn handle(client: TcpStream) -> io::Result<()> {
                 "/assets/toolbar.js"=>return send(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!("toolbar.js")),
                 "/assets/i18n.js"=>return send(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!("i18n.js")),
                 "/assets/wizard.js"=>return send(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!("wizard.js")),
+                "/assets/memory.js"=>return send(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!("memory.js")),
                 "/assets/upgrade.js"=>return send(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!("upgrade.js")),
                 "/assets/components.js"=>return send(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!("components.js")),
                 "/assets/corelog.js"=>return send(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!("corelog.js")),

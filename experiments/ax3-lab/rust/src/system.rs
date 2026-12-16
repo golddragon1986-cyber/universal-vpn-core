@@ -193,7 +193,7 @@ fn inspection(module: &str, action: &str) -> bool {
                 | ("network", "routes_page" | "router_zones")
                 | ("router" | "scenario", "inspect")
                 | ("scenario", "legacy" | "lookup")
-                | ("system", "legacy_preview" | "veth-check")
+                | ("system", "legacy_preview" | "veth-check" | "memory-read")
                 | ("upgrade", "status")
                 | ("vpn", "delete_preview" | "subscription_address")
         )

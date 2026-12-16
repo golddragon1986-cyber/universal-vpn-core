@@ -1096,6 +1096,22 @@ fn operation(edit: bool, req: Value, log: &mut Option<crate::system::Ticket>) ->
     let module = req["module"].as_str().ok_or("Нет раздела")?;
     let action = req["action"].as_str().ok_or("Нет действия")?;
     let args = &req["args"];
+    if !edit && module == "system" && action == "memory-read" {
+        return crate::router::limits::action(action, args);
+    }
+    if !edit && module == "system" && action == "memory-apply" {
+        // RouterOS may restart this container immediately. Do not enqueue or replay a write.
+        const BUSY: &str = "Дождитесь завершения текущей операции";
+        let _guard = CHANGE.try_lock().map_err(|_| BUSY)?;
+        current_revision(&read(ACTIVE)?, &req)?;
+        if crate::queue::busy() || crate::upgrade::pending() || crate::veth::moving()
+            || crate::components::component_busy() || crate::system::packages_busy()
+            || std::path::Path::new("/etc/mihomo/native/router-pending.json").exists()
+        {
+            return Err(BUSY);
+        }
+        return crate::router::limits::action(action, args);
+    }
     if !edit && module=="system" && matches!(action, "veth-check" | "veth-apply" | "veth-cancel") {
         return crate::veth::action(action, args, &base);
     }

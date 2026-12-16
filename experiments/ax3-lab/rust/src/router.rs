@@ -17,6 +17,7 @@ use ureq::unversioned::{
 
 mod capture;
 mod clients;
+pub(crate) mod limits;
 #[cfg(test)]
 mod veth_tests;
 pub(crate) use clients::validate_captured;
@@ -185,6 +186,7 @@ trait Rest {
 impl Rest for Session {
     fn send(&self, path: &str, method: &str, body: &Value) -> Checked<Value> {
         let url = format!("{}/{path}", self.base);
+        let limits_patch = method == "PATCH" && path.starts_with("container/");
         let mut response = match method {
             "GET" => self
                 .agent
@@ -218,12 +220,19 @@ impl Rest for Session {
         }
         .map_err(|e| match e {
             ureq::Error::StatusCode(401 | 403) => "Проверьте права пользователя RouterOS",
+            ureq::Error::StatusCode(408 | 500..=599) if limits_patch => limits::UNCONFIRMED,
             ureq::Error::StatusCode(_) => "RouterOS отклонил запрос",
+            _ if limits_patch => limits::UNCONFIRMED,
             ureq::Error::Timeout(_) => "Истекло время ожидания RouterOS",
             _ => "Нет соединения с RouterOS по HTTPS",
         })?;
         if !response.status().is_success() {
             return Err("RouterOS не подтвердил операцию");
+        }
+        // A container PATCH may echo its complete configuration. Never read
+        // that body, even to reuse the connection. Only acknowledge submission.
+        if limits_patch {
+            return Ok(Value::Null);
         }
         if method != "GET" {
             // Drain the reply to reuse the TLS session across a policy batch.

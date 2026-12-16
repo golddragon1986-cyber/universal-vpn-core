@@ -14,6 +14,7 @@
   const titles={scenario:'Сценарии',vpn:'VPN',network:'Сеть',geo:'GeoDAT',library:'Сценарии',automation:'Задачи',
     router:'RouterOS',speed:'Скорость',system:'Система',channel:'Маршрут',components:'Клиенты',corelog:'Журнал ядра'};
   const names={
+    'memory-apply':'Изменение лимитов ОЗУ',
     legacy:'Проверка сценария 0.7.3',up:'Перемещение вверх',down:'Перемещение вниз',reorder:'Изменение порядка',
     client_change:'Изменение клиента',client_lease:'Настройки DHCP-клиента',
     catalog:'Каталог GeoDAT',routes_page:'Список маршрутов',browse:'Содержимое набора',automation:'Настройки балансировки',

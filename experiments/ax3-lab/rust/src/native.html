@@ -359,7 +359,40 @@ dialog .form-grid .form-grid{grid-template-columns:repeat(auto-fit,minmax(min(20
 #wizard .box .spread>.flex:has(>input[type=search]){flex:1 1 380px}
 #wizard :is(.stack,.box)>:is(div,p):empty:not([id]),.box>.hint:empty{display:none}
 #core .list>.hint{padding:0 var(--inset) var(--inset)}
+#core-container{container-type:inline-size;font-variant-numeric:tabular-nums}
+#core-container>h2{display:flex;align-items:center;min-height:36px}
+#core-links{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0;margin-top:8px}
+#core-links>div{flex-wrap:wrap;gap:2px 8px;padding:2px 10%;border:0}
+#core-links>div+div{border-left:1px solid var(--line)}
+#core-links>div:first-child{padding-left:0}
+#core-links>div:last-child{padding-right:0}
+#core-links dd{font-size:17px;font-weight:650}
+#core-container #network{table-layout:fixed;font-size:14px}
+#network :is(th,td){min-width:0;padding:9px 5px;text-align:right}
+#network th:first-child{width:36%;text-align:left;padding-left:0}
+#network :is(th,td):last-child{padding-right:0}
+#network th{background:none;color:var(--muted);font-size:13px;font-weight:500}
+#network thead th:first-child{color:var(--ink);font-weight:650;font-size:14px}
+#network tbody tr:last-child th{border-bottom:0}
+#network td{font-weight:560}
+#network thead .receive{color:var(--blue)}
+#network thead .send{color:var(--green)}
+#network-note{margin-top:4px}
+@container (max-width:350px){
+  #core-links>div{flex-direction:column;align-items:center;padding-inline:0}
+  #network :is(th,td){padding-inline:2px}
+  #network thead th{font-size:12px}
+  #network th:first-child{width:32%}
+}
 #veth-progress{margin-bottom:var(--inset)}
+#memory-editor{--dialog-width:540px}
+#memory-editor .memory-actions{justify-content:flex-end}
+#memory-editor .memory-usage{margin:0}
+#memory-editor .memory-usage b{font-variant-numeric:tabular-nums}
+#memory-editor input{font-variant-numeric:tabular-nums}
+#memory-editor .memory-note{line-height:1.55}
+#memory-editor .warning{margin-bottom:0}
+#memory-editor .cols{grid-template-columns:repeat(auto-fit,minmax(min(185px,100%),1fr))}
 #veth-editor{--dialog-width:650px}
 #veth-editor .veth-preview{gap:10px}
 #veth-editor .veth-preview>.spread{padding:10px 0;border-bottom:1px solid var(--line)}
@@ -743,10 +776,37 @@ main{padding-top:10px}
 <div class="stack" id="dns-extra"></div>
 </section>
 <section id="core" class="stack" hidden>
-  <div class="cols"><div class="box stack"><h2>Контейнер</h2><dl id="core-info"></dl></div><div class="box stack"><h2>Ресурсы</h2><dl id="capacity"></dl></div></div>
+  <div class="cols">
+    <div id="core-container" class="box stack">
+      <h2>Контейнер</h2>
+      <dl id="core-info"></dl>
+      <div>
+        <h3 id="core-links-title">Активные соединения</h3>
+        <dl id="core-links" aria-labelledby="core-links-title">
+          <div><dt>Всего</dt><dd id="core-all">—</dd></div>
+          <div><dt>TCP</dt><dd id="core-tcp">—</dd></div>
+          <div><dt>UDP</dt><dd id="core-udp">—</dd></div>
+        </dl>
+      </div>
+      <div>
+        <table id="network" class="wide" aria-labelledby="network-label" aria-describedby="network-note">
+          <thead><tr><th id="network-label" scope="col">Трафик Mihomo</th><th scope="col" class="receive">Принято</th><th scope="col" class="send">Отправлено</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">С запуска ядра</th><td id="core-download">—</td><td id="core-upload">—</td></tr>
+            <tr><th scope="row">TCP</th><td id="core-tcp-download">—</td><td id="core-tcp-upload">—</td></tr>
+            <tr><th scope="row">UDP</th><td id="core-udp-download">—</td><td id="core-udp-upload">—</td></tr>
+          </tbody>
+        </table>
+        <p id="network-note" class="hint">Трафик TCP и UDP показан только для активных соединений.</p>
+      </div>
+    </div>
+    <div class="box stack">
+      <div class="spread wrap"><h2>Ресурсы</h2><button id="memory-edit" type="button" aria-haspopup="dialog">Лимиты ОЗУ</button></div>
+      <dl id="capacity"></dl>
+    </div>
+  </div>
   <div id="core-veth" class="box stack"></div>
   <div class="box list"><div class="list-head"><h2>Процессы</h2></div><div id="processes"></div><p class="hint">Доля CPU рассчитана по всем ядрам между двумя обновлениями.</p></div>
-  <div class="box stack"><h2>Трафик Mihomo</h2><dl id="network"></dl><p class="hint">Общие счётчики учитывают трафик с запуска ядра. Разбивка по протоколам относится к текущим соединениям.</p></div>
   <p class="hint">Показатели процессов и ресурсов обновляются каждые 2 секунды. Управление пакетами находится в разделе «Компоненты».</p>
 </section>
 <section hidden class="stack" id="geodata"></section>
@@ -813,6 +873,26 @@ main{padding-top:10px}
     <div class="flex wrap sr-save"><button id="editor-cancel">Отмена</button><button id="draft-save" class="primary">Сохранить в черновик</button></div>
   </div>
 </dialog>
+<dialog id="memory-editor" aria-labelledby="memory-title">
+  <form class="stack dialog-card" id="memory-form">
+    <h2 id="memory-title">Лимиты ОЗУ контейнера</h2>
+    <div id="memory-fields" class="stack" hidden>
+      <div class="spread memory-usage"><span>Сейчас занято (cgroup)</span><b id="memory-used">—</b></div>
+      <div class="cols">
+        <label class="form-field"><span>Мягкий лимит, МиБ</span><input id="memory-high" type="number" inputmode="numeric" min="0" step="1" required aria-describedby="memory-help"></label>
+        <label class="form-field"><span>Жёсткий лимит, МиБ</span><input id="memory-max" type="number" inputmode="numeric" min="0" step="1" required aria-describedby="memory-help"></label>
+      </div>
+      <div id="memory-help" class="hint memory-note">0 снимает соответствующий лимит. При превышении мягкого лимита контейнер может работать медленнее. При достижении жёсткого лимита система может завершить процессы.</div>
+      <div class="warning memory-note">RouterOS может перезапустить контейнер. VPN и DNS на время перезапуска будут недоступны.</div>
+    </div>
+    <div id="memory-status" role="status" aria-live="polite"></div>
+    <div class="flex wrap memory-actions">
+      <button id="memory-close" type="button">Отмена</button>
+      <button id="memory-retry" type="button" hidden>Проверить ещё раз</button>
+      <button id="memory-save" class="primary" type="submit" disabled>Применить лимиты</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="draft-confirm" aria-labelledby="draft-title">
   <div class="dialog-card">
   <h2 id="draft-title"></h2>
@@ -877,7 +957,8 @@ function toast(message,error=false){
   toastTimer=setTimeout(()=>{$('toast').hidden=true},error?9000:4400)
 }
 async function request(path,data){
-  const ctl=new AbortController(),timeout=setTimeout(()=>ctl.abort(),data?90000:12000);
+  const limit=data?.module==='system'&&data?.action==='memory-apply'?25000:data?90000:12000;
+  const ctl=new AbortController(),timeout=setTimeout(()=>ctl.abort(),limit);
   try{
     const opts={cache:'no-store',signal:ctl.signal,credentials:'same-origin',redirect:'error'};
     if(data)Object.assign(opts,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
@@ -995,6 +1076,7 @@ function ingest(frame){
   }
   if(channel){dash.fastChannel=channel[0];appendSample('channels',channel)}
   if(frame.lab){lab=frame.lab;if(page==='core')core()}
+  else if(page==='core'&&(stats||rate!==undefined))coreTraffic();
   if(frame.lab||stats||rate===null||rate&&$('health').hidden===false)renderHealth();
   if(page==='overview'&&(stats||rate!==undefined||resource||channel)){liveMetrics();charts()}
 }
@@ -1363,11 +1445,28 @@ $('prev').onclick=()=>{rulePage--;rules();window.scrollTo(0,0)};
 $('next').onclick=()=>{rulePage++;rules();window.scrollTo(0,0)};
 
 let previousTicks=new Map(),sampleAt=0;
+function coreTraffic(){
+  const counts=list(dash.connections),net=dash.network||{};
+  // The aggregate includes connections without a known transport.
+  if(stamp('core-links',counts)){
+    text('core-all',fmt(counts[0]));text('core-tcp',fmt(counts[1]));text('core-udp',fmt(counts[2]))
+  }
+  if(stamp('network',net)){
+    for(const prefix of ['', 'tcp', 'udp']){
+      for(const field of ['download','upload']){
+        text('core-'+(prefix?prefix+'-':'')+field,size(net[(prefix?prefix+'_':'')+field]))
+      }
+    }
+  }
+}
 function core(){
-  const sys=dash.system||{},net=dash.network||{},res=list(dash.resources).at(-1)||[];
+  const sys=dash.system||{},res=list(dash.resources).at(-1)||[];
+  coreTraffic();
   window.renderVethCard?.($('core-veth'),state.veth);
   info('core-info',[['Панель',state.version||sys.panel],['Архитектура',sys.architecture],['Mihomo',sys.core],['Экземпляров Mihomo',lab.mihomo_count??dash.mihomo_count],['Время работы',uptime(state.uptime)]]);
   const mem=lab.memory||{},total=mem.total??res[4],pss=lab.pss_bytes;
+  $('memory-edit').hidden=!state.router_configured;
+  $('memory-edit').disabled=!!busy||apiErrors.has('конфигурация');
   const router=sys.resource_source==='RouterOS'&&sys.resource_online!==false;
   const available=router&&Number.isFinite(res[2])&&res[3]>0?size(res[3]-res[2]):kib(lab.mem_available_kib);
   const capacity=[['Процессор',pct(router?res[1]:lab.cpu?.usage_percent_since_last_sample??res[1])],['Ядер',sys.cores??lab.cpu?.cores],['ОЗУ процессов (PSS)',mib(pss)],['ОЗУ контейнера (cgroup)',size(total)],[router?'Доступно на роутере':'Доступно в Linux',available],['Свободно на диске',size(sys.storage_free)+(sys.storage_total?' из '+size(sys.storage_total):'')]];
@@ -1390,7 +1489,7 @@ function core(){
       ...(shared===null?[]:[['Общая память',size(shared)]]),
       ['Файловый кеш',size(file-(shared??0))],['Ядро и прочее',size(total-anon-file)]);
   }
-  const bounds=[['Мягкий лимит ОЗУ',mem.high],['Лимит ОЗУ',mem.limit]];
+  const bounds=[['Мягкий лимит ОЗУ',mem.high],['Жёсткий лимит ОЗУ',mem.limit]];
   const metrics=[];
   if(Number.isFinite(mem.peak))metrics.push([mem.sampled_peak?'Пик ОЗУ по замерам':'Пик ОЗУ контейнера',size(mem.peak)]);
   for(const [name,value] of bounds)if(value==='max'||Number.isFinite(value))metrics.push([name,value==='max'?'Без ограничения':size(value)]);
@@ -1400,7 +1499,6 @@ function core(){
   info('capacity',capacity);
   table('processes',['Процесс','PID','ОЗУ · RSS','ОЗУ · PSS','Доля CPU','Такты CPU'],rows);
   if(stamp>sampleAt){previousTicks=fresh;sampleAt=stamp}
-  info('network',[['Принято / отправлено',size(net.download)+' / '+size(net.upload)],['TCP',size(net.tcp_download)+' / '+size(net.tcp_upload)],['UDP',size(net.udp_download)+' / '+size(net.udp_upload)]])
 }
 let draftEdit=null,confirmation=null;
 const actions=['draft-open','draft-apply','draft-discard'];
@@ -1654,6 +1752,7 @@ window.moduleRun=(...args)=>moduleRequest(false,...args);
 <script src="/assets/components.js"></script>
 <script src="/assets/home_routes.js"></script>
 <script src="/assets/wizard.js"></script>
+<script src="/assets/memory.js"></script>
 <script src="/assets/portable.js"></script>
 <script src="/assets/system.js"></script>
 <script src="/assets/scenario_geo.js"></script>
