@@ -42,13 +42,18 @@ async function main(){
           if(action==='veth-check'){
             if(args.cidr.startsWith('10.1.1.'))return reply({ok:false,message:conflict});
             const candidate=args.cidr===veth.cidr?veth:target;
-            return reply({current:veth,target:{...candidate,gateway:args.gateway||candidate.gateway},token:'check-only'})
+            return reply({current:veth,target:{...candidate,gateway:args.gateway||candidate.gateway},token:'check-only',manual:applyMode==='manual'})
           }
           if(action==='veth-apply'){
             if(applyMode==='reject')return reply({ok:false,message:conflict});
-            veth={...veth,change:{id:'job-'+calls.length,state:'pending'}};
+            veth={...veth,change:{id:'job-'+calls.length,state:'pending',manual:applyMode==='manual'}};
             if(applyMode==='lost')return r.abort('failed');
-            return reply({pending:true,id:veth.change.id})
+            return reply({pending:true,id:veth.change.id,manual:veth.change.manual})
+          }
+          if(action==='veth-cancel'){
+            assert.equal(args.id,veth.change.id);
+            veth={...initial};
+            return reply({ok:true})
           }
         }
         return reply({zones:[],rows:[],total:0,results:[],entries:[]})
@@ -114,6 +119,16 @@ async function main(){
     assert.deepEqual(calls.at(-1).args,{cidr:initial.cidr,gateway:'10.7.6.11'});
     await click(modal,'Отмена');
     assert.equal(jobs().length,3);
+    const saved=veth;
+    applyMode='manual';veth={...initial};await sync();await show();
+    await fill(target.cidr);await text(modal,'Планировщик RouterOS отключён');
+    await activate();
+    await text('#veth-progress','/system script run uvpn-main-veth-change');
+    await click('#veth-progress','Отменить заявку');
+    await page.locator('#veth-progress').waitFor({state:'hidden'});
+    assert.equal(calls.filter(x=>x.action==='veth-cancel').length,1);
+    await text('#core-veth',initial.cidr);
+    veth=saved;await sync();
     await page.locator('#language-toggle').click();
     await text('#core-veth','The subnet overlaps');
     await page.setViewportSize({width:375,height:720});

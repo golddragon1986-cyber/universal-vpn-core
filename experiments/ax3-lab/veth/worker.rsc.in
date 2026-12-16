@@ -1,0 +1,156 @@
+# RouterOS owns the handoff so the transaction survives a stopped container.
+# No command or path is taken from the request. The REST account retains its original rights.
+/ip firewall address-list add list=uvpn-main-veth-request address=127.0.0.1 disabled=yes comment="idle"
+/system script add name=uvpn-main-veth-change comment="uvpn-main: veth worker" policy=read,write,test,policy,sensitive source={
+    :local wSlot [/ip firewall address-list find where list="uvpn-main-veth-request" and address="127.0.0.1" and disabled=yes]
+    :if ([:len $wSlot] != 1) do={ :return false }
+    :local wNote [:tostr [/ip firewall address-list get $wSlot comment]]
+    :if (!($wNote ~ "^(manual|pending|running),")) do={ :return true }
+    :if ([/system script job print count-only as-value where script=[:jobname]] > 1) do={ :return false }
+    :local wFields [:toarray $wNote]
+    :local wToken [:tostr ($wFields->1)]
+    :if ([:len $wFields]!=6 || [:len $wToken]!=16 || !($wToken ~ "^[a-f0-9]+\$")) do={ :error "Invalid VETH request" }
+    :local wRetry (($wFields->0)="running")
+    :local wStarted $wRetry
+    :local wCode "stale"
+    :local wBase "uvpn-main: base"
+    :local wOld
+    :local wNew
+#@VALIDATOR@
+    # A reversible transition also handles partial work left by a power loss.
+    :local wSwitch do={
+        :local wFrom $1
+        :local wTo $2
+        :local wOldIP ($wFrom->"ip")
+        :local wNext ($wTo->"ip")
+        :local wRouter ($wTo->"gateway")
+        :local wTag "uvpn-main: base"
+        :local wId [/container find where name="universal-vpn-core" and interface="uvpn-main-veth"]
+        :if ([:len $wId]!=1) do={ :error "Container ownership changed" }
+        :if ([/container get $wId running]) do={ /container stop $wId }
+        :local wLimit ([/system resource get uptime]+60s)
+        :while ([:len [/container find where name="universal-vpn-core" and stopped=yes]]=0) do={
+            :if ([/system resource get uptime]>=$wLimit) do={ :error "Container did not stop" }
+            :delay 1s
+        }
+        :local wIf [/interface veth find where name="uvpn-main-veth" and comment=$wTag]
+        :local wBr [/ip address find where interface="uvpn-main-br" and comment=$wTag]
+        :if ([:len $wIf]!=1 || [:len $wBr]!=1) do={ :error "VETH resources changed" }
+        :local wNetwork ($wTo->"network")
+        /interface veth set $wIf address=($wTo->"cidr") gateway=$wRouter
+        /ip address set $wBr address=($wTo->"bridge") network=[:pick $wNetwork 0 [:find $wNetwork "/"]]
+        /container envs set [find where list="uvpn-main" and key="UVPNC_VETH_CIDR"] value=($wTo->"cidr")
+        /container envs set [find where list="uvpn-main" and key="UVPNC_VETH_GATEWAY"] value=$wRouter
+        /ip service set [find where name="www-ssl" and dynamic=no and certificate="uvpn-main-rest"] available-from=($wNext . "/32")
+        /user set [find where name="uvpn-main-panel" and group="uvpn-main-rest"] address=($wNext . "/32")
+        :foreach wF in=[/ip firewall filter find where comment=$wTag or comment="uvpn-main: routing" or comment~"^uvpn-main: rust clients "] do={
+            :local wR [/ip firewall filter get $wF]
+            :local wDst [:tostr ($wR->"dst-address")]
+            :if (($wR->"chain")="input" && ($wR->"comment")=$wTag && ($wR->"in-interface")="uvpn-main-br" && ($wR->"action")="accept") do={
+                /ip firewall filter set $wF src-address=$wNext dst-address=$wRouter
+            } else={
+                :if ($wDst=$wOldIP || $wDst=($wOldIP . "/32")) do={ /ip firewall filter set $wF dst-address=$wNext }
+                :if ($wDst=("!" . $wOldIP) || $wDst=("!" . $wOldIP . "/32")) do={ /ip firewall filter set $wF dst-address=("!" . $wNext) }
+            }
+        }
+        :foreach wF in=[/ip firewall nat find where comment=$wTag or comment="uvpn-main: routing" or comment~"^uvpn-main: rust clients " or comment~"^uvpn-lab:client:"] do={
+            :local wR [/ip firewall nat get $wF]
+            :if (($wR->"chain")="srcnat" && ($wR->"comment")=$wTag && ($wR->"action")="masquerade") do={
+                /ip firewall nat set $wF src-address=$wNext
+            }
+            :if (($wR->"chain")="dstnat" && ($wR->"action")="dst-nat" && [:tostr ($wR->"to-addresses")]=$wOldIP) do={
+                /ip firewall nat set $wF to-addresses=$wNext
+            }
+        }
+        :foreach wRoute in=[/ip route find where comment="uvpn-main: routing" or comment="uvpn-main: native route" or comment~"^uvpn-main: rust clients " or comment~"^uvpn-lab:client:"] do={
+            :local wHop [:tostr [/ip route get $wRoute gateway]]
+            :if ($wHop=$wOldIP) do={ /ip route set $wRoute gateway=$wNext }
+            :if ($wHop=($wOldIP . "@main")) do={ /ip route set $wRoute gateway=($wNext . "@main") }
+        }
+        :foreach wRule in=[/routing rule find where table="uvpn-main-direct" and comment="uvpn-main: native return"] do={
+            :local wSource [:tostr [/routing rule get $wRule src-address]]
+            :if ($wSource=$wOldIP || $wSource=($wOldIP . "/32")) do={ /routing rule set $wRule src-address=($wNext . "/32") }
+        }
+        /container start $wId
+        :return true
+    }
+    :local wReady do={
+        :local wExpected $1
+        :local wEndpoint ("http://" . ($wExpected->"ip") . ":9091/api/")
+        :local wLimit ([/system resource get uptime]+100s)
+        :while ([/system resource get uptime]<$wLimit) do={
+            :delay 2s
+            :do {
+                :local wResp [/tool fetch url=($wEndpoint . "lab/status") src-address=($wExpected->"gateway") output=user as-value idle-timeout=5s]
+                :local wState [:deserialize ($wResp->"data") from=json]
+                :if (($wState->"status")="ready" && ($wState->"mihomo_count")=1) do={
+                    :set wResp [/tool fetch url=($wEndpoint . "native/veth-health") src-address=($wExpected->"gateway") output=user as-value idle-timeout=8s]
+                    :set wState [:deserialize ($wResp->"data") from=json options=json.no-string-conversion]
+                    :if (($wState->"ok")=true && ($wState->"id")=$2 && ($wState->"cidr")=($wExpected->"cidr") && ($wState->"gateway")=($wExpected->"gateway")) do={ :return true }
+                }
+            } on-error={}
+        }
+        :return false
+    }
+    :local wOwned false
+    :onerror wError in={
+        :set wOld [$validateVeth cidr=($wFields->4) gw=($wFields->5) shape=true]
+        :set wNew [$validateVeth cidr=($wFields->2) gw=($wFields->3) shape=true]
+        :if (($wOld->"ok")!=true || ($wNew->"ok")!=true) do={ :error "Invalid VETH pair" }
+        :local wOldIP ($wOld->"ip")
+        :local wNext ($wNew->"ip")
+        :local wId [/container find where interface="uvpn-main-veth"]
+        :if ([:len $wId]!=1 || [/container get $wId name]!="universal-vpn-core" || [:tostr [/container get $wId envlists]]!="uvpn-main" || [:tostr [/container get $wId mountlists]]!="uvpn-main") do={ :error "Unexpected container" }
+        :if ([:len [/interface bridge find where name="uvpn-main-br" and comment=$wBase]]!=1 || [:len [/interface bridge port find where bridge="uvpn-main-br"]]!=1 || [:len [/interface bridge port find where bridge="uvpn-main-br" and interface="uvpn-main-veth" and comment=$wBase]]!=1) do={ :error "Bridge ownership changed" }
+        :local wIf [/interface veth find where name="uvpn-main-veth" and comment=$wBase]
+        :local wBr [/ip address find where interface="uvpn-main-br" and comment=$wBase]
+        :local wEnv [/container envs find where list="uvpn-main" and key="UVPNC_VETH_CIDR"]
+        :local wGwEnv [/container envs find where list="uvpn-main" and key="UVPNC_VETH_GATEWAY"]
+        :if ([:len $wIf]!=1 || [:len $wBr]!=1 || [:len $wEnv]!=1 || [:len $wGwEnv]!=1) do={ :error "Missing VETH resources" }
+        :local wRest [/ip service find where name="www-ssl" and dynamic=no and port=8443 and certificate="uvpn-main-rest" and disabled=no]
+        :local wUser [/user find where name="uvpn-main-panel" and group="uvpn-main-rest" and disabled=no]
+        :if ([:len $wRest]!=1 || [:len $wUser]!=1 || [:len [/certificate find where name="uvpn-main-rest" and common-name="uvpn-main-router.invalid"]]!=1) do={ :error "REST ownership changed" }
+        :local wMatch do={
+            :if ([:tostr $1]=[:tostr $2]) do={ :return true }
+            :if ($4 && [:tostr $1]=[:tostr $3]) do={ :return true }
+            :error "Managed address was modified outside the panel"
+        }
+        $wMatch [/interface veth get $wIf address] ($wOld->"cidr") ($wNew->"cidr") $wRetry
+        $wMatch [/interface veth get $wIf gateway] ($wOld->"gateway") ($wNew->"gateway") $wRetry
+        $wMatch [/ip address get $wBr address] ($wOld->"bridge") ($wNew->"bridge") $wRetry
+        $wMatch [/container envs get $wEnv value] ($wOld->"cidr") ($wNew->"cidr") $wRetry
+        $wMatch [/container envs get $wGwEnv value] ($wOld->"gateway") ($wNew->"gateway") $wRetry
+        $wMatch [/ip service get $wRest available-from] ($wOldIP . "/32") ($wNext . "/32") $wRetry
+        $wMatch [/user get $wUser address] ($wOldIP . "/32") ($wNext . "/32") $wRetry
+        :set wOwned true
+        :if ($wRetry) do={ :error "Interrupted change" }
+        :if (![/container get $wId running]) do={ :error "Container stopped" }
+        :set wCode "conflict"
+        :local wCheck [$validateVeth cidr=($wNew->"cidr") gw=($wNew->"gateway") oldip=($wOld->"cidr") oldgw=($wOld->"gateway") owned=true]
+        :if (($wCheck->"ok")!=true) do={ :error "Address no longer available" }
+        :if ([/ip firewall address-list get $wSlot comment]!=$wNote) do={ :error "Stale request" }
+        /ip firewall address-list set $wSlot comment=("running," . [:pick $wNote ([:find $wNote ","]+1) [:len $wNote]])
+        :set wStarted true
+        $wSwitch $wOld $wNew
+        :if (![$wReady $wNew $wToken]) do={ :error "No panel/REST confirmation" }
+        /ip firewall address-list set $wSlot comment=("applied," . $wToken)
+        :log info ("Universal VPN Core VETH applied " . ($wNew->"cidr"))
+    } do={
+        :if ($wStarted) do={
+            :set wCode "recovery"
+            :if ($wOwned) do={
+                :do {
+                    $wSwitch $wNew $wOld
+                    :if ([$wReady $wOld $wToken]) do={ :set wCode "rollback" }
+                } on-error={}
+            }
+        }
+        /ip firewall address-list set $wSlot comment=("failed," . $wToken . "," . $wCode)
+        :log error ("Universal VPN Core VETH " . $wCode . ": " . $wError)
+    }
+}
+:if ([/system device-mode get scheduler]) do={
+    /system scheduler add name=uvpn-main-veth-change comment="uvpn-main: veth worker" interval=10s start-time=startup on-event=uvpn-main-veth-change policy=read,write,test,policy,sensitive
+} else={
+    :put "Scheduler disabled. Confirm VETH requests in the RouterOS terminal with /system script run uvpn-main-veth-change"
+}
