@@ -26,10 +26,16 @@
 :local internal "universal-vpn"
 :if ([:len [/file find where name="flash"]] > 0) do={ :set internal "flash/universal-vpn" }
 :if ($upx) do={
-    # 01 requires 64/80 MiB after the small scripts, with 1 MiB extra here.
-    :set required 68157440
-    :if ($arch = "arm64") do={ :set required 84934656 }
-    :if ([/system resource get free-memory] < 201326592) do={ :error "UPX needs 192 MiB of free RAM before download" }
+    # 01 requires 47/80 MiB after the small scripts, with 1 MiB extra here.
+    :set required 50331648
+    :local downloadRam 100663296
+    :if ($arch = "arm64") do={
+        :set required 84934656
+        :set downloadRam 201326592
+    }
+    :if ([/system resource get free-memory] < $downloadRam) do={
+        :error ("UPX needs " . ($downloadRam / 1048576) . " MiB of free RAM before download")
+    }
     :if ([:len [/disk find where slot=$ramSlot or mount-point=$ramSlot]] > 0 || [:len [/file find where name=$ramSlot]] > 0) do={ :error "uvpn076ram already exists. Check its owner before retrying." }
     :if ([:len [/container find where extracting=yes]] > 0) do={ :error "Another container is extracting" }
 }
@@ -87,6 +93,8 @@
 :foreach key in=$files do={
     :if ([:typeof ($ids->$key)] != "num" || [:typeof ($sizes->$key)] != "num" || ($sizes->$key) < 1) do={ :error ("Missing release asset: " . $key) }
 }
+# The initial v0.76b asset 01 uses higher ARMv7 UPX limits.
+:local armUpxSetup "https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/73d9366be06ef37d9f251765ea051349ede182f5/version/0.76b/universal-vpn/01-install.rsc"
 :local ramId
 :local releaseRam do={
     :if ([:typeof $owned] != "id") do={ :return false }
@@ -120,7 +128,12 @@
         :local destination ($target . "/" . $key)
         :local fileBytes ($sizes->$key)
         :do {
-            /tool fetch url=($api . "/assets/" . ($ids->$key)) http-header-field="Accept: application/octet-stream" dst-path=$destination check-certificate=yes
+            :if ($upx && $arch = "arm" && $key = "01-install.rsc") do={
+                :set fileBytes 20710
+                /tool fetch url=$armUpxSetup dst-path=$destination check-certificate=yes
+            } else={
+                /tool fetch url=($api . "/assets/" . ($ids->$key)) http-header-field="Accept: application/octet-stream" dst-path=$destination check-certificate=yes
+            }
         } on-error={ :error ("Download failed: " . $key . ". Inspect the incomplete folder " . $target) }
         :local fileId [/file find where name=$destination]
         :if ([:len $fileId] != 1 || [/file get $fileId size] != $fileBytes) do={ :error ("Invalid download: " . $key) }
