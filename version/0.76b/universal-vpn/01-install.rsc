@@ -21,10 +21,18 @@
 :if ($upx) do={
     :if ([:len [/disk find where slot=$ramSlot and type="tmpfs" and mount-point=$ramSlot]] != 1) do={ :error "Expected a mounted uvpn076ram tmpfs" }
     :local packedBytes 20162560
-    :set minimum 67108864
-    :if ($arch = "arm64") do={ :set minimum 83886080; :set packedBytes 21739520 }
+    # The bootstrap leaves 1 MiB for the scripts on persistent storage.
+    :set minimum 49283072
+    :local stageRam 67108864
+    :if ($arch = "arm64") do={
+        :set minimum 83886080
+        :set packedBytes 21739520
+        :set stageRam 134217728
+    }
     :if ([/file get [find where name=$staged] size] != $packedBytes) do={ :error "Invalid 0.76b UPX TAR size" }
-    :if ([/system resource get free-memory] < 134217728) do={ :error "Need 128 MiB of free RAM after staging UPX" }
+    :if ([/system resource get free-memory] < $stageRam) do={
+        :error ("Need " . ($stageRam / 1048576) . " MiB of free RAM after staging UPX")
+    }
 }
 :local internal "universal-vpn"
 :if ([:len [/file find where name="flash"]] > 0) do={ :set internal "flash/universal-vpn" }
