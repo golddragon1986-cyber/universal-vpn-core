@@ -1,4 +1,4 @@
-"""Static contract for the RouterOS bootstrap, standalone installer and release manifest."""
+"""Frozen 0.76b installer, release manifest and ARMv7 UPX hotfix."""
 import hashlib
 import json
 from pathlib import Path
@@ -18,7 +18,6 @@ class Installer076(unittest.TestCase):
         names = {f'universal-vpn-core-{arch}{suffix}.tar'
                  for arch in ('armv7','arm64') for suffix in ('','-upx')}
         self.assertEqual(set(IMAGES), names)
-        self.assertEqual((ROOT/"scripts/install-latest.rsc").read_text(encoding='utf-8'), LOADER)
         self.assertIn(':local tag "v0.76b"', LOADER)
         self.assertNotIn('upxInstaller', LOADER)
         self.assertIn('($ids->$key)', LOADER)
@@ -40,6 +39,7 @@ class Installer076(unittest.TestCase):
         ids = dict(re.findall(r'"(universal-vpn-core-[^"]+\.tar)"="([a-f0-9]{64})"', SETUP))
         self.assertEqual(ids, {k:v['image_id'] for k,v in IMAGES.items()})
         sums = {r.split()[1]:r.split()[0] for r in (KIT/'SHA256SUMS').read_text().splitlines()}
+        self.assertEqual(sums['install-latest.rsc'], hashlib.sha256(LOADER.encode()).hexdigest())
         for name, row in IMAGES.items():
             self.assertEqual(sums[name], row['sha256'])
         for path in KIT.iterdir():
@@ -114,17 +114,14 @@ class Installer076(unittest.TestCase):
         manual=(KIT/'README.md').read_text(encoding='utf-8')
         self.assertIn(urls[0],manual)
         self.assertIn(hashlib.sha256(SETUP.encode()).hexdigest(),manual)
-        for doc in (ROOT/'README.md',KIT/'README.md'):
-            self.assertIn('96 МиБ',doc.read_text(encoding='utf-8'))
+        self.assertIn('96 МиБ',manual)
 
     def test_pinned_commands(self):
-        compat = (ROOT/'scripts/install-from-github.rsc').read_text(encoding='utf-8')
-        url = re.search(r'/tool fetch url="([^"]+)"',compat)[1]
-        self.assertRegex(url, r'/[0-9a-f]{40}/scripts/install-latest\.rsc$')
-        for doc in (ROOT/'README.md',KIT/'README.md'):
-            text = doc.read_text(encoding='utf-8')
-            for variant in ('plain','upx'):
-                self.assertIn('uvpn076Package "'+variant+'"; /tool fetch url="'+url+'"',text)
+        url = ('https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/'
+               '9ec313b64c89e796f29e52f229883fa91cc27c91/scripts/install-latest.rsc')
+        manual = (KIT/'README.md').read_text(encoding='utf-8')
+        for variant in ('plain','upx'):
+            self.assertIn('uvpn076Package "'+variant+'"; /tool fetch url="'+url+'"',manual)
 
 
 if __name__ == '__main__':
