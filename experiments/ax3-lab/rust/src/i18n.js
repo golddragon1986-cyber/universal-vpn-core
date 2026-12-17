@@ -1060,6 +1060,8 @@ window.panelI18n.add({
   "Задача выполняется один раз для всех клиентов этого сценария. Общий сценарий не меняется.": "The task runs once for all clients using this scenario. The default scenario stays unchanged.",
   "При сохранении закрепится текущий основной маршрут. Его последующая смена не затронет этих клиентов.": "Saving pins the current main route. Later changes to the main route won’t affect these clients.",
   "Персональный сценарий": "Personal scenario",
+  "Фиксированный маршрут": "Fixed route",
+  "По одному адресу или сети в строке.": "One address or network per line.",
   "Профиль используется персональным сценарием. Сначала измените назначения клиентов": "This profile is in use by a personal scenario. Change client assignments first.",
   "Сценарий назначен клиентам. Сначала измените их назначения": "This scenario is assigned to clients. Change their assignments first.",
   "Канал персонального сценария недоступен. Проверьте подключения клиентов": "The personal scenario's route is unavailable. Check client connections.",

@@ -176,7 +176,7 @@ function mount(root){
     const key=assigned?.route||'RULES',choices=list(ctx.choices);
     const custom=v=>!['RULES','SELECTOR','BYPASS','DIRECT','REJECT','LOADBALANCE'].includes(v);
     if(disabled||unpin||exact){
-      const personal=ctx.personal?.label(key);
+      const personal=ctx.personal?.displayName(key);
       const name=personal||choices.find(([id])=>id===key)?.[1]||key;
       policy.append(!personal&&custom(key)?raw('span',name):el('span','',name));
       if(exact)policy.title='Маршрут задан вручную\nНастройте маршрут в списке клиентов контейнера.';
@@ -189,7 +189,7 @@ function mount(root){
       route.value=key;route.disabled=locked||invalid||inactive||!choices.length;
       if(inactive)route.title='Нужна активная динамическая аренда.';
       policy.append(route);
-      if(ctx.personal)ctx.personal.attach(policy,route,address,value=>submit(lease,'route',value));
+      if(ctx.personal)ctx.personal.attach(route,address,value=>submit(lease,'route',value));
       else route.onchange=()=>submit(lease,'route',route.value)
     }
     const actions=el('div','dl-actions');tools.append(actions);

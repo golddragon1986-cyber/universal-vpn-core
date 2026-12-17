@@ -62,13 +62,14 @@ css.textContent=`
 .cp-matrix input[readonly]{border-color:transparent;background:transparent}
 .cp-card button:disabled{cursor:default}
 @container cp-card (min-width:781px){
-  .cp-tools{grid-template-columns:22% 22% minmax(0,1fr) 92px calc(var(--cp-actions) - 92px);gap:0}
+  .cp-tools{grid-template-columns:18% calc((82% - var(--cp-actions)) / 2) minmax(0,1fr) 92px calc(var(--cp-actions) - 92px);gap:0}
   .cp-tools label{padding-inline:6px}
   .cp-tools label:first-child,.cp-matrix :is(td,th):first-child{padding-left:0}
   .cp-tools button{margin-left:6px}
   .cp-matrix :is(td,th){padding:10px 6px}
   .cp-matrix :is(td,th):last-child{padding-right:0}
-  .cp-matrix th:nth-child(2){width:22%}
+  .cp-matrix th:nth-child(1){width:18%}
+  .cp-matrix th:nth-child(2){width:calc((82% - var(--cp-actions)) / 2)}
   .cp-matrix th:nth-child(3){width:auto}
   .cp-matrix th:nth-child(4){width:var(--cp-actions)}
 }
@@ -85,7 +86,7 @@ css.textContent=`
 }
 @container cp-card (max-width:560px){
   .cp-tools{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .cp-matrix tr td:nth-child(3),.cp-matrix tr td:last-child{grid-column:1/-1}
+  .cp-matrix tr td{grid-column:1/-1}
   .cp-card .cp-pages{justify-content:center}
 }
 @container cp-card (max-width:370px){
@@ -132,6 +133,7 @@ function input(value,label){
  const n=el('input');n.value=value||'';n.setAttribute('aria-label',label);n.autocomplete='off';n.spellcheck=false;return n;
 }
 const identity=r=>JSON.stringify([r.list||'',r.address?.replace(/\/32$/,'')]);
+const clientName=address=>'Контейнер · '+address;
 const signature=r=>JSON.stringify([r.address,r.name||'',r.list||'',r.route||'RULES',r.enabled]);
 function combine(net,applied,snapshot,owners){
  const policies=list(net.clients),saved=new Map(applied.map(r=>[r.id,r]));
@@ -195,7 +197,7 @@ function make(root,embedded){
  const submit=el('button','','Найти');submit.type='submit';
  search.append(submit,button('Сбросить поиск',()=>{query.value='';status.value=origin.value='';filter()}));
  const table=el('table','wide cp-matrix'),tbody=table.createTBody(),head=table.createTHead().insertRow();
- const columns=['Адрес или сеть','Имя клиента','Маршрут','Действия'];
+ const columns=['Адрес или сеть','Маршрут','Сценарий','Действия'];
  for(const label of columns)head.append(el('th','',label));
  const pages=el('div','flex cp-pages'),count=el('small'),pagination=dom('div','spread cp-pagination',count,pages);
  container.append(dom('div','spread',title,tools),meta,search,message,table,pagination);
@@ -242,7 +244,11 @@ function make(root,embedded){
  const lists=()=>Object.entries(snapshot.lists||{}).filter(([,v])=>v.editable!==false).map(([k])=>k);
  function makeChange(item,record,undo=false){
    const {row,prev,info,change}=item;
-   const args={key:row.id,row:record?{...record,address:canonical(record.address)}:null};
+   const args={key:row.id,row:record?{...record,address:item.persisted&&record.address===row.address?row.address:canonical(record.address)}:null};
+   if(record&&!undo&&(!item.persisted||record.address!==row.address)&&
+      (!record.name||record.name===clientName(row.address))){
+     args.row.name=clientName(args.row.address)
+   }
    if(undo){
      args.row=prev||null;
      if(change)args.capture={id:change.id,action:'cancel'};
@@ -257,14 +263,14 @@ function make(root,embedded){
      if(!record)args.capture={id:info.id,action:item.added?'cancel':'delete'};
      else{
        if(record.list!==info.list)throw Error('Сохраните исходное название списка RouterOS');
-       if(item.added)args.capture={...change,address:args.row.address,enabled:record.enabled,name:record.name};
+       if(item.added)args.capture={...change,address:args.row.address,enabled:record.enabled,name:args.row.name};
        else if(args.row.address!==info.address||record.enabled!==info.enabled)
          args.capture={id:info.id,action:'edit',list:info.list,address:args.row.address,name:info.name||'',enabled:record.enabled};
        else if(change)args.capture={id:info.id,action:'cancel'};
      }
    }else if(!item.persisted&&record?.list){
      if(!snapshot.live||!lists().includes(record.list))throw Error('Выберите доступный список RouterOS');
-     args.capture={id:uuid(),action:'add',baseline:snapshot.baseline,list:record.list,address:args.row.address,name:record.name,enabled:record.enabled};
+     args.capture={id:uuid(),action:'add',baseline:snapshot.baseline,list:record.list,address:args.row.address,name:args.row.name,enabled:record.enabled};
    }
    return args;
  }
@@ -276,37 +282,38 @@ function make(root,embedded){
      batch:rows=>save('client_change',{items:rows.map(row=>makeChange({row},row))})};
  }
  function openEditor(item){context.editor('clients',item?.row,editorOptions(item))}
- function editCell(item,attr,label){
+ function editAddress(item){
     const row=item.row;
-    if(item.readonly||item.removed)return raw('span',row[attr]||'—');
-    const f=input(row[attr],label+' '+row.address);f.title=f.value;
-    f.maxLength=attr==='name'?100:40;f.disabled=saving;
+    if(item.readonly||item.removed)return raw('span',row.address||'—');
+    const f=input(row.address,'Адрес клиента '+row.address);
+    f.maxLength=40;f.disabled=saving;
     f.onkeydown=e=>{
-     if(e.key==='Escape'){f.value=row[attr];f.blur()}
+     if(e.key==='Escape'){f.value=row.address;f.blur()}
      if(e.key==='Enter'){e.preventDefault();f.blur()}
     };
-    f.onchange=()=>{if(f.value.trim()!==row[attr])void changes(()=>stage(item,{...row,[attr]:f.value.trim()}))};
+    f.onchange=()=>{if(f.value.trim()!==row.address)void changes(()=>stage(item,{...row,address:f.value.trim()}))};
     return f;
  }
  function drawRow(item){
     const {row:r,removed,added,info,changed,readonly}=item;
     const tr=tbody.insertRow();tr.dataset.clientId=r.id;
     tr.className=removed?'cp-deleted':changed?'cp-changed':'';
-    const [address,name,policy,buttons]=columns.map(t=>{const c=tr.insertCell();c.dataset.label=t;return c});
-    const ip=editCell(item,'address','Адрес клиента'),client=editCell(item,'name','Имя клиента');
-    ip.title=[r.address,r.list||localize('Локальная политика'),...list(info?.interfaces),
+    const [address,policy,scenarioCell,buttons]=columns.map(t=>{const c=tr.insertCell();c.dataset.label=t;return c});
+    const ip=editAddress(item);
+    const details=[r.address,r.list||localize('Локальная политика'),...list(info?.interfaces),
       info?.protected&&localize('Общие списки доступа к панели будут отделены при изменении адресов.')].filter(Boolean).join('\n');
     // Resolve current counters on demand, avoiding a subnet scan on each poll.
-    client.onmouseenter=client.onfocus=()=>{
+    ip.title=details;
+    ip.onmouseenter=ip.onfocus=()=>{
       const s=context.meters(r.address);
-      client.title=[r.name,info?.name!==r.name&&info?.name,
+      ip.title=[details,
         s&&('↓ '+size(s.download)+' / ↑ '+size(s.upload)+' · '+localize('Соединений')+' '+(s.active||0))].filter(Boolean).join('\n');
     };
-    address.append(ip);name.append(client);
-    const route=menu(context.choices,r.route,'Маршрут клиента '+r.address);
-    route.disabled=removed||readonly||saving;
+    address.append(ip);
+    const {route,scenario}=context.personal.controls(r.route,r.address,value=>changes(()=>stage(item,{...r,route:value})));
+    route.disabled=scenario.disabled=removed||readonly||saving;
     policy.append(route);
-    context.personal.attach(policy,route,r.address,value=>changes(()=>stage(item,{...r,route:value})));
+    scenarioCell.append(scenario);
     const status=removed?'Будет удалён':added?'Ожидает добавления':changed?'Будет изменён':!r.enabled?'Отключён':
      info?.active===false?'Перехват выключен':info?.protected?'Доступ к панели':'';
     if(status)route.title+='\n'+localize(status);

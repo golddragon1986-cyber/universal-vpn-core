@@ -157,7 +157,67 @@ function personalRoutes(s,check){
     route.addEventListener('change',update);update();
     return ()=>route.value==='SCENARIO'?widget.read():route.value
   }
-  function attach(cell,route,address,save){
+  function displayName(value){
+    const match=personalKey(value);
+    if(!match)return null;
+    return scenarios.get(match[1])?.name||'Сценарий недоступен'
+  }
+  // The two table controls project one stored policy. Never publish an
+  // intermediate client row when switching the channel of a scenario.
+  function controls(value,address,save){
+    const current=personalKey(value),id=current?.[1],row=scenarios.get(id);
+    const scenario=select([['RULES','Общий сценарий']]);
+    for(const [key,item] of scenarios){
+      const option=new Option(item.name,key);
+      option.translate=!!item.builtin;
+      option.title=title(item);
+      scenario.add(option)
+    }
+    if(current&&!row)scenario.add(new Option('Сценарий недоступен',id));
+    if(!current&&value!=='RULES'){
+      const none=new Option('Без сценария','');
+      none.disabled=true;scenario.add(none)
+    }
+    scenario.value=id??(value==='RULES'?'RULES':'');
+    scenario.setAttribute('aria-label','Сценарий клиента '+address);
+    scenario.title=scenario.selectedOptions[0].textContent;
+    scenario.onchange=()=>{
+      const next=scenario.value;
+      if(next==='RULES')return save('RULES');
+      const pin=current?.[2]||value;
+      const keep=!usesProfile(scenarios.get(next))&&channels.has(pin);
+      return save('SCENARIO:'+next+(keep?':'+pin:''))
+    };
+    const main=s.preferred||s.channel;
+    const channelLabel=key=>channels.get(key)||targetLabel(key,'Основной маршрут');
+    let route;
+    if(current){
+      const own=usesProfile(row);
+      const key=current[2]||'SELECTOR';
+      const choices=[...channels];
+      if(own||key==='SELECTOR')choices.unshift(['SELECTOR',own?
+        channels.get('CHANNEL-'+row.profile)||nodes.get(row.profile)?.label||'Канал профиля':channelLabel(main)]);
+      route=select(choices,key);
+      if(!choices.some(([v])=>v===key)){
+        route.selectedOptions[0].textContent='Канал недоступен';
+        route.selectedOptions[0].disabled=true
+      }
+      route.onchange=()=>save('SCENARIO:'+id+(route.value==='SELECTOR'?'':':'+route.value))
+    }else{
+      route=select([['RULES',value==='RULES'?channelLabel(main):'По правилам сценария']]);
+      const fixed=el('optgroup');fixed.label=window.uiText('Фиксированный маршрут');
+      const choices=clientChoices(s).filter(([v])=>v!=='RULES');
+      fixed.append(...choices.map(asOption));route.append(fixed);
+      if(value!=='RULES'&&!choices.some(([v])=>v===value))route.add(new Option('Канал недоступен',value));
+      route.value=value;
+      route.onchange=()=>save(route.value)
+    }
+    route.setAttribute('aria-label','Маршрут клиента '+address);
+    for(const opt of route.options)if(opt.value.startsWith('CHANNEL-'))opt.translate=false;
+    route.title=route.selectedOptions[0].textContent;
+    return {route,scenario}
+  }
+  function attach(route,address,save){
     const value=route.value,current=personalKey(value);
     const open=()=>{
       const dialog=modal('Персональный сценарий'),widget=fields(current);
@@ -169,19 +229,11 @@ function personalRoutes(s,check){
     if(scenarios.size||current){
       route.add(new Option(current?'Изменить сценарий…':'Персональный сценарий…','SCENARIO'),1);
       if(current){
-        const selected=route.selectedOptions[0];
-        selected.textContent='Персональный сценарий';selected.translate=true;selected.disabled=false;
-        const [name,channel]=summary(value);
-        const details=button('',open,route.disabled);
-        details.className='cp-personal-summary';
-        const title=el('span','',name);
-        if(scenarios.has(current[1])&&!scenarios.get(current[1]).builtin)title.translate=false;
-        const via=el('small','',channel);
-        if(current[2]?.startsWith('CHANNEL-'))via.translate=false;
-        details.replaceChildren(title,via);
-        details.title=route.disabled?label(value):'Изменить сценарий';
-        route.title=label(value);
-        cell.append(details)
+        const selected=route.selectedOptions[0],row=scenarios.get(current[1]);
+        selected.translate=!row||!!row.builtin;
+        selected.textContent=displayName(value);
+        selected.disabled=false;
+        route.title=selected.textContent
       }
     }
     route.onchange=()=>{
@@ -189,7 +241,7 @@ function personalRoutes(s,check){
       route.value=value;open()
     }
   }
-  return {editor,attach,label}
+  return {editor,attach,label,displayName,controls}
 }
 window.clientPolicyLabel=(s,key)=>personalKey(key)?personalRoutes(s).label(key):clientChoices(s).find(([k])=>k===key)?.[1]||key;
 const modes=[['parallel','Параллельно'],['serial','Последовательно']];
@@ -569,9 +621,6 @@ networkStyle.textContent=`
 .dns-zone-tools button{white-space:nowrap}
 .cp-personal-fields[hidden]{display:none}
 .cp-personal-fields select{width:100%;min-width:0;text-overflow:ellipsis}
-:is(.cp-card,.dl-panel) button.cp-personal-summary{display:grid;gap:2px;width:100%;min-width:0;margin:4px 0 0;padding:2px 0;border:0;background:transparent;color:var(--blue);text-align:left;white-space:normal;overflow-wrap:anywhere;line-height:1.4}
-:is(.cp-card,.dl-panel) button.cp-personal-summary:not(:disabled):hover span{text-decoration:underline}
-:is(.cp-card,.dl-panel) button.cp-personal-summary small{margin:0;color:var(--muted);font-size:12px;font-weight:400}
 #network-effective-routes td:last-child{white-space:nowrap}
 `;
 document.head.append(networkStyle);
@@ -632,7 +681,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
     let readFields;
     function build(data){
       const name=input(data.name),enabled=select([['1','Включено'],['0','Отключено']],data.enabled?'1':'0');
-      const form=grid(field(kind==='hosts'?'Домен':kind==='zones'?'Домен или суффикс':'Название',name),field('Состояние',enabled));
+      const form=kind==='clients'?grid():grid(field(kind==='hosts'?'Домен':kind==='zones'?'Домен или суффикс':'Название',name),field('Состояние',enabled));
       if(kind==='rules'){name.maxLength=100;name.placeholder='Например, видеосервисы';form.querySelector('span').textContent='Название правила'}
       fields.replaceChildren(form);
       let extra=()=>({});
@@ -648,7 +697,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
         }else if(kind==='clients'){
           const address=input(data.address,'10.0.0.35 или 10.0.0.10-10.0.0.20'),group=clientContext?listSelector(clientContext,data.list):input(data.list||'');
           if(existing&&clientContext)group.disabled=true;
-          form.append(field('Частный IPv4-адрес, сеть или диапазон LAN',address),field('Название списка',group),field('Политика',route,true));
+          form.append(field('Частный IPv4-адрес, сеть или диапазон LAN',address,true),field('Название списка',group),field('Состояние',enabled),field('Политика',route,true));
           const readRoute=personal.editor(route,form);
           fields.append(clientHint(route),clientRange());
           extra=()=>({address:address.value.trim(),list:group.value.trim(),route:readRoute()})
@@ -724,14 +773,14 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
   function bulk(kind,ctx){
     const dialog=modal('Добавить несколько записей'),route=select(options(kind),kind==='clients'?'RULES':'SELECTOR');
     const text=area('',12),metric=input(100,'','number');
-    text.placeholder=kind==='clients'?'10.0.0.35 Ноутбук\n10.0.0.40-10.0.0.49 Гости':'9.9.9.9 Сервис\n8.8.4.0/24';
+    text.placeholder=kind==='clients'?'10.0.0.35\n10.0.0.40-10.0.0.49':'9.9.9.9 Сервис\n8.8.4.0/24';
     const form=grid(field('Маршрут',route));if(kind==='routes')form.append(field('Метрика',metric));
     const group=ctx&&listSelector(ctx,ctx.group);
     if(group)form.append(field('Список RouterOS',group));
     const readRoute=kind==='clients'?personal.editor(route,form):null;
     dialog.content.append(form);
     if(kind==='clients')dialog.content.append(clientHint(route),clientRange());
-    dialog.content.append(field('По одному адресу или сети в строке. Название после пробела.',text));
+    dialog.content.append(field(kind==='clients'?'По одному адресу или сети в строке.':'По одному адресу или сети в строке. Название после пробела.',text));
     dialog.save('Добавить в черновик',async()=>{
       check();
       const items=text.value.split('\n').map(l=>l.trim()).filter(Boolean).map(l=>{
