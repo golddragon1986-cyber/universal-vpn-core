@@ -11,6 +11,14 @@
     :local wToken [:tostr ($wFields->1)]
     :if ([:len $wFields]!=6 || [:len $wToken]!=16 || !($wToken ~ "^[a-f0-9]+\$")) do={ :error "Invalid VETH request" }
     :local wRetry (($wFields->0)="running")
+    # A new request must fail before stopping the container if probes cannot run.
+    # A running request keeps both address pairs for recovery when fetch is back.
+    :if ([/system device-mode get fetch] != true) do={
+        :if (!$wRetry && [/ip firewall address-list get $wSlot comment]=$wNote) do={
+            /ip firewall address-list set $wSlot comment=("failed," . $wToken . ",fetch")
+        }
+        :error "VETH requires fetch=yes in device-mode. No network changes made."
+    }
     :local wStarted $wRetry
     :local wCode "stale"
     :local wBase "uvpn-main: base"

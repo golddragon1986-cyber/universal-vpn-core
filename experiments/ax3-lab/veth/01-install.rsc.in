@@ -1,5 +1,5 @@
 {
-# Universal VPN Core 0.76b-veth1. Clean installation only. No in-place upgrade.
+# Universal VPN Core 0.77b. Clean installation only. No in-place upgrade.
 :local lan "LAN"
 :local clients "uvpn-main-lan"
 :local tag "uvpn-main: base"
@@ -9,27 +9,26 @@
 :if ($arch = "arm64") do={ :set model "arm64"; :set minimum 201326592 } else={
     :if ($arch != "arm") do={ :error "ARM or ARM64 RouterOS required" }
 }
-:if ([/system device-mode get container] != true) do={ :error "Enable container device-mode first" }
+:if ([/system device-mode get container] != true || [/system device-mode get fetch] != true) do={ :error "Enable container and fetch in device mode first" }
 :local plain ("universal-vpn-core-" . $model . ".tar")
 :local packed ("universal-vpn-core-" . $model . "-upx.tar")
-:local digests {"universal-vpn-core-armv7.tar"="ca247850e2514c863a35470c641abc0a423cc1bf303c7e3943a8996182568dd1";"universal-vpn-core-armv7-upx.tar"="2a5c048f2a9206788bc4f3ff204f2c10483b9f88d821be7e614295034aee9b44";"universal-vpn-core-arm64.tar"="59f41e1949514a60779a91078d4ce148d3df780c24f160efa0b93a764c985d5e";"universal-vpn-core-arm64-upx.tar"="d86a49ad548cfd65439b372d4daae58b87b3438e7f5e0a1a750e3545dbaa9b08"}
+:local digests #@IMAGE_IDS@
+:local tarBytes #@TAR_BYTES@
 # UPX archives must be staged on the dedicated RAM disk. Keep the
 # installation marker, config, scripts and rootfs on persistent storage.
-:local ramSlot "uvpn076ram"
+:local ramSlot "uvpn077ram"
 :local staged ($ramSlot . "/" . $packed)
 :local upx ([:len [/file find where name=$staged]] = 1)
 :if ($upx) do={
-    :if ([:len [/disk find where slot=$ramSlot and type="tmpfs" and mount-point=$ramSlot]] != 1) do={ :error "Expected a mounted uvpn076ram tmpfs" }
-    :local packedBytes 20162560
+    :if ([:len [/disk find where slot=$ramSlot and type="tmpfs" and mount-point=$ramSlot]] != 1) do={ :error "Expected a mounted uvpn077ram tmpfs" }
     # The bootstrap leaves 1 MiB for the scripts on persistent storage.
     :set minimum 49283072
     :local stageRam 67108864
     :if ($arch = "arm64") do={
         :set minimum 83886080
-        :set packedBytes 21739520
         :set stageRam 134217728
     }
-    :if ([/file get [find where name=$staged] size] != $packedBytes) do={ :error "Invalid 0.76b-veth1 UPX TAR size" }
+    :if ([/file get [find where name=$staged] size] != ($tarBytes->$packed)) do={ :error "Invalid 0.77b UPX TAR size" }
     :if ([/system resource get free-memory] < $stageRam) do={
         :error ("Need " . ($stageRam / 1048576) . " MiB of free RAM after staging UPX")
     }
@@ -37,6 +36,7 @@
 :local internal "universal-vpn"
 :if ([:len [/file find where name="flash"]] > 0) do={ :set internal "flash/universal-vpn" }
 :local candidates [:toarray ""]
+:set ($candidates->"universal-vpn") false
 :set ($candidates->$internal) ([/system resource get free-hdd-space] >= $minimum)
 :foreach disk in=[/disk find where mount-filesystem=yes] do={
     :local mount [/disk get $disk mount-point]
@@ -55,7 +55,7 @@
             :error ("Clean install only. Existing data or marker in " . $folder . ". Back up and remove the previous version using its own uninstaller.")
         }
     }
-    :if ([:len [/file find where name=($folder . "/" . $packed)]] > 0) do={ :error "Upload the UPX TAR to uvpn076ram, not to the installation folder" }
+    :if ([:len [/file find where name=($folder . "/" . $packed)]] > 0) do={ :error "Upload the UPX TAR to uvpn077ram, not to the installation folder" }
     :local item ($folder . "/" . $plain)
     :local hasPlain ([:len [/file find where name=$item]] = 1)
     :if ($upx && $hasPlain) do={ :error "Found both a plain and a staged UPX TAR" }
@@ -69,11 +69,12 @@
         } else={
             :set image $item
             :set digest ($digests->$plain)
+            :if ([/file get [find where name=$item] size] != ($tarBytes->$plain)) do={ :error "Invalid 0.77b plain TAR size" }
         }
     }
 }
-:if ([:len $image] = 0) do={ :error ("Place " . $plain . " with the scripts, or " . $packed . " on uvpn076ram and 01-install.rsc in the target folder") }
-:if ([:len $digest] != 64) do={ :error "Use the 0.76b-veth1 installation script" }
+:if ([:len $image] = 0) do={ :error ("Place " . $plain . " with the scripts, or " . $packed . " on uvpn077ram and 01-install.rsc in the target folder") }
+:if ([:len $digest] != 64) do={ :error "Use the 0.77b installation script" }
 :if (!$writable) do={ :error ("Need " . $minimum . " free bytes after upload on internal storage or a writable ext4 disk") }
 :local root ($base . "/rootfs")
 :local data ($base . "/data")
@@ -158,8 +159,8 @@ $checkVethSlot
 :if ([:len [/ip service find where disabled=no and port=8443]] > 0) do={ :error "REST port 8443 is already in use" }
 # Identify only this release's data. Do not write to an older volume.
 /file add name=$marker type=file
-/file set [find where name=$marker] contents="uvpnc-0.76b-veth1"
-:if ([/file get [find where name=$marker] contents] != "uvpnc-0.76b-veth1") do={ :error "Cannot write 0.76b-veth1 installation marker" }
+/file set [find where name=$marker] contents="uvpnc-0.77b"
+:if ([/file get [find where name=$marker] contents] != "uvpnc-0.77b") do={ :error "Cannot write 0.77b installation marker" }
 :local vWorkerStage false
 :onerror installError in={
     :foreach network,present in=$clientNetworks do={
@@ -285,7 +286,7 @@ $checkVethSlot
 }
 # Verify the extracted OCI configuration before allowing any start.
 :if ([/container get $instance image-id] != $digest) do={
-    :error "Wrong image. Do not start. Remove this installation and use the exact 0.76b-veth1 ARMv7 or ARM64 TAR from this release."
+    :error "Wrong image. Do not start. Remove this installation and use the exact 0.77b ARMv7 or ARM64 TAR from this release."
 }
 :if ($upx && $base = $internal && [/system resource get free-hdd-space] < 16777216) do={
     :error "Less than 16 MiB free on internal storage. Container remains stopped. Use external storage."

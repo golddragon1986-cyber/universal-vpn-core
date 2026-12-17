@@ -1,15 +1,23 @@
 """Static contract for the installer, handoff and recovery path. No network."""
-import re
+import hashlib
+import json
+import tempfile
 import unittest
 from pathlib import Path
-from render import render, VERSION, HERE
+if __package__:
+    from .render import main, render, VERSION, HERE
+else:
+    from render import main, render, VERSION, HERE
 
 def data():
     entries = {}
     for arch in ('armv7','arm64'):
         for upx in ('','-upx'):
             i=len(entries)+1
-            entries[f'universal-vpn-core-{arch}{upx}.tar']={'bytes':18_000_000+i,'image_id':str(i)*64}
+            entries[f'universal-vpn-core-{arch}{upx}.tar']={
+                'bytes':18_000_000+i,'image_id':str(i)*64,'sha256':str(9-i)*64,
+                'version':VERSION+upx, 'platform':'linux/arm/v7' if arch=='armv7' else 'linux/arm64',
+            }
     return {'version':VERSION,'images':entries}
 
 class Installer(unittest.TestCase):
@@ -37,10 +45,16 @@ class Installer(unittest.TestCase):
     def test_bundle_and_dynamic_addresses(self):
         for name,row in self.info['images'].items():
             self.assertIn('"'+name+'"="'+row['image_id']+'"',self.setup)
-            if '-upx' in name:self.assertIn('packedBytes '+str(row['bytes']),self.setup)
+            self.assertIn(f'"{name}"={row["bytes"]}',self.setup)
         for name,script in self.files.items():
             self.assertLess(len(script),65535)
             self.assertNotIn('#@',script)
+            self.assertNotIn('0.76b',script)
+            self.assertNotIn('uvpn076',script)
+            self.assertNotIn('veth1',script)
+            self.assertNotIn('\r',script)
+            if name != 'install-latest.rsc':
+                self.assertIn('uvpnc-'+VERSION,script)
             self.assertNotIn('172.31.41.',script.replace('"172.31.41.2/24"',''))
             self.assertNotIn('uvpn-main-rest policy=read,write,policy',script)
             if name.startswith(('02','03','04')):
@@ -54,6 +68,82 @@ class Installer(unittest.TestCase):
         self.assertIn('get scheduler]) do={',self.worker)
         self.assertNotIn('device-mode update',self.setup)
         self.assertIn('system scheduler remove',self.files['04-uninstall.rsc'])
+        self.assertIn(':global uvpnRemove077',self.files['04-uninstall.rsc'])
+        self.assertIn('"DELETE-0.77b"',self.files['04-uninstall.rsc'])
+
+    def test_release_pins_git_assets_before_writes(self):
+        loader=self.loader
+        self.assertIn(':local tag "v0.77b"',loader)
+        self.assertIn(':global uvpn077Package',loader)
+        self.assertIn('https://api.github.com/repos/golddragon1986-cyber/universal-vpn-core/releases',loader)
+        self.assertIn('"/tags/" . $tag',loader)
+        self.assertNotIn('raw.githubusercontent.com',loader)
+        self.assertIn('($metadata->"tag_name") != $tag',loader)
+        self.assertIn('($metadata->"draft") = true',loader)
+        for line in loader.splitlines():
+            if '/tool fetch' in line:
+                self.assertIn('check-certificate=yes',line)
+        self.assertEqual(loader.count('"sha256:'),8)
+        for name,row in self.info['images'].items():
+            self.assertIn(f'"{name}"="sha256:{row["sha256"]}"',loader)
+            self.assertIn(f'"{name}"={row["bytes"]}',loader)
+        for name,payload in render(self.info).items():
+            if name=='install-latest.rsc':continue
+            self.assertIn(f'"{name}"="sha256:{hashlib.sha256(payload).hexdigest()}"',loader)
+            self.assertIn(f'"{name}"={len(payload)}',loader)
+        for check in ('($item->"digest") != ($expectedHashes->$key)', '($item->"size") != ($sizes->$key)',
+                      'Missing release asset', 'Existing installation files'):
+            self.assertLess(loader.index(check),loader.index('/disk add type=tmpfs'))
+            self.assertLess(loader.index(check),loader.index('/file add name=$target'))
+        self.assertLess(loader.index('Invalid download'),loader.index('/import file-name='))
+        self.assertLess(self.setup.index('image-id] != $digest'),self.setup.index('start-on-boot=yes'))
+        self.assertLess(loader.index('Image verification did not complete'),loader.index('/container start $instance'))
+        self.assertLess(loader.index('/container start $instance'),loader.index('"/02-enable-routing.rsc"'))
+
+    def test_tmpfs_for_both_upx_images(self):
+        for script in (self.loader,self.setup):
+            self.assertIn(':local ramSlot "uvpn077ram"',script)
+            self.assertIn(':set model "arm64"',script)
+            self.assertIn(':local model "armv7"',script)
+            self.assertIn(' . $model . "-upx.tar"',script)
+            self.assertIn('type="tmpfs"',script)
+        self.assertIn('tmpfs-max-size=48M smb-sharing=no media-sharing=no',self.loader)
+        self.assertIn('($ramSlot . "/" . $image)',self.loader)
+        self.assertIn('($ramSlot . "/" . $packed)',self.setup)
+        self.assertIn('size] != ($tarBytes->$packed)',self.setup)
+        self.assertIn('size] != ($tarBytes->$plain)',self.setup)
+        self.assertIn(':set image $staged',self.setup)
+        self.assertLess(self.loader.index('dst-path=$archive'), self.loader.index(':set files {'))
+        self.assertNotIn('$image',next(l for l in self.loader.splitlines() if ':set files {' in l))
+        for marker in ('RAM disk identity changed','Extraction still in progress','Unexpected files'):
+            self.assertLess(self.loader.index(marker),self.loader.index('/disk remove $owned'))
+        for mib in (48,81,96,192):self.assertIn(str(mib*1024*1024),self.loader)
+        for mib in (47,80,64,128,16):self.assertIn(str(mib*1024*1024),self.setup)
+
+    def test_release_instructions(self):
+        guide=(HERE/'README.md').read_text(encoding='utf-8')
+        repo='golddragon1986-cyber/universal-vpn-core'
+        self.assertEqual(guide.count(f'https://raw.githubusercontent.com/{repo}/v{VERSION}/scripts/install-latest.rsc'),2)
+        for asset in (*self.info['images'],'SHA256SUMS','BUILD-INFO.json'):
+            self.assertIn(f'https://github.com/{repo}/releases/download/v{VERSION}/{asset}',guide)
+        for variant in ('plain','upx'):
+            self.assertIn(f':global uvpn077Package "{variant}"',guide)
+        self.assertIn(f':global uvpnRemove077 "DELETE-{VERSION}"',guide)
+        for name in (*self.files,'uvpn077ram','uvpnVethAddress','uvpnVethGateway','uvpnVethNoPrompt'):
+            self.assertIn(name,guide)
+
+    def test_fetch_disabled_preserves_recovery_and_never_switches(self):
+        guard='[/system device-mode get fetch] != true'
+        for script,first in [(self.loader,'/tool fetch'),(self.setup,'/file add name=$marker'),
+                             (self.files['02-enable-routing.rsc'],'/tool fetch')]:
+            self.assertLess(script.index(guard), script.index(first))
+        w=self.worker
+        for action in ('/container stop','/interface veth set','comment=("running,"', '$wSwitch $wNew $wOld'):
+            self.assertLess(w.index(guard),w.index(action))
+        blocked=w[w.index(guard):w.index(':local wStarted')]
+        self.assertIn('!$wRetry && [/ip firewall address-list get $wSlot comment]=$wNote',blocked)
+        self.assertIn('comment=("failed," . $wToken . ",fetch")',blocked)
+        self.assertIn(':error "VETH requires fetch=yes',blocked)
 
     def test_transaction(self):
         w=self.worker
@@ -69,11 +159,35 @@ class Installer(unittest.TestCase):
         self.assertIn(':if ($wRetry)',w)
 
     def test_bad_release_is_refused(self):
-        for key,bad in [('image_id','not-a-hash'),('bytes',40*1024*1024)]:
+        for key,bad in [('image_id','not-a-hash'),('sha256','Z'*64),('bytes',40*1024*1024),
+                        ('bytes',0),('bytes',True),('platform','linux/arm64'),('version',VERSION)]:
             info=data()
             info['images']['universal-vpn-core-armv7-upx.tar'][key]=bad
             with self.assertRaises(ValueError):render(info)
         for arg in ({'version':'0.76b'}, {'version':VERSION,'images':{}}):
             with self.assertRaises(ValueError):render(arg)
+
+    def test_archive_sha256_and_manifest(self):
+        with tempfile.TemporaryDirectory() as work:
+            folder=Path(work)
+            info=data()
+            for name,item in info['images'].items():
+                payload=name.encode()
+                (folder/name).write_bytes(payload)
+                item.update(bytes=len(payload),sha256=hashlib.sha256(payload).hexdigest())
+            (folder/'BUILD-INFO.json').write_text(json.dumps(info),encoding='utf-8')
+            # A same-size edit must fail before any generated file is written.
+            (folder/name).write_bytes(b'x'*len(payload))
+            with self.assertRaisesRegex(ValueError,'SHA-256'):main(folder,github=True)
+            self.assertFalse((folder/'01-install.rsc').exists())
+            (folder/name).write_bytes(payload)
+            main(folder)
+            self.assertFalse((folder/'install-latest.rsc').exists())
+            main(folder,github=True)
+            for name,payload in render(info).items():
+                self.assertEqual((folder/name).read_bytes(),payload)
+            expected=''.join(f'{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n'
+                             for p in sorted(folder.iterdir(),key=lambda path:path.name) if p.name!='SHA256SUMS')
+            self.assertEqual((folder/'SHA256SUMS').read_bytes(),expected.encode())
 
 if __name__=='__main__':unittest.main()

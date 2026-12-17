@@ -1,12 +1,12 @@
 {
 # Universal VPN Core. This installer must use its matching release and scripts.
-# Optional one-shot selector in the caller's terminal: :global uvpnVethPackage "upx"
-:global uvpnVethPackage
+# Optional one-shot selector in the caller's terminal: :global uvpn077Package "upx"
+:global uvpn077Package
 :local variant "plain"
-:if ([:len [:tostr $uvpnVethPackage]] > 0) do={ :set variant [:tostr $uvpnVethPackage] }
-:set uvpnVethPackage
+:if ([:len [:tostr $uvpn077Package]] > 0) do={ :set variant [:tostr $uvpn077Package] }
+:set uvpn077Package
 :if ($variant != "plain" && $variant != "upx") do={ :error "Choose plain or upx" }
-:local tag "v0.76b-veth1"
+:local tag "v0.77b"
 :local api "https://api.github.com/repos/golddragon1986-cyber/universal-vpn-core/releases"
 :local arch [/system resource get architecture-name]
 :local model "armv7"
@@ -18,13 +18,15 @@
 :if ([:len [/container find where name="universal-vpn-core" or interface="uvpn-main-veth"]] > 0 || [:len [/interface find where name="uvpn-main-veth" or name="uvpn-main-br"]] > 0 || [:len [/container mounts find where list="uvpn-main"]] > 0 || [:len [/container envs find where list="uvpn-main"]] > 0) do={
     :error "Clean installation only. Back up the current version and use its own uninstaller first."
 }
-:local image ("universal-vpn-core-" . $model)
-:if ($variant = "upx") do={ :set image ($image . "-upx") }
-:set image ($image . ".tar")
 :local upx ($variant = "upx")
-:local ramSlot "uvpn076ram"
+:local ramSlot "uvpn077ram"
+:local plain ("universal-vpn-core-" . $model . ".tar")
+:local packed ("universal-vpn-core-" . $model . "-upx.tar")
+:local image $plain
+:if ($upx) do={ :set image $packed }
 :local internal "universal-vpn"
 :if ([:len [/file find where name="flash"]] > 0) do={ :set internal "flash/universal-vpn" }
+:if (!$upx && [:len [/file find where name=($ramSlot . "/" . $packed)]] > 0) do={ :error "A staged UPX TAR already exists. Check uvpn077ram first." }
 :if ($upx) do={
     # 01 requires 47/80 MiB after the small scripts, with 1 MiB extra here.
     :set required 50331648
@@ -36,13 +38,14 @@
     :if ([/system resource get free-memory] < $downloadRam) do={
         :error ("UPX needs " . ($downloadRam / 1048576) . " MiB of free RAM before download")
     }
-    :if ([:len [/disk find where slot=$ramSlot or mount-point=$ramSlot]] > 0 || [:len [/file find where name=$ramSlot]] > 0) do={ :error "uvpn076ram already exists. Check its owner before retrying." }
+    :if ([:len [/disk find where slot=$ramSlot or mount-point=$ramSlot]] > 0 || [:len [/file find where name=$ramSlot]] > 0) do={ :error "uvpn077ram already exists. Check its owner before retrying." }
     :if ([:len [/container find where extracting=yes]] > 0) do={ :error "Another container is extracting" }
 }
 :local target ""
 :local eligible 0
 :local internalFits ([/system resource get free-hdd-space] >= $required)
 :local folders [:toarray ""]
+:set ($folders->"universal-vpn") true
 :set ($folders->$internal) true
 :foreach disk in=[/disk find where mount-filesystem=yes] do={
     :local mount [/disk get $disk mount-point]
@@ -65,11 +68,9 @@
     }
 }
 :if ([:len [/file find where name=$target]] > 0) do={ :error ("Target already exists: " . $target . ". Clean installation only.") }
-:if ($upx) do={
-    :foreach folder,present in=$folders do={
-        :foreach suffix in={"01-install.rsc";"rootfs";"data";"universal-vpn.install-marker";$image;("universal-vpn-core-" . $model . ".tar")} do={
-            :if ([:len [/file find where name=($folder . "/" . $suffix)]] > 0) do={ :error ("Existing installation files in " . $folder . ". Check before installing UPX.") }
-        }
+:foreach folder,present in=$folders do={
+    :foreach suffix in={"01-install.rsc";"rootfs";"data";"universal-vpn.install-marker";$plain;$packed} do={
+        :if ([:len [/file find where name=($folder . "/" . $suffix)]] > 0) do={ :error ("Existing installation files in " . $folder . ". Clean installation only.") }
     }
 }
 
@@ -82,21 +83,25 @@
 :local metadata
 :do {
     :local response [/tool fetch url=($api . "/tags/" . $tag) output=user as-value check-certificate=yes]
-    :set metadata [:deserialize ($response->"data") from=json]
-} on-error={ :error "Could not read the v0.76b-veth1 release from GitHub" }
+    :set metadata [:deserialize ($response->"data") from=json options=json.no-string-conversion]
+} on-error={ :error "Could not read the v0.77b release from GitHub" }
 :if (($metadata->"tag_name") != $tag || ($metadata->"draft") = true) do={ :error "Unexpected release" }
 :local files {"01-install.rsc";"02-enable-routing.rsc";"03-disable-routing.rsc";"04-uninstall.rsc";$image}
+# Pin the GitHub asset digests to this build. Check sizes on disk separately.
+:local expectedHashes #@ASSET_HASHES@
+:local sizes #@ASSET_BYTES@
 :local ids [:toarray ""]
-:local sizes [:toarray ""]
 :foreach item in=($metadata->"assets") do={
     :local key ($item->"name")
-    :if (($item->"state") = "uploaded") do={
+    :if (($item->"state") = "uploaded" && [:typeof ($sizes->$key)] = "num") do={
+        :if ([:typeof ($ids->$key)] = "num") do={ :error ("Duplicate release asset: " . $key) }
+        :if (($item->"digest") != ($expectedHashes->$key)) do={ :error ("GitHub SHA-256 mismatch or unavailable: " . $key) }
+        :if (($item->"size") != ($sizes->$key)) do={ :error ("GitHub size mismatch: " . $key) }
         :set ($ids->$key) ($item->"id")
-        :set ($sizes->$key) ($item->"size")
     }
 }
 :foreach key in=$files do={
-    :if ([:typeof ($ids->$key)] != "num" || [:typeof ($sizes->$key)] != "num" || ($sizes->$key) < 1) do={ :error ("Missing release asset: " . $key) }
+    :if ([:typeof ($ids->$key)] != "num" || ($ids->$key) < 1) do={ :error ("Missing release asset: " . $key) }
 }
 :local ramId
 :local releaseRam do={
@@ -104,8 +109,11 @@
     :local found [/disk find where slot=$slotName and type="tmpfs"]
     :if ([:len $found] != 1 || [:pick $found 0] != $owned) do={ :error "RAM disk identity changed; not removing it" }
     :if ([:len [/container find where name="universal-vpn-core" and extracting=yes]] > 0) do={
-        :put "Extraction still in progress. Retained uvpn076ram."
+        :put "Extraction still in progress. Retained uvpn077ram."
         :return false
+    }
+    :foreach item in=[/file find where name~"^uvpn077ram/"] do={
+        :if ([/file get $item name] != ($slotName . "/" . $tarName)) do={ :error "Unexpected files. Retained uvpn077ram." }
     }
     /disk remove $owned
     :return true
@@ -136,13 +144,19 @@
         :local fileId [/file find where name=$destination]
         :if ([:len $fileId] != 1 || [/file get $fileId size] != $fileBytes) do={ :error ("Invalid download: " . $key) }
     }
+    :set uvpnVethAddress $vCidr
+    :set uvpnVethGateway $vGw
+    :set uvpnVethNoPrompt $vQuiet
     /import file-name=($target . "/01-install.rsc")
 } do={
-    :if ($upx) do={ :do { $releaseRam owned=$ramId slotName=$ramSlot } on-error={ :put "Check uvpn076ram before retrying." } }
+    :set uvpnVethAddress
+    :set uvpnVethGateway
+    :set uvpnVethNoPrompt
+    :if ($upx) do={ :do { $releaseRam owned=$ramId slotName=$ramSlot tarName=$image } on-error={ :put "Check uvpn077ram before retrying." } }
     :error ("Setup failed: " . $setupError)
 }
 :if ($upx) do={
-    :if ([$releaseRam owned=$ramId slotName=$ramSlot] != true) do={ :error "UPX staging not released. Check uvpn076ram." }
+    :if ([$releaseRam owned=$ramId slotName=$ramSlot tarName=$image] != true) do={ :error "UPX staging not released. Check uvpn077ram." }
 }
 :local instance [/container find where name="universal-vpn-core" and interface="uvpn-main-veth"]
 :if ([:len $instance] != 1 || [/container get $instance start-on-boot] != true) do={ :error "Image verification did not complete" }
