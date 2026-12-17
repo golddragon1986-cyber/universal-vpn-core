@@ -169,7 +169,7 @@ function updateTools(){
     tools.replaceChildren(status,act(stopping?'Останавливаем…':'Остановить',()=>{stopping=true;updateTools()},'',stopping));
     return
   }
-  const chosen=()=>selected.map(n=>n.name);
+  const chosen=()=>batchNames(selected,n=>marks.has(n.name));
   const check=act('Проверить и выбрать доступные',()=>checks(ordinary,true),'primary',!ordinary.length||!!task);
   tools.replaceChildren(check,
       act('Выбрать неактивные',()=>{marks.clear();ordinary.filter(n=>!n.enabled).forEach(n=>marks.add(n.name));draw()},'',!ordinary.length||!!task),
@@ -442,7 +442,10 @@ function subscription(sub,members){
     const mark=checkbox('Выбрать показанные · '+ordinary.length,sel);mark.className='v-group-pick';line.append(mark);
     const full=ordinary.length===nodes().filter(n=>n.subscription_id===sub.id&&!n.profile).length;
     const auto=full&&sub.automation?.enabled;
-    const choose=enabled=>save('set_enabled',full?{subscription:sub.id,enabled}:{names:ordinary.map(n=>n.name),enabled});
+    const choose=enabled=>{
+      const names=batchNames(ordinary,n=>n.subscription_id===sub.id);
+      return save('set_enabled',full?{subscription:sub.id,enabled}:{names,enabled})
+    };
     actions.append(act(full?'Включить все':'Включить показанные',()=>choose(true),'',loading||ordinary.every(n=>n.enabled)&&!(auto&&sub.balance_paused)),
       act(full?'Отключить все':'Отключить показанные',()=>choose(false),'',loading||ordinary.every(n=>!n.enabled)&&!(auto&&!sub.balance_paused)))
   }
@@ -473,6 +476,23 @@ function matchFlag(n){
     default:return true
   }
 }
+function filteredNodes(){
+  const flat=tab(),term=search.value.toLowerCase().trim();
+  return nodes().filter(n=>(flat||n.subscription_id)&&(!group.value||(group.value==='-'?!n.subscription_id||n.stale:group.value===n.subscription_id))&&
+    (!kind.value||kind.value===protocol(n))&&(!clientFilter.value||clientFilter.value===(n.client||'mihomo'))&&matchFlag(n)&&
+    (!term||[n.label,n.name,n.protocol,n.subscription,n.transport,n.security,countryCode(n),clientLabels[n.client||'mihomo']].some(v=>String(v||'').toLowerCase().includes(term))))
+}
+const sameNames=(a,b)=>a.length===b.length&&a.every((n,i)=>n.name===b[i].name);
+function batchNames(shown,include){
+  // A health report may arrive after the button was rendered. Never retarget
+  // a click to a different set of connections without showing the new list.
+  updateLatency();
+  const current=filteredNodes().filter(n=>!n.profile&&include(n));
+  if(!sameNames(shown,current)){
+    draw();throw Error('Список изменился. Проверьте выбор и повторите действие.')
+  }
+  return current.map(n=>n.name)
+}
 function draw(){
   if(!initialized)return;
   const flat=tab(),loading=!!task||checking;
@@ -489,9 +509,8 @@ function draw(){
     top.dataset.mode=flat+':'+loading
   }
   const term=search.value.toLowerCase().trim();
-  visible=nodes().filter(n=>(flat||n.subscription_id)&&(!group.value||(group.value==='-'?!n.subscription_id||n.stale:group.value===n.subscription_id))&&
-    (!kind.value||kind.value===protocol(n))&&(!clientFilter.value||clientFilter.value===(n.client||'mihomo'))&&matchFlag(n)&&
-    (!term||[n.label,n.name,n.protocol,n.subscription,n.transport,n.security,countryCode(n),clientLabels[n.client||'mihomo']].some(v=>String(v||'').toLowerCase().includes(term))));
+  updateLatency();
+  visible=filteredNodes();
   const keep=new Set(visible.map(n=>n.name));
   for(const name of marks)if(!keep.has(name))marks.delete(name);
   const blocks=[];
@@ -519,11 +538,13 @@ function draw(){
     [report.added!=null?'Добавлено '+report.added:'',report.updated!=null?'Обновлено '+report.updated:'',report.skipped?'Пропущено несовместимых записей '+report.skipped:'',report.kept?'Сохранено прежних соединений '+report.kept:'',report.compiled?'Обработано сценариев '+report.compiled:'',report.routed?'Пропущено несовместимых профилей '+report.routed:'',report.fallback?'Оставлено на Mihomo из-за несовместимости с выбранным клиентом '+report.fallback:''].filter(Boolean).join(' · ');
   if(!flash.textContent)flash.hidden=true
 }
-function updateMeters(){
+function updateLatency(){
   for(const n of nodes())if(n.enabled){
     const ms=window.toolbarDelay?.(n.name);
     if(ms===-1||Number.isFinite(ms)&&ms>0)latency.set(n.name,ms===-1?false:ms)
   }
+}
+function updateMeters(){
   for(const test of items.querySelectorAll('.v-test'))showResult(test,test.dataset.name);
   for(const meter of items.querySelectorAll('.v-traffic')){
     const stat=data.traffic?.nodes?.[meter.dataset.name];
@@ -540,7 +561,12 @@ function render(snapshot){
     search.oninput=group.onchange=kind.onchange=clientFilter.onchange=flag.onchange=()=>{openDuringFilter.clear();draw()};
   }
   const key=JSON.stringify([nodes(),subs(),tab(),data.active,data.planned,data.revision,data.pending,data.vpn,data.pool?.selected,Object.entries(data.pool?.channels||{}).map(([k,p])=>[k,p?.selected])]);
-  if(key===latest){updateMeters();return}
+  if(key===latest){
+    updateLatency();
+    if((flag.value==='up'||flag.value==='down')&&!sameNames(visible,filteredNodes()))draw();
+    else updateMeters();
+    return
+  }
   latest=key;
   filters(tab());
   if(!initialized){initialized=true;group.value=tab()?'-':''}

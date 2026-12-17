@@ -428,6 +428,57 @@ fn same_endpoint(x: &Value, y: &Value) -> bool {
     }
     x["port"] == y["port"] && s(&x["server"]).eq_ignore_ascii_case(s(&y["server"]))
 }
+
+// Reserve strong matches across the entire feed before reusing a channel on
+// weaker evidence. A new entry on the same relay must not take another entry's
+// local overrides, selected state or rules simply because it appeared first.
+fn match_feed(old: &[Value], incoming: &[Value]) -> Vec<Option<usize>> {
+    let score = |node: &Value, p: &Value| -> u8 {
+        let src = source(node);
+        if src["type"] != p["type"] {
+            return 0;
+        }
+        let label = node["provider_label"].as_str().unwrap_or_else(|| s(&node["source_label"]));
+        let named = label == clean(s(&p["name"]));
+        let exact = src.as_object().zip(p.as_object()).is_some_and(|(a, b)| {
+            a.len() == b.len() && a.iter().all(|(k, v)| k == "name" || b.get(k) == Some(v))
+        });
+        if exact {
+            if named { 5 } else { 4 }
+        } else if same_endpoint(src, p) {
+            if named { 3 } else { 1 }
+        } else if named {
+            2
+        } else {
+            0
+        }
+    };
+    // At most 200 feed entries and 1024 saved nodes. Keep only a byte per pair.
+    let ranks: Vec<Vec<u8>> = incoming.iter()
+        .map(|p| old.iter().map(|n| score(n, p)).collect())
+        .collect();
+    let mut matched = vec![None; incoming.len()];
+    let mut used = vec![false; old.len()];
+    for rank in (1..=5).rev() {
+        for (i, row) in ranks.iter().enumerate() {
+            if matched[i].is_some() {
+                continue;
+            }
+            let mut candidates = (0..old.len()).filter(|&j| !used[j] && row[j] == rank);
+            let Some(j) = candidates.next() else { continue };
+            // Ambiguous credential rotations are new entries. Keep live or edited
+            // originals through the normal stale-node path instead of guessing.
+            if rank < 4 && (candidates.next().is_some() || ranks.iter().enumerate()
+                .any(|(k, other)| k != i && matched[k].is_none() && other[j] == rank)) {
+                continue;
+            }
+            matched[i] = Some(j);
+            used[j] = true;
+        }
+    }
+    matched
+}
+
 fn checked_client(value: &Value) -> Checked<&str> {
     let Some(client) = value.as_str() else {
         return Err("Выберите клиент VPN");
@@ -485,35 +536,11 @@ fn ingest_with_client(
     }
     let mut matched = 0;
     let mut added = 0;
-    for mut p in feed.proxies {
+    let matches = match_feed(&old, &feed.proxies);
+    for (mut p, found) in feed.proxies.into_iter().zip(matches) {
         let label = clean(s(&p["name"])).to_owned();
-        let rank = |n: &Value| {
-            let src = source(n);
-            let mut cmp = p.clone();
-            cmp["name"] = src["name"].clone();
-            let eq = src == &cmp;
-            let name = n["source_label"] == label || n["provider_label"] == label;
-            let endpoint = same_endpoint(src, &p);
-            if eq {
-                5
-            } else if endpoint && name {
-                4
-            } else if endpoint {
-                3
-            } else if name && src["type"] == p["type"] {
-                2
-            } else {
-                0
-            }
-        };
-        let found = old
-            .iter()
-            .enumerate()
-            .map(|(i, n)| (i, rank(n)))
-            .filter(|(_, r)| *r > 0)
-            .max_by_key(|(_, r)| *r);
-        if let Some((idx, _)) = found {
-            let previous = old.remove(idx);
+        if let Some(idx) = found {
+            let previous = old[idx].take();
             let mut n = previous.clone();
             p["name"] = n["proxy"]["name"].clone();
             if n["connection_provider"].is_object() {
@@ -572,7 +599,7 @@ fn ingest_with_client(
     }
     // A partial response must not delete live routes, local edits, or entries
     // a newer client may be able to handle on the next successful refresh.
-    for mut n in old {
+    for mut n in old.into_iter().filter(|n| !n.is_null()) {
         if feed.skipped > 0
             || rejected > 0
             || n["balance"] == true
@@ -1205,6 +1232,45 @@ mod tests {
         .unwrap();
         assert!(apply(&data, &mut cfg, &mut json!({})).is_err());
     }
+    #[test]
+    fn refresh_reserves_existing_channels_when_relay_is_shared() {
+        let a = "trojan://PASS_A@relay.example.test:443?sni=italy.example.test#Italy";
+        let b = "trojan://PASS_B@relay.example.test:443?sni=sweden.example.test#Sweden";
+        let mut d = json!({"subscriptions":{"s":{"name":"S"}},"nodes":[]});
+        ingest(&mut d, "s", parse::parse(a, "VPN").unwrap(), true).unwrap();
+        let key = node_name(&d["nodes"][0]).to_owned();
+        let mut proxy = d["nodes"][0]["proxy"].clone();
+        proxy["sni"] = "local.example.test".into();
+        edit(&mut d, "connection", &json!({"name":key,"label":"Local","proxy":proxy}), &json!({})).unwrap();
+        for raw in [format!("{b}\n{a}"), format!("{a}\n{b}")] {
+            ingest(&mut d, "s", parse::parse(&raw, "VPN").unwrap(), false).unwrap();
+            let rows = list(&d["nodes"]);
+            assert_eq!(rows.len(), 2);
+            let original = rows.iter().find(|r| node_name(r) == key).unwrap();
+            assert_eq!(original["proxy"]["password"], "PASS_A");
+            assert_eq!(original["proxy"]["sni"], "local.example.test");
+            assert_eq!(original["source_label"], "Local");
+            assert_eq!(original["balance"], true);
+            let added = rows.iter().find(|r| node_name(r) != key).unwrap();
+            assert_eq!(added["proxy"]["password"], "PASS_B");
+            assert_eq!(added["balance"], false);
+        }
+    }
+
+    #[test]
+    fn refresh_prefers_stable_labels_and_does_not_guess_ambiguous_rotations() {
+        let proxy = |name: &str, password: &str| {
+            json!({"name":name,"type":"trojan","server":"relay.test","port":443,"password":password})
+        };
+        let old = [json!({"proxy":proxy("x","old"),"source_label":"X"}),
+                   json!({"proxy":proxy("y","old"),"source_label":"Y"})];
+        assert_eq!(match_feed(&old, &[proxy("Y","old"),proxy("X","old")]), vec![Some(1), Some(0)]);
+        assert_eq!(match_feed(&old, &[proxy("Y","new"),proxy("X","new")]), vec![Some(1), Some(0)]);
+        assert_eq!(match_feed(&old, &[proxy("Z","new")]), vec![None]);
+        assert_eq!(match_feed(&old[..1], &[proxy("Z","new"),proxy("W","new")]), vec![None,None]);
+        assert_eq!(match_feed(&old[..1], &[proxy("Z","new")]), vec![Some(0)]);
+    }
+
     #[test]
     fn refresh_keeps_profiles_and_merges_local_changes() {
         let mut d = db();

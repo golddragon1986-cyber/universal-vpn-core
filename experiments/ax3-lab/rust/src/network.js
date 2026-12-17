@@ -461,7 +461,6 @@ networkStyle.textContent=`
 document.head.append(networkStyle);
 const domainPages={};
 let routerRead;
-let serial=0;
 const dnsSelection={key:'',follow:true};
 function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
   const net=s.network,targets=list(net.targets).map(x=>[x.value,targetLabel(x.value,x.label)]);
@@ -490,11 +489,14 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
     };
     route.addEventListener('change',update);update();return hint
   }
-  const edit=(kind,action,args)=>window.moduleEdit('network',action,{kind,...args});
+  const version={id:s.active,revision:s.revision};
+  const edit=(kind,action,args)=>window.moduleEdit('network',action,{kind,...args},version);
   const run=(action,args={})=>window.moduleRun('network',action,args);
-  const revision=serial;
   function check(){
-    if(serviceOnly ? s.revision!==state.revision : revision!==serial)throw new Error('За время редактирования настройки изменились. Откройте запись заново.')
+    // Each tab retains its own DOM and handlers while hidden.
+    if(stale(version)||s.veth?.cidr!==state.veth?.cidr||s.veth?.gateway!==state.veth?.gateway||
+       !!s.router_configured!==!!state.router_configured)
+      throw new Error('За время редактирования настройки изменились. Откройте запись заново.')
   }
   function listSelector(ctx,value){
     return select([['','Локально, без записи в список'],...ctx.lists.map(k=>[k,k])],value||'');
@@ -1588,7 +1590,6 @@ function clientsInRange(traffic){
     return matched&&{download,upload,active,range:true}
   }
 }
-let last='';
 window.scenarioDNS={
   fill(ctx,data,version){
     const host=byId('scenario-dns');host.classList.add('stack');
@@ -1600,8 +1601,7 @@ window.renderNetwork=(s,page,embedded=null)=>{
   if(!['routes','clients','rules','dns'].includes(page) || !s.network)return;
   const root=embedded||byId(page==='dns'||page==='rules'?page+'-extra':page);
   if(!root)return;
-  const key=JSON.stringify([s.active,s.network,s.veth?.cidr,s.veth?.gateway,(page==='routes'||page==='dns')&&s.revision,!!s.router_configured,(page==='clients'||page==='routes')&&!!s.pending]);
-  if(key!==last){last=key;serial++}
+  const key=JSON.stringify([s.active,s.network,s.veth?.cidr,s.veth?.gateway,s.revision,!!s.router_configured,(page==='clients'||page==='routes')&&!!s.pending]);
   if(page==='clients'||root._network!==key){createContext(s,embedded?'wizard-':'')(page,root);root._network=key}
   if(page==='clients')return; // Counters also update on client-side filter and page changes.
   const meters=page==='rules'&&!embedded?byId('rule-table'):root;

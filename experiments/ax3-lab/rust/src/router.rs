@@ -880,6 +880,9 @@ enum Change {
     Lease {
         action: String,
         before: Value,
+        // Older journals have only the panel's comment as evidence of a pin.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pinned: Option<String>,
     },
 }
 fn lease_matches(row: &Value, id: &Value) -> bool {
@@ -910,7 +913,7 @@ impl Change {
             Self::Return { network, add } => {
                 json!({"what":"Обратный путь","key":network,"action":if *add{"Добавить"}else{"Удалить"},"to":BYPASS})
             }
-            Self::Lease { action, before } => {
+            Self::Lease { action, before, .. } => {
                 json!({"what":"DHCP","key":lease_info(before)["address"],"action":action_label(action),"to":lease_info(before)["mac"]})
             }
         }
@@ -1100,6 +1103,7 @@ fn plan(api: &impl Rest, old: &Value, data: &Value, cfg: &Value) -> Checked<Vec<
             output.push(Change::Lease {
                 action: req.action,
                 before: row.clone(),
+                pinned: None,
             });
         }
     }
@@ -1130,14 +1134,92 @@ fn proposed(data: &Value, view: &Value) -> Checked<Value> {
         view["network"]["scenario_capture"] == true)
 }
 
+// Never claim an existing route just because it covers a preset. A route
+// scheduled for deletion cannot serve as coverage for the next generation.
+fn resolve_ingress(api: &impl Rest, before: &Value, data: &mut Value, view: &Value) -> Checked<()> {
+    let Some(required) = view["network"]["check_ipv4"].as_array() else { return Ok(()) };
+    let previous = exports(before)?;
+    let next = exports(data)?;
+    let routes = api.get(ROUTE)?;
+    let routes = list(&routes)?;
+    let rules = api.get(RULE)?;
+    let rules = list(&rules)?;
+    let gateway = veth_ip();
+    let active = |r: &Value| yes(&r["active"]) && !yes(&r["disabled"]) && !yes(&r["invalid"]);
+    let bypass = routes.iter().any(|r| {
+        r["routing-table"] == BYPASS && r["dst-address"] == "0.0.0.0/0" && active(r)
+    });
+    let mut verified = BTreeSet::new();
+    let mut diverted = BTreeSet::new();
+    let mut conflicts = BTreeSet::new();
+    for r in routes.iter().filter(|r| active(r)) {
+        let prefix = s(r, "dst-address");
+        let table = s(r,"routing-table");
+        let main = matches!(table, "" | "main");
+        if (main && r["gateway"] != gateway) || table == BYPASS {
+            if let Ok((first, _)) = net_parts(prefix, false) {
+                diverted.insert((first, prefix));
+            }
+        }
+        if !main { continue; }
+        if r["gateway"] != gateway || !verified.insert(prefix) {
+            conflicts.insert(prefix);
+        }
+    }
+    let mut returns = BTreeSet::new();
+    for r in rules.iter().filter(|r| !yes(&r["disabled"]) && !yes(&r["invalid"])) {
+        let src = s(r,"src-address");
+        if src.strip_suffix("/32").unwrap_or(src) != gateway { continue; }
+        let prefix = s(r,"dst-address");
+        if r["action"] != "lookup-only-in-table" || r["table"] != BYPASS
+            || !s(r, "interface").is_empty() || !s(r,"routing-mark").is_empty()
+            || !returns.insert(prefix) {
+            conflicts.insert(prefix);
+        }
+    }
+    let covered = bypass && !required.is_empty() && required.iter().all(|v| {
+        let Some(p) = v.as_str() else { return false };
+        let Ok((first,last)) = net_parts(p,true) else { return false };
+        // A more specific active route wins even when the expected route exists.
+        if diverted.range((first,"")..).take_while(|(ip,_)| *ip <= last)
+            .any(|(_,key)| net_parts(key,false).is_ok_and(|(_,end)| end<=last)) {
+            return false;
+        }
+        // A newly exported pair goes through the normal protected route plan
+        // before capture is detached. Conflicting routes abort the transaction.
+        if next.contains_key(p) != previous.contains_key(p) {
+            return next.contains_key(p);
+        }
+        !conflicts.contains(p) && verified.contains(p) && returns.contains(p)
+    });
+    if covered {
+        if let Some(fields) = data.as_object_mut() { fields.remove("scenario_capture"); }
+    } else {
+        data["scenario_capture"] = true.into();
+    }
+    Ok(())
+}
+
+// An intended export is not proof of an active path. Re-read both tables
+// after the final route mutation, before detaching the old LAN policy.
+fn verify_selective_path(api: &impl Rest, view: &Value) -> Checked<()> {
+    let mut proof = json!({});
+    resolve_ingress(api, &Value::Null, &mut proof, view)?;
+    if proof["scenario_capture"] == true {
+        return Err("RouterOS не подтвердил маршруты Telegram и обратный путь");
+    }
+    Ok(())
+}
+
 pub fn diff(data: &Value, view: &Value) -> Checked<Value> {
     let state = crate::native::read(crate::native::ACTIVE)?;
     if state["view"]["revision"] != view["revision"] {
         return Err("Черновик изменился. Обновите список маршрутов");
     }
     let baseline = published(&state)?;
-    let data = proposed(data, view)?;
+    let mut data = proposed(data, view)?;
     let api = Session::new()?;
+    resolve_ingress(&api, &baseline, &mut data, view)?;
     let cfg = crate::native::read("/etc/mihomo/native/run.json")?;
     let edits = plan(&api, &baseline, &data, &cfg)?;
     let mut changes = vec![];
@@ -1207,7 +1289,34 @@ fn restore_fields(r: &Value) -> Value {
     }
     obj
 }
-fn change_lease(api: &impl Rest, action: &str, before: &Value, rollback: bool) -> Checked<()> {
+// RouterOS may assign a new ID and update binding metadata on make-static.
+// Neither proves ownership of administrative changes made before the next GET.
+fn same_pin_settings(before: &Value, current: &Value) -> bool {
+    let empty = |v: &Value| v.is_null() || v == "" || v.as_array().is_some_and(Vec::is_empty);
+    ["disabled", "block-access"].iter().all(|&key| yes(&before[key]) == yes(&current[key]))
+        && ["rate-limit", "routes", "address-list", "dhcp-option", "dhcp-option-set"]
+            .iter()
+            .all(|&key| before[key] == current[key] || empty(&before[key]) && empty(&current[key]))
+}
+
+// make-static may change the RouterOS row ID. Keep proof of the acknowledged
+// row before PATCH, excluding only the fields changed by that PATCH.
+fn pin_signature(row: &Value) -> Checked<String> {
+    let mut fields = restore_fields(row);
+    let obj = fields.as_object_mut().unwrap();
+    obj.remove("comment");
+    obj.remove("disabled");
+    Ok(format!("{:x}", Sha256::digest(json!([rid(row)?, fields]).to_string())))
+}
+
+fn change_lease(
+    api: &impl Rest,
+    action: &str,
+    before: &Value,
+    rollback: bool,
+    pinned: Option<&str>,
+    mut checkpoint: impl FnMut(Option<String>) -> Checked<()>,
+) -> Checked<()> {
     let id = lease_info(before);
     let pin_disabled = action == "disable" && id["dynamic"] == true;
     let action = if pin_disabled { "pin" } else { action };
@@ -1251,6 +1360,12 @@ fn change_lease(api: &impl Rest, action: &str, before: &Value, rollback: bool) -
             if info["active"] != true || info["dynamic"] != true {
                 return Err("DHCP-клиент больше не активен");
             }
+            if !same_pin_settings(before, &row) {
+                return Err("Аренда DHCP уже изменилась");
+            }
+            // Until the new ID has been confirmed, a static row could belong
+            // to a concurrent administrator. Never infer ownership from a MAC.
+            checkpoint(Some("pending".into()))?;
             make_static(api, &row)?;
             let changed = lease(api, &id)?
                 .filter(|r| !yes(&r["dynamic"]))
@@ -1258,6 +1373,10 @@ fn change_lease(api: &impl Rest, action: &str, before: &Value, rollback: bool) -
             if s(&changed, "comment") != s(before, "comment") {
                 return Err("Комментарий DHCP изменился при закреплении");
             }
+            if !same_pin_settings(before, &changed) {
+                return Err("Параметры DHCP изменились при закреплении");
+            }
+            checkpoint(Some(pin_signature(&changed)?))?;
             let mut fields = json!({"comment":comment});
             if pin_disabled {
                 fields["disabled"] = true.into();
@@ -1270,12 +1389,21 @@ fn change_lease(api: &impl Rest, action: &str, before: &Value, rollback: bool) -
             }
         }
         "pin" | "unpin" => {
-            if yes(&row["dynamic"])
-                || (rollback
-                    && s(&row, "comment") != comment
-                    && s(&row, "comment") != s(before, "comment"))
-            {
+            if yes(&row["dynamic"]) {
                 return Err("Проверьте состояние статической аренды DHCP");
+            }
+            if rollback {
+                let tagged = s(&row, "comment") == comment && yes(&row["disabled"]) == pin_disabled;
+                let untagged = s(&row, "comment") == s(before, "comment") && !yes(&row["disabled"]);
+                let ours = match pinned {
+                    Some(signature) => (tagged || untagged) && pin_signature(&row)? == signature,
+                    None => tagged, // Legacy journal, only after a successful panel PATCH.
+                };
+                if !ours {
+                    return Err("Не подтверждена принадлежность статической аренды DHCP");
+                }
+            } else {
+                checkpoint(None)?;
             }
             api.send(&format!("{LEASE}/{}", rid(&row)?), "DELETE", &Value::Null)?;
             if lease(api, &id)?.is_some_and(|r| !yes(&r["dynamic"])) {
@@ -1295,6 +1423,9 @@ fn change_lease(api: &impl Rest, action: &str, before: &Value, rollback: bool) -
                 action == "disable"
             };
             if yes(&row["disabled"]) != disabled {
+                if !rollback {
+                    checkpoint(None)?;
+                }
                 patch(api, &row, json!({"disabled":disabled}))?;
             }
             if !lease(api, &id)?.is_some_and(|r| yes(&r["disabled"]) == disabled) {
@@ -1371,7 +1502,9 @@ fn execute(api: &impl Rest, change: &Change, undo: bool) -> Checked<()> {
                 return Err("RouterOS не подтвердил обратный путь");
             }
         }
-        Change::Lease { action, before } => change_lease(api, action, before, undo)?,
+        Change::Lease { action, before, pinned } => {
+            change_lease(api, action, before, undo, pinned.as_deref(), |_| Ok(()))?
+        }
     }
     Ok(())
 }
@@ -1421,6 +1554,37 @@ struct Journal {
     started: usize,
     changes: Vec<Change>,
 }
+impl Journal {
+    fn apply_step(
+        &mut self,
+        api: &impl Rest,
+        i: usize,
+        save: impl Fn(&Self) -> Checked<()>,
+    ) -> Checked<()> {
+        let start = |journal: &mut Self| {
+            let prev = journal.started;
+            journal.started = i + 1;
+            if let Err(e) = save(journal) {
+                journal.started = prev;
+                return Err(e);
+            }
+            Ok(())
+        };
+        if let Change::Lease { action, before, .. } = &self.changes[i] {
+            // A stale lease fails before the first checkpoint. Keep it out of
+            // the inverse journal, including when rolling back earlier rows.
+            let (action, before) = (action.clone(), before.clone());
+            return change_lease(api, &action, &before, false, None, |proof| {
+                if let Change::Lease { pinned, .. } = &mut self.changes[i] {
+                    *pinned = proof;
+                }
+                start(self)
+            });
+        }
+        start(self)?;
+        execute(api, &self.changes[i], false)
+    }
+}
 fn rollback(api: &impl Rest, journal: &Journal) -> Checked<()> {
     let mut ok = true;
     for change in journal.changes[..journal.started].iter().rev() {
@@ -1467,7 +1631,15 @@ where
 {
     recover(old)?;
     let before = &published(old)?;
-    let data = &proposed(&next["modules"]["network"], &next["view"])?;
+    let mut input = proposed(&next["modules"]["network"], &next["view"])?;
+    let verify = configured() && next["view"]["network"]["check_ipv4"].is_array();
+    let session = if verify {
+        let api = Session::new()?;
+        resolve_ingress(&api, before, &mut input, &next["view"])?;
+        next["view"]["network"]["scenario_capture"] = (input["scenario_capture"] == true).into();
+        Some(api)
+    } else { None };
+    let data = &input;
     next["published_scenario_routes"] = next["view"]["network"]["scenario_exports"].clone();
     next["published_scenario_capture"] = (configured() && data["scenario_capture"] == true).into();
     if before["scenario_capture"] == true && !configured() {
@@ -1481,13 +1653,14 @@ where
     {
         return publish(next);
     }
-    let api = Session::new()?;
+    let api = match session { Some(api) => api, None => Session::new()? };
     let changes = plan(&api, before, data, cfg)?;
     transact(api, old, next, changes, publish)
 }
 
 pub(crate) fn needs_capture_restore(state: &Value) -> bool {
     state["view"]["network"]["scenario_capture"] == true
+        || state["view"]["network"]["check_ipv4"].is_array()
         || state["published_scenario_capture"] == true
         || state["modules"]["network"]["clients"].as_array().is_some_and(|rows| {
             rows.iter().any(|r| r["enabled"] == true && r["route"] != "RULES")
@@ -1499,16 +1672,18 @@ pub(crate) fn needs_capture_restore(state: &Value) -> bool {
 pub(crate) fn restore_capture(old: &Value, publish: impl FnOnce(&Value) -> Checked<()>) -> Checked<()> {
     recover(old)?;
     let was = old["published_scenario_capture"] == true;
-    let want = old["view"]["network"]["scenario_capture"] == true;
+    let requested = old["view"]["network"]["scenario_capture"] == true;
     if !configured() || !needs_capture_restore(old) {
         return Ok(());
     }
     let network = &old["modules"]["network"];
     let before = router_input(network, &Value::Null, was)?;
-    let after = router_input(network, &Value::Null, want)?;
+    let mut after = router_input(network, &Value::Null, requested)?;
     let api = Session::new()?;
+    resolve_ingress(&api, &before, &mut after, &old["view"])?;
+    let want = after["scenario_capture"] == true;
     let delta = capture::restore(&api, &before, &after)?;
-    if delta.is_none() && was == want {
+    if delta.is_none() && was == want && requested == want {
         return Ok(());
     }
     let mut next = old.clone();
@@ -1519,6 +1694,7 @@ pub(crate) fn restore_capture(old: &Value, publish: impl FnOnce(&Value) -> Check
         pool["generation"] = generation.into();
     }
     next["published_scenario_capture"] = want.into();
+    next["view"]["network"]["scenario_capture"] = want.into();
     transact(api, old, &mut next, delta.into_iter().map(Change::Clients).collect(), publish)
 }
 
@@ -1552,12 +1728,20 @@ fn transact(
     if journal.changes.is_empty() {
         return publish(next);
     }
+    let recheck = if next["published_scenario_capture"] != true
+        && next["view"]["network"]["check_ipv4"].is_array()
+    {
+        journal.changes.iter().rposition(|op| matches!(op, Change::Route {..} | Change::Return {..}))
+    } else { None };
     let result = (|| -> Checked<()> {
         for i in 0..journal.changes.len() {
-            let value = json!({"from":journal.from,"to":journal.to,"started":i+1,"changes":journal.changes});
-            crate::native::save(JOURNAL, &value)?;
-            journal.started = i + 1;
-            execute(&api, &journal.changes[i], false)?;
+            journal.apply_step(&api, i, |state| {
+                let value = serde_json::to_value(state).map_err(|_| "Ошибка журнала RouterOS")?;
+                crate::native::save(JOURNAL, &value)
+            })?;
+            if recheck == Some(i) {
+                verify_selective_path(&api, &next["view"])?;
+            }
         }
         let network = &next["modules"]["network"];
         if linked(network) {
@@ -1679,6 +1863,53 @@ mod tests {
             execute(&api, change, false).unwrap();
         }
         assert_eq!(api.rows.borrow()[ROUTE].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn telegram_coverage_requires_every_active_pair_and_never_takes_ownership() {
+        let api = Demo::new();
+        let v = json!({"network":{"scenario_capture":true, "check_ipv4":["91.108.4.0/22","91.108.8.0/21"]}});
+        let probe = |before:Value, spec:Value| {
+            let mut input = proposed(&spec,&v).unwrap();
+            let prior = api.rows.borrow().clone();
+            resolve_ingress(&api,&before,&mut input,&v).unwrap();
+            assert_eq!(*api.rows.borrow(),prior);
+            input["scenario_capture"] == true
+        };
+        assert!(probe(json!({}),json!({})));
+        for net in ["91.108.4.0/22","91.108.8.0/21"] {
+            api.rows.borrow_mut()[ROUTE].as_array_mut().unwrap().push(json!({
+                "dst-address":net,"gateway":veth_ip(),"routing-table":"main","active":true,
+                "comment":"manual, not owned by panel"
+            }));
+            assert!(probe(json!({}),json!({})));
+            api.rows.borrow_mut()[RULE].as_array_mut().unwrap().push(json!({
+                "src-address":format!("{}/32",veth_ip()),"dst-address":net,
+                "action":"lookup-only-in-table","table":BYPASS
+            }));
+        }
+        assert!(!probe(json!({}),json!({})));
+        assert!(verify_selective_path(&api,&v).is_ok());
+        api.rows.borrow_mut()[ROUTE].as_array_mut().unwrap().push(json!({
+            "dst-address":"91.108.5.0/24","gateway":"wan","routing-table":"main","active":true
+        }));
+        assert!(probe(json!({}),json!({})));
+        api.rows.borrow_mut()[ROUTE].as_array_mut().unwrap().pop();
+        api.rows.borrow_mut()[RULE][0]["routing-mark"] = "lab".into();
+        assert!(probe(json!({}),json!({})));
+        api.rows.borrow_mut()[RULE][0].as_object_mut().unwrap().remove("routing-mark");
+        api.rows.borrow_mut()[ROUTE][2]["active"] = false.into();
+        assert!(verify_selective_path(&api,&v).is_err());
+        assert!(probe(json!({}),json!({})));
+        api.rows.borrow_mut()[ROUTE][2]["active"] = true.into();
+        api.rows.borrow_mut()[RULE][0]["disabled"] = true.into();
+        assert!(probe(json!({}),json!({})));
+        api.rows.borrow_mut()[RULE][0]["disabled"] = false.into();
+        let old = json!({"routes":[{"network":"91.108.8.0/21","enabled":true,"metric":100,"export":true}]});
+        assert!(probe(old.clone(),json!({})));
+        assert!(!probe(old.clone(),old));
+        api.rows.borrow_mut()[ROUTE][0]["active"] = false.into();
+        assert!(probe(json!({}),json!({})));
     }
 
     #[test]
@@ -1813,6 +2044,116 @@ mod tests {
         )
         .is_err());
     }
+    #[test]
+    fn concurrent_static_lease_is_never_deleted_on_pin_conflict() {
+        for action in ["pin", "disable"] {
+            let api = Demo::new();
+            let request = lease_request(&api, action);
+            let changes = plan(&api, &Value::Null, &request, &Value::Null).unwrap();
+            let mut journal = Journal { from: 1, to: 2, started: 0, changes };
+            {
+                let mut db = api.rows.borrow_mut();
+                let row = &mut db[LEASE][0];
+                row["dynamic"] = "false".into();
+                row[".id"] = "*AB".into();
+                row["rate-limit"] = "5M/5M".into();
+            }
+            let external = api.rows.borrow()[LEASE].clone();
+            let result = journal.apply_step(&api, 0, |_| panic!("no write was attempted"));
+            assert_eq!(result, Err("Аренда DHCP уже изменилась"));
+            assert_eq!(journal.started, 0);
+            rollback(&api, &journal).unwrap();
+            assert_eq!(api.rows.borrow()[LEASE], external);
+
+            // An older binary could persist this step before its identity check.
+            journal.started = 1;
+            let old = serde_json::to_value(&journal).unwrap();
+            assert!(old["changes"][0]["Lease"].get("pinned").is_none());
+            assert!(rollback(&api, &Journal::deserialize(old).unwrap()).is_err());
+            assert_eq!(api.rows.borrow()[LEASE], external);
+        }
+    }
+
+    #[test]
+    fn admin_edit_after_make_static_is_never_claimed_or_deleted() {
+        struct PostPinEdit<'a>(&'a Demo, &'static str, Value);
+        impl Rest for PostPinEdit<'_> {
+            fn send(&self, path: &str, method: &str, body: &Value) -> Checked<Value> {
+                assert!(matches!(method, "GET" | "POST"), "unexpected {method}");
+                let result = self.0.send(path, method, body)?;
+                if method == "POST" {
+                    self.0.rows.borrow_mut()[LEASE][0][self.1] = self.2.clone();
+                }
+                Ok(result)
+            }
+        }
+        for action in ["pin", "disable"] {
+            for (key, value) in [
+                ("rate-limit", json!("5M/5M")),
+                ("routes", json!(["10.1.0.0/16 10.0.0.1 1"])),
+                ("address-list", json!("office")),
+                ("dhcp-option", json!("custom")),
+                ("dhcp-option-set", json!("custom-set")),
+                ("block-access", json!("true")),
+                ("disabled", json!(true)),
+            ] {
+                let router = Demo::new();
+                let request = lease_request(&router, action);
+                let changes = plan(&router, &Value::Null, &request, &Value::Null).unwrap();
+                let api = PostPinEdit(&router, key, value.clone());
+                let mut journal = Journal { from: 1, to: 2, started: 0, changes };
+                let result = journal.apply_step(&api, 0, |_| Ok(()));
+                assert_eq!(result, Err("Параметры DHCP изменились при закреплении"), "{key}");
+                assert_eq!(journal.started, 1);
+                let saved = serde_json::to_value(&journal).unwrap();
+                assert_eq!(saved["changes"][0]["Lease"]["pinned"], "pending");
+                assert!(rollback(&api, &Journal::deserialize(saved).unwrap()).is_err());
+                assert_eq!(router.rows.borrow()[LEASE][0][key], value);
+            }
+        }
+        assert!(same_pin_settings(&json!({".id":"*CA","dynamic":"true"}), &json!({
+            ".id":"*AB", "dynamic":"false", "status":"waiting", "disabled":"false",
+            "rate-limit":"", "dhcp-option":"", "routes":[], "address-list":""
+        })));
+    }
+
+    #[test]
+    fn pin_recovery_requires_confirmed_id_and_unchanged_lease_fields() {
+        for action in ["pin", "disable"] {
+            let api = Demo::new();
+            let request = lease_request(&api, action);
+            let changes = plan(&api, &Value::Null, &request, &Value::Null).unwrap();
+            let mut journal = Journal { from: 1, to: 2, started: 0, changes };
+            let states = RefCell::new(Vec::new());
+            journal.apply_step(&api, 0, |j| {
+                states.borrow_mut().push((serde_json::to_value(j).unwrap(), api.rows.borrow()[LEASE].clone()));
+                Ok(())
+            }).unwrap();
+            let states = states.into_inner();
+            assert_eq!(states.len(), 2);
+            let pending = Journal::deserialize(&states[0].0).unwrap();
+            let confirmed = Journal::deserialize(&states[1].0).unwrap();
+            let marked = api.rows.borrow()[LEASE].clone();
+            let original = &states[1].1;
+            api.rows.borrow_mut()[LEASE] = original.clone();
+            assert!(rollback(&api, &pending).is_err());
+            assert_eq!(api.rows.borrow()[LEASE], *original);
+            rollback(&api, &confirmed).unwrap();
+            assert_eq!(api.rows.borrow()[LEASE], json!([]));
+            for (field, value) in [(".id", "*FF"), ("rate-limit", "1M"), ("comment", "external")] {
+                let mut external = marked.clone();
+                external[0][field] = value.into();
+                api.rows.borrow_mut()[LEASE] = external.clone();
+                assert!(rollback(&api, &confirmed).is_err());
+                assert_eq!(api.rows.borrow()[LEASE], external);
+            }
+            api.rows.borrow_mut()[LEASE] = marked;
+            rollback(&api, &confirmed).unwrap();
+            rollback(&api, &confirmed).unwrap();
+            assert_eq!(api.rows.borrow()[LEASE], json!([]));
+        }
+    }
+
     #[test]
     fn dhcp_pin_with_new_id_patch_and_restore() {
         let api = Demo::new();

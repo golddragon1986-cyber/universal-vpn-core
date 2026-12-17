@@ -1023,14 +1023,18 @@ function syncStream(){
 window.addEventListener('uvpnc-queue',e=>{queueOpen=!!e.detail;queueMicrotask(syncStream)});
 window.addEventListener('uvpnc-connections',e=>{connectionsOpen=!!e.detail;queueMicrotask(syncStream)});
 function appendSample(key,row){
-  if(!Number.isFinite(row?.[0]))return;
+  if(!Number.isFinite(row?.[0])||row[0]>dash.now)return;
   const rows=dash[key]??=[];
   if(rows.length&&rows.at(-1)[0]>=row[0])return;
   rows.push(row);
   while(rows.length>3602||rows[0][0]<row[0]-3600)rows.shift()
 }
+let earlierFrame=null;
+function freshSample(row){
+  return row&&row[0]<=dash.now&&dash.now-row[0]<=45
+}
 function ingest(frame){
-  const {state:delta,stats,rate,resource,channel}=frame;
+  const {state:delta}=frame;
   const configChanged=delta?.revision>state.revision;
   if(configChanged&&!pending)refresh(true);
   if(delta&&!configChanged&&delta.revision===state.revision){
@@ -1047,10 +1051,26 @@ function ingest(frame){
       if(delta.pool)overviewProfile()
     }
   }
+  // One late HTTP response or SSE frame must not rewind the charts. Confirm
+  // a clock correction with a second advancing frame before dropping points.
+  if(frame.now<dash.now){
+    if(!earlierFrame||frame.now<=earlierFrame.now){earlierFrame=frame;return}
+    for(const key of ['traffic','resources','channels'])
+      dash[key]=list(dash[key]).filter(row=>row[0]<earlierFrame.now);
+    delete dash.fastRate;delete dash.fastChannel;delete dash.sampled_at;
+    ingestSamples(earlierFrame)
+  }
+  earlierFrame=null;
+  ingestSamples(frame)
+}
+function ingestSamples(frame){
+  const {stats,rate,resource,channel}=frame;
+  dash.now=frame.now;
   if(stats){
     const {traffic,resources,channels,...summary}=stats;
     if(dash.system?.resource_source&&summary.system?.resource_source&&summary.system.resource_source!==dash.system.resource_source)dash.resources=[];
-    Object.assign(dash,summary);
+    Object.assign(dash,summary,{now:frame.now});
+    if(dash.sampled_at>dash.now)delete dash.sampled_at;
     // Retain full-resolution points and fill only gaps with stored history.
     for(const row of list(traffic))if(frame.now-row[0]>4||!rate&&frame.now-(dash.fastRate??0)>4)appendSample('traffic',row);
     for(const row of list(resources))if(!resource||frame.now-row[0]>4)appendSample('resources',row);
@@ -1058,14 +1078,14 @@ function ingest(frame){
     if(page==='overview')overviewSystem();
     if(page==='quick-setup')window.renderSystem?.(state,page)
   }
-  dash.now=frame.now;
   if(rate){
     const [ts,pair,[download,upload]]=rate;
-    dash.fastRate=ts;dash.core_online=true;
+    // Lifetime counters remain useful even if this point predates a clock correction.
+    dash.core_online=true;
     dash.network={...dash.network,download,upload};
-    appendSample('traffic',[ts,[pair]])
+    if(ts<=frame.now){dash.fastRate=ts;appendSample('traffic',[ts,[pair]])}
   }else if(rate===null)dash.core_online=false;
-  if(resource){
+  if(resource&&resource.sample?.[0]<=frame.now){
     if(dash.system?.resource_source&&resource.source!==dash.system.resource_source)dash.resources=[];
     (dash.system??={}).resource_source=resource.source;
     appendSample('resources',resource.sample)
@@ -1074,7 +1094,7 @@ function ingest(frame){
     const last=latestResources();
     (dash.system??={}).resource_online=Number.isFinite(last[1])||Number.isFinite(last[2])
   }
-  if(channel){dash.fastChannel=channel[0];appendSample('channels',channel)}
+  if(channel&&channel[0]<=frame.now){dash.fastChannel=channel[0];appendSample('channels',channel)}
   if(frame.lab){lab=frame.lab;if(page==='core')core()}
   else if(page==='core'&&(stats||rate!==undefined))coreTraffic();
   if(frame.lab||stats||rate===null||rate&&$('health').hidden===false)renderHealth();
@@ -1096,7 +1116,7 @@ async function refresh(onlyState=false){
     else if(value.veth)state.veth=value.veth;
     loaded=true;window.observeVeth?.(value.veth)
   }]];
-  if(!onlyState)jobs.push(['dashboard','показатели',value=>{if(!loaded||!dash.sampled_at)dash=value;else ingest({stats:value,now:value.now})}],['lab/status','процессы',value=>lab=value]);
+  if(!onlyState)jobs.push(['dashboard','показатели',value=>{if(!Number.isFinite(dash.now))dash=value;else ingest({stats:value,now:value.now})}],['lab/status','процессы',value=>lab=value]);
   try{
     await Promise.all(jobs.map(async ([path,title,assign])=>{
       try{const response=await request(path);assign(response);apiErrors.delete(title)}
@@ -1236,7 +1256,7 @@ function overview(){
 }
 function liveMetrics(){
   const latest=list(dash.traffic).at(-1);
-  const speeds=dash.core_online===false||dash.now-latest?.[0]>45?[]:latest?.[1]?.[0]||[];
+  const speeds=dash.core_online===false||!freshSample(latest)?[]:latest[1]?.[0]||[];
   const network=dash.network||{},connections=list(dash.connections),sys=dash.system||{};
   metric('rx',fmt(speeds[0],2),'Мбит/с','Всего '+size(network.download));
   metric('tx',fmt(speeds[1],2),'Мбит/с','Всего '+size(network.upload));
@@ -1277,7 +1297,7 @@ function renderTotals(m){
 }
 function latestResources(){
   const row=list(dash.resources).at(-1);
-  return row&&Math.abs(dash.now-row[0])<=45?row:[]
+  return freshSample(row)?row:[]
 }
 function chart(id,data,names,colors,percent){
   const canvas=$(id),ctx=canvas.getContext('2d'),tip=canvas.nextElementSibling;
@@ -1381,7 +1401,7 @@ function charts(){
     const rate=(c,i)=>c.value?(p[c.value]?.[i]??0)/1e6:perChannel?total:p[0][i];
     return compare?[time,rate(first,axis),rate(second,axis)]:both?[time,rate(first,0),rate(first,1)]:[time,rate(first,axis)]
   });
-  const point=traffic.at(-1),fresh=dash.core_online!==false&&point&&dash.now-point[0]<=45;
+  const point=traffic.at(-1),fresh=dash.core_online!==false&&freshSample(point);
   $('legend-b').hidden=names.length===1;
   names.forEach((name,i)=>text(i?'legend-b':'legend-a',name+' · '+(fresh?fmt(point[i+1],2):'—')));
   $('chart-note').hidden=!!fresh&&point.slice(1).every(Number.isFinite);
@@ -1410,7 +1430,7 @@ if(window.ResizeObserver){
 }
 function scenarios(){
   const data=list(state.scenarios);
-  if(!stamp('scenarios-list',[data,state.active,state.revision,!!state.pending,apiErrors.has('конфигурация')]))return;
+  if(!stamp('scenarios-list',[data,state.active,state.revision,!!state.pending,busy,switchTo,apiErrors.has('конфигурация')]))return;
   $('scenarios-extra')._key=null;$('scenarios')._systemRev=null;
   const rows=data.map(s=>{
     const isActive=s.id===state.active;
@@ -1727,8 +1747,11 @@ function render(){
   if(page==='logs')window.renderCorelog?.(state);
 }
 
-async function moduleRequest(edit,module,action,args={}){
- const requestBody={module,action,args,id:state.active,revision:state.revision};
+async function moduleRequest(edit,module,action,args={},version){
+ // An editor can outlive its tab's last render. Bind its request to the
+ // original revision both here and at the server's transaction boundary.
+ if(version&&stale(version))throw Error('Конфигурация изменилась. Откройте редактор заново.');
+ const requestBody={module,action,args,id:version?.id??state.active,revision:version?.revision??state.revision};
  const result=await request(edit?'native/edit':'native/run',requestBody);
  if(edit){
    const next=await request('native/status');

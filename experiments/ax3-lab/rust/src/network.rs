@@ -13,6 +13,7 @@ mod policy;
 pub(crate) use policy::{router_clients, rule_exports};
 mod probe;
 mod routes;
+pub(crate) use routes::provider_ipv4;
 
 type Checked<T> = Result<T, &'static str>;
 const KINDS: [&str; 7] = [

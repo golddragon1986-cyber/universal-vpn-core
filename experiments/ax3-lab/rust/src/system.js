@@ -12,8 +12,8 @@ function act(title,fn,disabled=false){
  try{await fn()}catch(err){toast(err.message,true)}finally{b.disabled=false;b.textContent=label}},disabled);return b
 }
 const run=(action,args)=>moduleRun('system',action,args);
-async function save(module,action,args){
- const result=await moduleEdit(module,action,args);
+async function save(module,action,args,version){
+ const result=await moduleEdit(module,action,args,version);
  toast(result.message||'Изменения в черновике')
 }
 function library(v){
@@ -21,12 +21,13 @@ function library(v){
  const host=$('scenarios-extra');
  const entries=list(v.scenarios);
  function nameDialog(action,item){
+  const version={id:v.active,revision:v.revision};
   const d=el('dialog'),f=el('form','dialog-card stack'),n=input(action==='clone'?label(item)+' · копия':action==='rename'?label(item):'');
   const error=el('p','negative');n.required=true;n.maxLength=100;
   const submit=el('button','primary','Сохранить в черновик');
   f.append(el('h2','',({clone:'Клонировать сценарий',rename:'Переименовать сценарий',create:'Новый сценарий'})[action]),field('Название',n),note(action==='create'?'Локальные адреса остаются доступны. После выбора настройте правила и DNS.':'Сценарий использует транспорт исходного профиля.'),error,row(submit,button('Отмена',()=>d.close())));
   f.onsubmit=async e=>{e.preventDefault();submit.disabled=true;
-    try{await save('library',action,{key:item.id,name:n.value});d.close()}catch(err){error.textContent=err.message}finally{submit.disabled=false}};
+    try{await save('library',action,{key:item.id,name:n.value},version);d.close()}catch(err){error.textContent=err.message}finally{submit.disabled=false}};
   d.append(f);document.body.append(d);d.onclose=()=>d.remove();d.showModal();n.select()
  }
  const actions=row(button('Новый сценарий',()=>nameDialog('create',current())),link('Автопереключение','scheduler'));

@@ -506,8 +506,9 @@ fn build_view(id: &str, old: &Value, preview_only: bool) -> Checked<Candidate> {
         &mut config,
         &mut catalog,
     )?;
-    let capture = crate::scenario_capture::configure(&mut config, &catalog)?;
+    let capture = crate::scenario_capture::configure(&mut config, &mut catalog)?;
     catalog["network"]["scenario_capture"] = capture.into();
+    catalog["network"]["ingress_version"] = 2.into();
     crate::speed::configure(&mut config)?;
     crate::corelog::configure(&mut config)?;
     catalog["router_configured"] = crate::router::configured().into();
@@ -1552,14 +1553,19 @@ pub fn dispatch(path: &str, post: bool, body: &[u8]) -> (&'static str, Value) {
 // Full boots recompile in native-prepare. A panel-only upgrade can instead
 // inherit an old view and a live core without protocol recognition.
 fn migrate_live_view(state: &mut Value) -> Checked<()> {
-    if state["view"]["network"]["scenario_capture"].is_boolean() {
+    let previous = &state["view"]["network"]["scenario_capture"];
+    if previous == true || (previous == false && state["view"]["network"]["ingress_version"] == 2) {
         return Ok(());
     }
     let id = state["id"].as_str().ok_or("Нет активного сценария")?;
     let id = id.to_owned();
     let candidate = build(&id, state)?;
-    reload(&candidate)?;
-    save(RUN, &candidate.config)?;
+    // On a hot upgrade a previously selective policy may need sniffing
+    // and a different ingress. Do not disturb an unchanged running core.
+    if !previous.is_boolean() || candidate.view["network"]["scenario_capture"] == true {
+        reload(&candidate)?;
+        save(RUN, &candidate.config)?;
+    }
     state["view"] = candidate.view;
     if state["preview"].is_object() {
         let _ = prepare_preview(state, &id);

@@ -175,6 +175,42 @@ fn decode(path: &str) -> Checked<Arc<Vec<Prefix>>> {
     Ok(rows)
 }
 
+/// Read a bounded set of actual destinations. Do not fetch anything during
+/// preview. IPv6 entries cannot be routed by the IPv4 RouterOS adapter.
+pub(crate) fn provider_ipv4(item: &Value) -> Checked<Vec<String>> {
+    const BAD: &str =
+        "Для RouterOS выберите локальный набор IPv4 в формате MRS или встроенный список";
+    if item["behavior"] != "ipcidr" {
+        return Err(BAD);
+    }
+    let mut list = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push = |prefix: String| -> Checked<()> {
+        if seen.insert(prefix.clone()) {
+            if list.len() >= crate::router::EXPORT_LIMIT {
+                return Err(crate::router::EXPORT_LIMIT_MESSAGE);
+            }
+            list.push(prefix);
+        }
+        Ok(())
+    };
+    if item["type"] == "inline" {
+        for value in item["payload"].as_array().ok_or(BAD)? {
+            let prefix = value.as_str().ok_or(BAD)?;
+            if !prefix.contains(':') {
+                push(crate::router::canonical_destination(prefix)?)?;
+            }
+        }
+    } else if item["type"] == "file" && item["format"] == "mrs" {
+        for prefix in decode(text(&item["path"]))?.iter() {
+            push(prefix.cidr())?;
+        }
+    } else {
+        return Err(BAD);
+    }
+    Ok(list)
+}
+
 /// Resolve only local, compiled IPv4 providers. The data used to undo a
 /// generation is the snapshot in the generation, never a later file version.
 pub(super) fn scenario_exports(cfg: &Value, settings: &Value) -> Checked<Value> {
@@ -201,26 +237,9 @@ pub(super) fn scenario_exports(cfg: &Value, settings: &Value) -> Checked<Value> 
             if item["behavior"] == "domain" {
                 continue;
             }
-            const BAD: &str =
-                "Для RouterOS выберите локальный набор IPv4 в формате MRS или встроенный список";
-            if item["behavior"] != "ipcidr" {
-                return Err(BAD);
-            }
-            if item["type"] == "inline" {
-                for value in item["payload"].as_array().ok_or(BAD)? {
-                    let prefix = value.as_str().ok_or(BAD)?;
-                    if !prefix.contains(':') {
-                        push(crate::router::canonical_destination(prefix)?)?;
-                        has_ip = true;
-                    }
-                }
-            } else if item["type"] == "file" && item["format"] == "mrs" {
-                for prefix in decode(text(&item["path"]))?.iter() {
-                    push(prefix.cidr())?;
-                    has_ip = true;
-                }
-            } else {
-                return Err(BAD);
+            for prefix in provider_ipv4(item)? {
+                push(prefix)?;
+                has_ip = true;
             }
         }
         if !has_ip {

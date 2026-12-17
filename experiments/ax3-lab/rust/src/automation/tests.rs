@@ -74,6 +74,55 @@ fn subscriptions_and_groups_are_resolved_at_apply() {
     );
 }
 #[test]
+fn independent_profile_is_a_live_balancer_member() {
+    let (mut data, mut cfg, mut v) = (json!({}), config(), catalog());
+    v["nodes"].as_array_mut().unwrap().push(json!({
+        "name":"profile-y","label":"Paris","profile":true,"independent":true,
+        "enabled":true,"channel":"CHANNEL-profile-y","subscription_id":"s"
+    }));
+    cfg["proxy-groups"].as_array_mut().unwrap().push(json!({
+        "name":"CHANNEL-profile-y","type":"select","proxies":["profile-y"]
+    }));
+    let mut group = group("Independent");
+    group["failure"] = "DIRECT".into();
+    group["members"] = json!(["node:profile-y"]);
+    edit(&mut data, "save_balancer", &json!({"group":group}), &v).unwrap();
+    let key = pairs(&data["balancers"]).next().unwrap().0.clone();
+    let mut live = cfg.clone();
+    apply(&data, &mut live, &mut v).unwrap();
+    assert_eq!(v["automation"]["balancers"][&key]["effective"], json!(["profile-y"]));
+    let pool = iter(&live["proxy-groups"])
+        .find(|g| g["name"] == format!("{key}-POOL"))
+        .unwrap();
+    assert_eq!(pool["proxies"], json!(["CHANNEL-profile-y"]));
+    v["nodes"][3]["enabled"] = false.into();
+    apply(&data, &mut cfg, &mut v).unwrap();
+    assert_eq!(v["automation"]["balancers"][&key]["effective"], json!([]));
+}
+
+#[test]
+fn fallback_members_do_not_depend_on_shared_pool_save_order() {
+    for shared_first in [false, true] {
+        let (mut data, mut cfg, mut v) = (json!({}), config(), catalog());
+        let mut primary = group("First");
+        primary["failure"] = SHARED.into();
+        primary["members"] = json!(["node:a"]);
+        let mut shared = group(SHARED);
+        shared["members"] = json!(["node:c"]);
+        let mut entries = vec![json!({"group":primary}), json!({"key":SHARED,"group":shared})];
+        if shared_first {
+            entries.reverse();
+        }
+        for args in entries {
+            edit(&mut data, "save_balancer", &args, &v).unwrap();
+        }
+        let key = pairs(&data["balancers"]).find(|(k, _)| *k != SHARED).unwrap().0;
+        apply(&data, &mut cfg, &mut v).unwrap();
+        assert_eq!(v["automation"]["balancers"][key]["effective"], json!(["a","c"]));
+    }
+}
+
+#[test]
 fn balancer_cycle_and_dangling_route_do_not_change_draft() {
     let (mut data, mut v) = (json!({}), catalog());
     edit(

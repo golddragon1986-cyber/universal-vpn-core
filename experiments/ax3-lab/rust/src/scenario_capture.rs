@@ -7,6 +7,41 @@ fn rows(v: &Value) -> &[Value] {
     v.as_array().map(Vec::as_slice).unwrap_or_default()
 }
 
+// A preceding suffix can decide an exact name. For a suffix rule even one
+// earlier RealIP exception in its subtree prevents proving full coverage.
+fn host_covered(kind: &str, name: &str, filters: &[Value]) -> bool {
+    fn within(a: &str, b: &str) -> bool {
+        a.eq_ignore_ascii_case(b)
+            || a.len() > b.len()
+                && a.as_bytes()[a.len() - b.len() - 1] == b'.'
+                && a.as_bytes()[a.len() - b.len()..].eq_ignore_ascii_case(b.as_bytes())
+    }
+    for item in filters {
+        let Some((expr, mode)) = item.as_str().and_then(|s| s.rsplit_once(',')) else {
+            return false;
+        };
+        let fake = mode == "fake-ip";
+        if expr == "MATCH" {
+            return fake;
+        }
+        let Some((op, value)) = expr.split_once(',') else { return false };
+        if !matches!(op, "DOMAIN" | "DOMAIN-SUFFIX") {
+            // Unknown positive answers cannot make a later positive unsafe.
+            if !fake { return false; }
+            continue;
+        }
+        if (kind == "DOMAIN" && op == "DOMAIN" && name.eq_ignore_ascii_case(value))
+            || (op == "DOMAIN-SUFFIX" && within(name, value))
+        {
+            return fake;
+        }
+        if kind == "DOMAIN-SUFFIX" && !fake && within(value, name) {
+            return false;
+        }
+    }
+    false
+}
+
 // A service group can mix domains and exported IPv4 prefixes. Every branch
 // must have its own path to Mihomo, including leaves of nested alternatives.
 fn covered_group(node: &Value, exported: bool, filters: &[Value]) -> bool {
@@ -18,32 +53,20 @@ fn covered_group(node: &Value, exported: bool, filters: &[Value]) -> bool {
             !children.is_empty() && children.iter().all(|c| covered_group(c, exported, filters))
         }
         "IP-CIDR" => exported && crate::router::canonical_destination(name).is_ok(),
-        "DOMAIN" | "DOMAIN-SUFFIX" => {
-            for item in filters.iter().filter_map(Value::as_str) {
-                let Some((expr, mode)) = item.rsplit_once(',') else { return false };
-                let Some((op, value)) = expr.split_once(',') else { return false };
-                if !matches!(op, "DOMAIN" | "DOMAIN-SUFFIX") {
-                    // This group requires explicit host answers before any
-                    // broad provider filters or the resolver's catch-all.
-                    return false;
-                }
-                let suffix = |a: &str, b: &str| a == b || a.strip_suffix(b).is_some_and(|p| p.ends_with('.'));
-                if (kind == "DOMAIN" && op == "DOMAIN" && name == value)
-                    || (op == "DOMAIN-SUFFIX" && suffix(name, value))
-                {
-                    return mode == "fake-ip";
-                }
-                if kind == "DOMAIN-SUFFIX" && mode != "fake-ip" && suffix(value, name) {
-                    return false;
-                }
-            }
-            false
-        }
+        "DOMAIN" | "DOMAIN-SUFFIX" => host_covered(kind, name, filters),
         _ => false,
     }
 }
 
-fn requires_ingress(cfg: &Value, view: &Value) -> bool {
+#[derive(Debug, PartialEq)]
+enum Ingress {
+    Full,
+    Selective,
+    // At apply and on startup RouterOS must confirm the complete path.
+    Verify(Vec<String>),
+}
+
+fn ingress(cfg: &Value, view: &Value) -> Ingress {
     let selected = rows(&view["scenarios"])
         .iter()
         .find(|row| row["id"] == view["active"])
@@ -58,10 +81,11 @@ fn requires_ingress(cfg: &Value, view: &Value) -> bool {
             .is_some_and(|p| !p.is_empty());
     let preferred = view["preferred"].as_str().unwrap_or("DIRECT");
     if provider || matches!(kind, "all" | "outside-ru" | "whitelist") || preferred == "TRANSIT" {
-        return true;
+        return Ingress::Full;
     }
 
     let net = &view["network"];
+    let mut result = Ingress::Selective;
     let rules = rows(&cfg["rules"]);
     let offset = net["route_start"]
         .as_u64()
@@ -104,7 +128,7 @@ fn requires_ingress(cfg: &Value, view: &Value) -> bool {
             target
         };
         if expr == "MATCH" {
-            return destination != "DIRECT";
+            return if destination == "DIRECT" { result } else { Ingress::Full };
         }
         if destination == "DIRECT" {
             continue;
@@ -142,11 +166,23 @@ fn requires_ingress(cfg: &Value, view: &Value) -> bool {
                     continue;
                 }
             }
-            // Plain domain rules use the existing 198.18/16 route. The stock
-            // blocked preset also has a separately routed Telegram IP set.
+            // Never assume a fresh install has routes for the preset's IP set.
             let set = expr.strip_prefix("RULE-SET,");
             if kind == "blocked" && owner.is_none() && set == Some("telegram-ip") {
+                let Ok(prefixes) = crate::network::provider_ipv4(&cfg["rule-providers"]["telegram-ip"]) else {
+                    return Ingress::Full;
+                };
+                if prefixes.is_empty() { return Ingress::Full; }
+                result = Ingress::Verify(prefixes);
                 continue;
+            }
+            if cfg["dns"]["fake-ip-filter-mode"] == "rule" {
+                if let Some((op @ ("DOMAIN" | "DOMAIN-SUFFIX"), name)) = expr.split_once(',') {
+                    if host_covered(op, name, rows(&cfg["dns"]["fake-ip-filter"])) {
+                        continue;
+                    }
+                    return Ingress::Full;
+                }
             }
             if (expr.starts_with("DOMAIN")
                 || expr.starts_with("GEOSITE,")
@@ -156,9 +192,9 @@ fn requires_ingress(cfg: &Value, view: &Value) -> bool {
                 continue;
             }
         }
-        return true;
+        return Ingress::Full;
     }
-    false
+    result
 }
 
 // Extend default ports only for positive domain + port conjunctions.
@@ -209,8 +245,14 @@ fn domain_ports(cfg: &Value) -> (BTreeSet<String>, BTreeSet<String>) {
 
 const INVALID: &str = "Проверьте параметры распознавания протоколов Mihomo";
 
-pub(crate) fn configure(cfg: &mut Value, view: &Value) -> Result<bool, &'static str> {
-    let capture = requires_ingress(cfg, view);
+pub(crate) fn configure(cfg: &mut Value, view: &mut Value) -> Result<bool, &'static str> {
+    let mode = ingress(cfg, view);
+    let capture = mode != Ingress::Selective;
+    if let Ingress::Verify(prefixes) = mode {
+        view["network"]["check_ipv4"] = json!(prefixes);
+    } else if let Some(fields) = view["network"].as_object_mut() {
+        fields.remove("check_ipv4");
+    }
     if !capture
         && !rows(&view["network"]["clients"])
             .iter()
@@ -275,6 +317,10 @@ pub(crate) fn configure(cfg: &mut Value, view: &Value) -> Result<bool, &'static 
 mod tests {
     use super::*;
 
+    fn requires_ingress(cfg: &Value, view: &Value) -> bool {
+        ingress(cfg, view) != Ingress::Selective
+    }
+
     fn view(kind: &str, profile: &str) -> Value {
         json!({"active":"chosen","preferred":"LOADBALANCE","active_profile":profile,
             "scenarios":[{"id":"other","kind":"all"},{"id":"chosen","kind":kind,"profile":profile}]})
@@ -286,8 +332,8 @@ mod tests {
             "rules":["RULE-SET,domains,CHANNEL-profile-a","MATCH,TRANSIT"],
             "sniffer":{"skip-domain":["office.test"],"bittorrent":true,
                 "sniff":{"TLS":{"ports":["10443","443"],"override-destination":true}}}});
-        let provider = view("", "profile-a");
-        assert!(configure(&mut cfg, &provider).unwrap());
+        let mut provider = view("", "profile-a");
+        assert!(configure(&mut cfg, &mut provider).unwrap());
         let sniff = &cfg["sniffer"];
         assert_eq!(sniff["enable"], true);
         assert_eq!(sniff["force-dns-mapping"], true);
@@ -302,7 +348,7 @@ mod tests {
         assert_eq!(sniff["sniff"]["TLS"]["override-destination"], true);
         assert_eq!(sniff["sniff"]["QUIC"]["ports"], json!(["443", "8443"]));
         let before = cfg.clone();
-        configure(&mut cfg, &provider).unwrap();
+        configure(&mut cfg, &mut provider).unwrap();
         assert_eq!(cfg, before);
         assert!(requires_ingress(
             &json!({"rules":["MATCH,DIRECT"]}),
@@ -315,7 +361,7 @@ mod tests {
         let mut v = view("", "");
         v["preferred"] = "DIRECT".into();
         let mut cfg = crate::bootstrap::baseline()["main"].clone();
-        assert!(!configure(&mut cfg, &v).unwrap());
+        assert!(!configure(&mut cfg, &mut v).unwrap());
         assert!(cfg["sniffer"].is_null());
         v["preferred"] = "TRANSIT".into();
         assert!(requires_ingress(&cfg, &v));
@@ -327,7 +373,7 @@ mod tests {
             "IP-CIDR,203.0.113.0/24,REJECT,no-resolve",
             "MATCH,SELECTOR"
         ]);
-        assert!(!configure(&mut cfg, &v).unwrap());
+        assert!(!configure(&mut cfg, &mut v).unwrap());
         assert_eq!(cfg["sniffer"]["enable"], true);
         v["network"]["routes"][0]["export"] = false.into();
         assert!(requires_ingress(&cfg, &v));
@@ -336,10 +382,10 @@ mod tests {
     #[test]
     fn blocked_fake_ip_can_borrow_a_profile_without_capturing_the_lan() {
         let mut cfg = json!({"dns":{"enhanced-mode":"fake-ip"},
-            "rules":["RULE-SET,blocked-from-ru,SELECTOR","RULE-SET,telegram-ip,SELECTOR","MATCH,DIRECT"],
+            "rules":["RULE-SET,blocked-from-ru,SELECTOR","MATCH,DIRECT"],
             "rule-providers":{"blocked-from-ru":{"behavior":"domain"},"telegram-ip":{"behavior":"ipcidr"}}});
-        let v = view("blocked", "profile-a");
-        assert!(!configure(&mut cfg, &v).unwrap());
+        let mut v = view("blocked", "profile-a");
+        assert!(!configure(&mut cfg, &mut v).unwrap());
         assert!(cfg["sniffer"].is_null());
         cfg["dns"]["fake-ip-filter-mode"] = "rule".into();
         cfg["dns"]["fake-ip-filter"] = json!(["RULE-SET,blocked-from-ru,fake-ip", "MATCH,real-ip"]);
@@ -357,6 +403,50 @@ mod tests {
     }
 
     #[test]
+    fn first_dns_answer_applies_to_single_names_and_groups() {
+        let v = view("custom", "");
+        let mut cfg = json!({"dns":{"enhanced-mode":"fake-ip","fake-ip-filter-mode":"rule"},
+            "rules":["DOMAIN,api.example.org,SELECTOR","MATCH,DIRECT"]});
+        for (first, needs) in [
+            ("DOMAIN-SUFFIX,ExAmple.Org,real-ip", true),
+            ("DOMAIN-SUFFIX,api.example.org,real-ip", true),
+            ("DOMAIN-SUFFIX,example.org,real-ip", true),
+            ("DOMAIN-SUFFIX,api.example.org,fake-ip", false),
+            ("DOMAIN-SUFFIX,pi.example.org,real-ip", false),
+            ("MATCH,real-ip",true),
+        ] {
+            cfg["dns"]["fake-ip-filter"] = json!([first, "DOMAIN,api.example.org,fake-ip","MATCH,real-ip"]);
+            assert_eq!(requires_ingress(&cfg, &v), needs, "{first}");
+        }
+        cfg["rules"][0] = json!("DOMAIN-SUFFIX,example.org,SELECTOR");
+        cfg["dns"]["fake-ip-filter"] = json!(["DOMAIN,sub.example.org,real-ip","MATCH,fake-ip"]);
+        assert!(requires_ingress(&cfg,&v));
+        cfg["dns"]["fake-ip-filter"] = json!(["DOMAIN-SUFFIX,example.org,fake-ip","DOMAIN,sub.example.org,real-ip"]);
+        assert!(!requires_ingress(&cfg,&v));
+    }
+
+    #[test]
+    fn telegram_real_ips_require_live_coverage_even_with_selective_dns() {
+        let mut v = view("blocked", "profile-a");
+        let mut cfg = json!({"dns":{"enhanced-mode":"fake-ip","fake-ip-filter-mode":"rule","fake-ip-filter":["MATCH,real-ip"]},
+            "rules":["RULE-SET,telegram-ip,SELECTOR","MATCH,DIRECT"],
+            "rule-providers":{"telegram-ip":{"behavior":"ipcidr","type":"inline",
+                "payload":["91.108.4.0/22","91.108.4.0/22","2001:db8::1/128"]}}});
+        assert!(configure(&mut cfg,&mut v).unwrap());
+        assert_eq!(v["network"]["check_ipv4"],json!(["91.108.4.0/22"]));
+        cfg["rules"][0] = json!("RULE-SET,telegram-ip,DIRECT");
+        assert!(!configure(&mut cfg,&mut v).unwrap());
+        assert!(v["network"]["check_ipv4"].is_null());
+        cfg["rules"] = json!(["RULE-SET,telegram-ip,SELECTOR","PROTOCOL,bittorrent,REJECT","MATCH,DIRECT"]);
+        assert!(configure(&mut cfg,&mut v).unwrap());
+        assert!(v["network"]["check_ipv4"].is_null());
+        cfg["rules"] = json!(["RULE-SET,telegram-ip,SELECTOR","MATCH,DIRECT"]);
+        cfg["rule-providers"]["telegram-ip"]["type"] = json!("http");
+        assert!(configure(&mut cfg,&mut v).unwrap());
+        assert!(v["network"]["check_ipv4"].is_null());
+    }
+
+    #[test]
     fn blocked_groups_require_a_route_or_explicit_fakeip_for_every_leaf() {
         let mut v = view("blocked", "profile-a");
         v["network"] = json!({"route_owners":[1],"route_start":0,"rules":[{"export":true}]});
@@ -366,7 +456,7 @@ mod tests {
             "rule-providers":{"blocked-from-ru":{"behavior":"domain"}},
             "rules":["OR,((OR,((DOMAIN-SUFFIX,manual.example),(DOMAIN,exact.example))),(IP-CIDR,91.108.4.0/22,no-resolve)),SELECTOR",
              "AND,((NOT,((RULE-SET,RU-BLOCKED-EXCLUDED))),(RULE-SET,blocked-from-ru)),SELECTOR",
-             "RULE-SET,telegram-ip,SELECTOR","MATCH,DIRECT"]});
+             "MATCH,DIRECT"]});
         assert!(!requires_ingress(&cfg, &v));
         v["network"]["rules"][0]["export"] = false.into();
         assert!(requires_ingress(&cfg, &v));
@@ -394,7 +484,7 @@ mod tests {
             "AND,((DOMAIN,example.org),(NETWORK,udp),(DST-PORT,15443-15445)),REJECT",
             "MATCH,DIRECT"
         ]});
-        configure(&mut cfg, &view("custom", "")).unwrap();
+        configure(&mut cfg, &mut view("custom", "")).unwrap();
         let protocols = &cfg["sniffer"]["sniff"];
         assert_eq!(protocols["TLS"]["ports"], json!(["443", "8443", "10443"]));
         assert_eq!(
@@ -405,7 +495,7 @@ mod tests {
 
     #[test]
     fn custom_conditions_and_effective_fallback() {
-        let v = view("custom", "");
+        let mut v = view("custom", "");
         for expr in [
             "DOMAIN-SUFFIX,example.org",
             "PROTOCOL,bittorrent",
@@ -420,7 +510,7 @@ mod tests {
         assert!(!requires_ingress(&json!({"rules":["MATCH,DIRECT"]}), &v));
         assert!(configure(
             &mut json!({"sniffer":{"sniff":true},"rules":["MATCH,REJECT"]}),
-            &v
+            &mut v
         )
         .is_err());
     }

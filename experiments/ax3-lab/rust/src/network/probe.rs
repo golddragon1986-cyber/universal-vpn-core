@@ -150,6 +150,17 @@ pub(super) fn question(packet: &[u8]) -> Option<usize> {
     }
     Some(end + 4)
 }
+
+// Keep the transaction ID and validated question only. Echo RD and CD but
+// never advertise records or copy a request's additional section (EDNS).
+pub(super) fn empty_reply(question: &[u8], rcode: u8) -> Vec<u8> {
+    let mut reply = question.to_vec();
+    reply[2] = 0x80 | (reply[2] & 1);
+    reply[3] = 0x80 | (reply[3] & 0x10) | rcode;
+    reply[6..12].fill(0);
+    reply
+}
+
 pub(super) fn deliver(packet: &[u8], servers: &[Endpoint]) -> Option<Vec<u8>> {
     let end = question(packet)?;
     if packet[2] & 0xf8 != 0 {
@@ -176,11 +187,7 @@ pub(super) fn deliver(packet: &[u8], servers: &[Endpoint]) -> Option<Vec<u8>> {
             return Some(reply);
         }
     }
-    let mut fail = packet[..end].to_vec();
-    fail[2] |= 128;
-    fail[3] = 0x82;
-    fail[6..12].fill(0);
-    Some(fail)
+    Some(empty_reply(&packet[..end], 2))
 }
 
 struct Group {

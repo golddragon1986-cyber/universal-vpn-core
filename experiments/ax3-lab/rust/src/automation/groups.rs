@@ -188,10 +188,6 @@ pub(super) fn compile(data: &Value, cfg: &mut Value, view: &mut Value) -> Checke
         .ok_or("Нет групп маршрутизации")?;
     let channels: BTreeSet<_> = groups.iter().filter_map(|g| g["name"].as_str()).collect();
     let default = groups.iter().find(|g| g["name"] == SHARED);
-    let active_profile = iter(&view["scenarios"])
-        .find(|s| s["id"] == view["active"])
-        .and_then(|s| s["profile"].as_str())
-        .unwrap_or("");
     if !all[SHARED].is_object() {
         let strategy = default
             .map(|g| first(&g["strategy"], &g["type"]))
@@ -222,7 +218,10 @@ pub(super) fn compile(data: &Value, cfg: &mut Value, view: &mut Value) -> Checke
                 let name = text(&node["name"]);
                 if !channels.contains(route.as_str())
                     || !c.accepts(node)
-                    || name.starts_with("profile-") && name != active_profile
+                    // VPN rendering marks both the active transport and independent
+                    // channels as enabled. A dormant profile has no live transport.
+                    || (node["profile"] == true || name.starts_with("profile-"))
+                        && node["enabled"] != true
                 {
                     continue;
                 }
@@ -270,8 +269,15 @@ pub(super) fn compile(data: &Value, cfg: &mut Value, view: &mut Value) -> Checke
             }
         }
         if terminal == SHARED {
-            for node in iter(&public[SHARED]["effective"]) {
-                unique(&mut effective, text(node).to_owned());
+            // A custom shared pool may follow this group in the saved document.
+            if let Some(shared) = links.get(SHARED) {
+                for member in shared {
+                    unique(&mut effective, member.clone());
+                }
+            } else {
+                for node in iter(&public[SHARED]["effective"]) {
+                    unique(&mut effective, text(node).to_owned());
+                }
             }
         }
         public[id]["effective"] = json!(effective);

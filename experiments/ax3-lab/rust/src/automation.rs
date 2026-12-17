@@ -271,7 +271,7 @@ pub fn run(data: &Value, action: &str, args: &Value, view: &Value) -> Checked<Va
                 if snapshot["tasks"].get(id).is_none() {
                     return Err("Сначала примените задачу");
                 }
-                runtime::enqueue(id)?;
+                runtime::enqueue(id, &snapshot["tasks"][id])?;
             }
             Ok(json!({"ok":true,"queued":true}))
         }

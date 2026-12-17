@@ -805,6 +805,7 @@ window.panelI18n.add({
   "· не установлен": "· not installed",
   "Изменение настроек в общем черновике.": "Editing settings in the shared draft.",
   "Список обновился. Откройте окно ещё раз.": "The list changed. Reopen this window.",
+  "Список изменился. Проверьте выбор и повторите действие.": "The list changed. Check your selection and try again.",
   "Совместимость клиентов": "Client compatibility",
   "Назначить совместимым соединениям": "Assign to compatible connections",
   "Установите клиент в разделе «Компоненты».": "Install the client under Components.",
@@ -1892,6 +1893,7 @@ window.panelI18n.add({
 window.panelI18n.add({
   "С запуска ядра": "Since startup",
   "Лимиты ОЗУ": "Memory limits",
+  "RouterOS не подтвердил маршруты Telegram и обратный путь": "RouterOS did not confirm the Telegram routes and return path",
   "Жёсткий лимит ОЗУ": "Hard memory limit",
   "Изменение лимитов ОЗУ": "Change memory limits",
   "Лимиты ОЗУ контейнера": "Container memory limits",

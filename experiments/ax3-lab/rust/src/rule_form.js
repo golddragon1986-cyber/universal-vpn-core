@@ -11,8 +11,10 @@ const prefixes={DOMAIN:'full:', 'DOMAIN-KEYWORD':'keyword:', 'DOMAIN-REGEX':'reg
 const leaves=t=>t.kind==='OR'?t.children:[t];
 const dom=k=>['DOMAIN','DOMAIN-SUFFIX','DOMAIN-KEYWORD','DOMAIN-REGEX','GEOSITE','RULE-SET'].includes(k);
 const is4=c=>c.kind==='IP-CIDR'&&!c.value.includes(':');
+// Match network/policy.rs::destinations without flattening the editor's tree.
+const destinations=c=>c.kind==='OR'?c.children.flatMap(destinations):[c];
 function flags(c,target,providers,ipSets){
- const terms=leaves(c);
+ const terms=destinations(c);
  const allowed=terms.every(e=>is4(e)||dom(e.kind)||['IP-CIDR','IP-CIDR6','GEOIP'].includes(e.kind));
  const ip=terms.some(e=>is4(e)||e.kind==='RULE-SET'&&ipSets?.has(e.value));
  const domains=terms.some(e=>dom(e.kind)&&(e.kind!=='RULE-SET'||!(/ipcidr|geoip|^TELEGRAM-IP$|^CONTAINER-ROUTES$/i.test(e.value+' '+(providers.get(e.value)||'')))));

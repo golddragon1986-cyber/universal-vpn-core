@@ -141,16 +141,33 @@ fn index_key(kind: &str, payload: &str) -> String {
 enum Selection<'a> {
     Shared,
     Routed(&'a [Endpoint]),
+    NameError,
     Unavailable,
+}
+
+#[derive(Clone)]
+enum Policy {
+    Forward(Arc<[Endpoint]>),
+    NameError,
+}
+
+impl Policy {
+    fn select(&self) -> Selection<'_> {
+        match self {
+            Self::Forward(servers) => Selection::Routed(servers),
+            Self::NameError => Selection::NameError,
+        }
+    }
 }
 
 struct Plan {
     rows: Ranges,
+    allow_aaaa: bool,
     ports: BTreeMap<String, (u16, usize)>,
-    exact: BTreeMap<String, Arc<[Endpoint]>>,
-    suffix: BTreeMap<String, Arc<[Endpoint]>>,
+    exact: BTreeMap<String, Policy>,
+    suffix: BTreeMap<String, Policy>,
     // None means local authority. An empty address set is a failed policy.
-    matched: BTreeMap<String, Option<Arc<[Endpoint]>>>,
+    matched: BTreeMap<String, Option<Policy>>,
     servers: Vec<Endpoint>,
     hosts: BTreeSet<String>,
     zones: BTreeSet<String>,
@@ -215,7 +232,7 @@ impl Plan {
                     .flat_map(|obj| obj.iter().map(|(name, v)| (name, Some(v)))),
             )
         {
-            let choices: Option<Arc<[Endpoint]>> = target.and_then(|value| {
+            let choices = target.and_then(|value| {
                 let targets = value
                     .as_array()
                     .map(Vec::as_slice)
@@ -224,7 +241,14 @@ impl Plan {
                 if local {
                     return None;
                 }
-                Some(
+                // This is a terminal DNS action, not an upstream URL. Never
+                // retry a blocked name with another server in the group.
+                if targets.iter().filter_map(Value::as_str)
+                    .any(|s| s.split('#').next() == Some("rcode://name_error"))
+                {
+                    return Some(Policy::NameError);
+                }
+                Some(Policy::Forward(
                     targets
                         .iter()
                         .filter_map(Value::as_str)
@@ -232,7 +256,7 @@ impl Plan {
                         .take(32)
                         .collect::<Vec<_>>()
                         .into(),
-                )
+                ))
             });
             if target.is_some() {
                 if let Some((kind, keys)) = special_key(name) {
@@ -267,6 +291,7 @@ impl Plan {
         }
         Ok(Self {
             rows,
+            allow_aaaa: cfg["ipv6"] == true && cfg["dns"]["ipv6"] == true,
             ports,
             matched,
             exact,
@@ -312,17 +337,17 @@ impl Plan {
         }
     }
 
-    fn upstreams(&self, name: &str) -> &[Endpoint] {
-        if let Some(servers) = self.exact.get(name) {
-            return servers;
+    fn domain_policy(&self, name: &str) -> Selection<'_> {
+        if let Some(policy) = self.exact.get(name) {
+            return policy.select();
         }
         let mut suffix = name;
         loop {
-            if let Some(servers) = self.suffix.get(suffix) {
-                return servers;
+            if let Some(policy) = self.suffix.get(suffix) {
+                return policy.select();
             }
             let Some((_, tail)) = suffix.split_once('.') else {
-                return &self.servers;
+                return Selection::Routed(&self.servers);
             };
             suffix = tail;
         }
@@ -339,12 +364,12 @@ impl Plan {
                 };
                 return match self.matched.get(&index_key(kind, payload)) {
                     Some(None) => Selection::Shared,
-                    Some(Some(servers)) => Selection::Routed(servers),
+                    Some(Some(policy)) => policy.select(),
                     None => Selection::Unavailable,
                 };
             }
         }
-        Selection::Routed(self.upstreams(name))
+        self.domain_policy(name)
     }
 
     fn shared(packet: &[u8]) -> Option<Vec<u8>> {
@@ -373,9 +398,12 @@ impl Plan {
             return None;
         }
         if route == "REJECT" {
-            let mut denied = probe::deliver(packet, &[])?;
-            denied[3] = 0x85;
-            return Some(denied);
+            return Some(probe::empty_reply(&packet[..end], 5));
+        }
+        // The per-client listener bypasses Mihomo's DNS server. Mirror both
+        // IPv6 switches before using a cached answer, local authority or SOCKS.
+        if !self.allow_aaaa && packet[end - 4..end - 2] == 28u16.to_be_bytes() {
+            return Some(probe::empty_reply(&packet[..end], 0));
         }
         let mut name = String::new();
         let mut pos = 12;
@@ -402,7 +430,8 @@ impl Plan {
         probe::cached(scope, packet, || match self.select(&name, lookup) {
             Selection::Shared => Self::shared(packet),
             Selection::Routed(servers) => self.resolve(port, servers, packet, end),
-            Selection::Unavailable => probe::deliver(packet, &[]),
+            Selection::NameError => Some(probe::empty_reply(&packet[..end], 3)),
+            Selection::Unavailable => Some(probe::empty_reply(&packet[..end], 2)),
         })
     }
 
@@ -431,7 +460,7 @@ impl Plan {
                 }
             }
         }
-        probe::deliver(packet, &[])
+        Some(probe::empty_reply(&packet[..end], 2))
     }
 }
 
@@ -825,11 +854,11 @@ mod tests {
         assert!(!plan.local("not-office.org"));
         assert!(!plan.local("www.site.org"));
         assert!(
-            matches!(plan.upstreams("www.site.org"),[Endpoint::Udp(addr)] if addr.ip().octets()==[9,9,9,9])
+            matches!(plan.domain_policy("www.site.org"), Selection::Routed([Endpoint::Udp(addr)]) if addr.ip().octets()==[9,9,9,9])
         );
         assert!(matches!(
-            plan.upstreams("unrelated.org"),
-            [Endpoint::Doh(_)]
+            plan.domain_policy("unrelated.org"),
+            Selection::Routed([Endpoint::Doh(_)])
         ));
         let peer = "10.0.0.7:43512".parse().unwrap();
         let packet = probe::packet("example.org", "A");
@@ -871,6 +900,89 @@ mod tests {
         cfg["dns"]["nameserver-policy"] = policies;
         compile(&net, &mut cfg).unwrap();
         Plan::new(ranges(&net).unwrap(), &net, &cfg).unwrap()
+    }
+
+    #[test]
+    fn client_aaaa_follows_both_ipv6_switches_before_dns_or_policy_lookup() {
+        let net = super::super::read(&json!({"clients":[
+            row("vpn","10.0.0.35","CHANNEL-vpn"), row("deny","10.0.0.36","REJECT")
+        ]})).unwrap();
+        let peer = "10.0.0.35:50222".parse().unwrap();
+        let denied = "10.0.0.36:50222".parse().unwrap();
+        let mut cfg = config();
+        cfg["dns"]["nameserver-policy"] = json!({"rule-set:stop":["rcode://name_error"]});
+        compile(&net, &mut cfg).unwrap();
+        let mut packet = probe::packet("ExaMple.org", "AAAA");
+        let end = packet.len();
+        packet[11] = 1;
+        packet.extend([0, 0, 41, 4, 208, 0, 0, 128, 0, 0, 0]);
+        for (global, dns) in [(true, false), (false, true), (false, false), (true, true)] {
+            cfg["ipv6"] = global.into();
+            cfg["dns"]["ipv6"] = dns.into();
+            let plan = Plan::new(ranges(&net).unwrap(), &net, &cfg).unwrap();
+            // A deterministic terminal policy proves that enabled AAAA and
+            // ordinary A questions take the regular resolver path.
+            let stop = |_: &str| Some("rule-set:stop".to_owned());
+            let a = probe::packet("example.org", "A");
+            assert_eq!(plan.answer_with(peer, &a, stop).unwrap()[3] & 15, 3);
+            assert_eq!(plan.answer_with(denied, &packet, stop).unwrap()[3] & 15, 5);
+            if !global || !dns {
+                let mut cached = probe::empty_reply(&packet[..end], 0);
+                cached[7] = 1;
+                cached.extend([192, 12, 0, 28, 0, 1, 0, 0, 0, 60, 0, 16]);
+                cached.extend("2001:db8::42".parse::<std::net::Ipv6Addr>().unwrap().octets());
+                probe::cached(plan.ports["CHANNEL-vpn"].1, &packet, || Some(cached)).unwrap();
+            }
+            let reply = plan.answer_with(peer, &packet, |name| {
+                assert!(global && dns, "disabled AAAA reached policy lookup");
+                stop(name)
+            }).unwrap();
+            assert_eq!(reply[..2], packet[..2]);
+            assert_eq!(reply[2], 0x81);
+            assert_eq!(reply[3], if global && dns { 0x83 } else { 0x80 });
+            assert_eq!(reply[4..12], [0, 1, 0, 0, 0, 0, 0, 0]);
+            assert_eq!(reply[12..], packet[12..end]);
+        }
+    }
+
+    #[test]
+    fn client_nxdomain_is_terminal_for_domains_suffixes_and_named_policies() {
+        let net = super::super::read(&json!({
+            "clients":[row("vpn","10.0.0.35","CHANNEL-vpn")],
+            "domains":{"answers":{"blocked.example.org":"NODOMAIN"}}
+        })).unwrap();
+        let mut cfg = config();
+        cfg["rules"] = json!(["MATCH,DIRECT"]);
+        cfg["dns"]["fake-ip-filter-mode"] = "rule".into();
+        cfg["dns"]["fake-ip-filter"] = json!(["MATCH,fake-ip"]);
+        cfg["dns"]["nameserver-policy"] = json!({
+            "exact.example.org":"rcode://name_error",
+            "rule-set:deny":["rcode://name_error"],
+            "geosite:stop":["rcode://name_error#DIRECT","9.9.9.9"],
+            "+.bad.example.org":["unsupported://invalid"]
+        });
+        super::super::domain::apply(net.domains.as_ref().unwrap(), &mut cfg, false).unwrap();
+        compile(&net, &mut cfg).unwrap();
+        let plan = Plan::new(ranges(&net).unwrap(), &net, &cfg).unwrap();
+        let peer = "10.0.0.35:50222".parse().unwrap();
+        for (name, policy) in [
+            ("exact.example.org", ""),
+            ("blocked.example.org", ""),
+            ("cdn.blocked.example.org", ""),
+            ("ads.example.org", "rule-set:deny"),
+            ("tracker.example.org", "geosite:stop"),
+        ] {
+            let lookup = |_: &str| Some(policy.to_owned());
+            assert!(matches!(plan.select(name, lookup), Selection::NameError));
+            let packet = probe::packet(name, "A");
+            let reply = plan.answer_with(peer, &packet, lookup).unwrap();
+            assert_eq!(reply[3] & 15, 3, "{name}");
+            assert_eq!(reply[6..12], [0; 6]);
+            assert_eq!(reply[12..], packet[12..]);
+        }
+        assert!(matches!(plan.domain_policy("sub.exact.example.org"), Selection::Routed([Endpoint::Doh(_)])));
+        let bad = probe::packet("bad.example.org", "A");
+        assert_eq!(plan.answer_with(peer, &bad, |_| Some(String::new())).unwrap()[3] & 15, 2);
     }
 
     #[test]

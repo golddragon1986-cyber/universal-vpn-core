@@ -164,12 +164,13 @@ async function submit(action,args){
 }
 function dialog(title,save){
     const dlg=element('dialog','au-dialog'),area=stack(),err=el('div','negative au-error');
-    const snapshot=[view.active,view.revision];
+    const snapshot={id:view.active,revision:view.revision};
+    const edit=(action,args)=>window.moduleEdit('automation',action,args,snapshot);
     const ok=btn('Сохранить в черновик',async()=>{
         err.textContent='';
-        if(view.active!==snapshot[0]||view.revision!==snapshot[1]){err.textContent='Конфигурация изменилась. Откройте редактор заново.';return}
+        if(stale(snapshot)){err.textContent='Конфигурация изменилась. Откройте редактор заново.';return}
         ok.disabled=true;
-        try{await save();dlg.close();toast('Изменения сохранены в черновике')}
+        try{await save(edit);dlg.close();toast('Изменения сохранены в черновике')}
         catch(e){err.textContent=e.message||'Ошибка сохранения'}
         finally{ok.disabled=false}
     },'primary');
@@ -181,7 +182,7 @@ function dialog(title,save){
     return {dlg,area,tabs,err}
 }
 function confirmDelete(title,action,key,scenario){
-    const {area}=dialog('Подтвердите изменение',()=>window.moduleEdit('automation',action,{key,scenario}));
+    const {area}=dialog('Подтвердите изменение',edit=>edit(action,{key,scenario}));
     area.append(el('div','',title))
 }
 function balancer(id='',source=null){
@@ -189,7 +190,7 @@ function balancer(id='',source=null){
     delete group.effective;delete group.default;delete group.subscription_id;
     const c=group.conditions;
     const {area}=dialog(id?'Изменить балансировщик':'Добавить балансировщик',
-        ()=>window.moduleEdit('automation','save_balancer',{key:id,group}));
+        edit=>edit('save_balancer',{key:id,group}));
     const choices=[['enabled','Все включённые соединения'],...subs().map(([k,l])=>['sub:'+k,'Подписка · '+l]),...channelList().map(([k,l])=>['node:'+k,l])];
     const fallback=[['REJECT','Блокировать'],['DIRECT','Напрямую'],...id==='LOADBALANCE'?[]:entries(groups).filter(([k])=>k!==id).map(([k,g])=>[k,g.name])];
     area.append(grid(
@@ -236,9 +237,9 @@ function taskEditor(key='',source=null,clone=false,owner=null){
     let task=copy(source||newTask()),jsonMode=false;
     const profile=key==='profile',health=key==='vpn-health';
     if(clone){task.name+=' · копия';task.enabled=false;delete task.owner_scenario}
-    const {area,tabs,dlg,err}=dialog(profile?'Отбор серверов · '+(owner?.name||pool.group||'Профиль'):key?'Редактировать задачу':'Создать задачу',async()=>{
+    const {area,tabs,dlg,err}=dialog(profile?'Отбор серверов · '+(owner?.name||pool.group||'Профиль'):key?'Редактировать задачу':'Создать задачу',async edit=>{
         if(jsonMode)task=readJSON();
-        await window.moduleEdit('automation','save_task',{key,task,scenario:owner?.id})
+        await edit('save_task',{key,task,scenario:owner?.id})
     });
     const raw=el('textarea');raw.spellcheck=false;raw.setAttribute('aria-label','JSON задачи');
     const readJSON=()=>{
@@ -444,7 +445,7 @@ function cloneProfile(profile){
     const choices=profileRows().filter(p=>p.id!==profile.id);
     if(!choices.length){taskEditor('',profile.task,true);return}
     let target=choices[0].id;
-    const {area}=dialog('Клонировать задачу отбора',()=>window.moduleEdit('automation','clone_profile',{source:profile.id,scenario:target}));
+    const {area}=dialog('Клонировать задачу отбора',edit=>edit('clone_profile',{source:profile.id,scenario:target}));
     const note=el('div','au-sub');
     function preview(){
         const dst=choices.find(p=>p.id===target);
@@ -461,7 +462,7 @@ function cloneProfile(profile){
 const manualProfile=p=>!!p.balance_strategy&&p.balance_strategy!=='provider';
 function strategyEditor(p){
     let strategy=p.balance_strategy||'provider';
-    const {area}=dialog('Стратегия балансировки',()=>window.moduleEdit('automation','profile_strategy',{scenario:p.id,strategy}));
+    const {area}=dialog('Стратегия балансировки',edit=>edit('profile_strategy',{scenario:p.id,strategy}));
     const choices=[['provider','Как у провайдера'],...p.can_choose_strategy?strategies:[]];
     const note=el('div','au-sub');
     const explain=()=>note.textContent=strategy==='provider'?
@@ -676,7 +677,7 @@ function failover(){
     const o={name:'Автопереключение',enabled:true,primary:view.active,reserve:scenarios.find(([k])=>k!==view.active)?.[0]||'',
         from:'LOADBALANCE',to:routes.find(([k])=>k!=='LOADBALANCE')?.[0]||'LOADBALANCE',
         address:'https://www.gstatic.com/generate_204',control:'https://cp.cloudflare.com/generate_204',interval:120,timeout:5,retries:1};
-    const {area}=dialog('Новое автопереключение',async()=>{
+    const {area}=dialog('Новое автопереключение',async edit=>{
         if(!o.primary||!o.reserve||o.primary===o.reserve)throw Error('Выберите два разных сценария.');
         const condition=(output,value,next)=>({output,op:'eq',value,next});
         function test(id,address,route,expected,next){
@@ -694,7 +695,7 @@ function failover(){
             test('recovery',o.address,'DIRECT',true,'primary-health'),test('primary-health',o.address,o.from,true,'primary-scenario'),
             move('primary-scenario',o.reserve,o.primary,o.from)
         ]};
-        await window.moduleEdit('automation','save_task',{key:'',task})
+        await edit('save_task',{key:'',task})
     });
     area.append(hint('Если адрес недоступен напрямую, проверим контрольный адрес и резервный маршрут. После восстановления прямого доступа проверим основной маршрут перед возвратом.'),
         grid(field('Название',editText(o.name,v=>o.name=v)),toggle('Включить расписание',o.enabled,v=>o.enabled=v)),

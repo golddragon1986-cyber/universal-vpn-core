@@ -1,0 +1,391 @@
+// Standalone offline checks for the native Universal VPN Core panel.
+// Run with Node.js, Playwright and optionally CHROME_BIN as in test_ram.cjs.
+// Exit codes: 0 = passed, 1 = regressions, 2 = runner or fixture errors.
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const {chromium} = require('playwright');
+const {isDeepStrictEqual} = require('node:util');
+
+const src = path.join(__dirname, 'rust', 'src');
+const origin = 'https://panel.invalid';
+const A = '0000000000000001';
+const B = '0000000000000002';
+const saveLabel = 'Сохранить в черновик';
+
+function status() {
+  return {
+    active:A, revision:4, pending:false,
+    settings:{fallback:'inherit', mode:'fake-ip', rules:[], upstreams:['8.8.8.8']},
+    scenarios:[{id:A, name:'A', custom:true}, {id:B, name:'B', custom:true}],
+    network:{
+      targets:[{value:'DIRECT', label:'Direct'}, {value:'SELECTOR', label:'Selector'}],
+      clients:[], hosts:[], groups:[], zones:[], routes:[], rules:[], providers:[]
+    },
+    vpn:{}, automation:{}, traffic:{}, nodes:[], subs:[]
+  };
+}
+
+// Installed before the real HTML and scripts. Capture requests at the transport
+// boundary, including the native/edit message wrapped in a queue submission.
+function installMocks(initial) {
+  const receipts = new Map();
+  const api = window.testAPI = {status:initial, submissions:[], unexpected:[]};
+  const reply = data => new Response(JSON.stringify(data), {headers:{'Content-Type':'application/json'}});
+  window.EventSource = class {
+    constructor(url) {
+      this.url = url;
+      api.stream = this;
+    }
+    close() {
+      if (api.stream === this) api.stream = null;
+    }
+  };
+  api.emit = frame => api.stream.onmessage({data:JSON.stringify(frame)});
+  window.confirm = () => true;
+  window.fetch = async (url, opts={}) => {
+    const {status} = api;
+    if (url === '/api/native/status') return reply(status);
+    if (url === '/api/lab/status') return reply({status:'ready'});
+    if (url === '/api/dashboard') return reply({core_online:true, system:{}, now:1});
+    const {module, action, args} = JSON.parse(opts.body || '{}');
+    if (module === 'vpn' && action === 'subscription') return reply({ok:true});
+    if (module === 'network' && action === 'routes_page') return reply({ok:true, page:1, size:40, count:0, rows:[]});
+    if (module === 'queue') {
+      if (action === 'submit') {
+        const {path, body, nonce} = args;
+        api.submissions.push({path, body});
+        let result = {ok:true};
+        if (path === 'native/switch') {
+          api.switchLocked = [...document.querySelectorAll('#scenarios-list .scenario-choice')]
+            .filter(row => row.tagName === 'BUTTON').every(row => row.disabled);
+          status.active = body.id;
+          status.revision++;
+          result.active = body.id;
+        } else if (path !== 'native/edit') {
+          api.unexpected.push(path);
+        } else if (body.id !== status.active || body.revision !== status.revision) {
+          result = {ok:false, message:'Настройки изменились в другой вкладке. Откройте редактор заново'};
+        } else if (body.module === 'network' && body.action === 'upsert') {
+          const rows = status.network[body.args.kind];
+          const i = rows.findIndex(row => row.id === body.args.row.id);
+          if (i < 0) rows.push(body.args.row);
+          else rows[i] = body.args.row;
+          status.revision++;
+          status.pending = true;
+        } else if (body.module === 'automation' && body.action === 'save_task') {
+          status.automation.profiles[body.args.scenario].task = body.args.task;
+          status.revision++;
+          status.pending = true;
+        } else if (body.module === 'vpn' && body.action === 'set_enabled') {
+          for (const n of status.nodes) if (body.args.names.includes(n.name)) n.enabled = body.args.enabled;
+          status.revision++;
+        } else {
+          api.unexpected.push([body.module, body.action]);
+        }
+        receipts.set(nonce, result);
+        return reply({ok:true, key:api.submissions.length});
+      }
+      if (action === 'result' && receipts.has(args.nonce)) {
+        return reply({ok:true, state:'finished', result:receipts.get(args.nonce)});
+      }
+      if (action === 'ack') {
+        receipts.delete(args.nonce);
+        return reply({ok:true});
+      }
+    }
+    api.unexpected.push([url,module,action]);
+    return reply({ok:false, message:'Unexpected request in offline fixture'});
+  };
+}
+
+// The browser has no network access. Fulfill the synthetic page and each
+// static asset directly from disk. All other browser requests are rejected.
+async function openPanel(browser, tab, initial, errors) {
+  const context = await browser.newContext({
+    offline:true, serviceWorkers:'block', viewport:{width:1440, height:900}, locale:'ru-RU'
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(5000);
+  page.on('pageerror', err => errors.push(err.message));
+  await page.addInitScript(installMocks, initial);
+  await page.route('**/*', async route => {
+    const url = new URL(route.request().url());
+    const asset = /^\/assets\/([a-z0-9_-]+\.(?:css|js))$/i.exec(url.pathname);
+    if (url.origin === origin && (url.pathname === '/' || asset)) {
+      return route.fulfill({path:path.join(src, asset ? asset[1] : 'native.html')});
+    }
+    if (url.pathname !== '/favicon.ico') errors.push('Unexpected request ' + url.pathname);
+    return route.abort();
+  });
+  await page.goto(origin + '/?tab=' + tab);
+  await page.waitForFunction(() => loaded && !pending && !!testAPI.stream?.onmessage);
+  return page;
+}
+
+const button = (root, name) => root.getByRole('button', {name, exact:true});
+const navigate = (page, tab) => page.locator('nav a[data-page="' + tab + '"]').click();
+
+async function scenarios(browser, errors) {
+  const page = await openPanel(browser, 'scenarios', status(), errors);
+  const choice = button(page.locator('#scenarios-list'), 'Выбрать');
+  await choice.click();
+  await page.locator('#apply').click();
+  await page.waitForFunction(id => state.active === id && !busy && !pending && !state.pending, B);
+  const afterSwitch = await choice.isEnabled();
+  await navigate(page, 'vpn');
+  await navigate(page, 'scenarios');
+  const afterReturn = await choice.isEnabled();
+  await page.evaluate(() => refresh(true));
+  const afterRefresh = await choice.isEnabled();
+  if (afterRefresh) {
+    await choice.click();
+    await page.locator('#apply').click();
+    await page.waitForFunction(id => state.active === id && !busy && !pending, A);
+  }
+  const {locked,switches} = await page.evaluate(() => ({
+    locked:testAPI.switchLocked,switches:testAPI.submissions.map(item => item.body.id)
+  }));
+  const ok = afterSwitch && afterReturn && afterRefresh && locked && isDeepStrictEqual(switches, [B,A]);
+  return {ok, afterSwitch, afterReturn, afterRefresh, locked, switches};
+}
+
+async function dns(browser, errors) {
+  const page = await openPanel(browser, 'dns', status(), errors);
+  async function add(name) {
+    const fold = page.locator('#dns-hosts');
+    if (!(await fold.evaluate(node => node.open))) await fold.locator('summary').click();
+    const before = await page.evaluate(() => testAPI.submissions.length);
+    await button(fold, 'Добавить запись').click();
+    const dialog = page.locator('dialog[open]');
+    await dialog.locator('input').first().fill(name);
+    await dialog.locator('textarea:visible').fill('192.0.2.1');
+    await button(dialog, saveLabel).click();
+    await page.waitForFunction(() => !document.querySelector('dialog[open]') ||
+      !!document.querySelector('dialog[open] [role=alert]')?.textContent);
+    return page.evaluate(({before,name}) => {
+      const row = testAPI.submissions[before]?.body.args.row;
+      return {
+        saved:row?.name === name && state.network.hosts.some(h => h.name === name),
+        error:document.querySelector('dialog[open] [role=alert]')?.textContent || ''
+      };
+    }, {before,name});
+  }
+  const control = await add('control.example.org');
+  if (!control.saved) throw Error('DNS control failed: ' + JSON.stringify(control));
+  await navigate(page, 'clients');
+  await navigate(page, 'dns');
+  const back = await add('example.org');
+  if (!back.saved) return {ok:false, control:control.saved, afterReturn:false, error:back.error};
+  await navigate(page, 'rules');
+  await navigate(page, 'dns');
+  await button(page.locator('#dns-hosts'), 'Изменить').first().click();
+  const dialog = page.locator('dialog[open]');
+  await dialog.locator('textarea:visible').fill('192.0.2.2');
+  await button(dialog, saveLabel).click();
+  await dialog.waitFor({state:'hidden'});
+  const edited = await page.evaluate(() => testAPI.submissions.length === 3 &&
+    state.network.hosts.length === 2 && state.network.hosts[0].addresses[0] === '192.0.2.2');
+  await button(page.locator('#dns-hosts'), 'Изменить').first().click();
+  await page.evaluate(() => {
+    testAPI.status.network.hosts[0].addresses = ['192.0.2.3'];
+    testAPI.emit({now:4,state:{revision:++testAPI.status.revision}});
+  });
+  await page.waitForFunction(() => state.revision === testAPI.status.revision && !pending);
+  await button(dialog, saveLabel).click();
+  const conflict = await dialog.locator('[role=alert]').isVisible() &&
+    await page.evaluate(() => testAPI.submissions.length === 3 && state.network.hosts[0].addresses[0] === '192.0.2.3');
+  return {ok:edited && conflict, control:control.saved, afterReturn:back.saved, edited, conflict};
+}
+
+async function routes(browser, errors) {
+  const page = await openPanel(browser, 'routes', status(), errors);
+  await button(page.locator('#routes'), 'Ручные · 0').click();
+  await navigate(page, 'clients');
+  await navigate(page, 'routes');
+  await button(page.locator('#routes'), 'Добавить маршрут').click();
+  const dialog = page.locator('dialog[open]');
+  await dialog.getByPlaceholder('9.9.9.0/24').fill('9.9.9.0/24');
+  await button(dialog, saveLabel).click();
+  await page.waitForFunction(() => !document.querySelector('dialog[open]') ||
+    !!document.querySelector('dialog[open] [role=alert]')?.textContent);
+  const afterReturn = await page.evaluate(() => testAPI.submissions.length === 1 &&
+    state.network.routes[0]?.network === '9.9.9.0/24');
+  return {ok:afterReturn,afterReturn};
+}
+
+function vpnProfile() {
+  const data = status();
+  // Shape of automation/tasks.rs::standard, with only the template metadata
+  // needed by the task name and interval controls.
+  const task = {name:'Отбор серверов профиля', enabled:true, interval:120, steps:[
+    {id:'probe', next:'rank', template:'profile_probe', conditions:[], inputs:{
+      sources:['group:active'], mode:'simple', address:'', parallel:4, sampling:1, timeout_ms:5000
+    }},
+    {id:'rank', next:'', template:'profile_rank', conditions:[], inputs:{
+      probe_step:'probe', expected:1, fallback:'', max_rtt_ms:0, tolerance:0, costs:{}, baselines:[]
+    }}
+  ]};
+  data.scenarios = [{id:A, name:'Profile A', subscription_id:'1', profile:'profile-a'}];
+  data.nodes = [{name:'profile-a', label:'Frankfurt', enabled:true, subscription_id:'1', profile:true, scenario_id:A}];
+  data.subs = [{id:'1', name:'Provider', count:1, enabled:1}];
+  data.automation = {profiles:{[A]:{task, balance_strategy:'provider'}},
+    templates:{profile_probe:{name:'Check', inputs:{}}, profile_rank:{name:'Rank', inputs:{}}}};
+  data.profiles_meta = {[A]:{tags:['A','B']}};
+  return data;
+}
+
+async function staleTask(browser, errors) {
+  const page = await openPanel(browser, 'vpn', vpnProfile(), errors);
+  await button(page.locator('#vpn-extra'), 'Балансировка').click();
+  await button(page.locator('dialog.v-dlg'), 'Настроить отбор').click();
+  const dialog = page.locator('dialog.au-dialog');
+  await dialog.locator('input[type=text]').first().fill('My task');
+  await page.evaluate(() => {
+    const {status} = testAPI;
+    status.revision = 5;
+    status.pending = true;
+    status.automation.profiles[status.active].task.interval = 600;
+    testAPI.emit({now:4,state:{revision:5}});
+  });
+  await page.waitForFunction(() => state.revision === 5 && !pending &&
+    state.automation.profiles[state.active].task.interval === 600);
+  await button(dialog, saveLabel).click();
+  await page.waitForFunction(() => !document.querySelector('dialog.au-dialog[open]') ||
+    !!document.querySelector('dialog.au-dialog .au-error')?.textContent);
+  const result = await page.evaluate(() => {
+    const {status,submissions} = testAPI;
+    const body = submissions[0]?.body;
+    return {
+      submittedRevision:body?.revision ?? null,
+      submittedInterval:body?.args.task.interval ?? null,
+      finalInterval:status.automation.profiles[status.active].task.interval
+    };
+  });
+  if (result.finalInterval !== 600 || result.submittedRevision !== null) return {ok:false, ...result};
+  const preserved = await dialog.locator('input[type=text]').first().inputValue() === 'My task' &&
+    (await dialog.locator('.au-error').innerText()).includes('Откройте редактор заново');
+  await button(dialog, 'Отмена').click();
+  await button(page.locator('dialog.v-dlg'), 'Настроить отбор').click();
+  await dialog.locator('input[type=text]').first().fill('My task');
+  await button(dialog, saveLabel).click();
+  await dialog.waitFor({state:'hidden'});
+  const reopened = await page.evaluate(() => {
+    const body = testAPI.submissions[0]?.body;
+    return body?.revision === 5 && body.id === state.active && body.args.task.interval === 600 &&
+      body.args.task.name === 'My task';
+  });
+  return {ok:preserved && reopened, ...result, preserved, reopened};
+}
+
+function health(checked_at, a, b) {
+  const reading = time_ms => ({time_ms,success:time_ms > 0});
+  const results = {a:reading(a),b:reading(b)};
+  return {latest:{'vpn-health':{checked_at,trace:[{output:{results}}]}}};
+}
+
+async function availability(browser, errors) {
+  const data = status();
+  data.nodes = [
+    {name:'a', label:'Frankfurt', enabled:true, subscription_id:'1', protocol:'vless'},
+    {name:'b', label:'Paris', enabled:true, subscription_id:'1', protocol:'vless'}
+  ];
+  data.subs = [{id:'1', name:'Provider', count:2, enabled:2}];
+  data.automation.runtime = health(1,100,-1);
+  const page = await openPanel(browser, 'vpn', data, errors);
+  await page.locator('#vpn [aria-label="Статус"]').selectOption('down');
+  const displayed = () => page.locator('#vpn .v-test').evaluateAll(nodes =>
+    nodes.map(n => [n.dataset.name,n.textContent]));
+  const before = await displayed();
+  if (before.length !== 1 || before[0][0] !== 'b') throw Error('VPN control failed: ' + JSON.stringify(before));
+  await page.locator('#vpn .v-entry input').check();
+  await page.evaluate(runtime => testAPI.emit({now:2,state:{revision:4,runtime}}), health(2,-1,125));
+  const after = await displayed();
+  const picked = await page.locator('#vpn .v-picked .v-link').allTextContents();
+  await button(page.locator('#vpn'), 'Отключить показанные').click();
+  await page.waitForFunction(() => testAPI.submissions.length > 0);
+  const command = await page.evaluate(() => testAPI.submissions[0].body);
+  const disabled = command.args.names;
+  const ok = command.action === 'set_enabled' && command.args.enabled === false &&
+    isDeepStrictEqual(disabled, ['a']) && !picked.length && after.length === 1 && after[0][0] === 'a';
+  return {ok, before, after, picked, expectedDisabled:['a'], disabled};
+}
+
+async function nestedOr(browser, errors) {
+  const data = status();
+  // Same union as network/policy.rs::union_projects_dns_and_router_destinations_separately.
+  const condition = {kind:'OR',children:[
+    {kind:'DOMAIN-SUFFIX',value:'test.example'},
+    {kind:'IP-CIDR',value:'9.9.9.9',no_resolve:true},
+    {kind:'OR',children:[
+      {kind:'RULE-SET',value:'news'}, {kind:'RULE-SET',value:'nets',no_resolve:true}
+    ]}
+  ]};
+  data.network.providers = ['news','nets'];
+  data.network.rules = [{id:'a123455fff111', name:'Custom', enabled:true, target:'SELECTOR',
+    export:true, dns_answer:'auto', condition}];
+  const page = await openPanel(browser, 'rules', data, errors);
+  const protectedConditions = await page.evaluate(condition => {
+    const [domain,network] = condition.children;
+    return [{kind:'AND',children:[domain,network]},{kind:'NOT',children:[domain]}].every(child => {
+      const flags = ruleForm.flags({kind:'OR',children:[condition,child]}, 'SELECTOR', new Map());
+      return !flags.export && !flags.dns;
+    });
+  }, condition);
+  await page.locator('#rule-table .sr-user-name').click();
+  const dialog = page.locator('dialog[open]');
+  await dialog.locator('input').first().fill('Test');
+  const submit = async () => {
+    await button(dialog, saveLabel).click();
+    await page.waitForFunction(() => testAPI.submissions.length ||
+      !!document.querySelector('dialog[open] [role=alert]:not([hidden])')?.textContent);
+    return page.evaluate(() => document.querySelector('dialog[open] [role=alert]:not([hidden])')?.textContent || '');
+  };
+  const error = await submit();
+  const row = await page.evaluate(() => testAPI.submissions[0]?.body.args.row);
+  let afterDisablingExport = '';
+  if (error && !row) {
+    await dialog.locator('[aria-label="Передача сетей в RouterOS"]').selectOption('no');
+    afterDisablingExport = await submit();
+  }
+  const ok = protectedConditions && row?.name === 'Test' && row.export === true && row.dns_answer === 'auto' &&
+    isDeepStrictEqual(row.condition, condition);
+  return {ok, renameSubmitted:!!row, protectedConditions, error, afterDisablingExport};
+}
+
+async function main() {
+  fs.accessSync(path.join(src, 'native.html'));
+  const executablePath = process.env.CHROME_BIN || undefined;
+  const browser = await chromium.launch({executablePath, headless:true, args:[
+    '--disable-background-networking', '--disable-sync', '--no-first-run',
+    '--disable-component-update', '--host-resolver-rules=MAP * ~NOTFOUND'
+  ]});
+  const tests = [scenarios, dns, routes, staleTask, availability, nestedOr];
+  let failed = 0, broken = 0;
+  try {
+    for (const test of tests) {
+      const errors = [];
+      try {
+        const {ok,...details} = await test(browser, errors);
+        for (const ctx of browser.contexts()) {
+          for (const p of ctx.pages()) errors.push(...await p.evaluate(() => testAPI.unexpected));
+        }
+        if (errors.length) throw Error(JSON.stringify(errors));
+        if (!ok) failed++;
+        console.log((ok ? 'PASS ' : 'FAIL ') + test.name + ' ' + JSON.stringify(details));
+      } catch (error) {
+        broken++;
+        console.error('ERROR ' + test.name + ' ' + error.message);
+      } finally {
+        for (const ctx of browser.contexts()) await ctx.close();
+      }
+    }
+  } finally {
+    await browser.close();
+  }
+  console.log('passed=' + (tests.length-failed-broken) + ' failed=' + failed + ' errors=' + broken);
+  process.exitCode = broken ? 2 : failed ? 1 : 0;
+}
+
+main().catch(error => {console.error(error); process.exitCode = 2});

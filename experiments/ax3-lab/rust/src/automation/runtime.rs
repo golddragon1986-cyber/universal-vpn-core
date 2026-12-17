@@ -35,9 +35,21 @@ fn interval(task: &Value) -> u64 {
         .clamp(1, 31_536_000)
 }
 
+struct Manual {
+    id: String,
+    definition: [u8; 32],
+}
+impl Manual {
+    fn matches(&self, tasks: &Value) -> bool {
+        tasks.get(&self.id).is_some_and(|t| {
+            self.definition == <[u8; 32]>::from(Sha256::digest(t.to_string()))
+        })
+    }
+}
+
 #[derive(Default)]
 struct State {
-    queue: VecDeque<String>,
+    queue: VecDeque<Manual>,
     running: Option<String>,
     latest: Object,
     due: BTreeMap<String, Deadline>,
@@ -45,7 +57,7 @@ struct State {
 impl State {
     fn reconcile(&mut self, old: &Value, tasks: &Value, now: Deadline) {
         let unchanged = |id: &String| tasks.get(id).is_some() && old[id] == tasks[id];
-        self.queue.retain(|id| tasks.get(id).is_some());
+        self.queue.retain(|job| job.matches(tasks));
         self.latest.retain(|id, _| unchanged(id));
         self.due.retain(|id, _| unchanged(id));
         for (id, task) in pairs(tasks).filter(|(_, t)| t["enabled"] == true) {
@@ -55,22 +67,29 @@ impl State {
         }
     }
 
-    fn enqueue(&mut self, id: &str) -> Checked<()> {
-        if self.running.as_deref() == Some(id) || self.queue.iter().any(|k| k == id) {
+    fn enqueue(&mut self, id: &str, task: &Value) -> Checked<()> {
+        if self.running.as_deref() == Some(id) || self.queue.iter().any(|job| job.id == id) {
             return Err("Задача уже выполняется или ожидает запуска");
         }
         if self.queue.len() >= 128 {
             return Err("Очередь заполнена");
         }
-        self.queue.push_back(id.to_owned());
+        self.queue.push_back(Manual {
+            id: id.to_owned(),
+            definition: Sha256::digest(task.to_string()).into(),
+        });
         Ok(())
     }
 
-    fn claim(&mut self, now: Instant) -> Option<String> {
+    fn claim(&mut self, now: Instant, tasks: &Value) -> Option<String> {
         if self.running.is_some() {
             return None;
         }
-        let id = self.queue.pop_front().or_else(|| {
+        // A request validated against a previous snapshot may arrive after reconcile.
+        while self.queue.front().is_some_and(|job| !job.matches(tasks)) {
+            self.queue.pop_front();
+        }
+        let id = self.queue.pop_front().map(|job| job.id).or_else(|| {
             self.due
                 .iter()
                 .filter(|(_, d)| d.at <= now)
@@ -110,10 +129,11 @@ fn state() -> std::sync::MutexGuard<'static, State> {
 pub fn reports() -> Value {
     let s = state();
     let due: BTreeMap<_, _> = s.due.iter().map(|(k, d)| (k, d.unix)).collect();
-    json!({"ok":true,"latest":s.latest,"queued":s.queue,"running":s.running,"due":due})
+    let queued: Vec<_> = s.queue.iter().map(|job| &job.id).collect();
+    json!({"ok":true,"latest":s.latest,"queued":queued,"running":s.running,"due":due})
 }
-pub(super) fn enqueue(id: &str) -> Checked<()> {
-    state().enqueue(id)
+pub(super) fn enqueue(id: &str, task: &Value) -> Checked<()> {
+    state().enqueue(id, task)
 }
 pub(super) fn sample(ms: Option<u64>) -> Value {
     json!({"success":ms.is_some(),"time_ms":ms.map_or(-1,|v| v as i64)})
@@ -529,12 +549,13 @@ fn worker() {
             data = next;
             last = stamp;
         }
-        let Some(id) = state().claim(Instant::now()) else {
+        let Some(id) = state().claim(Instant::now(), &data["tasks"]) else {
             continue;
         };
         let task = &data["tasks"][&id];
         let scenario = text(&task["owner_scenario"]);
         let report = match applied_view() {
+            Ok(view) if view["automation"]["tasks"][&id] != *task => None,
             Ok(view) if !scenario.is_empty() && view["active"] != scenario => None,
             result => Some(
                 result
@@ -582,9 +603,9 @@ mod tests {
         let mut tasks = json!({"a":{"enabled":true,"interval":60}});
         s.reconcile(&Value::Null, &tasks, now);
         assert_eq!(s.due["a"].unix, 1_060);
-        assert_eq!(s.claim(now.after(59).at), None);
+        assert_eq!(s.claim(now.after(59).at, &tasks), None);
         s.reconcile(&tasks, &tasks, now.after(59));
-        assert_eq!(s.claim(now.after(60).at).as_deref(), Some("a"));
+        assert_eq!(s.claim(now.after(60).at, &tasks).as_deref(), Some("a"));
         s.finish(&tasks["a"], Some(json!({})), now.after(85));
         assert_eq!(s.due["a"].unix, 1_145);
         let old = tasks.clone();
@@ -596,8 +617,8 @@ mod tests {
         s.reconcile(&tasks, &off, now.after(115));
         assert!(s.due.is_empty());
         s.reconcile(&off, &tasks, now.after(200));
-        assert_eq!(s.claim(now.after(319).at), None);
-        assert_eq!(s.claim(now.after(320).at).as_deref(), Some("a"));
+        assert_eq!(s.claim(now.after(319).at, &tasks), None);
+        assert_eq!(s.claim(now.after(320).at, &tasks).as_deref(), Some("a"));
     }
 
     #[test]
@@ -607,27 +628,27 @@ mod tests {
         let tasks = json!({"a":{"enabled":true,"interval":60},
             "b":{"enabled":true,"interval":60},"c":{"enabled":false,"interval":60}});
         s.reconcile(&Value::Null, &tasks, now);
-        s.enqueue("a").unwrap();
-        assert_eq!(s.claim(now.after(10).at).as_deref(), Some("a"));
+        s.enqueue("a", &tasks["a"]).unwrap();
+        assert_eq!(s.claim(now.after(10).at, &tasks).as_deref(), Some("a"));
         assert!(!s.due.contains_key("a"));
-        assert!(s.enqueue("a").is_err());
-        s.enqueue("c").unwrap();
-        assert!(s.enqueue("c").is_err());
-        assert_eq!(s.claim(now.after(180).at), None);
+        assert!(s.enqueue("a", &tasks["a"]).is_err());
+        s.enqueue("c", &tasks["c"]).unwrap();
+        assert!(s.enqueue("c", &tasks["c"]).is_err());
+        assert_eq!(s.claim(now.after(180).at, &tasks), None);
         s.finish(
             &tasks["a"],
             Some(json!({"error":"timeout"})),
             now.after(185),
         );
         assert_eq!(s.due["a"].unix, 1_245);
-        assert_eq!(s.claim(now.after(186).at).as_deref(), Some("c"));
-        assert_eq!(s.claim(now.after(187).at), None);
+        assert_eq!(s.claim(now.after(186).at, &tasks).as_deref(), Some("c"));
+        assert_eq!(s.claim(now.after(187).at, &tasks), None);
         s.finish(&tasks["c"], Some(json!({})), now.after(188));
         assert!(!s.due.contains_key("c"));
-        assert_eq!(s.claim(now.after(189).at).as_deref(), Some("b"));
+        assert_eq!(s.claim(now.after(189).at, &tasks).as_deref(), Some("b"));
         s.finish(&tasks["b"], Some(json!({})), now.after(190));
-        assert_eq!(s.claim(now.after(244).at), None);
-        assert_eq!(s.claim(now.after(245).at).as_deref(), Some("a"));
+        assert_eq!(s.claim(now.after(244).at, &tasks), None);
+        assert_eq!(s.claim(now.after(245).at, &tasks).as_deref(), Some("a"));
     }
 
     #[test]
@@ -635,14 +656,37 @@ mod tests {
         let mut s = State::default();
         let now = time();
         let tasks = json!({"a":{"enabled":true,"interval":60}});
-        s.enqueue("a").unwrap();
+        s.enqueue("a", &tasks["a"]).unwrap();
         s.reconcile(&Value::Null, &tasks, now);
-        assert_eq!(s.claim(now.at).as_deref(), Some("a"));
+        assert_eq!(s.claim(now.at, &tasks).as_deref(), Some("a"));
         s.finish(&tasks["a"], None, now);
         assert_eq!(s.due["a"].unix, 1_005);
-        s.enqueue("a").unwrap();
+        s.enqueue("a", &tasks["a"]).unwrap();
         s.reconcile(&tasks, &json!({}), now.after(1));
-        assert_eq!(s.claim(now.after(60).at), None);
+        assert_eq!(s.claim(now.after(60).at, &tasks), None);
+    }
+
+    #[test]
+    fn manual_run_is_bound_to_the_requested_definition() {
+        let mut s = State::default();
+        let now = time();
+        let old = json!({"t":{"name":"manual task","enabled":false,"steps":[
+            {"id":"a","template":"active_scenario","inputs":{},"conditions":[],"next":""}
+        ],"interval":60}});
+        let mut new = old.clone();
+        new["t"]["steps"][0]["template"] = "channel".into();
+        new["t"]["steps"][0]["inputs"] = json!({"route":"DIRECT"});
+        tasks::validate(&old["t"], false).unwrap();
+        tasks::validate(&new["t"], false).unwrap();
+        s.reconcile(&Value::Null, &old, now);
+        s.enqueue("t", &old["t"]).unwrap();
+        s.reconcile(&old, &new, now);
+        assert!(s.queue.is_empty());
+        s.enqueue("t", &old["t"]).unwrap();
+        assert_eq!(s.claim(now.at, &new), None);
+        s.enqueue("t", &new["t"]).unwrap();
+        s.reconcile(&old, &new, now);
+        assert_eq!(s.claim(now.at, &new).as_deref(), Some("t"));
     }
 
     #[test]

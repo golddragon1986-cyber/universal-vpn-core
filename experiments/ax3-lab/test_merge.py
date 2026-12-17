@@ -66,15 +66,34 @@ class MergeTests(unittest.TestCase):
         for i, server in enumerate(profile["proxies"]):
             server.update(type="vless", server=f"1.1.1.{i+1}")
         selected = {"proxies": deepcopy(profile["proxies"])}
+        before = deepcopy((profile, selected))
         cases = prepare(profile, selected)
+        self.assertEqual((profile, selected), before)
+        self.assertEqual(cases["profile/pool"], selected)
+        self.assertNotIn("pool", cases["profile/config"])
+        self.assertEqual(cases["split/config"]["proxies"][0]["type"], "socks5")
+        key = scoped("lab-t2", "profile-pool")
+        payload = cases["single/config"]["proxy-providers"][key]["payload"]
+        self.assertEqual(payload, [dict(p, name=scoped("lab-t2", p["name"]))
+                                   for p in selected["proxies"]])
         for key in ("split/config", "single/config"):
             self.assertEqual(cases[key]["rules"], [
                 "AND,((SRC-IP-CIDR,10.0.0.35/32),(DOMAIN,speedtest.wtnet.de)),CHANNEL-t2",
                 "MATCH,REJECT"])
             self.assertEqual(cases[key]["external-controller"], "127.0.0.1:9090")
-        selected["proxies"][0]["server"] = "127.0.0.1"
+            self.assertEqual(cases[key]["lan-allowed-ips"], ["10.0.0.35/32", "127.0.0.1/32"])
+        for update in ({"server": "127.0.0.1"}, {"server": "192.168.1.1"}, {"server": "224.0.0.1"},
+                       {"dialer-proxy": "proxy-2"}, {"type": "http"}):
+            with self.subTest(update=update):
+                # Keep the pool consistent so merge's membership check cannot
+                # conceal a missing restriction on the test endpoints.
+                invalid_profile, invalid = deepcopy((profile, selected))
+                invalid_profile["proxies"][0].update(update)
+                invalid["proxies"][0].update(update)
+                with self.assertRaises(ValueError):
+                    prepare(invalid_profile, invalid)
         with self.assertRaises(ValueError):
-            prepare(profile, selected)
+            prepare(profile, {"proxies": selected["proxies"][:1]})
 
     def test_two_profiles_independent_and_reusable(self):
         main, profiles = inputs()
