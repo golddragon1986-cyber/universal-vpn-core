@@ -176,8 +176,9 @@ function mount(root){
     const key=assigned?.route||'RULES',choices=list(ctx.choices);
     const custom=v=>!['RULES','SELECTOR','BYPASS','DIRECT','REJECT','LOADBALANCE'].includes(v);
     if(disabled||unpin||exact){
-      const name=choices.find(([id])=>id===key)?.[1]||key;
-      policy.append(custom(key)?raw('span',name):el('span','',name));
+      const personal=ctx.personal?.label(key);
+      const name=personal||choices.find(([id])=>id===key)?.[1]||key;
+      policy.append(!personal&&custom(key)?raw('span',name):el('span','',name));
       if(exact)policy.title='Маршрут задан вручную\nНастройте маршрут в списке клиентов контейнера.';
     }else{
       const route=select('route','Маршрут DHCP-клиента '+(address||lease.mac||''));
@@ -187,8 +188,9 @@ function mount(root){
       }
       route.value=key;route.disabled=locked||invalid||inactive||!choices.length;
       if(inactive)route.title='Нужна активная динамическая аренда.';
-      route.onchange=()=>submit(lease,'route',route.value);
-      policy.append(route)
+      policy.append(route);
+      if(ctx.personal)ctx.personal.attach(policy,route,address,value=>submit(lease,'route',value));
+      else route.onchange=()=>submit(lease,'route',route.value)
     }
     const actions=el('div','dl-actions');tools.append(actions);
     const actionButton=(label,verb,off=false)=>{
@@ -242,7 +244,7 @@ function mount(root){
     const rows=filtered.slice(page*pageSize,(page+1)*pageSize);
     const locked=busy||!ctx.live||!!ctx.error;
     // Keep an open route menu and keyboard focus intact on the 30 second refresh.
-    const fingerprint=JSON.stringify([locked,ctx.choices,ctx.clients,ctx.pending,rows.map(({seen,expires,...r})=>r)]);
+    const fingerprint=JSON.stringify([locked,ctx.version,ctx.choices,ctx.clients,ctx.pending,rows.map(({seen,expires,...r})=>r)]);
     if(fingerprint!==tableKey){
       body.replaceChildren(...rows.map(l=>entry(l,owners.get(l.owner),pending.get(l.id),locked)));
       tableKey=fingerprint

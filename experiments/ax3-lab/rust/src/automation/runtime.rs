@@ -38,6 +38,7 @@ fn interval(task: &Value) -> u64 {
 struct Manual {
     id: String,
     definition: [u8; 32],
+    revision: Option<u64>,
 }
 impl Manual {
     fn matches(&self, tasks: &Value) -> bool {
@@ -51,6 +52,7 @@ impl Manual {
 struct State {
     queue: VecDeque<Manual>,
     running: Option<String>,
+    requested_revision: Option<u64>,
     latest: Object,
     due: BTreeMap<String, Deadline>,
 }
@@ -67,7 +69,7 @@ impl State {
         }
     }
 
-    fn enqueue(&mut self, id: &str, task: &Value) -> Checked<()> {
+    fn enqueue(&mut self, id: &str, task: &Value, revision: Option<u64>) -> Checked<()> {
         if self.running.as_deref() == Some(id) || self.queue.iter().any(|job| job.id == id) {
             return Err("Задача уже выполняется или ожидает запуска");
         }
@@ -77,6 +79,7 @@ impl State {
         self.queue.push_back(Manual {
             id: id.to_owned(),
             definition: Sha256::digest(task.to_string()).into(),
+            revision,
         });
         Ok(())
     }
@@ -89,7 +92,9 @@ impl State {
         while self.queue.front().is_some_and(|job| !job.matches(tasks)) {
             self.queue.pop_front();
         }
-        let id = self.queue.pop_front().map(|job| job.id).or_else(|| {
+        let manual = self.queue.pop_front();
+        self.requested_revision = manual.as_ref().and_then(|job| job.revision);
+        let id = manual.map(|job| job.id).or_else(|| {
             self.due
                 .iter()
                 .filter(|(_, d)| d.at <= now)
@@ -106,6 +111,7 @@ impl State {
         let Some(id) = self.running.take() else {
             return;
         };
+        self.requested_revision = None;
         let delay = if let Some(report) = report {
             self.latest.insert(id.clone(), report);
             interval(task)
@@ -132,8 +138,30 @@ pub fn reports() -> Value {
     let queued: Vec<_> = s.queue.iter().map(|job| &job.id).collect();
     json!({"ok":true,"latest":s.latest,"queued":queued,"running":s.running,"due":due})
 }
-pub(super) fn enqueue(id: &str, task: &Value) -> Checked<()> {
-    state().enqueue(id, task)
+const STALE: &str = "Назначение или настройки задачи изменились. Запустите её заново";
+const INACTIVE: &str = "Сценарий задачи не активен";
+
+// A task bound to a personal group never becomes a main-scenario task when
+// the last assignment is disabled or moved, even if the global ID matches.
+fn context<'a>(task: &'a Value, view: &Value) -> Checked<Option<&'a str>> {
+    let owner = text(&task["owner_scenario"]);
+    if !owner.is_empty() && view["personal"][owner].is_object() {
+        return Ok(Some(owner));
+    }
+    if task["owner_scope"] == "personal" || !owner.is_empty() && view["active"] != owner {
+        return Err(INACTIVE);
+    }
+    Ok(None)
+}
+
+pub(super) fn enqueue(id: &str, task: &Value, view: &Value) -> Checked<()> {
+    context(task, view)?;
+    let revision = if text(&task["owner_scenario"]).is_empty() {
+        None
+    } else {
+        Some(view["revision"].as_u64().ok_or(STALE)?)
+    };
+    state().enqueue(id, task, revision)
 }
 pub(super) fn sample(ms: Option<u64>) -> Value {
     json!({"success":ms.is_some(),"time_ms":ms.map_or(-1,|v| v as i64)})
@@ -148,11 +176,35 @@ pub(super) fn aggregate(results: Object, empty: usize) -> Value {
         "successful_count":good.len(),"failed_count":results.len()-good.len(),"empty_subscriptions_count":empty,
         "results":results})
 }
-fn active_profile(v: &Value) -> &str {
+fn active_profile<'a>(v: &'a Value, owner: Option<&str>) -> &'a str {
+    if let Some(owner) = owner {
+        let group = &v["personal"][owner];
+        if let Some([route]) = group["channels"].as_array().map(Vec::as_slice) {
+            if let Some(profile) = text(route).strip_prefix("CHANNEL-").filter(|p| p.starts_with("profile-")) {
+                return profile;
+            }
+        }
+        return text(&group["profile"]);
+    }
     iter(&v["scenarios"])
         .find(|s| s["id"] == v["active"])
         .and_then(|s| s["profile"].as_str())
         .unwrap_or_default()
+}
+fn probe_meta<'a>(view: &'a Value, owner: Option<&str>) -> &'a Value {
+    let Some(owner) = owner else {
+        return &view["pool_meta"];
+    };
+    let profile = active_profile(view, Some(owner));
+    if profile.is_empty() {
+        return &Value::Null;
+    }
+    // Built-in and cloned scenarios may borrow a subscription transport.
+    // Its metadata belongs to the provider profile, not to the main pool.
+    iter(&view["scenarios"])
+        .find(|r| r["profile"] == profile && r["builtin"] != true && r["custom"] != true)
+        .map(|r| &view["profiles_meta"][text(&r["id"])])
+        .unwrap_or(&Value::Null)
 }
 
 fn measure(agent: &ureq::Agent, path: &str, url: &str, ms: u64, verify: bool) -> Option<u64> {
@@ -231,14 +283,14 @@ fn measurements(
     }
     Ok(results)
 }
-fn node_path(view: &Value, name: &str) -> Checked<String> {
+fn node_path(view: &Value, name: &str, owner: Option<&str>) -> Checked<String> {
     if name == "DIRECT" {
         return Ok("/proxies/DIRECT".into());
     }
     let node = iter(&view["nodes"])
         .find(|n| n["name"] == name)
         .ok_or("Соединение больше не доступно")?;
-    if node["enabled"] == true || name == active_profile(view) {
+    if node["enabled"] == true || name == active_profile(view, owner) {
         Ok(format!("/proxies/{}", pool::encode(&node_route(node))))
     } else {
         Ok(format!(
@@ -247,7 +299,7 @@ fn node_path(view: &Value, name: &str) -> Checked<String> {
         ))
     }
 }
-fn check(inputs: &Value, view: &Value) -> Checked<Value> {
+fn check(inputs: &Value, view: &Value, owner: Option<&str>) -> Checked<Value> {
     let all = inputs["all_connections"] == true;
     let filter = text(&inputs["connection_status"]);
     let subscriptions: BTreeSet<_> = iter(&inputs["subscriptions"]).map(text).collect();
@@ -270,12 +322,12 @@ fn check(inputs: &Value, view: &Value) -> Checked<Value> {
     }
     let mut paths = BTreeMap::new();
     for name in &names {
-        paths.insert(name.to_string(), node_path(view, name)?);
+        paths.insert(name.to_string(), node_path(view, name, owner)?);
     }
     let groups = &view["automation"]["balancers"];
     for route in iter(&inputs["routes"]).map(text) {
         for member in iter(&groups[route]["effective"]).map(text) {
-            paths.insert(member.to_string(), node_path(view, member)?);
+            paths.insert(member.to_string(), node_path(view, member, owner)?);
         }
     }
     let measured = measurements(
@@ -311,12 +363,15 @@ struct History {
     revision: String,
 }
 impl History {
-    fn probe(&mut self, step: &str, input: &Value, view: &Value) -> Checked<Value> {
-        let meta = &view["pool_meta"];
+    fn probe(&mut self, step: &str, input: &Value, view: &Value, owner: Option<&str>) -> Checked<Value> {
+        let meta = probe_meta(view, owner);
         let mut paths = BTreeMap::new();
-        let prefix = format!("LAB-{}-", hash(active_profile(view)));
+        let prefix = format!("LAB-{}-", hash(active_profile(view, owner)));
         for source in iter(&input["sources"]).map(text) {
             if source == "group:active" || source.starts_with("server:") {
+                if owner.is_some() && !meta.is_object() {
+                    return Err("Для проверки нужен один профиль персональной группы");
+                }
                 for tag in iter(&meta["tags"]).map(text) {
                     if source == "group:active" || source.strip_prefix("server:") == Some(tag) {
                         let name = name(&meta["names"][tag])?;
@@ -328,10 +383,10 @@ impl History {
                 }
             } else if let Some(id) = source.strip_prefix("group:") {
                 for node in iter(&view["automation"]["balancers"][id]["effective"]).map(text) {
-                    paths.insert(format!("node:{node}"), node_path(view, node)?);
+                    paths.insert(format!("node:{node}"), node_path(view, node, owner)?);
                 }
             } else if let Some(node) = source.strip_prefix("node:") {
-                paths.insert(source.to_owned(), node_path(view, node)?);
+                paths.insert(source.to_owned(), node_path(view, node, owner)?);
             }
         }
         if paths.is_empty() {
@@ -397,10 +452,68 @@ impl History {
     }
 }
 
-fn action(kind: &str, input: &Value, view: &Value) -> Checked<Value> {
+// Reuse the normal quota, ownership and live membership checks. The group
+// has a saved primary channel of its own. Never switch Mihomo's SELECTOR.
+fn personal_handover(
+    view: &Value,
+    owner: &str,
+    input: &Value,
+    mut proxies: Value,
+) -> Checked<handover::Decision> {
+    let Some([route]) = view["personal"][owner]["channels"].as_array().map(Vec::as_slice) else {
+        return Err("Для смены подписки у группы должен быть один текущий канал");
+    };
+    let current = name(route)?;
+    let selector = proxies.get_mut("SELECTOR").filter(|s| s.is_object())
+        .ok_or("Недоступен список маршрутов Mihomo")?;
+    selector["now"] = route.clone();
+    handover::decision(
+        view,
+        &proxies,
+        current,
+        name(&input["source_subscription"])?,
+        name(&input["target_subscription"])?,
+        name(&input["target_route"])?,
+    )
+}
+
+fn group_change<'a>(kind: &str, input: &'a Value, owner: &'a str) -> Checked<(&'a str, &'a str)> {
     match kind {
-        "check" => return check(input, view),
-        "active_scenario" => return Ok(json!({"scenario":view["active"]})),
+        "channel" => Ok((owner, name(&input["route"])?)),
+        "scenario" => Ok((name(&input["scenario"])?, "")),
+        "failover_transition" => {
+            if input["source_scenario"] != owner {
+                return Err("Изменился исходный сценарий группы");
+            }
+            Ok((name(&input["scenario"])?, name(&input["route"])?))
+        }
+        "subscription_state" => Err("Задача группы не может включать или отключать подписку для всех клиентов"),
+        "subscription_switch" => Ok((owner, name(&input["target_route"])?)),
+        _ => Err("Неизвестный шаг группы"),
+    }
+}
+
+fn mutating(kind: &str) -> bool {
+    matches!(kind, "channel" | "scenario" | "failover_transition" | "subscription_state" | "subscription_switch")
+}
+
+fn action(kind: &str, input: &Value, view: &Value, owner: Option<&str>) -> Checked<Value> {
+    if let Some(owner) = owner.filter(|_| mutating(kind)) {
+        let (target, route) = group_change(kind, input, owner)?;
+        if kind == "subscription_switch" {
+            let proxies = native::query("/proxies")?["proxies"].take();
+            match personal_handover(view, owner, input, proxies)? {
+                handover::Decision::Stay => return Ok(json!({"success":false})),
+                handover::Decision::Already => return Ok(json!({"success":true})),
+                handover::Decision::Switch => (),
+            }
+        }
+        native::personal_transition(view, owner, target, route)?;
+        return Ok(json!({"success":true}));
+    }
+    match kind {
+        "check" => return check(input, view, owner),
+        "active_scenario" => return Ok(json!({"scenario":owner.unwrap_or_else(|| text(&view["active"]))})),
         "subscription_status" => {
             let id = name(&input["subscription"])?;
             if iter(&view["subs"]).any(|s| sub_id(s) == id && s["configured"] == true) {
@@ -453,9 +566,31 @@ fn action(kind: &str, input: &Value, view: &Value) -> Checked<Value> {
     Ok(json!({"success":true}))
 }
 
-fn execute(task: &Value, latest: &Value, history: &mut History, mut view: Value) -> Checked<Value> {
+fn same_run(id: &str, task: &Value, view: &Value, next: &Value, committed: bool) -> Checked<()> {
+    let matches = |key: &str| {
+        view[key].as_u64().and_then(|v| v.checked_add(u64::from(committed)))
+            .is_some_and(|expected| next[key] == expected)
+    };
+    if !matches("revision") || !matches("generation")
+        || view["active"] != next["active"]
+        || next["automation"]["tasks"][id] != *task
+        || context(task, next)? != context(task, view)?
+    {
+        return Err(STALE);
+    }
+    Ok(())
+}
+
+fn stop_group(owner: Option<&str>, kind: &str, input: &Value, failed: bool) -> bool {
+    owner.is_some_and(|id| mutating(kind) && (failed
+        || matches!(kind, "scenario" | "failover_transition") && input["scenario"] != id))
+}
+
+fn execute(id: &str, task: &Value, latest: &Value, history: &mut History, mut view: Value) -> Checked<Value> {
     tasks::validate(task, false)?;
-    let revision = hash(&format!("{task}/{}", view["active"]));
+    let owner = context(task, &view)?;
+    let scope = owner.map_or(&view["active"], |k| &view["personal"][k]);
+    let revision = hash(&format!("{task}/{scope}"));
     if revision != history.revision {
         *history = History {
             revision,
@@ -472,7 +607,7 @@ fn execute(task: &Value, latest: &Value, history: &mut History, mut view: Value)
         let inputs = &step["inputs"];
         let kind = text(&step["template"]);
         let result = match kind {
-            "profile_probe" => history.probe(key, inputs, &view).inspect(|_| {
+            "profile_probe" => history.probe(key, inputs, &view, owner).inspect(|_| {
                 completed.insert(key, inputs);
             }),
             "profile_rank" => match completed.get(text(&inputs["probe_step"])) {
@@ -481,20 +616,16 @@ fn execute(task: &Value, latest: &Value, history: &mut History, mut view: Value)
                 }
                 None => Err("Шаг проверки не выполнялся в этой серии"),
             },
-            _ => action(kind, inputs, &view),
+            _ => {
+                if owner.is_none() && mutating(kind) && !text(&task["owner_scenario"]).is_empty() {
+                    let fresh = applied_view()?;
+                    same_run(id, task, &view, &fresh, false)?;
+                    view = fresh;
+                }
+                action(kind, inputs, &view, owner)
+            }
         };
-        if result.is_ok()
-            && matches!(
-                kind,
-                "channel"
-                    | "scenario"
-                    | "failover_transition"
-                    | "subscription_state"
-                    | "subscription_switch"
-            )
-        {
-            view = applied_view()?;
-        }
+        let stop = stop_group(owner, kind, inputs, result.is_err());
         let (output, error) = match result {
             Ok(v) => (v, ""),
             Err(e) => (
@@ -506,8 +637,25 @@ fn execute(task: &Value, latest: &Value, history: &mut History, mut view: Value)
                 e,
             ),
         };
-        let next = tasks::transition(step, &output, latest);
+        // A transition to another scenario transfers the sources, not the
+        // task's authority. Do not execute subsequent steps as the new owner.
+        let next = if stop { "" } else { tasks::transition(step, &output, latest) };
         trace.push(json!({"step":key,"template":kind,"output":output,"error":error,"next":next}));
+        if !next.is_empty() && (owner.is_some() || mutating(kind) && error.is_empty()) {
+            let fresh = applied_view()?;
+            if let Some(group) = owner {
+                // A subscription decision can also be Stay or Already. Do
+                // not mistake another writer's commit for this task's own.
+                let committed = if kind == "subscription_switch" {
+                    output["success"] == true
+                        && view["personal"][group]["channels"][0] != inputs["target_route"]
+                } else {
+                    mutating(kind)
+                };
+                same_run(id, task, &view, &fresh, committed)?;
+            }
+            view = fresh;
+        }
         key = next;
     }
     Ok(json!({"checked_at":clock(),"trace":trace}))
@@ -521,6 +669,7 @@ fn applied_view() -> Checked<Value> {
         return Err("Нет данных применённой конфигурации");
     }
     crate::vpn::usage(&mut state["view"]);
+    state["view"]["generation"] = state["generation"].clone();
     Ok(state["view"].take())
 }
 fn worker() {
@@ -549,19 +698,25 @@ fn worker() {
             data = next;
             last = stamp;
         }
-        let Some(id) = state().claim(Instant::now(), &data["tasks"]) else {
+        let claim = {
+            let mut s = state();
+            s.claim(Instant::now(), &data["tasks"]).map(|id| (id, s.requested_revision))
+        };
+        let Some((id, requested_revision)) = claim else {
             continue;
         };
         let task = &data["tasks"][&id];
-        let scenario = text(&task["owner_scenario"]);
         let report = match applied_view() {
             Ok(view) if view["automation"]["tasks"][&id] != *task => None,
-            Ok(view) if !scenario.is_empty() && view["active"] != scenario => None,
+            Ok(view) if requested_revision.is_some_and(|revision| view["revision"] != revision) => {
+                Some(json!({"error":STALE,"checked_at":clock()}))
+            }
+            Ok(view) if context(task, &view).is_err() => None,
             result => Some(
                 result
                     .and_then(|view| {
                         let latest = Value::Object(state().latest.clone());
-                        execute(task, &latest, history.entry(id).or_default(), view)
+                        execute(&id, task, &latest, history.entry(id.clone()).or_default(), view)
                     })
                     .unwrap_or_else(|e| json!({"error":e,"checked_at":clock()})),
             ),
@@ -589,6 +744,115 @@ pub fn start() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    const OWNER: &str = "6973dddd3ef9cb6a";
+    fn scoped_task() -> Value {
+        json!({"name":"Group","owner_scenario":OWNER,"owner_scope":"personal",
+            "enabled":true,"interval":60,"steps":[{"id":"read","template":"active_scenario",
+                "inputs":{},"conditions":[],"next":""}]})
+    }
+
+    fn group_view() -> Value {
+        json!({"active":"main","revision":8,"generation":2,
+            "scenarios":[{"id":"main","profile":"profile-main"},
+                {"id":OWNER,"builtin":true,"profile":""},{"id":"extra","profile":"profile-other"}],
+            "pool_meta":{"tags":["global"]},"profiles_meta":{"extra":{"tags":["phone"]}},
+            "personal":{(OWNER):{"profile":"","channels":["CHANNEL-profile-other"]}},
+            "automation":{"tasks":{"group":scoped_task()}}})
+    }
+
+    #[test]
+    fn personal_owner_uses_its_own_scenario_and_pool() {
+        let task = scoped_task();
+        let mut v = group_view();
+        let owner = context(&task, &v).unwrap();
+        assert_eq!(owner, Some(OWNER));
+        let trace = execute("group", &task, &Value::Null, &mut History::default(), v.clone()).unwrap();
+        assert_eq!(trace["trace"][0]["output"]["scenario"], OWNER);
+        assert_eq!(active_profile(&v, owner), "profile-other");
+        assert_eq!(probe_meta(&v, owner)["tags"], json!(["phone"]));
+        assert_eq!(probe_meta(&v, None)["tags"], json!(["global"]));
+        v["personal"][OWNER]["channels"] = json!(["CHANNEL-profile-other", "DIRECT"]);
+        assert!(probe_meta(&v, owner).is_null());
+        v["active"] = OWNER.into();
+        assert_eq!(context(&task, &v), Ok(Some(OWNER)));
+        v["personal"] = json!({});
+        assert_eq!(context(&task, &v), Err(INACTIVE));
+        assert_eq!(context(&json!({"owner_scenario":OWNER}), &v), Ok(None));
+    }
+
+    #[test]
+    fn group_changes_never_continue_as_another_owner() {
+        let step = json!({"scenario":"next","source_scenario":OWNER,"route":"CHANNEL-X"});
+        assert_eq!(group_change("scenario", &step, OWNER), Ok(("next","")));
+        assert_eq!(group_change("channel", &step, OWNER), Ok((OWNER,"CHANNEL-X")));
+        assert_eq!(group_change("failover_transition", &step, OWNER), Ok(("next","CHANNEL-X")));
+        assert!(group_change("failover_transition", &step, "main").is_err());
+        assert!(group_change("subscription_state", &step, OWNER).is_err());
+        assert!(group_change("subscription_switch", &step, OWNER).is_err());
+        for kind in ["failover_transition","scenario"] {
+            assert!(stop_group(Some(OWNER), kind, &step, false));
+            assert!(!stop_group(None, kind, &step, false));
+        }
+        assert!(!stop_group(Some(OWNER), "channel", &step, false));
+        assert!(stop_group(Some(OWNER), "channel", &step, true));
+    }
+
+    #[test]
+    fn stale_manual_requests_and_mid_run_assignments_are_distinguished() {
+        let v = group_view();
+        let task = scoped_task();
+        let tasks = &v["automation"]["tasks"];
+        let now = time();
+        let mut s = State::default();
+        s.reconcile(&Value::Null, tasks, now);
+        s.enqueue("group", &task, Some(8)).unwrap();
+        assert_eq!(s.claim(now.at, tasks).as_deref(), Some("group"));
+        assert_eq!(s.requested_revision, Some(8));
+        s.finish(&task, Some(json!({})), now);
+        assert_eq!(s.claim(now.after(60).at, tasks).as_deref(), Some("group"));
+        assert!(s.requested_revision.is_none());
+        same_run("group", &task, &v, &v, false).unwrap();
+        let mut next = v.clone();
+        next["revision"] = 9.into();
+        assert!(same_run("group", &task, &v, &next, false).is_err());
+        assert!(same_run("group", &task, &v, &next, true).is_err());
+        next["generation"] = 3.into();
+        same_run("group", &task, &v, &next, true).unwrap();
+        next["automation"]["tasks"]["group"]["enabled"] = false.into();
+        assert!(same_run("group", &task, &v, &next, true).is_err());
+        next["automation"]["tasks"]["group"] = task.clone();
+        next["personal"] = json!({});
+        assert!(same_run("group", &task, &v, &next, true).is_err());
+    }
+
+    #[test]
+    fn subscription_handover_checks_group_route_without_switching_global_selector() {
+        use handover::Decision::*;
+        let mut v = group_view();
+        v["personal"][OWNER]["channels"] = json!(["CHANNEL-old"]);
+        v["subs"] = json!([{"id":"a","usage_updated":clock(),"expire":10},
+            {"id":"b","usage_updated":clock(),"expire":0,"total_bytes":0}]);
+        v["nodes"] = json!([{"name":"old","subscription":"a","enabled":true},
+            {"name":"new","subscription":"b","enabled":true}]);
+        v["automation"]["balancers"] = json!({
+            "BAL-B":{"members":["sub:b"],"effective":["new"],"failure":"REJECT"}
+        });
+        let proxies = json!({"SELECTOR":{"now":"DIRECT","all":["CHANNEL-old","BAL-B","DIRECT"]},
+            "BAL-B":{"all":["CHANNEL-new","REJECT"]}});
+        let input = json!({"source_subscription":"a","target_subscription":"b","target_route":"BAL-B"});
+        let check = |v:&Value| personal_handover(v, OWNER, &input, proxies.clone());
+        assert_eq!(check(&v), Ok(Switch));
+        assert_eq!(proxies["SELECTOR"]["now"], "DIRECT");
+        v["subs"][0]["usage_updated"] = 1.into();
+        assert_eq!(check(&v), Ok(Stay));
+        v["personal"][OWNER]["channels"] = json!(["CHANNEL-old","BAL-B"]);
+        assert!(check(&v).is_err());
+        v["personal"][OWNER]["channels"] = json!(["BAL-B"]);
+        assert_eq!(check(&v), Ok(Already));
+        v["nodes"][1]["subscription"] = "a".into();
+        assert!(check(&v).is_err());
+    }
+
     fn time() -> Deadline {
         Deadline {
             at: Instant::now(),
@@ -628,12 +892,12 @@ mod tests {
         let tasks = json!({"a":{"enabled":true,"interval":60},
             "b":{"enabled":true,"interval":60},"c":{"enabled":false,"interval":60}});
         s.reconcile(&Value::Null, &tasks, now);
-        s.enqueue("a", &tasks["a"]).unwrap();
+        s.enqueue("a", &tasks["a"], None).unwrap();
         assert_eq!(s.claim(now.after(10).at, &tasks).as_deref(), Some("a"));
         assert!(!s.due.contains_key("a"));
-        assert!(s.enqueue("a", &tasks["a"]).is_err());
-        s.enqueue("c", &tasks["c"]).unwrap();
-        assert!(s.enqueue("c", &tasks["c"]).is_err());
+        assert!(s.enqueue("a", &tasks["a"], None).is_err());
+        s.enqueue("c", &tasks["c"], None).unwrap();
+        assert!(s.enqueue("c", &tasks["c"], None).is_err());
         assert_eq!(s.claim(now.after(180).at, &tasks), None);
         s.finish(
             &tasks["a"],
@@ -656,12 +920,12 @@ mod tests {
         let mut s = State::default();
         let now = time();
         let tasks = json!({"a":{"enabled":true,"interval":60}});
-        s.enqueue("a", &tasks["a"]).unwrap();
+        s.enqueue("a", &tasks["a"], None).unwrap();
         s.reconcile(&Value::Null, &tasks, now);
         assert_eq!(s.claim(now.at, &tasks).as_deref(), Some("a"));
         s.finish(&tasks["a"], None, now);
         assert_eq!(s.due["a"].unix, 1_005);
-        s.enqueue("a", &tasks["a"]).unwrap();
+        s.enqueue("a", &tasks["a"], None).unwrap();
         s.reconcile(&tasks, &json!({}), now.after(1));
         assert_eq!(s.claim(now.after(60).at, &tasks), None);
     }
@@ -679,12 +943,12 @@ mod tests {
         tasks::validate(&old["t"], false).unwrap();
         tasks::validate(&new["t"], false).unwrap();
         s.reconcile(&Value::Null, &old, now);
-        s.enqueue("t", &old["t"]).unwrap();
+        s.enqueue("t", &old["t"], None).unwrap();
         s.reconcile(&old, &new, now);
         assert!(s.queue.is_empty());
-        s.enqueue("t", &old["t"]).unwrap();
+        s.enqueue("t", &old["t"], None).unwrap();
         assert_eq!(s.claim(now.at, &new), None);
-        s.enqueue("t", &new["t"]).unwrap();
+        s.enqueue("t", &new["t"], None).unwrap();
         s.reconcile(&old, &new, now);
         assert_eq!(s.claim(now.at, &new).as_deref(), Some("t"));
     }
@@ -698,14 +962,14 @@ mod tests {
              {"id":"quota","template":"subscription_status","inputs":{"subscription":"s"},"conditions":[],"next":""}
         ]});
         let mut h = History::default();
-        let trace = execute(&t, &Value::Null, &mut h, view.clone()).unwrap();
+        let trace = execute("t", &t, &Value::Null, &mut h, view.clone()).unwrap();
         let out = &trace["trace"][1]["output"];
         assert_eq!(out["remaining_bytes"], 0);
         assert_eq!(out["expired"], true);
         assert_eq!(out["limit_reached"], true);
         assert_eq!(out["usable"], false);
         assert_eq!(usage(&view, "missing", 0)["known"], false);
-        let trace = execute(&t, &Value::Null, &mut h, json!({"active":"other"})).unwrap();
+        let trace = execute("t", &t, &Value::Null, &mut h, json!({"active":"other"})).unwrap();
         assert_eq!(iter(&trace["trace"]).count(), 1);
     }
     #[test]

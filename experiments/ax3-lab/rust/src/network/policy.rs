@@ -139,7 +139,7 @@ fn clients<'a>(
     net: &'a Network,
     available: Option<&[Value]>,
 ) -> Checked<Vec<(Prefix, &'a Client)>> {
-    let mut entries = Vec::new();
+    let mut spans = Vec::new();
     let mut owners = BTreeSet::new();
     let mut singles = BTreeMap::new();
     for row in &net.clients {
@@ -181,20 +181,60 @@ fn clients<'a>(
             continue;
         }
         if let Some(choices) = available {
-            if !matches!(row.route.as_str(), "RULES" | "BYPASS") {
+            if !matches!(row.route.as_str(), "RULES" | "BYPASS")
+                && !crate::personal::is_route(&row.route)
+            {
                 target(&row.route, choices)?;
             }
         }
-        summarize(start, end, |p| {
-            entries.push((p, row));
-            Ok(())
-        })?;
+        spans.push((start, end, row));
     }
-    entries.sort_by_key(|(p, row)| (32 - p.len, &row.id, &row.list));
+
+    // Keep the legacy CIDR ordering (including the RouterOS policy digest) in
+    // unrelated address blocks. In a block with a personal scenario, rank the
+    // original intervals, not a range's incidental /32 fragments at the edges.
+    spans.sort_by_key(|s| s.0);
+    let mut entries = Vec::new();
+    let mut from = 0;
+    while from < spans.len() {
+        let mut to = from + 1;
+        let mut upper = spans[from].1;
+        while to < spans.len() && spans[to].0 < upper {
+            upper = upper.max(spans[to].1);
+            to += 1;
+        }
+        let group = &spans[from..to];
+        let scoped = group
+            .iter()
+            .any(|(_, _, r)| crate::personal::is_route(&r.route));
+        for (i, &(start, end, row)) in group.iter().enumerate() {
+            let personal = crate::personal::is_route(&row.route);
+            if scoped
+                && group[..i].iter().any(|&(a, b, other)| {
+                    b > start
+                        && b - a == end - start
+                        && row.route != other.route
+                        && (personal || crate::personal::is_route(&other.route))
+                })
+            {
+                return Err("Конфликт политик одинакового приоритета. Уточните адрес или сеть клиента");
+            }
+            summarize(start, end, |p| {
+                if personal {
+                    rsc::validate_lan(p)?;
+                }
+                let width = if scoped { end - start } else { p.end() - p.start };
+                entries.push((width, p, row));
+                Ok(())
+            })?;
+        }
+        from = to;
+    }
+    entries.sort_by_key(|(width, _, row)| (*width, &row.id, &row.list));
     let mut result = Vec::new();
     // Disjoint, merged half-open intervals. O(log n) lookup per gap.
     let mut used = BTreeMap::<u64, u64>::new();
-    for (p, row) in entries {
+    for (_, p, row) in entries {
         let mut next = p.start;
         if let Some((_, stop)) = used.range(..=next).next_back() {
             next = next.max(*stop);
@@ -236,6 +276,26 @@ pub(super) fn client_policies(net: &Network) -> Checked<Vec<(u32, u32, String)>>
         .into_iter()
         .map(|(p, row)| (p.start as u32, (p.end() - 1) as u32, row.route.clone()))
         .collect())
+}
+
+pub(crate) fn assigned_ids(data: &Value) -> Checked<BTreeSet<String>> {
+    let net = super::read(data)?;
+    Ok(clients(&net, None)?.into_iter()
+        .filter(|(_, row)| crate::personal::is_route(&row.route))
+        .map(|(_, row)| row.id.clone()).collect())
+}
+
+/// One branch per distinct assignment. Only effective source prefixes belong
+/// here, including holes for more specific policies and RULES exceptions.
+pub(crate) fn scenario_sources(data: &Value) -> Checked<BTreeMap<String, Vec<String>>> {
+    let net = super::read(data)?;
+    let mut groups = BTreeMap::<String, Vec<String>>::new();
+    for (p, row) in clients(&net, None)? {
+        if crate::personal::is_route(&row.route) {
+            groups.entry(row.route.clone()).or_default().push(p.text());
+        }
+    }
+    Ok(groups)
 }
 
 /// Resolve exceptions here once, with exactly the same priority as the core.
@@ -466,6 +526,21 @@ pub(super) fn compile(
         let route = match row.route.as_str() {
             "RULES" => continue,
             "BYPASS" => "DIRECT",
+            route if crate::personal::is_route(route) => {
+                let key = crate::personal::branch(route);
+                if !cfg["sub-rules"][key.as_str()]
+                    .as_array()
+                    .is_some_and(|r| !r.is_empty())
+                {
+                    return Err("Не удалось подготовить правила персонального сценария клиента");
+                }
+                let src = network.text();
+                result.push(format!("SUB-RULE,(SRC-IP-CIDR,{src}),{key}").into());
+                // A missing adapter or unsupported transport can make Mihomo
+                // continue at the next root rule. Never fall into shared policy.
+                result.push(format!("SRC-IP-CIDR,{src},REJECT").into());
+                continue;
+            }
             other => other,
         };
         result.push(format!("SRC-IP-CIDR,{},{route}", network.text()).into());
@@ -547,6 +622,131 @@ pub(crate) fn scenario_condition(
         return Err("Проверьте синтаксис правила");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod personal_tests {
+    use super::*;
+
+    const A: &str = "SCENARIO:6973dddd3ef9cb6a";
+    const B: &str = "SCENARIO:6973dddd3ef9cb6a:CHANNEL-test";
+
+    fn client(id: &str, address: &str, route: &str) -> Value {
+        json!({"id":id,"name":"LAN","address":address,"route":route,"enabled":true})
+    }
+
+    #[test]
+    fn dispatch_and_guard_precede_all_shared_policy() {
+        let net = read(&json!({
+            "clients":[client("a","10.0.0.8/29",A)],
+            "routes":[{"id":"net","name":"network","network":"203.0.113.0/24",
+                      "metric":100,"target":"DIRECT","enabled":true}],
+            "rules":[{"id":"service","name":"name","condition":{"kind":"DOMAIN","value":"example.org"},
+                      "target":"SELECTOR","enabled":true}]
+        })).unwrap();
+        let mut cfg = json!({"rules":["MATCH,DIRECT"]});
+        let choices = super::super::choices(&cfg, &Value::Null);
+        let key = crate::personal::branch(A);
+        for invalid in [Value::Null, json!([]), json!("MATCH,DIRECT")] {
+            cfg["sub-rules"][key.as_str()] = invalid;
+            assert!(compile(&net, &cfg, &choices, &mut vec![]).is_err());
+        }
+        cfg["sub-rules"][key.as_str()] = json!(["MATCH,REJECT"]);
+        let mut owners = vec![];
+        let rules = compile(&net, &cfg, &choices, &mut owners).unwrap();
+        assert_eq!(rules, vec![
+            json!(format!("SUB-RULE,(SRC-IP-CIDR,10.0.0.8/29),{key}")),
+            json!("SRC-IP-CIDR,10.0.0.8/29,REJECT"),
+            json!("IP-CIDR,203.0.113.0/24,DIRECT,no-resolve"),
+            json!("DOMAIN,example.org,SELECTOR"),
+        ]);
+        assert_eq!(owners, [0, 0, -1, 1]);
+    }
+
+    #[test]
+    fn all_consumers_agree_on_range_edges_hosts_and_subnets() {
+        let mut lease = client("z","10.0.0.29",B);
+        lease["dhcp_owner"] = "a".repeat(64).into();
+        let data = json!({"clients":[
+            client("a","10.0.0.1-10.0.0.29",A),
+            client("b","10.0.0.0/27",B),
+            client("c","10.0.0.8/29","BYPASS"),
+            client("x","10.0.0.1/32","RULES"),
+            client("y","10.0.0.18/31","DIRECT"),
+            lease
+        ]});
+        let net = read(&data).unwrap();
+        let policies = client_policies(&net).unwrap();
+        let capture = router_clients(&data).unwrap();
+        let groups = scenario_sources(&data).unwrap();
+        let mut cfg = json!({});
+        for route in [A, B] {
+            cfg["sub-rules"][crate::personal::branch(route)] = json!(["MATCH,DIRECT"]);
+        }
+        let choices = super::super::choices(&cfg, &Value::Null);
+        let mut owners = vec![];
+        let rules = compile(&net, &cfg, &choices, &mut owners).unwrap();
+        assert_eq!(owners, vec![0; rules.len()]);
+        for octet in 0..32 {
+            let address = format!("10.0.0.{octet}");
+            let ip = ipv4(&address).unwrap();
+            let expected = match octet {
+                0 | 29..=31 => B,
+                1 => "RULES",
+                8..=15 => "BYPASS",
+                18..=19 => "DIRECT",
+                _ => A,
+            };
+            assert_eq!(lookup(&net, &address).unwrap()["client"]["route"], expected);
+            let dns: Vec<_> = policies.iter()
+                .filter(|(a, b, _)| (*a..=*b).contains(&(ip as u32)))
+                .map(|(_, _, r)| r.as_str()).collect();
+            assert_eq!(dns, [expected]);
+            let matches = |s: &str| Prefix::parse(s).unwrap().matches(ip);
+            let captured: Vec<_> = capture.iter().filter(|(p, _)| matches(p)).collect();
+            let personal: Vec<_> = groups.iter()
+                .filter(|(_, networks)| networks.iter().any(|p| matches(p)))
+                .map(|(r, _)| r.as_str()).collect();
+            if expected == "RULES" {
+                assert!(captured.is_empty() && personal.is_empty());
+                continue;
+            }
+            assert_eq!(captured.len(), 1);
+            let (cidr, bypass) = captured[0];
+            assert_eq!(*bypass, expected == "BYPASS");
+            if matches!(expected, A | B) {
+                assert_eq!(personal, [expected]);
+                let key = crate::personal::branch(expected);
+                let line = format!("SUB-RULE,(SRC-IP-CIDR,{cidr}),{key}");
+                let pos = rules.iter().position(|v| v == &line).unwrap();
+                assert_eq!(rules[pos + 1], format!("SRC-IP-CIDR,{cidr},REJECT"));
+            } else {
+                assert!(personal.is_empty());
+                assert!(rules.contains(&json!(format!("SRC-IP-CIDR,{cidr},DIRECT"))));
+            }
+        }
+    }
+
+    #[test]
+    fn conflicts_require_a_more_specific_assignment() {
+        for (a, b) in [
+            ("10.0.0.1","10.0.0.1/32"),
+            ("10.0.0.0/28","10.0.0.0-10.0.0.15"),
+            ("10.0.0.3-10.0.0.11","10.0.0.6-10.0.0.14"),
+        ] {
+            for other in [B, "RULES", "BYPASS", "DIRECT"] {
+                let mut data = json!({"clients":[client("a",a,A),client("b",b,other)]});
+                assert!(scenario_sources(&data).is_err());
+                data["clients"][1]["enabled"] = false.into();
+                assert!(scenario_sources(&data).is_ok());
+            }
+        }
+        let legacy = json!({"clients":[client("a","10.0.0.3","DIRECT"),client("b","10.0.0.3","RULES")]});
+        assert!(scenario_sources(&legacy).unwrap().is_empty());
+        for address in ["8.8.8.8", crate::veth::current().ip.as_str()] {
+            assert!(scenario_sources(&json!({"clients":[client("a",address,A)]})).is_err());
+        }
+    }
 }
 
 #[cfg(test)]

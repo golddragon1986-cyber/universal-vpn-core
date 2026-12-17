@@ -20,6 +20,7 @@ mod library;
 mod merge;
 mod meter;
 mod native;
+mod personal;
 #[cfg(all(test, target_arch = "aarch64"))]
 mod ipv6_probe;
 mod upgrade;

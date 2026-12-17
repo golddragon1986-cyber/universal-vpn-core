@@ -137,6 +137,11 @@ pub(super) fn settings(old: &Value, key: &str, value: &Value) -> Checked<Value> 
         return Ok(reply(old, false, false));
     }
     next["overrides"][key] = value.clone();
+    if old["id"] != key && old["view"]["personal"].get(key).is_some() {
+        let id = old["id"].as_str().ok_or("Нет активного сценария")?;
+        let candidate = build(id, &next).map_err(crate::system::reject_input)?;
+        return install(old, candidate, Some(key));
+    }
     if old["id"] != key {
         scenario_candidate(&next, key, None).map_err(crate::system::reject_input)?;
         return store_only(old, next, Some(key));
@@ -187,7 +192,9 @@ pub(super) fn vpn(base: &Value, req: &Value, action: &str) -> Checked<Value> {
             reply(&old, false, false)
         } else {
             let db = input["modules"]["vpn"].take();
-            crate::vpn::render(&db, &mut input["view"])?;
+            let mut projected = db.clone();
+            crate::personal::attach(&input["modules"]["network"], &input["view"], &mut projected)?;
+            crate::vpn::render(&projected, &mut input["view"])?;
             input["modules"]["vpn"] = db;
             store_only(&old, input, None)?
         }

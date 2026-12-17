@@ -1,0 +1,1025 @@
+diff --git a/adapter/outbound/base.go b/adapter/outbound/base.go
+--- a/adapter/outbound/base.go
++++ b/adapter/outbound/base.go
+@@ -177,7 +177,8 @@
+ 
+ func (b *Base) ResolveUDP(ctx context.Context, metadata *C.Metadata) error {
+ 	if !metadata.Resolved() {
+-		ip, err := resolveIPWithResolver(ctx, metadata.Host, b.prefer, resolver.DefaultResolver)
++		dns, _ := resolver.ClientResolvers(metadata.SrcIP)
++		ip, err := resolveIPWithResolver(ctx, metadata.Host, b.prefer, dns)
+ 		if err != nil {
+ 			return fmt.Errorf("can't resolve ip: %w", err)
+ 		}
+diff --git a/adapter/outbound/direct.go b/adapter/outbound/direct.go
+--- a/adapter/outbound/direct.go
++++ b/adapter/outbound/direct.go
+@@ -28,7 +28,8 @@
+ 		return nil, err
+ 	}
+ 	opts := d.DialOptions()
+-	opts = append(opts, dialer.WithResolver(resolver.DirectHostResolver))
++	_, direct := resolver.ClientResolvers(metadata.SrcIP)
++	opts = append(opts, dialer.WithResolver(direct))
+ 	c, err := dialer.DialContext(ctx, "tcp", metadata.RemoteAddress(), opts...)
+ 	if err != nil {
+ 		return nil, err
+@@ -67,8 +68,9 @@
+ }
+ 
+ func (d *Direct) ResolveUDP(ctx context.Context, metadata *C.Metadata) error {
+-	if (!metadata.Resolved() || resolver.DirectHostResolver != resolver.DefaultResolver) && metadata.Host != "" {
+-		ip, err := resolveIPWithResolver(ctx, metadata.Host, d.prefer, resolver.DirectHostResolver)
++	dns, direct := resolver.ClientResolvers(metadata.SrcIP)
++	if (!metadata.Resolved() || direct != dns) && metadata.Host != "" {
++		ip, err := resolveIPWithResolver(ctx, metadata.Host, d.prefer, direct)
+ 		if err != nil {
+ 			return fmt.Errorf("can't resolve ip: %w", err)
+ 		}
+diff --git a/component/resolver/enhancer.go b/component/resolver/enhancer.go
+--- a/component/resolver/enhancer.go
++++ b/component/resolver/enhancer.go
+@@ -11,6 +11,7 @@
+ 	IsFakeBroadcastIP(netip.Addr) bool
+ 	IsExistFakeIP(netip.Addr) bool
+ 	FindHostByIP(netip.Addr) (string, bool)
++	FindHostByIPForSource(src, ip netip.Addr) (string, bool)
+ 	FlushFakeIP() error
+ 	InsertHostByIP(netip.Addr, string)
+ 	StoreFakePoolState()
+@@ -82,3 +83,23 @@
+ 		mapper.StoreFakePoolState()
+ 	}
+ }
++
++func FindHostByIPForSource(src, ip netip.Addr) (string, bool) {
++	if m := DefaultHostMapper; m != nil {
++		return m.FindHostByIPForSource(src, ip)
++	}
++	return "", false
++}
++
++// ClientResolvers returns the normal and direct lookup paths for a packet.
++// Unmatched sources retain the existing default behavior.
++func ClientResolvers(src netip.Addr) (Resolver, Resolver) {
++	if views, ok := DefaultResolver.(interface {
++		ClientResolvers(netip.Addr) (Resolver, Resolver)
++	}); ok {
++		if main, direct := views.ClientResolvers(src); main != nil {
++			return main, direct
++		}
++	}
++	return DefaultResolver, DirectHostResolver
++}
+diff --git a/component/resolver/service.go b/component/resolver/service.go
+--- a/component/resolver/service.go
++++ b/component/resolver/service.go
+@@ -2,6 +2,7 @@
+ 
+ import (
+ 	"context"
++	"net/netip"
+ 
+ 	D "github.com/miekg/dns"
+ )
+@@ -20,3 +21,14 @@
+ 
+ 	return nil, ErrIPNotFound
+ }
++
++type dnsClientSource struct{}
++
++// Preserve the original client address on both socket and TUN DNS paths.
++func WithDNSClientSource(ctx context.Context, src netip.Addr) context.Context {
++	return context.WithValue(ctx, dnsClientSource{}, src.Unmap())
++}
++func DNSClientSource(ctx context.Context) netip.Addr {
++	src, _ := ctx.Value(dnsClientSource{}).(netip.Addr)
++	return src
++}
+diff --git a/config/config.go b/config/config.go
+--- a/config/config.go
++++ b/config/config.go
+@@ -145,6 +145,7 @@
+ 
+ // DNS config
+ type DNS struct {
++	Clients               []ClientDNS
+ 	Enable                bool
+ 	PreferH3              bool
+ 	IPv6                  bool
+@@ -405,6 +406,7 @@
+ }
+ 
+ type RawConfig struct {
++	ClientDNS                     []RawClientDNS          `yaml:"uvpnc-client-dns" json:"uvpnc-client-dns"`
+ 	Port                          int                     `yaml:"port" json:"port"`
+ 	SocksPort                     int                     `yaml:"socks-port" json:"socks-port"`
+ 	RedirPort                     int                     `yaml:"redir-port" json:"redir-port"`
+@@ -723,6 +725,9 @@
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	if err = parseClientDNS(rawCfg, dnsCfg, ruleProviders); err != nil {
++		return nil, err
++	}
+ 	config.DNS = dnsCfg
+ 
+ 	err = parseTun(rawCfg.Tun, dnsCfg, config.General)
+@@ -1416,6 +1421,10 @@
+ }
+ 
+ func parseDNS(rawCfg *RawConfig, ruleProviders map[string]P.RuleProvider) (*DNS, error) {
++	return parseDNSWithPools(rawCfg, ruleProviders, nil)
++}
++
++func parseDNSWithPools(rawCfg *RawConfig, ruleProviders map[string]P.RuleProvider, shared *DNS) (*DNS, error) {
+ 	cfg := rawCfg.DNS
+ 	if cfg.Enable && len(cfg.NameServer) == 0 {
+ 		return nil, fmt.Errorf("if DNS configuration is turned on, NameServer cannot be empty")
+@@ -1543,7 +1552,12 @@
+ 		dnsCfg.FakeIPTTL = cfg.FakeIPTTL
+ 		dnsCfg.FakeIPDisableMapping = cfg.FakeIPDisableMapping
+ 
+-		if dnsCfg.FakeIPRange.IsValid() {
++		if shared != nil && shared.FakeIPPool != nil && dnsCfg.FakeIPRange.IsValid() {
++			if shared.FakeIPPool.IPNet().Masked() != dnsCfg.FakeIPRange.Masked() {
++				return nil, errors.New("client and main DNS fake IP ranges must match")
++			}
++			dnsCfg.FakeIPPool = shared.FakeIPPool
++		} else if dnsCfg.FakeIPRange.IsValid() {
+ 			pool, err := fakeip.New(fakeip.Options{
+ 				IPNet:       dnsCfg.FakeIPRange,
+ 				Size:        1000,
+@@ -1555,7 +1569,12 @@
+ 			dnsCfg.FakeIPPool = pool
+ 		}
+ 
+-		if dnsCfg.FakeIPRange6.IsValid() {
++		if shared != nil && shared.FakeIPPool6 != nil && dnsCfg.FakeIPRange6.IsValid() {
++			if shared.FakeIPPool6.IPNet().Masked() != dnsCfg.FakeIPRange6.Masked() {
++				return nil, errors.New("client and main DNS fake IP ranges must match")
++			}
++			dnsCfg.FakeIPPool6 = shared.FakeIPPool6
++		} else if dnsCfg.FakeIPRange6.IsValid() {
+ 			pool6, err := fakeip.New(fakeip.Options{
+ 				IPNet:       dnsCfg.FakeIPRange6,
+ 				Size:        1000,
+diff --git a/config/uvpnc_client_dns.go b/config/uvpnc_client_dns.go
+new file mode 100644
+--- /dev/null
++++ b/config/uvpnc_client_dns.go
+@@ -0,0 +1,99 @@
++package config
++
++import (
++	"fmt"
++	"net/netip"
++	"strings"
++
++	C "github.com/metacubex/mihomo/constant"
++	P "github.com/metacubex/mihomo/constant/provider"
++	"github.com/metacubex/mihomo/dns"
++)
++
++// Each view has its own resolver settings. Listen and socket ownership stay
++// with the main DNS service. The relay is a loopback source address, not a
++// new listener or an upstream address.
++type RawClientDNS struct {
++	Name    string   `yaml:"name" json:"name"`
++	Sources []string `yaml:"sources" json:"sources"`
++	Relay   string   `yaml:"relay" json:"relay"`
++	DNS     RawDNS   `yaml:"dns" json:"dns"`
++}
++
++func (v *RawClientDNS) UnmarshalYAML(unmarshal func(any) error) error {
++	type plain RawClientDNS
++	v.DNS = RawDNS{Enable: true, UseHosts: true, EnhancedMode: C.DNSMapping, IPv6Timeout: 100}
++	return unmarshal((*plain)(v))
++}
++
++type ClientDNS struct {
++	Name    string
++	Sources []netip.Prefix
++	Relay   netip.Addr
++	DNS     *DNS
++}
++
++func parseClientDNS(raw *RawConfig, main *DNS, providers map[string]P.RuleProvider) error {
++	if len(raw.ClientDNS) == 0 {
++		return nil
++	}
++	if !main.Enable || len(raw.ClientDNS) > 254 {
++		return fmt.Errorf("uvpnc-client-dns requires DNS and at most 254 views")
++	}
++	names := make(map[string]bool)
++	relays := make(map[netip.Addr]bool)
++	sources := make(map[netip.Prefix]bool)
++	for i, v := range raw.ClientDNS {
++		if strings.TrimSpace(v.Name) == "" || names[v.Name] || len(v.Name) > 128 || !v.DNS.Enable || len(v.Sources) == 0 {
++			return fmt.Errorf("uvpnc-client-dns[%d]: invalid name, disabled DNS or missing sources", i)
++		}
++		names[v.Name] = true
++		relay, err := netip.ParseAddr(v.Relay)
++		if err != nil || !dns.IsClientRelay(relay) || relay.As4()[3] == 0 || relay.As4()[3] == 255 || relays[relay] {
++			return fmt.Errorf("uvpnc-client-dns[%d]: invalid or duplicate relay", i)
++		}
++		relays[relay] = true
++		view := ClientDNS{Name: v.Name, Relay: relay}
++		for _, cidr := range v.Sources {
++			p, err := netip.ParsePrefix(cidr)
++			if err != nil || !p.Addr().Is4() || p != p.Masked() || !p.Addr().IsPrivate() || sources[p] || len(sources) >= 512 {
++				return fmt.Errorf("uvpnc-client-dns[%d]: invalid, duplicate or excessive IPv4 prefixes", i)
++			}
++			sources[p] = true
++			view.Sources = append(view.Sources, p)
++		}
++		// Parse each view with the ordinary policy, provider and fake-IP checks.
++		// Never silently fall back to another view's upstream list.
++		if len(v.DNS.DefaultNameserver) == 0 {
++			v.DNS.DefaultNameserver = raw.DNS.DefaultNameserver
++		}
++		if v.DNS.FakeIPRange == "" {
++			v.DNS.FakeIPRange = raw.DNS.FakeIPRange
++		}
++		if v.DNS.FakeIPRange == "" {
++			v.DNS.FakeIPRange = "198.18.0.1/16"
++		}
++		if !v.DNS.IPv6 {
++			v.DNS.FakeIPRange6 = ""
++		}
++		child, err := parseDNSWithPools(&RawConfig{DNS: v.DNS, Profile: raw.Profile}, providers, main)
++		if err != nil {
++			return fmt.Errorf("uvpnc-client-dns[%d]: %w", i, err)
++		}
++		if child.FakeIPPool != nil {
++			if main.FakeIPRange.IsValid() && child.FakeIPRange.Masked() != main.FakeIPRange.Masked() {
++				return fmt.Errorf("uvpnc-client-dns[%d]: incompatible fake IPv4 range", i)
++			}
++			main.FakeIPPool = child.FakeIPPool
++		}
++		if child.FakeIPPool6 != nil {
++			if main.FakeIPRange6.IsValid() && child.FakeIPRange6.Masked() != main.FakeIPRange6.Masked() {
++				return fmt.Errorf("uvpnc-client-dns[%d]: incompatible fake IPv6 range", i)
++			}
++			main.FakeIPPool6 = child.FakeIPPool6
++		}
++		view.DNS = child
++		main.Clients = append(main.Clients, view)
++	}
++	return nil
++}
+diff --git a/dns/enhancer.go b/dns/enhancer.go
+--- a/dns/enhancer.go
++++ b/dns/enhancer.go
+@@ -10,6 +10,7 @@
+ )
+ 
+ type ResolverEnhancer struct {
++	clients              *ClientViews
+ 	ipv6                 bool
+ 	mode                 C.DNSMode
+ 	fakeIPPool           *fakeip.Pool
+@@ -22,11 +23,11 @@
+ }
+ 
+ func (h *ResolverEnhancer) FakeIPEnabled() bool {
+-	return h.mode == C.DNSFakeIP
++	return h.mode == C.DNSFakeIP || h.fakeIPPool != nil || h.fakeIPPool6 != nil
+ }
+ 
+ func (h *ResolverEnhancer) MappingEnabled() bool {
+-	return h.mode == C.DNSFakeIP || h.mode == C.DNSMapping
++	return h.mode == C.DNSFakeIP || h.mode == C.DNSMapping || h.clients != nil
+ }
+ 
+ func (h *ResolverEnhancer) IsExistFakeIP(ip netip.Addr) bool {
+@@ -140,11 +141,11 @@
+ 		o.mapping.CloneTo(h.mapping)
+ 	}
+ 
+-	if h.fakeIPPool != nil && o.fakeIPPool != nil {
++	if h.fakeIPPool != nil && o.fakeIPPool != nil && h.fakeIPPool != o.fakeIPPool {
+ 		h.fakeIPPool.CloneFrom(o.fakeIPPool)
+ 	}
+ 
+-	if h.fakeIPPool6 != nil && o.fakeIPPool6 != nil {
++	if h.fakeIPPool6 != nil && o.fakeIPPool6 != nil && h.fakeIPPool6 != o.fakeIPPool6 {
+ 		h.fakeIPPool6.CloneFrom(o.fakeIPPool6)
+ 	}
+ }
+diff --git a/dns/middleware.go b/dns/middleware.go
+--- a/dns/middleware.go
++++ b/dns/middleware.go
+@@ -239,7 +239,11 @@
+ 
+ 	disableMapping := false
+ 	if mapper.mode == C.DNSFakeIP {
+-		middlewares = append(middlewares, withFakeIP(mapper.fakeIPSkipper, mapper.fakeIPPool, mapper.fakeIPPool6, mapper.fakeIPTTL))
++		v6 := mapper.fakeIPPool6
++		if !mapper.ipv6 {
++			v6 = nil
++		}
++		middlewares = append(middlewares, withFakeIP(mapper.fakeIPSkipper, mapper.fakeIPPool, v6, mapper.fakeIPTTL))
+ 		disableMapping = mapper.fakeIPDisableMapping
+ 	}
+ 
+diff --git a/dns/resolver.go b/dns/resolver.go
+--- a/dns/resolver.go
++++ b/dns/resolver.go
+@@ -517,6 +517,7 @@
+ }
+ 
+ type Resolvers struct {
++	clients *ClientViews
+ 	*Resolver
+ 	ProxyResolver  *Resolver
+ 	DirectResolver *Resolver
+@@ -526,12 +527,22 @@
+ 	rs.Resolver.ClearCache()
+ 	rs.ProxyResolver.ClearCache()
+ 	rs.DirectResolver.ClearCache()
++	if rs.clients != nil {
++		for _, v := range rs.clients.relay {
++			v.resolvers.ClearCache()
++		}
++	}
+ }
+ 
+ func (rs Resolvers) ResetConnection() {
+ 	rs.Resolver.ResetConnection()
+ 	rs.ProxyResolver.ResetConnection()
+ 	rs.DirectResolver.ResetConnection()
++	if rs.clients != nil {
++		for _, v := range rs.clients.relay {
++			v.resolvers.ResetConnection()
++		}
++	}
+ }
+ 
+ func NewResolverFromClient(client dnsClient) *Resolver {
+diff --git a/dns/server.go b/dns/server.go
+--- a/dns/server.go
++++ b/dns/server.go
+@@ -3,6 +3,8 @@
+ import (
+ 	"context"
+ 	"net"
++	"net/netip"
++	"sync"
+ 
+ 	"github.com/metacubex/mihomo/common/sockopt"
+ 	"github.com/metacubex/mihomo/component/resolver"
+@@ -20,6 +22,7 @@
+ )
+ 
+ type Server struct {
++	serviceMu sync.RWMutex
+ 	service   resolver.Service
+ 	tcpServer *D.Server
+ 	udpServer *D.Server
+@@ -32,7 +35,21 @@
+ 
+ // ServeDNS implement D.Handler ServeDNS
+ func (s serverHandler) ServeDNS(w D.ResponseWriter, r *D.Msg) {
+-	msg, err := s.service.ServeMsg(context.Background(), r)
++	s.serviceMu.RLock()
++	service := s.service
++	s.serviceMu.RUnlock()
++	if service == nil {
++		_ = w.WriteMsg(new(D.Msg).SetRcode(r, D.RcodeServerFailure))
++		return
++	}
++	var source netip.Addr
++	switch addr := w.RemoteAddr().(type) {
++	case *net.UDPAddr:
++		source = addr.AddrPort().Addr()
++	case *net.TCPAddr:
++		source = addr.AddrPort().Addr()
++	}
++	msg, err := service.ServeMsg(resolver.WithDNSClientSource(context.Background(), source), r)
+ 	if err != nil {
+ 		m := new(D.Msg)
+ 		m.SetRcode(r, D.RcodeServerFailure)
+@@ -43,7 +60,13 @@
+ 	if s.isUDP {
+ 		// RFC 6891: fit the reply into the client's advertised buffer size,
+ 		// setting the TC bit if records must be dropped; 512 when no OPT present
+-		msg.Truncate(resolver.RequestUDPSize(r))
++		limit := resolver.RequestUDPSize(r)
++		// The panel transports both TCP and UDP requests over a bounded
++		// loopback datagram and applies the client's wire limit itself.
++		if IsClientRelay(source) {
++			limit = 4096
++		}
++		msg.Truncate(limit)
+ 	}
+ 	msg.Compress = true
+ 	w.WriteMsg(msg)
+@@ -58,7 +81,9 @@
+ }
+ 
+ func (s *Server) SetService(service resolver.Service) {
++	s.serviceMu.Lock()
+ 	s.service = service
++	s.serviceMu.Unlock()
+ }
+ 
+ func ReCreateServer(addr string, lc C.InboundListenConfig, service resolver.Service) {
+@@ -77,7 +102,7 @@
+ 		server.udpServer = nil
+ 	}
+ 
+-	server.service = nil
++	server.SetService(nil)
+ 	address = ""
+ 
+ 	if addr == "" || lc == nil || service == nil {
+diff --git a/dns/service.go b/dns/service.go
+--- a/dns/service.go
++++ b/dns/service.go
+@@ -10,6 +10,7 @@
+ )
+ 
+ type Service struct {
++	clients *ClientViews
+ 	handler handler
+ }
+ 
+@@ -19,7 +20,11 @@
+ 		return nil, errors.New("at least one question is required")
+ 	}
+ 
+-	r, err := s.handler(icontext.NewDNSContext(ctx), msg)
++	selected, refused := s.selectClient(resolver.DNSClientSource(ctx), msg)
++	if refused != nil {
++		return refused, nil
++	}
++	r, err := selected.handler(icontext.NewDNSContext(ctx), msg)
+ 	if err != nil {
+ 		return r, err
+ 	}
+@@ -41,5 +46,5 @@
+ var _ resolver.Service = (*Service)(nil)
+ 
+ func NewService(resolver resolver.Resolver, mapper *ResolverEnhancer) *Service {
+-	return &Service{handler: newHandler(resolver, mapper)}
++	return &Service{handler: newHandler(resolver, mapper), clients: mapper.clients}
+ }
+diff --git a/dns/uvpnc_client_dns.go b/dns/uvpnc_client_dns.go
+new file mode 100644
+--- /dev/null
++++ b/dns/uvpnc_client_dns.go
+@@ -0,0 +1,104 @@
++package dns
++
++import (
++	"net/netip"
++
++	"github.com/metacubex/mihomo/component/resolver"
++	D "github.com/miekg/dns"
++)
++
++var relayNet = netip.MustParsePrefix("127.77.0.0/24")
++
++func IsClientRelay(addr netip.Addr) bool { return relayNet.Contains(addr.Unmap()) }
++
++// ClientViews is built before publishing a configuration. The DNS listener,
++// outgoing lookups and reverse address mapping share this immutable index.
++type ClientViews struct {
++	relay   map[netip.Addr]*clientView
++	source  map[netip.Prefix]*clientView
++	lengths [33]bool
++}
++
++type clientView struct {
++	resolvers Resolvers
++	mapper    *ResolverEnhancer
++	service   *Service
++}
++
++func (views *ClientViews) match(src netip.Addr) *clientView {
++	if views == nil {
++		return nil
++	}
++	src = src.Unmap()
++	if IsClientRelay(src) {
++		return views.relay[src]
++	}
++	if !src.Is4() || !src.IsPrivate() {
++		return nil
++	}
++	for bits := 32; bits > 0; bits-- {
++		if views.lengths[bits] {
++			if v := views.source[netip.PrefixFrom(src, bits).Masked()]; v != nil {
++				return v
++			}
++		}
++	}
++	return nil
++}
++
++// AddClientView is called only with validated relay and private IPv4 prefixes
++// and before exposing the new state to any goroutine.
++func (rs *Resolvers) AddClientView(main *ResolverEnhancer, relay netip.Addr, sources []netip.Prefix, child Resolvers, mapper *ResolverEnhancer) {
++	if rs.clients == nil {
++		rs.clients = &ClientViews{relay: make(map[netip.Addr]*clientView), source: make(map[netip.Prefix]*clientView)}
++		main.clients = rs.clients
++	}
++	// Even a RealIP-only default view must recognize synthetic destinations
++	// that were handed out in a client view.
++	if mapper.fakeIPPool != nil {
++		main.fakeIPPool = mapper.fakeIPPool
++	}
++	if mapper.fakeIPPool6 != nil {
++		main.fakeIPPool6 = mapper.fakeIPPool6
++	}
++	v := &clientView{resolvers: child, mapper: mapper, service: NewService(child, mapper)}
++	rs.clients.relay[relay] = v
++	for _, p := range sources {
++		rs.clients.source[p] = v
++		rs.clients.lengths[p.Bits()] = true
++	}
++}
++
++// Do not look up a client's RealIP address in another view on a cache miss.
++// Only fake addresses belong to the shared, collision-free pool.
++func (h *ResolverEnhancer) FindHostByIPForSource(src, ip netip.Addr) (string, bool) {
++	if h.clients != nil && !h.IsFakeIP(ip) {
++		if v := h.clients.match(src); v != nil {
++			return v.mapper.FindHostByIP(ip)
++		}
++	}
++	return h.FindHostByIP(ip)
++}
++
++func (rs Resolvers) ClientResolvers(src netip.Addr) (resolver.Resolver, resolver.Resolver) {
++	if v := rs.clients.match(src); v != nil {
++		r := v.resolvers
++		if r.DirectResolver.Invalid() {
++			return r.Resolver, r.DirectResolver
++		}
++		return r.Resolver, r.Resolver
++	}
++	return nil, nil
++}
++
++// Select before invoking the resolver, including before any positive or
++// negative cache lookup. A retired relay must never use the default policy.
++func (s *Service) selectClient(src netip.Addr, req *D.Msg) (*Service, *D.Msg) {
++	if v := s.clients.match(src); v != nil {
++		return v.service, nil
++	}
++	if IsClientRelay(src) {
++		return nil, new(D.Msg).SetRcode(req, D.RcodeRefused)
++	}
++	return s, nil
++}
+diff --git a/dns/uvpnc_client_dns_test.go b/dns/uvpnc_client_dns_test.go
+new file mode 100644
+--- /dev/null
++++ b/dns/uvpnc_client_dns_test.go
+@@ -0,0 +1,134 @@
++package dns
++
++import (
++	"context"
++	"net"
++	"net/netip"
++	"sync/atomic"
++	"testing"
++
++	C "github.com/metacubex/mihomo/constant"
++	D "github.com/miekg/dns"
++)
++
++// No external resolver, network socket or address data is used.
++type fixtureUpstream struct {
++	ip      net.IP
++	lookups atomic.Int32
++}
++
++func (f *fixtureUpstream) Address() string  { return "fixture" }
++func (f *fixtureUpstream) ResetConnection() {}
++func (f *fixtureUpstream) ExchangeContext(ctx context.Context, q *D.Msg) (*D.Msg, error) {
++	f.lookups.Add(1)
++	name := q.Question[0].Name
++	result := new(D.Msg).SetReply(q)
++	repeat := 1
++	if name == "large.test." {
++		repeat = 60
++	}
++	for i := 0; i < repeat; i++ {
++		result.Answer = append(result.Answer, &D.A{Hdr: D.RR_Header{Name: name, Class: D.ClassINET, Rrtype: D.TypeA, Ttl: 180}, A: f.ip})
++	}
++	return result, nil
++}
++
++type fixtureWriter struct {
++	D.ResponseWriter
++	addr   net.Addr
++	answer *D.Msg
++}
++
++func (w *fixtureWriter) RemoteAddr() net.Addr        { return w.addr }
++func (w *fixtureWriter) WriteMsg(reply *D.Msg) error { w.answer = reply; return nil }
++func askClientDNS(t *testing.T, s *Server, src, name string, udp bool) *D.Msg {
++	t.Helper()
++	q := new(D.Msg).SetQuestion(D.Fqdn(name), D.TypeA)
++	w := &fixtureWriter{}
++	ip := net.ParseIP(src)
++	if udp {
++		w.addr = &net.UDPAddr{IP: ip, Port: 12345}
++		s.UDPHandler().ServeDNS(w, q)
++	} else {
++		w.addr = &net.TCPAddr{IP: ip, Port: 12346}
++		s.TCPHandler().ServeDNS(w, q)
++	}
++	if w.answer == nil || w.answer.Id != q.Id {
++		t.Fatalf("missing response for %s", src)
++	}
++	return w.answer
++}
++
++func TestUVPNCClientDNSIsolation(t *testing.T) {
++	setup := func(ip string) (Resolvers, *ResolverEnhancer, *fixtureUpstream) {
++		endpoint := &fixtureUpstream{ip: net.ParseIP(ip).To4()}
++		return Resolvers{Resolver: NewResolverFromClient(endpoint)}, NewEnhancer(EnhancerConfig{EnhancedMode: C.DNSMapping}), endpoint
++	}
++	main, m, base := setup("192.0.2.1")
++	r1, m1, e1 := setup("192.0.2.2")
++	r2, m2, e2 := setup("192.0.2.3")
++	add := func(relay, cidr string, child Resolvers, mapper *ResolverEnhancer) {
++		main.AddClientView(m, netip.MustParseAddr(relay), []netip.Prefix{netip.MustParsePrefix(cidr)}, child, mapper)
++	}
++	add("127.77.0.1", "192.168.11.0/24", r1, m1)
++	add("127.77.0.2", "192.168.11.7/32", r2, m2)
++	server := &Server{}
++	server.SetService(NewService(main, m))
++	for _, entry := range []struct {
++		src      string
++		endpoint *fixtureUpstream
++	}{
++		{"192.168.11.7", e2}, {"127.77.0.1", e1}, {"192.168.12.1", base},
++		{"192.168.11.8", e1}, {"127.77.0.2", e2}, {"127.0.0.1", base},
++	} {
++		for _, udp := range []bool{false, true} {
++			reply := askClientDNS(t, server, entry.src, "same.test", udp)
++			if len(reply.Answer) != 1 || !reply.Answer[0].(*D.A).A.Equal(entry.endpoint.ip) {
++				t.Fatalf("incorrect response for %s: %v", entry.src, reply)
++			}
++		}
++	}
++	for _, udp := range []bool{false, true} {
++		if askClientDNS(t, server, "127.77.0.99", "same.test", udp).Rcode != D.RcodeRefused {
++			t.Fatal("unrecognized relay used a resolver")
++		}
++	}
++	for _, u := range []*fixtureUpstream{base, e1, e2} {
++		if u.lookups.Load() != 1 {
++			t.Fatalf("cache misses %s: %d", u.ip, u.lookups.Load())
++		}
++	}
++	main.ClearCache()
++	askClientDNS(t, server, "127.77.0.2", "same.test", true)
++	if e2.lookups.Load() != 2 {
++		t.Fatal("child cache was not cleared")
++	}
++	addr := netip.MustParseAddr("192.0.2.1")
++	if _, ok := m.FindHostByIPForSource(netip.MustParseAddr("192.168.11.5"), addr); ok {
++		t.Fatal("client cache miss used global mapping")
++	}
++	// The three views see three different domains on the same real CDN IP.
++	m.InsertHostByIP(addr, "default.test")
++	m1.InsertHostByIP(addr, "first.test")
++	m2.InsertHostByIP(addr, "second.test")
++	for src, want := range map[string]string{"192.168.11.7": "second.test", "192.168.11.8": "first.test", "192.168.12.1": "default.test"} {
++		if got, ok := m.FindHostByIPForSource(netip.MustParseAddr(src), addr); !ok || got != want {
++			t.Fatalf("mapping %s: %s", src, got)
++		}
++	}
++	for client, r := range map[string]Resolvers{"192.168.11.5": r1, "192.168.11.7": r2} {
++		got, direct := main.ClientResolvers(netip.MustParseAddr(client))
++		if got != r.Resolver || direct != r.Resolver {
++			t.Fatal("client rule lookup used wrong resolver")
++		}
++	}
++	if askClientDNS(t, server, "127.77.0.2", "large.test", true).Truncated {
++		t.Fatal("Rust TCP relay reply was truncated at 512")
++	}
++	if !askClientDNS(t, server, "192.168.11.7", "large.test", true).Truncated {
++		t.Fatal("plain UDP missed its 512 byte limit")
++	}
++	if askClientDNS(t, server, "192.168.11.7", "large.test", false).Truncated {
++		t.Fatal("plain TCP truncated")
++	}
++}
+diff --git a/hub/executor/executor.go b/hub/executor/executor.go
+--- a/hub/executor/executor.go
++++ b/hub/executor/executor.go
+@@ -246,17 +246,7 @@
+ 	}
+ }
+ 
+-func updateDNS(c *config.DNS, generalIPv6 bool) {
+-	if !c.Enable {
+-		resolver.DefaultResolver = nil
+-		resolver.DefaultHostMapper = nil
+-		resolver.DefaultService = nil
+-		resolver.ProxyServerHostResolver = nil
+-		resolver.DirectHostResolver = nil
+-		dns.ReCreateServer("", nil, nil)
+-		return
+-	}
+-
++func dnsView(c *config.DNS, generalIPv6 bool) (dns.Resolvers, *dns.ResolverEnhancer) {
+ 	ipv6 := c.IPv6 && generalIPv6
+ 	r := dns.NewResolver(dns.Config{
+ 		Main:                 c.NameServer,
+@@ -286,6 +276,28 @@
+ 		FakeIPDisableMapping: c.FakeIPDisableMapping,
+ 	})
+ 
++	return r, m
++}
++
++func updateDNS(c *config.DNS, generalIPv6 bool) {
++	if !c.Enable {
++		resolver.DefaultResolver = nil
++		resolver.DefaultHostMapper = nil
++		resolver.DefaultService = nil
++		resolver.ProxyServerHostResolver = nil
++		resolver.DirectHostResolver = nil
++		dns.ReCreateServer("", nil, nil)
++		return
++	}
++
++	r, m := dnsView(c, generalIPv6)
++	for _, client := range c.Clients {
++		// Personal DNS answers have their own AAAA switch; this does not
++		// enable IPv6 routing on the router or the default profile.
++		child, mapper := dnsView(client.DNS, true)
++		r.AddClientView(m, client.Relay, client.Sources, child, mapper)
++	}
++
+ 	// reuse cache of old host mapper
+ 	if old := resolver.DefaultHostMapper; old != nil {
+ 		m.PatchFrom(old.(*dns.ResolverEnhancer))
+diff --git a/hub/executor/uvpnc_client_dns_test.go b/hub/executor/uvpnc_client_dns_test.go
+new file mode 100644
+--- /dev/null
++++ b/hub/executor/uvpnc_client_dns_test.go
+@@ -0,0 +1,122 @@
++package executor
++
++import (
++	"context"
++	"net/netip"
++	"strings"
++	"testing"
++
++	"github.com/metacubex/mihomo/component/resolver"
++	"github.com/metacubex/mihomo/config"
++	D "github.com/miekg/dns"
++)
++
++const uvpncSample = `{
++ "ipv6":false,
++ "dns":{"enable":true,"enhanced-mode":"redir-host","nameserver":["rcode://success"]},
++ "uvpnc-client-dns":[
++  {"name":"uvpn-first","relay":"127.77.0.1","sources":["192.168.10.0/24"],
++   "dns":{"enable":true,"enhanced-mode":"fake-ip","fake-ip-range":"198.18.0.0/16","nameserver":["rcode://name_error"],
++   "fake-ip-filter-mode":"rule","fake-ip-filter":["DOMAIN-SUFFIX,lan,real-ip","MATCH,fake-ip"]}},
++  {"name":"uvpn-second","relay":"127.77.0.2","sources":["192.168.10.10/32","10.0.0.0/24"],
++   "dns":{"enhanced-mode":"fake-ip","nameserver":["rcode://success"],
++   "fake-ip-filter-mode":"rule","fake-ip-filter":["DOMAIN-SUFFIX,shared.test,fake-ip","MATCH,real-ip"]}},
++  {"name":"uvpn-third","relay":"127.77.0.3","sources":["172.16.0.0/24"],
++   "dns":{"enhanced-mode":"redir-host","ipv6":true,"nameserver":["rcode://name_error"],
++   "nameserver-policy":{"+.internal.test":"rcode://success"}}}
++ ],
++ "rules":["SUB-RULE,(SRC-IP-CIDR,192.168.10.0/24),uvpn-first","MATCH,DIRECT"],
++ "sub-rules":{"uvpn-first":["DOMAIN-SUFFIX,shared.test,DIRECT","MATCH,REJECT"]}
++}`
++
++func TestUVPNCClientDNSParse(t *testing.T) {
++	for _, test := range []struct{ old, new string }{
++		{"127.77.0.2", "127.77.0.1"},
++		{"127.77.0.3", "127.0.0.1"},
++		{"127.77.0.3", "127.77.0.255"},
++		{"127.77.0.3", "127.77.0.0"},
++		{"172.16.0.0/24", "192.168.10.0/24"},
++		{"172.16.0.0/24", "172.16.0.1/24"},
++		{"172.16.0.0/24", "192.0.2.0/24"},
++		{"172.16.0.0/24", "::1/128"},
++		{"198.18.0.0/16", "198.19.0.0/16"},
++		{"uvpn-second", "uvpn-first"},
++		{`"enable":true`, `"enable":false`},
++		{`"sources":["172.16.0.0/24"]`, `"sources":[]`},
++		{`"nameserver":["rcode://name_error"]`, `"nameserver":[]`},
++		{"DOMAIN-SUFFIX,lan,real-ip", "SRC-IP-CIDR,10.0.0.0/24,real-ip"},
++	} {
++		if _, err := config.Parse([]byte(strings.Replace(uvpncSample, test.old, test.new, 1))); err == nil {
++			t.Fatalf("invalid client policy accepted for %q", test.new)
++		}
++	}
++}
++
++func TestUVPNCClientDNSApply(t *testing.T) {
++	prev, svc, mapper, proxy, direct := resolver.DefaultResolver, resolver.DefaultService, resolver.DefaultHostMapper, resolver.ProxyServerHostResolver, resolver.DirectHostResolver
++	hosts := resolver.UseSystemHosts
++	t.Cleanup(func() {
++		resolver.DefaultResolver, resolver.DefaultService, resolver.DefaultHostMapper, resolver.ProxyServerHostResolver, resolver.DirectHostResolver = prev, svc, mapper, proxy, direct
++		resolver.UseSystemHosts = hosts
++	})
++	cfg, err := config.Parse([]byte(uvpncSample))
++	if err != nil {
++		t.Fatal(err)
++	}
++	main := cfg.DNS
++	if len(main.Clients) != 3 || main.FakeIPPool == nil || main.Clients[0].DNS.FakeIPPool != main.FakeIPPool || main.Clients[1].DNS.FakeIPPool != main.FakeIPPool {
++		t.Fatal("missing or duplicate fake-ip pool")
++	}
++	updateDNS(main, false)
++	query := func(src, name string, kind uint16, rcode int) netip.Addr {
++		t.Helper()
++		ctx := resolver.WithDNSClientSource(context.Background(), netip.MustParseAddr(src))
++		q := new(D.Msg).SetQuestion(D.Fqdn(name), kind)
++		res, err := resolver.ServeMsg(ctx, q)
++		if err != nil || res.Rcode != rcode {
++			t.Fatalf("src=%s, name=%s: %v, %v", src, name, res, err)
++		}
++		if len(res.Answer) == 0 {
++			return netip.Addr{}
++		}
++		ip, ok := res.Answer[0].(*D.A)
++		if !ok {
++			t.Fatalf("bad answer %v", res)
++		}
++		return netip.AddrFrom4([4]byte(ip.A.To4()))
++	}
++	fake := query("127.77.0.1", "shared.test", D.TypeA, D.RcodeSuccess)
++	if !resolver.IsFakeIP(fake) || !main.FakeIPRange.Contains(fake) {
++		t.Fatalf("client fake IP not recognized: %s", fake)
++	}
++	for _, src := range []string{"127.77.0.2", "192.168.10.5", "::ffff:10.0.0.4"} {
++		if ip := query(src, "shared.test", D.TypeA, D.RcodeSuccess); ip != fake {
++			t.Fatalf("pool not shared: %s", ip)
++		}
++	}
++	for _, src := range []string{"127.0.0.1", "192.168.10.10", "10.0.0.254", "10.1.0.1"} {
++		if ip := query(src, "unrelated.test", D.TypeA, D.RcodeSuccess); ip.IsValid() {
++			t.Fatalf("unexpected fake IP for %s", src)
++		}
++	}
++	if ip := query("192.168.10.11", "unrelated.test", D.TypeA, D.RcodeSuccess); ip == fake || !resolver.IsFakeIP(ip) {
++		t.Fatal("wrong client DNS mapping")
++	}
++	query("127.77.0.1", "example.lan", D.TypeA, D.RcodeNameError)
++	query("127.77.0.3", "example.internal.test", D.TypeA, D.RcodeSuccess)
++	query("127.77.0.3", "outside.test", D.TypeAAAA, D.RcodeNameError)
++	query("127.77.0.222", "shared.test", D.TypeA, D.RcodeRefused)
++	if name, ok := resolver.FindHostByIPForSource(netip.MustParseAddr("10.0.0.4"), fake); !ok || name != "shared.test" {
++		t.Fatal("fake IP not reversible")
++	}
++	// Switching back to a configuration without views retires every relay.
++	plain, err := config.Parse([]byte(`{"dns":{"enable":true,"nameserver":["rcode://success"]}}`))
++	if err != nil {
++		t.Fatal(err)
++	}
++	updateDNS(plain.DNS, false)
++	query("127.77.0.1", "shared.test", D.TypeA, D.RcodeRefused)
++	if ip := query("192.168.10.5", "shared.test", D.TypeA, D.RcodeSuccess); ip.IsValid() {
++		t.Fatal("old client view survived")
++	}
++}
+diff --git a/hub/route/server.go b/hub/route/server.go
+--- a/hub/route/server.go
++++ b/hub/route/server.go
+@@ -570,5 +570,5 @@
+ }
+ 
+ func version(w http.ResponseWriter, r *http.Request) {
+-	render.JSON(w, r, render.M{"meta": C.Meta, "version": C.Version})
+-}
++	render.JSON(w, r, render.M{"meta": C.Meta, "version": C.Version, "uvpnc-client-dns": true})
++}
+diff --git a/hub/route/uvpnc_version_test.go b/hub/route/uvpnc_version_test.go
+new file mode 100644
+--- /dev/null
++++ b/hub/route/uvpnc_version_test.go
+@@ -0,0 +1,18 @@
++package route
++
++import (
++	"encoding/json"
++	"testing"
++
++	"github.com/metacubex/http/httptest"
++)
++
++func TestUVPNCClientDNSCapability(t *testing.T) {
++	r := httptest.NewRequest("GET", "/version", nil)
++	w := httptest.NewRecorder()
++	version(w, r)
++	var result map[string]any
++	if w.Code != 200 || json.NewDecoder(w.Body).Decode(&result) != nil || result["uvpnc-client-dns"] != true || result["version"] == "" {
++		t.Fatal("missing client DNS capability")
++	}
++}
+diff --git a/listener/sing_tun/dns.go b/listener/sing_tun/dns.go
+--- a/listener/sing_tun/dns.go
++++ b/listener/sing_tun/dns.go
+@@ -29,6 +29,7 @@
+ 
+ func (h *ListenerHandler) NewConnection(ctx context.Context, conn net.Conn, metadata M.Metadata) error {
+ 	if h.ShouldHijackDns(metadata.Destination.AddrPort()) {
++		ctx = resolver.WithDNSClientSource(ctx, metadata.Source.Addr)
+ 		log.Debugln("[DNS] hijack tcp:%s", metadata.Destination.String())
+ 		return resolver.RelayDnsConn(ctx, conn, resolver.DefaultDnsReadTimeout)
+ 	}
+@@ -37,6 +38,7 @@
+ 
+ func (h *ListenerHandler) NewPacket(ctx context.Context, key netip.AddrPort, buffer *buf.Buffer, metadata M.Metadata, init func(natConn network.PacketConn) network.PacketWriter) {
+ 	if h.ShouldHijackDns(metadata.Destination.AddrPort()) {
++		ctx = resolver.WithDNSClientSource(ctx, metadata.Source.Addr)
+ 		log.Debugln("[DNS] hijack udp:%s from %s", metadata.Destination.String(), metadata.Source.String())
+ 		writer := init(nil)
+ 		rwOptions := network.ReadWaitOptions{
+@@ -52,6 +54,7 @@
+ 
+ func (h *ListenerHandler) NewPacketConnection(ctx context.Context, conn network.PacketConn, metadata M.Metadata) error {
+ 	if h.ShouldHijackDns(metadata.Destination.AddrPort()) {
++		ctx = resolver.WithDNSClientSource(ctx, metadata.Source.Addr)
+ 		log.Debugln("[DNS] hijack udp:%s from %s", metadata.Destination.String(), metadata.Source.String())
+ 		defer func() { _ = conn.Close() }()
+ 		mutex := sync.Mutex{}
+diff --git a/tunnel/tunnel.go b/tunnel/tunnel.go
+--- a/tunnel/tunnel.go
++++ b/tunnel/tunnel.go
+@@ -296,7 +296,7 @@
+ func preHandleMetadata(metadata *C.Metadata) error {
+ 	// preprocess enhanced-mode metadata
+ 	if needLookupIP(metadata) {
+-		host, exist := resolver.FindHostByIP(metadata.DstIP)
++		host, exist := resolver.FindHostByIPForSource(metadata.SrcIP, metadata.DstIP)
+ 		if exist {
+ 			metadata.Host = host
+ 			metadata.DNSMode = C.DNSMapping
+@@ -345,7 +345,8 @@
+ 			if !resolved && metadata.Host != "" && !metadata.Resolved() {
+ 				ctx, cancel := context.WithTimeout(context.Background(), resolver.DefaultDNSTimeout)
+ 				defer cancel()
+-				ip, err := resolver.ResolveIP(ctx, metadata.Host)
++				dns, _ := resolver.ClientResolvers(metadata.SrcIP)
++				ip, err := resolver.ResolveIPWithResolver(ctx, metadata.Host, dns)
+ 				if err != nil {
+ 					log.Debugln("[DNS] resolve %s error: %s", metadata.Host, err.Error())
+ 				} else {
+diff --git a/tunnel/uvpnc_client_dns_test.go b/tunnel/uvpnc_client_dns_test.go
+new file mode 100644
+--- /dev/null
++++ b/tunnel/uvpnc_client_dns_test.go
+@@ -0,0 +1,43 @@
++package tunnel
++
++import (
++	"net/netip"
++	"testing"
++
++	"github.com/metacubex/mihomo/component/resolver"
++	C "github.com/metacubex/mihomo/constant"
++)
++
++type clientDNSMapping struct{ resolver.Enhancer }
++
++func (clientDNSMapping) MappingEnabled() bool        { return true }
++func (clientDNSMapping) IsFakeIP(ip netip.Addr) bool { return ip == netip.MustParseAddr("198.18.0.5") }
++func (clientDNSMapping) FindHostByIPForSource(src, ip netip.Addr) (string, bool) {
++	if src == netip.MustParseAddr("192.168.4.2") {
++		return "selected.test", true
++	}
++	return "", false
++}
++func TestUVPNCClientDNSPreHandle(t *testing.T) {
++	saved := resolver.DefaultHostMapper
++	resolver.DefaultHostMapper = clientDNSMapping{}
++	t.Cleanup(func() { resolver.DefaultHostMapper = saved })
++	for _, entry := range []struct {
++		src, ip, host string
++		failed        bool
++	}{
++		{"192.168.4.2", "192.0.2.8", "selected.test", false},
++		{"192.168.4.3", "192.0.2.8", "", false},
++		{"192.168.4.2", "198.18.0.5", "selected.test", false},
++		{"192.168.4.3", "198.18.0.5", "", true},
++	} {
++		md := &C.Metadata{SrcIP: netip.MustParseAddr(entry.src), DstIP: netip.MustParseAddr(entry.ip)}
++		err := preHandleMetadata(md)
++		if (err != nil) != entry.failed || md.Host != entry.host {
++			t.Fatalf("%v: %q, %v", entry, md.Host, err)
++		}
++		if entry.host != "" && md.DstIP.IsValid() == (entry.ip == "198.18.0.5") {
++			t.Fatalf("wrong destination after %v", entry)
++		}
++	}
++}

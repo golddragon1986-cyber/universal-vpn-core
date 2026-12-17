@@ -5,7 +5,7 @@ const assert=require('node:assert/strict');
 const path=require('node:path');
 const src=path.join(__dirname,'rust','src'),MB=1024**2;
 const now=Math.floor(Date.now()/1000);
-const sys={panel:'0.77b',architecture:'arm64',core:'v1.19.35',resource_source:'RouterOS',resource_online:true,cores:4};
+const sys={panel:'0.77b-personal1',architecture:'arm64',core:'v1.19.35',resource_source:'RouterOS',resource_online:true,cores:4};
 const state={active:'base',revision:7,version:sys.panel,router_configured:true,uptime:3240,scenarios:[{id:'base',name:'test'}],settings:{mode:'redir-host'},network:{},channel:'DIRECT',channels:['DIRECT'],nodes:[],subs:[]};
 const mem={total:44*MB,max:'max',high:'max',limit:'max',peak:58*MB,sampled_peak:true,anon:30*MB,file:6*MB,shmem:0,events:{oom_kill:0}};
 const lab={memory:mem,status:'ready',mihomo_count:1,pss_bytes:64*MB};

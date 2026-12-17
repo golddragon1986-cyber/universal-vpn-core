@@ -202,6 +202,13 @@ fn domain_ports(cfg: &Value) -> (BTreeSet<String>, BTreeSet<String>) {
     let (mut tcp, mut udp) = (BTreeSet::new(), BTreeSet::new());
     for rule in rows(&cfg["rules"])
         .iter()
+        .chain(
+            cfg["sub-rules"]
+                .as_object()
+                .into_iter()
+                .flat_map(|sets| sets.values())
+                .flat_map(rows),
+        )
         .filter_map(Value::as_str)
         .filter(|s| s.starts_with("AND,") && s.contains("DST-PORT,"))
     {
@@ -256,7 +263,11 @@ pub(crate) fn configure(cfg: &mut Value, view: &mut Value) -> Result<bool, &'sta
     if !capture
         && !rows(&view["network"]["clients"])
             .iter()
-            .any(|c| c["enabled"] == true && c["route"] == "TRANSIT")
+            .any(|c| {
+                c["enabled"] == true
+                    && (c["route"] == "TRANSIT"
+                        || c["route"].as_str().is_some_and(crate::personal::is_route))
+            })
     {
         return Ok(false);
     }
@@ -377,6 +388,35 @@ mod tests {
         assert_eq!(cfg["sniffer"]["enable"], true);
         v["network"]["routes"][0]["export"] = false.into();
         assert!(requires_ingress(&cfg, &v));
+    }
+
+    #[test]
+    fn scoped_scenario_sniffs_branch_ports_without_capturing_the_lan() {
+        let mut v = view("", "");
+        v["preferred"] = "DIRECT".into();
+        v["network"] = json!({"route_owners":[0,0],"route_start":0,
+            "clients":[{"enabled":true,"route":"SCENARIO:6973dddd3ef9cb6a"}]});
+        let mut cfg = json!({
+            "rules":["SUB-RULE,(SRC-IP-CIDR,10.0.0.2/32),device",
+                     "SRC-IP-CIDR,10.0.0.2/32,REJECT","MATCH,DIRECT"],
+            "sub-rules":{"device":[
+                "AND,((DOMAIN,example.org),(NETWORK,tcp),(DST-PORT,10449)),SELECTOR",
+                "AND,((RULE-SET,domains),(NETWORK,udp),(DST-PORT,10450)),SELECTOR",
+                "MATCH,REJECT"
+            ]},
+            "rule-providers":{"domains":{"behavior":"domain"}},
+            "dns":{"enhanced-mode":"redir-host"}
+        });
+        assert!(!configure(&mut cfg, &mut v).unwrap());
+        assert_eq!(cfg["sniffer"]["enable"], true);
+        assert_eq!(cfg["sniffer"]["parse-pure-ip"], true);
+        let sniff = &cfg["sniffer"]["sniff"];
+        assert_eq!(sniff["TLS"]["ports"], json!(["443","8443","10449"]));
+        assert_eq!(sniff["QUIC"]["ports"], json!(["443","8443","10450"]));
+        v["network"]["clients"][0]["enabled"] = false.into();
+        cfg.as_object_mut().unwrap().remove("sniffer");
+        assert!(!configure(&mut cfg, &mut v).unwrap());
+        assert!(cfg["sniffer"].is_null());
     }
 
     #[test]

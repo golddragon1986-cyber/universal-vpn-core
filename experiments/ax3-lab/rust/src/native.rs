@@ -23,7 +23,7 @@ mod draft;
 mod immediate;
 pub(crate) use immediate::immediate_request;
 
-pub(crate) const PANEL_VERSION: &str = "0.77b";
+pub(crate) const PANEL_VERSION: &str = "0.77b-personal1";
 const ROOT: &str = "/etc/mihomo/native";
 const API: &str = "http://127.0.0.1:9090";
 pub(crate) const ACTIVE: &str = "/etc/mihomo/native/active.json";
@@ -313,7 +313,9 @@ pub(crate) fn apply_policy_edits(edits: &Value, id: &str, model: &mut Value) -> 
     Ok(())
 }
 
-fn build_view(id: &str, old: &Value, preview_only: bool) -> Checked<Candidate> {
+// Assemble just one scenario. The caller adds client dispatch, shared rules and
+// RouterOS exports exactly once. A personal scenario never compiles its siblings.
+fn assemble(id: &str, old: &Value, preview_only: bool, primary: bool) -> Checked<Candidate> {
     let mut catalog = read(CATALOG)?;
     let modules = old
         .get("modules")
@@ -321,7 +323,7 @@ fn build_view(id: &str, old: &Value, preview_only: bool) -> Checked<Candidate> {
         .cloned()
         .unwrap_or_else(blank);
     catalog["active"] = id.into();
-    let vpn = modules.get("vpn").cloned().unwrap_or_else(blank);
+    let mut vpn = modules.get("vpn").cloned().unwrap_or_else(blank);
     crate::vpn::catalog(&vpn, &mut catalog)?;
     // A migrated catalogue may predate the neutral profile from the setup wizard.
     // Use the same clean template, without modifying snapshots on the volume.
@@ -337,6 +339,9 @@ fn build_view(id: &str, old: &Value, preview_only: bool) -> Checked<Candidate> {
     } else {
         transport_source(&mut catalog, id, source, &modules["main_channel"])?
     };
+    if primary {
+        crate::personal::attach(&modules["network"], &catalog, &mut vpn)?;
+    }
     let source = source.as_str();
     let dynamic = crate::vpn::prepare(&vpn, &mut catalog, source)?;
     let row = scenario(&catalog, source)?;
@@ -500,6 +505,28 @@ fn build_view(id: &str, old: &Value, preview_only: bool) -> Checked<Candidate> {
         &catalog["source_rules"],
         imported,
     );
+    catalog["policy"] = if native_pool {
+        Value::Null
+    } else {
+        display_policy(&state["model"]["policy"])
+    };
+    Ok(Candidate { config, view: catalog, state })
+}
+
+pub(crate) fn personal_config(id: &str, old: &Value) -> Checked<(Value,Value)> {
+    let mut input = json!({"modules":old["modules"],"edits":old["edits"],"overrides":old["overrides"]});
+    if let Some(modules) = input["modules"].as_object_mut() {
+        modules.remove("main_channel");
+        modules.remove("network");
+    }
+    let child = assemble(id, &input, false, false)?;
+    Ok((child.config, child.view))
+}
+
+fn build_view(id: &str, old: &Value, preview_only: bool) -> Checked<Candidate> {
+    let Candidate {mut config, state, view:mut catalog} = assemble(id, old, preview_only, true)?;
+    let modules = &state["modules"];
+    crate::personal::compile(old, &mut config, &mut catalog)?;
     crate::geo::route(&mut config, &mut catalog)?;
     crate::network::apply(
         &modules.get("network").cloned().unwrap_or_else(blank),
@@ -525,11 +552,6 @@ fn build_view(id: &str, old: &Value, preview_only: bool) -> Checked<Candidate> {
         .remove("default");
     catalog["active"] = id.into();
     catalog["rules"] = rules.into();
-    catalog["policy"] = if native_pool {
-        Value::Null
-    } else {
-        display_policy(&state["model"]["policy"])
-    };
     catalog["dns"] = public_dns(&config["dns"]);
 
     Ok(Candidate {
@@ -710,6 +732,7 @@ fn verify(state: &Value) -> Checked<()> {
     route()
 }
 fn reload(c: &Candidate) -> Checked<()> {
+    crate::personal::check_core(&c.config)?;
     apply::reload(&c.config).map_err(|_| "Ядро отклонило изменения")?;
     verify(&c.state)?;
     crate::network::activate(
@@ -744,6 +767,7 @@ fn commit(mut next: Candidate, old: &Value) -> Checked<()> {
     let previous = build(prev, old)?;
     crate::vpn::channels::seed(&next.state)?;
     let staging = crate::vpn::stage(&next.state)?;
+    let _dns = crate::personal::DNS_CHANGE.write().map_err(|_| "Не удалось переключить DNS клиентов")?;
     if let Err(e) = reload(&next)
         .and_then(|_| crate::router::commit(old, &mut next.state, &next.config, publish))
     {
@@ -789,6 +813,34 @@ fn activate(source: Option<&str>, id: &str, route: &str) -> Checked<Value> {
 
 pub(crate) fn transition(source: &str, id: &str, route: &str) -> Checked<Value> {
     activate(Some(source), id, route)
+}
+
+// A scheduled change targets the assignments from one committed revision only.
+// The global id, global channel and settings are never changed by this path.
+pub(crate) fn personal_transition(view: &Value, owner: &str, target: &str, route: &str) -> Checked<()> {
+    let unchanged = |state: &Value| {
+        if state["generation"] != view["generation"] || state["view"]["revision"] != view["revision"]
+            || state["id"] != view["active"] || !state["view"]["personal"][owner].is_object()
+        {
+            return Err("Назначения сценария изменились во время выполнения задачи");
+        }
+        ensure_clean(state)
+    };
+    let mut input = read(ACTIVE)?;
+    unchanged(&input)?;
+    scenario(view, target)?;
+    crate::personal::retarget(&mut input["modules"], owner, target, route)?;
+    let mut modules = input["modules"].take();
+    crate::personal::prepare(&mut modules, &input["overrides"], view)?;
+    input["modules"] = modules;
+    let _guard = CHANGE.try_lock().map_err(|_| "Идёт смена профиля")?;
+    let old = read(ACTIVE)?;
+    unchanged(&old)?;
+    let candidate = build(old["id"].as_str().ok_or("Нет активного сценария")?, &input)?;
+    if candidate.state["channel"] != old["channel"] {
+        return Err("Задача группы не может менять основной маршрут");
+    }
+    commit(candidate, &old)
 }
 
 pub(crate) fn switch(id: &str) -> Checked<Value> {
@@ -1275,6 +1327,11 @@ fn operation(edit: bool, req: Value, log: &mut Option<crate::system::Ticket>) ->
     if !matches!(module, "system" | "channel" | "scenario") {
         db[module] = part;
     }
+    if module == "network" && (matches!(action, "client_change" | "client_lease") || args["kind"] == "clients") {
+        let before = db["geo"].clone();
+        crate::personal::prepare(&mut db, &settings, &view)?;
+        draft::record_sources(&mut auto_geo, &before, &db["geo"]);
+    }
     let _guard = CHANGE.lock().map_err(|_| "Занят контроллер")?;
     let mut old = read(ACTIVE)?;
     current_revision(&old, &req)?;
@@ -1615,12 +1672,14 @@ pub fn serve() -> Checked<()> {
         }
     }
     migrate_live_view(&mut state)?;
+    let config=read(RUN)?;
+    crate::personal::check_core(&config)?;
     crate::network::activate(
         &state["modules"]
             .get("network")
             .cloned()
             .unwrap_or_else(blank),
-        &read(RUN)?,
+        &config,
         &state["view"]["settings"],
     )?;
     *VIEW.write().map_err(|_| "Ошибка панели")? = presented(&state);

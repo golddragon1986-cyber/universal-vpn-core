@@ -176,6 +176,16 @@ impl Plan {
             modules["main_channel"] = json!(self.destination);
         }
         if let Some(network) = modules.get_mut("network") {
+            for item in list(&network["clients"]) {
+                if let Ok((id, channel)) = crate::personal::parse(s(&item["route"])) {
+                    let profile = list(&view["scenarios"]).iter().find(|r| r["id"] == id
+                        && r["builtin"] != true && s(&r["kind"]).is_empty()).map(|r| s(&r["profile"]));
+                    if channel.is_some_and(|c| self.removed.contains_key(c))
+                        || profile.is_some_and(|p| self.removed.contains_key(&format!("CHANNEL-{p}"))) {
+                        self.blocked.insert(format!("Персональный сценарий клиента {}",s(&item["address"])));
+                    }
+                }
+            }
             for (key, field, title) in [
                 ("clients", "route", "Клиент"),
                 ("routes", "target", "Маршрут"),

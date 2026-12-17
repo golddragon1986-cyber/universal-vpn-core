@@ -32,7 +32,7 @@ fn pinned(rows: &Ranges, cfg: &Value) -> Checked<Vec<Value>> {
     let names = rows
         .iter()
         .map(|r| r.2.as_str())
-        .filter(|r| *r != "REJECT")
+        .filter(|r| *r != "REJECT" && !crate::personal::is_route(r))
         .collect::<BTreeSet<_>>();
     let mut listeners = Vec::new();
     for (i, route) in names.into_iter().enumerate() {
@@ -162,6 +162,7 @@ impl Policy {
 
 struct Plan {
     rows: Ranges,
+    relays: BTreeMap<String, Ipv4Addr>,
     allow_aaaa: bool,
     ports: BTreeMap<String, (u16, usize)>,
     exact: BTreeMap<String, Policy>,
@@ -191,6 +192,20 @@ fn upstream(raw: &str, serial: &[(u16, Vec<Endpoint>)]) -> Vec<Endpoint> {
 
 impl Plan {
     fn new(rows: Ranges, net: &Network, cfg: &Value) -> Checked<Self> {
+        let mut relays = BTreeMap::new();
+        for (_, _, route) in &rows {
+            if !crate::personal::is_route(route) || relays.contains_key(route) {
+                continue;
+            }
+            let key = crate::personal::branch(route);
+            let relay = cfg[crate::personal::DNS].as_array().into_iter().flatten()
+                .find(|r| r["name"] == key)
+                .and_then(|r| r["relay"].as_str())
+                .and_then(|ip| ip.parse::<Ipv4Addr>().ok())
+                .filter(|ip| matches!(ip.octets(), [127, 77, 0, 1..=254]))
+                .ok_or("Нет персональной политики DNS клиента")?;
+            relays.insert(route.clone(), relay);
+        }
         let mut ports = BTreeMap::new();
         for row in pinned(&rows, cfg)? {
             if !cfg["listeners"]
@@ -291,6 +306,7 @@ impl Plan {
         }
         Ok(Self {
             rows,
+            relays,
             allow_aaaa: cfg["ipv6"] == true && cfg["dns"]["ipv6"] == true,
             ports,
             matched,
@@ -400,6 +416,12 @@ impl Plan {
         if route == "REJECT" {
             return Some(probe::empty_reply(&packet[..end], 5));
         }
+        // The per-scenario resolver owns both AAAA filtering and local overrides.
+        // Never send a failed request through the main scenario's resolver.
+        if let Some(ip) = self.relays.get(route) {
+            return self.relay(*ip, packet, end)
+                .or_else(|| Some(probe::empty_reply(&packet[..end], 2)));
+        }
         // The per-client listener bypasses Mihomo's DNS server. Mirror both
         // IPv6 switches before using a cached answer, local authority or SOCKS.
         if !self.allow_aaaa && packet[end - 4..end - 2] == 28u16.to_be_bytes() {
@@ -433,6 +455,25 @@ impl Plan {
             Selection::NameError => Some(probe::empty_reply(&packet[..end], 3)),
             Selection::Unavailable => Some(probe::empty_reply(&packet[..end], 2)),
         })
+    }
+
+    fn relay(&self, ip: Ipv4Addr, packet: &[u8], end: usize) -> Option<Vec<u8>> {
+        let _snapshot = crate::personal::DNS_CHANGE.try_read().ok()?;
+        if !self.live.load(Acquire) {
+            return None;
+        }
+        let socket = UdpSocket::bind((ip, 0)).ok()?;
+        socket.connect((Ipv4Addr::LOCALHOST, 53)).ok()?;
+        socket.set_read_timeout(Some(Duration::from_secs(4))).ok()?;
+        socket.send(packet).ok()?;
+        let mut buf = vec![0; MAX_PACKET];
+        let n = socket.recv(&mut buf).ok()?;
+        if !self.live.load(Acquire) || n < end || buf[2] & 0x80 == 0
+            || buf[..2] != packet[..2] || !buf[12..end].eq_ignore_ascii_case(&packet[12..end]) {
+            return None;
+        }
+        buf.truncate(n);
+        Some(buf)
     }
 
     fn resolve(
@@ -784,6 +825,26 @@ mod tests {
             "nameserver-policy":{"+.office.org":[format!("udp://{}:53", crate::veth::current().gateway)],"+.site.org":["9.9.9.9#DIRECT"]}},
             "hosts":{"db.site.org":"10.0.0.5"},"proxy-groups":[{"name":"CHANNEL-vpn"}]})
     }
+    #[test]
+    fn personal_dns_uses_its_own_loopback_not_the_shared_or_pinned_resolver() {
+        let route = "SCENARIO:1111111111111111:DIRECT";
+        let mut cfg = config();
+        let net = super::super::read(&json!({"clients":[
+            row("a","10.0.0.0/24",route),row("b","10.0.0.99","RULES"),
+            row("c","10.0.0.120","CHANNEL-vpn")]})).unwrap();
+        compile(&net,&mut cfg).unwrap();
+        assert!(Plan::new(ranges(&net).unwrap(), &net, &cfg).is_err());
+        cfg[crate::personal::DNS]=json!([{"name":crate::personal::branch(route),"relay":"127.77.0.7"}]);
+        let p=Plan::new(ranges(&net).unwrap(),&net,&cfg).unwrap();
+        assert_eq!(p.relays[route],Ipv4Addr::new(127,77,0,7));
+        assert!(!p.ports.contains_key(route));
+        assert_eq!(p.route("10.0.0.35:1234".parse().unwrap()),Some(route));
+        assert_eq!(p.route("10.0.0.99:1234".parse().unwrap()),None);
+        assert_eq!(p.route("10.0.0.120:1234".parse().unwrap()),Some("CHANNEL-vpn"));
+        cfg[crate::personal::DNS][0]["relay"]="192.168.1.1".into();
+        assert!(Plan::new(ranges(&net).unwrap(),&net,&cfg).is_err());
+    }
+
     #[test]
     fn pinned_client_expands_scenario_serial_dns_inside_the_selected_channel() {
         let groups = json!([{"id":"a","name":"ordered","mode":"serial","route":"DIRECT",

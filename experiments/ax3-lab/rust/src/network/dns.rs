@@ -194,7 +194,7 @@ fn public(s: &str) -> bool {
         })
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) enum Endpoint {
     Udp(SocketAddrV4),
     Tcp(SocketAddrV4),

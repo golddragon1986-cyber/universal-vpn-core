@@ -344,6 +344,10 @@ function item(n){
   },'v-toggle'+(enabled?' positive':''),disabled);
   if(n.profile)state.title=enabled?(primary?'Отключить сценарий и перейти на DIRECT':active?'Отключить сценарий':'Отключить отдельный канал'):
     'Сделать доступным для выбора маршрута, сети и клиента без смены сценария';
+  if(n.assigned){
+    state.disabled=true;
+    state.title='Профиль используется персональным сценарием. Сначала измените назначения клиентов';
+  }
   const r=row('v-row v-entry'+(selected?' v-picked':''),expand,flagIcon(n),identity,meter,probeButton(n),state);
   marked.onchange=()=>{
     marked.checked?marks.add(n.name):marks.delete(n.name);r.classList.toggle('v-picked',marked.checked);

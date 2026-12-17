@@ -236,9 +236,14 @@ function taskEditor(key='',source=null,clone=false,owner=null){
     const pool=owner?.meta||meta;
     let task=copy(source||newTask()),jsonMode=false;
     const profile=key==='profile',health=key==='vpn-health';
-    if(clone){task.name+=' · копия';task.enabled=false;delete task.owner_scenario}
+    if(clone){task.name+=' · копия';task.enabled=false;delete task.owner_scenario;delete task.owner_scope}
+    const personal=()=>!!task.owner_scenario&&(task.owner_scope==='personal'||!!view.personal?.[task.owner_scenario]);
     const {area,tabs,dlg,err}=dialog(profile?'Отбор серверов · '+(owner?.name||pool.group||'Профиль'):key?'Редактировать задачу':'Создать задачу',async edit=>{
         if(jsonMode)task=readJSON();
+        if(!profile&&!health&&personal()){
+            if(task.steps.some(s=>s.template==='subscription_state'))throw Error('Для группы клиентов нельзя менять состояние подписки.');
+            task.owner_scope='personal'
+        }
         await edit('save_task',{key,task,scenario:owner?.id})
     });
     const raw=el('textarea');raw.spellcheck=false;raw.setAttribute('aria-label','JSON задачи');
@@ -367,11 +372,28 @@ function taskEditor(key='',source=null,clone=false,owner=null){
     function draw(expand){
         const top=dlg.scrollTop,previous=new Map([...area.querySelectorAll('details')].map(e=>[e.dataset.fold,e.open]));
         tabState();
+        const groupHint=hint('Задача выполняется один раз для всех клиентов этого сценария. Общий сценарий не меняется.');
+        const showGroup=()=>{groupHint.hidden=profile||health||!personal()};
+        const owners=[['','В любом'],...scenarioList().map(([id,name])=>
+            view.personal?.[id]?['personal:'+id,'Группа клиентов · '+name]:[id,name])];
+        if(personal()&&!view.personal?.[task.owner_scenario]){
+            const name=scenarioList().find(([id])=>id===task.owner_scenario)?.[1]||'Сценарий недоступен';
+            owners.push(['personal:'+task.owner_scenario,'Нет назначенных клиентов · '+name])
+        }
+        const ownerValue=personal()?'personal:'+task.owner_scenario:task.owner_scenario||'';
+        const pickOwner=value=>{
+            task.owner_scenario=value.replace(/^personal:/,'');
+            if(value.startsWith('personal:'))task.owner_scope='personal';
+            else delete task.owner_scope;
+            showGroup()
+        };
+        showGroup();
         area.replaceChildren(grid(
             field('Название',editText(task.name,v=>task.name=v,{maxLength:128})),
             field('Интервал, с',number(task.interval,v=>task.interval=v,1,profile?86400:31536000)),
-            !profile&&!health&&field('Выполнять в сценарии',options([['','В любом'],...scenarioList()],task.owner_scenario||'',v=>task.owner_scenario=v)),
+            !profile&&!health&&field('Выполнять в сценарии',options(owners,ownerValue,pickOwner)),
             toggle('Включить расписание',task.enabled,v=>task.enabled=v)),
+            groupHint,
             hint(health?'Проверяются включённые соединения и прямой маршрут.':'Шаги начинаются с первого. Действует первое совпавшее условие. Если совпадений нет, используется переход «Иначе».'));
         task.steps.forEach((step,i)=>{
             const spec=templates[step.template],content=stack();
@@ -653,7 +675,9 @@ function traceView(id,report){
 function taskRow(id,task,owner=null){
     const profile=id==='profile',health=id==='vpn-health',report=live.latest?.[id],pool=(owner?poolReport(owner):view.pool)||{};
     const running=profile?['checking','queued'].includes(pool.state):live.running===id||list(live.queued).includes(id);
-    const inactive=owner?owner.id!==view.active&&!owner.independent:!!task.owner_scenario&&task.owner_scenario!==view.active;
+    const group=!owner&&task.owner_scenario&&view.personal?.[task.owner_scenario];
+    const inactive=owner?owner.id!==view.active&&!owner.independent:
+        !group&&(task.owner_scope==='personal'||!!task.owner_scenario&&task.owner_scenario!==view.active);
     const status=running?'Выполняется':inactive?(profile?'Профиль неактивен':'Другой сценарий'):task.enabled?'Включено':'Выключено';
     const when=profile?pool.checked_at:report?.checked_at,next=profile?pool.next_at:live.due?.[id];
     const src=profile?(task.name==='Отбор серверов профиля'?'Отбор серверов':task.name)+' · '+(owner?.name||meta.group||'Текущий профиль'):task.name;
@@ -669,7 +693,11 @@ function taskRow(id,task,owner=null){
         !health&&(!profile||owner?.modified)&&btn(profile?'Сбросить':'Удалить',()=>confirmDelete(profile?'Восстановить настройки отбора провайдера?':'Удалить задачу «'+task.name+'»?', 'delete_task',id,owner?.id),'negative'));
     const times=[status,owner?.independent?'Дополнительный канал':'',profile&&pool.state==='error'?'Ошибка проверки':'',inactive&&profile?(task.enabled?'Ожидает активации':'Выключено'):'','каждые '+task.interval+' с',when?'Последнее выполнение '+timestamp(when):'',task.enabled&&next?'Следующее '+timestamp(next):''].filter(Boolean).join(' · ');
     const details=profile?[owner?.issue&&el('div','warn',owner.issue),!inactive&&hint('В пуле · '+(list(pool.selected).join(', ')||'—'))]:traceView(id,report);
-    return box(bar(stack(el('h3','',src),hint(times)),control),...details)
+    const scene=list(view.scenarios).find(s=>s.id===task.owner_scenario);
+    const scope=(group||task.owner_scope==='personal')&&element('div','au-sub au-personal',
+        el('span','',group?'Один запуск на группу':'Нет назначенных клиентов'),' · ',el('span','',group?.name||scene?.name||'Сценарий недоступен'));
+    if(scope&&scene&&!scene.builtin)scope.lastChild.translate=false;
+    return box(bar(stack(el('h3','',src),hint(times),scope||false),control),...details)
 }
 
 function failover(){
@@ -747,7 +775,7 @@ window.renderAutomation=(state,page)=>{
     setState(state);
     const id=page==='balancers'?'balancers-extra':page,host=$(id);
     if(!host)return;
-    const key=page==='templates'?templates:[view.active,view.revision,view.draft!=null,view.pending,groups,tasks,data.profiles,view.profiles_meta,view.pool,page==='scheduler'&&live];
+    const key=page==='templates'?templates:[view.active,view.revision,view.draft!=null,view.pending,groups,tasks,data.profiles,view.profiles_meta,view.pool,page==='scheduler'&&live,page==='scheduler'&&view.personal];
     if(!stamp(id,key))return;
     const open=new Set([...host.querySelectorAll('details[open]')].map(e=>e.dataset.fold));
     host.classList.add('stack');

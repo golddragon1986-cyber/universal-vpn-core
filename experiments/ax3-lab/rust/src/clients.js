@@ -305,8 +305,8 @@ function make(root,embedded){
     address.append(ip);name.append(client);
     const route=menu(context.choices,r.route,'Маршрут клиента '+r.address);
     route.disabled=removed||readonly||saving;
-    route.onchange=()=>changes(()=>stage(item,{...r,route:route.value}));
     policy.append(route);
+    context.personal.attach(policy,route,r.address,value=>changes(()=>stage(item,{...r,route:value})));
     const status=removed?'Будет удалён':added?'Ожидает добавления':changed?'Будет изменён':!r.enabled?'Отключён':
      info?.active===false?'Перехват выключен':info?.protected?'Доступ к панели':'';
     if(status)route.title+='\n'+localize(status);
@@ -348,7 +348,7 @@ function make(root,embedded){
    const n=filtered.length,total=Math.max(1,Math.ceil(n/25));
    index=Math.min(total,index);
    const first=(index-1)*25,items=filtered.slice(first,first+25);
-   const key=JSON.stringify([items,index,total,saving,liveDHCP,context.choices]);
+   const key=JSON.stringify([items,index,total,saving,liveDHCP,context.choices,view.revision,view.active]);
    if(key!==stamp){
      stamp=key;tbody.replaceChildren();
      for(const item of items)drawRow({...item,persisted:true});
@@ -377,7 +377,7 @@ function make(root,embedded){
      }
    }
    if(!leasesHost.hidden)window.renderClientLeases(leasesHost,{
-     leases,clients:list(net.clients),pending,choices:context.choices,live:liveDHCP,
+     leases,clients:list(net.clients),pending,choices:context.choices,personal:context.personal,version:lastGeneration,live:liveDHCP,
      loading,error:leaseError,busy:saving,refresh:load,resolve:resolver(rows),
      submit:(lease,action,route)=>save('client_lease',{id:lease.id,action,route})
    });

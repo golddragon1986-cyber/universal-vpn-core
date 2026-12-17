@@ -261,7 +261,7 @@ pub(in crate::network) fn generate(net: &Network, args: &Value, view: &Value) ->
     for (enabled, name, table) in [(core, FORCED, CHAIN), (bypass, BYPASS, WAN)] {
         if enabled {
             let _=writeln!(out,"{mangle} src-address-list=\"{name}\" action=mark-routing new-routing-mark=\"{table}\" passthrough=no comment=$tag");
-            let _=writeln!(out,"    /ip firewall mangle add chain=prerouting in-interface-list=LAN src-address-list=\"{name}\" action=jump jump-target=\"{CHAIN}\" comment=$tag");
+            let _=writeln!(out,"    /ip firewall mangle add chain=prerouting in-interface-list=LAN src-address-list=\"{name}\" connection-nat-state=\"!dstnat\" action=jump jump-target=\"{CHAIN}\" comment=$tag");
         }
     }
     let _ = writeln!(
@@ -376,6 +376,25 @@ mod tests {
             .unwrap()
             .contains("action=dst-nat"));
     }
+    #[test]
+    fn scenario_range_export_respects_host_exceptions_and_port_forwarding() {
+        let rows = json!([
+            row("a","10.0.0.1-10.0.0.12","SCENARIO:6973dddd3ef9cb6a:CHANNEL-private"),
+            row("x","10.0.0.1","RULES"),
+            row("z","10.0.0.12","BYPASS")
+        ]);
+        let result = export(rows, json!({"keys":["a","z"],"dns":true})).unwrap();
+        assert_eq!(result["addresses"], 11);
+        let script = result["install"].as_str().unwrap();
+        assert!(!script.contains("CHANNEL-private"));
+        assert_eq!(script.matches("connection-nat-state=\"!dstnat\" action=jump").count(), 2);
+        for row in result["networks"].as_array().unwrap() {
+            let p = Prefix::parse(row["source"].as_str().unwrap()).unwrap();
+            assert!(!p.matches(ipv4("10.0.0.1").unwrap()));
+            assert_eq!(row["bypass"], p.matches(ipv4("10.0.0.12").unwrap()));
+        }
+    }
+
     #[test]
     fn bypass_never_creates_gateway_or_dns() {
         let rows = json!([row("b", "192.168.3.2-192.168.3.7", "BYPASS")]);

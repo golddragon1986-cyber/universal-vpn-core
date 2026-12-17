@@ -997,6 +997,7 @@ pub(crate) fn render(db: &Value, view: &mut Value) -> Checked<()> {
         nodes.push(json!({"name":key,"channel":format!("CHANNEL-{key}"),"label":title,"subscription_id":sid,
         "subscription":s(&db["subscriptions"][sid]["name"]),"country":provider::country(title,p,&countries),
         "scenario_id":scenario.and_then(|r|r["id"].as_str()),"is_balanced":tags.len()>1,"probe_supported":true,"independent":independent,"active_profile":active_profile,"protocol":protocol,"transport":transport,"security":security,
+        "assigned":n["assigned"]==true,"personal_only":n["personal_only"]==true && !active_profile,
         "enabled":enabled,"client":sidecar::engine(n),"profile":profile(n),"dynamic":n["dynamic"].is_object(),"modified":n["connection_provider"].is_object()||n["member_edits"].as_object().is_some_and(|o|!o.is_empty()),
         "conflict":n["conflict"]==true||!list(&n["connection_conflicts"]).is_empty(),"stale":n["stale"]==true}));
     }

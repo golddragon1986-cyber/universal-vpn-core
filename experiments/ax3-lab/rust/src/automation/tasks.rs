@@ -158,6 +158,14 @@ fn validate_condition(c: &Value, outputs: &Value) -> Checked<()> {
 }
 pub(super) fn validate(task: &Value, profile: bool) -> Checked<()> {
     name(&task["name"])?;
+    if let Some(scope) = task.get("owner_scope") {
+        let owner = text(&task["owner_scenario"]);
+        if scope != "personal" || profile || owner.len() != 16
+            || !owner.bytes().all(|c| c.is_ascii_hexdigit()) || owner == crate::bootstrap::BASE
+        {
+            return Err("Выберите персональный сценарий для задачи");
+        }
+    }
     if !task["enabled"].is_boolean()
         || !task["interval"]
             .as_u64()
@@ -455,7 +463,21 @@ pub(super) fn edit(data: &mut Value, action: &str, args: &Value, view: &Value) -
         "clone_profile" => clone_profile(data, args, view)?,
         "save_task" => {
             let mut raw = args["task"].clone();
+            let owner = text(&raw["owner_scenario"]);
+            if raw.get("owner_scope").is_none() && !owner.is_empty()
+                && view["personal"][owner].is_object()
+            {
+                raw["owner_scope"] = "personal".into();
+            }
             validate(&raw, id == PROFILE)?;
+            if raw["owner_scope"] == "personal" {
+                if id == HEALTH || !iter(&view["scenarios"]).any(|r| r["id"] == raw["owner_scenario"]) {
+                    return Err("Персональный сценарий задачи недоступен");
+                }
+                if iter(&raw["steps"]).any(|step| step["template"] == "subscription_state") {
+                    return Err("Задача группы не может включать или отключать подписку для всех клиентов");
+                }
+            }
             if id == PROFILE {
                 let owner = name(args.get("scenario").unwrap_or(&view["active"]))?;
                 // Older callers did not supply catalog metadata for an active
@@ -526,6 +548,28 @@ pub(super) fn edit(data: &mut Value, action: &str, args: &Value, view: &Value) -
 #[cfg(test)]
 mod profile_editor {
     use super::*;
+
+    #[test]
+    fn saving_an_assigned_task_persists_group_scope_and_rejects_global_steps() {
+        let owner = "6973dddd3ef9cb6a";
+        let view = json!({"active":owner,"scenarios":[{"id":owner}],
+            "personal":{(owner):{"channels":["DIRECT"]}}});
+        let mut task = json!({"name":"Assigned","enabled":true,"interval":60,"owner_scenario":owner,
+            "steps":[{"id":"read","template":"active_scenario","inputs":{},"conditions":[],"next":""}]});
+        let mut data = json!({"tasks":{"owned":task}});
+        let save = |d: &mut Value, t: &Value| edit(d,"save_task",&json!({"key":"owned","task":t}),&view);
+        save(&mut data, &task).unwrap();
+        assert_eq!(data["tasks"]["owned"]["owner_scope"], "personal");
+        task["owner_scope"] = "personal".into();
+        for invalid in ["", "other", "0000000000000000", "0123456789abcdef"] {
+            task["owner_scenario"] = invalid.into();
+            assert!(save(&mut data, &task).is_err());
+        }
+        task["owner_scenario"] = owner.into();
+        task["steps"][0]["template"] = "subscription_state".into();
+        task["steps"][0]["inputs"] = json!({"subscription":"s","enabled":true});
+        assert!(save(&mut data, &task).is_err());
+    }
     fn state() -> Value {
         let policy = json!({"mode":"burst","sampling":3,"parallel":4,"interval":60,
             "timeout_ms":4000,"group":"same","tags":["A","B"],"fallback":"A",

@@ -227,6 +227,7 @@ pub(super) fn compile(data: &Value, cfg: &mut Value, view: &mut Value) -> Checke
                 }
                 let matched = src.strip_prefix("node:") == Some(name)
                     || (src == "enabled" || sub == Some(subscription(node)))
+                        && node["personal_only"] != true
                         && node["enabled"] == true;
                 if matched {
                     unique(&mut effective, name.to_string());

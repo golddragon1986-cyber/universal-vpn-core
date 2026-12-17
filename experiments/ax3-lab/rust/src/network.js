@@ -78,9 +78,120 @@ const targetLabel=(id,label)=>({TRANSIT:'Через роутер',DIRECT:'Нап
 function clientChoices(s){
   const bypass=s.router_configured?'В обход ядра через RouterOS':'Напрямую через ядро · обход по RSC';
   const options=list(s.network?.targets).map(t=>[t.value,targetLabel(t.value,t.label)]);
-  return [['RULES','По правилам сценария'],['BYPASS',bypass],...options]
+  return [['RULES','Общий сценарий'],['BYPASS',bypass],...options]
 }
-window.clientPolicyLabel=(s,key)=>clientChoices(s).find(([k])=>k===key)?.[1]||key;
+// A personal scenario is a client policy, never a proxy target. Keep the
+// picker local to client forms and serialize only after both choices are valid.
+const personalKey=value=>/^SCENARIO:([0-9a-f]{16})(?::(.+))?$/.exec(value);
+function personalRoutes(s,check){
+  const nodes=new Map(list(s.nodes).map(n=>[n.name,n]));
+  const scenarios=new Map(list(s.scenarios).filter(row=>
+    /^[0-9a-f]{16}$/.test(row.id)&&row.id!=='0000000000000000'&&!nodes.get(row.profile)?.stale
+  ).map(row=>[row.id,row]));
+  const channels=new Map();
+  for(const {value,label} of list(s.network?.targets)){
+    if(!value||['RULES','BYPASS','REJECT','SELECTOR','PASS'].includes(value))continue;
+    if(value.startsWith('CHANNEL-')){
+      const n=nodes.get(value.slice(8));
+      if(!n?.enabled||n.stale)continue
+    }
+    channels.set(value,targetLabel(value,label))
+  }
+  const title=row=>row?[!row.builtin&&row.subscription,row.name].filter(Boolean).join(' · '):'Сценарий недоступен';
+  const usesProfile=row=>row?.profile&&!row.builtin&&!row.kind;
+  const inherited=row=>usesProfile(row)?'Канал профиля':'Основной маршрут';
+  function summary(value){
+    const match=personalKey(value);
+    if(!match)return null;
+    const [,id,channel]=match,row=scenarios.get(id);
+    return [title(row),channel?channels.get(channel)||'Канал недоступен':inherited(row)]
+  }
+  const label=value=>summary(value)?.join(' · ');
+  function fields(match){
+    const [,id='',channel='SELECTOR']=match||[];
+    const scenario=select([['','Выберите сценарий'],...[...scenarios].map(([key,row])=>[key,title(row)])]);
+    const transport=select([['SELECTOR',''],...channels]);
+    scenario.className='cp-scenario';transport.className='cp-channel';
+    scenario.options[0].disabled=true;
+    for(const opt of scenario.options)if(opt.value&&!scenarios.get(opt.value).builtin)opt.translate=false;
+    for(const opt of transport.options)if(opt.value.startsWith('CHANNEL-'))opt.translate=false;
+    function restore(input,value,message){
+      if(![...input.options].some(o=>o.value===value)){
+        const missing=new Option(message,value);missing.disabled=true;input.add(missing)
+      }
+      input.value=value
+    }
+    restore(scenario,id,'Сценарий недоступен');
+    restore(transport,channel,'Канал недоступен');
+    const capture=note('При сохранении закрепится текущий основной маршрут. Его последующая смена не затронет этих клиентов.');
+    capture.classList.add('full');
+    const update=()=>{
+      const row=scenarios.get(scenario.value);
+      transport.options[0].textContent=inherited(row);
+      transport.disabled=!row;
+      capture.hidden=!row||usesProfile(row)||transport.value!=='SELECTOR';
+      scenario.title=scenario.selectedOptions[0]?.textContent||'';
+      transport.title=transport.selectedOptions[0]?.textContent||''
+    };
+    scenario.onchange=transport.onchange=update;update();
+    const root=grid(field('Сценарий клиента',scenario),field('Канал сценария',transport));
+    root.classList.add('cp-personal-fields');
+    const hint=note('Для этого адреса или сети действуют только правила и DNS выбранного сценария. Общие правила панели пропускаются.');
+    hint.classList.add('full');root.append(hint,capture);
+    function read(){
+      if(!scenarios.has(scenario.value))throw Error('Выберите сценарий');
+      if(transport.value!=='SELECTOR'&&!channels.has(transport.value))throw Error('Выберите доступный канал');
+      return 'SCENARIO:'+scenario.value+(transport.value==='SELECTOR'?'':':'+transport.value)
+    }
+    return {root,read}
+  }
+  function editor(route,form){
+    const current=personalKey(route.value);
+    if(!scenarios.size&&!current)return ()=>route.value;
+    if(current)route.selectedOptions[0].remove();
+    route.add(new Option('Персональный сценарий','SCENARIO'),1);
+    if(current)route.value='SCENARIO';
+    const widget=fields(current);
+    form.append(widget.root);
+    const update=()=>{widget.root.hidden=route.value!=='SCENARIO'};
+    route.addEventListener('change',update);update();
+    return ()=>route.value==='SCENARIO'?widget.read():route.value
+  }
+  function attach(cell,route,address,save){
+    const value=route.value,current=personalKey(value);
+    const open=()=>{
+      const dialog=modal('Персональный сценарий'),widget=fields(current);
+      dialog.dialog.style.setProperty('--dialog-width','540px');
+      dialog.content.append(note(address),widget.root);
+      dialog.save('Сохранить в черновик',async()=>{check();await save(widget.read())});
+      dialog.open()
+    };
+    if(scenarios.size||current){
+      route.add(new Option(current?'Изменить сценарий…':'Персональный сценарий…','SCENARIO'),1);
+      if(current){
+        const selected=route.selectedOptions[0];
+        selected.textContent='Персональный сценарий';selected.translate=true;selected.disabled=false;
+        const [name,channel]=summary(value);
+        const details=button('',open,route.disabled);
+        details.className='cp-personal-summary';
+        const title=el('span','',name);
+        if(scenarios.has(current[1])&&!scenarios.get(current[1]).builtin)title.translate=false;
+        const via=el('small','',channel);
+        if(current[2]?.startsWith('CHANNEL-'))via.translate=false;
+        details.replaceChildren(title,via);
+        details.title=route.disabled?label(value):'Изменить сценарий';
+        route.title=label(value);
+        cell.append(details)
+      }
+    }
+    route.onchange=()=>{
+      if(route.value!=='SCENARIO')return save(route.value);
+      route.value=value;open()
+    }
+  }
+  return {editor,attach,label}
+}
+window.clientPolicyLabel=(s,key)=>personalKey(key)?personalRoutes(s).label(key):clientChoices(s).find(([k])=>k===key)?.[1]||key;
 const modes=[['parallel','Параллельно'],['serial','Последовательно']];
 function validateSerialGroup(group){
   const addresses=list(group.addresses);
@@ -456,6 +567,11 @@ networkStyle.textContent=`
 .dns-fold>.stack{margin-top:16px}
 .dns-fold>.stack>.flex:first-child{justify-content:flex-end;gap:8px}
 .dns-zone-tools button{white-space:nowrap}
+.cp-personal-fields[hidden]{display:none}
+.cp-personal-fields select{width:100%;min-width:0;text-overflow:ellipsis}
+:is(.cp-card,.dl-panel) button.cp-personal-summary{display:grid;gap:2px;width:100%;min-width:0;margin:4px 0 0;padding:2px 0;border:0;background:transparent;color:var(--blue);text-align:left;white-space:normal;overflow-wrap:anywhere;line-height:1.4}
+:is(.cp-card,.dl-panel) button.cp-personal-summary:not(:disabled):hover span{text-decoration:underline}
+:is(.cp-card,.dl-panel) button.cp-personal-summary small{margin:0;color:var(--muted);font-size:12px;font-weight:400}
 #network-effective-routes td:last-child{white-space:nowrap}
 `;
 document.head.append(networkStyle);
@@ -471,11 +587,15 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
   const serviceTargets=[...targets.filter(([v])=>v!=='PASS'),['PASS','Продолжить проверку (PASS)']];
   const options=kind=>kind==='rules'?serviceTargets:kind==='clients'?clientOptions:
     kind==='groups'?targets.filter(([v])=>v!=='REJECT'):targets;
-  const label=(v,kind)=>(kind==='clients'?clientOptions:targets).find(([k])=>k===v)?.[1]||targetLabel(v);
+  const personal=personalRoutes(s,check);
+  const label=(v,kind)=>kind==='clients'&&personalKey(v)?personal.label(v):
+    (kind==='clients'?clientOptions:targets).find(([k])=>k===v)?.[1]||targetLabel(v);
   function clientHint(route){
     const hint=note('');
     const update=()=>{
-      if(route.value==='RULES'){
+      if(route.value==='SCENARIO'){
+        hint.textContent='При выборе общего сценария персональное назначение будет снято.';
+      }else if(route.value==='RULES'){
         hint.textContent='Исключение из более широкой политики. Для этого адреса действует общий сценарий.';
       }else if(!connected){
         hint.textContent='Без подключения к RouterOS политика действует только для трафика, уже поступившего в Mihomo.'+
@@ -529,8 +649,9 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
           const address=input(data.address,'10.0.0.35 или 10.0.0.10-10.0.0.20'),group=clientContext?listSelector(clientContext,data.list):input(data.list||'');
           if(existing&&clientContext)group.disabled=true;
           form.append(field('Частный IPv4-адрес, сеть или диапазон LAN',address),field('Название списка',group),field('Политика',route,true));
+          const readRoute=personal.editor(route,form);
           fields.append(clientHint(route),clientRange());
-          extra=()=>({address:address.value.trim(),list:group.value.trim(),route:route.value})
+          extra=()=>({address:address.value.trim(),list:group.value.trim(),route:readRoute()})
         }else if(kind==='rules'){
           const ui=window.ruleForm.attach(data,list(net.providers).map(k=>[k,s.rule_labels?.[k]||k]),route);
           fields.append(ui.root);
@@ -607,6 +728,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
     const form=grid(field('Маршрут',route));if(kind==='routes')form.append(field('Метрика',metric));
     const group=ctx&&listSelector(ctx,ctx.group);
     if(group)form.append(field('Список RouterOS',group));
+    const readRoute=kind==='clients'?personal.editor(route,form):null;
     dialog.content.append(form);
     if(kind==='clients')dialog.content.append(clientHint(route),clientRange());
     dialog.content.append(field('По одному адресу или сети в строке. Название после пробела.',text));
@@ -614,7 +736,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
       check();
       const items=text.value.split('\n').map(l=>l.trim()).filter(Boolean).map(l=>{
         const [addr,...words]=l.split(/\s+/);
-        return {...baseRow(kind),name:words.join(' '),...(kind==='clients'?{address:addr,route:route.value}:{network:addr,metric:Number(metric.value),target:route.value})}
+        return {...baseRow(kind),name:words.join(' '),...(kind==='clients'?{address:addr,route:readRoute()}:{network:addr,metric:Number(metric.value),target:route.value})}
       });
       if(!items.length)throw new Error('Вставьте адреса');
       if(ctx)await ctx.batch(items.map(r=>({...r,list:group.value})));
@@ -1383,7 +1505,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
       };
       let dns=false;
       for(const row of choices){
-        const destination=row.route==='BYPASS'?'В обход ядра · uvpn-main-direct':'Через контейнер · '+label(row.route);
+        const destination=row.route==='BYPASS'?'В обход ядра · uvpn-main-direct':'Через контейнер · '+label(row.route,'clients');
         boxes.append(checkbox([row.name,row.address,destination].filter(Boolean).join(' · '),
           enabled=>enabled?picked.add(row.id):picked.delete(row.id)))
       }
@@ -1554,7 +1676,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
     if(page==='rules'&&!prefix){root.replaceChildren();return}
     if(page==='routes')return routePanels(root);
     if(page==='clients')return window.renderClientPage(root,{
-      s,embedded:!!prefix,choices:clientOptions,edit,run,editor,bulk,meters:clientsInRange(s.traffic),
+      s,embedded:!!prefix,choices:clientOptions,personal,edit,run,editor,bulk,meters:clientsInRange(s.traffic),
       find:()=>find(true),changes:()=>changes(true),policyExport
     });
     if(page==='dns'){

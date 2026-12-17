@@ -11,6 +11,9 @@ pub(super) fn toggle(db: &mut Value, args: &Value, view: &Value) -> Checked<()> 
         .find(|row| row["name"] == key && row["profile"] == true)
         .ok_or(NOT_FOUND)?;
     let detach = !enable && args["detach"] == true;
+    if !enable && row["assigned"] == true {
+        return Err("Профиль используется персональным сценарием. Сначала измените назначения клиентов");
+    }
     if row["active_profile"] == true && !detach {
         return Err("Канал используется текущим сценарием");
     }

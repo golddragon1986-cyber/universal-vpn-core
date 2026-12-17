@@ -10,7 +10,7 @@ mod dns;
 pub(crate) use dns::{dns_scope, domain as local_domain, remove_inherited};
 mod domain;
 mod policy;
-pub(crate) use policy::{router_clients, rule_exports};
+pub(crate) use policy::{assigned_ids, router_clients, rule_exports, scenario_sources};
 mod probe;
 mod routes;
 pub(crate) use routes::provider_ipv4;
@@ -233,7 +233,7 @@ pub fn apply(data: &Value, cfg: &mut Value, view: &mut Value) -> Checked<()> {
 
     let mut shown =
         serde_json::to_value(&net).map_err(|_| "Не удалось отобразить сетевые настройки")?;
-    net.scenario_serial = dns::scenario_forwarders(&view["settings"])?;
+    net.scenario_serial = serial(cfg, &view["settings"])?;
     dns::local_zones(&mut net, cfg, &mut shown)?;
     dns::compile(&net, cfg, &available, &mut shown)?;
     if shown["serial"].is_null() {
@@ -290,6 +290,7 @@ pub fn apply(data: &Value, cfg: &mut Value, view: &mut Value) -> Checked<()> {
         .as_array()
         .into_iter()
         .flatten()
+        .chain(cfg["sub-rules"].as_object().into_iter().flatten().flat_map(|(_, rows)| rows.as_array().into_iter().flatten()))
         .filter_map(Value::as_str)
         .any(uses_bittorrent)
     {
@@ -368,10 +369,43 @@ pub fn run(data: &Value, action: &str, args: &Value, view: &Value) -> Checked<Va
     }
 }
 
+// The core configuration is generated afresh for every apply, boot and rollback.
+// Retain the private serial endpoint list there, never in the browser's view.
+pub(crate) fn personal_serial(core: &mut Value, cfg: &mut Value, settings: &Value) -> Checked<()> {
+    fn remap(v: &mut Value, old: &str, new: &str) {
+        match v {
+            Value::String(s) if s == old => *s = new.to_owned(),
+            Value::Object(o) => o.values_mut().for_each(|v| remap(v, old, new)),
+            Value::Array(a) => a.iter_mut().for_each(|v| remap(v, old, new)),
+            _ => {}
+        }
+    }
+    for (port, endpoints) in dns::scenario_forwarders(settings)? {
+        if core["uvpnc-serial"].is_null() {
+            core["uvpnc-serial"] = json!([]);
+        }
+        let rows = core["uvpnc-serial"].as_array_mut().ok_or("Некорректный список DNS")?;
+        let new = 12600 + rows.len();
+        remap(cfg, &format!("udp://127.0.0.1:{port}#DIRECT"), &format!("udp://127.0.0.1:{new}#DIRECT"));
+        rows.push(json!([new, endpoints]));
+    }
+    Ok(())
+}
+
+fn serial(cfg: &Value, settings: &Value) -> Checked<Vec<(u16, Vec<dns::Endpoint>)>> {
+    let mut listeners = dns::scenario_forwarders(settings)?;
+    if let Some(extra) = cfg.get("uvpnc-serial") {
+        let rows: Vec<(u16, Vec<dns::Endpoint>)> = serde_json::from_value(extra.clone())
+            .map_err(|_| "Некорректные группы DNS клиента")?;
+        listeners.extend(rows);
+    }
+    Ok(listeners)
+}
+
 /// Update active DNS listeners only after the parent commits the configuration.
 pub fn activate(data: &Value, cfg: &Value, settings: &Value) -> Checked<()> {
     let mut net = read(data)?;
-    net.scenario_serial = dns::scenario_forwarders(settings)?;
+    net.scenario_serial = serial(cfg, settings)?;
     probe::activate(&net)?;
     client_dns::activate(&net, cfg)
 }

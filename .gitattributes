@@ -6,3 +6,4 @@ version/0.76b/universal-vpn/* text eol=lf
 version/0.75b/universal-vpn/install-*.rsc text eol=lf
 version/0.77b/universal-vpn/* text eol=lf
 experiments/ax3-lab/veth/* text eol=lf
+patches/mihomo-client-dns.patch text eol=lf whitespace=-blank-at-eol,-space-before-tab
