@@ -614,7 +614,7 @@ fn wire_rules(cfg: &mut Value, d: &Domains, blocked: bool) -> Checked<()> {
     rules.splice(at..at, extra);
     Ok(())
 }
-fn wire_dns(cfg: &mut Value, d: &Domains, integrate: bool) -> Checked<()> {
+fn wire_dns(cfg: &mut Value, d: &Domains, integrate: bool, blocked: bool) -> Checked<()> {
     let dns = &mut cfg["dns"];
     if !dns.is_object() {
         return Ok(());
@@ -634,6 +634,7 @@ fn wire_dns(cfg: &mut Value, d: &Domains, integrate: bool) -> Checked<()> {
         };
         overrides.push(format!("DOMAIN-SUFFIX,{host},{target}"));
     }
+    let explicit = overrides.len();
     if !d.excluded.is_empty() {
         overrides.push(format!("RULE-SET,{EXCLUDED},real-ip"));
     }
@@ -674,6 +675,14 @@ fn wire_dns(cfg: &mut Value, d: &Domains, integrate: bool) -> Checked<()> {
     if integrate && !d.source.is_empty() && normal.is_none() {
         overrides.push(format!("RULE-SET,{BASE},fake-ip"));
     }
+    // On the blocked preset, exclusions narrow the provider sets, not the
+    // earlier explicit host rules. Keep per-domain DNS overrides first.
+    if blocked && !d.excluded.is_empty() {
+        let boundary = filters.iter().take_while(|item| {
+            item.as_str().is_some_and(|s| s.starts_with("DOMAIN,") || s.starts_with("DOMAIN-SUFFIX,"))
+        }).count();
+        filters.splice(boundary..boundary, overrides.drain(explicit..).map(Value::from));
+    }
     filters.splice(0..0, overrides.into_iter().map(Value::from));
     Ok(())
 }
@@ -699,7 +708,7 @@ pub(super) fn apply(d: &Domains, cfg: &mut Value, blocked: bool) -> Checked<()> 
         provider(cfg, EXCLUDED, &d.excluded)?;
     }
     wire_rules(cfg, d, blocked)?;
-    wire_dns(cfg, d, integrate)
+    wire_dns(cfg, d, integrate, blocked)
 }
 
 #[cfg(test)]
@@ -783,6 +792,22 @@ mod tests {
             "MATCH,real-ip"
         );
         assert_eq!(cfg["rule-providers"][LOCAL]["path"], "keep.txt");
+    }
+    #[test]
+    fn blocked_exclusions_follow_explicit_hosts_but_precede_provider_sets() {
+        let mut d = Domains { excluded:"test".into(), ..Domains::default() };
+        d.answers.insert("real.example".into(),"RealIP".into());
+        let mut cfg = json!({"dns":{"enhanced-mode":"fake-ip","fake-ip-filter-mode":"rule",
+            "fake-ip-filter":["DOMAIN-SUFFIX,manual.example,fake-ip",
+                "RULE-SET,blocked-from-ru,fake-ip","MATCH,real-ip"]}});
+        let mut other = cfg.clone();
+        wire_dns(&mut cfg, &d, true, true).unwrap();
+        assert_eq!(cfg["dns"]["fake-ip-filter"],json!([
+            "DOMAIN-SUFFIX,real.example,real-ip","DOMAIN-SUFFIX,manual.example,fake-ip",
+            "RULE-SET,RU-BLOCKED-EXCLUDED,real-ip","RULE-SET,blocked-from-ru,fake-ip","MATCH,real-ip"
+        ]));
+        wire_dns(&mut other, &d, true, false).unwrap();
+        assert_eq!(other["dns"]["fake-ip-filter"][1],"RULE-SET,RU-BLOCKED-EXCLUDED,real-ip");
     }
     #[test]
     fn local_rule_without_base_and_avoid_duplicate_exclusion() {

@@ -7,6 +7,42 @@ fn rows(v: &Value) -> &[Value] {
     v.as_array().map(Vec::as_slice).unwrap_or_default()
 }
 
+// A service group can mix domains and exported IPv4 prefixes. Every branch
+// must have its own path to Mihomo, including leaves of nested alternatives.
+fn covered_group(node: &Value, exported: bool, filters: &[Value]) -> bool {
+    let kind = node["kind"].as_str().unwrap_or_default();
+    let name = node["value"].as_str().unwrap_or_default();
+    match kind {
+        "OR" => {
+            let children = rows(&node["children"]);
+            !children.is_empty() && children.iter().all(|c| covered_group(c, exported, filters))
+        }
+        "IP-CIDR" => exported && crate::router::canonical_destination(name).is_ok(),
+        "DOMAIN" | "DOMAIN-SUFFIX" => {
+            for item in filters.iter().filter_map(Value::as_str) {
+                let Some((expr, mode)) = item.rsplit_once(',') else { return false };
+                let Some((op, value)) = expr.split_once(',') else { return false };
+                if !matches!(op, "DOMAIN" | "DOMAIN-SUFFIX") {
+                    // This group requires explicit host answers before any
+                    // broad provider filters or the resolver's catch-all.
+                    return false;
+                }
+                let suffix = |a: &str, b: &str| a == b || a.strip_suffix(b).is_some_and(|p| p.ends_with('.'));
+                if (kind == "DOMAIN" && op == "DOMAIN" && name == value)
+                    || (op == "DOMAIN-SUFFIX" && suffix(name, value))
+                {
+                    return mode == "fake-ip";
+                }
+                if kind == "DOMAIN-SUFFIX" && mode != "fake-ip" && suffix(value, name) {
+                    return false;
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
 fn requires_ingress(cfg: &Value, view: &Value) -> bool {
     let selected = rows(&view["scenarios"])
         .iter()
@@ -86,6 +122,26 @@ fn requires_ingress(cfg: &Value, view: &Value) -> bool {
             }
         }
         if fake {
+            if kind == "blocked" && cfg["dns"]["fake-ip-filter-mode"] == "rule" {
+                if let Some(index) = owner.filter(|&n| n > 0 && expr.starts_with("OR,")) {
+                    let exported = net["rules"][(index - 1) as usize]["export"] == true;
+                    if crate::scenario::parse(expr).is_ok_and(|tree| {
+                        covered_group(&tree, exported, rows(&cfg["dns"]["fake-ip-filter"]))
+                    }) {
+                        continue;
+                    }
+                }
+                // wire_rules narrows these domain providers by an exclusion
+                // set. A negative clause cannot add destinations to a set.
+                if owner.is_none() && ["blocked-from-ru", "blocked-for-ru"].iter().any(|key| {
+                    let positive = format!("RULE-SET,{key}");
+                    expr == format!("AND,((NOT,((RULE-SET,RU-BLOCKED-EXCLUDED))),({positive}))")
+                        && cfg["rule-providers"][*key]["behavior"] == "domain"
+                        && answers.get(positive.as_str()) == Some(&true)
+                }) {
+                    continue;
+                }
+            }
             // Plain domain rules use the existing 198.18/16 route. The stock
             // blocked preset also has a separately routed Telegram IP set.
             let set = expr.strip_prefix("RULE-SET,");
@@ -300,6 +356,37 @@ mod tests {
         }
     }
 
+    #[test]
+    fn blocked_groups_require_a_route_or_explicit_fakeip_for_every_leaf() {
+        let mut v = view("blocked", "profile-a");
+        v["network"] = json!({"route_owners":[1],"route_start":0,"rules":[{"export":true}]});
+        let mut cfg = json!({"dns":{"enhanced-mode":"fake-ip","fake-ip-filter-mode":"rule",
+            "fake-ip-filter":["DOMAIN-SUFFIX,manual.example,fake-ip","DOMAIN,exact.example,fake-ip",
+            "RULE-SET,RU-BLOCKED-EXCLUDED,real-ip","RULE-SET,blocked-from-ru,fake-ip","MATCH,real-ip"]},
+            "rule-providers":{"blocked-from-ru":{"behavior":"domain"}},
+            "rules":["OR,((OR,((DOMAIN-SUFFIX,manual.example),(DOMAIN,exact.example))),(IP-CIDR,91.108.4.0/22,no-resolve)),SELECTOR",
+             "AND,((NOT,((RULE-SET,RU-BLOCKED-EXCLUDED))),(RULE-SET,blocked-from-ru)),SELECTOR",
+             "RULE-SET,telegram-ip,SELECTOR","MATCH,DIRECT"]});
+        assert!(!requires_ingress(&cfg, &v));
+        v["network"]["rules"][0]["export"] = false.into();
+        assert!(requires_ingress(&cfg, &v));
+        v["network"]["rules"][0]["export"] = true.into();
+        for filter in ["DOMAIN,exact.example,real-ip","DOMAIN-SUFFIX,example,real-ip",
+            "DOMAIN,part.manual.example,real-ip","RULE-SET,blocked-from-ru,real-ip"] {
+            let mut other = cfg.clone();
+            other["dns"]["fake-ip-filter"].as_array_mut().unwrap().insert(0,filter.into());
+            assert!(requires_ingress(&other,&v));
+        }
+        for rule in ["PROTOCOL,bittorrent,REJECT","OR,((DOMAIN,exact.example),(NETWORK,udp)),SELECTOR",
+            "OR,((DOMAIN,exact.example),(RULE-SET,unknown)),SELECTOR",
+            "AND,((NOT,((RULE-SET,other))),(RULE-SET,blocked-from-ru)),SELECTOR"] {
+            let mut other = cfg.clone();
+            other["rules"][0] = rule.into();
+            assert!(requires_ingress(&other,&v));
+        }
+        cfg["dns"]["enhanced-mode"] = "redir-host".into();
+        assert!(requires_ingress(&cfg, &v));
+    }
     #[test]
     fn domain_port_predicates_are_transport_specific() {
         let mut cfg = json!({"rules":[
