@@ -1149,6 +1149,12 @@ fn operation(edit: bool, req: Value, log: &mut Option<crate::system::Ticket>) ->
     let module = req["module"].as_str().ok_or("Нет раздела")?;
     let action = req["action"].as_str().ok_or("Нет действия")?;
     let args = &req["args"];
+    if edit && module == "network" && action == "client_sync" {
+        let _guard = CHANGE.lock().map_err(|_| "Занят контроллер")?;
+        let old = read(ACTIVE)?;
+        current_revision(&old, &req)?;
+        return crate::router::sync_clients(&old, persist);
+    }
     if !edit && module == "system" && action == "memory-read" {
         return crate::router::limits::action(action, args);
     }

@@ -5,13 +5,13 @@ use std::sync::{Condvar, Mutex, Once};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const MAX_LINE: usize = 256;
+const MAX_LINE: usize = 512;
 const STALE: Duration = Duration::from_secs(3);
 const FIRST_RETRY: Duration = Duration::from_secs(1);
 const MAX_RETRY: Duration = Duration::from_secs(8);
 
 // Receipt time (Unix seconds), Mbit/s and total bytes, always download then upload.
-type Point = (f64, [f64; 2], [u64; 2]);
+type Point = (f64, [f64; 2], [u64; 2], Option<super::ProtocolTotals>);
 #[derive(Default)]
 struct Feed {
     cache: Mutex<Option<(Instant, Point)>>,
@@ -29,6 +29,7 @@ struct Traffic {
     up: u64,
     down_total: u64,
     up_total: u64,
+    protocols: Option<super::ProtocolTotals>,
 }
 
 impl Traffic {
@@ -39,6 +40,7 @@ impl Traffic {
             at,
             [mbps(self.down), mbps(self.up)],
             [self.down_total, self.up_total],
+            self.protocols,
         )
     }
 }
@@ -147,13 +149,21 @@ mod tests {
         let totals = [9_007_199_254_740_993, 32];
         assert_eq!(
             frame(&mut input, &mut buf).unwrap().point(9.5),
-            (9.5, [10.0, 0.000008], totals)
+            (9.5, [10.0, 0.000008], totals, None)
         );
         assert_eq!(
             frame(&mut input, &mut buf).unwrap().point(10.5),
-            (10.5, [0.0, 0.0], totals)
+            (10.5, [0.0, 0.0], totals, None)
         );
         assert!(frame(&mut input, &mut buf).is_none());
+    }
+
+    #[test]
+    fn protocol_counters_share_one_sample_with_the_total() {
+        let mut input = &b"{\"up\":5,\"down\":6,\"upTotal\":700,\"downTotal\":240,\"protocols\":{\"tcp_upload\":600,\"tcp_download\":100,\"udp_upload\":100,\"udp_download\":140}}\n"[..];
+        let (_, _, totals, protocols) = frame(&mut input, &mut Vec::new()).unwrap().point(9.5);
+        let p = protocols.unwrap();
+        assert_eq!(totals, [p.tcp_download+p.udp_download, p.tcp_upload+p.udp_upload]);
     }
 
     #[test]
@@ -175,7 +185,7 @@ mod tests {
     #[test]
     fn early_viewers_receive_the_new_tick_together() {
         let feed = Feed::default();
-        let sample = |ts| (Instant::now(), (ts, [1.0, 2.0], [3, 4]));
+        let sample = |ts| (Instant::now(), (ts, [1.0, 2.0], [3, 4], None));
         feed.publish(Some(sample(1.0)));
         assert_eq!(feed.next(None).unwrap().0, 1.0);
         std::thread::scope(|s| {
@@ -194,7 +204,7 @@ mod tests {
     #[test]
     fn repeated_reads_keep_original_time_and_expire_on_monotonic_clock() {
         let now = Instant::now();
-        let point = (123.25, [1.0, 2.0], [100, 200]);
+        let point = (123.25, [1.0, 2.0], [100, 200], None);
         let sample = Some((now, point));
         assert_eq!(fresh(sample, now), Some(point));
         assert_eq!(fresh(sample, now + Duration::from_secs(1)), Some(point));

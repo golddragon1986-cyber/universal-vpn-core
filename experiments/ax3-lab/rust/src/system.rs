@@ -121,6 +121,26 @@ pub fn queued(path: &str, args: &Value) -> Checked<u64> {
     persist(&q);
     Ok(n)
 }
+// Only verified address ranges and counts, never request bodies, lease names or credentials.
+pub(crate) fn note_lan_sync(id: u64, report: &Value) {
+    let mut q = EVENTS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(row) = q.iter_mut().find(|r| r["key"] == id && r["module"]=="network" && r["action"]=="client_sync") {
+        let summary = [("added","Добавлено"),("removed","Удалено"),("unchanged","Без изменений"),("kept","Сохранено вручную")]
+            .into_iter().map(|(key,title)| {
+                let addresses = report[key].as_array().map(Vec::as_slice).unwrap_or_default();
+                let mut part = format!("{title} {}",addresses.len());
+                if matches!(key,"added"|"removed") && !addresses.is_empty() {
+                    let subset = addresses.iter().filter_map(Value::as_str)
+                        .filter(|s| s.len() <= 18 && s.bytes().all(|c| c.is_ascii_digit() || c==b'.' || c==b'/'))
+                        .take(6).collect::<Vec<_>>();
+                    part.push_str(&format!(" ({})",subset.join(", ")));
+                }
+                part
+            }).collect::<Vec<_>>().join(" · ");
+        row["message"] = summary.into();
+    }
+}
+
 // Return true only when the error belongs in the private editor receipt.
 pub fn stage(id: u64, state: &str, elapsed: Option<Duration>, error: Option<&str>) -> bool {
     let mut q = EVENTS.lock().unwrap_or_else(|e| e.into_inner());

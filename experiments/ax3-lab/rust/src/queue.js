@@ -16,7 +16,7 @@
   const names={
     'memory-apply':'Изменение лимитов ОЗУ',
     legacy:'Проверка сценария 0.7.3',up:'Перемещение вверх',down:'Перемещение вниз',reorder:'Изменение порядка',
-    client_change:'Изменение клиента',client_lease:'Настройки DHCP-клиента',
+    client_change:'Изменение клиента',client_lease:'Настройки DHCP-клиента',client_sync:'Синхронизация сетей LAN',
     catalog:'Каталог GeoDAT',routes_page:'Список маршрутов',browse:'Содержимое набора',automation:'Настройки балансировки',
     subscription:'Параметры подписки',usage:'Обновление трафика',upsert:'Изменение настроек',remove:'Удаление',toggle:'Состояние',
     inspect:'Просмотр',connection:'Параметры соединения',reset:'Сброс параметров',assign_client:'Выбор клиента',

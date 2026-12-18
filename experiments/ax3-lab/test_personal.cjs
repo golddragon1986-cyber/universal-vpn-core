@@ -6,6 +6,10 @@ const {chromium}=require('playwright');
 const source=path.join(__dirname,'rust','src');
 const base='0000000000000000',builtin='0000000000000001',profile='0000000000000002',custom='0000000000000003',stale='0000000000000004';
 const lease={id:'lease',address:'10.0.0.15',server:'dhcp1',mac:'02:00:00:00:00:01',host:'Test',owner:'f'.repeat(64),active:true,dynamic:true};
+const leases=[lease,
+  {...lease,id:'fixed',owner:'a'.repeat(64),address:'192.168.88.254',host:'Offline',active:false,dynamic:false},
+  {...lease,id:'idle',owner:'b'.repeat(64),address:'10.0.0.9',active:false},
+  {...lease,id:'manual',owner:'c'.repeat(64),address:'10.0.0.7'}];
 const status={
   active:base,revision:4,pending:false,preferred:'CHANNEL-good',channel:'CHANNEL-good',
   router_configured:true,settings:{fallback:'inherit',mode:'fake-ip',rules:[],upstreams:['8.8.8.8']},
@@ -34,7 +38,7 @@ async function main(){
   try{
     const page=await browser.newPage({offline:true,serviceWorkers:'block',viewport:{width:1366,height:840}});
     page.setDefaultTimeout(5500);
-    const errors=[],edits=[],receipts=new Set();
+    const errors=[],edits=[],receipts=new Map();
     page.on('pageerror',err=>{errors.push(err.message);console.error(err.stack)});
     await page.addInitScript(()=>{window.EventSource=class{close(){}}});
     await page.route('**/*',async r=>{
@@ -49,7 +53,7 @@ async function main(){
       if(p==='/api/native/run'){
         const {action,module,args}=r.request().postDataJSON();
         if(module==='network'&&action==='router_clients')return reply({clients:[],lists:{},live:true});
-        if(module==='network'&&action==='leases')return reply({leases:[lease]});
+        if(module==='network'&&action==='leases')return reply({leases});
         if(module==='network'&&action==='lookup')return reply({client:status.network.clients[0]});
         if(module==='queue'&&action==='submit'){
           const {body,nonce}=args;
@@ -60,13 +64,31 @@ async function main(){
               const idx=status.network.clients.findIndex(row=>row.id===item.key);
               if(idx<0)status.network.clients.push(item.row);else status.network.clients[idx]=item.row
             }
+          }else if(body.action==='client_sync'){
+            receipts.set(nonce,{ok:true,lan_sync:{added:['192.168.88.0/24'],removed:['172.22.1.0/24'],unchanged:['10.0.0.0/24']}});
+            status.revision++;
+            return reply({ok:true,key:edits.length})
           }else if(body.action==='client_lease'){
-            status.network.clients.push({id:'dhcp',address:lease.address,dhcp_owner:lease.owner,enabled:true,route:body.args.route})
+            const {id,owner,address,action,route}=body.args;
+            const l=leases.find(x=>x.id===id);
+            assert.equal(l.owner,owner);assert.equal(l.address,address);
+            const rows=status.network.clients,existing=rows.find(c=>c.dhcp_owner===owner);
+            if(action==='add'){
+              assert(!existing&&!route);
+              rows.push({id:'lease-'+owner,address,dhcp_owner:owner,list:'DHCP',enabled:true,route:'RULES',name:'Контейнер · '+address});
+              if(l.dynamic)status.network.dhcp=[{id,action:'pin'}]
+            }else if(action==='route')existing.route=route;
+            else if(action==='cancel'){
+              rows.splice(rows.indexOf(existing),1);status.network.dhcp=[]
+            }else errors.push(action)
+          }else if(body.action==='remove'){
+            status.network.clients=status.network.clients.filter(c=>c.id!==body.args.key)
           }else errors.push(body.action);
-          receipts.add(nonce);status.revision++;status.pending=true;
+          if(!status.pending)status.applied_clients=[{id:'one',address:'10.0.0.7',name:'Office',enabled:true,list:'',route:'RULES'}];
+          receipts.set(nonce,{ok:true});status.revision++;status.pending=true;
           return reply({ok:true,key:edits.length})
         }
-        if(module==='queue'&&action==='result'&&receipts.has(args.nonce))return reply({ok:true,state:'finished',result:{ok:true}});
+        if(module==='queue'&&action==='result'&&receipts.has(args.nonce))return reply({ok:true,state:'finished',result:receipts.get(args.nonce)});
         if(module==='queue'&&action==='ack'){receipts.delete(args.nonce);return reply({ok:true})}
         errors.push(module+'/'+action)
       }
@@ -120,6 +142,15 @@ async function main(){
     assert.equal(await selected(policyName),"Общий сценарий");
     assert.equal(await row.locator('input').count(),1);
     assert.equal(edits.length,0);
+    await page.locator('#dhcp-refresh').click();
+    await page.locator('#dhcp-refresh:enabled').waitFor();
+    assert.equal(edits.length,0);
+    await btn(page.locator('.cp-header-tools'),'Обновить').click();
+    await page.locator('.cp-sync').getByText(/Сети LAN обновлены/).waitFor();
+    assert.equal(edits.at(-1).action,'client_sync');
+    assert.match(await page.locator('.cp-sync').innerText(),/192\.168\.88\.0\/24/);
+    assert.match(await page.locator('.cp-sync').innerText(),/172\.22\.1\.0\/24/);
+    assert.equal(status.pending,false);
     await setChoice(policyName,profile);
     assert.equal(edits.at(-1).args.row.route,'SCENARIO:'+profile);
     assert.equal(edits.at(-1).args.row.name,'Office');
@@ -158,19 +189,42 @@ async function main(){
     await save('Добавить в черновик');
     assert.deepEqual(edits.at(-1).args.items.map(x=>x.row.route),Array(2).fill('SCENARIO:'+builtin+':DIRECT'));
     assert.deepEqual(edits.at(-1).args.items.map(x=>x.row.name),["Контейнер \u00b7 10.0.2.0/24", "Контейнер \u00b7 10.0.3.8-10.0.3.10"]);
-    const dhcp=page.locator('tr[data-lease-id="lease"]');
-    await dhcp.locator('select').selectOption('SCENARIO');
-    await scenario.selectOption(profile);await save();
-    assert.equal(edits.at(-1).action,'client_lease');assert.equal(edits.at(-1).args.route,'SCENARIO:'+profile);
+    const dhcpRow=id=>page.locator('tr[data-lease-id="'+id+'"]');
+    const clientRow=l=>page.locator('tr[data-client-id="lease-'+l.owner+'"]');
+    const dhcp=dhcpRow('lease'),fixed=dhcpRow('fixed');
+    assert.equal(await page.locator('.dl-table select').count(),0);
+    assert.deepEqual(await page.locator('.dl-table th').allTextContents(),['Устройство','IP-адрес','MAC','Статус','Действия']);
+    assert(await btn(dhcpRow('idle'),'Добавить в клиенты').isDisabled());
+    assert(await btn(dhcpRow('manual'),'В клиентах').isEnabled());
+    await page.locator('.cp-tools input').fill('does-not-match');
+    await btn(dhcp,'Добавить в клиенты').click();
+    const linked=clientRow(lease);
+    await linked.locator('select:enabled').first().waitFor();
+    assert.equal(edits.at(-1).args.action,'add');
+    assert.equal(status.network.dhcp[0].action,'pin');
+    assert.equal(await linked.locator('input').count(),0);
+    const count=edits.length;
+    await btn(dhcp,'В клиентах').click();
+    assert.equal(edits.length,count);
+    await setChoice(linked.locator('td:nth-child(3) select'),profile);
+    assert.equal(edits.at(-1).args.route,'SCENARIO:'+profile);
+    await btn(linked,'Удалить').click();
+    await linked.waitFor({state:'detached'});
+    assert.equal(edits.at(-1).args.action,'cancel');
+    assert.deepEqual(status.network.dhcp,[]);
+    await btn(fixed,'Добавить в клиенты').click();
+    await clientRow(leases[1]).waitFor();
+    assert.deepEqual(status.network.dhcp,[]);
+    await btn(clientRow(leases[1]),'Удалить').click();
+    await clientRow(leases[1]).waitFor({state:'detached'});
+    assert.equal(edits.at(-1).action,'remove');
+    assert.equal(await btn(fixed,'Добавить в клиенты').count(),1);
     await page.setViewportSize({width:360,height:800});
     assert(await row.locator('.cp-actions').evaluate(el=>el.children.length===2&&el.scrollWidth<=el.clientWidth+1));
     await page.locator('#language-toggle').click();
-    assert.equal(await selected(dhcp.locator('select')),'EU');
-    await dhcp.locator('select').selectOption('SCENARIO');
-    assert.match(await dialog.innerText(),/Only the selected scenario/);
-    assert.equal(await scenario.inputValue(),profile);
-    assert(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
-    await btn(dialog,'Cancel').click();
+    await btn(dhcp,'Add to clients').waitFor();
+    assert(await dhcp.locator('.dl-actions').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    assert.equal(edits.filter(e=>e.action==='client_sync').length,1);
     assert.deepEqual(errors,[]);
     console.log('PASS personal client scenarios, DHCP, single and bulk edits, reset, lookup, JSON, scheduler, EN and mobile');
   }finally{await browser.close()}

@@ -17,7 +17,8 @@ pub(super) fn subscription(view: &Value, key: &str) -> bool {
 
 // Called by the event log while the queue is locked. Do not query status here.
 pub(crate) fn immediate_request(path: &str, req: &Value) -> bool {
-    if path == "/api/native/edit" && req["module"] == "vpn" {
+    if path == "/api/native/edit" && (req["module"] == "vpn"
+        || req["module"] == "network" && req["action"] == "client_sync") {
         return true;
     }
     if path != "/api/native/draft" && !(path == "/api/native/edit" && req["module"] == "scenario" && req["action"] == "settings") {

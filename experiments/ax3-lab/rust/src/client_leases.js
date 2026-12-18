@@ -3,13 +3,15 @@
 'use strict';
 const instances=new WeakMap();
 const pageSize=50;
-const headings=['Устройство','IP-адрес','MAC','Статус','Маршрут','Действия'];
-const changes={route:'Маршрут в черновике',pin:'Закрепление в черновике',unpin:'Отвязка в черновике',enable:'Включение в черновике',disable:'Отключение в черновике'};
-const guidance='Маршрут для динамической аренды закрепит адрес. Все изменения вступят в силу после применения общего черновика.';
+const headings=['Устройство','IP-адрес','MAC','Статус','Действия'];
+const changes={pin:'Закрепление в черновике',unpin:'Отвязка в черновике',enable:'Включение в черновике',disable:'Отключение в черновике'};
+const guidance='Добавленный адрес появится в таблице «Клиенты контейнера». Динамическая аренда закрепится при применении черновика.';
 const translations={
   'DHCP-клиенты':'DHCP clients','Тип аренды':'Lease type','Состояние':'Status',
-  'Маршрут в черновике':'Route pending','Отменить маршрут':'Undo route change',
-  [guidance]:'Assigning a route to a dynamic lease will reserve the address. All changes take effect after you apply the shared draft.',
+  'Добавить в клиенты':'Add to clients','В клиентах':'In clients','Показать в таблице клиентов':'Show in the clients table',
+  'Клиент с этим адресом уже добавлен':'A client with this address already exists',
+  'Проверьте аренду DHCP и ожидающие действия для этого адреса':'Check the DHCP lease and pending actions for this address',
+  [guidance]:'The address will appear in the container clients table. Applying the draft will reserve a dynamic lease.',
   'Обновить':'Refresh','Аренд DHCP':'DHCP leases','Найдено':'Found','Страница':'Page','Назад':'Previous','Далее':'Next',
   'Загрузка DHCP-аренд…':'Loading DHCP leases…','Для работы с арендой нужен доступ к RouterOS.':'RouterOS access is required to manage leases.',
   'Аренд DHCP пока нет':'No DHCP leases yet','Совпадений не найдено':'No matches found',
@@ -17,18 +19,15 @@ const translations={
   'DHCP-сервер':'DHCP server','Все DHCP-серверы':'All DHCP servers','Состояние DHCP-клиента':'DHCP client status',
   'Все состояния':'All states','Активные':'Active','Неактивные':'Inactive','Тип DHCP-аренды':'DHCP lease type',
   'Все аренды':'All leases','Закреплённые':'Static','Динамические':'Dynamic','Найти':'Find','Сбросить поиск':'Clear filters',
-  'Устройство':'Device','IP-адрес':'IP address','Статус':'Status','Маршрут':'Route','Действия':'Actions',
+  'Устройство':'Device','IP-адрес':'IP address','Статус':'Status','Действия':'Actions',
   'В сети':'Online','Не в сети':'Offline','Динамическая':'Dynamic','Статическая':'Static',
   'Закрепить':'Reserve','Отвязать':'Release','Отключить':'Disable','Включить':'Enable','Отменить':'Undo',
   'Закрепление в черновике':'Reservation pending','Отвязка в черновике':'Release pending',
   'Включение в черновике':'Enable pending','Отключение в черновике':'Disable pending',
   'Отменить закрепление':'Undo reservation','Отменить отвязку':'Undo release',
   'Отменить включение':'Undo enabling','Отменить отключение':'Undo disabling',
-  'Маршрут DHCP-клиента':'DHCP client route','Маршрут задан вручную':'Route configured manually',
-  'По правилам сценария':'Use scenario rules','По общим правилам':'Use general rules','Основной маршрут':'Main route',
-  'Через RouterOS (NAT)':'Via RouterOS (NAT)','Отключение закрепит динамическую аренду.':'Disabling a dynamic lease will also reserve its address.',
+  'Отключение закрепит динамическую аренду.':'Disabling a dynamic lease will also reserve its address.',
   'Отвязка удалит статическую аренду при применении.':'Applying this change will remove the static lease.',
-  'Настройте маршрут в списке клиентов контейнера.':'Change the route in the container client list.',
   'Нужна активная динамическая аренда.':'An active dynamic lease is required.',
   'Не удалось сохранить действие DHCP':'Could not save DHCP action'
 };
@@ -53,16 +52,13 @@ function install(){
 .dl-panel .dl-table :is(th,td){min-width:0;text-align:left;padding:10px 7px;overflow-wrap:anywhere}
 .dl-panel .dl-table td{vertical-align:top}
 .dl-panel .dl-table td>:is(b,span):first-child{display:flex;align-items:center;min-height:36px}
-.dl-panel .dl-table th:nth-child(1){width:17%}
-.dl-panel .dl-table th:nth-child(2){width:13%}
+.dl-panel .dl-table th:nth-child(2){width:15%}
 .dl-panel .dl-table th:nth-child(3){width:16%}
-.dl-panel .dl-table th:nth-child(4){width:13%}
-.dl-panel .dl-table th:nth-child(5){width:19%}
-.dl-panel .dl-table th:last-child{text-align:right}
-.dl-panel .dl-table select{display:block;width:100%;padding-inline:7px;margin:0;text-overflow:ellipsis}
-.dl-panel .dl-table .dl-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;max-width:210px;margin-left:auto}
-.dl-panel .dl-actions button{min-width:0;padding-inline:5px;white-space:normal}
-.dl-panel .dl-actions button:only-child{grid-column:2}
+.dl-panel .dl-table th:nth-child(4){width:11%}
+.dl-panel .dl-table th:last-child{text-align:right;width:365px}
+.dl-panel .dl-table .dl-actions{display:flex;justify-content:flex-end;align-items:center;gap:6px;flex-wrap:wrap}
+.dl-panel .dl-actions button{min-width:0;white-space:normal}
+.dl-panel .dl-actions [data-action="show"]{color:var(--blue)}
 .dl-panel .dl-table tr.dl-pending td{background:color-mix(in srgb,var(--orange) 6%,transparent)}
 .dl-panel .dl-alert{color:var(--red);overflow-wrap:anywhere}
 .dl-panel [hidden]{display:none!important}
@@ -79,12 +75,13 @@ function install(){
   .dl-panel .dl-table td:first-child{grid-row:1;grid-column:1}
   .dl-panel .dl-table td:nth-child(4){grid-row:1;grid-column:2}
   .dl-panel .dl-table tr.dl-pending td{background:none}
-    .dl-panel .dl-table .dl-actions{margin-left:0;max-width:none}
+  .dl-panel .dl-table td:last-child{grid-column:1/-1}
+  .dl-panel .dl-table .dl-actions{justify-content:flex-start}
 }
 @container leases (max-width:560px){
   .dl-panel .dl-filter{grid-template-columns:repeat(2,minmax(0,1fr))}
   .dl-panel .dl-filter button:first-of-type{grid-row:auto;grid-column:auto}
-  .dl-panel .dl-table td:nth-child(n+5){grid-column:1/-1}
+  .dl-panel .dl-actions button{flex:1 1 auto}
 }
 @container leases (max-width:345px){
   .dl-panel .dl-filter{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
@@ -147,59 +144,45 @@ function mount(root){
   search.oninput=server.onchange=activity.onchange=kind.onchange=filter;
   form.onsubmit=e=>{e.preventDefault();filter()};
   search.onkeydown=e=>{if(e.key==='Escape'){e.preventDefault();clear()}};
-  async function submit(row,action,route){
+  async function submit(row,action){
     if(submitting||ctx.busy||!ctx.live||ctx.error)return;
     const lease=list(ctx.leases).find(v=>v.id===row.id);
-    if(!lease)return;
+    if(!lease||lease.owner!==row.owner||lease.address!==row.address)return;
     submitting=true;localError='';draw();
-    try{await ctx.submit(lease,action,route)}
+    try{await ctx.submit(lease,action)}
     catch(e){localError=e.message||'Не удалось сохранить действие DHCP'}
     finally{submitting=false;draw()}
   }
   function entry(lease,linked,action,locked){
     const tr=el('tr',action?'dl-pending':'');tr.dataset.leaseId=lease.id;
-    const [device,ip,mac,state,policy,tools]=headings.map(label=>{
+    const [device,ip,mac,state,tools]=headings.map(label=>{
       const td=tr.insertCell();td.dataset.label=label;return td
     });
-    const address=lease.address,comment=leaseNote(lease),name=linked?.name||comment||lease.host||lease.mac;
+    const address=lease.address,comment=leaseNote(lease),name=comment||lease.host||lease.mac;
     const label=raw('b',name);
     label.title=[name,lease.host!==name&&lease.host,lease.server].filter(Boolean).map(txt).join('\n');
     device.append(label);
     ip.append(raw('span',address));mac.append(raw('span',lease.mac));
     state.append(el('span',lease.active?'positive':'dim',lease.active?'В сети':'Не в сети'));
     const disabled=action==='disable'||(action!=='enable'&&lease.disabled);
-    const unpin=action==='unpin',inactive=lease.dynamic&&!lease.active;
-    const invalid=!address||!lease.mac||!lease.id;
-    const manual=address&&ctx.resolve(address,true);
-    const exact=manual&&[address,address+'/32',address+'-'+address].includes(manual.address);
-    const assigned=disabled||unpin?manual:linked||(address&&ctx.resolve(address));
-    const key=assigned?.route||'RULES',choices=list(ctx.choices);
-    const custom=v=>!['RULES','SELECTOR','BYPASS','DIRECT','REJECT','LOADBALANCE'].includes(v);
-    if(disabled||unpin||exact){
-      const personal=ctx.personal?.displayName(key);
-      const name=personal||choices.find(([id])=>id===key)?.[1]||key;
-      policy.append(!personal&&custom(key)?raw('span',name):el('span','',name));
-      if(exact)policy.title='Маршрут задан вручную\nНастройте маршрут в списке клиентов контейнера.';
-    }else{
-      const route=select('route','Маршрут DHCP-клиента '+(address||lease.mac||''));
-      for(const [id,title] of choices)route.append(option(id,title,custom(id)));
-      if(!choices.some(([id])=>id===key)){
-        const unavailable=option(key,key,true);unavailable.disabled=true;route.append(unavailable)
-      }
-      route.value=key;route.disabled=locked||invalid||inactive||!choices.length;
-      if(inactive)route.title='Нужна активная динамическая аренда.';
-      policy.append(route);
-      if(ctx.personal)ctx.personal.attach(route,address,value=>submit(lease,'route',value));
-      else route.onchange=()=>submit(lease,'route',route.value)
-    }
+    const inactive=lease.dynamic&&!lease.active;
+    const invalid=!address||!lease.mac||!lease.id||!lease.owner;
     const actions=el('div','dl-actions');tools.append(actions);
     const actionButton=(label,verb,off=false)=>{
       const b=button(label,()=>submit(lease,verb),locked||off);
       b.dataset.action=verb;actions.append(b);return b
     };
+    const clientId=linked?.id||ctx.exact.get(address);
+    if(clientId){
+      const show=button('В клиентах',()=>ctx.reveal(clientId),locked);
+      show.dataset.action='show';show.title='Показать в таблице клиентов';actions.append(show)
+    }else{
+      const add=actionButton('Добавить в клиенты','add',!!action||invalid||disabled||inactive);
+      if(inactive)add.title='Нужна активная динамическая аренда.'
+    }
     if(action){
       const cancel=actionButton('Отменить','cancel');
-      cancel.title={route:'Отменить маршрут',pin:'Отменить закрепление',unpin:'Отменить отвязку',disable:'Отменить отключение',enable:'Отменить включение'}[action]
+      cancel.title={pin:'Отменить закрепление',unpin:'Отменить отвязку',disable:'Отменить отключение',enable:'Отменить включение'}[action]
     }else{
       if(lease.active){
         if(lease.dynamic)actionButton('Закрепить','pin',invalid);
@@ -243,8 +226,8 @@ function mount(root){
     blank.textContent=leases.length?'Совпадений не найдено':'Аренд DHCP пока нет';table.hidden=!filtered.length;
     const rows=filtered.slice(page*pageSize,(page+1)*pageSize);
     const locked=busy||!ctx.live||!!ctx.error;
-    // Keep an open route menu and keyboard focus intact on the 30 second refresh.
-    const fingerprint=JSON.stringify([locked,ctx.version,ctx.choices,ctx.clients,ctx.pending,rows.map(({seen,expires,...r})=>r)]);
+    // Keep keyboard focus intact on a refresh with unchanged leases.
+    const fingerprint=JSON.stringify([locked,ctx.version,ctx.clients,ctx.pending,rows.map(({seen,expires,...r})=>[r,ctx.exact.get(r.address)])]);
     if(fingerprint!==tableKey){
       body.replaceChildren(...rows.map(l=>entry(l,owners.get(l.owner),pending.get(l.id),locked)));
       tableKey=fingerprint

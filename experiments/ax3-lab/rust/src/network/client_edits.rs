@@ -16,7 +16,7 @@ fn client(next: &mut Value, args: &Value) -> Checked<()> {
     let position = list.iter().position(|v| v["id"] == key);
     if let Some(i) = position {
         if linked(&list[i]) {
-            return Err("Измените маршрут в списке DHCP-клиентов");
+            return Err("Адрес клиента привязан к аренде DHCP");
         }
     }
     if let Some(row) = args.get("row").filter(|r| !r.is_null()) {
@@ -49,6 +49,49 @@ fn client(next: &mut Value, args: &Value) -> Checked<()> {
 fn linked(row: &Value) -> bool {
     row["dhcp_owner"].as_str().is_some_and(|s| !s.is_empty())
 }
+
+fn exact_host(row: &Value, address: &str) -> bool {
+    let value = row["address"].as_str().unwrap_or_default();
+    value.strip_suffix("/32").unwrap_or(value) == address
+        || value
+            .split_once('-')
+            .is_some_and(|(a, b)| a.trim() == address && b.trim() == address)
+}
+
+// Adding a lease must preserve the effective policy, including narrower
+// exceptions inside personal scenarios. Never accept a browser-supplied route.
+fn inherited_route(next: &Value, args: &Value, item: &Value, live: &Value) -> Checked<String> {
+    let address = item["address"].as_str().ok_or(GONE)?;
+    if args["owner"] != item["owner"] || args["address"] != address || !args["route"].is_null() {
+        return Err(GONE);
+    }
+    let matches = |r: &Value| r["id"] == item["id"] || r["address"] == address;
+    if live["leases"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| matches(r) || r["owner"] == item["owner"])
+        .count()
+        != 1
+        || next["dhcp"].as_array().into_iter().flatten().any(matches)
+    {
+        return Err("Проверьте аренду DHCP и ожидающие действия для этого адреса");
+    }
+    if next["clients"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|r| r["dhcp_owner"] == item["owner"] || exact_host(r, address))
+    {
+        return Err("Клиент с этим адресом уже добавлен");
+    }
+    let current = policy::lookup(&read(next)?, address)?;
+    Ok(current["client"]["route"]
+        .as_str()
+        .unwrap_or("RULES")
+        .to_owned())
+}
+
 fn lease(next: &mut Value, args: &Value, applied: &Value, live: &Value) -> Checked<()> {
     let id = args["id"].as_str().ok_or(GONE)?;
     let op = args["action"].as_str().ok_or(GONE)?;
@@ -64,6 +107,16 @@ fn lease(next: &mut Value, args: &Value, applied: &Value, live: &Value) -> Check
         .ok_or(GONE)?;
     let address = item["address"].as_str().ok_or(GONE)?;
     let dynamic = item["dynamic"] == true;
+    if args.get("owner").is_some_and(|v| v != owner)
+        || args.get("address").is_some_and(|v| v != address)
+    {
+        return Err(GONE);
+    }
+    let inherited = if op == "add" {
+        Some(inherited_route(next, args, item, live)?)
+    } else {
+        None
+    };
     let static_route = !dynamic
         && next["clients"]
             .as_array()
@@ -88,8 +141,8 @@ fn lease(next: &mut Value, args: &Value, applied: &Value, live: &Value) -> Check
         "unpin" if !dynamic => "unpin",
         "disable" if !disabled => "disable",
         "enable" if disabled && !dynamic => "enable",
-        "route" if !disabled && dynamic => "pin",
-        "route" if !disabled => prev
+        "add" | "route" if !disabled && dynamic => "pin",
+        "add" | "route" if !disabled => prev
             .as_ref()
             .and_then(|v| v["action"].as_str())
             .unwrap_or(""),
@@ -102,26 +155,17 @@ fn lease(next: &mut Value, args: &Value, applied: &Value, live: &Value) -> Check
     let clients = rows(next, "clients")?;
     let pos = clients.iter().position(|r| r["dhcp_owner"] == owner);
     match op {
-        "route" => {
-            let route = args["route"]
-                .as_str()
+        "add" | "route" => {
+            let route = inherited
+                .as_deref()
+                .or_else(|| args["route"].as_str())
                 .filter(|v| !v.is_empty())
                 .ok_or("Выберите маршрут")?;
             if let Some(i) = pos {
                 clients[i]["route"] = route.into();
-                clients[i]["enabled"] = true.into();
             } else {
-                let name = ["comment", "host"]
-                    .iter()
-                    .filter_map(|k| item[*k].as_str())
-                    .find(|s| !s.is_empty())
-                    .unwrap_or("")
-                    .chars()
-                    .filter(|c| !c.is_control())
-                    .take(100)
-                    .collect::<String>();
                 clients.push(json!({"id":format!("lease-{owner}"),"dhcp_owner":owner,"list":"DHCP","address":address,
-                    "enabled":true,"route":route,"name":name}));
+                    "enabled":true,"route":route,"name":format!("Контейнер · {address}")}));
             }
         }
         "disable" | "enable" => {
@@ -204,6 +248,91 @@ mod tests {
     fn args(op: &str) -> Value {
         json!({"id":"a".repeat(64),"action":op,"route":"SELECTOR"})
     }
+    fn add() -> Value {
+        json!({"id":"a".repeat(64),"owner":"b".repeat(64),"address":"10.0.0.22","action":"add"})
+    }
+
+    #[test]
+    fn add_dynamic_inherits_most_specific_policy_and_cancel_drops_pin() {
+        let route = "SCENARIO:1111111111111111:DIRECT";
+        let mut data = json!({"clients":[
+            {"id":"broad","name":"LAN","address":"10.0.0.0/24","enabled":true,"route":"BYPASS"},
+            {"id":"narrow","name":"group","address":"10.0.0.16/28","enabled":true,"route":route}
+        ]});
+        let saved = data["clients"].clone();
+        lease(&mut data, &add(), &saved, &live(true)).unwrap();
+        assert_eq!(data["dhcp"].as_array().unwrap().len(), 1);
+        assert_eq!(data["dhcp"][0]["action"], "pin");
+        assert_eq!(data["clients"][2]["route"], route);
+        assert_eq!(data["clients"][2]["name"], "Контейнер · 10.0.0.22");
+        assert_eq!(data["clients"][2]["dhcp_owner"], add()["owner"]);
+        assert!(policy::client_policies(&read(&data).unwrap()).is_ok());
+        lease(&mut data, &args("cancel"), &saved, &live(true)).unwrap();
+        assert_eq!(data["clients"], saved);
+        assert_eq!(data["dhcp"], json!([]));
+    }
+
+    #[test]
+    fn add_offline_static_and_edit_or_remove_policy_leaves_lease_alone() {
+        let mut row = live(false);
+        row["leases"][0]["active"] = false.into();
+        let mut data = json!({});
+        lease(&mut data, &add(), &Value::Null, &row).unwrap();
+        assert_eq!(data["clients"][0]["route"], "RULES");
+        assert_eq!(data["dhcp"], json!([]));
+        let saved = data["clients"].clone();
+        let key = json!({"kind":"clients","key":saved[0]["id"]});
+        super::super::edit(&mut data, "toggle", &key, &Value::Null).unwrap();
+        lease(&mut data, &args("route"), &saved, &row).unwrap();
+        assert_eq!(data["clients"][0]["enabled"], false);
+        assert_eq!(data["clients"][0]["route"], "SELECTOR");
+        assert_eq!(data["clients"][0]["dhcp_owner"], saved[0]["dhcp_owner"]);
+        super::super::edit(&mut data, "remove", &key, &Value::Null).unwrap();
+        assert_eq!(data["clients"], json!([]));
+        assert_eq!(data["dhcp"], json!([]));
+    }
+
+    #[test]
+    fn add_rejects_repeated_ambiguous_stale_or_already_pending_lease() {
+        let reject = |mut data: Value, req: Value, snapshot: Value| {
+            let before = data.clone();
+            assert!(lease(&mut data, &req, &Value::Null, &snapshot).is_err());
+            assert_eq!(data, before);
+        };
+        for field in ["id", "owner", "address", "route"] {
+            let mut req = add();
+            req[field] = "changed".into();
+            reject(json!({}), req, live(true));
+        }
+        let mut duplicate = live(true);
+        let mut second = duplicate["leases"][0].clone();
+        second["id"] = "c".repeat(64).into();
+        second["owner"] = "d".repeat(64).into();
+        duplicate["leases"].as_array_mut().unwrap().push(second);
+        reject(json!({}), add(), duplicate);
+        for address in ["10.0.0.22", "10.0.0.22/32", "10.0.0.22-10.0.0.22"] {
+            let data = json!({"clients":[{"id":"pc","address":address,"name":"old","enabled":false,"route":"DIRECT"}]});
+            reject(data, add(), live(false));
+        }
+        let mut data = json!({});
+        lease(&mut data, &args("pin"), &Value::Null, &live(true)).unwrap();
+        reject(data, add(), live(true));
+        let mut data = json!({});
+        lease(&mut data, &add(), &Value::Null, &live(false)).unwrap();
+        reject(data, add(), live(false));
+    }
+
+    #[test]
+    fn add_requires_an_enabled_lease_and_active_dynamic_address() {
+        let mut inactive = live(true);
+        inactive["leases"][0]["active"] = false.into();
+        let mut disabled = live(false);
+        disabled["leases"][0]["disabled"] = true.into();
+        for source in [inactive, disabled] {
+            assert!(lease(&mut json!({}), &add(), &Value::Null, &source).is_err());
+        }
+    }
+
     #[test]
     fn dynamic_route_pins_and_cancel_removes_only_the_associated_row() {
         let mut data = json!({"clients":[{"id":"other","address":"10.0.0.0/24","name":"LAN","enabled":true,"route":"RULES"}]});

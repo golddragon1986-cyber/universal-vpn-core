@@ -1698,6 +1698,34 @@ pub(crate) fn restore_capture(old: &Value, publish: impl FnOnce(&Value) -> Check
     transact(api, old, &mut next, delta.into_iter().map(Change::Clients).collect(), publish)
 }
 
+/// Reconcile the installed client ACL independently of the editor draft.
+/// Only an explicit queued request reaches here, never a polling request.
+pub(crate) fn sync_clients(old: &Value, persist: impl FnOnce(&Value) -> Checked<()>) -> Checked<Value> {
+    if old["restore"].is_object() || !clients::requests(&old["staged"]["network"])?.is_empty() {
+        return Err("Сначала завершите изменения списка RouterOS в черновике");
+    }
+    recover(old)?;
+    let api = Session::new()?;
+    let (plan, report) = clients::lan_sync::prepare(&api,old)?;
+    if !plan.is_empty() {
+        let mut next = old.clone();
+        let generation = old["generation"].as_u64().and_then(|n| n.checked_add(1))
+            .ok_or("Недоступно поколение настроек RouterOS")?;
+        next["generation"] = generation.into();
+        for (_, pool) in next["channel_pools"].as_object_mut().into_iter().flatten() {
+            pool["generation"] = generation.into();
+        }
+        next["view"]["revision"] = old["view"]["revision"].as_u64().ok_or("Нет ревизии конфигурации")?
+            .saturating_add(1).into();
+        let changes = plan.into_iter().map(Change::Captured).collect();
+        transact(api,old,&mut next,changes,|v| {
+            clients::lan_sync::verify(&Session::new()?, &report)?;
+            persist(v)
+        })?;
+    }
+    Ok(json!({"ok":true,"lan_sync":report}))
+}
+
 fn transact(
     api: impl Rest, old: &Value, next: &mut Value, changes: Vec<Change>,
     publish: impl FnOnce(&Value) -> Checked<()>,

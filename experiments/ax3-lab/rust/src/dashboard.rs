@@ -117,11 +117,22 @@ impl<'de> Deserialize<'de> for Active {
     }
 }
 
+// The core counts at the same point as its lifetime totals, including flows
+// which start and finish between two polls. Never substitute active bytes.
+#[derive(serde::Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ProtocolTotals {
+    tcp_download: u64,
+    tcp_upload: u64,
+    udp_download: u64,
+    udp_upload: u64,
+}
+
 #[derive(Deserialize, Debug, Clone, Copy)]
 #[serde(rename_all = "camelCase")]
 struct Totals {
     download_total: u64,
     upload_total: u64,
+    protocols: Option<ProtocolTotals>,
     connections: Option<Active>,
 }
 
@@ -131,8 +142,8 @@ impl Totals {
         json!({
             "download":self.download_total, "upload":self.upload_total,
             "active_download":active.all.download, "active_upload":active.all.upload,
-            "tcp_download":active.tcp.download, "tcp_upload":active.tcp.upload,
-            "udp_download":active.udp.download, "udp_upload":active.udp.upload,
+            "tcp_download":self.protocols.map(|p|p.tcp_download), "tcp_upload":self.protocols.map(|p|p.tcp_upload),
+            "udp_download":self.protocols.map(|p|p.udp_download), "udp_upload":self.protocols.map(|p|p.udp_upload),
         })
     }
 
@@ -722,7 +733,8 @@ mod tests {
           {"metadata":{"network":"udp","sourceIP":"192.0.2.1"},"download":2,"upload":4},
           {"metadata":{"network":"tcp"},"download":1},
           {"metadata":{"network":"unknown"},"download":3},
-          {"metadata":null}],"uploadTotal":1234,"downloadTotal":2345}"#;
+          {"metadata":null}],"uploadTotal":1234,"downloadTotal":2345,
+          "protocols":{"tcp_download":2000,"tcp_upload":1200,"udp_download":345,"udp_upload":34}}"#;
         let totals: Totals =
             serde_json::from_reader(BufReader::with_capacity(3, input.as_slice())).unwrap();
         assert_eq!(totals.connections(), [5, 2, 1]);
@@ -730,7 +742,7 @@ mod tests {
             totals.counters(),
             json!({
                 "download":2345,"upload":1234,"active_download":36,"active_upload":16,
-                "tcp_download":31,"tcp_upload":12,"udp_download":2,"udp_upload":4
+                "tcp_download":2000,"tcp_upload":1200,"udp_download":345,"udp_upload":34
             })
         );
         let mut history = History::default();
@@ -768,7 +780,8 @@ mod tests {
             serde_json::from_reader(BufReader::with_capacity(3, input.as_slice())).unwrap();
         assert_eq!(totals.connections(), [5, 3, 2]);
         assert_eq!(totals.counters()["active_upload"], 11);
-        assert_eq!(totals.counters()["udp_download"], 12);
+        assert_eq!(totals.connections.unwrap().udp.download, 12);
+        assert!(totals.counters()["udp_download"].is_null());
         for raw in ["", "invalid", "192.0.2.1", "2001:db8::1"] {
             let metadata: Metadata = serde_json::from_value(json!({"sourceIP":raw})).unwrap();
             assert_eq!(metadata.ip, raw.parse().ok());
@@ -909,6 +922,7 @@ mod tests {
         Totals {
             download_total,
             upload_total,
+            protocols: None,
             connections: None,
         }
     }

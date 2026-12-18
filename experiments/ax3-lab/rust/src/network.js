@@ -157,11 +157,6 @@ function personalRoutes(s,check){
     route.addEventListener('change',update);update();
     return ()=>route.value==='SCENARIO'?widget.read():route.value
   }
-  function displayName(value){
-    const match=personalKey(value);
-    if(!match)return null;
-    return scenarios.get(match[1])?.name||'Сценарий недоступен'
-  }
   // The two table controls project one stored policy. Never publish an
   // intermediate client row when switching the channel of a scenario.
   function controls(value,address,save){
@@ -217,31 +212,7 @@ function personalRoutes(s,check){
     route.title=route.selectedOptions[0].textContent;
     return {route,scenario}
   }
-  function attach(route,address,save){
-    const value=route.value,current=personalKey(value);
-    const open=()=>{
-      const dialog=modal('Персональный сценарий'),widget=fields(current);
-      dialog.dialog.style.setProperty('--dialog-width','540px');
-      dialog.content.append(note(address),widget.root);
-      dialog.save('Сохранить в черновик',async()=>{check();await save(widget.read())});
-      dialog.open()
-    };
-    if(scenarios.size||current){
-      route.add(new Option(current?'Изменить сценарий…':'Персональный сценарий…','SCENARIO'),1);
-      if(current){
-        const selected=route.selectedOptions[0],row=scenarios.get(current[1]);
-        selected.translate=!row||!!row.builtin;
-        selected.textContent=displayName(value);
-        selected.disabled=false;
-        route.title=selected.textContent
-      }
-    }
-    route.onchange=()=>{
-      if(route.value!=='SCENARIO')return save(route.value);
-      route.value=value;open()
-    }
-  }
-  return {editor,attach,label,displayName,controls}
+  return {editor,label,controls}
 }
 window.clientPolicyLabel=(s,key)=>personalKey(key)?personalRoutes(s).label(key):clientChoices(s).find(([k])=>k===key)?.[1]||key;
 const modes=[['parallel','Параллельно'],['serial','Последовательно']];

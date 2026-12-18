@@ -1946,5 +1946,5 @@ window.panelI18n.add({
   "Лимиты уже изменились. Откройте настройки заново": "The limits have changed. Reopen the settings.",
   "Жёсткий лимит ниже текущего потребления ОЗУ": "The hard limit is below current memory usage",
   "Нет подтверждения от RouterOS. Проверьте лимиты после восстановления связи": "RouterOS did not confirm the change. Check the limits when connectivity returns.",
-  "Трафик TCP и UDP показан только для активных соединений.": "TCP and UDP traffic counts only active connections."
+  "TCP и UDP учитывают все соединения с запуска ядра, включая завершённые.": "TCP and UDP include all connections since core startup, including closed ones."
 });

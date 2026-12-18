@@ -797,7 +797,7 @@ main{padding-top:10px}
             <tr><th scope="row">UDP</th><td id="core-udp-download">—</td><td id="core-udp-upload">—</td></tr>
           </tbody>
         </table>
-        <p id="network-note" class="hint">Трафик TCP и UDP показан только для активных соединений.</p>
+        <p id="network-note" class="hint">TCP и UDP учитывают все соединения с запуска ядра, включая завершённые.</p>
       </div>
     </div>
     <div class="box stack">
@@ -1079,10 +1079,10 @@ function ingestSamples(frame){
     if(page==='quick-setup')window.renderSystem?.(state,page)
   }
   if(rate){
-    const [ts,pair,[download,upload]]=rate;
+    const [ts,pair,[download,upload],protocols]=rate;
     // Lifetime counters remain useful even if this point predates a clock correction.
     dash.core_online=true;
-    dash.network={...dash.network,download,upload};
+    dash.network={...dash.network,download,upload,tcp_download:null,tcp_upload:null,udp_download:null,udp_upload:null,...protocols};
     if(ts<=frame.now){dash.fastRate=ts;appendSample('traffic',[ts,[pair]])}
   }else if(rate===null)dash.core_online=false;
   if(resource&&resource.sample?.[0]<=frame.now){

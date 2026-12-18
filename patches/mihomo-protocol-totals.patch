@@ -1,0 +1,257 @@
+diff --git a/hub/route/server.go b/hub/route/server.go
+--- a/hub/route/server.go
++++ b/hub/route/server.go
+@@ -46,10 +46,11 @@
+ }
+ 
+ type Traffic struct {
+-	Up        int64 `json:"up"`
+-	Down      int64 `json:"down"`
+-	UpTotal   int64 `json:"upTotal"`
+-	DownTotal int64 `json:"downTotal"`
++	Protocols statistic.ProtocolTotals `json:"protocols"`
++	Up        int64                    `json:"up"`
++	Down      int64                    `json:"down"`
++	UpTotal   int64                    `json:"upTotal"`
++	DownTotal int64                    `json:"downTotal"`
+ }
+ 
+ type Memory struct {
+@@ -391,8 +392,10 @@
+ 	for range tick.C {
+ 		buf.Reset()
+ 		up, down := t.Now()
+-		upTotal, downTotal := t.Total()
++		protocols := t.ProtocolTotals()
++		upTotal, downTotal := protocols.Total()
+ 		if err := json.NewEncoder(buf).Encode(Traffic{
++			Protocols: protocols,
+ 			Up:        up,
+ 			Down:      down,
+ 			UpTotal:   upTotal,
+diff --git a/tunnel/statistic/manager.go b/tunnel/statistic/manager.go
+--- a/tunnel/statistic/manager.go
++++ b/tunnel/statistic/manager.go
+@@ -13,28 +13,30 @@
+ 
+ func init() {
+ 	DefaultManager = &Manager{
+-		uploadTemp:    atomic.NewInt64(0),
+-		downloadTemp:  atomic.NewInt64(0),
+-		uploadBlip:    atomic.NewInt64(0),
+-		downloadBlip:  atomic.NewInt64(0),
+-		uploadTotal:   atomic.NewInt64(0),
+-		downloadTotal: atomic.NewInt64(0),
+-		pid:           int32(os.Getpid()),
++		uploadTemp:   atomic.NewInt64(0),
++		downloadTemp: atomic.NewInt64(0),
++		uploadBlip:   atomic.NewInt64(0),
++		downloadBlip: atomic.NewInt64(0),
++		tcpUpload:    atomic.NewInt64(0),
++		tcpDownload:  atomic.NewInt64(0),
++		pid:          int32(os.Getpid()),
+ 	}
+ 
+ 	go DefaultManager.handle()
+ }
+ 
+ type Manager struct {
+-	connections   xsync.Map[string, Tracker]
+-	uploadTemp    atomic.Int64
+-	downloadTemp  atomic.Int64
+-	uploadBlip    atomic.Int64
+-	downloadBlip  atomic.Int64
+-	uploadTotal   atomic.Int64
+-	downloadTotal atomic.Int64
+-	pid           int32
+-	memory        uint64
++	connections  xsync.Map[string, Tracker]
++	uploadTemp   atomic.Int64
++	downloadTemp atomic.Int64
++	uploadBlip   atomic.Int64
++	downloadBlip atomic.Int64
++	tcpUpload    atomic.Int64
++	tcpDownload  atomic.Int64
++	udpUpload    atomic.Int64
++	udpDownload  atomic.Int64
++	pid          int32
++	memory       uint64
+ }
+ 
+ func (m *Manager) Join(c Tracker) {
+@@ -58,14 +60,41 @@
+ 	})
+ }
+ 
++// Stream trackers keep using the original methods. Packet trackers increment
++// only the UDP counters. Both feed the same per-second speed measurement.
+ func (m *Manager) PushUploaded(size int64) {
+ 	m.uploadTemp.Add(size)
+-	m.uploadTotal.Add(size)
++	m.tcpUpload.Add(size)
+ }
+ 
+ func (m *Manager) PushDownloaded(size int64) {
+ 	m.downloadTemp.Add(size)
+-	m.downloadTotal.Add(size)
++	m.tcpDownload.Add(size)
++}
++
++func (m *Manager) pushUDPUploaded(size int64) {
++	m.uploadTemp.Add(size)
++	m.udpUpload.Add(size)
++}
++
++func (m *Manager) pushUDPDownloaded(size int64) {
++	m.downloadTemp.Add(size)
++	m.udpDownload.Add(size)
++}
++
++type ProtocolTotals struct {
++	TCPDownload int64 `json:"tcp_download"`
++	TCPUpload   int64 `json:"tcp_upload"`
++	UDPDownload int64 `json:"udp_download"`
++	UDPUpload   int64 `json:"udp_upload"`
++}
++
++func (m *Manager) ProtocolTotals() ProtocolTotals {
++	return ProtocolTotals{TCPDownload: m.tcpDownload.Load(), TCPUpload: m.tcpUpload.Load(), UDPDownload: m.udpDownload.Load(), UDPUpload: m.udpUpload.Load()}
++}
++
++func (p ProtocolTotals) Total() (up, down int64) {
++	return p.TCPUpload + p.UDPUpload, p.TCPDownload + p.UDPDownload
+ }
+ 
+ func (m *Manager) Now() (up int64, down int64) {
+@@ -73,7 +102,7 @@
+ }
+ 
+ func (m *Manager) Total() (up, down int64) {
+-	return m.uploadTotal.Load(), m.downloadTotal.Load()
++	return m.ProtocolTotals().Total()
+ }
+ 
+ func (m *Manager) Memory() uint64 {
+@@ -87,9 +116,12 @@
+ 		connections = append(connections, c.Info())
+ 		return true
+ 	})
++	p := m.ProtocolTotals()
++	up, down := p.Total()
+ 	return &Snapshot{
+-		UploadTotal:   m.uploadTotal.Load(),
+-		DownloadTotal: m.downloadTotal.Load(),
++		Protocols:     p,
++		UploadTotal:   up,
++		DownloadTotal: down,
+ 		Connections:   connections,
+ 		Memory:        m.memory,
+ 	}
+@@ -106,10 +138,12 @@
+ func (m *Manager) ResetStatistic() {
+ 	m.uploadTemp.Store(0)
+ 	m.uploadBlip.Store(0)
+-	m.uploadTotal.Store(0)
++	m.tcpUpload.Store(0)
+ 	m.downloadTemp.Store(0)
+ 	m.downloadBlip.Store(0)
+-	m.downloadTotal.Store(0)
++	m.tcpDownload.Store(0)
++	m.udpDownload.Store(0)
++	m.udpUpload.Store(0)
+ }
+ 
+ func (m *Manager) handle() {
+@@ -122,6 +156,7 @@
+ }
+ 
+ type Snapshot struct {
++	Protocols     ProtocolTotals `json:"protocols"`
+ 	DownloadTotal int64          `json:"downloadTotal"`
+ 	UploadTotal   int64          `json:"uploadTotal"`
+ 	Connections   []*TrackerInfo `json:"connections"`
+diff --git a/tunnel/statistic/tracker.go b/tunnel/statistic/tracker.go
+--- a/tunnel/statistic/tracker.go
++++ b/tunnel/statistic/tracker.go
+@@ -182,7 +182,7 @@
+ 	n, addr, err := ut.PacketConn.ReadFrom(b)
+ 	download := int64(n)
+ 	if ut.pushToManager {
+-		ut.manager.PushDownloaded(download)
++		ut.manager.pushUDPDownloaded(download)
+ 	}
+ 	ut.DownloadTotal.Add(download)
+ 	ut.meter.credit(download, true)
+@@ -193,7 +193,7 @@
+ 	data, put, addr, err = ut.PacketConn.WaitReadFrom()
+ 	download := int64(len(data))
+ 	if ut.pushToManager {
+-		ut.manager.PushDownloaded(download)
++		ut.manager.pushUDPDownloaded(download)
+ 	}
+ 	ut.DownloadTotal.Add(download)
+ 	ut.meter.credit(download, true)
+@@ -204,7 +204,7 @@
+ 	n, err := ut.PacketConn.WriteTo(b, addr)
+ 	upload := int64(n)
+ 	if ut.pushToManager {
+-		ut.manager.PushUploaded(upload)
++		ut.manager.pushUDPUploaded(upload)
+ 	}
+ 	ut.UploadTotal.Add(upload)
+ 	ut.meter.credit(upload, false)
+@@ -241,10 +241,10 @@
+ 
+ 	if pushToManager {
+ 		if uploadTotal > 0 {
+-			manager.PushUploaded(uploadTotal)
++			manager.pushUDPUploaded(uploadTotal)
+ 		}
+ 		if downloadTotal > 0 {
+-			manager.PushDownloaded(downloadTotal)
++			manager.pushUDPDownloaded(downloadTotal)
+ 		}
+ 	}
+ 
+diff --git a/tunnel/statistic/uvpnc_protocol_test.go b/tunnel/statistic/uvpnc_protocol_test.go
+new file mode 100644
+--- /dev/null
++++ b/tunnel/statistic/uvpnc_protocol_test.go
+@@ -0,0 +1,37 @@
++package statistic
++
++import (
++	C "github.com/metacubex/mihomo/constant"
++	"testing"
++)
++
++func TestUvpncProtocolTotalsSurviveClose(t *testing.T) {
++	m := new(Manager)
++	c := NewTCPTracker(streamFixture{}, m, &C.Metadata{}, nil, 7, 5, true)
++	u := NewUDPTracker(packetFixture{}, m, &C.Metadata{}, nil, 21, 13, true)
++	c.Read(make([]byte, 150))
++	c.Write(make([]byte, 400))
++	u.ReadFrom(make([]byte, 44))
++	u.WriteTo(make([]byte, 91), nil)
++	ignored := NewTCPTracker(streamFixture{}, m, &C.Metadata{}, nil, 123, 456, false)
++	ignored.Read(make([]byte, 34))
++	ignored.Close()
++	check := func(active int) {
++		t.Helper()
++		snap := m.Snapshot()
++		want := ProtocolTotals{TCPDownload: 155, TCPUpload: 407, UDPDownload: 57, UDPUpload: 112}
++		up, down := m.Total()
++		if len(snap.Connections) != active || snap.Protocols != want || up != 519 || down != 212 || snap.UploadTotal != up || snap.DownloadTotal != down {
++			t.Fatalf("inconsistent totals %+v", snap)
++		}
++	}
++	check(2)
++	c.Close()
++	check(1)
++	u.Close()
++	check(0)
++	m.ResetStatistic()
++	if m.Snapshot().Protocols != (ProtocolTotals{}) {
++		t.Fatal("counters not reset")
++	}
++}

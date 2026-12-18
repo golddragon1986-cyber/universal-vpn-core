@@ -243,6 +243,11 @@ fn worker() {
                     .unwrap_or("Операция завершилась с ошибкой"),
             )
         };
+        if success {
+            if let Some(report) = result.get("lan_sync") {
+                system::note_lan_sync(task.key, report);
+            }
+        }
         let draft_rejected = system::stage(
             task.key,
             if success { "done" } else { "error" },

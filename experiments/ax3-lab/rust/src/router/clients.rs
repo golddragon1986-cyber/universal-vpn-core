@@ -1,6 +1,8 @@
 //! Explicit edits of the DNS ingress address lists. The router's row IDs and
 //! writable REST paths are resolved only from the current, verified snapshot.
 use super::*;
+#[path = "lan_sync.rs"]
+pub(super) mod lan_sync;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -239,6 +241,11 @@ fn admin_name(list: &str) -> String {
 fn port(v: &Value, p: &str) -> bool {
     v == p || v.as_u64().is_some_and(|n| n.to_string() == p)
 }
+fn client_dns_filter(r: &Value) -> bool {
+    r["chain"] == "uvpn-main-in" && r["action"] == "accept"
+        && r["comment"] == "uvpn-main: base"
+        && matches!(s(r,"protocol"), "tcp" | "udp") && port(&r["dst-port"], "53")
+}
 fn managed(nat: bool, r: &Value) -> bool {
     if nat {
         r["action"] == "dst-nat"
@@ -312,7 +319,11 @@ fn snapshot(api: &impl Rest) -> Checked<State> {
             let Some(group) = groups.get_mut(name) else {
                 continue;
             };
-            if managed(nat, row) {
+            // The installer tags panel access and DNS alike. Only management
+            // may move to the isolated ACL. DNS must follow new LAN clients.
+            if !nat && client_dns_filter(row) {
+                group.routes.push(Binding::from(false,row));
+            } else if managed(nat, row) {
                 group.management.push(Binding::from(nat, row));
                 group.blocked |= rid(row).is_err() || yes(&row["dynamic"]);
             } else if !nat
@@ -446,6 +457,10 @@ pub(super) fn plan(api: &impl Rest, data: &Value) -> Checked<Vec<Delta>> {
         return Ok(vec![]);
     }
     let state = snapshot(api)?;
+    plan_rows(&state,actions)
+}
+
+fn plan_rows(state:&State,actions:Vec<Captured>) -> Checked<Vec<Delta>> {
     let mut changes = vec![];
     let mut touched = BTreeSet::new();
     let mut seen = BTreeSet::<(String, String)>::new();
@@ -845,6 +860,71 @@ mod tests {
             Ok(Value::Null)
         }
     }
+    #[test]
+    fn sync_only_reconciles_owned_networks_and_preserves_management() {
+        let api = Mock::new();
+        {
+            let mut rows = api.db.borrow_mut();
+            rows["interface/list/member"] = json!([
+                {"list":"LAN","interface":"bridge"},{"list":"LAN","interface":"guests"},
+                {"list":"WAN","interface":"ether1"},{"list":"LAN","interface":"ether1"}
+            ]);
+            rows["ip/address"] = json!([
+                {"interface":"bridge","address":"10.0.0.253/24","network":"10.0.0.0"},
+                {"interface":"bridge","address":"10.0.0.1/24"},
+                {"interface":"guests","address":"192.168.88.1/24"},
+                {"interface":"ether1","address":"192.168.66.1/24"},
+                {"interface":"bridge","address":"172.31.41.2/24"},
+                {"interface":"bridge","address":"10.99.0.1/24","disabled":"true"}
+            ]);
+            for protocol in ["udp", "tcp"] {
+                let id = if protocol=="udp" {"*E"} else {"*F"};
+                rows[FILTER].as_array_mut().unwrap().push(json!({
+                    ".id":id,"chain":"uvpn-main-in","protocol":protocol,"dst-port":"53",
+                    "src-address-list":LAN,"comment":"uvpn-main: base","action":"accept"
+                }));
+            }
+            rows[ACL].as_array_mut().unwrap().extend([
+                json!({".id":"*9","address":"10.0.0.0/24","comment":"uvpn-main: base","list":LAN}),
+                json!({".id":"*A","address":"192.168.77.0/24","comment":"uvpn-main: base","list":LAN}),
+                json!({".id":"*B","address":"10.99.0.0/24","comment":"uvpn-main: base","list":LAN}),
+                json!({".id":"*C","address":"10.55.0.0/24","comment":"uvpn-main: base","list":LAN})
+            ]);
+        }
+        let config=json!({"modules":{"network":{"clients":[{"address":"10.55.0.0/24","route":"DIRECT"}]}}});
+        let (changes,report)=lan_sync::prepare(&api,&config).unwrap();
+        assert_eq!(report["added"],json!(["192.168.88.0/24"]));
+        assert_eq!(report["removed"],json!(["192.168.77.0/24"]));
+        assert_eq!(report["unchanged"],json!(["10.0.0.0/24"]));
+        assert_eq!(report["management_separated"],true);
+        assert_eq!(report["kept"],json!(["10.0.0.35","10.55.0.0/24","10.99.0.0/24"]));
+        for op in &changes {execute(&api,op,false).unwrap();}
+        lan_sync::verify(&api,&report).unwrap();
+        assert_eq!(api.db.borrow()[FILTER].as_array().unwrap().iter()
+            .filter(|f| f["src-address-list"]==LAN && client_dns_filter(f)).count(), 2);
+        assert!(lan_sync::prepare(&api,&config).unwrap().0.is_empty());
+        assert!(!api.db.borrow()[ACL].as_array().unwrap().iter().any(|r|r["list"]==ADMIN && r["address"]=="192.168.88.0/24"));
+        api.db.borrow_mut()["ip/address"].as_array_mut().unwrap().remove(2);
+        let (remove,r)=lan_sync::prepare(&api,&config).unwrap();
+        assert_eq!(r["removed"],json!(["192.168.88.0/24"]));
+        assert_eq!(remove.len(),1);
+        for op in &remove {execute(&api,op,false).unwrap();}
+        lan_sync::verify(&api,&r).unwrap();
+        api.check_access();
+    }
+
+    #[test]
+    fn sync_rejects_empty_or_inconsistent_inventory_before_writing() {
+        let api=Mock::new();
+        api.db.borrow_mut()["interface/list/member"]=json!([{"list":"LAN","interface":"bridge"}]);
+        for value in [Value::Null,json!([]),json!([{}]),json!([{"interface":"bridge","address":"bad"}]),
+            json!([{"interface":"ether1","address":"10.0.0.2/24"}])] {
+            api.db.borrow_mut()["ip/address"]=value;
+            assert!(lan_sync::prepare(&api,&json!({})).is_err());
+        }
+        assert_eq!(api.sequence.get(),0);
+    }
+
     #[test]
     fn protected_list_is_split_before_capture_and_restored_in_reverse() {
         let api = Mock::new();

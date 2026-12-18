@@ -55,6 +55,10 @@ css.textContent=`
 .cp-matrix .cp-deleted{background:#d94b5910}
 .cp-card .cp-pages{justify-content:flex-end;font-size:13px;gap:10px}
 .cp-message:empty,.cp-meta:empty{display:none}
+.cp-sync{display:grid;gap:4px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;font-size:13px;overflow-wrap:anywhere}
+.cp-sync:empty{display:none}
+.cp-sync summary{cursor:pointer}
+.cp-sync summary~div{margin-top:5px}
 .cp-card .cp-option{align-self:center}
 .cp-more{display:grid;gap:10px}
 .cp-more>.box{padding:14px;gap:12px}
@@ -97,6 +101,13 @@ css.textContent=`
 `;
 document.head.append(css);
 const words={
+  'Синхронизация сетей LAN':'Sync LAN networks',
+  'Сверить сети LAN с RouterOS и сразу применить изменения через очередь':'Compare LAN networks with RouterOS and apply changes immediately via the queue',
+  'Сверяем сети LAN с RouterOS…':'Comparing LAN networks with RouterOS…',
+  'Сети LAN обновлены':'LAN networks updated','Сети LAN без изменений':'No changes to LAN networks',
+  'Добавлены':'Added','Удалены':'Removed','Без изменений':'Unchanged',
+  'Сохранены вручную или защищены':'Manual or protected entries retained',
+  'Пропущены':'Skipped','Доступ к панели выделен в отдельный список':'Panel access moved to a separate list',
   'Аренда больше не найдена':'Lease no longer found','Удалить маршрут':'Remove route',
   'Включены':'Enabled','Отключены':'Disabled','Всего':'Total','Соединений':'Connections',
   'Клиенты контейнера':'Container clients','Список RouterOS':'RouterOS list','Все списки':'All lists',
@@ -135,7 +146,7 @@ function input(value,label){
 const identity=r=>JSON.stringify([r.list||'',r.address?.replace(/\/32$/,'')]);
 const clientName=address=>'Контейнер · '+address;
 const signature=r=>JSON.stringify([r.address,r.name||'',r.list||'',r.route||'RULES',r.enabled]);
-function combine(net,applied,snapshot,owners){
+function combine(net,applied,snapshot){
  const policies=list(net.clients),saved=new Map(applied.map(r=>[r.id,r]));
  const pending=new Map(list(net.captured).map(r=>[r.id,r]));
  const rows=[],used=new Set();
@@ -159,22 +170,23 @@ function combine(net,applied,snapshot,owners){
  }
  const ids=new Set(policies.map(c=>c.id));
  for(const row of policies){
-   if(used.has(row.id)||row.dhcp_owner&&owners.has(row.dhcp_owner))continue;
+   if(used.has(row.id))continue;
    const prev=saved.get(row.id);
-   rows.push({row,prev,added:!prev,changed:!prev||signature(row)!==signature(prev),readonly:!!row.dhcp_owner});
+   rows.push({row,prev,added:!prev,changed:!prev||signature(row)!==signature(prev)});
  }
  for(const prev of applied)if(!used.has(prev.id)&&!ids.has(prev.id)&&!prev.dhcp_owner){
    rows.push({row:prev,prev,removed:true,changed:true});
  }
  return {rows,stale:pending.size>0||list(net.captured).some(o=>o.action==='add'&&snapshot.baseline!==o.baseline)};
 }
-function resolver(rows){
- const entries=rows.filter(it=>it.row.enabled&&!it.removed).map(({row})=>[ipRange(row.address),row])
-   .filter(([span])=>span).sort(([a],[b])=>(a[1]-a[0])-(b[1]-b[0]));
- return (ip,manualOnly=false)=>{
-   const q=ipRange(ip);
-   return q&&entries.find(([[a,b],row])=>a<=q[0]&&q[0]<=b&&(!manualOnly||!row.dhcp_owner))?.[1]
- };
+function exactClients(rows){
+ const result=new Map();
+ for(const {row,removed} of rows){
+   if(removed)continue;
+   const span=ipRange(row.address);
+   if(span&&span[0]===span[1])result.set(row.address.split(/[\/-]/)[0].trim(),row.id)
+ }
+ return result
 }
 function make(root,embedded){
  window.panelI18n?.add(words);
@@ -186,12 +198,14 @@ function make(root,embedded){
  let source=embedded?'':url.searchParams.get('source')||'';
  const status=menu([['','Все состояния'],['enabled','Включены'],['disabled','Отключены'],['pending','Черновик']],
     !embedded&&['enabled','disabled','pending'].includes(url.searchParams.get('status'))?url.searchParams.get('status'):'','Состояние');
- let index=1;
+ let index=1,revealId='';
  const title=el('h2','','Клиенты контейнера'),meta=el('div','cp-meta'),message=el('div','cp-message warn'),tools=dom('div','flex wrap cp-header-tools');
  message.setAttribute('role','status');
  const container=dom('div','box stack cp-card'),leasesHost=el('div','stack'),footer=el('div','cp-more');
- const refresh=button('Обновить',()=>load()),bulk=button('Списком',()=>context.bulk('clients',editorOptions())),
+ const report=el('div','cp-sync');report.setAttribute('role','status');
+ const refresh=button('Обновить',()=>syncLan()),bulk=button('Списком',()=>context.bulk('clients',editorOptions())),
        add=button('Добавить клиента',()=>context.editor('clients',null,editorOptions()));add.className='primary';
+ refresh.title='Сверить сети LAN с RouterOS и сразу применить изменения через очередь';
  tools.append(refresh,bulk,add);
  const search=dom('form','cp-tools',field('Поиск клиентов',query),field('Список RouterOS',origin),field('Состояние',status));
  const submit=el('button','','Найти');submit.type='submit';
@@ -200,7 +214,7 @@ function make(root,embedded){
  const columns=['Адрес или сеть','Маршрут','Сценарий','Действия'];
  for(const label of columns)head.append(el('th','',label));
  const pages=el('div','flex cp-pages'),count=el('small'),pagination=dom('div','spread cp-pagination',count,pages);
- container.append(dom('div','spread',title,tools),meta,search,message,table,pagination);
+ container.append(dom('div','spread',title,tools),meta,report,search,message,table,pagination);
  root.replaceChildren(container,leasesHost,footer);
  function filter(){
    index=1;source=origin.value;stamp='';
@@ -232,10 +246,33 @@ function make(root,embedded){
    else leaseError=dhcp.reason.message;
    draw();
  }
+ // Only the explicit top button can reconcile networks. Polling, tab changes
+ // and the independent DHCP refresh must remain read-only.
+ async function syncLan(){
+   if(!connected||loading||saving)return;
+   report.replaceChildren(el('span','','Сверяем сети LAN с RouterOS…'));
+   try{
+     const {lan_sync:r}=await save('client_sync',{});
+     const count=list(r.added).length+list(r.removed).length;
+     const details=el('details');details.open=count>0;
+     details.append(dom('summary','',el('b',count?'positive':'',count?'Сети LAN обновлены':'Сети LAN без изменений'),
+        el('span','hint',' · +'+list(r.added).length+' / −'+list(r.removed).length+' · '+new Date().toLocaleTimeString())));
+     for(const [key,label] of [['added','Добавлены'],['removed','Удалены'],['unchanged','Без изменений'],
+                                ['kept','Сохранены вручную или защищены'],['skipped','Пропущены']]){
+       const rows=list(r[key]);
+       if(rows.length)details.append(dom('div','',el('span','hint',label),raw('span',' · '+rows.join(', '))))
+     }
+     if(r.management_separated)details.append(el('div','hint','Доступ к панели выделен в отдельный список'));
+     report.replaceChildren(details);
+   }catch(e){
+     report.replaceChildren(el('span','negative',e.message||localize('Не удалось прочитать список RouterOS')))
+   }
+   await load()
+ }
  async function save(action,args){
    if(saving)throw Error('Дождитесь завершения операции');
    saving=true;error='';draw();
-   try{await context.edit('clients',action,args)}
+   try{return await context.edit('clients',action,args)}
    finally{saving=false;stamp='';draw()}
  }
  const changes=async (fn)=>{
@@ -275,6 +312,19 @@ function make(root,embedded){
    return args;
  }
  function stage(item,row,undo=false){return save('client_change',makeChange(item,row,undo))}
+ function reveal(id){
+   revealId=id;
+   query.value=origin.value=status.value='';
+   filter()
+ }
+ async function leaseAction(lease,action,route){
+   const {id,owner,address}=lease;
+   await save('client_lease',{id,owner,address,action,route});
+   if(action==='add'){
+     const client=list(net.clients).find(c=>c.dhcp_owner===owner);
+     if(client)reveal(client.id)
+   }
+ }
  function editorOptions(){
    const available=connected&&snapshot.live?lists():[];
    const group=available.includes(source)?source:available.includes('uvpn-main-lan')?'uvpn-main-lan':available[0]||'';
@@ -283,7 +333,7 @@ function make(root,embedded){
  }
  function editAddress(item){
     const row=item.row;
-    if(item.readonly||item.removed)return raw('span',row.address||'—');
+    if(item.readonly||item.removed||row.dhcp_owner)return raw('span',row.address||'—');
     const f=input(row.address,'Адрес клиента '+row.address);
     f.maxLength=40;f.disabled=saving;
     f.onkeydown=e=>{
@@ -309,31 +359,38 @@ function make(root,embedded){
         s&&('↓ '+size(s.download)+' / ↑ '+size(s.upload)+' · '+localize('Соединений')+' '+(s.active||0))].filter(Boolean).join('\n');
     };
     address.append(ip);
-    const {route,scenario}=context.personal.controls(r.route,r.address,value=>changes(()=>stage(item,{...r,route:value})));
-    route.disabled=scenario.disabled=removed||readonly||saving;
+    const lease=r.dhcp_owner&&leases.find(l=>l.owner===r.dhcp_owner);
+    const pending=lease&&list(net.dhcp).find(op=>op.id===lease.id)?.action;
+    const locked=!!r.dhcp_owner&&(!liveDHCP||!lease||loading||pending==='disable'||pending==='unpin'||
+      (lease.disabled&&pending!=='enable')||(lease.dynamic&&!lease.active));
+    const {route,scenario}=context.personal.controls(r.route,r.address,value=>changes(()=>
+      lease?leaseAction(lease,'route',value):stage(item,{...r,route:value})));
+    route.disabled=scenario.disabled=removed||readonly||saving||locked;
     policy.append(route);
     scenarioCell.append(scenario);
     const status=removed?'Будет удалён':added?'Ожидает добавления':changed?'Будет изменён':!r.enabled?'Отключён':
      info?.active===false?'Перехват выключен':info?.protected?'Доступ к панели':'';
     if(status)route.title+='\n'+localize(status);
     const actions=el('div','cp-actions');buttons.append(actions);
-    if(r.dhcp_owner&&liveDHCP&&!leases.some(l=>l.owner===r.dhcp_owner)){
-      policy.append(el('small','warn','Аренда больше не найдена'));
-      const detach=button('Удалить маршрут',()=>changes(()=>save('remove',{key:r.id})),saving);
-      detach.className='cp-remove';actions.append(detach);
-    }else if(readonly)actions.append(el('small','',r.dhcp_owner?'Управляется через DHCP':info?.dynamic?'Динамическая запись':'Только чтение'));
+    if(r.dhcp_owner&&liveDHCP&&!lease)address.append(el('small','warn','Аренда больше не найдена'));
+    if(readonly)actions.append(el('small','',info?.dynamic?'Динамическая запись':'Только чтение'));
     else if(removed)actions.append(button('Вернуть',()=>changes(()=>stage(item,null,true)),saving));
     else{
-      const toggle=button(r.enabled?'Включено':'Отключено',()=>changes(()=>stage(item,{...r,enabled:!r.enabled})),saving);
+      const toggle=button(r.enabled?'Включено':'Отключено',()=>changes(()=>r.dhcp_owner?
+        save('toggle',{key:r.id}):stage(item,{...r,enabled:!r.enabled})),saving||locked);
       toggle.className=r.enabled?'positive':'dim';toggle.setAttribute('aria-pressed',String(r.enabled));
-      const remove=button('Удалить',()=>changes(()=>stage(item,null)),saving);
+      const remove=button('Удалить',()=>changes(()=>{
+        if(!r.dhcp_owner)return stage(item,null);
+        // Cancel only an uncommitted reservation. Never unpin an actual DHCP lease.
+        if(pending==='pin'&&lease.dynamic)return leaseAction(lease,'cancel');
+        return save('remove',{key:r.id})
+      }),saving||!!(r.dhcp_owner&&added&&!liveDHCP));
       remove.className='cp-remove';actions.append(toggle,remove);
     }
  }
  function draw(){
-   const owners=new Set(leases.map(l=>l.owner).filter(Boolean));
    const applied=view.pending&&Array.isArray(view.applied_clients)?view.applied_clients:list(net.clients);
-   const {rows,stale}=combine(net,applied,snapshot,owners);
+   const {rows,stale}=combine(net,applied,snapshot);
    const groups=[...new Set([...Object.keys(snapshot.lists||{}),...rows.map(i=>i.row.list).filter(Boolean),source].filter(Boolean))].sort();
    if(origin.dataset.groups!==JSON.stringify(groups)){
      origin.dataset.groups=JSON.stringify(groups);
@@ -350,9 +407,14 @@ function make(root,embedded){
      return range&&span&&range[0]<=span[1]&&range[1]>=span[0];
    }).sort((a,b)=>(ipRange(a.row.address)?.[0]??Infinity)-(ipRange(b.row.address)?.[0]??Infinity));
    const n=filtered.length,total=Math.max(1,Math.ceil(n/25));
+   if(revealId){
+     const pos=filtered.findIndex(it=>it.row.id===revealId);
+     if(pos>=0)index=1+Math.floor(pos/25)
+   }
    index=Math.min(total,index);
    const first=(index-1)*25,items=filtered.slice(first,first+25);
-   const key=JSON.stringify([items,index,total,saving,liveDHCP,context.choices,view.revision,view.active]);
+   const key=JSON.stringify([items,index,total,saving,liveDHCP,context.choices,view.revision,view.active,
+     items.some(it=>it.row.dhcp_owner)&&[loading,leases.map(l=>[l.id,l.owner,l.disabled,l.active,l.dynamic])]]);
    if(key!==stamp){
      stamp=key;tbody.replaceChildren();
      for(const item of items)drawRow({...item,persisted:true});
@@ -367,23 +429,20 @@ function make(root,embedded){
    count.textContent=n?(first+1)+'–'+(first+items.length)+' / '+n:localize(loading?'Клиенты загружаются…':'Нет клиентов по заданному запросу');
    pagination.hidden=!!n&&total===1;
    table.hidden=!n;
+   if(revealId){
+     const row=[...tbody.rows].find(r=>r.dataset.clientId===revealId);
+     revealId='';
+     row?.scrollIntoView({block:'center'});
+     row?.querySelector('select:enabled')?.focus({preventScroll:true})
+   }
    message.textContent=error||routerError||(!connected?'Подключение к RouterOS не настроено. Доступны локальные политики и экспорт RSC.':
      stale?'Список RouterOS изменился. Проверьте черновик перед применением.':loading&&!updated?'Читаем списки RouterOS…':'');
    refresh.hidden=!connected;refresh.disabled=loading||saving;add.disabled=bulk.disabled=saving;
    leasesHost.hidden=!connected&&!list(net.dhcp).length;
-   const pending=list(net.dhcp).slice();
-   if(view.pending){
-     const current=new Map(list(net.clients).filter(c=>c.dhcp_owner).map(c=>[c.dhcp_owner,c]));
-     const saved=new Map(applied.filter(c=>c.dhcp_owner).map(c=>[c.dhcp_owner,c]));
-     for(const l of leases){
-       const record=current.get(l.owner);
-       if(record&&record.route!==saved.get(l.owner)?.route&&!pending.some(p=>p.id===l.id))pending.push({id:l.id,action:'route'});
-     }
-   }
    if(!leasesHost.hidden)window.renderClientLeases(leasesHost,{
-     leases,clients:list(net.clients),pending,choices:context.choices,personal:context.personal,version:lastGeneration,live:liveDHCP,
-     loading,error:leaseError,busy:saving,refresh:load,resolve:resolver(rows),
-     submit:(lease,action,route)=>save('client_lease',{id:lease.id,action,route})
+     leases,clients:list(net.clients),pending:list(net.dhcp),version:lastGeneration,live:liveDHCP,
+     loading,error:leaseError,busy:saving,refresh:load,exact:exactClients(rows),reveal,
+     submit:leaseAction
    });
  }
  function update(ctx){
