@@ -131,12 +131,9 @@ async function main(){
     assert.equal(edits.at(-1).args.row.route,chosen);
     assert.equal(await selected(route),'Via A');
     assert.equal(await selected(policyName),status.scenarios[1].name);
-    await btn(row,'JSON').click();
-    await btn(dialog,'JSON').click();
-    assert.equal(JSON.parse(await dialog.locator('textarea:visible').inputValue()).route,chosen);
-    await btn(dialog,'Параметры').click();
-    assert.equal(await channel.inputValue(),'CHANNEL-good');
-    await btn(dialog,'Отмена').click();
+    assert.deepEqual(await row.locator('.cp-actions button').allTextContents(),['Включено','Удалить']);
+    assert.equal(await page.locator('.cp-matrix').getByRole('button',{name:'JSON',exact:true}).count(),0);
+    assert(await page.locator('.cp-tools button').evaluateAll(bs=>bs.every(b=>b.scrollWidth<=b.clientWidth+1)));
     const lookup=page.locator('#clients .cp-more .box').filter({hasText:'Политика по адресу клиента'});
     await lookup.locator('input').fill('10.0.0.7');await btn(lookup,'Проверить').click();
     await lookup.getByText(/Всё через VPN · Via A/).waitFor();
@@ -147,7 +144,12 @@ async function main(){
     await btn(page.locator('#clients'),'Добавить клиента').click();
     await dialog.locator('input[placeholder*="10.0.0.35"]').fill('10.0.1.0/24');
     const policy=dialog.locator('select:has(option[value="SCENARIO"])');
-    await policy.selectOption('SCENARIO');await scenario.selectOption(custom);await channel.selectOption('TRANSIT');await save();
+    await policy.selectOption('SCENARIO');await scenario.selectOption(custom);await channel.selectOption('TRANSIT');
+    await btn(dialog,'JSON').click();
+    assert.equal(JSON.parse(await dialog.locator('textarea:visible').inputValue()).route,'SCENARIO:'+custom+':TRANSIT');
+    await btn(dialog,'Параметры').click();
+    assert.equal(await channel.inputValue(),'TRANSIT');
+    await save();
     assert.equal(edits.at(-1).args.row.route,'SCENARIO:'+custom+':TRANSIT');
     assert.equal(edits.at(-1).args.row.name,"Контейнер \u00b7 10.0.1.0/24");
     await btn(page.locator('#clients'),'Списком').click();
@@ -161,6 +163,7 @@ async function main(){
     await scenario.selectOption(profile);await save();
     assert.equal(edits.at(-1).action,'client_lease');assert.equal(edits.at(-1).args.route,'SCENARIO:'+profile);
     await page.setViewportSize({width:360,height:800});
+    assert(await row.locator('.cp-actions').evaluate(el=>el.children.length===2&&el.scrollWidth<=el.clientWidth+1));
     await page.locator('#language-toggle').click();
     assert.equal(await selected(dhcp.locator('select')),'EU');
     await dhcp.locator('select').selectOption('SCENARIO');

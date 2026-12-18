@@ -28,7 +28,7 @@ function canonical(s){
 }
 const css=el('style');
 css.textContent=`
-.cp-card{container:cp-card / inline-size;--cp-actions:244px;padding:var(--inset,16px);gap:12px;min-width:0}
+.cp-card{container:cp-card / inline-size;--cp-actions:200px;padding:var(--inset,16px);gap:12px;min-width:0}
 .cp-header-tools{gap:6px}
 .cp-tools{margin:0}
 .cp-meta{display:flex;flex-wrap:wrap;gap:6px 16px}
@@ -47,7 +47,7 @@ css.textContent=`
 .cp-matrix small{display:block;font-size:12px;line-height:1.45;margin:3px 1px 0}
 .cp-matrix small:empty{display:none}
 .cp-matrix td>span:first-child,.cp-matrix .cp-actions>small{display:flex;align-items:center;min-height:36px;margin:0}
-.cp-matrix .cp-actions{display:grid;grid-template-columns:52px 100px 74px;gap:6px;justify-content:end}
+.cp-matrix .cp-actions{display:grid;grid-template-columns:104px 84px;gap:6px;justify-content:end}
 .cp-matrix .cp-actions button{padding-inline:6px}
 .cp-matrix .cp-actions>:only-child{grid-column:1/-1;justify-self:end}
 .cp-matrix .cp-actions .cp-remove{color:var(--red)}
@@ -62,7 +62,7 @@ css.textContent=`
 .cp-matrix input[readonly]{border-color:transparent;background:transparent}
 .cp-card button:disabled{cursor:default}
 @container cp-card (min-width:781px){
-  .cp-tools{grid-template-columns:18% calc((82% - var(--cp-actions)) / 2) minmax(0,1fr) 92px calc(var(--cp-actions) - 92px);gap:0}
+  .cp-tools{grid-template-columns:18% calc((82% - var(--cp-actions)) / 2) minmax(0,1fr) 68px calc(var(--cp-actions) - 68px);gap:0}
   .cp-tools label{padding-inline:6px}
   .cp-tools label:first-child,.cp-matrix :is(td,th):first-child{padding-left:0}
   .cp-tools button{margin-left:6px}
@@ -81,7 +81,7 @@ css.textContent=`
   .cp-matrix tr{display:grid;gap:10px;grid-template-columns:repeat(2,minmax(0,1fr));padding-block:14px;border-top:1px solid var(--line)}
   .cp-matrix tr td{display:block;padding:0;border:none;text-align:left;align-self:start}
   .cp-matrix tr td[data-label]::before{content:attr(data-label);color:var(--muted);display:block;font-size:12px;margin-bottom:4px}
-  .cp-matrix .cp-actions{grid-template-columns:minmax(44px,.6fr) minmax(88px,1fr) minmax(68px,.8fr)}
+  .cp-matrix .cp-actions{grid-template-columns:1fr 1fr}
   .cp-matrix .cp-actions>:only-child{justify-self:start}
 }
 @container cp-card (max-width:560px){
@@ -113,7 +113,7 @@ const words={
   'Общие списки доступа к панели будут отделены при изменении адресов.':'Shared access lists will be separated when addresses change.',
   'Подключение к RouterOS не настроено. Доступны локальные политики и экспорт RSC.':'RouterOS is not configured. Local policies and RSC export are available.',
   'Проверьте адрес, маску или диапазон IPv4':'Check the IPv4 address, subnet or range',
-  'Клиенты загружаются…':'Loading clients…','Редактировать параметры и JSON':'Edit settings and JSON',
+  'Клиенты загружаются…':'Loading clients…',
   'Удалить клиента из черновика?':'Remove this client from the draft?','Отменить действие':'Undo action',
   'Данные клиента изменились. Обновите список и повторите действие':'Client data has changed. Refresh the list and try again.',
   'Перехват выключен':'Capture disabled','Черновик':'Draft','Управляется через DHCP':'Managed via DHCP',
@@ -191,7 +191,7 @@ function make(root,embedded){
  message.setAttribute('role','status');
  const container=dom('div','box stack cp-card'),leasesHost=el('div','stack'),footer=el('div','cp-more');
  const refresh=button('Обновить',()=>load()),bulk=button('Списком',()=>context.bulk('clients',editorOptions())),
-       add=button('Добавить клиента',()=>openEditor());add.className='primary';
+       add=button('Добавить клиента',()=>context.editor('clients',null,editorOptions()));add.className='primary';
  tools.append(refresh,bulk,add);
  const search=dom('form','cp-tools',field('Поиск клиентов',query),field('Список RouterOS',origin),field('Состояние',status));
  const submit=el('button','','Найти');submit.type='submit';
@@ -275,13 +275,12 @@ function make(root,embedded){
    return args;
  }
  function stage(item,row,undo=false){return save('client_change',makeChange(item,row,undo))}
- function editorOptions(item){
+ function editorOptions(){
    const available=connected&&snapshot.live?lists():[];
    const group=available.includes(source)?source:available.includes('uvpn-main-lan')?'uvpn-main-lan':available[0]||'';
-   return {lists:available,group,save:row=>stage(item||{row},row),
+   return {lists:available,group,save:row=>stage({row},row),
      batch:rows=>save('client_change',{items:rows.map(row=>makeChange({row},row))})};
  }
- function openEditor(item){context.editor('clients',item?.row,editorOptions(item))}
  function editAddress(item){
     const row=item.row;
     if(item.readonly||item.removed)return raw('span',row.address||'—');
@@ -325,12 +324,10 @@ function make(root,embedded){
     }else if(readonly)actions.append(el('small','',r.dhcp_owner?'Управляется через DHCP':info?.dynamic?'Динамическая запись':'Только чтение'));
     else if(removed)actions.append(button('Вернуть',()=>changes(()=>stage(item,null,true)),saving));
     else{
-      const json=button('JSON',()=>openEditor(item),saving);
-      json.title='Редактировать параметры и JSON';
       const toggle=button(r.enabled?'Включено':'Отключено',()=>changes(()=>stage(item,{...r,enabled:!r.enabled})),saving);
       toggle.className=r.enabled?'positive':'dim';toggle.setAttribute('aria-pressed',String(r.enabled));
       const remove=button('Удалить',()=>changes(()=>stage(item,null)),saving);
-      remove.className='cp-remove';actions.append(json,toggle,remove);
+      remove.className='cp-remove';actions.append(toggle,remove);
     }
  }
  function draw(){
