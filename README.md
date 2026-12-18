@@ -2,14 +2,30 @@
 
 Контейнер VPN для MikroTik RouterOS на ARMv7 и ARM64. [Текущий выпуск 0.8b](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/tag/v0.8b).
 
-## Переход с 0.77b
+## Обновление с 0.77b до 0.8b
 
-Для обновления штатной 0.77b используйте [отдельную утилиту перехода на 0.8b](scripts/upgrade08/README.md). Она запускается на компьютере администратора, проверяет оба образа, сохраняет настройки и накопительную статистику и автоматически возвращает прежнюю версию при ошибке. Во время замены соединения прервутся.
+**Если у вас штатная 0.77b, удалять контейнер и том данных не нужно.** Для ARMv7 и ARM64, включая UPX, доступен отдельный обновлятор. Он сохраняет подписки, настройки, правила, сценарии и накопительную статистику. При ошибке до завершения обновления утилита автоматически возвращает 0.77b.
 
-> [!CAUTION]
-> **Команды установки из GitHub ниже предназначены только для чистой установки.** Если обновляете 0.77b, не удаляйте контейнер и том данных. Для более ранних версий переход на месте не поддерживается.
+**[Скачать обновлятор ZIP](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.8b/uvpnc-upgrade-0.77b-to-0.8b.zip)** · [SHA-256 архива](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.8b/uvpnc-upgrade-0.77b-to-0.8b.zip.sha256) · [Инструкция и восстановление](scripts/upgrade08/README.md)
 
-Персональные сценарии, раздельный DNS и запись пути соединений требуют согласованных версий панели и Mihomo. При замене одной панели старое ядро не сможет выполнить эти функции. Скрипты RouterOS проверяют маркер установки и идентификатор образа своей версии.
+1. Сохраните резервную копию RouterOS. Подключитесь из доверенной LAN независимо от обновляемого VPN. Понадобятся Python 3.10+, SSH и SFTP. Сверьте ключ SSH роутера и добавьте его в `known_hosts`.
+2. Проверьте SHA-256, распакуйте ZIP и перейдите на компьютере в каталог с `upgrade.py`. Подставьте адрес роутера и имя администратора. Эти команды установят зависимости на компьютер и проверят готовность роутера без изменения его настроек.
+
+```sh
+python -m pip install -r requirements.txt
+python upgrade.py --host 192.168.88.1 --user admin --ask-pass
+```
+
+3. Если проверка прошла, запустите обновление. Задайте пароль для шифрования журнала. Храните пароль отдельно от файла `before-08.uv08`.
+
+```sh
+python upgrade.py --host 192.168.88.1 --user admin --ask-pass --apply --backup before-08.uv08
+```
+
+Во время замены контейнера VPN-соединения прервутся. Сохраняются суммы «Учёта трафика». Графики в памяти и счётчики с момента запуска ядра начнутся заново. Не закрывайте терминал до окончания операции. Если компьютер выключился или связь долго недоступна, после восстановления доступа используйте `--recover` с тем же журналом и кэшем по инструкции.
+
+> [!IMPORTANT]
+> **Команды RouterOS ниже предназначены только для чистой установки.** Обновлятор добавлен после выхода 0.8b. Требование чистой установки в первоначальных README и CHANGELOG относится к исходному комплекту без обновлятора. Для версий до 0.77b и нестандартных сборок автоматический переход не поддерживается.
 
 [Установка и удаление 0.8b](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.8b/version/0.8b/universal-vpn/README.md) · [Инструкция для 0.77b](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.8b/version/0.77b/universal-vpn/README.md) · [Инструкция для 0.76b](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.8b/version/0.76b/universal-vpn/README.md) · [Инструкция для 0.75b](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.8b/version/0.75b/universal-vpn/README.md)
 
@@ -33,7 +49,9 @@
 
 В таблице указан размер скачиваемого файла. При установке дополнительно нужно место для распаковки и данных.
 
-## Установка из GitHub
+## Чистая установка из GitHub
+
+Для новой установки подготовьте пустой каталог. Если у вас версия до 0.77b, сохраните резервные копии панели и RouterOS и удалите прежнюю установку её собственным скриптом.
 
 На RouterOS 7.25.x проверьте пакет `container`, режим устройства (`container=yes`, `fetch=yes`), время, DNS и доступ к GitHub. Проверьте списки интерфейсов LAN и WAN, доступность сети FakeIP `198.18.0.0/16` и портов 8443 и 19091. Работайте из доверенной LAN. Если `www-ssl` уже настроена, сначала прочитайте [требования к роутеру](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.8b/version/0.8b/universal-vpn/README.md).
 
@@ -53,10 +71,10 @@
 
 Дождитесь сообщения об успешной установке. С устройства в LAN откройте указанный в терминале адрес панели, например `http://192.168.88.1:19091/`. В «Быстрой настройке» добавьте подписку или соединение, выберите основной маршрут, сценарий, DNS и клиентов.
 
-## Проверка выпуска
+## Проверка перехода
 
-Образы проверены в изолированных виртуальных машинах ARMv7 и ARM64. Синтаксис скриптов проверен на RouterOS без импорта. Полная установка 0.8b с нуля на физическом роутере не проводилась.
+На hAP ax³ с RouterOS 7.25.1 и обычным образом ARM64 на USB проверены переход с 0.77b, автоматический откат при контрольной ошибке и повторное успешное обновление. Сохранились подписка, настройки и накопленные счётчики. Для четырёх вариантов ARMv7 и ARM64 с UPX и без него перенос данных и возврат проверены в QEMU.
 
 ## Документация и файлы
 
-[Ручная установка и удаление](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.8b/version/0.8b/universal-vpn/README.md) · [Контрольные суммы](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.8b/SHA256SUMS) · [Сведения о сборках](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.8b/BUILD-INFO.json) · [Исходники Mihomo](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.8b/mihomo-v1.19.35-uvpnc-source.tar.gz) · [Сборка из исходников](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.8b/experiments/ax3-lab/BUILD-0.8b.md)
+[Ручная установка и удаление](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.8b/version/0.8b/universal-vpn/README.md) · [Контрольные суммы исходного комплекта](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.8b/SHA256SUMS) · [Сведения о сборках](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.8b/BUILD-INFO.json) · [Исходники Mihomo](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.8b/mihomo-v1.19.35-uvpnc-source.tar.gz) · [Сборка из исходников](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.8b/experiments/ax3-lab/BUILD-0.8b.md)
