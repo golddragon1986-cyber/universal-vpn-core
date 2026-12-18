@@ -50,6 +50,7 @@ css.textContent=`
 .au-profile-title,.au-member,.au-member-name{display:flex;align-items:center;gap:8px;min-width:0;overflow-wrap:anywhere}
 .au-profile-title,.au-member,.au-member-name{flex-wrap:wrap}
 .au-profile-title>.positive{font-size:13px;font-weight:600;white-space:nowrap}
+.au-profile-context{display:block;flex-basis:100%;font-size:13px;font-weight:500;color:var(--muted)}
 :is(#balancers-extra,.au-wizard-balancers) .v-flag{display:inline-flex;flex:none;color:var(--muted)}
 :is(#balancers-extra,.au-wizard-balancers) .v-flag img{border-radius:2px;outline:1px solid #526078;outline-offset:-1px}
 .au-member-link{background:none;color:#97b7ff;border:0;text-align:left;padding:4px 0;min-height:28px;min-width:0;overflow-wrap:anywhere}
@@ -453,21 +454,34 @@ function showGroup(id,g){
 const profileRows=()=>{
     const available=data.profiles||{};
     const byName=new Map(list(view.nodes).filter(n=>n.profile).map(n=>[n.name,n]));
+    const scenes=new Map(list(view.scenarios).map(s=>[s.id,s]));
     const priority=p=>p.id===view.active?2:p.independent?1:0;
     return list(view.scenarios).flatMap(s=>{
         const item=available[s.id];
         if(!item?.task)return [];
         const group=view.profiles_meta?.[s.id]||{};
-        const name=[s.subscription,s.name||s.label||s.id,group.group].filter(Boolean).join(' · ');
         const node=byName.get(s.profile);
-        return [{id:s.id,name,scene:s,node,meta:group,...item}]
+        // The task belongs to the applied scenario. Its transport and strategy
+        // can belong to a different, original subscription profile.
+        const derived=s.builtin||s.custom;
+        const source=derived?scenes.get(item.strategy_owner||node?.scenario_id):s;
+        const owner=source&&!source.builtin&&!source.custom&&source.profile===s.profile?source:null;
+        const subscription=owner?.subscription||node?.subscription||s.subscription;
+        const label=owner?.name||owner?.label||node?.label||owner?.id;
+        const name=[subscription,label,group.group,derived&&s.name].filter(Boolean).join(' · ');
+        return [{...item,id:s.id,name,scene:s,node,meta:group,owner,subscription,label}]
     }).sort((a,b)=>priority(b)-priority(a))
 };
+function profileContext(p){
+    if(!p.scene.builtin&&!p.scene.custom)return null;
+    return element('span','au-profile-context','Сценарий · ',
+        scenarioLink(p.scene.id,p.scene.name||p.scene.label||p.scene.id))
+}
 function profileTitle(p,compact=false){
-    const {scene,meta,node}=p;
-    const name=scene.name||scene.label||scene.id;
-    return element('span','',scene.subscription&&scene.subscription+' · ',
-        scenarioLink(scene.id,compact&&node?serverName(name):name),meta.group&&' · '+meta.group)
+    const {owner,meta,node,subscription,label}=p;
+    const title=[subscription,compact&&node&&label?serverName(label):label].filter(Boolean).join(' · ');
+    return element('span','',owner?scenarioLink(owner.id,title):title,
+        title&&meta.group?' · '+meta.group:meta.group,!compact&&profileContext(p))
 }
 function cloneProfile(profile){
     const choices=profileRows().filter(p=>p.id!==profile.id);
@@ -602,7 +616,7 @@ function profileGroup(p,profileCount,showTasks,updates){
         'цель '+rank.expected+' из '+candidateTags.size,p.task.enabled?'каждые '+p.task.interval+' с':'расписание отключено'])];
     const sizeLabel=()=>'В пуле '+(Array.isArray(pool?.selected)?selected.size:'—')+' из '+count;
     const size=enabled&&el('span','positive',sizeLabel());
-    const title=element('h3','au-profile-title',p.node&&window.vpnProfile?.flagIcon(p.node),profileTitle(p,true),size);
+    const title=element('h3','au-profile-title',p.node&&window.vpnProfile?.flagIcon(p.node),profileTitle(p,true),size,profileContext(p));
     const details=stack(enabled&&poolMonitor(p,pool,mode,showTasks));
     const disclosure=fold('Состав группы · '+count,details,'profile-'+p.id);
     let members,loaded=false;
