@@ -102,7 +102,10 @@ css.textContent=`
 document.head.append(css);
 const words={
   'Синхронизация сетей LAN':'Sync LAN networks',
-  'Сверить сети LAN с RouterOS и сразу применить изменения через очередь':'Compare LAN networks with RouterOS and apply changes immediately via the queue',
+  'Сверить сети LAN и пробросы панели с RouterOS и сразу применить изменения через очередь':'Sync LAN networks and panel port forwards with RouterOS and apply immediately via the queue',
+  'Пробросы панели':'Panel port forwards','Доступны в LAN':'Available on LAN',
+  'Добавлены пробросы':'Port forwards added','Удалены пробросы':'Port forwards removed',
+  'Конфликт порта 19091':'Port 19091 conflict',
   'Сверяем сети LAN с RouterOS…':'Comparing LAN networks with RouterOS…',
   'Сети LAN обновлены':'LAN networks updated','Сети LAN без изменений':'No changes to LAN networks',
   'Добавлены':'Added','Удалены':'Removed','Без изменений':'Unchanged',
@@ -205,7 +208,7 @@ function make(root,embedded){
  const report=el('div','cp-sync');report.setAttribute('role','status');
  const refresh=button('Обновить',()=>syncLan()),bulk=button('Списком',()=>context.bulk('clients',editorOptions())),
        add=button('Добавить клиента',()=>context.editor('clients',null,editorOptions()));add.className='primary';
- refresh.title='Сверить сети LAN с RouterOS и сразу применить изменения через очередь';
+ refresh.title='Сверить сети LAN и пробросы панели с RouterOS и сразу применить изменения через очередь';
  tools.append(refresh,bulk,add);
  const search=dom('form','cp-tools',field('Поиск клиентов',query),field('Список RouterOS',origin),field('Состояние',status));
  const submit=el('button','','Найти');submit.type='submit';
@@ -254,15 +257,30 @@ function make(root,embedded){
    try{
      const {lan_sync:r}=await save('client_sync',{});
      const count=list(r.added).length+list(r.removed).length;
-     const details=el('details');details.open=count>0;
+     const added=list(r.panel_added),removed=list(r.panel_removed),conflicts=list(r.panel_conflicts);
+     const details=el('details');details.open=!!(count||added.length||removed.length||conflicts.length);
      details.append(dom('summary','',el('b',count?'positive':'',count?'Сети LAN обновлены':'Сети LAN без изменений'),
-        el('span','hint',' · +'+list(r.added).length+' / −'+list(r.removed).length+' · '+new Date().toLocaleTimeString())));
+        el('span','hint',' · +'+list(r.added).length+' / −'+list(r.removed).length+' · '),
+        el('span','','Пробросы панели'),el('span',conflicts.length?'warn':'hint',' · +'+added.length+' / −'+removed.length+' · '+new Date().toLocaleTimeString())));
      for(const [key,label] of [['added','Добавлены'],['removed','Удалены'],['unchanged','Без изменений'],
                                 ['kept','Сохранены вручную или защищены'],['skipped','Пропущены']]){
        const rows=list(r[key]);
        if(rows.length)details.append(dom('div','',el('span','hint',label),raw('span',' · '+rows.join(', '))))
      }
      if(r.management_separated)details.append(el('div','hint','Доступ к панели выделен в отдельный список'));
+     for(const [addresses,label,link] of [[added,'Добавлены пробросы',true],[removed,'Удалены пробросы',false],
+         [list(r.panel_unchanged),'Доступны в LAN',true],[conflicts,'Конфликт порта 19091',false]]){
+       if(!addresses.length)continue;
+       const line=dom('div','',el('span',addresses===conflicts?'warn':'hint',label));
+       for(const ip of addresses){
+         const endpoint=raw(link?'a':'span',ip+':19091');
+         if(link&&/^\d{1,3}(?:\.\d{1,3}){3}$/.test(ip)){
+           endpoint.href='http://'+ip+':19091/';endpoint.target='_blank';endpoint.rel='noopener noreferrer'
+         }
+         line.append(' · ',endpoint)
+       }
+       details.append(line)
+     }
      report.replaceChildren(details);
    }catch(e){
      report.replaceChildren(el('span','negative',e.message||localize('Не удалось прочитать список RouterOS')))

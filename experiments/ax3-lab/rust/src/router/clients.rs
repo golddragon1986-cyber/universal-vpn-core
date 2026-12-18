@@ -3,6 +3,8 @@
 use super::*;
 #[path = "lan_sync.rs"]
 pub(super) mod lan_sync;
+#[path = "panel_ports.rs"]
+mod panel_ports;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -414,6 +416,7 @@ pub(super) fn clients() -> Checked<Value> {
 pub(super) struct Delta(Operation);
 #[derive(Clone, Serialize, Deserialize)]
 enum Operation {
+    PanelPort(panel_ports::Change),
     Separate {
         list: String,
         bindings: Vec<Binding>,
@@ -429,6 +432,7 @@ enum Operation {
 impl Delta {
     pub(super) fn display(&self) -> Value {
         match &self.0 {
+            Operation::PanelPort(op) => op.display(),
             Operation::Separate { list, .. } => {
                 json!({"what":"Доступ к управлению","key":list,"action":"Выделить отдельный список","to":admin_name(list)})
             }
@@ -725,6 +729,7 @@ fn alter(
 }
 pub(super) fn execute(api: &impl Rest, delta: &Delta, undo: bool) -> Checked<()> {
     match &delta.0 {
+        Operation::PanelPort(op) => op.execute(api, undo),
         Operation::Separate {
             list,
             bindings,
@@ -832,10 +837,10 @@ mod tests {
             }
             let mut rows = self.db.borrow_mut();
             if method == "PUT" {
-                assert_eq!(path, ACL);
+                assert!(matches!(path, ACL | NAT));
                 let mut row = body.clone();
                 row[".id"] = format!("*{:X}", 0xF0 + i).into();
-                rows[ACL].as_array_mut().unwrap().push(row);
+                rows[path].as_array_mut().unwrap().push(row);
             } else {
                 let (table, id) = path.rsplit_once('/').unwrap();
                 let entries = rows[table].as_array_mut().unwrap();
@@ -865,6 +870,8 @@ mod tests {
         let api = Mock::new();
         {
             let mut rows = api.db.borrow_mut();
+            rows["ip/service"] = json!([]);
+            rows[NAT][2]["dst-address"] = "10.0.0.250".into();
             rows["interface/list/member"] = json!([
                 {"list":"LAN","interface":"bridge"},{"list":"LAN","interface":"guests"},
                 {"list":"WAN","interface":"ether1"},{"list":"LAN","interface":"ether1"}
@@ -894,6 +901,7 @@ mod tests {
         let config=json!({"modules":{"network":{"clients":[{"address":"10.55.0.0/24","route":"DIRECT"}]}}});
         let (changes,report)=lan_sync::prepare(&api,&config).unwrap();
         assert_eq!(report["added"],json!(["192.168.88.0/24"]));
+        assert_eq!(report["panel_added"],json!(["10.0.0.1","10.0.0.253","192.168.88.1"]));
         assert_eq!(report["removed"],json!(["192.168.77.0/24"]));
         assert_eq!(report["unchanged"],json!(["10.0.0.0/24"]));
         assert_eq!(report["management_separated"],true);
@@ -907,10 +915,83 @@ mod tests {
         api.db.borrow_mut()["ip/address"].as_array_mut().unwrap().remove(2);
         let (remove,r)=lan_sync::prepare(&api,&config).unwrap();
         assert_eq!(r["removed"],json!(["192.168.88.0/24"]));
-        assert_eq!(remove.len(),1);
+        assert_eq!(r["panel_removed"],json!(["192.168.88.1"]));
+        assert_eq!(remove.len(),2);
         for op in &remove {execute(&api,op,false).unwrap();}
         lan_sync::verify(&api,&r).unwrap();
         api.check_access();
+    }
+
+    #[test]
+    fn panel_sync_replaces_an_alias_in_one_subnet_and_can_roll_back() {
+        let api = Mock::new();
+        {
+            let mut rows = api.db.borrow_mut();
+            rows["interface/list/member"]=json!([{"list":"LAN","interface":"bridge"}]);
+            rows["ip/service"]=json!([{"port":"19091","disabled":true}]);
+            rows["ip/address"]=json!([
+                {"interface":"bridge","address":"10.0.0.253/24"},
+                {"interface":"bridge","address":"10.0.0.2/24"},
+                {"interface":"bridge","address":"10.0.0.2/24"}]);
+            rows[ACL].as_array_mut().unwrap().push(json!({".id":"*C","list":LAN,
+                "address":"10.0.0.0/24","comment":"uvpn-main: base"}));
+            rows[NAT][2]["dst-address"]="10.0.0.250".into();
+            for (id,addr) in [("*E","10.0.0.253"),("*F","10.0.0.1")] {
+                rows[NAT].as_array_mut().unwrap().push(json!({".id":id,"comment":"uvpn-main: base",
+                    "chain":"dstnat","action":"dst-nat","in-interface-list":"LAN","protocol":"tcp",
+                    "dst-address":addr,"dst-port":19091,"to-addresses":veth_ip(),"to-ports":9091,
+                    "disabled":"false","dynamic":false,"invalid":false,"bytes":"5","packets":"1"}));
+            }
+        }
+        let (ops,report)=lan_sync::prepare(&api,&json!({})).unwrap();
+        assert_eq!(report["added"],json!([]));
+        assert_eq!(report["removed"],json!([]));
+        assert_eq!(report["panel_added"],json!(["10.0.0.2"]));
+        assert_eq!(report["panel_removed"],json!(["10.0.0.1"]));
+        assert_eq!(report["panel_unchanged"],json!(["10.0.0.253"]));
+        assert_eq!(ops.len(),2);
+        for op in &ops {execute(&api,op,false).unwrap();}
+        lan_sync::verify(&api,&report).unwrap();
+        assert!(lan_sync::prepare(&api,&Value::Null).unwrap().0.is_empty());
+        for _ in 0..2 {
+            for op in ops.iter().rev(){execute(&api,op,true).unwrap();}
+        }
+        let (_,again)=lan_sync::prepare(&api,&Value::Null).unwrap();
+        assert_eq!(again,report);
+        api.check_access();
+    }
+
+    #[test]
+    fn panel_sync_respects_filtered_foreign_disabled_and_conflicting_forwards() {
+        let api=Mock::new();
+        {
+            let mut rows=api.db.borrow_mut();
+            rows["interface/list/member"]=json!([{"list":"LAN","interface":"bridge"}]);
+            rows["ip/service"]=json!([]);
+            rows["ip/address"]=json!([{"interface":"bridge","address":"10.0.0.253/24"}]);
+        }
+        let (_,report)=lan_sync::prepare(&api,&Value::Null).unwrap();
+        assert_eq!(report["panel_conflicts"],json!(["10.0.0.253"]));
+        let mut restricted=json!({".id":"*A","chain":"dstnat","action":"dst-nat",
+            "comment":"uvpn-main: base","in-interface-list":"LAN","protocol":"tcp",
+            "dst-address":"10.0.0.253","dst-port":"19091","to-addresses":veth_ip(),"to-ports":"9091"});
+        for (key,value) in [("src-address-list",json!("private")),("comment",json!("admin")),
+            ("disabled",json!(true)),("dst-port",json!("22,19090-19092")),("to-addresses",json!("10.0.0.40"))] {
+            let mut row=restricted.clone();
+            row[key]=value;
+            api.db.borrow_mut()[NAT][2]=row;
+            let (_,r)=lan_sync::prepare(&api,&Value::Null).unwrap();
+            assert_eq!(r["panel_conflicts"],json!(["10.0.0.253"]));
+            assert_eq!(r["panel_removed"],json!([]));
+        }
+        restricted["dst-address"]="10.0.0.240".into();
+        restricted["src-address-list"]="private".into();
+        api.db.borrow_mut()[NAT][2]=restricted;
+        api.db.borrow_mut()["ip/service"]=json!([{"port":"19091"}]);
+        let (_,r)=lan_sync::prepare(&api,&Value::Null).unwrap();
+        assert_eq!(r["panel_conflicts"],json!(["10.0.0.253"]));
+        assert_eq!(r["panel_removed"],json!([]));
+        assert_eq!(api.sequence.get(),0);
     }
 
     #[test]

@@ -12,6 +12,8 @@ const CONFLICT: &str = "Сети LAN изменились во время све
 struct Inventory {
     active: BTreeSet<String>,
     paused: BTreeSet<String>,
+    // Two IPs on one LAN prefix share a client ACL, but need separate DNAT.
+    hosts: BTreeSet<Ipv4Addr>,
 }
 
 fn inventory(api: &impl Rest) -> Checked<Inventory> {
@@ -41,6 +43,7 @@ fn inventory(api: &impl Rest) -> Checked<Inventory> {
         return Err(INCOMPLETE);
     }
     let mut sets = Inventory::default();
+    let mut excluded = BTreeSet::new();
     let service = net_parts(&crate::veth::current().network, true)?;
     let addresses = api.get(ADDRESSES)?;
     for row in list(&addresses)? {
@@ -49,8 +52,20 @@ fn inventory(api: &impl Rest) -> Checked<Inventory> {
         if iface.is_empty() || raw.is_empty() {
             return Err(INCOMPLETE);
         }
+        let host = raw
+            .split('/')
+            .next()
+            .and_then(|v| v.parse::<Ipv4Addr>().ok())
+            .ok_or(INCOMPLETE)?;
+        let enabled = !yes(&row["invalid"]) && !yes(&row["disabled"]);
+        if enabled && (wan.contains(iface) || matches!(iface, "uvpn-main-br" | "uvpn-main-veth")) {
+            excluded.insert(host);
+        }
         if !lan.contains(iface) && !paused.contains(iface) {
             continue;
+        }
+        if enabled && lan.contains(iface) && panel_ports::valid_host(host) {
+            sets.hosts.insert(host);
         }
         let (lo, hi) = net_parts(raw, false).map_err(|_| INCOMPLETE)?;
         let ip = Ipv4Addr::from(lo);
@@ -77,7 +92,8 @@ fn inventory(api: &impl Rest) -> Checked<Inventory> {
         sets.active.insert(cidr);
     }
     // A failed/empty API reply must not become a bulk deletion.
-    if sets.active.is_empty() {
+    sets.hosts.retain(|ip| !excluded.contains(ip));
+    if sets.active.is_empty() && sets.hosts.is_empty() {
         return Err(INCOMPLETE);
     }
     sets.paused.retain(|n| !sets.active.contains(n));
@@ -144,7 +160,8 @@ pub(crate) fn prepare(api: &impl Rest, old: &Value) -> Checked<(Vec<Delta>, Valu
         if nets.active.contains(cidr) || row.comment == MARKER {
             continue;
         }
-        if row.disabled
+        if nets.active.is_empty()
+            || row.disabled
             || !row.editable()
             || nets.paused.contains(cidr)
             || explicit(old, cidr)
@@ -178,22 +195,24 @@ pub(crate) fn prepare(api: &impl Rest, old: &Value) -> Checked<(Vec<Delta>, Valu
             entry.comment = comment(&entry.address);
         }
     }
+    let mut report = json!({"added":added,"removed":removed,"unchanged":same,"kept":kept,
+        "skipped":nets.paused,"management_separated":plan.iter().any(|d|matches!(d.0,Operation::Separate{..}))});
+    panel_ports::plan(api, &nets.hosts, &mut plan, &mut report)?;
     // Re-read before the first write, then again before journal publication.
     if !plan.is_empty() && inventory(api)? != nets {
         return Err(CONFLICT);
     }
-    let report = json!({"added":added,"removed":removed,"unchanged":same,"kept":kept,
-        "skipped":nets.paused,"management_separated":plan.iter().any(|d|matches!(d.0,Operation::Separate{..}))});
     Ok((plan, report))
 }
 
 pub(crate) fn verify(api: &impl Rest, report: &Value) -> Checked<()> {
     let current = inventory(api)?;
+    panel_ports::verify(api, &current.hosts, report)?;
     let after = snapshot(api)?;
     let group = after
         .groups
         .get(TARGET)
-        .filter(|g| g.active && g.management.is_empty())
+        .filter(|g| g.active && (report["management_separated"] != true || g.management.is_empty()))
         .ok_or(CONFLICT)?;
     for name in list(&report["added"])?
         .iter()

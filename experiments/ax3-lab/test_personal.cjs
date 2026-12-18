@@ -65,7 +65,8 @@ async function main(){
               if(idx<0)status.network.clients.push(item.row);else status.network.clients[idx]=item.row
             }
           }else if(body.action==='client_sync'){
-            receipts.set(nonce,{ok:true,lan_sync:{added:['192.168.88.0/24'],removed:['172.22.1.0/24'],unchanged:['10.0.0.0/24']}});
+            receipts.set(nonce,{ok:true,lan_sync:{added:['192.168.88.0/24'],removed:['172.22.1.0/24'],unchanged:['10.0.0.0/24'],
+              panel_added:['192.168.88.1'],panel_removed:['172.22.1.1'],panel_unchanged:['10.0.0.253'],panel_conflicts:['10.0.0.8']}});
             status.revision++;
             return reply({ok:true,key:edits.length})
           }else if(body.action==='client_lease'){
@@ -150,6 +151,10 @@ async function main(){
     assert.equal(edits.at(-1).action,'client_sync');
     assert.match(await page.locator('.cp-sync').innerText(),/192\.168\.88\.0\/24/);
     assert.match(await page.locator('.cp-sync').innerText(),/172\.22\.1\.0\/24/);
+    assert.deepEqual(await page.locator('.cp-sync a').evaluateAll(nodes=>nodes.map(a=>a.href)),
+      ['http://192.168.88.1:19091/','http://10.0.0.253:19091/']);
+    assert.match(await page.locator('.cp-sync').innerText(),/172\.22\.1\.1:19091/);
+    assert.match(await page.locator('.cp-sync').innerText(),/Конфликт порта 19091/);
     assert.equal(status.pending,false);
     await setChoice(policyName,profile);
     assert.equal(edits.at(-1).args.row.route,'SCENARIO:'+profile);
