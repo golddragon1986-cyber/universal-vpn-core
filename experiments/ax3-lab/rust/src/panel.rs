@@ -827,6 +827,7 @@ fn handle(client: TcpStream) -> io::Result<()> {
                 "/assets/rule_form.js"=>return send(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!("rule_form.js")),
                 "/assets/network.js"=>return send(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!("network.js")),
                 "/assets/clients.js"=>return send(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!("clients.js")),
+                "/assets/diagnostics.js"=>return send(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!("diagnostics.js")),
                 "/assets/client_leases.js"=>return send(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!("client_leases.js")),
                 "/assets/speed.js"=>return send(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!("speed.js")),
                 "/assets/home_routes.js"=>return send(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!("home_routes.js")),

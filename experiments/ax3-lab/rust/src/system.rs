@@ -211,7 +211,8 @@ fn inspection(module: &str, action: &str) -> bool {
     silent_action(module, action)
         || matches!(
             (module, action),
-            ("geo", "browse" | "catalog")
+            ("diagnostics","connections" | "trace")
+                | ("geo", "browse" | "catalog")
                 | ("network", "routes_page" | "router_zones")
                 | ("router" | "scenario", "inspect")
                 | ("scenario", "legacy" | "lookup")

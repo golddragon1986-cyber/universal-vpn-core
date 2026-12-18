@@ -35,9 +35,13 @@
 
 Состояние подписки общее для всей панели. Групповая задача не может включить или отключить подписку для остальных клиентов. Для переключения подписки требуется однозначный исходный канал и доступный целевой маршрут. Нельзя отключить или удалить профиль, пока он нужен клиентам.
 
+## Проверка маршрута
+
+Раздел [«Диагностика»](DIAGNOSTICS.md) показывает расчёт для выбранных полей и записанные при подключении правила активных соединений. Для записи пути требуется ядро с третьим патчем.
+
 ## Сборка и проверки
 
-Для сборки используйте исходники Mihomo из комплекта 0.77b. В корне распакованного архива примените по порядку `git apply /путь/к/patches/mihomo-client-dns.patch` и `git apply /путь/к/patches/mihomo-protocol-totals.patch`. Нужен Go 1.27.5. В файле `build-uvpnc.sh` дополните метку `accounting-dns-v1` суффиксом `+uvpnc-client-dns-v1+protocol-totals-v1`. Соберите бинарник с параметрами arm64 из этого скрипта. Установите `CGO_ENABLED=0` и проверьте ядро на хосте.
+Для сборки используйте исходники Mihomo из комплекта 0.77b. В корне распакованного архива примените по порядку `git apply /путь/к/patches/mihomo-client-dns.patch`, `git apply /путь/к/patches/mihomo-protocol-totals.patch` и `git apply /путь/к/patches/mihomo-diagnostics.patch`. Нужен Go 1.27.5. В файле `build-uvpnc.sh` дополните метку `accounting-dns-v1` суффиксом `+uvpnc-client-dns-v1+protocol-totals-v1+uvpnc-diagnostics-v1`. Соберите бинарник с параметрами arm64 из этого скрипта. Установите `CGO_ENABLED=0` и проверьте ядро на хосте.
 
 ```bash
 go test -mod=readonly -buildvcs=false -tags with_gvisor ./config ./dns ./component/resolver ./hub/executor ./hub/route ./adapter/outbound ./tunnel ./component/sniffer ./rules ./common/net ./tunnel/statistic -run '(?i)uvpnc|RealityClientVersion|BitTorrent|HalfClose' -count=1
@@ -49,6 +53,7 @@ go test -mod=readonly -buildvcs=false -tags with_gvisor ./config ./dns ./compone
 LAB=experiments/ax3-lab
 cargo test --locked --manifest-path "$LAB/rust/Cargo.toml"
 node "$LAB/test_personal.cjs"
+node "$LAB/test_diagnostics.cjs"
 python3 "$LAB/build_personal_preview.py" --base "$BASE" --panel "$PANEL" --core "$MIHOMO" \
   --revision "$(git rev-parse HEAD)" --output "$OUT"
 (cd "$OUT" && sha256sum -c SHA256SUMS)

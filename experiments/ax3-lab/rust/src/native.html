@@ -670,6 +670,7 @@ main{padding-top:10px}
   <span class="group">Система</span>
   <a data-page="core" href="?tab=core"><svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/></svg>Состояние ядра</a>
   <a data-page="components" href="?tab=components"><svg viewBox="0 0 24 24"><path d="M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10"/></svg>Компоненты</a>
+  <a data-page="diagnostics" href="?tab=diagnostics"><svg viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg>Диагностика</a>
   <a data-page="logs" href="?tab=logs"><svg viewBox="0 0 24 24"><path d="M5 3h14v18H5zM9 8h6m-6 4h6m-6 4h4"/></svg>Логи</a>
   <a data-page="backup" href="?tab=backup"><svg viewBox="0 0 24 24"><path d="M3 4h18v5H3zM5 9v11h14V9M10 13h4"/></svg>Резервная копия</a>
   <a data-page="quick-setup" href="?tab=quick-setup"><svg viewBox="0 0 24 24"><path d="M4 12l6 6 10-12M3 21h18"/></svg>Быстрая настройка</a>
@@ -775,6 +776,7 @@ main{padding-top:10px}
   <div class="box stack" id="dns-params"></div>
 <div class="stack" id="dns-extra"></div>
 </section>
+<section id="diagnostics" class="stack" hidden></section>
 <section id="core" class="stack" hidden>
   <div class="cols">
     <div id="core-container" class="box stack">
@@ -978,7 +980,7 @@ async function request(path,data){
 }
 // One visible document owns one read-only SSE connection. Only ask for
 // the expensive series that are actually displayed. Mutations still use HTTP.
-let feed=null,feedKey='',streamReady=false,watchdog,reconnect,queueOpen=false,connectionsOpen=false;
+let feed=null,feedKey='',streamReady=false,watchdog,reconnect,queueOpen=false,connectionsOpen=false,monitorOpen=false;
 function telemetryLive(){return streamReady}
 function telemetryEvent(frame){window.dispatchEvent(new CustomEvent('uvpnc-telemetry',{detail:frame}))}
 function stopStream(){
@@ -989,7 +991,8 @@ function syncStream(){
   if(!loaded||document.hidden||typeof EventSource!=='function')return;
   const channels=page==='overview'&&($('chart-first').value||$('chart-second').value);
   const key='?tab='+encodeURIComponent(page)+(channels?'&channels=1':'')+
-    (queueOpen&&page!=='queue'&&page!=='logs'?'&queue=1':'')+(connectionsOpen&&page==='logs'?'&connections=1':'');
+    (queueOpen&&page!=='queue'&&page!=='logs'?'&queue=1':'')+(connectionsOpen&&page==='logs'?'&connections=1':'')+
+    (monitorOpen&&page==='diagnostics'?'&monitor=1':'');
   if(feedKey===key)return;
   stopStream();
   const since=['overview','core','quick-setup'].includes(page)&&dash.sampled_at?'&since='+dash.sampled_at:'';
@@ -1022,6 +1025,7 @@ function syncStream(){
 }
 window.addEventListener('uvpnc-queue',e=>{queueOpen=!!e.detail;queueMicrotask(syncStream)});
 window.addEventListener('uvpnc-connections',e=>{connectionsOpen=!!e.detail;queueMicrotask(syncStream)});
+window.addEventListener('uvpnc-monitor',e=>{monitorOpen=!!e.detail;queueMicrotask(syncStream)});
 function appendSample(key,row){
   if(!Number.isFinite(row?.[0])||row[0]>dash.now)return;
   const rows=dash[key]??=[];
@@ -1034,6 +1038,7 @@ function freshSample(row){
   return row&&row[0]<=dash.now&&dash.now-row[0]<=45
 }
 function ingest(frame){
+  if(page==='diagnostics'&&monitorOpen&&frame.monitor)window.dispatchEvent(new CustomEvent('uvpnc-diagnostics',{detail:frame.monitor}));
   const {state:delta}=frame;
   const configChanged=delta?.revision>state.revision;
   if(configChanged&&!pending)refresh(true);
@@ -1744,6 +1749,7 @@ function render(){
   if(['scheduler','templates','balancers'].includes(page))window.renderAutomation?.(state,page);
   if(['routes','clients','dns','rules'].includes(page))window.renderNetwork?.(state,page);
   window.renderSystem?.(state,page);
+  window.renderDiagnostics?.(state,page);
   if(page==='logs')window.renderCorelog?.(state);
 }
 
@@ -1778,6 +1784,7 @@ window.moduleRun=(...args)=>moduleRequest(false,...args);
 <script src="/assets/memory.js"></script>
 <script src="/assets/portable.js"></script>
 <script src="/assets/system.js"></script>
+<script src="/assets/diagnostics.js"></script>
 <script src="/assets/scenario_geo.js"></script>
 <script src="/assets/scenario_rules.js"></script>
 <script src="/assets/legacy_scenario.js"></script>

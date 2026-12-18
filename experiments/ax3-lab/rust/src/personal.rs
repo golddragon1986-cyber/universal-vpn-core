@@ -268,6 +268,7 @@ pub(crate) fn compile(old: &Value, core: &mut Value, view: &mut Value) -> Checke
         let profile = source_profile(row);
         let mut group = json!({"name":row["name"],"profile":profile});
         let (child, local) = crate::native::personal_config(id, old)?;
+        group["mode"] = child["dns"]["enhanced-mode"].clone();
         let mut channels = BTreeSet::new();
         for (route, cidrs, explicit) in targets {
             let channel = explicit.unwrap_or(text(&local["preferred"]));
@@ -290,6 +291,7 @@ pub(crate) fn compile(old: &Value, core: &mut Value, view: &mut Value) -> Checke
                 return Err(UNAVAILABLE);
             }
             let name = branch(route);
+            core["uvpnc-scenarios"][&name] = id.into();
             install_rules(core, &child, &name, profile, channel)?;
             let mut cfg = child["dns"].clone();
             bind_dns(&mut cfg, profile, channel);

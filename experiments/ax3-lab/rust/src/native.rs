@@ -32,6 +32,13 @@ const CATALOG: &str = "/etc/mihomo/native/catalog.json";
 type Checked<T> = Result<T, &'static str>;
 pub static CHANGE: Mutex<()> = Mutex::new(());
 static VIEW: RwLock<Value> = RwLock::new(Value::Null);
+pub(crate) fn diagnostic_labels() -> crate::diagnostics::Labels {
+    let view = VIEW.read().unwrap_or_else(|e| e.into_inner());
+    if view["pending"] == true {
+        return crate::diagnostics::Labels::default();
+    }
+    crate::diagnostics::Labels::from_view(&view)
+}
 static START: OnceLock<Instant> = OnceLock::new();
 static PROBE: Mutex<()> = Mutex::new(());
 
@@ -526,6 +533,7 @@ pub(crate) fn personal_config(id: &str, old: &Value) -> Checked<(Value,Value)> {
 fn build_view(id: &str, old: &Value, preview_only: bool) -> Checked<Candidate> {
     let Candidate {mut config, state, view:mut catalog} = assemble(id, old, preview_only, true)?;
     let modules = &state["modules"];
+    config["uvpnc-scenarios"] = json!({"":id});
     crate::personal::compile(old, &mut config, &mut catalog)?;
     crate::geo::route(&mut config, &mut catalog)?;
     crate::network::apply(
@@ -574,6 +582,15 @@ pub(crate) fn snapshot_run() -> Checked<()> {
     let id = old["id"].as_str().ok_or("Нет активного сценария")?;
     let candidate = build(id, &old)?;
     save(RUN, &candidate.config)
+}
+
+// Until the first apply after a hot update the old view may lack this field.
+pub(crate) fn boot_dns_mode(id: &str, route: &str) -> Option<String> {
+    let name = crate::personal::branch(route);
+    let config = read(RUN).ok()?;
+    if config["uvpnc-scenarios"][&name] != id { return None; }
+    let row = config[crate::personal::DNS].as_array()?.iter().find(|r| r["name"] == name)?;
+    Some(row["dns"]["enhanced-mode"].as_str()?.to_owned())
 }
 
 pub fn prepare() -> Checked<()> {
@@ -1565,6 +1582,9 @@ pub fn dispatch(path: &str, post: bool, body: &[u8]) -> (&'static str, Value) {
     }
     let mut log = crate::system::track(post, path, &args);
     let result = match (post, path) {
+        (true, "/api/native/run") if args["module"] == "diagnostics" => {
+            crate::diagnostics::run(&args)
+        }
         (false, "/api/dashboard") => {
             let mut view = dashboard::snapshot();
             if view.is_object() {

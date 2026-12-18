@@ -1,0 +1,720 @@
+// Read-only diagnostics. Only a visible, unpaused monitor subscribes to flow data.
+(()=>{
+'use strict';
+const words={
+  'RouterOS перенаправляет подключение в панель контейнера.':'RouterOS forwards this connection to the container panel.',
+  'Клиент не входит в активные списки RouterOS.':'Client is outside active RouterOS lists.',
+  'Для проверки маршрута укажите IP назначения, порт и транспорт.':'Enter a destination IP, port and transport to check the route.',
+  'Путь зависит от других правил или состояния RouterOS.':'The path depends on other rules or RouterOS state.',
+  'RouterOS отправляет DNS-запрос в контейнер.':'RouterOS redirects DNS to the container.',
+  'Адрес принадлежит самому роутеру.':'The address belongs to the router.',
+  'RouterOS отправляет пакет через контейнер.':'RouterOS routes the packet through the container.',
+  'Выбран маршрут RouterOS в обход контейнера.':'The RouterOS route bypasses the container.',
+  'Без IP клиента показаны возможные пути для разных политик.':'Without a client IP, paths for different policies are shown.',
+  'Проверка входа RouterOS доступна только для IPv4.':'RouterOS ingress checks support IPv4 only.',
+  'Нет данных RouterOS. Показана проверка правил ядра.':'RouterOS data unavailable. Showing core rules only.',
+  'Запрос обрабатывает DNS контейнера.':'The container DNS service handles this request.',
+  'Трассировщик':'Packet tracer','Активные соединения':'Active connections',
+  'IP клиента':'Client IP','IP клиента или сеть':'Client IP or subnet',
+  'Домен или IP назначения':'Destination domain or IP','Домен или IP':'Domain or IP',
+  'Порт назначения':'Destination port','Порт клиента':'Client port',
+  'IP для домена':'IP for domain','Транспорт':'Transport','Любой':'Any',
+  'Протокол приложения':'Application protocol','Другой':'Other',
+  'Дополнительные поля':'Additional fields','Сбросить':'Clear','Проверить':'Trace',
+  'Все поля необязательны. Без параметров показаны возможные пути для всех клиентов.':
+    'All fields are optional. Leave them empty to see possible paths for all clients.',
+  'Трафик к адресату не отправляется. Для проверки IP-правил укажите IP домена в дополнительных полях.':
+    'No traffic is sent to the destination. For IP rules, enter the domain IP under Additional fields.',
+  'Укажите IP без маски или оставьте поле пустым.':'Use a single IP without a subnet mask or leave the field empty.',
+  'Введите IP клиента или сеть в формате CIDR.':'Enter a client IP or a network in CIDR notation.',
+  'Укажите домен или IP без схемы, пути и порта.':'Use a domain or IP without a scheme, path or port.',
+  'Дополнительный IP можно задать только для домена.':'An additional IP can only be used with a domain.',
+  'Проверьте IP назначения.':'Check the destination IP.',
+  'Номер порта должен быть от 1 до 65535.':'Enter a port between 1 and 65535.',
+  'Расчёт…':'Tracing…','Не удалось получить данные':'Could not load data',
+  'Сначала заполните нужные поля или запустите проверку без параметров.':
+    'Fill in any fields you need or run a trace without parameters.',
+  'Состояние RouterOS':'RouterOS state','Клиент':'Client','Сценарий':'Scenario',
+  'Политики клиентов':'Client policies','Путь в RouterOS':'RouterOS path',
+  'Есть неприменённые изменения. Расчёт выполнен по действующей конфигурации.':
+    'There are pending changes. This trace uses the applied configuration.',
+  'Канал сценария':'Scenario channel','Правило клиента':'Client policy',
+  'Персональный сценарий':'Personal scenario','Общий сценарий':'Shared scenario',
+  'Фиксированный маршрут':'Fixed route','В обход ядра':'Bypass core',
+  'Зависит от назначения':'Depends on destination','Вне списка клиентов':'Outside client list',
+  'Вход не определён':'Ingress unknown','Вход в Mihomo':'Mihomo ingress',
+  'Если пакет поступит в Mihomo':'If the packet reaches Mihomo',
+  'Правила Mihomo не применяются.':'Mihomo rules do not apply.',
+  'Результат в Mihomo':'Mihomo result','Возможные маршруты':'Possible routes',
+  'Завершающее правило':'Final rule','Проверки правил':'Rule checks',
+  'Нет данных о маршруте':'No route data','Показать все проверки':'Show all checks',
+  'Пропущенные и несовпавшие правила скрыты.':'Skipped and unmatched rules are hidden.',
+  'Правило':'Rule','Условие':'Condition','Выход':'Outbound','Маршрут':'Route',
+  'Совпало':'Matched','Возможно':'Possible','Не совпало':'No match','Пропущено':'Skipped',
+  'Ветка сценария':'Scenario branch','Возможная ветка':'Possible branch','Не хватает данных':'Missing data',
+  'Клиент не задан':'Client not specified','Назначение не задано':'Destination not specified',
+  'домен':'domain','IP назначения':'destination IP','порт назначения':'destination port',
+  'порт клиента':'client port','протокол приложения':'application protocol','транспорт':'transport',
+  'другие данные':'other data','Правила Mihomo':'Mihomo rules',
+  'При неполных данных возможны разные результаты. Какая ветка сработает, зависит от недостающих параметров.':
+    'Partial input can lead to different results. Missing parameters decide which branch is taken.',
+  'Часть проверок не показана. Уточните запрос.':'Some checks could not be shown. Narrow your query.',
+  'Окончательный сервер выбирается при подключении.':'The final server is chosen at connection time.',
+  'Подставлены данные соединения. Расчёт использует текущие правила.':
+    'Using connection details. This trace runs against the current rules.',
+  'Только соединения, которые видит Mihomo. Все заполненные фильтры действуют одновременно.':
+    'Only connections visible to Mihomo are shown. All non-empty filters must match.',
+  'Данные обновляются…':'Refreshing…','Пауза':'Pause','Продолжить':'Resume','На паузе':'Paused',
+  'Обновить':'Refresh','Снимок':'Snapshot','В ядре':'In core','Найдено':'Found','В выборке':'In snapshot',
+  'Нет активных соединений':'No active connections','Совпадений нет':'No matches',
+  'Выборка неполная. Фильтры применены к полученным соединениям.':
+    'Snapshot incomplete. Filters apply to received connections.',
+  'Назначение':'Destination','Трафик':'Traffic','Принято':'Received','Отправлено':'Sent',
+  'Начало':'Started','Вход':'Inbound','Путь соединения':'Connection path','Путь':'Path',
+  'Используются дополнительные фильтры':'Additional filters in use',
+  'Сработавшие правила':'Matched rules','Проверить в трассировщике':'Open in tracer',
+  'В последнем снимке этого соединения нет. Показаны последние полученные данные.':
+    'This connection is missing from the latest snapshot. Showing its last recorded data.',
+  'Ядро не передало полный путь правил.':'The core did not provide the full rule path.',
+  'Ядро не передало цепочку выходов.':'The core did not provide the outbound chain.',
+  'Закрыть':'Close','Назад':'Previous','Далее':'Next','Строки':'Rows',
+  'Правила изменились после расчёта. Повторите проверку.':'Rules changed after this trace. Run it again.',
+  'Время обновления':'Updated','Показана последняя полученная выборка.':'Showing the last received snapshot.',
+  'Через роутер':'Via router','Напрямую через ядро':'Direct via core','Заблокировано':'Blocked',
+  'Основной маршрут':'Main route','Все остальные назначения':'All other destinations'
+};
+const styleText=[
+  '#diagnostics{container:diagnostics / inline-size}',
+  '#diagnostics .dg-wrap{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;min-width:0}',
+  '#diagnostics .dg-form{gap:12px}',
+  '#diagnostics .dg-fields{display:grid;grid-template-columns:1.15fr 1.6fr .82fr .68fr;gap:12px}',
+  '#diagnostics .dg-extra{display:grid;grid-template-columns:1.15fr 1.6fr .82fr .68fr;gap:12px}',
+  '#diagnostics .dg-field{display:grid;grid-template-rows:auto var(--control-height);align-content:end;min-width:0;gap:5px}',
+  '#diagnostics .dg-field>span{font-size:13px;color:var(--muted)}',
+  '#diagnostics :is(button,input,select){min-width:0;font-size:13px}',
+  '#diagnostics button{white-space:normal}',
+  '#diagnostics .dg-field :is(input,select){width:100%;margin:0;padding-inline:9px;text-overflow:ellipsis}',
+  '#diagnostics .dg-more>summary{cursor:pointer;color:var(--blue);font-size:13px;width:fit-content}',
+  '#diagnostics .dg-sources{margin:0;padding-left:22px;font-size:13px}',
+  '#diagnostics .dg-more[open] summary{margin-bottom:10px}',
+  '#diagnostics .dg-more[open]{border-top:1px solid var(--line);padding-top:10px}',
+  '#diagnostics .dg-commands{justify-content:flex-end;gap:7px}',
+  '#diagnostics .dg-help{flex:1 1 270px;color:var(--muted);font-size:13px}',
+  '#diagnostics .dg-error{color:var(--red);font-size:13px}',
+  '#diagnostics .dg-accent{color:var(--blue)}',
+  '#diagnostics .dg-counter{display:inline-flex;align-items:baseline;gap:6px}',
+  '#diagnostics .dg-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}',
+  '#diagnostics .dg-head>*{min-width:0}',
+  '#diagnostics .dg-group{display:flex;gap:6px 14px;align-items:center;flex-wrap:wrap;min-width:0}',
+  '#diagnostics .dg-panel{display:grid;gap:10px;grid-template-columns:minmax(0,1fr);scroll-margin-top:calc(var(--bar) + 10px)}',
+  '#diagnostics .dg-meta{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:10px 16px}',
+  '#diagnostics .dg-meta>div{display:grid;gap:3px;align-content:start;min-width:0}',
+  '#diagnostics .dg-meta b{font-weight:560;font-size:13px}',
+  '#diagnostics .dg-target small{display:block}',
+  '#diagnostics .dg-wrap{scroll-margin-block-start:calc(var(--bar) + 10px)}',
+  '#diagnostics .dg-more:not([open]) .dg-active-filters{margin-left:10px;color:var(--orange)}',
+  '#diagnostics .dg-more[open] .dg-active-filters{display:none}',
+  '#diagnostics .dg-tag{display:inline-flex;align-items:center;border:1px solid currentColor;border-radius:6px;padding:2px 6px;font-size:12px;font-weight:600;line-height:1.4;max-width:100%}',
+  '#diagnostics .dg-chain{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;line-height:1.5}',
+  '#diagnostics .dg-chain>span{min-width:0}',
+  '#diagnostics .dg-chain>span:not(.dim){font-weight:560}',
+  '#diagnostics .dg-outcome{border-top:1px solid var(--line);display:grid;gap:5px;padding-top:10px}',
+  '#diagnostics .dg-event{border-inline-start:3px solid var(--blue);padding:10px 12px;background:#121b29;border-radius:6px;min-width:0}',
+  '#diagnostics .dg-event+.dg-event{margin-top:5px}',
+  '#diagnostics .dg-steps{font-size:13px}',
+  '#diagnostics .dg-step{display:grid;grid-template-columns:125px minmax(0,1.35fr) minmax(0,1fr);gap:12px;align-items:start;padding:11px 0;border-bottom:1px solid var(--line)}',
+  '#diagnostics .dg-step:last-child{border-bottom:0;padding-bottom:0}',
+  '#diagnostics .dg-child{border-inline-start:2px solid #3e567d;padding-left:12px}',
+  '#diagnostics .dg-kind{font-size:12px;color:var(--blue);font-weight:600}',
+  '#diagnostics .dg-expr{font-family:ui-monospace,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}',
+  '#diagnostics .dg-rule-line{display:flex;gap:6px;align-items:baseline;flex-wrap:wrap}',
+  '#diagnostics .dg-rule-line>*{min-width:0}',
+  '#diagnostics .dg-pager{justify-content:flex-end;font-size:13px;gap:8px;flex-wrap:wrap}',
+  '#diagnostics .dg-pager button{min-width:74px}',
+  '#diagnostics .dg-table{table-layout:fixed;width:100%;border-collapse:collapse}',
+  '#diagnostics .dg-table :is(td,th){min-width:0;text-align:left;overflow-wrap:anywhere;padding:10px 7px}',
+  '#diagnostics .dg-table th:nth-child(1){width:17%}',
+  '#diagnostics .dg-table th:nth-child(2){width:25%}',
+  '#diagnostics .dg-table th:nth-child(3){width:20%}',
+  '#diagnostics .dg-table th:nth-child(4){width:17%}',
+  '#diagnostics .dg-table th:nth-child(5){width:14%}',
+  '#diagnostics .dg-table :is(td,th):last-child{width:72px;text-align:right}',
+  '#diagnostics .dg-table small{display:block;font-size:12px;margin-top:3px}',
+  '#diagnostics .dg-table :is(.dg-source,.dg-target){font-weight:560}',
+  '#diagnostics .dg-table tr.dg-current td{background:#1d304b}',
+  '#diagnostics .dg-table td button[aria-pressed=true]{color:var(--blue);border-color:var(--blue)}',
+  '#diagnostics .dg-table td span.dg-bytes{white-space:nowrap;display:block;font-size:12px}',
+  '#diagnostics .dg-trace-input{color:var(--muted);font-size:13px}',
+  '#diagnostics .dg-mobile{display:none}',
+  '@container diagnostics (max-width:850px){',
+  '  #diagnostics .dg-fields,#diagnostics .dg-extra{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 12px}',
+  '  #diagnostics .dg-table,#diagnostics .dg-table tbody{display:block}',
+  '  #diagnostics .dg-table thead{position:absolute;height:1px;width:1px;overflow:hidden;clip-path:inset(50%)}',
+  '  #diagnostics .dg-table tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 12px;border-top:1px solid var(--line);padding:10px 0}',
+  '  #diagnostics .dg-table tr.dg-current{background:#1d304b}',
+  '  #diagnostics .dg-table td,#diagnostics .dg-table td:last-child{display:block;width:auto;border:0;text-align:left;padding:0}',
+  '  #diagnostics .dg-mobile{display:block;margin-bottom:3px;color:var(--muted);font-size:12px}',
+  '  #diagnostics .dg-table td:last-child{align-self:end;justify-self:end}',
+  '  #diagnostics .dg-step{grid-template-columns:106px minmax(0,1fr);gap:6px 10px}',
+  '  #diagnostics .dg-step>div:last-child{grid-column:2}',
+  '}',
+  '@container diagnostics (max-width:540px){',
+  '  #diagnostics .dg-fields .dg-field:nth-child(-n+2),#diagnostics .dg-extra .dg-field:nth-child(2){grid-column:1/-1}',
+  '  #diagnostics .dg-head{align-items:flex-start}',
+  '  #diagnostics .dg-step{grid-template-columns:minmax(0,1fr)}',
+  '  #diagnostics .dg-step>div:last-child{grid-column:auto}',
+  '  #diagnostics .dg-commands{width:100%}',
+  '  #diagnostics .dg-commands button{flex:1;padding-inline:6px}',
+  '  #diagnostics .segments button{white-space:normal;padding-inline:6px}',
+  '}'
+].join('\n');
+
+const raw=(text,cls='',tag='span')=>{const n=el(tag,cls,text);n.translate=false;return n};
+const wrap=(tag,cls,...children)=>{const n=el(tag,cls);n.append(...children);return n};
+const box=(cls,...children)=>wrap('div',cls,...children);
+const group=(...children)=>box('dg-group',...children);
+const hint=label=>el('p','hint',label);
+const pill=(label,color)=>el('span','dg-tag '+color,label);
+const count=(label,n)=>wrap('span','dg-counter',el('small','',label),el('b','',fmt(n)));
+const btn=(id,label,fn)=>{const b=button(label,fn);if(id)b.id=id;return b};
+const eId=r=>String(r.id||JSON.stringify([r.source,r.source_port,r.host,r.ip,r.port,r.network,r.start]));
+const startTime=value=>Number.isFinite(+value)?(+value<1e12?+value*1000:+value):Date.parse(value)||0;
+const clock=(value,date=false)=>{
+  const t=startTime(value)/1000;
+  return t>0?(date?new Date(t*1000).toLocaleDateString('ru-RU')+' · ':'')+timestamp(t):'—'
+};
+const routeLabels=new Map([['TRANSIT','Через роутер'],['DIRECT','Напрямую через ядро'],['REJECT','Заблокировано'],['SELECTOR','Основной маршрут']]);
+function routeNode(name){
+  const standard=routeLabels.get(name);
+  if(!standard)return raw(name,'dg-accent');
+  const label=el('span',name==='REJECT'?'negative':'dg-accent',standard);
+  label.title=name;
+  return label
+}
+function chain(names){
+  const line=box('dg-chain');
+  for(const name of names.filter(Boolean)){
+    if(line.childNodes.length)line.append(el('span','dim','→'));
+    line.append(routeNode(name))
+  }
+  return line
+}
+function meta(items){
+  const host=box('dg-meta');
+  for(const [label,value] of items)if(value)host.append(box('',el('small','',label),value instanceof Node?value:raw(value,'','b')));
+  return host
+}
+function address(ip,port){
+  const host=ip&&ip.includes(':')?'['+ip+']':ip||'—';
+  return port?host+':'+port:host
+}
+function destination(row){
+  const dest=box('dg-target');
+  dest.append(raw(address(row.host||row.ip,row.port)));
+  if(row.ip&&row.host&&row.ip!==row.host)dest.append(raw(row.ip,'','small'));
+  return dest
+}
+function condition(step){
+  const title=box('dg-rule-line');
+  if(step.index)title.append(raw('№ '+step.index,'dim'));
+  title.append(raw(step.kind,'dg-kind'));
+  if(step.scenario)title.append(raw(step.scenario,'dim'));
+  const detail=box('');detail.append(title);
+  if(step.rule_name)detail.append(raw(step.rule_name,'','b'));
+  if(step.payload)detail.append(raw(step.payload,'dg-expr','div'));
+  else if(String(step.kind).toUpperCase()==='MATCH')detail.append(hint('Все остальные назначения'));
+  if(step.table&&!step.scenario)detail.append(raw(step.table,'dim','small'));
+  return detail
+}
+const missingFields={client:'IP клиента',host:'домен',ip:'IP назначения',port:'порт назначения',
+  source_port:'порт клиента',network:'транспорт',protocol:'протокол приложения',other:'другие данные'};
+const verdicts={match:['Совпало','positive'],possible:['Возможно','warn'],miss:['Не совпало','dim'],
+  branch:['Ветка сценария','dg-accent'],skipped:['Пропущено','dim']};
+
+function stepNode(step){
+  const missing=list(step.missing);
+  const badge=step.state==='branch'&&missing.length?['Возможная ветка','warn']:verdicts[step.state]||verdicts.possible;
+  const result=box('',pill(...badge));
+  if(missing.length){
+    const why=box('hint',el('span','','Не хватает данных'));
+    for(const [idx,key] of missing.entries())why.append(idx?', ':' · ',el('span','',missingFields[key]||'другие данные'));
+    result.append(why)
+  }
+  const exit=box('');
+  if(['branch','miss','skipped'].includes(step.state))exit.append(routeNode(step.target_label||step.target));
+  else{
+    exit.append(chain(list(step.chain).length?step.chain:[step.target]));
+    if(step.dynamic)exit.append(hint('Окончательный сервер выбирается при подключении.'))
+  }
+  return box('dg-step'+(step.depth?' dg-child':''),result,condition(step),exit)
+}
+
+// Parse addresses locally, without resolving names. Canonicalizing the host
+// covers compressed IPv6 and its IPv4 tail. Query data never leaves the tab.
+function ipBytes(s){
+  if(/^\d{1,3}(?:\.\d{1,3}){3}$/.test(s)){
+    const parts=s.split('.').map(Number);
+    return parts.every(v=>v<256)?parts:null
+  }
+  if(!s.includes(':')||!/^[a-f0-9:.]+$/i.test(s))return null;
+  try{
+    const [left,right]=new URL('http://['+s+']/').hostname.slice(1,-1).split('::');
+    const words=part=>part?part.split(':').map(w=>parseInt(w,16)):[];
+    const a=words(left),b=words(right);
+    return [...a,...Array(8-a.length-b.length).fill(0),...b].flatMap(n=>[n>>8,n&255])
+  }catch{return null}
+}
+function addressMatch(query,allowPrefix){
+  const [addr,mask,...rest]=query.split('/');
+  const bytes=ipBytes(addr);
+  if(!bytes||rest.length||mask!==undefined&&(!allowPrefix||!/^\d{1,3}$/.test(mask)))return null;
+  const bits=mask===undefined?bytes.length*8:Number(mask);
+  if(bits>bytes.length*8)return null;
+  const whole=bits>>3,tail=bits%8;
+  return candidate=>{
+    const value=ipBytes(String(candidate||''));
+    if(!value||value.length!==bytes.length)return false;
+    for(let i=0;i<whole;i++)if(value[i]!==bytes[i])return false;
+    return !tail||!((value[whole]^bytes[whole])>>(8-tail))
+  }
+}
+function filterRows(rows,q){
+  const src=q.client&&addressMatch(q.client,true);
+  const dst=q.destination.toLowerCase().replace(/\.$/,'');
+  const ip=dst&&addressMatch(dst,false),extra=q.ip&&addressMatch(q.ip,false);
+  return rows.filter(r=>
+    (!q.client||src(r.source))&&
+    (!dst||(ip?ip(r.ip)||ip(r.host):String(r.host||'').toLowerCase().includes(dst)))&&
+    (!q.ip||extra(r.ip))&&
+    (!q.port||Number(q.port)===Number(r.port))&&
+    (!q.source_port||Number(q.source_port)===Number(r.source_port))&&
+    (!q.network||q.network===String(r.network).toLowerCase()))
+}
+function input(id,placeholder,numeric=false){
+  const node=el('input');node.id='diag-'+id;node.placeholder=placeholder;
+  node.type='text';node.autocomplete='off';node.spellcheck=false;node.maxLength=numeric?5:255;
+  if(numeric)node.inputMode='numeric';
+  return node
+}
+function menu(id,choices){
+  const node=el('select');node.id='diag-'+id;
+  for(const [key,name] of choices)node.add(new Option(name,key));
+  return node
+}
+function field(name,node){return wrap('label','dg-field',el('span','',name),node)}
+
+const perPage=25;
+function pager(total,current,go){
+  const p=box('flex dg-pager');
+  if(total<=perPage){p.hidden=true;return p}
+  const from=current*perPage;
+  const prev=button('Назад',()=>go(current-1),current===0);
+  const next=button('Далее',()=>go(current+1),from+perPage>=total);
+  p.append(el('small','','Строки'),raw((from+1)+'–'+Math.min(from+perPage,total)+' / '+total),prev,next);
+  return p
+}
+const ingressLabels={dns:'DNS',personal:'Персональный сценарий',general:'Общий сценарий',forced:'Фиксированный маршрут',
+  bypass:'В обход ядра',conditional:'Зависит от назначения',outside:'Вне списка клиентов',unknown:'Вход не определён'};
+
+function traceSummary(data,q,fromFlow){
+  const ingress=data.ingress||{},steps=list(data.steps);
+  const root=box('box dg-panel');
+  const head=box('dg-head',el('h2','','Состояние RouterOS'),
+    pill(ingressLabels[ingress.mode]||ingressLabels.unknown,ingress.certain?'positive':'warn'));
+  if(fromFlow)root.append(hint('Подставлены данные соединения. Расчёт использует текущие правила.'));
+  if(data.pending)root.append(el('div','warn','Есть неприменённые изменения. Расчёт выполнен по действующей конфигурации.'));
+  root.append(head,meta([
+    ['Клиент',ingress.client||q.client||el('span','dim','Клиент не задан')],
+    ['Правило клиента',ingress.source],['Сценарий',ingress.scenario],
+    ['Канал сценария',ingress.channel&&routeNode(ingress.channel)],['DNS',ingress.dns]
+  ]));
+  if(ingress.reason)root.append(hint(ingress.reason));
+  if(list(ingress.router_path).length)root.append(el('h3','','Путь в RouterOS'),chain(ingress.router_path));
+  if(list(ingress.sources).length){
+    const sources=wrap('details','dg-more',wrap('summary','',el('span','','Политики клиентов'),raw(' · '+ingress.sources.length)),
+      wrap('ul','dg-sources',...ingress.sources.map(v=>raw(v,'','li'))));
+    sources.open=ingress.sources.length<=4;
+    root.append(sources)
+  }
+  if(ingress.mode==='dns'){
+    root.append(el('p','positive','Запрос обрабатывает DNS контейнера.'));
+    return root
+  }
+  if(ingress.mode==='bypass'){
+    root.append(el('p','positive','Правила Mihomo не применяются.'));
+    return root
+  }
+  const exact=steps.find(step=>step.state==='match');
+  const possible=steps.filter(step=>step.state==='possible');
+  const outcome=box('dg-outcome');
+  if(!ingress.certain)outcome.append(el('b','warn','Если пакет поступит в Mihomo'));
+  if(possible.length){
+    const destinations=new Set(possible.map(step=>step.target).filter(Boolean));
+    outcome.append(group(el('h3','','Возможные маршруты'),raw(destinations.size,'warn')));
+    outcome.append(hint('При неполных данных возможны разные результаты. Какая ветка сработает, зависит от недостающих параметров.'));
+  }else if(exact&&!data.truncated){
+    outcome.append(el('h3','','Результат в Mihomo'),chain(list(exact.chain).length?exact.chain:[exact.target]));
+    if(exact.dynamic)outcome.append(hint('Окончательный сервер выбирается при подключении.'))
+  }else if(!data.truncated)outcome.append(hint('Нет данных о маршруте'));
+  if(data.truncated)outcome.append(el('p','warn','Часть проверок не показана. Уточните запрос.'));
+  root.append(outcome);
+  return root
+}
+
+function traceList(steps){
+  const root=box('box dg-panel'),toggle=el('input'),content=box('dg-steps'),counter=el('small');
+  toggle.type='checkbox';toggle.id='diag-all-steps';
+  const visible=steps.filter(step=>!['miss','skipped'].includes(step.state));
+  const options=wrap('label','flex small dim',toggle,el('span','','Показать все проверки'));
+  options.hidden=visible.length===steps.length;
+  toggle.checked=!visible.length;
+  const pages=box('');
+  function draw(index=0){
+    const rows=toggle.checked?steps:visible;
+    counter.textContent=rows.length+' / '+steps.length;
+    content.replaceChildren(...rows.slice(index*perPage,(index+1)*perPage).map(stepNode));
+    pages.replaceChildren(pager(rows.length,index,n=>{draw(n);root.scrollIntoView({block:'start'})}));
+    pages.hidden=rows.length<=perPage
+  }
+  toggle.onchange=()=>draw();
+  root.append(box('dg-head',group(el('h2','','Проверки правил'),counter),options),content,pages);draw();return root
+}
+
+function mount(root){
+  window.panelI18n?.add(words);
+  const style=el('style');style.textContent=styleText;document.head.append(style);
+  const traceTab=btn('diag-trace','Трассировщик',()=>{if(monitor)switchMode(false)});
+  const monitorTab=btn('diag-monitor','Активные соединения',()=>{if(!monitor)switchMode(true)});
+  const client=input('client','10.0.0.35'),dest=input('destination','example.org');
+  const port=input('port','443',true),srcPort=input('source-port','51820',true);
+  const ip=input('ip','203.0.113.8');
+  const network=menu('network',[['','Любой'],['tcp','TCP'],['udp','UDP']]);
+  const protocol=menu('protocol',[['','Любой'],['bittorrent','BitTorrent'],['other','Другой']]);
+  const controls={client,destination:dest,ip,port,network,source_port:srcPort,protocol};
+  const sourceField=field('IP клиента',client);
+  const protocolField=field('Протокол приложения',protocol);
+  const extras=wrap('details','dg-more',el('summary','','Дополнительные поля'),
+    box('dg-extra',field('Порт клиента',srcPort),field('IP для домена',ip),protocolField));
+  const extraMarker=el('span','dg-active-filters','Используются дополнительные фильтры');
+  extras.firstChild.append(extraMarker);
+  const help=el('p','dg-help');
+  const run=btn('diag-run','Проверить',null);run.type='submit';run.className='primary';
+  const pause=btn('diag-pause','Пауза',togglePause),refresh=btn('diag-refresh','Обновить',()=>load());
+  const reset=btn('diag-reset','Сбросить',clear);
+  const error=el('div','dg-error');error.setAttribute('role','alert');error.hidden=true;
+  const form=wrap('form','box dg-wrap dg-form',
+    box('dg-fields',sourceField,field('Домен или IP назначения',dest),field('Порт назначения',port),field('Транспорт',network)),
+    extras,box('dg-head',help,box('flex wrap dg-commands',reset,pause,refresh,run)),error);
+  form.autocomplete='off';
+  const stage=box('dg-wrap');stage.id='diag-result';
+  const initial=box('box empty',el('p','','Сначала заполните нужные поля или запустите проверку без параметров.'),
+    hint('Все поля необязательны. Без параметров показаны возможные пути для всех клиентов.'));
+  const traceOut=box('dg-wrap',initial);
+  const changed=el('p','warn','Правила изменились после расчёта. Повторите проверку.');changed.hidden=true;
+  const monitorOut=box('dg-wrap');monitorOut.hidden=true;
+  stage.append(changed,traceOut,monitorOut);
+  const tabs=box('segments',traceTab,monitorTab);
+  root.replaceChildren(box('dg-wrap',tabs,form,stage));
+
+  let active=false,monitor=false,paused=false,watching=false,revision,traceRevision;
+  let flight=0,request=0,sequence=0,returnTo=null,backupPoll;
+  let snapshot=null,selected=null,selectedKey='',pageNo=0;
+  const details=box('box dg-panel');details.id='diag-detail';details.hidden=true;
+  const summary=group(),stamp=group(),warning=el('div','warn'),notice=el('div','dg-error');
+  notice.setAttribute('role','status');
+  const blank=el('div','empty');
+  const table=el('table','wide dg-table');
+  const titles=['Клиент','Назначение','Правило','Маршрут','Трафик','Путь'];
+  const header=table.createTHead().insertRow(),body=table.createTBody();
+  for(const name of titles){const th=el('th','',name);th.scope='col';header.append(th)}
+  const pages=box('');
+  const live=box('box dg-panel',box('dg-head',summary,stamp),notice,warning,table,blank,pages);
+  monitorOut.append(details,live);
+  const values=()=>Object.fromEntries(Object.entries(controls).map(([k,node])=>[k,node.value.trim()]));
+  const setValues=q=>{for(const [k,node] of Object.entries(controls))node.value=q[k]||''};
+  function showError(text=''){
+    error.hidden=!text;error.textContent=text
+  }
+  function markExtras(){extraMarker.hidden=!(srcPort.value||ip.value||(!monitor&&protocol.value))}
+  function validate(q){
+    showError();
+    const bad=(input,text)=>{
+      if(extras.contains(input))extras.open=true;
+      showError(text);return false
+    };
+    if(q.client&&!addressMatch(q.client,monitor))return bad(client,monitor?
+      'Введите IP клиента или сеть в формате CIDR.':'Укажите IP без маски или оставьте поле пустым.');
+    for(const k of ['port','source_port']){
+      if(q[k]&&(!/^\d+$/.test(q[k])||+q[k]<1||+q[k]>65535))return bad(controls[k],'Номер порта должен быть от 1 до 65535.')
+    }
+    if(q.ip&&!ipBytes(q.ip))return bad(ip,'Проверьте IP назначения.');
+    if(q.ip&&q.destination&&ipBytes(q.destination))return bad(ip,'Дополнительный IP можно задать только для домена.');
+    if(q.destination&&!ipBytes(q.destination)&&/[\s:/\\@?#]/.test(q.destination))
+      return bad(dest,'Укажите домен или IP без схемы, пути и порта.');
+    return true
+  }
+  async function trace(fromFlow=false){
+    const q=values();
+    if(!validate(q))return;
+    const token=++flight,current=revision;
+    run.disabled=true;traceOut.replaceChildren(hint('Расчёт…'));changed.hidden=true;
+    try{
+      const data=await window.moduleRun('diagnostics','trace',q);
+      if(flight!==token)return;
+      if(!data||data.ok===false)throw Error(data?.message||'Не удалось получить данные');
+      traceRevision=current;changed.hidden=current===revision;
+      traceOut.replaceChildren(traceSummary(data,q,fromFlow));
+      if(list(data.steps).length)traceOut.append(traceList(data.steps))
+    }catch(e){
+      if(flight===token){traceOut.replaceChildren();showError(e.message||'Не удалось получить данные')}
+    }finally{if(flight===token)run.disabled=false}
+  }
+
+  function detailView(row,isMissing){
+    const close=button('Закрыть',()=>{
+      selected=null;selectedKey='';draw();
+    });
+    const traceFlow=button('Проверить в трассировщике',()=>{
+      returnTo={filters:values(),open:extras.open,page:pageNo};
+      const protocol=String(row.protocol||'').toLowerCase();
+      const net=String(row.network||'').toLowerCase();
+      const q={client:row.source,destination:row.host||row.ip,ip:row.host&&row.ip&&!ipBytes(row.host)?row.ip:'',
+        port:row.port,source_port:row.source_port,network:['tcp','udp'].includes(net)?net:'',
+        protocol:protocol==='bittorrent'?protocol:''};
+      setValues(q);extras.open=!!(q.source_port||q.ip||q.protocol);
+      switchMode(false,true);trace(true);form.scrollIntoView({block:'start'})
+    });
+    traceFlow.className='primary';
+    const actions=group(traceFlow,close);
+    details.replaceChildren(box('dg-head',el('h2','','Путь соединения'),actions));
+    if(isMissing)details.append(el('div','warn','В последнем снимке этого соединения нет. Показаны последние полученные данные.'));
+    details.append(meta([
+      ['Клиент',address(row.source,row.source_port)],['Назначение',destination(row)],['Начало',clock(row.start,true)],
+      ['Транспорт',[row.network?.toUpperCase(),row.protocol].filter(Boolean).join(' · ')],
+      ['Вход',row.inbound],['Сценарий',row.scenario],['DNS',row.dns_mode]
+    ]));
+    const path=list(row.path);
+    details.append(el('h3','','Сработавшие правила'));
+    if(path.length){
+      const events=box('');
+      for(const rule of path){
+        const node=box('dg-event',condition(rule));
+        if(rule.target)node.append(chain([rule.target_label||rule.target]));
+        events.append(node)
+      }
+      details.append(events)
+    }else if(row.rule)details.append(box('dg-event',condition({kind:row.rule,payload:row.payload})));
+    if(row.path_truncated||!path.length)details.append(hint('Ядро не передало полный путь правил.'));
+    details.append(el('h3','','Маршрут'));
+    if(list(row.chain).length)details.append(chain(row.chain));
+    else{
+      if(row.route)details.append(routeNode(row.route));
+      details.append(hint('Ядро не передало цепочку выходов.'))
+    }
+    const traffic=group();traffic.className+=' dg-detail-traffic';details.append(traffic);
+    details.hidden=false
+  }
+
+  function updateDetail(){
+    details.hidden=!selected;
+    if(!selected){details.replaceChildren();details._signature='';return}
+    const current=snapshot?.rows.find(r=>eId(r)===selectedKey);
+    if(current)selected=current;
+    const {upload,download,...fixed}=selected;
+    const signature=JSON.stringify([fixed,!!current]);
+    if(signature!==details._signature){
+      details._signature=signature;
+      detailView(selected,!current)
+    }
+    const traffic=details.querySelector('.dg-detail-traffic');
+    traffic.replaceChildren(wrap('span','dg-counter',el('small','','Принято'),el('b','receive',size(download))),
+      wrap('span','dg-counter',el('small','','Отправлено'),el('b','send',size(upload))))
+  }
+  function toggleDetails(id){
+    if(selectedKey===id){selected=null;selectedKey='';draw();return}
+    const row=snapshot?.rows.find(r=>eId(r)===id);
+    if(!row)return;
+    selected=row;selectedKey=id;draw();
+    details.scrollIntoView({block:'nearest'});
+  }
+  function entry(row,id){
+    const tr=el('tr');tr.dataset.flow=id;
+    const [src,target,rule,exit,bytes,tools]=titles.map((title,i)=>{
+      const td=tr.insertCell();
+      if(i<titles.length-1)td.append(el('span','dg-mobile',title));
+      return td
+    });
+    src.append(raw(address(row.source,row.source_port),'dg-source'),raw([row.network?.toUpperCase(),clock(row.start)].filter(Boolean).join(' · '),'','small'));
+    target.append(destination(row));
+    const hit=list(row.path).at(-1);
+    rule.append(raw([hit?.index?'№ '+hit.index:'',hit?.kind||row.rule].filter(Boolean).join(' '),'dg-kind'));
+    const term=hit?.rule_name||hit?.payload||(!hit?row.payload:'');
+    if(term)rule.append(raw(term,'','small'));
+    const hops=list(row.chain);
+    exit.append(routeNode(hops.at(-1)||row.route));
+    if(row.scenario)exit.append(raw(row.scenario,'','small'));
+    const down=el('span','dg-bytes receive'),up=el('span','dg-bytes send');
+    bytes.append(down,up);
+    const open=button('Путь',()=>toggleDetails(id));open.setAttribute('aria-controls',details.id);tools.append(open);
+    tr.live={open,down,up};
+    return tr
+  }
+  function paintRows(rows){
+    // Leave focused buttons in place when only the byte counts have changed.
+    const reuse=new Map(Array.from(body.rows,tr=>[tr.dataset.flow,tr]));
+    const lines=rows.map(row=>{
+      const id=eId(row);
+      const {download,upload,...fixed}=row;
+      const signature=JSON.stringify(fixed);
+      let tr=reuse.get(id);
+      if(!tr||tr._signature!==signature){
+        tr=entry(row,id);tr._signature=signature
+      }
+      const {open,down,up}=tr.live;
+      if(tr._download!==download||!down.textContent){down.textContent='↓ '+size(download);tr._download=download}
+      if(tr._upload!==upload||!up.textContent){up.textContent='↑ '+size(upload);tr._upload=upload}
+      tr.classList.toggle('dg-current',selectedKey===id);
+      open.setAttribute('aria-pressed',String(selectedKey===id));
+      return tr
+    });
+    const wanted=new Set(lines);
+    for(const tr of reuse.values())if(!wanted.has(tr))tr.remove();
+    lines.forEach((tr,i)=>{if(body.rows[i]!==tr)body.insertBefore(tr,body.rows[i]||null)})
+  }
+  function draw(){
+    const q=values(),valid=validate(q);
+    const rows=snapshot?.rows||[];
+    const filtered=valid?filterRows(rows,q):[];
+    const total=filtered.length;
+    pageNo=Math.max(0,Math.min(pageNo,Math.ceil(total/perPage)-1));
+    const start=pageNo*perPage;
+    const pageRows=filtered.slice(start,start+perPage);
+    summary.replaceChildren(count('В ядре',snapshot?.total),count('Найдено',snapshot?total:undefined));
+    if(snapshot?.truncated)summary.append(count('В выборке',rows.length));
+    stamp.replaceChildren();
+    if(paused)stamp.append(pill('На паузе','warn'));
+    if(snapshot)stamp.append(wrap('span','dg-counter',el('small','','Снимок'),raw(clock(snapshot.at))));
+    warning.hidden=!snapshot?.truncated;
+    warning.textContent=warning.hidden?'':'Выборка неполная. Фильтры применены к полученным соединениям.';
+    blank.hidden=!valid||pageRows.length>0||(!snapshot&&!notice.hidden);
+    blank.textContent=!snapshot?'Данные обновляются…':rows.length?'Совпадений нет':'Нет активных соединений';
+    table.hidden=!pageRows.length;
+    pages.hidden=total<=perPage;
+    const bounds=total+'-'+pageNo;
+    if(pages.dataset.bounds!==bounds){
+      pages.dataset.bounds=bounds;
+      pages.replaceChildren(pager(total,pageNo,n=>{pageNo=n;draw();live.scrollIntoView({block:'start'})}))
+    }
+    updateDetail();paintRows(pageRows);
+    pause.disabled=!snapshot&&!paused;
+    pause.textContent=paused?'Продолжить':'Пауза';
+    pause.setAttribute('aria-pressed',String(paused));
+  }
+  function receive(data){
+    if(!data||data.error||data.ok===false||!Array.isArray(data.rows)){
+      notice.replaceChildren(el('span','',data?.error||data?.message||'Не удалось получить данные'));
+      if(snapshot)notice.append(' ',el('span','','Показана последняя полученная выборка.'));
+      notice.hidden=false
+    }else{
+      notice.hidden=true;
+      const rows=data.rows.slice().sort((a,b)=>startTime(b.start)-startTime(a.start)||eId(a).localeCompare(eId(b)));
+      snapshot={rows,total:data.total??rows.length,at:Date.now(),truncated:!!data.truncated||data.total>rows.length};
+    }
+    draw()
+  }
+  async function load(){
+    if(!active||!monitor||document.hidden||refresh.disabled)return;
+    const ticket=++request,before=sequence;
+    refresh.disabled=true;
+    try{
+      const data=await window.moduleRun('diagnostics','connections',{});
+      if(request===ticket&&sequence===before)receive(data)
+    }catch(e){if(request===ticket&&sequence===before)receive({error:e.message})}
+    finally{if(request===ticket)refresh.disabled=false}
+  }
+  function subscribe(){
+    const next=active&&monitor&&!paused&&!document.hidden;
+    if(next===watching)return;
+    watching=next;
+    window.dispatchEvent(new CustomEvent('uvpnc-monitor',{detail:watching}));
+    if(watching){
+      load();
+      backupPoll=setInterval(()=>{
+        if(watching&&(!snapshot||Date.now()-snapshot.at>=5000))load()
+      },5000)
+    }else{
+      clearInterval(backupPoll);
+      request++;refresh.disabled=false
+    }
+  }
+  function togglePause(){
+    paused=!paused;
+    subscribe();draw()
+  }
+  function clear(){
+    setValues({});extras.open=false;showError();markExtras();
+    selected=null;selectedKey='';pageNo=0;returnTo=null;
+    if(monitor)draw();else clearTrace();
+    client.focus()
+  }
+  function clearTrace(){
+    flight++;traceRevision=undefined;run.disabled=false;
+    traceOut.replaceChildren(initial);changed.hidden=true;
+  }
+  function switchMode(next,fromFlow=false){
+    monitor=next;showError();
+    if(monitor&&returnTo){
+      setValues(returnTo.filters);extras.open=returnTo.open;pageNo=returnTo.page;returnTo=null;
+    }else if(monitor){selected=null;selectedKey='';pageNo=0}
+    markExtras();
+    traceTab.setAttribute('aria-pressed',String(!monitor));
+    monitorTab.setAttribute('aria-pressed',String(monitor));
+    sourceField.firstChild.textContent=monitor?'IP клиента или сеть':'IP клиента';
+    client.placeholder=monitor?'10.0.0.0/24':'10.0.0.35';
+    protocolField.hidden=monitor;
+    traceOut.hidden=run.hidden=monitor;
+    monitorOut.hidden=pause.hidden=refresh.hidden=!monitor;
+    help.textContent=monitor?'Только соединения, которые видит Mihomo. Все заполненные фильтры действуют одновременно.':
+      'Трафик к адресату не отправляется. Для проверки IP-правил укажите IP домена в дополнительных полях.';
+    if(monitor){clearTrace();draw()}else if(!fromFlow)clearTrace();
+    changed.hidden=true;
+    subscribe()
+  }
+  form.addEventListener('input',()=>{
+    markExtras();
+    if(monitor){pageNo=0;selected=null;selectedKey='';draw()}
+    else {clearTrace();showError()}
+  });
+  form.onsubmit=e=>{e.preventDefault();if(monitor)load();else trace()};
+  window.addEventListener('uvpnc-diagnostics',e=>{
+    if(!watching||document.hidden)return;
+    sequence++;
+    receive(e.detail)
+  });
+  document.addEventListener('visibilitychange',subscribe);
+  window.addEventListener('pagehide',()=>{active=false;subscribe()});
+  notice.hidden=true;
+  switchMode(false);
+  return (state,page)=>{
+    if(!active&&page!=='diagnostics')return;
+    active=page==='diagnostics';
+    revision=state.revision;
+    changed.hidden=!active||monitor||traceRevision==null||traceRevision===revision;
+    if(!active){
+      request++;refresh.disabled=false;
+      selected=null;selectedKey='';snapshot=null;notice.hidden=true;paused=false;pageNo=0;returnTo=null;
+      body.replaceChildren();updateDetail();clearTrace()
+    }
+    if(active&&monitor&&!snapshot)draw();
+    subscribe()
+  }
+}
+let instance;
+window.renderDiagnostics=(state,page)=>{
+  if(!instance&&page==='diagnostics'){
+    const root=document.getElementById('diagnostics');
+    if(root)instance=mount(root)
+  }
+  instance?.(state,page)
+};
+})();

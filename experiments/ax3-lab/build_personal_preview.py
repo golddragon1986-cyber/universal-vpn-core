@@ -24,6 +24,7 @@ def build(base, panel, core, revision, output):
         check(data[:7] == b"\x7fELF\x02\x01\x01" and data[18:20] == b"\xb7\0"
               and b"UPX!" not in data[:4096] and b"uvpnc-client-dns" in data, "Wrong ARM64 build")
     check(VERSION.encode() in binary and b"UVPNC-AX3-SUPERVISOR-1" in binary, "Wrong panel")
+    check(b"uvpnc-diagnostics-v1" in engine and b"uvpnc-trace" in binary, "Diagnostics build required")
     updates = {
         PANEL: (row["panel_sha256"], binary),
         "mihomo": (row["core_sha256"], engine),
@@ -47,7 +48,9 @@ def build(base, panel, core, revision, output):
     _, _, measured = layer(content, updates, fingerprints)
     check(measured == sizes, "Rootfs verification failed")
     info = dict(source, version=VERSION, source_commit=revision, created=created, images={NAME:result},
-                experimental=True, core_patch="patches/mihomo-client-dns.patch")
+                experimental=True, core_patch="patches/mihomo-client-dns.patch",
+                core_patches=["patches/mihomo-client-dns.patch", "patches/mihomo-protocol-totals.patch",
+                              "patches/mihomo-diagnostics.patch"])
     (output/"BUILD-INFO.json").write_bytes((json.dumps(info, indent=2)+"\n").encode())
     (output/"SHA256SUMS").write_bytes("".join(
         f"{sha((output/f).read_bytes())}  {f}\n" for f in ["BUILD-INFO.json",NAME]).encode())

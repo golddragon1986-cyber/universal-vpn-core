@@ -17,6 +17,8 @@ use ureq::unversioned::{
 
 mod capture;
 mod clients;
+mod diagnose;
+pub(crate) use diagnose::diagnose;
 pub(crate) mod limits;
 #[cfg(test)]
 mod veth_tests;

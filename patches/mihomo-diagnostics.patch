@@ -1,0 +1,1523 @@
+diff --git a/config/config.go b/config/config.go
+--- a/config/config.go
++++ b/config/config.go
+@@ -195,24 +195,25 @@
+ 
+ // Config is mihomo config manager
+ type Config struct {
+-	General       *General
+-	Controller    *Controller
+-	Experimental  *Experimental
+-	IPTables      *IPTables
+-	NTP           *NTP
+-	DNS           *DNS
+-	Hosts         *trie.DomainTrie[resolver.HostValue]
+-	Profile       *Profile
+-	Rules         []C.Rule
+-	SubRules      map[string][]C.Rule
+-	Users         []auth.AuthUser
+-	Proxies       map[string]C.Proxy
+-	Listeners     map[string]C.InboundListener
+-	Providers     map[string]P.ProxyProvider
+-	RuleProviders map[string]P.RuleProvider
+-	Tunnels       []LC.Tunnel
+-	Sniffer       *sniffer.Config
+-	TLS           *TLS
++	General        *General
++	Controller     *Controller
++	Experimental   *Experimental
++	IPTables       *IPTables
++	NTP            *NTP
++	DNS            *DNS
++	Hosts          *trie.DomainTrie[resolver.HostValue]
++	Profile        *Profile
++	Rules          []C.Rule
++	SubRules       map[string][]C.Rule
++	UVPNCScenarios map[string]string
++	Users          []auth.AuthUser
++	Proxies        map[string]C.Proxy
++	Listeners      map[string]C.InboundListener
++	Providers      map[string]P.ProxyProvider
++	RuleProviders  map[string]P.RuleProvider
++	Tunnels        []LC.Tunnel
++	Sniffer        *sniffer.Config
++	TLS            *TLS
+ }
+ 
+ type RawCors struct {
+@@ -454,24 +455,25 @@
+ 	KeepAliveInterval             int                     `yaml:"keep-alive-interval" json:"keep-alive-interval"`
+ 	DisableKeepAlive              bool                    `yaml:"disable-keep-alive" json:"disable-keep-alive"`
+ 
+-	ProxyProvider map[string]map[string]any `yaml:"proxy-providers" json:"proxy-providers"`
+-	RuleProvider  map[string]map[string]any `yaml:"rule-providers" json:"rule-providers"`
+-	Proxy         []map[string]any          `yaml:"proxies" json:"proxies"`
+-	ProxyGroup    []map[string]any          `yaml:"proxy-groups" json:"proxy-groups"`
+-	Rule          []string                  `yaml:"rules" json:"rule"`
+-	SubRules      map[string][]string       `yaml:"sub-rules" json:"sub-rules"`
+-	Listeners     []map[string]any          `yaml:"listeners" json:"listeners"`
+-	Hosts         map[string]any            `yaml:"hosts" json:"hosts"`
+-	DNS           RawDNS                    `yaml:"dns" json:"dns"`
+-	NTP           RawNTP                    `yaml:"ntp" json:"ntp"`
+-	Tun           RawTun                    `yaml:"tun" json:"tun"`
+-	TuicServer    RawTuicServer             `yaml:"tuic-server" json:"tuic-server"`
+-	IPTables      RawIPTables               `yaml:"iptables" json:"iptables"`
+-	Experimental  RawExperimental           `yaml:"experimental" json:"experimental"`
+-	Profile       RawProfile                `yaml:"profile" json:"profile"`
+-	GeoXUrl       RawGeoXUrl                `yaml:"geox-url" json:"geox-url"`
+-	Sniffer       RawSniffer                `yaml:"sniffer" json:"sniffer"`
+-	TLS           RawTLS                    `yaml:"tls" json:"tls"`
++	ProxyProvider  map[string]map[string]any `yaml:"proxy-providers" json:"proxy-providers"`
++	RuleProvider   map[string]map[string]any `yaml:"rule-providers" json:"rule-providers"`
++	Proxy          []map[string]any          `yaml:"proxies" json:"proxies"`
++	ProxyGroup     []map[string]any          `yaml:"proxy-groups" json:"proxy-groups"`
++	Rule           []string                  `yaml:"rules" json:"rule"`
++	UVPNCScenarios map[string]string         `yaml:"uvpnc-scenarios" json:"uvpnc-scenarios"`
++	SubRules       map[string][]string       `yaml:"sub-rules" json:"sub-rules"`
++	Listeners      []map[string]any          `yaml:"listeners" json:"listeners"`
++	Hosts          map[string]any            `yaml:"hosts" json:"hosts"`
++	DNS            RawDNS                    `yaml:"dns" json:"dns"`
++	NTP            RawNTP                    `yaml:"ntp" json:"ntp"`
++	Tun            RawTun                    `yaml:"tun" json:"tun"`
++	TuicServer     RawTuicServer             `yaml:"tuic-server" json:"tuic-server"`
++	IPTables       RawIPTables               `yaml:"iptables" json:"iptables"`
++	Experimental   RawExperimental           `yaml:"experimental" json:"experimental"`
++	Profile        RawProfile                `yaml:"profile" json:"profile"`
++	GeoXUrl        RawGeoXUrl                `yaml:"geox-url" json:"geox-url"`
++	Sniffer        RawSniffer                `yaml:"sniffer" json:"sniffer"`
++	TLS            RawTLS                    `yaml:"tls" json:"tls"`
+ 
+ 	ClashForAndroid RawClashForAndroid `yaml:"clash-for-android" json:"clash-for-android"`
+ }
+@@ -706,6 +708,7 @@
+ 		return nil, err
+ 	}
+ 	config.SubRules = subRules
++	config.UVPNCScenarios = rawCfg.UVPNCScenarios
+ 
+ 	rules, err := parseRules(rawCfg.Rule, proxies, ruleProviders, subRules, "rules")
+ 	if err != nil {
+diff --git a/constant/metadata.go b/constant/metadata.go
+--- a/constant/metadata.go
++++ b/constant/metadata.go
+@@ -223,6 +223,10 @@
+ 	SniffHost string `json:"sniffHost"`
+ 
+ 	AppProtocol AppProtocol `json:"appProtocol,omitempty"`
++
++	// Published once by the tunnel after choosing an outbound. Only the
++	// connection tracker exposes the result, never metadata on the wire.
++	UVPNCPath *RulePath `json:"-"`
+ }
+ 
+ func (m *Metadata) RemoteAddress() string {
+diff --git a/constant/rule.go b/constant/rule.go
+--- a/constant/rule.go
++++ b/constant/rule.go
+@@ -159,6 +159,8 @@
+ 	ResolveIP     func()
+ 	FindProcess   func()
+ 	CheckPassRule func(adapterName string) bool
++	// Per-candidate scratch space. Nil for synthetic rule lookups.
++	UVPNCSubRules *RulePath
+ }
+ 
+ type RuleGroup interface {
+diff --git a/constant/uvpnc_flow.go b/constant/uvpnc_flow.go
+new file mode 100644
+--- /dev/null
++++ b/constant/uvpnc_flow.go
+@@ -0,0 +1,86 @@
++package constant
++
++import (
++	"strings"
++	"unicode/utf8"
++)
++
++// Keep a bounded, immutable description rather than retaining live rule
++// objects, their providers or request metadata over a configuration reload.
++type RuleStep struct {
++	Table      string `json:"table"`
++	Index      int    `json:"index"`
++	Kind       string `json:"kind"`
++	Payload    string `json:"payload"`
++	Target     string `json:"target"`
++	ScenarioID string `json:"scenarioId,omitempty"`
++}
++
++type RulePath struct {
++	Steps     []RuleStep
++	Truncated bool
++}
++
++func (p *RulePath) Reset() {
++	p.Steps = p.Steps[:0]
++	p.Truncated = false
++}
++
++func (p *RulePath) text(value string, limit int) string {
++	if strings.Contains(value, "://") || strings.Contains(value, "@") {
++		p.Truncated = true
++		return "…"
++	}
++	if len(value) <= limit {
++		return value
++	}
++	p.Truncated = true
++	n := limit - len("…")
++	for n > 0 && !utf8.RuneStart(value[n]) {
++		n--
++	}
++	return value[:n] + "…"
++}
++
++func (p *RulePath) push(step RuleStep) {
++	const maxSteps = 12
++	if len(p.Steps) == maxSteps {
++		// Retain the source dispatch and the actual final decision even
++		// when the intermediate rematch chain is exceptionally long.
++		p.Truncated = true
++		p.Steps[maxSteps-1] = step
++		return
++	}
++	p.Steps = append(p.Steps, step)
++}
++
++func (p *RulePath) Record(table string, index int, rule Rule) {
++	if p == nil {
++		return
++	}
++	kind, payload := rule.RuleType(), rule.Payload()
++	// Do not introduce user identities or filesystem paths in a nested rule.
++	switch kind {
++	case InUser, ProcessPath, ProcessPathRegex, ProcessPathWildcard:
++		payload, p.Truncated = "…", true
++	case SubRules, AND, OR, NOT:
++		if strings.Contains(payload, "InUser,") || strings.Contains(payload, "IN-USER,") ||
++			strings.Contains(payload, "ProcessPath") || strings.Contains(payload, "PROCESS-PATH") {
++			payload, p.Truncated = "…", true
++		}
++	}
++	p.push(RuleStep{
++		Table: p.text(table, 128), Index: index, Kind: kind.String(),
++		Payload: p.text(payload, 384), Target: p.text(rule.Adapter(), 128),
++	})
++}
++
++// Sub-rules report on return, innermost first. Reverse only the successful
++// branch, after the tunnel has accepted its adapter (or followed a rematch).
++func (p *RulePath) Accept(table string, index int, rule Rule, sub *RulePath) {
++	p.Record(table, index, rule)
++	for i := len(sub.Steps) - 1; i >= 0; i-- {
++		p.push(sub.Steps[i])
++	}
++	p.Truncated = p.Truncated || sub.Truncated
++}
+diff --git a/hub/executor/executor.go b/hub/executor/executor.go
+--- a/hub/executor/executor.go
++++ b/hub/executor/executor.go
+@@ -109,7 +109,7 @@
+ 	updateExperimental(cfg.Experimental)
+ 	updateUsers(cfg.Users)
+ 	updateProxies(cfg.Proxies, cfg.Providers)
+-	updateRules(cfg.Rules, cfg.SubRules, cfg.RuleProviders)
++	updateRules(cfg.Rules, cfg.SubRules, cfg.RuleProviders, cfg.UVPNCScenarios)
+ 	updateSniffer(cfg.Sniffer)
+ 	updateHosts(cfg.Hosts)
+ 	updateGeneral(cfg.General, true)
+@@ -335,8 +335,8 @@
+ 	tunnel.UpdateProxies(proxies, providers)
+ }
+ 
+-func updateRules(rules []C.Rule, subRules map[string][]C.Rule, ruleProviders map[string]P.RuleProvider) {
+-	tunnel.UpdateRules(rules, subRules, ruleProviders)
++func updateRules(rules []C.Rule, subRules map[string][]C.Rule, ruleProviders map[string]P.RuleProvider, scenarios map[string]string) {
++	tunnel.UpdateRules(rules, subRules, ruleProviders, scenarios)
+ }
+ 
+ func loadProvider[T P.Provider](providers map[string]T) {
+diff --git a/hub/route/connections.go b/hub/route/connections.go
+--- a/hub/route/connections.go
++++ b/hub/route/connections.go
+@@ -18,6 +18,7 @@
+ 	r := chi.NewRouter()
+ 	r.Get("/", getConnections)
+ 	r.Post("/uvpnc-match", uvpncMatch)
++	r.Post("/uvpnc-trace", uvpncTrace)
+ 	r.Get("/uvpnc-meter", func(w http.ResponseWriter, req *http.Request) {
+ 		peer, err := netip.ParseAddrPort(req.RemoteAddr)
+ 		if err != nil || !peer.Addr().IsLoopback() {
+diff --git a/hub/route/uvpnc_trace.go b/hub/route/uvpnc_trace.go
+new file mode 100644
+--- /dev/null
++++ b/hub/route/uvpnc_trace.go
+@@ -0,0 +1,36 @@
++package route
++
++import (
++	"encoding/json"
++	"io"
++	"net/netip"
++
++	"github.com/metacubex/chi/render"
++	"github.com/metacubex/http"
++	"github.com/metacubex/mihomo/tunnel"
++)
++
++// Metadata-only evaluation. No connection is opened or attributed to a client.
++func uvpncTrace(w http.ResponseWriter, r *http.Request) {
++	w.Header().Set("Cache-Control", "no-store")
++	peer, err := netip.ParseAddrPort(r.RemoteAddr)
++	if err != nil || !peer.Addr().IsLoopback() {
++		w.WriteHeader(http.StatusForbidden)
++		return
++	}
++	var q tunnel.UvpncQuery
++	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))
++	decoder.DisallowUnknownFields()
++	if decoder.Decode(&q) != nil || decoder.Decode(new(any)) != io.EOF {
++		render.Status(r, http.StatusBadRequest)
++		render.JSON(w, r, ErrBadRequest)
++		return
++	}
++	result, err := tunnel.UvpncTrace(q)
++	if err != nil {
++		render.Status(r, http.StatusBadRequest)
++		render.JSON(w, r, ErrBadRequest)
++		return
++	}
++	render.JSON(w, r, result)
++}
+diff --git a/hub/route/uvpnc_trace_test.go b/hub/route/uvpnc_trace_test.go
+new file mode 100644
+--- /dev/null
++++ b/hub/route/uvpnc_trace_test.go
+@@ -0,0 +1,31 @@
++package route
++
++import (
++	"strings"
++	"testing"
++
++	"github.com/metacubex/http/httptest"
++)
++
++func TestUvpncTraceLoopback(t *testing.T) {
++	for _, tc := range []struct {
++		peer, body string
++		status     int
++	}{
++		{"192.0.2.1:1234", "{}", 403},
++		{"127.0.0.1:1234", "{}", 200},
++		{"[::1]:1234", "{\"port\":443}", 200},
++		{"127.0.0.1:1234", "{\"port\":65536}", 400},
++		{"127.0.0.1:1234", "{\"unexpected\":1}", 400},
++		{"127.0.0.1:1234", "{}{}", 400},
++		{"127.0.0.1:1234", strings.Repeat(" ", 2049) + "{}", 400},
++	} {
++		req := httptest.NewRequest("POST", "/connections/uvpnc-trace", strings.NewReader(tc.body))
++		req.RemoteAddr = tc.peer
++		w := httptest.NewRecorder()
++		uvpncTrace(w, req)
++		if w.Code != tc.status || w.Header().Get("Cache-Control") != "no-store" {
++			t.Errorf("peer %s expected %d got %d", tc.peer, tc.status, w.Code)
++		}
++	}
++}
+diff --git a/rules/logic/logic.go b/rules/logic/logic.go
+--- a/rules/logic/logic.go
++++ b/rules/logic/logic.go
+@@ -177,15 +177,15 @@
+ }
+ 
+ func matchSubRules(metadata *C.Metadata, name string, subRules map[string][]C.Rule, helper C.RuleMatchHelper) (bool, string) {
+-	for _, rule := range subRules[name] {
++	for i, rule := range subRules[name] {
+ 		if m, a := rule.Match(metadata, helper); m {
+-			if rule.RuleType() == C.SubRules {
+-				m, a = matchSubRules(metadata, rule.Adapter(), subRules, helper)
+-			}
+-			if m && (a == "PASS-RULE" || (helper.CheckPassRule != nil && helper.CheckPassRule(a))) {
+-				continue 
+-			}
+-			return m, a
++			// A nested SUB-RULE already matched its own children (including
++			// PASS-RULE filtering). Replaying it here would double-count hits.
++			if rule.RuleType() != C.SubRules && (a == "PASS-RULE" || (helper.CheckPassRule != nil && helper.CheckPassRule(a))) {
++				continue
++			}
++			helper.UVPNCSubRules.Record(name, i+1, rule)
++			return true, a
+ 		}
+ 	}
+ 	return false, ""
+diff --git a/rules/logic/uvpnc_trace.go b/rules/logic/uvpnc_trace.go
+new file mode 100644
+--- /dev/null
++++ b/rules/logic/uvpnc_trace.go
+@@ -0,0 +1,9 @@
++package logic
++
++import C "github.com/metacubex/mihomo/constant"
++
++// UvpncChildren exposes the already parsed predicates to the offline evaluator.
++// The caller must not modify the returned slice or invoke a counting wrapper.
++func (logic *Logic) UvpncChildren() []C.Rule {
++	return logic.rules
++}
+diff --git a/rules/provider/uvpnc_trace.go b/rules/provider/uvpnc_trace.go
+new file mode 100644
+--- /dev/null
++++ b/rules/provider/uvpnc_trace.go
+@@ -0,0 +1,11 @@
++package provider
++
++import C "github.com/metacubex/mihomo/constant"
++
++// The public Payload omits the source flag. A source-IP set must use the
++// client address even when the caller supplied a destination.
++func (rs *RuleSet) UvpncSource() bool { return rs.isSrc }
++
++// UvpncChildren is an immutable view of the current classical set. Calling
++// Match with missing fields would incorrectly match negated conditions.
++func (c *classicalStrategy) UvpncChildren() []C.Rule { return c.rules }
+diff --git a/tunnel/statistic/tracker.go b/tunnel/statistic/tracker.go
+--- a/tunnel/statistic/tracker.go
++++ b/tunnel/statistic/tracker.go
+@@ -31,6 +31,19 @@
+ 	ProviderChain C.Chain      `json:"providerChains"`
+ 	Rule          string       `json:"rule"`
+ 	RulePayload   string       `json:"rulePayload"`
++	UVPNCPath     []C.RuleStep `json:"uvpncPath,omitempty"`
++	PathTruncated bool         `json:"uvpncPathTruncated,omitempty"`
++}
++
++func (t *TrackerInfo) recordSelection(rule C.Rule) {
++	if rule != nil {
++		t.Rule = rule.RuleType().String()
++		t.RulePayload = rule.Payload()
++	}
++	if path := t.Metadata.UVPNCPath; path != nil {
++		t.UVPNCPath = path.Steps
++		t.PathTruncated = path.Truncated
++	}
+ }
+ 
+ type tcpTracker struct {
+@@ -151,10 +164,7 @@
+ 		}
+ 	}
+ 
+-	if rule != nil {
+-		t.TrackerInfo.Rule = rule.RuleType().String()
+-		t.TrackerInfo.RulePayload = rule.Payload()
+-	}
++	t.recordSelection(rule)
+ 
+ 	t.meter = ledger.attach(t.TrackerInfo)
+ 	manager.Join(t)
+@@ -248,10 +258,7 @@
+ 		}
+ 	}
+ 
+-	if rule != nil {
+-		ut.TrackerInfo.Rule = rule.RuleType().String()
+-		ut.TrackerInfo.RulePayload = rule.Payload()
+-	}
++	ut.recordSelection(rule)
+ 
+ 	ut.meter = ledger.attach(ut.TrackerInfo)
+ 	manager.Join(ut)
+diff --git a/tunnel/statistic/uvpnc_flow_test.go b/tunnel/statistic/uvpnc_flow_test.go
+new file mode 100644
+--- /dev/null
++++ b/tunnel/statistic/uvpnc_flow_test.go
+@@ -0,0 +1,65 @@
++package statistic
++
++import (
++	"encoding/json"
++	"strings"
++	"testing"
++	"unicode/utf8"
++
++	C "github.com/metacubex/mihomo/constant"
++	RC "github.com/metacubex/mihomo/rules/common"
++)
++
++func TestUVPNCFlowPathInTrackerJSON(t *testing.T) {
++	m := new(Manager)
++	rule := RC.NewDomainSuffix("example.test", "route")
++	path := new(C.RulePath)
++	path.Record("", 4, rule)
++	tcp := NewTCPTracker(streamFixture{}, m, &C.Metadata{UVPNCPath: path}, rule, 0, 0, true)
++	udp := NewUDPTracker(packetFixture{}, m, &C.Metadata{NetWork: C.UDP, UVPNCPath: path}, rule, 0, 0, true)
++	defer tcp.Close()
++	defer udp.Close()
++	encoded, err := json.Marshal(m.Snapshot())
++	if err != nil {
++		t.Fatal(err)
++	}
++	// Legacy fields are unchanged. Path metadata appears only once per row.
++	for _, field := range []string{
++		`"uvpncPath":[{"table":"","index":4,"kind":"DomainSuffix","payload":"example.test","target":"route"}]`,
++		`"rule":"DomainSuffix"`, `"rulePayload":"example.test"`,
++	} {
++		if strings.Count(string(encoded), field) != 2 {
++			t.Fatalf("missing or duplicate %s", field)
++		}
++	}
++	plain, err := json.Marshal(TrackerInfo{Metadata: &C.Metadata{}})
++	if err != nil || strings.Contains(string(plain), "uvpncPath") {
++		t.Fatal("no rule supplied, expected no path")
++	}
++}
++
++func TestUVPNCFlowBoundsAndRedaction(t *testing.T) {
++	var path C.RulePath
++	user, err := RC.NewInUser("private-user", "route")
++	if err != nil {
++		t.Fatal(err)
++	}
++	path.Record("", 1, user)
++	path.Record("table", 2, RC.NewDomainSuffix(strings.Repeat("я", 500), "https://sensitive.invalid"))
++	for i := 3; i <= 20; i++ {
++		path.Record("table", i, RC.NewMatch("final"))
++	}
++	if !path.Truncated || len(path.Steps) != 12 || path.Steps[0].Index != 1 || path.Steps[11].Index != 20 {
++		t.Fatal("expected capped path retaining first and last steps")
++	}
++	if len(path.Steps[1].Payload) > 384 || !utf8.ValidString(path.Steps[1].Payload) {
++		t.Fatal("bad UTF-8 clipping")
++	}
++	m := new(Manager)
++	tcp := NewTCPTracker(streamFixture{}, m, &C.Metadata{UVPNCPath: &path}, nil, 0, 0, true)
++	defer tcp.Close()
++	raw, err := json.Marshal(tcp.Info())
++	if err != nil || !strings.Contains(string(raw), `"uvpncPathTruncated":true`) || strings.Contains(string(raw), "private-user") || strings.Contains(string(raw), "sensitive.invalid") {
++		t.Fatal("truncation or redaction failed")
++	}
++}
+diff --git a/tunnel/tunnel.go b/tunnel/tunnel.go
+--- a/tunnel/tunnel.go
++++ b/tunnel/tunnel.go
+@@ -38,17 +38,18 @@
+ )
+ 
+ var (
+-	status        = atomic.NewInt32Enum(Suspend)
+-	udpInit       sync.Once
+-	udpQueues     []chan C.PacketAdapter
+-	natTable      = nat.New()
+-	rules         []C.Rule
+-	listeners     = make(map[string]C.InboundListener)
+-	subRules      map[string][]C.Rule
+-	proxies       = make(map[string]C.Proxy)
+-	providers     map[string]P.ProxyProvider
+-	ruleProviders map[string]P.RuleProvider
+-	configMux     sync.RWMutex
++	status         = atomic.NewInt32Enum(Suspend)
++	udpInit        sync.Once
++	udpQueues      []chan C.PacketAdapter
++	natTable       = nat.New()
++	rules          []C.Rule
++	uvpncScenarios map[string]string
++	listeners      = make(map[string]C.InboundListener)
++	subRules       map[string][]C.Rule
++	proxies        = make(map[string]C.Proxy)
++	providers      map[string]P.ProxyProvider
++	ruleProviders  map[string]P.RuleProvider
++	configMux      sync.RWMutex
+ 
+ 	// for compatibility, lazy init
+ 	tcpQueue  chan C.ConnContext
+@@ -203,7 +204,7 @@
+ }
+ 
+ // UpdateRules handle update rules
+-func UpdateRules(newRules []C.Rule, newSubRule map[string][]C.Rule, newRuleProviders map[string]P.RuleProvider) (oldRules []C.Rule, oldSubRule map[string][]C.Rule, oldRuleProviders map[string]P.RuleProvider) {
++func UpdateRules(newRules []C.Rule, newSubRule map[string][]C.Rule, newRuleProviders map[string]P.RuleProvider, scenarios ...map[string]string) (oldRules []C.Rule, oldSubRule map[string][]C.Rule, oldRuleProviders map[string]P.RuleProvider) {
+ 	configMux.Lock()
+ 	oldRules = rules
+ 	oldSubRule = subRules
+@@ -211,6 +212,10 @@
+ 	rules = newRules
+ 	ruleProviders = newRuleProviders
+ 	subRules = newSubRule
++	uvpncScenarios = nil
++	if len(scenarios) > 0 {
++		uvpncScenarios = scenarios[0]
++	}
+ 	configMux.Unlock()
+ 	return
+ }
+@@ -322,6 +327,7 @@
+ }
+ 
+ func resolveMetadata(metadata *C.Metadata) (proxy C.Proxy, rule C.Rule, err error) {
++	metadata.UVPNCPath = nil
+ 	if metadata.SpecialProxy != "" {
+ 		var exist bool
+ 		proxy, exist = proxies[metadata.SpecialProxy]
+@@ -668,12 +674,32 @@
+ 	configMux.RLock()
+ 	defer configMux.RUnlock()
+ 
++	var path, candidate C.RulePath
++	helper.UVPNCSubRules = &candidate
++	// Freeze the IDs before releasing configMux. A reload must not
++	// relabel connections opened under an earlier generation.
++	defer func() {
++		for i := range path.Steps {
++			step := &path.Steps[i]
++			table := step.Table
++			if table == "" && step.Kind == C.SubRules.String() {
++				table = step.Target
++			}
++			step.ScenarioID = uvpncScenarios[table]
++		}
++		metadata.UVPNCPath = &path
++	}()
+ 	var rematchChain []string
+ 	for {
+ 		var rematchProxy C.Proxy
+ 		var rematchRule C.Rule
++		table := metadata.SpecialRules
++		if _, ok := subRules[table]; !ok {
++			table = ""
++		}
+ 	GetRules:
+-		for _, rule := range getRules(metadata) {
++		for i, rule := range getRules(metadata) {
++			candidate.Reset()
+ 			if matched, ada := rule.Match(metadata, helper); matched {
+ 				adapter, ok := proxies[ada]
+ 				if !ok {
+@@ -690,6 +716,7 @@
+ 						log.Debugln("%s match Rematch rule", adapter.Name())
+ 						rematchProxy = adapter
+ 						rematchRule = rule
++						path.Accept(table, i+1, rule, &candidate)
+ 						break GetRules
+ 					}
+ 				}
+@@ -699,6 +726,7 @@
+ 					continue
+ 				}
+ 
++				path.Accept(table, i+1, rule, &candidate)
+ 				return adapter, rule, nil
+ 			}
+ 		}
+diff --git a/tunnel/uvpnc_flow_test.go b/tunnel/uvpnc_flow_test.go
+new file mode 100644
+--- /dev/null
++++ b/tunnel/uvpnc_flow_test.go
+@@ -0,0 +1,169 @@
++package tunnel
++
++import (
++	"context"
++	"net/netip"
++	"reflect"
++	"sync"
++	"testing"
++
++	C "github.com/metacubex/mihomo/constant"
++	RC "github.com/metacubex/mihomo/rules/common"
++	"github.com/metacubex/mihomo/rules/logic"
++	"github.com/metacubex/mihomo/rules/wrapper"
++)
++
++type flowProxy struct {
++	C.Proxy
++	name string
++	kind C.AdapterType
++	udp  bool
++}
++
++func (p flowProxy) Name() string                     { return p.name }
++func (p flowProxy) Type() C.AdapterType              { return p.kind }
++func (p flowProxy) Unwrap(*C.Metadata, bool) C.Proxy { return nil }
++func (p flowProxy) SupportUDP() bool                 { return p.udp }
++func (p flowProxy) DialContext(_ context.Context, m *C.Metadata) (C.Conn, error) {
++	m.SpecialRules = "after-rematch"
++	return nil, nil
++}
++
++func flowFixture(t *testing.T, main []C.Rule, tables map[string][]C.Rule) {
++	t.Helper()
++	configMux.Lock()
++	savedRules, savedTables, savedProxies := rules, subRules, proxies
++	savedScenarios, savedProviders := uvpncScenarios, ruleProviders
++	uvpncScenarios = nil
++	rules, subRules = main, tables
++	proxies = map[string]C.Proxy{
++		"DIRECT": flowProxy{name: "DIRECT", udp: true},
++		"via":    flowProxy{name: "via", udp: true},
++		"pass":   flowProxy{name: "pass", kind: C.Pass},
++		"tcp":    flowProxy{name: "tcp"},
++		"switch": flowProxy{name: "switch", kind: C.Rematch},
++	}
++	configMux.Unlock()
++	t.Cleanup(func() {
++		configMux.Lock()
++		rules, subRules, proxies = savedRules, savedTables, savedProxies
++		uvpncScenarios, ruleProviders = savedScenarios, savedProviders
++		configMux.Unlock()
++	})
++}
++
++const flowPayload = "(SRC-IP-CIDR,192.168.10.0/24)"
++
++func flowBranch(t *testing.T, target string, tables map[string][]C.Rule) C.Rule {
++	t.Helper()
++	rule, err := logic.NewSubRule(flowPayload, target, tables,
++		func(_, payload, _ string, _ []string, _ map[string][]C.Rule) (C.Rule, error) {
++			return RC.NewIPCIDR(payload, "", RC.WithIPCIDRSourceIP(true))
++		})
++	if err != nil {
++		t.Fatal(err)
++	}
++	return rule
++}
++
++func TestUVPNCFlowPathNestedOnce(t *testing.T) {
++	leaf := wrapper.NewRuleWrapper(RC.NewDomainSuffix("example.test", "via"))
++	tables := map[string][]C.Rule{"inner": {RC.NewMatch("PASS-RULE"), leaf}}
++	disabled := wrapper.NewRuleWrapper(RC.NewMatch("missing"))
++	disabled.SetDisabled(true)
++	tables["outer"] = []C.Rule{disabled, RC.NewDomainSuffix("other.test", "tcp"), flowBranch(t, "inner", tables)}
++	root := wrapper.NewRuleWrapper(flowBranch(t, "outer", tables))
++	flowFixture(t, []C.Rule{RC.NewDomainSuffix("other.test", "tcp"), root}, tables)
++	md := &C.Metadata{SrcIP: netip.MustParseAddr("192.168.10.7"), Host: "example.test"}
++	adapter, rule, err := match(md, C.RuleMatchHelper{})
++	if err != nil || rule != root || adapter.Name() != "via" || root.HitCount() != 1 || leaf.HitCount() != 1 {
++		t.Fatalf("wrong rule or duplicate evaluation: %v, hits %d / %d", err, root.HitCount(), leaf.HitCount())
++	}
++	want := []C.RuleStep{
++		{Table: "", Index: 2, Kind: "SubRules", Payload: flowPayload, Target: "outer"},
++		{Table: "outer", Index: 3, Kind: "SubRules", Payload: flowPayload, Target: "inner"},
++		{Table: "inner", Index: 2, Kind: "DomainSuffix", Payload: "example.test", Target: "via"},
++	}
++	if md.UVPNCPath.Truncated || !reflect.DeepEqual(md.UVPNCPath.Steps, want) {
++		t.Fatalf("misreported path: %+v", md.UVPNCPath)
++	}
++}
++
++func TestUVPNCFlowPathPinsScenarioAtSelection(t *testing.T) {
++	tables := map[string][]C.Rule{"personal": {RC.NewMatch("via")}}
++	main := []C.Rule{flowBranch(t, "personal", tables), RC.NewMatch("DIRECT")}
++	flowFixture(t, main, tables)
++	UpdateRules(main, tables, nil, map[string]string{"": "1111111111111111", "personal": "2222222222222222"})
++	client := &C.Metadata{SrcIP: netip.MustParseAddr("192.168.10.13")}
++	other := &C.Metadata{SrcIP: netip.MustParseAddr("192.168.20.13")}
++	match(client, C.RuleMatchHelper{})
++	match(other, C.RuleMatchHelper{})
++	UpdateRules(main, tables, nil, map[string]string{"": "3333333333333333", "personal": "4444444444444444"})
++	next := &C.Metadata{SrcIP: client.SrcIP}
++	match(next, C.RuleMatchHelper{})
++	UpdateRules(main, tables, nil)
++	reset := &C.Metadata{SrcIP: other.SrcIP}
++	match(reset, C.RuleMatchHelper{})
++	if client.UVPNCPath.Steps[0].ScenarioID != "2222222222222222" || client.UVPNCPath.Steps[1].ScenarioID != "2222222222222222" ||
++		other.UVPNCPath.Steps[0].ScenarioID != "1111111111111111" || next.UVPNCPath.Steps[1].ScenarioID != "4444444444444444" ||
++		reset.UVPNCPath.Steps[0].ScenarioID != "" {
++		t.Fatal("a flow picked up the wrong scenario generation")
++	}
++}
++
++func TestUVPNCFlowDiscardsSkippedCandidatesAndKeepsRematch(t *testing.T) {
++	tables := map[string][]C.Rule{
++		"missing":       {RC.NewMatch("missing")},
++		"pass":          {RC.NewMatch("pass")},
++		"tcp":           {RC.NewMatch("tcp")},
++		"after-rematch": {RC.NewMatch("via")},
++	}
++	flowFixture(t, []C.Rule{flowBranch(t, "missing", tables), flowBranch(t, "pass", tables),
++		flowBranch(t, "tcp", tables), RC.NewMatch("switch")}, tables)
++	md := &C.Metadata{SrcIP: netip.MustParseAddr("192.168.10.7"), NetWork: C.UDP}
++	adapter, _, err := match(md, C.RuleMatchHelper{})
++	want := []C.RuleStep{
++		{Index: 4, Kind: "Match", Target: "switch"},
++		{Table: "after-rematch", Index: 1, Kind: "Match", Target: "via"},
++	}
++	if err != nil || adapter.Name() != "via" || !reflect.DeepEqual(md.UVPNCPath.Steps, want) {
++		t.Fatalf("wrong UDP path: %v, %+v", err, md.UVPNCPath)
++	}
++	prior := md.UVPNCPath
++	md.SpecialRules = "unknown"
++	md.NetWork = C.TCP
++	adapter, _, err = match(md, C.RuleMatchHelper{})
++	if err != nil || adapter.Name() != "tcp" || len(md.UVPNCPath.Steps) != 2 ||
++		md.UVPNCPath.Steps[0].Index != 3 || md.UVPNCPath.Steps[0].Table != "" ||
++		!reflect.DeepEqual(prior.Steps, want) {
++		t.Fatal("wrong root fallback or old path mutated")
++	}
++	md.SpecialProxy = "DIRECT"
++	adapter, _, err = resolveMetadata(md)
++	if err != nil || adapter.Name() != "DIRECT" || md.UVPNCPath != nil {
++		t.Fatal("special outbound inherited rules")
++	}
++}
++
++func TestUVPNCFlowPathsDoNotCrossConnections(t *testing.T) {
++	tables := map[string][]C.Rule{"private": {RC.NewMatch("via")}}
++	flowFixture(t, []C.Rule{flowBranch(t, "private", tables), RC.NewMatch("DIRECT")}, tables)
++	var wg sync.WaitGroup
++	for i := 0; i < 64; i++ {
++		wg.Add(1)
++		go func(personal bool) {
++			defer wg.Done()
++			md := &C.Metadata{}
++			expected, n := "DIRECT", 1
++			if personal {
++				expected, n = "via", 2
++				md.SrcIP = netip.MustParseAddr("192.168.10.7")
++			}
++			adapter, _, err := match(md, C.RuleMatchHelper{})
++			if err != nil || adapter.Name() != expected || len(md.UVPNCPath.Steps) != n || md.UVPNCPath.Steps[n-1].Target != expected {
++				t.Error("rule path crossed connections")
++			}
++		}(i%2 == 0)
++	}
++	wg.Wait()
++}
+diff --git a/tunnel/uvpnc_trace.go b/tunnel/uvpnc_trace.go
+new file mode 100644
+--- /dev/null
++++ b/tunnel/uvpnc_trace.go
+@@ -0,0 +1,508 @@
++package tunnel
++
++import (
++	"errors"
++	"net/netip"
++	"strings"
++	"time"
++
++	"github.com/metacubex/mihomo/component/geodata"
++	C "github.com/metacubex/mihomo/constant"
++	P "github.com/metacubex/mihomo/constant/provider"
++
++	"github.com/dlclark/regexp2"
++	"golang.org/x/net/idna"
++)
++
++// UvpncQuery describes metadata at rule evaluation time. Missing values are
++// unknown, not wildcard matches. No DNS, probing or process lookup is done.
++type UvpncQuery struct {
++	Client     string `json:"client"`
++	Host       string `json:"host"`
++	IP         string `json:"ip"`
++	Port       uint16 `json:"port"`
++	SourcePort uint16 `json:"source_port"`
++	Network    string `json:"network"`
++	Protocol   string `json:"protocol"`
++}
++
++type traceStep struct {
++	Table   string   `json:"table"`
++	Index   int      `json:"index"`
++	Kind    string   `json:"kind"`
++	Payload string   `json:"payload"`
++	Target  string   `json:"target"`
++	State   string   `json:"state"`
++	Missing []string `json:"missing"`
++	Depth   int      `json:"depth"`
++}
++
++type traceResult struct {
++	Steps     []traceStep `json:"steps"`
++	Truncated bool        `json:"truncated"`
++}
++
++// Zero and one are definite. All other values are bitsets of missing inputs.
++type traceTruth uint16
++
++const (
++	traceNo    traceTruth = 0
++	traceYes   traceTruth = 1
++	needClient traceTruth = 1 << (iota - 1)
++	needHost
++	needIP
++	needPort
++	needSourcePort
++	needNetwork
++	needProtocol
++	needOther
++)
++
++func traceBool(b bool) traceTruth {
++	if b {
++		return traceYes
++	}
++	return traceNo
++}
++func (v traceTruth) needs() traceTruth { return v &^ traceYes }
++func (v traceTruth) fields() []string {
++	fields := []string{}
++	for i, name := range [...]string{"client", "host", "ip", "port", "source_port", "network", "protocol", "other"} {
++		if v&(needClient<<i) != 0 {
++			fields = append(fields, name)
++		}
++	}
++	return fields
++}
++
++func (q UvpncQuery) metadata() (C.Metadata, error) {
++	var m C.Metadata
++	for _, field := range []struct {
++		value string
++		dest  *netip.Addr
++	}{{q.Client, &m.SrcIP}, {q.IP, &m.DstIP}} {
++		if field.value != "" {
++			a, e := netip.ParseAddr(field.value)
++			if e != nil || a.Zone() != "" {
++				return m, errors.New("invalid IP")
++			}
++			*field.dest = a.Unmap()
++		}
++	}
++	if q.Host != "" {
++		host, err := idna.Lookup.ToASCII(strings.TrimSuffix(q.Host, "."))
++		if err != nil || len(host) == 0 || len(host) > 253 || strings.Contains(host, "..") || strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") {
++			return m, errors.New("invalid host")
++		}
++		for _, label := range strings.Split(host, ".") {
++			if len(label) > 63 {
++				return m, errors.New("invalid label")
++			}
++		}
++		m.Host = strings.ToLower(host)
++	}
++	m.DstPort, m.SrcPort = q.Port, q.SourcePort
++	switch strings.ToLower(q.Network) {
++	case "":
++		m.NetWork = C.InvalidNet
++	case "tcp":
++		m.NetWork = C.TCP
++	case "udp":
++		m.NetWork = C.UDP
++	default:
++		return m, errors.New("invalid network")
++	}
++	switch strings.ToLower(q.Protocol) {
++	case "", "other", "bittorrent":
++		m.AppProtocol = C.AppProtocol(strings.ToLower(q.Protocol))
++	default:
++		return m, errors.New("invalid protocol")
++	}
++	return m, nil
++}
++
++const (
++	traceMaxDepth  = 16
++	traceMaxSteps  = 1024
++	traceMaxWork   = 8192
++	traceTextLimit = 96 << 10
++)
++
++type dryTrace struct {
++	result      traceResult
++	tables      map[string][]C.Rule
++	sets        map[string]P.RuleProvider
++	targets     map[string]C.Proxy
++	work, bytes int
++	stopped     bool
++	deadline    time.Time
++}
++
++func (t *dryTrace) stop() {
++	t.stopped = true
++	t.result.Truncated = true
++}
++func (t *dryTrace) room(depth int) bool {
++	t.work++
++	if t.stopped || t.work > traceMaxWork || depth > traceMaxDepth || time.Now().After(t.deadline) {
++		t.stop()
++		return false
++	}
++	return true
++}
++
++func (t *dryTrace) add(table string, index, depth int, kind, payload, target, state string, missing traceTruth) {
++	n := len(table) + len(kind) + len(payload) + len(target)
++	// Keep room for useful outcomes even if the opening rules all miss.
++	if state == "miss" || state == "skipped" {
++		if len(t.result.Steps) >= traceMaxSteps/2 || t.bytes+n > traceTextLimit/2 {
++			t.result.Truncated = true
++			return
++		}
++	}
++	if len(t.result.Steps) >= traceMaxSteps || t.bytes+n > traceTextLimit {
++		t.stop()
++		return
++	}
++	t.bytes += n
++	t.result.Steps = append(t.result.Steps, traceStep{
++		Table: table, Index: index, Kind: kind, Payload: payload, Target: target, State: state,
++		Missing: missing.fields(), Depth: depth,
++	})
++}
++
++type traceChildren interface{ UvpncChildren() []C.Rule }
++type traceStrategy interface {
++	Match(*C.Metadata, C.RuleMatchHelper) bool
++	Count() int
++}
++
++// Never invoke RuleWrapper.Match. It changes rule statistics. Metadata is a
++// copy because GEOIP, ASN and source rules may update it while matching.
++func (t *dryTrace) predicate(r C.Rule, m C.Metadata, depth int, flipped bool) (ret traceTruth) {
++	if !t.room(depth) {
++		return needOther
++	}
++	defer func() {
++		if recover() != nil {
++			ret = needOther
++		}
++	}()
++	if w, ok := r.(C.RuleWrapper); ok {
++		if w.IsDisabled() {
++			return traceNo
++		}
++		r = w.Unwrap()
++	}
++	src, dst, sp, dp := needClient, needIP, needSourcePort, needPort
++	if flipped {
++		src, dst, sp, dp = dst, src, dp, sp
++	}
++	kind := r.RuleType()
++	switch kind {
++	case C.SubRules, C.AND, C.OR, C.NOT:
++		parts := r.(traceChildren).UvpncChildren()
++		if len(parts) == 0 {
++			return needOther
++		}
++		if kind == C.AND || kind == C.OR {
++			return t.fold(parts, m, depth+1, flipped, kind == C.AND)
++		}
++		v := t.predicate(parts[0], m, depth+1, flipped)
++		if kind == C.NOT && v <= traceYes {
++			return traceBool(v == traceNo)
++		}
++		return v
++	case C.RuleSet:
++		p := t.sets[r.Payload()]
++		if p == nil {
++			return needOther
++		}
++		strategy, ok := p.Strategy().(traceStrategy)
++		if !ok {
++			return needOther
++		}
++		if strategy.Count() == 0 {
++			// A local override list can intentionally be empty. An empty
++			// strategy is also installed before the first provider fetch.
++			if p.VehicleType() == P.Inline {
++				return traceNo
++			}
++			if loaded, ok := p.(interface{ UpdatedAt() time.Time }); ok && !loaded.UpdatedAt().IsZero() {
++				return traceNo
++			}
++			return needOther
++		}
++		if r.(interface{ UvpncSource() bool }).UvpncSource() {
++			m.SwapSrcDst()
++			flipped = !flipped
++			dst = src
++		}
++		switch p.Behavior() {
++		case P.Domain:
++			if m.RuleHost() == "" {
++				return needHost
++			}
++		case P.IPCIDR:
++			if !m.DstIP.IsValid() {
++				return dst
++			}
++		case P.Classical:
++			return t.fold(strategy.(traceChildren).UvpncChildren(), m, depth+1, flipped, false)
++		default:
++			return needOther
++		}
++		return traceBool(strategy.Match(&m, C.RuleMatchHelper{}))
++	case C.Domain, C.DomainSuffix, C.DomainKeyword, C.DomainWildcard, C.DomainRegex, C.GEOSITE:
++		if m.RuleHost() == "" {
++			return needHost
++		}
++		if kind == C.DomainRegex {
++			// Do not change the timeout on the shared live expression.
++			if len(r.Payload()) > 4096 {
++				return needOther
++			}
++			expr, err := regexp2.Compile(r.Payload(), regexp2.IgnoreCase)
++			if err != nil {
++				return needOther
++			}
++			expr.MatchTimeout = 25 * time.Millisecond
++			ok, err := expr.MatchString(m.RuleHost())
++			if err != nil {
++				return needOther
++			}
++			return traceBool(ok)
++		}
++		if kind == C.GEOSITE {
++			matcher, err := geodata.LoadGeoSiteMatcher(r.Payload())
++			if err != nil || matcher == nil {
++				return needOther
++			}
++			return traceBool(matcher.ApplyDomain(m.RuleHost()))
++		}
++	case C.SrcIPCIDR, C.SrcIPSuffix, C.IPCIDR, C.IPSuffix, C.SrcGEOIP, C.GEOIP, C.SrcIPASN, C.IPASN:
++		ip, key := m.DstIP, dst
++		if kind == C.SrcIPCIDR || kind == C.SrcIPSuffix || kind == C.SrcGEOIP || kind == C.SrcIPASN {
++			ip, key = m.SrcIP, src
++		}
++		if !ip.IsValid() {
++			return key
++		}
++		// Never call a lazy MMDB initializer here. Missing files must not
++		// download a database or terminate the live core. MRS GeoIP data
++		// uses the RuleSet path above, not a legacy ASN/MMDB lookup.
++		if kind == C.IPASN || kind == C.SrcIPASN {
++			return needOther
++		}
++		if (kind == C.GEOIP || kind == C.SrcGEOIP) && r.Payload() != "lan" {
++			if !geodata.GeodataMode() {
++				return needOther
++			}
++			matcher, err := geodata.LoadGeoIPMatcher(r.Payload())
++			if err != nil || matcher == nil {
++				return needOther
++			}
++			return traceBool(matcher.Match(ip))
++		}
++	case C.SrcPort:
++		if m.SrcPort == 0 {
++			return sp
++		}
++	case C.DstPort:
++		if m.DstPort == 0 {
++			return dp
++		}
++	case C.Network:
++		if m.NetWork == C.InvalidNet {
++			return needNetwork
++		}
++	case C.Protocol:
++		if m.AppProtocol == "" {
++			return needProtocol
++		}
++	case C.MATCH:
++		return traceYes
++	default:
++		return needOther
++	}
++	matched, _ := r.Match(&m, C.RuleMatchHelper{})
++	return traceBool(matched)
++}
++
++func (t *dryTrace) fold(parts []C.Rule, m C.Metadata, depth int, flipped, and bool) traceTruth {
++	var missing traceTruth
++	for _, r := range parts {
++		v := t.predicate(r, m, depth, flipped)
++		if t.stopped {
++			return needOther
++		}
++		if and && v == traceNo || !and && v == traceYes {
++			return v
++		}
++		missing |= v.needs()
++	}
++	if missing != 0 {
++		return missing
++	}
++	return traceBool(and)
++}
++
++// Evaluate the route, not a particular load-balancer member. In particular
++// Never unwrap a load-balancer, rotate a round-robin pool or run a URL test.
++func (t *dryTrace) usable(target string, m C.Metadata, sub bool) (how traceTruth, passRule bool) {
++	defer func() {
++		if recover() != nil {
++			how = needOther
++		}
++	}()
++	p := t.targets[target]
++	if p == nil {
++		return traceNo, false
++	}
++	for i := 0; p.Type() == C.Selector; i++ {
++		if i >= traceMaxDepth {
++			return needOther, false
++		}
++		p = p.Unwrap(&m, false)
++		if p == nil {
++			return needOther, false
++		}
++	}
++	switch p.Type() {
++	case C.PassRule:
++		if sub {
++			return traceNo, true
++		}
++	case C.Pass:
++		return traceNo, false
++	case C.Rematch:
++		return needOther, false
++	case C.URLTest, C.Fallback, C.Relay:
++		if m.NetWork != C.TCP {
++			return needOther, false
++		}
++	}
++	if m.NetWork != C.TCP && !t.targets[target].SupportUDP() {
++		if m.NetWork == C.UDP {
++			return traceNo, false
++		}
++		return needNetwork, false
++	}
++	return traceYes, false
++}
++
++// Enter a subtable only if its predicate has not been disproved. Return
++// whether every possible path through this table reaches a usable adapter
++// and the uncertainty to propagate to the following parent rules if not.
++func (t *dryTrace) walk(table string, rows []C.Rule, m C.Metadata, depth int, prior traceTruth) (bool, traceTruth) {
++	var pending traceTruth
++	var escape bool
++	var guard string
++	for i, r := range rows {
++		if !t.room(depth) {
++			return false, needOther
++		}
++		kind, payload, target := r.RuleType(), r.Payload(), r.Adapter()
++		add := func(state string, needs traceTruth) {
++			t.add(table, i+1, depth, kind.String(), payload, target, state, needs)
++		}
++		previous := guard
++		guard = ""
++		if w, ok := r.(C.RuleWrapper); ok && w.IsDisabled() {
++			add("skipped", 0)
++			continue
++		}
++		// Generated fail-closed guard: once the previous SUB-RULE covers
++		// every flow of this prefix, the paired REJECT is unreachable, even
++		// when no client was supplied. Keep it when UDP may be unsupported.
++		if previous != "" && kind == C.SrcIPCIDR && payload == previous && target == "REJECT" {
++			add("skipped", 0)
++			continue
++		}
++		pred := t.predicate(r, m, depth, false)
++		if t.stopped {
++			return false, needOther
++		}
++		if pred == traceNo {
++			add("miss", 0)
++			continue
++		}
++		inherited := prior | pending | pred.needs()
++		if kind == C.SubRules {
++			add("branch", inherited)
++			if target == "" || t.tables[target] == nil {
++				pending |= needOther
++				continue
++			}
++			covers, unknown := t.walk(target, t.tables[target], m, depth+1, inherited)
++			if covers {
++				if pred == traceYes {
++					return !escape, pending
++				}
++				if strings.HasPrefix(payload, "(SRC-IP-CIDR,") && strings.HasSuffix(payload, ")") {
++					guard = strings.TrimSuffix(strings.TrimPrefix(payload, "(SRC-IP-CIDR,"), ")")
++				}
++			}
++			pending |= pred.needs() | unknown
++			continue
++		}
++		adapter, skipInner := t.usable(target, m, depth > 0)
++		if adapter == traceNo {
++			add("skipped", 0)
++			if depth > 0 && !skipInner {
++				// Mihomo tests adapter existence, PASS and UDP support at
++				// the outer level. It does not resume a failed inner table.
++				if pred == traceYes {
++					return false, pending
++				}
++				pending |= pred.needs()
++				escape = true
++			}
++			continue
++		}
++		if inherited|adapter.needs() == 0 {
++			add("match", 0)
++		} else {
++			add("possible", inherited|adapter.needs())
++		}
++		pending |= pred.needs() | adapter.needs()
++		if adapter != traceYes && depth > 0 {
++			escape = true
++		}
++		if pred == traceYes && (depth > 0 || adapter == traceYes) {
++			return !escape, pending
++		}
++	}
++	return false, pending
++}
++
++func (t *dryTrace) simulate(rows []C.Rule, m C.Metadata, mode TunnelMode) traceResult {
++	t.deadline = time.Now().Add(250 * time.Millisecond)
++	if mode != Rule {
++		target := "DIRECT"
++		if mode == Global {
++			target = "GLOBAL"
++		}
++		t.add("", 1, 0, "Default", "", target, "match", 0)
++	} else if covers, unknown := t.walk("", rows, m, 0, 0); !t.stopped && !covers {
++		state := "match"
++		if unknown != 0 {
++			state = "possible"
++		}
++		t.add("", len(rows)+1, 0, "Default", "", "DIRECT", state, unknown)
++	}
++	return t.result
++}
++
++// UvpncTrace examines one applied configuration generation. Never involve the
++// connection manager, the live packet match loop, or a proxy dial function.
++func UvpncTrace(input UvpncQuery) (any, error) {
++	m, err := input.metadata()
++	if err != nil {
++		return nil, err
++	}
++	configMux.RLock()
++	defer configMux.RUnlock()
++	t := dryTrace{tables: subRules, sets: ruleProviders, targets: proxies}
++	return t.simulate(rules, m, mode), nil
++}
+diff --git a/tunnel/uvpnc_trace_test.go b/tunnel/uvpnc_trace_test.go
+new file mode 100644
+--- /dev/null
++++ b/tunnel/uvpnc_trace_test.go
+@@ -0,0 +1,219 @@
++package tunnel
++
++import (
++	"strings"
++	"testing"
++	"time"
++
++	C "github.com/metacubex/mihomo/constant"
++	P "github.com/metacubex/mihomo/constant/provider"
++	R "github.com/metacubex/mihomo/rules"
++	RC "github.com/metacubex/mihomo/rules/common"
++	RP "github.com/metacubex/mihomo/rules/provider"
++	RW "github.com/metacubex/mihomo/rules/wrapper"
++)
++
++type traceProxy struct {
++	C.Proxy
++	typ C.AdapterType
++	udp bool
++}
++
++func (p traceProxy) Type() C.AdapterType { return p.typ }
++func (p traceProxy) SupportUDP() bool    { return p.udp }
++
++func traceFixture() dryTrace {
++	return dryTrace{
++		tables: map[string][]C.Rule{},
++		sets:   map[string]P.RuleProvider{},
++		targets: map[string]C.Proxy{
++			"DIRECT":    traceProxy{typ: C.Direct, udp: true},
++			"REJECT":    traceProxy{typ: C.Reject, udp: true},
++			"VPN":       traceProxy{typ: C.LoadBalance, udp: true},
++			"PASS-RULE": traceProxy{typ: C.PassRule, udp: true},
++			"TCP-ONLY":  traceProxy{typ: C.Http, udp: false},
++		},
++	}
++}
++
++func (e dryTrace) parseFixture(t *testing.T, lines ...string) []C.Rule {
++	t.Helper()
++	var result []C.Rule
++	for _, line := range lines {
++		kind, payload, target, params := RC.ParseRulePayload(line, true)
++		r, err := R.ParseRule(kind, payload, target, params, e.tables)
++		if err != nil {
++			t.Fatalf("%s: %v", line, err)
++		}
++		result = append(result, RW.NewRuleWrapper(r))
++	}
++	return result
++}
++
++func (e dryTrace) expect(t *testing.T, q UvpncQuery, rows []C.Rule, states string) []traceStep {
++	t.Helper()
++	m, err := q.metadata()
++	if err != nil {
++		t.Fatal(err)
++	}
++	result := e.simulate(rows, m, Rule)
++	var got []string
++	for _, s := range result.Steps {
++		got = append(got, s.State)
++	}
++	if result.Truncated || strings.Join(got, ",") != states {
++		t.Fatalf("want %s, got %+v", states, result)
++	}
++	return result.Steps
++}
++
++func TestUvpncTracePersonalPriority(t *testing.T) {
++	e := traceFixture()
++	e.tables["home"] = e.parseFixture(t, "DOMAIN-SUFFIX,ru,DIRECT", "MATCH,VPN")
++	root := e.parseFixture(t, "SUB-RULE,(SRC-IP-CIDR,10.0.0.35/32),home", "SRC-IP-CIDR,10.0.0.35/32,REJECT", "DST-PORT,443,REJECT", "MATCH,DIRECT")
++	q := UvpncQuery{Host: "EXAMPLE.ORG.", Port: 443, Client: "10.0.0.35", Network: "tcp"}
++	out := e.expect(t, q, root, "branch,miss,match")
++	if last := out[2]; last.Table != "home" || last.Index != 2 || last.Depth != 1 || last.Target != "VPN" {
++		t.Fatal(out)
++	}
++	q.Client = "10.0.0.36"
++	e.expect(t, q, root, "miss,miss,match")
++	q.Client = ""
++	out = e.expect(t, q, root, "branch,miss,possible,skipped,possible")
++	if strings.Join(out[4].Missing, ",") != "client" {
++		t.Fatal(out)
++	}
++	q.Host = ""
++	out = e.expect(t, q, root, "branch,possible,possible,skipped,possible")
++	if strings.Join(out[1].Missing, ",") != "client,host" {
++		t.Fatal(out)
++	}
++	for _, r := range append(root, e.tables["home"]...) {
++		w := r.(C.RuleWrapper)
++		if w.HitCount() != 0 || w.MissCount() != 0 {
++			t.Fatal("trace touched a live counter")
++		}
++	}
++}
++
++func TestUvpncTraceDisabledAndUDPGuard(t *testing.T) {
++	e := traceFixture()
++	e.tables["local"] = e.parseFixture(t, "MATCH,PASS-RULE", "MATCH,TCP-ONLY")
++	root := e.parseFixture(t, "MATCH,DIRECT", "SUB-RULE,(SRC-IP-CIDR,192.168.10.0/24),local", "SRC-IP-CIDR,192.168.10.0/24,REJECT", "MATCH,VPN")
++	root[0].(C.RuleWrapper).SetDisabled(true)
++	q := UvpncQuery{Client: "192.168.10.1", Network: "UDP"}
++	out := e.expect(t, q, root, "skipped,branch,skipped,skipped,match")
++	if out[4].Target != "REJECT" {
++		t.Fatal(out)
++	}
++	q.Network = ""
++	out = e.expect(t, q, root, "skipped,branch,skipped,possible,possible")
++	if strings.Join(out[4].Missing, ",") != "network" {
++		t.Fatal(out)
++	}
++	q.Network = "tcp"
++	e.expect(t, q, root, "skipped,branch,skipped,match")
++}
++
++func TestUvpncTracePartialLogic(t *testing.T) {
++	e := traceFixture()
++	rules := e.parseFixture(t,
++		"AND,((NETWORK,udp),(DST-PORT,440-445),(DOMAIN-SUFFIX,org)),VPN",
++		"AND,((DST-PORT,25),(SRC-PORT,4000)),REJECT",
++		"NOT,((PROTOCOL,bittorrent)),DIRECT",
++		"MATCH,REJECT")
++	result := e.expect(t, UvpncQuery{Port: 443}, rules, "possible,miss,possible,possible")
++	if strings.Join(result[0].Missing, ",") != "host,network" {
++		t.Fatal(result)
++	}
++	q := UvpncQuery{Host: "www.example.org", Port: 443, Network: "udp"}
++	e.expect(t, q, rules, "match")
++	q.Network = "tcp"
++	q.Protocol = "other"
++	e.expect(t, q, rules, "miss,miss,match")
++	q.Protocol = "bittorrent"
++	e.expect(t, q, rules, "miss,miss,miss,match")
++	q.Port = 25
++	e.expect(t, q, rules, "miss,possible,miss,possible")
++	q.SourcePort = 4000
++	e.expect(t, q, rules, "miss,match")
++	e.expect(t, UvpncQuery{IP: "192.0.2.3"}, e.parseFixture(t, "OR,((DOMAIN-SUFFIX,net),(IP-CIDR,192.0.2.0/24,no-resolve)),VPN", "MATCH,DIRECT"), "match")
++}
++
++func TestUvpncTraceLiveRuleProviders(t *testing.T) {
++	e := traceFixture()
++	e.sets["domains"] = RP.NewInlineProvider("domains", P.Domain, []string{"+.internal.test"}, R.ParseRule)
++	e.sets["networks"] = RP.NewInlineProvider("networks", P.IPCIDR, []string{"192.168.2.0/24"}, R.ParseRule)
++	e.sets["mixed"] = RP.NewInlineProvider("mixed", P.Classical, []string{"NOT,((NETWORK,udp))", "DST-PORT,20"}, R.ParseRule)
++	rules := e.parseFixture(t,
++		"RULE-SET,networks,VPN,src",
++		"RULE-SET,domains,DIRECT",
++		"RULE-SET,networks,DIRECT",
++		"RULE-SET,mixed,REJECT",
++		"MATCH,VPN")
++	q := UvpncQuery{Client: "192.168.2.5", Host: "internal.test", IP: "198.51.100.40", Port: 443, Network: "udp"}
++	e.expect(t, q, rules, "match")
++	q.Client = "10.0.0.1"
++	e.expect(t, q, rules, "miss,match")
++	q.Host = "outside.test"
++	q.IP = "192.168.2.111"
++	e.expect(t, q, rules, "miss,miss,match")
++	q.IP = "203.0.113.1"
++	e.expect(t, q, rules, "miss,miss,miss,miss,match")
++	q.Network = ""
++	e.expect(t, q, rules, "miss,miss,miss,possible,possible")
++	delete(e.sets, "domains")
++	result := e.expect(t, q, rules, "miss,possible,miss,possible,possible")
++	if strings.Join(result[1].Missing, ",") != "other" {
++		t.Fatal(result)
++	}
++	e.expect(t, UvpncQuery{}, rules, "possible,possible,possible,possible,possible")
++}
++
++type traceFileProvider struct {
++	P.RuleProvider
++	updated time.Time
++}
++
++func (p traceFileProvider) VehicleType() P.VehicleType { return P.File }
++func (p traceFileProvider) UpdatedAt() time.Time       { return p.updated }
++
++func TestUvpncTraceEmptyAndUnavailable(t *testing.T) {
++	e := traceFixture()
++	empty := RP.NewInlineProvider("local", P.Domain, nil, R.ParseRule)
++	rows := e.parseFixture(t, "RULE-SET,local,VPN", "MATCH,DIRECT")
++	e.sets["local"] = empty
++	e.expect(t, UvpncQuery{}, rows, "miss,match")
++	e.sets["local"] = traceFileProvider{empty, time.Unix(10, 0)}
++	e.expect(t, UvpncQuery{Host: "example.org"}, rows, "miss,match")
++	e.sets["local"] = traceFileProvider{empty, time.Time{}}
++	out := e.expect(t, UvpncQuery{Host: "example.org"}, rows, "possible,possible")
++	if strings.Join(out[0].Missing, ",") != "other" {
++		t.Fatal(out)
++	}
++}
++
++func TestUvpncTraceInvalidAndBounded(t *testing.T) {
++	for _, q := range []UvpncQuery{{Client: "bad"}, {IP: "fe80::a%zone"}, {Port: 120, Network: "ftp"}, {Host: "https://example.test/"}, {Protocol: "alien"}} {
++		if _, err := UvpncTrace(q); err == nil {
++			t.Fatalf("invalid query %+v", q)
++		}
++	}
++	e := traceFixture()
++	root := e.parseFixture(t, "SUB-RULE,(SRC-IP-CIDR,10.0.0.0/8),cycle")
++	e.tables["cycle"] = root
++	got := e.simulate(root, C.Metadata{}, Rule)
++	if !got.Truncated || len(got.Steps) > traceMaxDepth+1 {
++		t.Fatal(got)
++	}
++	e = traceFixture()
++	rows := make([]C.Rule, traceMaxSteps+10)
++	r := e.parseFixture(t, "DOMAIN-SUFFIX,site.test,VPN")[0]
++	for i := range rows {
++		rows[i] = r
++	}
++	got = e.simulate(rows, C.Metadata{}, Rule)
++	if !got.Truncated || len(got.Steps) > traceMaxSteps {
++		t.Fatal(len(got.Steps))
++	}
++}

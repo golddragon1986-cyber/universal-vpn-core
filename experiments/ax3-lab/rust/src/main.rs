@@ -13,6 +13,7 @@ mod bootstrap;
 mod components;
 mod corelog;
 mod dashboard;
+mod diagnostics;
 mod fetch;
 mod geo;
 mod legacy_scenario;
