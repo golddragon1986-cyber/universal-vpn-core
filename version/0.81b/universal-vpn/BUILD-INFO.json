@@ -1,0 +1,115 @@
+{
+  "version": "0.81b",
+  "source_commit": "d6e51392100bb2962224f3250f0c9779ef5c175b",
+  "created": "2026-12-18T14:39:03Z",
+  "mihomo": "v1.19.35",
+  "mihomo_revision": "af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0",
+  "additional_clients": [],
+  "clean_install_required": false,
+  "images": {
+    "universal-vpn-core-armv7.tar": {
+      "version": "0.81b",
+      "platform": "linux/arm/v7",
+      "base_sha256": "6199cec3ad5d18d3ebbae40f69908446d075066b999dda32d4ae81f505ec9087",
+      "layer_sha256": "f22f5b8367379890b4bd59042268cf41546cc64091fbd729ea9a7ba450ca5a0b",
+      "image_id": "7f6c082578aaa713a97d4de69a5126ebcd410080fc685551dd60adc2ba14cbe6",
+      "panel_sha256": "989a37098d877548e30e823d884b8917854ac5616e3dcdbbb96314f2b4b97f31",
+      "core_sha256": "6a7cc95ec05929fdf48fc3645d70f9b2db6f1a5aac276f9c4d492f78662cbdfa",
+      "sizes": {
+        "files": 72970598,
+        "blocks_4k": 75825152,
+        "xtables": 846064,
+        "core": 55902368,
+        "panel": 7775484
+      },
+      "bytes": 29470720,
+      "sha256": "3dcca577265917a77422d405b740b9fea5a93685997da235286fcf5fe16c25f4"
+    },
+    "universal-vpn-core-armv7-upx.tar": {
+      "version": "0.81b-upx",
+      "platform": "linux/arm/v7",
+      "base_sha256": "e0879da54ec4e691465ed2c05152ba688ce0abd2390d259e64b294045d0bc599",
+      "layer_sha256": "90f9089428feed6495a3e1291b8d60b917e67be9d12e96af7ade7af2db683c76",
+      "image_id": "d6e2294e11fc4f55e7e66c50ad1b1883bcd1c02c49664988b37bb5093809dd6b",
+      "panel_sha256": "989a37098d877548e30e823d884b8917854ac5616e3dcdbbb96314f2b4b97f31",
+      "core_sha256": "6a7cc95ec05929fdf48fc3645d70f9b2db6f1a5aac276f9c4d492f78662cbdfa",
+      "sizes": {
+        "files": 24834874,
+        "blocks_4k": 27684864,
+        "xtables": 846064,
+        "core": 12761760,
+        "panel": 2780364
+      },
+      "bytes": 20305920,
+      "sha256": "e359c14d6d09d22629ad3e82ef69ee2f4850802323d1a7ebdd490db56c4027cc",
+      "packed_panel_sha256": "399571659a4b6839f41c412fecb0934cf931c65bd7f99bfe3a2b831e49180012",
+      "packed_core_sha256": "99ac2fa37f0413b2214e237899c2ead2f10f15d8fa69e236a07def7abe700eee",
+      "upx": "upx 5.3.1",
+      "upx_flags": [
+        "--best",
+        "--lzma"
+      ]
+    },
+    "universal-vpn-core-arm64.tar": {
+      "version": "0.81b",
+      "platform": "linux/arm64",
+      "base_sha256": "488cef53e227d3df0ebbb3d2885f3a185364585b12bac0c8524d944cdaccaa19",
+      "layer_sha256": "6f9647ae6f5cc1605f553985088b72d432cbc9226c1b70a970f7d8b7a74669ba",
+      "image_id": "86435988791567646b2f18f27d260ba307562bd3c9784b8ed0cdea5054020401",
+      "panel_sha256": "05d67cb564ddad8857a1fdd2c1a14cc633f2ecc8dc1ce6ea42e3f9d07c6926d7",
+      "core_sha256": "4596ee2d7ed1f6f06b1ad7537daa82ce30db24e07b85d796af18cef8ce91d9ea",
+      "sizes": {
+        "files": 78508169,
+        "blocks_4k": 81264640,
+        "xtables": 1206800,
+        "core": 56557728,
+        "panel": 7680720
+      },
+      "bytes": 30136320,
+      "sha256": "1b627ac31616536b0b9943cdbf956d6c8b55d63bfa526ddcf0c7de2c6e0be590"
+    },
+    "universal-vpn-core-arm64-upx.tar": {
+      "version": "0.81b-upx",
+      "platform": "linux/arm64",
+      "base_sha256": "9061657f39a2ecfe9819acc70a1769232d76dcf33ee2a46e976c86c438119325",
+      "layer_sha256": "ac91d44144ed5f71c093783e6b23fe79b4f2c65c1f32cb7601cb60352b2447b7",
+      "image_id": "b6f86b21bf2068236e58cc291244154ad670543ff429afde1caa9237e80de65b",
+      "panel_sha256": "05d67cb564ddad8857a1fdd2c1a14cc633f2ecc8dc1ce6ea42e3f9d07c6926d7",
+      "core_sha256": "4596ee2d7ed1f6f06b1ad7537daa82ce30db24e07b85d796af18cef8ce91d9ea",
+      "sizes": {
+        "files": 30298269,
+        "blocks_4k": 33050624,
+        "xtables": 1206800,
+        "core": 13232140,
+        "panel": 2796404
+      },
+      "bytes": 21872640,
+      "sha256": "cdacfe67260506cd85ba8708155bf0e476d812c2e15f46947c1ed053a77af232",
+      "packed_panel_sha256": "b7a2edba0a89b02a4c2262c12aba6896b4938603d29d88c9aaa2c915c2cb8d2f",
+      "packed_core_sha256": "615fa3f05800aa1895ba77a23bdffb58094992a36e4eeb78786a13bad61ba6b9",
+      "upx": "upx 5.3.1",
+      "upx_flags": [
+        "--best",
+        "--lzma"
+      ]
+    }
+  },
+  "alpine": "3.25.1",
+  "apk_index_sha256": {
+    "armv7": "9bcdb3d8986da7d73706b611fa2438a3e97f4583438fb0b740b194a7fbc6417f",
+    "arm64": "e8b4840495590c9a7c174cbf0b7dbbea17c2ad21de629b8e7955f9acf64b12fc"
+  },
+  "arm64_page_kib": 4,
+  "rust": "1.100.1",
+  "go": "1.27.5",
+  "mihomo_source_sha256": "4ef38c7c4f78297015b293b12188a046f13e484f1885127472c2a09d111e53ba",
+  "component_abi": "UVPNC-AX3-SUPERVISOR-1",
+  "component_updates": true,
+  "panel_upgrade_from": "0.8b",
+  "base_version": "0.77b",
+  "core_patches": [
+    "patches/mihomo-client-dns.patch",
+    "patches/mihomo-protocol-totals.patch",
+    "patches/mihomo-diagnostics.patch"
+  ]
+}
