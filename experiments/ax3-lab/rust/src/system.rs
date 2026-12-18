@@ -505,11 +505,17 @@ fn versions() -> Checked<Value> {
     let _lock = PACKAGES
         .try_lock()
         .map_err(|_| "Уже выполняется операция с пакетами")?;
+    if crate::upgrade::pending() || crate::components::component_busy() {
+        return Err("Дождитесь завершения обновления компонентов");
+    }
     let mut cache = native::read(CACHE)
         .ok()
         .filter(Value::is_object)
         .unwrap_or_else(|| json!({}));
     let mut errors = json!({});
+    let native_release = std::thread::Builder::new()
+        .name("native-release".into())
+        .spawn(crate::upgrade::github::catalog);
     let apk = std::thread::Builder::new()
         .name("apk-list".into())
         .spawn(available);
@@ -527,6 +533,16 @@ fn versions() -> Checked<Value> {
             cache["verified_at"]["apk"] = now().into();
         }
         Err(e) => errors["apk"] = e.into(),
+    }
+    match native_release.ok().and_then(|h| h.join().ok()).unwrap_or(Err("Нет ответа GitHub")) {
+        Ok(item) => {
+            cache["uvpnc"] = item;
+            cache["verified_at"]["uvpnc"] = now().into();
+        }
+        Err(e) => {
+            cache["uvpnc"] = Value::Null;
+            errors["uvpnc"] = e.into();
+        }
     }
     cache["errors"] = errors;
     cache["checked"] = now().into();

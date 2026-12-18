@@ -1,0 +1,557 @@
+//! Native components come from a single official OCI image. No URL, archive
+//! path, binary or release manifest supplied by a browser is trusted.
+use super::*;
+use crate::{components, native, system};
+use std::io::{BufReader, Write};
+
+const REPO: &str = "golddragon1986-cyber/universal-vpn-core";
+const INVALID: &str = "Не удалось подтвердить выпуск Universal VPN Core";
+const CHANGED: &str = "Состав выпуска изменился. Проверьте доступные версии заново.";
+const ARCHIVE: &str = "Архив не соответствует выпуску Universal VPN Core";
+const STAGED: &str = "Уже подготовлена другая сборка этого компонента";
+const PHASE: &str = "Загрузка выпуска с GitHub";
+const MIB: u64 = 1024 * 1024;
+const MAX_TAR: u64 = 96 * MIB;
+
+#[derive(Clone, Debug)]
+struct Asset {
+    name: String,
+    size: u64,
+    hash: String,
+}
+#[derive(Debug)]
+struct Release {
+    tag: String,
+    tar: Asset,
+    core: String,
+    version: String,
+    upx: bool,
+    panel: Asset,
+    mihomo: Asset,
+}
+
+fn version(raw: &str) -> Option<(u32, u32)> {
+    // Project versions 0.75b, 0.77b, 0.8b, 0.81b use a decimal fraction.
+    let (a, b) = raw.strip_suffix('b')?.split_once('.')?;
+    if a.is_empty()
+        || b.is_empty()
+        || a.len() > 4
+        || b.len() > 6
+        || !a.bytes().chain(b.bytes()).all(|c| c.is_ascii_digit())
+    {
+        return None;
+    }
+    Some((
+        a.parse().ok()?,
+        b.parse::<u32>().ok()? * 10u32.pow(6 - b.len() as u32),
+    ))
+}
+fn normal_version(text: &str) -> bool {
+    let Some(t) = text.strip_prefix('v') else {
+        return false;
+    };
+    let fields: Vec<_> = t.split('.').collect();
+    fields.len() == 3
+        && fields
+            .iter()
+            .all(|n| !n.is_empty() && n.len() <= 6 && n.bytes().all(|c| c.is_ascii_digit()))
+}
+fn asset_url(tag: &str, name: &str) -> String {
+    format!("https://github.com/{REPO}/releases/download/{tag}/{name}")
+}
+fn asset(meta: &Value, tag: &str, name: &str, cap: u64) -> Checked<Asset> {
+    let mut hits = meta["assets"]
+        .as_array()
+        .ok_or(INVALID)?
+        .iter()
+        .filter(|a| a["name"] == name);
+    let a = hits.next().ok_or(INVALID)?;
+    let hash = a["digest"]
+        .as_str()
+        .and_then(|v| v.strip_prefix("sha256:"))
+        .filter(|v| valid(v))
+        .ok_or(INVALID)?;
+    let size = a["size"]
+        .as_u64()
+        .filter(|v| (1..=cap).contains(v))
+        .ok_or(INVALID)?;
+    if hits.next().is_some()
+        || a["state"] != "uploaded"
+        || a["browser_download_url"] != asset_url(tag, name)
+    {
+        return Err(INVALID);
+    }
+    Ok(Asset {
+        name: name.into(),
+        hash: hash.into(),
+        size,
+    })
+}
+fn release_tag(meta: &Value) -> Checked<&str> {
+    let tag = meta["tag_name"].as_str().ok_or(INVALID)?;
+    let ver = tag.strip_prefix('v').and_then(version).ok_or(INVALID)?;
+    if ver < (0, 800000) || meta["draft"] != false || meta["prerelease"] != false {
+        return Err(INVALID);
+    }
+    Ok(tag)
+}
+fn parse(meta: &Value, manifest: &[u8], armv7: bool, upx: bool) -> Checked<Release> {
+    let tag = release_tag(meta)?;
+    let info = asset(meta, tag, "BUILD-INFO.json", 128 * 1024)?;
+    if info.size != manifest.len() as u64 || info.hash != format!("{:x}", Sha256::digest(manifest))
+    {
+        return Err(INVALID);
+    }
+    let doc: Value = serde_json::from_slice(manifest).map_err(|_| INVALID)?;
+    let rev = &tag[1..];
+    let (arch, platform) = if armv7 {
+        ("armv7", "linux/arm/v7")
+    } else {
+        ("arm64", "linux/arm64")
+    };
+    let suffix = if upx { "-upx" } else { "" };
+    let name = format!("universal-vpn-core-{arch}{suffix}.tar");
+    let tar = asset(meta, tag, &name, MAX_TAR)?;
+    let row = &doc["images"][&name];
+    let core = doc["mihomo"]
+        .as_str()
+        .filter(|s| normal_version(s))
+        .ok_or(INVALID)?;
+    if doc["version"] != rev
+        || row["platform"] != platform
+        || row["version"] != format!("{rev}{suffix}")
+        || row["sha256"] != tar.hash
+        || row["bytes"] != tar.size
+        || (!armv7 && doc["arm64_page_kib"] != 4)
+        || doc.get("component_abi").is_some_and(|abi| abi != ABI)
+        || doc["component_updates"] == false
+    {
+        return Err(INVALID);
+    }
+    let file = |item: &str, member: &str| -> Checked<Asset> {
+        let prefix = if upx { "packed_" } else { "" };
+        let hash = row[format!("{prefix}{item}_sha256")]
+            .as_str()
+            .filter(|s| valid(s))
+            .ok_or(INVALID)?;
+        let size = row["sizes"][item]
+            .as_u64()
+            .filter(|v| (4096..=160 * MIB).contains(v))
+            .ok_or(INVALID)?;
+        Ok(Asset {
+            name: member.into(),
+            size,
+            hash: hash.into(),
+        })
+    };
+    Ok(Release {
+        tag: tag.into(),
+        tar,
+        core: core.into(),
+        version: rev.into(),
+        upx,
+        panel: file("panel", "usr/local/bin/uvpnc-lab")?,
+        mihomo: file("core", "mihomo")?,
+    })
+}
+impl Release {
+    fn file(&self, kind: Kind) -> &Asset {
+        match kind {
+            Kind::Panel => &self.panel,
+            Kind::Mihomo => &self.mihomo,
+        }
+    }
+    fn public(&self) -> Value {
+        json!({"tag":self.tag,"version":self.version,"core":self.core,"upx":self.upx,
+          "size":self.tar.size,"panel":self.panel.hash,"mihomo":self.mihomo.hash})
+    }
+}
+fn latest() -> Checked<Release> {
+    let image = fs::read_to_string("/usr/local/lib/mihomo-panel/VERSION").map_err(|_| INVALID)?;
+    let label = image.trim();
+    let upx = label.ends_with("-upx");
+    let base = label.strip_suffix("-upx").unwrap_or(label);
+    if version(base).is_none() {
+        return Err("Неизвестный вариант образа контейнера");
+    }
+    resolve(base, components::ARMV7, upx)
+}
+
+fn resolve(base: &str, armv7: bool, upx: bool) -> Checked<Release> {
+    let mut reply = components::agent(18)
+        .get(format!(
+            "https://api.github.com/repos/{REPO}/releases/latest"
+        ))
+        .header("User-Agent", "Universal-VPN-Core")
+        .header("Accept", "application/vnd.github+json")
+        .call()
+        .map_err(|_| "Не удалось проверить выпуск Universal VPN Core на GitHub")?;
+    if reply.status().as_u16() != 200 {
+        return Err("GitHub не вернул актуальный выпуск панели");
+    }
+    let meta: Value = serde_json::from_reader(BufReader::new(
+        reply.body_mut().with_config().limit(MIB).reader(),
+    ))
+    .map_err(|_| INVALID)?;
+    let tag = release_tag(&meta)?;
+    let build = asset(&meta, tag, "BUILD-INFO.json", 128 * 1024)?;
+    let mut response = components::release_response(&asset_url(tag, &build.name), 18)?;
+    let mut manifest = Vec::new();
+    response
+        .body_mut()
+        .as_reader()
+        .take(build.size + 1)
+        .read_to_end(&mut manifest)
+        .map_err(|_| INVALID)?;
+    let release = parse(&meta, &manifest, armv7, upx)?;
+    if version(&release.version) < version(base)
+        || version(&release.version) < version(native::PANEL_VERSION)
+    {
+        return Err("На GitHub опубликован более ранний выпуск");
+    }
+    Ok(release)
+}
+pub(crate) fn catalog() -> Checked<Value> {
+    Ok(latest()?.public())
+}
+
+struct Stream<R> {
+    source: R,
+    total: u64,
+    count: u64,
+    sha: Sha256,
+}
+impl<R: Read> Read for Stream<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.source.read(buf)?;
+        self.count += n as u64;
+        self.sha.update(&buf[..n]);
+        components::progress(PHASE, self.count, self.total);
+        Ok(n)
+    }
+}
+
+// Stream the compressed layer into a single private, non-executable file.
+// Nothing is published until the *entire* TAR and the selected ELF match.
+fn extract(input: impl Read, tarball: &Asset, file: &Asset, out: &mut impl Write) -> Checked<()> {
+    let mut stream = Stream {
+        source: input.take(tarball.size + 1),
+        total: tarball.size,
+        count: 0,
+        sha: Sha256::new(),
+    };
+    let mut outer = tar::Archive::new(BufReader::with_capacity(128 * 1024, &mut stream));
+    let mut found = false;
+    let mut layer = false;
+    for member in outer.entries().map_err(|_| ARCHIVE)? {
+        let member = member.map_err(|_| ARCHIVE)?;
+        // Published images have a single compressed layer. The other OCI
+        // entries (index, config, manifest) are small JSON files.
+        if member.size() < MIB {
+            continue;
+        }
+        let path = member.path_bytes();
+        let blob = path
+            .strip_prefix(b"blobs/sha256/")
+            .and_then(|v| std::str::from_utf8(v).ok());
+        if layer
+            || !member.header().entry_type().is_file()
+            || !blob.is_some_and(valid)
+            || member.size() > tarball.size
+        {
+            return Err(ARCHIVE);
+        }
+        layer = true;
+        let gz = flate2::read::GzDecoder::new(member).take(256 * MIB);
+        let mut inner = tar::Archive::new(gz);
+        for entry in inner.entries().map_err(|_| ARCHIVE)? {
+            let mut item = entry.map_err(|_| ARCHIVE)?;
+            if item.path_bytes().as_ref() != file.name.as_bytes() {
+                continue;
+            }
+            if found || !item.header().entry_type().is_file() || item.size() != file.size {
+                return Err(ARCHIVE);
+            }
+            found = true;
+            if std::io::copy(&mut item, out).map_err(|_| IO)? != file.size {
+                return Err(ARCHIVE);
+            }
+        }
+        let mut gz = inner.into_inner();
+        std::io::copy(&mut gz, &mut std::io::sink()).map_err(|_| ARCHIVE)?;
+        if gz.limit() == 0 {
+            return Err(ARCHIVE);
+        }
+    }
+    let mut input = outer.into_inner();
+    std::io::copy(&mut input, &mut std::io::sink()).map_err(|_| ARCHIVE)?;
+    drop(input);
+    if !found
+        || stream.count != tarball.size
+        || format!("{:x}", stream.sha.finalize()) != tarball.hash
+    {
+        return Err(ARCHIVE);
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Selection {
+    component: Kind,
+    current: String,
+    digest: String,
+    tag: String,
+}
+impl Selection {
+    fn check(&self) -> Checked<()> {
+        if !valid(&self.current)
+            || !valid(&self.digest)
+            || self.current == self.digest
+            || self.tag.strip_prefix('v').and_then(version).is_none()
+        {
+            return Err(BAD);
+        }
+        if digest(self.component.live())? != self.current {
+            return Err(CHANGED);
+        }
+        if self.component == Kind::Panel
+            && self.tag.strip_prefix('v').and_then(version) <= version(native::PANEL_VERSION)
+        {
+            return Err("Для этой панели нет более новой версии");
+        }
+        Ok(())
+    }
+}
+fn clean() -> Checked<()> {
+    if pending()
+        || crate::queue::busy()
+        || crate::veth::moving()
+        || system::packages_busy()
+        || Path::new("/etc/mihomo/native/router-pending.json").exists()
+    {
+        return Err(BUSY);
+    }
+    let state = native::read(native::ACTIVE)?;
+    if state["staged"].is_object()
+        || state["view"]["draft"].is_object()
+        || state["restore"].is_object()
+    {
+        return Err("Примените или отмените черновик перед обновлением");
+    }
+    Ok(())
+}
+fn vacant(k: Kind) -> Checked<()> {
+    let next = k.slot("next");
+    for path in [&next, &suffix(&next, "sha256")] {
+        if !matches!(fs::symlink_metadata(path),Err(ref e) if e.kind()==std::io::ErrorKind::NotFound)
+        {
+            return Err(STAGED);
+        }
+    }
+    Ok(())
+}
+struct Temp(PathBuf);
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+fn download(sel: &Selection, ticket: &mut Option<system::Ticket>) -> Checked<()> {
+    let release = latest()?;
+    let kind = sel.component;
+    let file = release.file(kind);
+    if sel.tag != release.tag || sel.digest != file.hash {
+        return Err(CHANGED);
+    }
+    components::space(file.size)?;
+    let path = kind.slot("github-tmp");
+    // A previous interrupted download can only leave this unlinked scratch file.
+    if path.exists() {
+        fs::remove_file(&path).map_err(|_| IO)?
+    }
+    let mut dst = File::create_new(&path).map_err(|_| IO)?;
+    let tmp = Temp(path);
+    let mut response =
+        components::release_response(&asset_url(&release.tag, &release.tar.name), 240)?;
+    extract(
+        response.body_mut().as_reader(),
+        &release.tar,
+        file,
+        &mut dst,
+    )?;
+    dst.sync_all().map_err(|_| IO)?;
+    drop(dst);
+    components::progress("Проверка сборки", 0, 0);
+    if digest(&tmp.0)? != file.hash {
+        return Err(BAD);
+    }
+    components::check_arm(&tmp.0)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&tmp.0, fs::Permissions::from_mode(0o755)).map_err(|_| IO)?;
+    }
+    let _guard = native::CHANGE.try_lock().map_err(|_| BUSY)?;
+    clean()?;
+    sel.check()?;
+    vacant(kind)?;
+    let next = kind.slot("next");
+    let sum = suffix(&next, "sha256");
+    fs::hard_link(&tmp.0, &next).map_err(|_| IO)?;
+    let result = (|| {
+        write(&sum, file.hash.as_bytes())?;
+        let job = Job {
+            component: kind,
+            current: sel.current.clone(),
+            digest: sel.digest.clone(),
+            rollback: false,
+        };
+        job.verify()?;
+        submit(ticket, &serde_json::to_value(job).map_err(|_| IO)?)
+    })();
+    if result.is_err() && !pending() {
+        let _ = fs::remove_file(&sum);
+        let _ = fs::remove_file(&next);
+    }
+    result
+}
+pub(super) fn install(args: &Value, log: &mut Option<system::Ticket>) -> Checked<Value> {
+    let sel: Selection = serde_json::from_value(args.clone()).map_err(|_| BAD)?;
+    clean()?;
+    sel.check()?;
+    vacant(sel.component)?;
+    let ticket = log.ok_or("Журнал операций недоступен")?;
+    let mut job = components::job();
+    if job["running"] == true {
+        return Err(BUSY);
+    }
+    *job = json!({"key":ticket.0,"running":true,"action":"github","component":sel.component,
+        "digest":sel.digest,"phase":"Проверка выпуска GitHub"});
+    let spawned = std::thread::Builder::new()
+        .name("native-upgrade".into())
+        .spawn(move || {
+            let mut receipt = Some(ticket);
+            let result = download(&sel, &mut receipt);
+            if let Some(t) = receipt {
+                system::finish(t, result.err())
+            }
+            let mut job = components::job();
+            job["running"] = false.into();
+            job["phase"] = result.err().unwrap_or("Сборка передана супервизору").into();
+            if result.is_err() {
+                job["success"] = false.into()
+            }
+        });
+    if spawned.is_err() {
+        *job = json!({"running":false});
+        return Err("Не удалось запустить загрузку сборки");
+    }
+    *log = None;
+    Ok(json!({"ok":true,"key":ticket.0}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const DOC: &[u8] = include_bytes!("../../../../../version/0.8b/universal-vpn/BUILD-INFO.json");
+
+    fn meta() -> Value {
+        let d: Value = serde_json::from_slice(DOC).unwrap();
+        let mut assets = vec![json!({"state":"uploaded","name":"BUILD-INFO.json",
+            "size":DOC.len(),"digest":format!("sha256:{:x}",Sha256::digest(DOC)),
+            "browser_download_url":asset_url("v0.8b","BUILD-INFO.json")})];
+        for (name, row) in d["images"].as_object().unwrap() {
+            assets.push(json!({"state":"uploaded","name":name,"size":row["bytes"],
+              "digest":format!("sha256:{}",row["sha256"].as_str().unwrap()),
+              "browser_download_url":asset_url("v0.8b",name)}))
+        }
+        json!({"tag_name":"v0.8b","draft":false,"prerelease":false,"assets":assets})
+    }
+
+    #[test]
+    fn exact_release_and_four_archives() {
+        assert!(version("0.77b") < version("0.8b"));
+        assert!(version("0.8b") < version("0.81b"));
+        assert!(version("0.9b") < version("1.0b"));
+        let m = meta();
+        let mut seen = std::collections::HashSet::new();
+        for arm in [true, false] {
+            for upx in [true, false] {
+                let release = parse(&m, DOC, arm, upx).unwrap();
+                assert!(seen.insert(release.tar.name.clone()));
+                assert!(seen.insert(release.mihomo.hash.clone()));
+                assert!(seen.insert(release.panel.hash.clone()));
+                assert_eq!(release.tar.name.ends_with("-upx.tar"), upx);
+                assert_eq!(release.tar.name.contains("armv7"), arm);
+                assert_eq!(release.public()["core"], "v1.19.35");
+            }
+        }
+    }
+    #[test]
+    fn reject_unpublished_mismatched_and_ambiguous() {
+        for flag in ["draft", "prerelease"] {
+            let mut m = meta();
+            m[flag] = true.into();
+            assert!(parse(&m, DOC, false, false).is_err())
+        }
+        for tag in ["v0.77b", "v0.8b/../../", "v0.8b?test", "v0.9b", "0.8b"] {
+            let mut m = meta();
+            m["tag_name"] = tag.into();
+            assert!(parse(&m, DOC, false, false).is_err())
+        }
+        for field in ["digest", "browser_download_url", "size", "state"] {
+            let mut m = meta();
+            m["assets"][0][field] = "bad".into();
+            assert!(parse(&m, DOC, false, false).is_err());
+        }
+        let mut m = meta();
+        let dup = m["assets"][0].clone();
+        m["assets"].as_array_mut().unwrap().push(dup);
+        assert!(parse(&m, DOC, false, false).is_err());
+        assert!(parse(&meta(), b"{}", false, false).is_err());
+        assert!(serde_json::from_value::<Selection>(json!({"component":"panel","tag":"v0.8b","current":"a","digest":"b","url":"https://other.invalid"})).is_err());
+    }
+    fn check_binary(data: impl Read, r: &Release, k: Kind) {
+        let dir = std::env::temp_dir().join(format!(
+            "uv08-{}-{}-{}",
+            std::process::id(),
+            r.tar.name,
+            k.name()
+        ));
+        let mut f = File::create_new(&dir).unwrap();
+        let _drop = Temp(dir.clone());
+        extract(data, &r.tar, r.file(k), &mut f).unwrap();
+        drop(f);
+        assert_eq!(digest(&dir).unwrap(), r.file(k).hash);
+    }
+    #[test]
+    fn real_oci_layers_and_hash_failures() {
+        let Some(folder) = std::env::var_os("UVPNC_TEST_OCI") else {
+            return;
+        };
+        for arm in [false, true] {
+            for upx in [false, true] {
+                let mut r = parse(&meta(), DOC, arm, upx).unwrap();
+                let open = || File::open(Path::new(&folder).join(&r.tar.name)).unwrap();
+                for component in [Kind::Panel, Kind::Mihomo] {
+                    check_binary(open(), &r, component)
+                }
+                assert!(extract(open().take(100), &r.tar, &r.panel, &mut std::io::sink()).is_err());
+                r.tar.hash = "0".repeat(64);
+                assert!(extract(open(), &r.tar, &r.panel, &mut std::io::sink()).is_err());
+            }
+        }
+    }
+    #[test]
+    #[ignore = "explicit GitHub integration check"]
+    fn public_github_download() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let r = resolve("0.77b", false, false).unwrap();
+        for component in [Kind::Panel, Kind::Mihomo] {
+            let mut response =
+                components::release_response(&asset_url(&r.tag, &r.tar.name), 120).unwrap();
+            check_binary(response.body_mut().as_reader(), &r, component);
+        }
+    }
+}

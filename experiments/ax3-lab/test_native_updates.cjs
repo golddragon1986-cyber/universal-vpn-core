@@ -1,0 +1,106 @@
+// UI exercises use an isolated origin. Transfer and supervisor are separate.
+'use strict';
+const {chromium}=require('playwright');
+const assert=require('node:assert/strict');
+const path=require('node:path');
+const src=path.join(__dirname,'rust','src');
+const a='a'.repeat(64),b='b'.repeat(64),c='c'.repeat(64),d='d'.repeat(64);
+const release={version:'0.81b',tag:'v0.81b',panel:c,mihomo:d,core:'v1.19.35',upx:true};
+const state={active:'base',revision:7,version:'0.8b',traffic:{source:'core'},settings:{mode:'fake-ip'},nodes:[],network:{},scenarios:[]};
+const catalog={installed:{panel:'0.8b',mihomo:'v1.19.35'},names:[],cache:{},github:{
+  supported:true,platform:'Linux ARM64',job:{running:false},clients:{},mihomo:{tags:['v1.19.36']}}};
+const supervisor={ok:true,supervised:true,can_restart:true,busy:false,items:[{component:'panel',current:a},{component:'mihomo',current:b}]};
+async function main(){
+ const browser=await chromium.launch({executablePath:process.env.CHROME_BIN||undefined,headless:true,
+   args:['--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND']});
+ try{
+  const p=await browser.newPage({offline:true,serviceWorkers:'block',viewport:{width:1165,height:940}});
+  p.setDefaultTimeout(7500);
+  const errors=[],calls=[];
+  let fail=false;
+  p.on('pageerror',err=>errors.push(err.message));
+  p.on('dialog',dlg=>dlg.accept());
+  await p.addInitScript(()=>{window.EventSource=class{close(){}}});
+  await p.route('**/*',r=>{
+    const url=new URL(r.request().url()),u=url.pathname;
+    if(url.host!=='panel.test')return r.abort();
+    if(u==='/'||/^\/assets\/[\w-]+\.(js|css)$/.test(u))
+      return r.fulfill({path:path.join(src,u==='/'?'native.html':path.basename(u))});
+    const reply=json=>r.fulfill({json});
+    if(u==='/api/native/status')return reply(state);
+    if(u==='/api/lab/status')return reply({status:'ready',mihomo_count:1});
+    if(u==='/api/dashboard')return reply({system:{},now:1});
+    if(u==='/api/native/run'){
+      const {action,module,args}=r.request().postDataJSON();
+      if(module==='system'&&action==='components')return reply(catalog);
+      if(module==='queue'){
+        if(action==='submit'&&args.body.module==='system'&&args.body.action==='versions'){
+          catalog.cache={uvpnc:release,checked:1};return reply({ok:true,key:1})
+        }
+        if(action==='result')return reply({ok:true,state:'finished',result:{ok:true}});
+        if(action==='ack')return reply({ok:true})
+      }
+      if(module==='upgrade'&&action==='status')return reply(supervisor);
+      if(module==='upgrade'){
+        calls.push({action,args});
+        if(action==='restart'){
+          supervisor.result={component:'mihomo',result:'restarted',request:'55'};
+          return reply({ok:true,request:'55'})
+        }
+        const item=supervisor.items.find(i=>i.component===args.component);
+        if(fail){
+          supervisor.transfer={action,key:123,digest:args.digest,running:false,success:false,phase:'Invalid checksum'};
+          return reply({ok:true,key:123})
+        }
+        item.previous=item.current;item.current=args.digest;delete item.next;
+        supervisor.result={component:item.component,rollback:action==='rollback',result:'ready',digest:args.digest};
+        supervisor.transfer=null;
+        if(item.component==='panel')catalog.installed.panel=args.digest===c?release.version:'0.8b';
+        return reply({ok:true,key:124})
+      }
+    }
+    errors.push(u);return r.abort()
+  });
+  const row=key=>p.locator('#pkg-list tbody tr').filter({has:p.locator('select[data-component="'+key+'"]')});
+  const op=(key,id)=>row(key).locator('[data-operation="'+id+'"]');
+  const panel=row('panel'),core=row('mihomo');
+  await p.goto('https://panel.test/?tab=components');
+  await panel.waitFor();await core.waitFor();
+  assert.equal(await p.locator('#pkg-upgrades').count(),0);
+  assert(!/Локальные обновления|Других сборок нет|uvpnc-updates/.test(await p.locator('#components').innerText()));
+  assert(await op('mihomo','restart').isEnabled());
+  await op('mihomo','restart').click();
+  await p.getByText('Ядро перезапущено без смены версии',{exact:true}).waitFor();
+  await p.getByRole('button',{name:'Проверить доступные версии'}).click();
+  await op('panel','github').waitFor();
+  assert.match(await core.locator('select option:checked').innerText(),/0.81b.*UPX/);
+  await core.locator('select').selectOption('git:v1.19.36');
+  assert.equal(await op('mihomo','github').count(),0);
+  await core.locator('select').selectOption('uvpnc:v0.81b');
+  fail=true;await op('mihomo','github').click();
+  await p.getByText('Invalid checksum',{exact:true}).waitFor();
+  assert.equal(await op('mihomo','rollback').count(),0);
+  fail=false;await op('mihomo','github').click();
+  await op('mihomo','rollback').waitFor();
+  assert.deepEqual(calls.at(-1),{action:'github',args:{component:'mihomo',tag:release.tag,current:b,digest:d}});
+  assert.equal(await op('panel','rollback').count(),0);
+  await op('mihomo','rollback').click();
+  await op('mihomo','github').waitFor();
+  assert.deepEqual(calls.at(-1),{action:'rollback',args:{component:'mihomo',rollback:true,current:d,digest:b}});
+  await Promise.all([p.waitForEvent('load'),op('panel','github').click()]);
+  await op('panel','rollback').waitFor();
+  assert.deepEqual(calls.at(-1),{action:'github',args:{component:'panel',tag:release.tag,current:a,digest:c}});
+  await p.setViewportSize({width:360,height:800});
+  assert(await p.locator('#components').evaluate(root=>root.scrollWidth<=root.clientWidth+1));
+  await Promise.all([p.waitForEvent('load'),op('panel','rollback').click()]);
+  await op('panel','github').waitFor();
+  assert.equal(calls.at(-1).args.digest,a);
+  supervisor.items[0].next=c;
+  await p.reload();
+  await op('panel','install').waitFor();
+  assert.equal(await op('panel','github').count(),0);
+  assert.deepEqual(errors,[]);
+  console.log('PASS native GitHub, hidden local block, separate installs and rollback, restart, bad transfer, local staging and mobile')
+ }finally{await browser.close()}
+}
+main().catch(e=>{console.error(e);process.exitCode=1});

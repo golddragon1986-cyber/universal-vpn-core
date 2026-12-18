@@ -32,15 +32,14 @@
     }
   `;
   document.head.append(style);
-  const labels={mihomo:'Mihomo',xray:'Xray','sing-box':'sing-box',openvpn:'OpenVPN CLI',
+  const labels={panel:'Панель',uvpnc:'Universal VPN Core',mihomo:'Mihomo',xray:'Xray','sing-box':'sing-box',openvpn:'OpenVPN CLI',
     'wireguard-tools-wg':'WireGuard tools',busybox:'BusyBox','apk-tools':'Alpine APK',
     'ca-certificates':'Сертификаты CA','iptables-legacy':'iptables legacy',
     musl:'musl libc',libssl3:'OpenSSL TLS',libcrypto3:'OpenSSL Crypto',python3:'Python 3'};
   const repos={mihomo:'MetaCubeX/mihomo',xray:'XTLS/Xray-core','sing-box':'SagerNet/sing-box'};
   const optional=['openvpn','wireguard-tools-wg','sing-box','xray'];
-  const upgradeCard=el('div','stack');
-  upgradeCard.id='pkg-upgrades';
-  upgradeCard.hidden=true;
+  const transfer=el('div','hint');
+  transfer.hidden=true;transfer.setAttribute('role','status');
   const selected=new Map(),api=(action,args={})=>window.moduleRun('system',action,args);
   const visible=()=>$('packages')&&!$('packages').closest('[hidden]')&&!document.hidden;
   const live=()=>window.telemetryLive?.()===true;
@@ -68,6 +67,8 @@
     try{
       const data=await api('components');
       if(!data.github)data.github=await window.moduleRun('components','status');
+      try{data.updater=await window.moduleRun('upgrade','status')}
+      catch(e){data.updaterError=e.message}
       if(ticket!==serial)return;
       if(before!==reported){
         // A terminal frame may arrive while the catalogue is still in flight.
@@ -121,6 +122,22 @@
       paint();
     }
   }
+  async function nativeChange(row,choice){
+    if(sending||latest?.github?.job?.running||latest?.updater?.busy)return;
+    ++serial;reading=false;sending='native';clearTimeout(timer);timer=null;
+    transfer.hidden=true;
+    try{
+      const result=await window.nativeComponents.change(row,choice,message=>{
+        transfer.hidden=false;transfer.className='hint';transfer.textContent=message;
+        paint()
+      });
+      if(result){transfer.hidden=false;transfer.className='positive';transfer.textContent=result}
+    }catch(err){
+      transfer.hidden=false;transfer.className='negative';transfer.textContent=err.message
+    }finally{
+      sending='';await read();paint()
+    }
+  }
   function releases(key,repo,cache,local){
     // Official core archives lack the required patch. Only the supervised,
     // hash-pinned updater below can replace Mihomo or the running panel.
@@ -132,18 +149,20 @@
     return rows;
   }
   function makeRow(key,data,cache,busy,details){
-    const github=data.github||{},core=key==='mihomo',side=core?null:github.clients?.[key];
+    const github=data.github||{},core=key==='mihomo',native=core||key==='panel',side=native?null:github.clients?.[key];
     const name=labels[key]||key,repo=(core?github.mihomo:side)||{};
     const apk=data.installed?.[key],external=side?.present&&!side?.installed;
-    const local=core?apk||localVersion:side?.installed;
+    const local=native?apk||(core?localVersion:''):side?.installed;
     const version=local||(external?'Внешняя установка':apk)||(core?'Версия неизвестна':'Не установлен');
     const title=el('div'),current=el('div','',version);
     title.append(el('strong','',name));
-    if(core)title.append(el('small',patched?'positive':'dim',patched?'Патч учёта и DNS':'В составе образа'));
+    if(key==='panel')title.append(el('small','dim','Universal VPN Core'));
+    else if(core)title.append(el('small',patched?'positive':'dim',patched?'Патч учёта и DNS':'В составе образа'));
     else if(side?.present)title.append(el('small','',external?'Внешняя установка':'GitHub'));
     else if(apk)title.append(el('small','','Alpine'));
     if(side?.present&&apk)current.append(el('small','','Alpine · '+apk));
-    const choices=releases(key,repo,cache,local);
+    const choices=key==='panel'?[]:releases(key,repo,cache,local);
+    if(native)choices.unshift(...window.nativeComponents.options(key,data));
     const picker=el('select');picker.setAttribute('aria-label',name+' · '+tr('Доступные версии'));
     picker.dataset.component=key;
     for(const r of choices){
@@ -152,7 +171,7 @@
       picker.add(new Option(label,r.id));
     }
     const saved=choices.find(r=>r.id===selected.get(key));
-    const preferred=choices.find(r=>r.entry&&newer(r.tag,local))||
+    const preferred=choices.find(r=>r.op||r.release)||choices.find(r=>r.entry&&newer(r.tag,local))||
       choices.find(r=>r.installed||r.tag===local)||choices.find(r=>r.apk&&r.tag===apk)||
       choices.find(r=>r.entry)||choices[0];
     if(choices.length)picker.value=(saved||preferred).id;
@@ -190,8 +209,8 @@
         link.target='_blank';link.rel='noopener noreferrer';
         if(!core&&!choice.installed)actions.append(note('Только просмотр'));
         actions.append(link);
-      }else if(!choice)actions.append(note(data.apk?'Нет списка версий':'APK отсутствует'));
-      if(core&&window.mihomoRestartButton)actions.append(window.mihomoRestartButton(upgradeCard,busy||!!readError));
+      }else if(!choice&&!native)actions.append(note(data.apk?'Нет списка версий':'APK отсутствует'));
+      if(native)window.nativeComponents.actions(key,data,choice,actions,busy||!!readError,nativeChange);
       if(side&&(local||apk||external)){
         if(local&&side.previous&&!choice?.apk){
           add(tr('Вернуть')+' '+side.previous,'rollback',side.previous,!github.supported);
@@ -216,24 +235,19 @@
       $('packages').replaceChildren(readError?retryMessage():note('Получение версий…'));return;
     }
     const host=$('packages'),data=latest,cache=data.cache||{},github=data.github||{},job=github.job||{};
-    const busy=!!(sending||job.running);
+    const busy=!!(sending||job.running||data.updater?.busy);
     // Phase and byte counters change frequently. Only the status text needs
     // updating, not every release selector or the supervisor status request.
-    status.hidden=!job.phase;
+    status.hidden=!job.phase||job.action==='github'&&sending==='native';
     status.className=job.running?'hint':job.success===false?'negative':'positive';
     const progress=job.total&&job.running?' · '+size(job.bytes)+' / '+size(job.total):'';
     status.textContent=(job.component?labels[job.component]+' · ':'')+(job.phase||'')+progress+
       (job.recovered?' · '+tr('Автоматический откат выполнен'):'');
     const changed=stamp(host.id,[{...data,github:{...github,job:!!job.running}},sending,patched,localVersion,readError]);
-    // The supervisor can become available independently of the release catalogue.
-    if(window.renderUpgrades&&(changed||polled&&!busy)){
-      upgradeCard.hidden=false;
-      window.renderUpgrades(upgradeCard,data,busy||!!readError);
-    }
     if(!changed)return;
     const noteBox=el('div','box stack'),grid=el('div','box list'),top=el('div','spread'),wrapper=el('div','box stack');
     grid.id='pkg-list';
-    const keys=['mihomo',...new Set([...optional,...list(data.names)])];
+    const keys=[...new Set(['panel','mihomo',...optional,...list(data.names)])];
     const rows=keys.map(key=>makeRow(key,data,cache,busy,noteBox));
     const total=rows.reduce((n,r)=>n+r.count,0);
     const refresh=button(sending==='versions'?'Проверка каталогов…':'Проверить доступные версии',()=>run('versions'),busy);
@@ -244,6 +258,7 @@
     else summary.append(note('Каталог ещё не загружен'));
     top.append(refresh,summary);wrapper.append(top);
     if(readError)wrapper.append(retryMessage());
+    if(data.updaterError)wrapper.append(el('div','warn',data.updaterError));
     const issues={...cache.errors};
     for(const [key,row] of Object.entries(github.clients||{}))if(row.error)issues[key]=row.error;
     if(github.mihomo?.error)issues.mihomo=github.mihomo.error;
@@ -254,10 +269,10 @@
       wrapper.append(warning)
     }
     if(!github.supported)wrapper.append(note('Установка доступна в образах Linux ARMv7 и ARM64.'));
-    wrapper.append(status);
-    host.replaceChildren(wrapper,upgradeCard,grid);
+    wrapper.append(status,transfer);
+    host.replaceChildren(wrapper,grid);
     table(grid.id,['Компонент','Текущая версия','Доступные версии','Управление'],rows.map(r=>r.row));
-    const why=patched?'Официальные версии Mihomo доступны для просмотра. В них нет патча для точного учёта трафика и персонального DNS.':'Mihomo входит в образ. Официальные версии доступны для просмотра.';
+    const why='Панель и Mihomo обновляются из выпусков Universal VPN Core. Версии Mihomo из MetaCubeX доступны только для просмотра.';
     noteBox.prepend(note(why),note('Для установки из GitHub нужен архив для этой архитектуры с опубликованной суммой SHA-256.'));
     $('release-components').replaceChildren(noteBox)
   }

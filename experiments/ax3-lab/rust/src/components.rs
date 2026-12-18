@@ -174,7 +174,7 @@ fn entry(client: &str, release: Release) -> Option<Entry> {
     }
     None
 }
-fn agent(timeout: u64) -> ureq::Agent {
+pub(crate) fn agent(timeout: u64) -> ureq::Agent {
     let cfg = ureq::Agent::config_builder()
         .proxy(None)
         .https_only(true)
@@ -338,7 +338,7 @@ fn available(client: &str, cache: &Value) -> Vec<Entry> {
     }
     choices
 }
-fn job() -> MutexGuard<'static, Value> {
+pub(crate) fn job() -> MutexGuard<'static, Value> {
     static STATE: OnceLock<Mutex<Value>> = OnceLock::new();
     STATE
         .get_or_init(|| Mutex::new(json!({"running":false})))
@@ -365,7 +365,7 @@ pub(crate) fn check_arm(path: &Path) -> Checked<()> {
     elf(&mut history::regular(path)?)
 }
 
-fn progress(phase: &'static str, n: u64, total: u64) {
+pub(crate) fn progress(phase: &'static str, n: u64, total: u64) {
     let mut j = job();
     j["phase"] = phase.into();
     j["bytes"] = n.into();
@@ -448,13 +448,37 @@ fn download(client: &str, e: &Entry, path: &Path) -> Checked<File> {
         file.rewind().map_err(|_| IO)?;
         return Ok(file);
     }
-    let agent = agent(180);
-    let mut url = url::Url::parse(&e.url(client)).map_err(|_| BAD)?;
+    let mut response = release_response(&e.url(client), 180)?;
+    let mut file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .read(true)
+        .open(path)
+        .map_err(|_| IO)?;
+    let digest = transfer(
+        response.body_mut().as_reader(),
+        Some(&mut file),
+        e.size,
+        "Загрузка с GitHub",
+    )?;
+    if digest != e.sha256 {
+        return Err(HASH);
+    }
+    file.rewind().map_err(|_| IO)?;
+    Ok(file)
+}
+
+pub(crate) fn release_response(
+    source: &str,
+    timeout: u64,
+) -> Checked<ureq::http::Response<ureq::Body>> {
+    let agent = agent(timeout);
+    let mut url = url::Url::parse(source).map_err(|_| BAD)?;
     for _ in 0..5 {
         if !release_url(&url) {
             return Err("Переадресация за пределы GitHub");
         }
-        let mut response = agent
+        let response = agent
             .get(url.as_str())
             .header("User-Agent", "Universal-VPN-Core")
             .header("Accept-Encoding", "identity")
@@ -472,28 +496,12 @@ fn download(client: &str, e: &Entry, path: &Path) -> Checked<File> {
         if response.status().as_u16() != 200 {
             return Err("Ошибка загрузки с GitHub");
         }
-        let mut file = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .read(true)
-            .open(path)
-            .map_err(|_| IO)?;
-        let digest = transfer(
-            response.body_mut().as_reader(),
-            Some(&mut file),
-            e.size,
-            "Загрузка с GitHub",
-        )?;
-        if digest != e.sha256 {
-            return Err(HASH);
-        }
-        file.rewind().map_err(|_| IO)?;
-        return Ok(file);
+        return Ok(response);
     }
     Err("Слишком много перенаправлений GitHub")
 }
 #[cfg(target_os = "linux")]
-fn space(needed: u64) -> Checked<()> {
+pub(crate) fn space(needed: u64) -> Checked<()> {
     let mut out = std::mem::MaybeUninit::<libc::statvfs>::uninit();
     // SAFETY: NUL terminated fixed path; read fields only on success.
     if unsafe { libc::statvfs(c"/usr/local/bin".as_ptr(), out.as_mut_ptr()) } != 0 {
@@ -507,7 +515,7 @@ fn space(needed: u64) -> Checked<()> {
     Ok(())
 }
 #[cfg(not(target_os = "linux"))]
-fn space(_: u64) -> Checked<()> {
+pub(crate) fn space(_: u64) -> Checked<()> {
     Ok(())
 }
 fn release_pages(file: &File) -> Checked<()> {

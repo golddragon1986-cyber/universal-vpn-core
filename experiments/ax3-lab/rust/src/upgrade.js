@@ -1,113 +1,99 @@
-// The browser selects an already staged build by digest. Paths and executable
-// bytes never cross this interface.
+// The only executable choices are the project's authenticated GitHub
+// release, an admin-prepared local build, and the supervisor's rescue slot.
 (()=>{
-  const names={panel:'Панель Rust',mihomo:'Mihomo · учёт трафика и DNS'};
+  'use strict';
   const api=(action,args={})=>window.moduleRun('upgrade',action,args);
-  const el=(tag,caption,cls='')=>{
-    const node=document.createElement(tag);node.textContent=caption;node.className=cls;return node;
-  };
-  const tr=text=>window.uiText?.(text)||text;
-  let working=false,sequence=0,restartButton,available=false;
-  // This action always targets the running binary, regardless of the version picker.
-  function syncRestart(){
-    if(restartButton)restartButton.disabled=working||!available||restartButton.blocked;
+  const tr=s=>window.uiText?.(s)||s;
+  const labels={mihomo:'Mihomo',panel:'Панель'};
+  const valid=s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
+  function options(key,data){
+    const row=data.updater?.items?.find(r=>r.component===key);
+    const release=data.cache?.uvpnc;
+    const entries=[];
+    if(valid(row?.next))entries.push({tag:tr('Подготовленная сборка'),id:'stage:'+row.next,op:'install',digest:row.next});
+    if(release&&/^v\d{1,4}\.\d{1,6}b$/.test(release.tag)&&release.tag==='v'+release.version&&valid(release[key])){
+      const same=row?.current===release[key];
+      const localPanel=key==='panel'&&data.installed?.panel===release.version&&!same;
+      const tag=key==='panel'?release.version:release.core+' · UvpnC '+release.version;
+      entries.push({tag,source:'GitHub'+(release.upx?' · UPX':'')+(same?' · '+tr('Установлено'):''),
+        id:'uvpnc:'+release.tag,digest:release[key],op:same||localPanel?null:'github',
+        release:release.tag,localPanel})
+    }
+    return entries
   }
-  window.mihomoRestartButton=(host,busy)=>{
-    const btn=el('button',tr('Перезапустить'));
-    btn.title=tr('Перезапустить установленную версию Mihomo');
-    btn.blocked=!!busy;
-    btn.onclick=()=>{if(!btn.disabled&&btn===restartButton)change(host,{component:'mihomo'},'restart')};
-    restartButton=btn;syncRestart();
-    return btn;
-  };
-  async function change(host,row,action){
+  async function change(row,choice,notify){
+    const component=row.component,action=choice.op;
     const restart=action==='restart',rollback=action==='rollback';
-    const component=row.component,digest=rollback?row.previous:row.next;
-    const prompt=rollback?'Вернуть предыдущую сборку?':'Установить подготовленную сборку?';
     const effect=component==='panel'?'Панель перезапустится.':'Ядро и панель перезапустятся. Соединения VPN прервутся.';
-    const question=restart?tr('Перезапустить Mihomo без смены версии? Соединения VPN прервутся на несколько секунд.'):
-      [prompt,names[component],effect,'SHA-256 '+digest].join('\n');
-    if(working||!confirm(question))return;
-    sequence++;working=true;available=false;syncRestart();
-    const note=el('p',restart?'Перезапускаем Mihomo…':'Проверяем сборку…','hint');
-    note.setAttribute('role','status');
-    host.replaceChildren(note);
-    try{
-      const response=await api(action,restart?{component}:{component,rollback,current:row.current,digest});
-      if(restart){
-        if(!response?.request)throw Error('Не получен номер запроса на перезапуск Mihomo.');
-        note.textContent='Ждём подтверждения запуска Mihomo…';
-      }else note.textContent='Ждём запуска и проверки. При ошибке вернётся предыдущая сборка.';
-      for(let i=0;i<80;i++){
-        await new Promise(resolve=>setTimeout(resolve,1500));
-        const data=await api('status').catch(()=>null);
-        const result=data?.result;
-        if(!data||data.busy||result?.component!==component)continue;
-        if(restart?result.request===response.request&&['restarted','failed'].includes(result.result):result.digest===digest){
-          if(data.result.result==='ready'&&component==='panel'){location.reload();return}
-          paint(host,data,false);
-          window.refreshComponents?.();return;
+    const prompt=restart?'Перезапустить установленную версию Mihomo':rollback?'Вернуть предыдущую сборку?':
+      action==='github'?'Установить обновление из GitHub?':'Установить подготовленную сборку?';
+    const text=[tr(prompt),restart?'':tr(labels[component])+' · '+(choice.tag||choice.digest.slice(0,12)),tr(effect)];
+    if(!confirm(text.filter(Boolean).join('\n')))return;
+    notify(tr(action==='github'?'Проверка выпуска GitHub':restart?'Перезапускаем Mihomo…':'Проверяем сборку…'));
+    const req=action==='github'?{component,tag:choice.release,current:row.current,digest:choice.digest}:
+      restart?{component}:{component,rollback,current:row.current,digest:choice.digest};
+    const res=await api(action,req);
+    if(restart&&!res.request)throw Error(tr('Не получен номер запроса на перезапуск Mihomo.'));
+    for(let i=0;i<(action==='github'?245:80);i++){
+      await new Promise(resolve=>setTimeout(resolve,1500));
+      const data=await api('status').catch(()=>null);
+      if(!data)continue;
+      const j=data.transfer;
+      if(action==='github'&&j?.action==='github'&&j.key===res.key&&j.digest===choice.digest){
+        if(j.running){
+          notify(tr(j.phase)+(j.total?' · '+size(j.bytes)+' / '+size(j.total):''));continue
         }
+        if(j.success===false)throw Error(tr(j.phase))
       }
-      throw Error('Панель ещё не подтвердила запуск. Проверьте состояние повторно.');
-    }catch(error){
-      note.textContent=error.message;note.className='negative';
-      const retry=el('button','Проверить состояние');
-      retry.onclick=()=>window.renderUpgrades(host,null,false);
-      host.append(retry);
-    }finally{working=false;syncRestart()}
+      notify(tr('Ждём подтверждения запуска…'));
+      const r=data.result;
+      if(data.busy||r?.component!==component)continue;
+      if(restart){
+        if(r.request!==res.request)continue;
+        if(r.result!=='restarted')throw Error(tr('Не удалось перезапустить ядро'));
+        return tr('Ядро перезапущено без смены версии')
+      }
+      if(r.digest!==choice.digest||r.rollback!==rollback)continue;
+      if(r.result==='ready'&&data.items.some(x=>x.component===component&&x.current===choice.digest)){
+        if(component==='panel')location.reload();
+        return tr(rollback?'Прежняя версия восстановлена':'Сборка запущена')
+      }
+      if(r.result==='recovered')throw Error(tr('При запуске произошла ошибка, предыдущая сборка восстановлена'));
+      if(r.result==='rejected')throw Error(tr('Проверка сборки не пройдена'))
+    }
+    throw Error(tr('Панель ещё не подтвердила запуск. Проверьте состояние повторно.'))
   }
-  function paint(host,data,busy){
-    available=data.supervised===true&&data.can_restart===true&&!data.busy;
-    syncRestart();
-    const loaded=el('button','Проверить сборки');
-    loaded.onclick=()=>window.renderUpgrades(host,null,busy);
-    const top=el('div','','spread wrap');
-    top.append(el('h3','Локальные обновления'),loaded);
-    host.replaceChildren(top);
-    if(!data.supervised)host.append(el('small','Для установки нужен образ с контролем запуска.'));
-    if(data.busy)host.append(el('p','Идёт проверка запуска…','hint'));
-    else if(data.result){
-      const {component,result}=data.result;
-      const status={restarted:'Ядро перезапущено без смены версии',failed:'Не удалось перезапустить ядро',ready:'Сборка запущена',recovered:'При запуске произошла ошибка, предыдущая сборка восстановлена',rejected:'Проверка сборки не пройдена'};
-      host.append(el('small',names[component]+' · '+(status[result]||result),['ready','restarted'].includes(result)?'positive':'negative'));
+  function actions(key,data,choice,host,busy,run){
+    const row=data.updater?.items?.find(r=>r.component===key);
+    if(!row)return;
+    const disabled=busy||!data.updater.supervised||data.updater.busy||!valid(row.current);
+    const add=(label,opt,blocked=false)=>{
+      const b=button(tr(label),()=>run(row,opt),disabled||blocked);
+      b.dataset.operation=opt.op;
+      host.append(b)
+    };
+    if(choice?.release){
+      const link=el('a','button',tr('Описание релиза'));
+      link.href='https://github.com/golddragon1986-cyber/universal-vpn-core/releases/tag/'+encodeURIComponent(choice.release);
+      link.target='_blank';link.rel='noopener noreferrer';
+      host.append(link);
+      if(choice.localPanel)host.append(el('small','dim',tr('Локальная сборка')))
     }
-    for(const row of data.items||[]){
-      const group=el('div','','spread wrap'),container=el('div','','flex wrap');
-      group.append(el('strong',names[row.component]),container);
-      if(row.current){
-        const label=el('small','SHA-256 '+row.current.slice(0,12));
-        label.title=row.current;container.append(label);
-      }
-      for(const field of ['next','previous']){
-        if(!row[field])continue;
-        const btn=el('button',(field==='next'?'Установить ':'Вернуть ')+row[field].slice(0,10));
-        btn.title='SHA-256 '+row[field];btn.disabled=busy||data.busy||!data.supervised||!row.current;
-        btn.onclick=()=>change(host,row,field==='previous'?'rollback':'install');
-        container.append(btn);
-      }
-      if(!row.next&&!row.previous)container.append(el('small','Других сборок нет'));
-      host.append(group);
-    }
-    host.append(el('small','Администратор размещает проверенные файлы в /usr/local/lib/uvpnc-updates. Для отката интернет не требуется.'));
+    if(choice?.op==='install')add('Установить',choice);
+    if(choice?.op==='github')add('Обновить',choice,!!row.next);
+    if(valid(row.previous))add('Вернуть',{op:'rollback',digest:row.previous});
+    if(key==='mihomo'&&data.updater.can_restart)add('Перезапустить',{op:'restart'})
   }
-  window.renderUpgrades=async(host,_data,busy)=>{
-    if(working)return;
-    const version=++sequence;
-    try{const data=await api('status');if(version===sequence)paint(host,data,busy)}
-    catch(e){
-      if(version!==sequence)return;
-      available=false;syncRestart();
-      host.replaceChildren(el('small',e.message,'negative'));
-    }
-  };
+  window.nativeComponents={options,actions,change};
   window.addEventListener('DOMContentLoaded',()=>window.panelI18n?.add({
+    'Панель':'Panel','Подготовленная сборка':'Prepared build','Локальная сборка':'Local build',
+    'Панель и Mihomo обновляются из выпусков Universal VPN Core. Версии Mihomo из MetaCubeX доступны только для просмотра.':'The panel and Mihomo use Universal VPN Core releases. MetaCubeX versions are listed for reference only.',
+    'Проверка выпуска GitHub':'Checking GitHub release','Загрузка выпуска с GitHub':'Downloading GitHub release',
+    'Установить обновление из GitHub?':'Install the update from GitHub?',
+    'Ждём подтверждения запуска…':'Waiting for startup confirmation…',
     'Перезапустить установленную версию Mihomo':'Restart the installed version of Mihomo',
-    'Перезапустить Mihomo без смены версии? Соединения VPN прервутся на несколько секунд.':'Restart Mihomo without changing the version? VPN connections will be interrupted for a few seconds.',
-    'Перезапускаем Mihomo…':'Restarting Mihomo…',
-    'Ждём подтверждения запуска Mihomo…':'Waiting for Mihomo to start…',
+    'Перезапускаем Mihomo…':'Restarting Mihomo…','Не удалось перезапустить ядро':'Core restart failed',
     'Ядро перезапущено без смены версии':'Core restarted without changing the version',
-    'Не удалось перезапустить ядро':'Could not restart the core',
-    'Не получен номер запроса на перезапуск Mihomo.':'No request ID was returned for the Mihomo restart.'
-  }));
+    'Не получен номер запроса на перезапуск Mihomo.':'Core restart did not return a request ID.'
+  }))
 })();

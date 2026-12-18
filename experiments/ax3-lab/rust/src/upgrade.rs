@@ -19,6 +19,7 @@ const IO: &str = "Ошибка файлов обновления";
 const BAD: &str = "Сборка отсутствует или не прошла проверку SHA-256";
 const BUSY: &str = "Дождитесь завершения текущей операции";
 const ABI: &str = "UVPNC-AX3-SUPERVISOR-1";
+pub(crate) mod github;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug)]
 #[serde(rename_all = "lowercase")]
@@ -271,10 +272,12 @@ pub(crate) fn run(
             .ok()
             .and_then(|v| serde_json::from_slice::<Value>(&v).ok());
         return Ok(
-            json!({"ok":true,"supervised":supervised(),"can_restart":can_restart(),"busy":pending(),"result":result,"items":[info(Kind::Panel),info(Kind::Mihomo)]}),
+            json!({"ok":true,"supervised":supervised(),"can_restart":can_restart(),"busy":pending(),
+                   "transfer":crate::components::progress_report(),
+                   "result":result,"items":[info(Kind::Panel),info(Kind::Mihomo)]}),
         );
     }
-    if !matches!(action, "install" | "rollback" | "restart") {
+    if !matches!(action, "install" | "rollback" | "restart" | "github") {
         return Err("Нет такой операции обновления");
     }
     if !supervised() {
@@ -287,6 +290,9 @@ pub(crate) fn run(
         || crate::queue::busy()
     {
         return Err(BUSY);
+    }
+    if action == "github" {
+        return github::install(args, log);
     }
     if action == "restart" {
         if !can_restart() {
