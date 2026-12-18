@@ -93,18 +93,21 @@ a.editor-link,button.editor-link{display:inline;padding:0;margin:0;border:0;back
 .subrow{display:grid;gap:6px;padding:12px 0;border-top:1px solid var(--line)}
 .subrow:first-child{padding-top:0;border-top:0}
 .subrow:last-child{padding-bottom:0}
-#subscriptions-summary{grid-template-columns:minmax(0,1fr)}
-#brief-subs{font-size:14px;line-height:1.45}
-#brief-subs:has(.subrow:nth-child(3)){display:grid;grid-template-columns:minmax(0,1fr)}
-#brief-subs .subrow{align-content:center;grid-template-columns:minmax(0,1fr);gap:4px}
-#brief-subs .subrow+.subrow{padding-top:15px}
-#brief-subs .subrow:not(:last-child){padding-bottom:15px}
+#subscriptions-summary,#usage-card{gap:12px}
+#brief-subs{font-size:14px;line-height:1.4}
+#brief-subs .subrow{grid-template-columns:minmax(0,1fr);gap:2px}
+#brief-subs .subrow+.subrow{padding-top:10px}
+#brief-subs .subrow:not(:last-child){padding-bottom:10px}
 #brief-subs .spread{align-items:baseline;gap:3px 10px}
 #brief-subs h3{font-size:16px;font-weight:650}
-#brief-subs .sub-head{margin-bottom:4px}
+#brief-subs .sub-head{margin-bottom:2px}
 #brief-subs .sub-value{margin-left:auto;text-align:right;font-weight:550}
-#brief-subs progress{height:7px;margin:4px 0}
-#brief-subs .sub-expiry{margin-top:3px}
+#brief-subs progress{height:6px;margin:3px 0}
+#brief-subs .sub-expiry{margin-top:2px}
+#usage-table{overflow:auto;min-width:0}
+#usage-table .table{overflow:visible}
+#usage-table th{position:sticky;top:0}
+#usage-table :is(th,td){padding:8px 10px}
 progress{height:6px;width:100%;overflow:hidden;border:0;border-radius:8px;background:#2c394f;accent-color:var(--blue)}
 progress::-webkit-progress-bar{background:#2c394f}
 progress::-webkit-progress-value{background:var(--blue);border-radius:6px}
@@ -225,10 +228,17 @@ dialog .flex{justify-content:flex-end}
   .overview-left{grid-template-rows:max-content auto auto;align-content:stretch}
   .overview-left>.box{display:flex;flex-direction:column}
   .overview .side{grid-template-rows:max-content auto;align-content:stretch}
-  #subscriptions-summary{grid-template-rows:max-content 1fr auto}
+  #system-card{grid-template-rows:max-content 1fr}
+  #system{display:grid;align-content:space-between}
+  #system>div{padding-block:7px}
+  #system>div:last-child{padding-bottom:0}
   .overview .figure{height:clamp(174px,20dvh,260px);flex:1 0 auto}
   .overview .figure canvas{position:absolute;inset:0}
-  #usage-table{max-height:420px;overflow:auto}
+  /* The summary sets the row height. More traffic records scroll within it. */
+  #usage-card{grid-template-rows:auto 1fr auto}
+  #usage-table:has(table){contain:size;min-height:110px}
+  #usage-table:has(tbody tr:nth-child(3)){min-height:182px}
+  #subscriptions-summary:has(#subs-pages:not([hidden])){grid-template-rows:auto 1fr auto}
   #usage-table table{table-layout:fixed}#usage-table th:first-child{width:37%}
 }
 #draft-bar{margin-bottom:16px;border-color:#516e9d;background:#1a2a44;padding:14px 16px}
@@ -420,6 +430,7 @@ main{padding-top:10px}
   #overview .overview-left{display:contents}
   #overview .metrics{order:-2}
   #overview .side{display:contents}
+  #usage-table{max-height:280px}
 }
 @media(min-width:521px) and (max-width:735px){
   #overview .overview{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -721,13 +732,9 @@ main{padding-top:10px}
         <dl id="active-info"></dl>
         <div id="home-routes" class="stack"></div>
       </div>
-      <div class="box" id="subscriptions-summary">
-        <div class="spread"><h2>Подписки</h2><a class="link" data-page="vpn" href="?tab=vpn">Все</a></div><div id="brief-subs"></div>
-        <div class="spread" id="subs-pages" hidden>
-          <button type="button" id="subs-prev" aria-controls="brief-subs" aria-label="Предыдущие подписки">‹</button>
-          <small id="subs-range" aria-live="polite"></small>
-          <button type="button" id="subs-next" aria-controls="brief-subs" aria-label="Следующие подписки">›</button>
-        </div>
+      <div class="box stack" id="system-card">
+        <div class="spread"><h2>Система</h2><a class="link" data-page="core" href="?tab=core">Подробнее</a></div>
+        <dl id="system"></dl>
       </div>
     </aside>
     <div class="box stack" id="usage-card">
@@ -736,9 +743,14 @@ main{padding-top:10px}
       </div>
       <div id="usage-table"></div><p class="hint" id="usage-status"></p>
     </div>
-    <div class="box stack" id="system-card">
-      <div class="spread"><h2>Система</h2><a class="link" data-page="core" href="?tab=core">Подробнее</a></div>
-      <dl id="system"></dl>
+    <div class="box stack" id="subscriptions-summary">
+      <div class="spread"><h2>Подписки</h2><a class="link" data-page="vpn" href="?tab=vpn">Все</a></div>
+      <div id="brief-subs"></div>
+      <div class="spread" id="subs-pages" hidden>
+        <button type="button" id="subs-prev" aria-controls="brief-subs" aria-label="Предыдущие подписки">‹</button>
+        <small id="subs-range" aria-live="polite"></small>
+        <button type="button" id="subs-next" aria-controls="brief-subs" aria-label="Следующие подписки">›</button>
+      </div>
     </div>
   </div>
 </section>
@@ -1241,7 +1253,7 @@ let subPage=0;
 $('subs-prev').onclick=()=>{subPage--;subscriptions()};
 $('subs-next').onclick=()=>{subPage++;subscriptions()};
 function subscriptions(){
-  const id='brief-subs',data=list(state.subs),limit=3;
+  const id='brief-subs',data=list(state.subs),limit=2;
   const pages=Math.ceil(data.length/limit);
   subPage=Math.max(0,Math.min(subPage,pages-1));
   $('subs-pages').hidden=pages<2;

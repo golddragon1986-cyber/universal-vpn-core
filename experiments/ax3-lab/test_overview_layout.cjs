@@ -1,0 +1,105 @@
+// Real overview and stream handler against local, synthetic data.
+'use strict';
+const assert=require('node:assert/strict');
+const path=require('node:path');
+const {chromium}=require('playwright');
+const source=path.join(__dirname,'rust','src');
+const id='0000000000000001';
+const initial={active:id,revision:1,version:'0.77b',settings:{},channel:'DIRECT',preferred:'DIRECT',
+  scenarios:[{id,name:'Всё кроме России через VPN',subscription:'Провайдер'}],
+  subs:[],nodes:[],network:{},traffic:{},pool:{servers:['a','b','c'],selected:['a','b']}};
+const system={model:'hAP ax³',architecture:'arm64',firmware:'7.25.1',core:'v1.19.35',
+  image:'0.77b-personal1',container_size:104857600,storage_total:2**35,storage_free:2**34};
+const subscriptions=Array.from({length:5},(_,i)=>({id:String(i),name:'Тариф '+(i+1),
+  enabled:i,count:10,used_bytes:2**30,total_bytes:i===2?0:2**34,expire:i===3?0:2100000000}));
+const rows=n=>Object.fromEntries(Array.from({length:n},(_,i)=>['VPN '+(i+1),{download:2**24+i,upload:2**19}]));
+const traffic={online:true,source:'core',sampled:1,nodes:rows(60),clients:rows(120)};
+
+async function main(){
+  const browser=await chromium.launch({executablePath:process.env.CHROME_BIN||undefined,headless:true,
+    args:['--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND']});
+  try{
+    const p=await browser.newPage({offline:true,serviceWorkers:'block'}),errors=[];
+    p.setDefaultTimeout(5000);
+    p.on('pageerror',err=>errors.push(err.message));
+    await p.addInitScript(()=>{window.EventSource=class{constructor(){window.stream=this}close(){}}});
+    await p.route('**/*',r=>{
+      const url=new URL(r.request().url()),u=url.pathname;
+      if(url.host!=='panel.test')return r.abort();
+      if(u==='/'||/^\/assets\/[\w-]+\.(js|css)$/.test(u))
+        return r.fulfill({path:path.join(source,u==='/'?'native.html':path.basename(u))});
+      if(u==='/api/native/status')return r.fulfill({json:initial});
+      if(u==='/api/lab/status')return r.fulfill({json:{status:'ready',mihomo_count:1}});
+      if(u==='/api/dashboard')return r.fulfill({json:{now:1,system}});
+      errors.push(u);return r.abort()
+    });
+    const ui=name=>p.locator('#'+name);
+    const send=state=>p.evaluate(state=>window.stream.onmessage({
+      data:JSON.stringify({now:Math.floor(Date.now()/1000),state})}),{revision:1,...state});
+    const names=p.locator('#brief-subs .subrow h3');
+    const card=ui('usage-card'),table=p.locator('#usage-table tbody tr');
+    async function checkLayout(width){
+      const size=await p.evaluate(()=>{
+        const rect=id=>document.getElementById(id).getBoundingClientRect().toJSON();
+        return {overflow:document.documentElement.scrollWidth-document.documentElement.clientWidth,
+          active:rect('active-card'),system:rect('system-card'),subs:rect('subscriptions-summary'),usage:rect('usage-card')}
+      });
+      assert(size.overflow<=1,'Horizontal overflow at '+width+'px');
+      const {active,system,subs,usage}=size;
+      for(const r of [active,system,subs,usage])assert(r.width>0&&r.left>=-1&&r.right<=width+1);
+      if(width>=1024){
+        assert(system.y>=active.bottom&&Math.abs(system.x-active.x)<1,'System below active scenario');
+        assert(usage.right<=subs.x&&subs.y>=system.bottom&&Math.abs(subs.x-system.x)<1,'Subscriptions below system');
+        assert(Math.abs(usage.y-subs.y)<1&&Math.abs(usage.bottom-subs.bottom)<1,'Aligned bottom cards')
+      }
+    }
+    await p.goto('https://panel.test/?tab=overview');
+    await ui('system').waitFor();
+    await p.waitForFunction(()=>window.stream?.onmessage!==undefined);
+    await send({traffic});
+    for(const width of [1366,1024,640,360]){
+      await p.setViewportSize({width,height:900});
+      for(const n of [0,1,2,3,5]){
+        const subs=subscriptions.slice(0,n);
+        await send({subs});
+        assert.equal(await ui('subs-pages').isVisible(),n>2);
+        if(!n)await p.locator('#brief-subs .empty').waitFor();
+        for(let i=0;i<Math.max(n,1);i+=2){
+          if(i)await ui('subs-next').click();
+          assert.deepEqual(await names.allTextContents(),subs.slice(i,i+2).map(s=>s.name));
+          if(n>2){
+            assert.equal(await ui('subs-prev').isDisabled(),!i);
+            assert.equal(await ui('subs-next').isDisabled(),i+2>=n);
+            assert.equal(await ui('subs-range').textContent(),(i+1)+'–'+Math.min(i+2,n)+' из '+n)
+          }
+          await checkLayout(width)
+        }
+        if(n>2){
+          await ui('subs-prev').click();
+          if(n===5)await ui('subs-prev').click();
+          assert.deepEqual(await names.allTextContents(),subs.slice(0,2).map(s=>s.name))
+        }
+      }
+      assert.equal(await table.count(),60);
+      const before=await card.boundingBox();
+      await ui('usage-kind').selectOption('clients');
+      assert.equal(await table.count(),120);
+      const after=await card.boundingBox();
+      assert(Math.abs(after.height-before.height)<=1,'Long accounting tables must fit a bounded card');
+      const last=table.last();
+      await last.scrollIntoViewIfNeeded();
+      assert(await last.evaluate(e=>{
+        const row=e.getBoundingClientRect(),card=e.closest('#usage-card').getBoundingClientRect();
+        return row.top>=card.top-1&&row.bottom<=card.bottom+1
+      }),'Last row is accessible inside the card');
+      await ui('usage-kind').selectOption('nodes');
+      await ui('subs-next').click();await ui('subs-next').click();
+      await send({subs:subscriptions.slice(0,1)});
+      assert.deepEqual(await names.allTextContents(),['Тариф 1']);
+      assert(await ui('subs-pages').isHidden())
+    }
+    assert.deepEqual(errors,[]);
+    console.log('PASS overview, 0/1/2/3/5 subscriptions, two per page, live shrink, scrolling, 1366/1024/640/360px')
+  }finally{await browser.close()}
+}
+main().catch(e=>{console.error(e);process.exitCode=1});
