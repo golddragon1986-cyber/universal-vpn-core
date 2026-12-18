@@ -1,7 +1,6 @@
-"""Offline cross-checks for the published 0.77b kit and its GitHub entry points."""
+"""Frozen checks for the published 0.77b installer and its release manifest."""
 
 import hashlib
-import importlib.util
 import json
 from pathlib import Path
 import re
@@ -12,7 +11,6 @@ ROOT = Path(__file__).resolve().parents[1]
 VERSION = "0.77b"
 TAG = "v" + VERSION
 KIT = ROOT / "version" / VERSION / "universal-vpn"
-VETH = ROOT / "experiments/ax3-lab/veth"
 REPO = "golddragon1986-cyber/universal-vpn-core"
 RELEASES = f"https://github.com/{REPO}/releases"
 BOOTSTRAP = f"https://raw.githubusercontent.com/{REPO}/{TAG}/scripts/install-latest.rsc"
@@ -72,42 +70,31 @@ class Installer077(unittest.TestCase):
             self.assertIn(f'"{name}"="sha256:{sums[name]}"', self.loader)
             self.assertIn(f'"{name}"={size}', self.loader)
 
-    def test_generated_assets(self):
-        spec = importlib.util.spec_from_file_location("installer_077_renderer", VETH / "render.py")
-        renderer = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(renderer)
-        generated = renderer.render(self.info)
-        self.assertEqual(set(generated), {*SCRIPTS, "install-latest.rsc"})
+    def test_frozen_assets(self):
+        self.assertEqual(hashlib.sha256((KIT / "SHA256SUMS").read_bytes()).hexdigest(),
+                         "53e17d96b479f3e46c60fc3e2e15656f2cb9bafc544baf1abcda215de6f86b69")
+        generated = {key: (KIT / key).read_bytes() for key in (*SCRIPTS, "install-latest.rsc")}
         for name, payload in generated.items():
             self.assertLess(len(payload), 65535)
-            self.assertEqual((KIT / name).read_bytes(), payload, name)
             self.assertNotRegex(payload, rb'0\.76b|veth1|uvpn(?:Remove)?076|uvpnVethPackage|uvpnRemoveVeth|#@')
             if name in SCRIPTS:
                 self.assertIn(b"uvpnc-0.77b", payload)
         self.assertIn(b':global uvpnRemove077', generated[SCRIPTS[-1]])
         self.assertIn(b'"DELETE-0.77b"', generated[SCRIPTS[-1]])
-        self.assertEqual((ROOT / "scripts/install-latest.rsc").read_bytes(), generated["install-latest.rsc"])
 
-    def test_github_entry_points(self):
-        wrapper = read(ROOT / "scripts/install-from-github.rsc")
-        self.assertEqual(re.findall(r'/tool fetch url="([^"]+)"', wrapper), [BOOTSTRAP])
-        self.assertIn('dst-path="uvpn-install-077.rsc"', wrapper)
-        self.assertIn('check-certificate=yes', wrapper)
-        self.assertLess(wrapper.index("/tool fetch"), wrapper.index('/import file-name="uvpn-install-077.rsc"'))
-        for doc in (ROOT / "README.md", KIT / "README.md"):
-            text = read(doc)
-            with self.subTest(document=doc):
-                self.assertIn(f"{RELEASES}/tag/{TAG}", text)
-                for variant in ("plain", "upx"):
-                    selection = f'uvpn077Package "{variant}"'
-                    commands = [line for line in text.splitlines() if selection in line and "/tool fetch" in line]
-                    self.assertTrue(commands, selection)
-                    for line in commands:
-                        self.assertIn(f'url="{BOOTSTRAP}"', line)
-                        self.assertIn('dst-path="uvpn-install-077.rsc"', line)
-                        self.assertIn("check-certificate=yes", line)
-                        self.assertIn('/import file-name="uvpn-install-077.rsc"', line)
-                self.assertNotRegex(text, r"uvpn076Package|uvpn-install-076\.rsc|uvpnVethPackage")
+    def test_pinned_commands(self):
+        text = read(KIT / "README.md")
+        self.assertIn(f"{RELEASES}/tag/{TAG}", text)
+        for variant in ("plain", "upx"):
+            selection = f'uvpn077Package "{variant}"'
+            commands = [line for line in text.splitlines() if selection in line and "/tool fetch" in line]
+            self.assertTrue(commands, selection)
+            for line in commands:
+                self.assertIn(f'url="{BOOTSTRAP}"', line)
+                self.assertIn('dst-path="uvpn-install-077.rsc"', line)
+                self.assertIn("check-certificate=yes", line)
+                self.assertIn('/import file-name="uvpn-install-077.rsc"', line)
+        self.assertNotRegex(text, r"uvpn076Package|uvpn-install-076\.rsc|uvpnVethPackage")
         guide = read(KIT / "README.md")
         for asset in (*TARS, "SHA256SUMS", "BUILD-INFO.json"):
             self.assertIn(f"{RELEASES}/download/{TAG}/{asset}", guide)

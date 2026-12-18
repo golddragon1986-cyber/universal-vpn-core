@@ -1,25 +1,24 @@
 # Universal VPN Core
 
-Контейнер VPN для MikroTik RouterOS на ARMv7 и ARM64. [Текущий выпуск 0.77b](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/tag/v0.77b).
+Контейнер VPN для MikroTik RouterOS на ARMv7 и ARM64. [Текущий выпуск 0.8b](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/tag/v0.8b).
 
 > [!CAUTION]
-> **0.77b требует чистой установки. Обновление поверх 0.76b и более ранних версий не поддерживается.**
+> **0.8b требует чистой установки. Обновление поверх 0.77b и более ранних версий не поддерживается.**
 >
-> Сохраните резервные копии RouterOS и панели на компьютере. Для переноса настроек между томами выберите в панели переносимую копию с паролем и включите в неё файлы MRS, если они нужны. Храните пароль отдельно. Удалите прежнюю установку её собственным скриптом и подготовьте пустой каталог. Не подключайте к новому образу старый том `/etc/mihomo`.
+> Сохраните резервные копии панели и RouterOS на компьютере. Удалите прежнюю установку её собственным скриптом. Установите 0.8b в пустой каталог. Не подключайте к нему прежний том `/etc/mihomo`.
 
-В 0.77b изменился порядок настройки сети контейнера. Установщик согласует адрес VETH и шлюз с правилами маршрутизации, доступом к REST и сертификатом RouterOS. Он также устанавливает обработчик смены адреса. Обычная замена панели оставит на роутере старые служебные объекты. Скрипты сверяют маркер установки и идентификатор образа своей версии.
+Персональные сценарии, раздельный DNS и запись пути соединений требуют согласованных версий панели и Mihomo. При замене одной панели старое ядро не сможет выполнить эти функции. Скрипты RouterOS проверяют маркер установки и идентификатор образа своей версии.
 
-[Установка и удаление 0.77b](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.77b/version/0.77b/universal-vpn/README.md) · [Инструкция для 0.76b](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.77b/version/0.76b/universal-vpn/README.md) · [Инструкция для 0.75b](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.77b/version/0.75b/universal-vpn/README.md)
+[Установка и удаление 0.8b](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.8b/version/0.8b/universal-vpn/README.md) · [Инструкция для 0.77b](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.8b/version/0.77b/universal-vpn/README.md) · [Инструкция для 0.76b](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.8b/version/0.76b/universal-vpn/README.md) · [Инструкция для 0.75b](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.8b/version/0.75b/universal-vpn/README.md)
 
-## Что изменилось
+## Новое в 0.8b
 
-- **Сеть контейнера.** Адрес VETH и шлюз можно задать при установке и изменить в «Состоянии ядра». При конфликте установщик предложит другой ввод. Если планировщик RouterOS отключён, смена сети подтверждается в терминале.
-- **Маршрутизация.** Ответы по проброшенным портам исключены из перехвата VPN. В сценарии «Всё что заблокировано» панель учитывает порядок фильтров DNS, составные условия, активные IPv4-маршруты Telegram и обратный путь.
-- **VPN.** При обновлении подписки панель сохраняет связь правил с узлами на общем адресе. Исправлен отбор независимых профилей и резервных серверов. Медленные проверки одной подписки больше не задерживают остальные бесконечно.
-- **Ресурсы.** На главной показана память процессов по PSS. В «Состоянии ядра» можно задать мягкий и жёсткий лимиты ОЗУ. Ноль снимает соответствующий лимит. Изменение может перезапустить контейнер и прервать соединения.
-- **Редакторы.** Исправлены повторное переключение сценариев, сохранение DNS и маршрутов после смены вкладки, работа с вложенными условиями «ИЛИ» и защита от перезаписи более свежих настроек.
+- **[Персональные сценарии](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.8b/experiments/ax3-lab/PERSONAL-SCENARIOS.md).** Назначайте отдельным клиентам и сетям свои правила, маршруты и DNS. Задачи выполняются один раз для всей группы с этим сценарием. Общие правила панели для неё не применяются.
+- **[Диагностика](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.8b/experiments/ax3-lab/DIAGNOSTICS.md).** Трассировщик показывает возможные пути даже по одному полю. Монитор активных соединений показывает сработавшие правила и фактическую цепочку выходов Mihomo. Доступны фильтры по клиенту, назначению, портам и транспорту.
+- **Клиенты.** Добавляйте адреса из DHCP. Кнопка «Обновить» сверяет сети LAN и пробросы панели с RouterOS, применяет изменения через очередь и показывает отчёт.
+- **Статистика и редакторы.** Счётчики TCP и UDP учитывают завершённые соединения. Из отчёта можно открыть нужное правило или сценарий. У балансировщика разделены ссылки на профиль подписки и использующий его сценарий.
 
-[Полный список изменений](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.77b/version/0.77b/universal-vpn/CHANGELOG.md)
+[Полный список изменений](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.8b/version/0.8b/universal-vpn/CHANGELOG.md)
 
 ## Выбор образа
 
@@ -27,35 +26,35 @@
 
 | Архитектура RouterOS | Обычный TAR | TAR с UPX |
 |---|---:|---:|
-| ARM32 (`arm`, ARMv7) | [27,94 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.77b/universal-vpn-core-armv7.tar) | [19,27 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.77b/universal-vpn-core-armv7-upx.tar) |
-| ARM64 (`arm64`, страницы 4 КиБ) | [28,58 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.77b/universal-vpn-core-arm64.tar) | [20,76 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.77b/universal-vpn-core-arm64-upx.tar) |
+| ARM32 (`arm`, ARMv7) | [28,09 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.8b/universal-vpn-core-armv7.tar) | [19,36 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.8b/universal-vpn-core-armv7-upx.tar) |
+| ARM64 (`arm64`, страницы 4 КиБ) | [28,72 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.8b/universal-vpn-core-arm64.tar) | [20,85 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.8b/universal-vpn-core-arm64-upx.tar) |
 
 В таблице указан размер скачиваемого файла. При установке дополнительно нужно место для распаковки и данных.
 
 ## Установка из GitHub
 
-На RouterOS 7.25.x проверьте пакет `container`, режим устройства (`container=yes`, `fetch=yes`), время, DNS и доступ к GitHub. Проверьте списки интерфейсов LAN и WAN, доступность сети FakeIP `198.18.0.0/16` и портов 8443 и 19091. Работайте из доверенной LAN. Если `www-ssl` уже настроена, сначала прочитайте [требования к роутеру](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.77b/version/0.77b/universal-vpn/README.md).
+На RouterOS 7.25.x проверьте пакет `container`, режим устройства (`container=yes`, `fetch=yes`), время, DNS и доступ к GitHub. Проверьте списки интерфейсов LAN и WAN, доступность сети FakeIP `198.18.0.0/16` и портов 8443 и 19091. Работайте из доверенной LAN. Если `www-ssl` уже настроена, сначала прочитайте [требования к роутеру](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.8b/version/0.8b/universal-vpn/README.md).
 
-По умолчанию контейнер получает `172.31.41.2/24`, шлюз — `172.31.41.1`. При необходимости [задайте свою сеть VETH](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.77b/version/0.77b/universal-vpn/README.md#выбор-сети-veth) до запуска. Выполните **одну** команду в терминале MikroTik. Архитектура определяется автоматически.
+По умолчанию контейнер получает `172.31.41.2/24`, шлюз — `172.31.41.1`. При необходимости [задайте свою сеть VETH](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.8b/version/0.8b/universal-vpn/README.md#выбор-сети-veth) до запуска. Выполните **одну** команду в терминале MikroTik. Архитектура определяется автоматически.
 
 **Обычный образ** предпочтителен для внешнего диска ext4. Перед загрузкой нужно 256 МиБ места для ARM32 или 320 МиБ для ARM64.
 
 ```routeros
-{ :global uvpn077Package "plain"; /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/v0.77b/scripts/install-latest.rsc" dst-path="uvpn-install-077.rsc" check-certificate=yes; /import file-name="uvpn-install-077.rsc" }
+{ :global uvpn08Package "plain"; /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/v0.8b/scripts/install-latest.rsc" dst-path="uvpn-install-08.rsc" check-certificate=yes; /import file-name="uvpn-install-08.rsc" }
 ```
 
 **UPX** сначала проверяет внутренний накопитель и загружает TAR на временный диск в ОЗУ. Перед загрузкой для ARM32 нужно 48 МиБ места и 96 МиБ свободной ОЗУ, для ARM64 — 81 МиБ места и 192 МиБ ОЗУ. Для работы VPN с подписками и правилами оставьте дополнительную память.
 
 ```routeros
-{ :global uvpn077Package "upx"; /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/v0.77b/scripts/install-latest.rsc" dst-path="uvpn-install-077.rsc" check-certificate=yes; /import file-name="uvpn-install-077.rsc" }
+{ :global uvpn08Package "upx"; /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/v0.8b/scripts/install-latest.rsc" dst-path="uvpn-install-08.rsc" check-certificate=yes; /import file-name="uvpn-install-08.rsc" }
 ```
 
 Дождитесь сообщения об успешной установке. С устройства в LAN откройте указанный в терминале адрес панели, например `http://192.168.88.1:19091/`. В «Быстрой настройке» добавьте подписку или соединение, выберите основной маршрут, сценарий, DNS и клиентов.
 
 ## Проверка выпуска
 
-Все четыре образа запустились в QEMU с 256 и 512 МиБ ОЗУ. Проверены один процесс Mihomo, DIRECT, TUN, счётчики и управление лимитами памяти. Смену VETH проверяли с имитатором RouterOS REST. На физическом hAP ax³ проверены синтаксис пяти скриптов и сверка метаданных установщиком. Полную установку 0.77b с нуля на физическом роутере не проводили.
+Образы проверены в изолированных виртуальных машинах ARMv7 и ARM64. Синтаксис скриптов проверен на RouterOS без импорта. Полная установка 0.8b с нуля на физическом роутере не проводилась.
 
 ## Документация и файлы
 
-[Ручная установка и удаление](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.77b/version/0.77b/universal-vpn/README.md) · [Контрольные суммы](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.77b/SHA256SUMS) · [Сведения о сборках](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.77b/BUILD-INFO.json) · [Исходники Mihomo](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.77b/mihomo-v1.19.35-uvpnc-source.tar.gz) · [Сборка из исходников](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.77b/experiments/ax3-lab/BUILD-0.77b.md)
+[Ручная установка и удаление](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.8b/version/0.8b/universal-vpn/README.md) · [Контрольные суммы](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.8b/SHA256SUMS) · [Сведения о сборках](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.8b/BUILD-INFO.json) · [Исходники Mihomo](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.8b/mihomo-v1.19.35-uvpnc-source.tar.gz) · [Сборка из исходников](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.8b/experiments/ax3-lab/BUILD-0.8b.md)
