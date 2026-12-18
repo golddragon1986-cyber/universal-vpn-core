@@ -89,7 +89,11 @@ fn member_path(n: &Value, model: &Value, tag: &str, live: bool) -> Checked<Strin
     }
 }
 
-pub(super) fn run(db: &Value, args: &Value, view: &Value) -> Checked<Value> {
+pub(super) fn target(
+    db: &Value,
+    args: &Value,
+    view: &Value,
+) -> Checked<(String, Option<String>)> {
     let name = s(&args["name"]);
     let n = list(&db["nodes"])
         .iter()
@@ -104,13 +108,13 @@ pub(super) fn run(db: &Value, args: &Value, view: &Value) -> Checked<Value> {
         if member.is_some() {
             return Err(PROFILE_ERR);
         }
-        return crate::native::probe(name);
+        return Ok((crate::native::probe_path(view, name)?, None));
     }
     let live = list(&view["health_nodes"])
         .iter()
         .any(|v| v["name"] == name);
     if member.is_none() && live {
-        return crate::native::probe(name);
+        return Ok((crate::native::probe_path(view, name)?, None));
     }
     let def = profiles::definition(n)?;
     let model = &def["model"];
@@ -132,9 +136,7 @@ pub(super) fn run(db: &Value, args: &Value, view: &Value) -> Checked<Value> {
             .ok_or(NOT_FOUND)?,
     };
     let path = member_path(n, model, tag, live)?;
-    let mut reply = crate::native::probe_delay(&path)?;
-    reply["member"] = tag.into();
-    Ok(reply)
+    Ok((path, Some(tag.to_owned())))
 }
 
 #[cfg(test)]
@@ -180,7 +182,7 @@ mod tests {
         configure(&db, &mut active, &enabled).unwrap();
         assert_eq!(active, json!({"proxy-providers":{},"proxies":[]}));
         assert_eq!(
-            run(&db, &json!({"name":"draft-only"}), &json!({"pending":true})),
+            target(&db, &json!({"name":"draft-only"}), &json!({"pending":true})),
             Err(NEW)
         );
     }

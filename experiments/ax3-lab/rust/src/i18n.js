@@ -35,6 +35,8 @@
         .replace('. Суммы сохраняются на диске.', '. Totals are saved to disk.');
       return text.split(/(?<=\.)\s+/).map(lookup).join(' ');
     }
+    if (/^Будет проверено \d+ из \d+ показанных соединений без смены сценария\./.test(text))
+      return text.replace(/^Будет проверено (\d+) из (\d+) показанных соединений без смены сценария\. До (\d+) одновременно, таймаут (\d+) с$/, 'Check $1 of $2 visible connections without switching scenarios. Up to $3 at once, $4 s timeout');
     if (/^Будет проверено \d+ из \d+ показанных соединений$/.test(text))
       return text.replace(/^Будет проверено (\d+) из (\d+) показанных соединений$/, 'Check $1 of $2 visible connections');
     if (/^(?:Использовано по подписке|Состав профиля|Выбрать|Поиск в таблице|Ответ DNS для) /u.test(text))

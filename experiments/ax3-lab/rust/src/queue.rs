@@ -1,4 +1,5 @@
-//! Single consumer for queued configuration changes. Requests and private
+//! Configuration changes are exclusive. Adjacent read-only VPN latency
+//! checks can run concurrently without overtaking any other job. Requests and private
 //! receipts are bounded and RAM-only. The ordinary action ledger persists
 //! labels, timing and safe errors, never request bodies, tokens or results.
 use crate::{native, system};
@@ -6,7 +7,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::sync::mpsc::{sync_channel, SyncSender};
-use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -32,6 +33,7 @@ enum Delivery<'a> {
 }
 
 struct Task {
+    probe: bool,
     key: u64,
     nonce: String,
     fingerprint: [u8; 32],
@@ -47,6 +49,7 @@ struct Receipt {
     output: Vec<u8>,
 }
 struct Active {
+    probe: bool,
     key: u64,
     nonce: String,
     fingerprint: [u8; 32],
@@ -54,7 +57,7 @@ struct Active {
 #[derive(Default)]
 struct Queue {
     waiting: VecDeque<Task>,
-    running: Option<Active>,
+    running: Vec<Active>,
     receipts: VecDeque<Receipt>,
 }
 impl Queue {
@@ -75,8 +78,8 @@ impl Queue {
             .map(|r| (r.key, r.fingerprint))
             .or_else(|| {
                 self.running
-                    .as_ref()
-                    .filter(|r| r.nonce == nonce)
+                    .iter()
+                    .find(|r| r.nonce == nonce)
                     .map(|r| (r.key, r.fingerprint))
             })
             .or_else(|| {
@@ -112,10 +115,7 @@ impl Queue {
             return Err(FULL);
         }
         if self.waiting.iter().any(|r| r.fingerprint == fingerprint)
-            || self
-                .running
-                .as_ref()
-                .is_some_and(|r| r.fingerprint == fingerprint)
+            || self.running.iter().any(|r| r.fingerprint == fingerprint)
         {
             return Err("Эта операция уже в очереди");
         }
@@ -126,7 +126,15 @@ impl Queue {
             Delivery::Receipt(id) => (id.into(), None),
             Delivery::Direct(tx) => (format!("direct:{key}"), Some(tx)),
         };
+        // Keep oversized requests on the serial path. Never fan out a
+        // mutation just because its JSON happens to contain "probe".
+        let probe = body.len() <= 16 * 1024
+            && (path == "/api/native/probe"
+                || (path == "/api/native/run"
+                    && serde_json::from_slice::<Value>(&body)
+                        .is_ok_and(|v| v["module"] == "vpn" && v["action"] == "probe")));
         self.waiting.push_back(Task {
+            probe,
             key,
             body,
             nonce,
@@ -136,23 +144,30 @@ impl Queue {
         });
         Ok(key)
     }
+    fn ready(&self) -> bool {
+        self.waiting.front().is_some_and(|next| {
+            self.running.is_empty()
+                || (next.probe
+                    && self.running.len() < native::PROBE_LIMIT
+                    && self.running.iter().all(|job| job.probe))
+        })
+    }
     fn begin(&mut self) -> Option<Task> {
-        if self.running.is_some() {
+        if !self.ready() {
             return None;
         }
         let task = self.waiting.pop_front()?;
-        self.running = Some(Active {
+        self.running.push(Active {
+            probe: task.probe,
             key: task.key,
             nonce: task.nonce.clone(),
             fingerprint: task.fingerprint,
         });
         Some(task)
     }
-    fn done(&mut self, task: Task, result: Value) {
-        if self.running.as_ref().is_some_and(|r| r.key == task.key) {
-            self.running = None;
-        }
-        if let Some(reply) = task.reply {
+    fn done(&mut self, task: &Task, result: Value) {
+        self.running.retain(|r| r.key != task.key);
+        if let Some(reply) = &task.reply {
             // Each channel has one slot and receives exactly one result, even
             // on cancellation. Never block the queue or retain a second copy.
             let _ = reply.try_send(result);
@@ -166,7 +181,7 @@ impl Queue {
         };
         self.receipts.push_back(Receipt {
             key: task.key,
-            nonce: task.nonce,
+            nonce: task.nonce.clone(),
             fingerprint: task.fingerprint,
             output,
             finished: Instant::now(),
@@ -174,7 +189,7 @@ impl Queue {
         self.clean();
     }
     fn cancel(&mut self, key: u64) -> Checked<()> {
-        if self.running.as_ref().is_some_and(|r| r.key == key) {
+        if self.running.iter().any(|r| r.key == key) {
             return Err("Панель уже выполняет операцию. Дождитесь результата");
         }
         let index = self
@@ -184,7 +199,7 @@ impl Queue {
             .ok_or("Задача больше не ожидает запуска")?;
         let task = self.waiting.remove(index).ok_or("Нет операции")?;
         self.done(
-            task,
+            &task,
             json!({"ok":false,"message":"Операция отменена до запуска"}),
         );
         Ok(())
@@ -194,7 +209,7 @@ impl Queue {
         if let Some(position) = self.waiting.iter().position(|r| r.nonce == nonce) {
             return Ok(json!({"ok":true,"state":"queued","position":position+1}));
         }
-        if self.running.as_ref().is_some_and(|r| r.nonce == nonce) {
+        if self.running.iter().any(|r| r.nonce == nonce) {
             return Ok(json!({"ok":true,"state":"running"}));
         }
         let r = self
@@ -213,9 +228,9 @@ fn state() -> &'static (Mutex<Queue>, Condvar) {
 fn queue() -> MutexGuard<'static, Queue> {
     state().0.lock().unwrap_or_else(|e| e.into_inner())
 }
-pub(crate) fn busy()->bool{
-    let q=queue();
-    q.running.is_some() || !q.waiting.is_empty()
+pub(crate) fn busy() -> bool {
+    let q = queue();
+    !q.running.is_empty() || !q.waiting.is_empty()
 }
 fn worker() {
     WORKER.set(true);
@@ -223,43 +238,63 @@ fn worker() {
         let task = {
             let mut q = state()
                 .1
-                .wait_while(queue(), |q| q.waiting.is_empty())
+                .wait_while(queue(), |q| !q.ready())
                 .unwrap_or_else(|e| e.into_inner());
             let Some(task) = q.begin() else { continue };
             task
         };
-        let start = Instant::now();
-        system::stage(task.key, "running", None, None);
-        let (code, mut result) = native::dispatch(task.path, true, &task.body);
-        let success = code.starts_with("200") && result["ok"] != false;
-        // The native dispatcher returns static string errors. Do not copy
-        // arbitrary values from successful module responses into the ledger.
-        let error = if success {
-            None
-        } else {
-            Some(
-                result["error"]
-                    .as_str()
-                    .unwrap_or("Операция завершилась с ошибкой"),
-            )
-        };
-        if success {
-            if let Some(report) = result.get("lan_sync") {
-                system::note_lan_sync(task.key, report);
+        if task.probe {
+            let task = Arc::new(task);
+            let check = Arc::clone(&task);
+            if thread::Builder::new()
+                .name("vpn-probe".into())
+                .spawn(move || {
+                    WORKER.set(true);
+                    execute(&check);
+                })
+                .is_err()
+            {
+                // Still deliver the receipt if the router cannot start another thread.
+                execute(&task);
             }
+        } else {
+            execute(&task);
         }
-        let draft_rejected = system::stage(
-            task.key,
-            if success { "done" } else { "error" },
-            Some(start.elapsed()),
-            error,
-        );
-        if draft_rejected {
-            // The caller must still receive the validation error in its editor.
-            result["draft_rejected"] = true.into();
-        }
-        queue().done(task, result);
     }
+}
+fn execute(task: &Task) {
+    let start = Instant::now();
+    system::stage(task.key, "running", None, None);
+    let (code, mut result) = native::dispatch(task.path, true, &task.body);
+    let success = code.starts_with("200") && result["ok"] != false;
+    // The native dispatcher returns static string errors. Do not copy
+    // arbitrary values from successful module responses into the ledger.
+    let error = if success {
+        None
+    } else {
+        Some(
+            result["error"]
+                .as_str()
+                .unwrap_or("Операция завершилась с ошибкой"),
+        )
+    };
+    if success {
+        if let Some(report) = result.get("lan_sync") {
+            system::note_lan_sync(task.key, report);
+        }
+    }
+    let draft_rejected = system::stage(
+        task.key,
+        if success { "done" } else { "error" },
+        Some(start.elapsed()),
+        error,
+    );
+    if draft_rejected {
+        // The caller must still receive the validation error in its editor.
+        result["draft_rejected"] = true.into();
+    }
+    queue().done(task, result);
+    state().1.notify_one();
 }
 fn start() -> Checked<()> {
     static START: OnceLock<bool> = OnceLock::new();
@@ -366,6 +401,7 @@ pub fn run(action: &str, args: &Value) -> Checked<Value> {
         "cancel" => {
             let key = args["key"].as_u64().ok_or("Выберите операцию")?;
             queue().cancel(key)?;
+            state().1.notify_one();
             system::stage(key, "canceled", None, None);
             Ok(json!({"ok":true}))
         }
@@ -395,25 +431,81 @@ mod tests {
         assert!(nonce(&json!({"nonce":"../bad"})).is_err());
     }
     #[test]
+    fn parallel_probes_preserve_receipts_and_never_pass_a_write() {
+        let mut q = Queue::default();
+        let path = "/api/native/run";
+        let probe = |i| {
+            serde_json::to_vec(&json!({"module":"vpn","action":"probe","args":{"name":i}})).unwrap()
+        };
+        for i in 1..=11 {
+            q.push(path, probe(i), Delivery::Receipt(&i.to_string()), || Ok(i))
+                .unwrap();
+        }
+        q.push(
+            "/api/native/edit",
+            probe(12),
+            Delivery::Receipt("edit"),
+            || Ok(12),
+        )
+        .unwrap();
+        q.push(path, probe(13), Delivery::Receipt("last"), || Ok(13))
+            .unwrap();
+        let mut active = Vec::new();
+        for i in 1..=10 {
+            let t = q.begin().unwrap();
+            assert_eq!(t.key, i);
+            assert_eq!(q.result(&i.to_string()).unwrap()["state"], "running");
+            active.push(t);
+        }
+        assert!(q.begin().is_none());
+        assert!(q.cancel(7).is_err());
+        assert_eq!(
+            q.push(path, probe(7), Delivery::Receipt("7"), || panic!()),
+            Ok(7)
+        );
+        assert!(q
+            .push(path, probe(7), Delivery::Receipt("duplicate"), || panic!())
+            .is_err());
+        q.done(&active.remove(6), json!({"delay_ms":42}));
+        assert_eq!(q.result("7").unwrap()["result"]["delay_ms"], 42);
+        active.push(q.begin().unwrap());
+        assert_eq!(active.last().unwrap().key, 11);
+        while let Some(t) = active.pop() {
+            assert!(q.begin().is_none());
+            q.done(&t, json!({"ok":true}));
+        }
+        let edit = q.begin().unwrap();
+        assert_eq!(edit.key, 12);
+        assert!(!edit.probe);
+        assert!(q.begin().is_none());
+        q.done(&edit, json!({"ok":true}));
+        assert_eq!(q.begin().unwrap().key, 13);
+    }
+
+    #[test]
     fn direct_replies_share_fifo_and_cancel_without_receipts() {
         let path = "/api/native/edit";
         let mut q = Queue::default();
         let (tx, rx) = sync_channel(1);
         let (cancel, canceled) = sync_channel(1);
-        q.push(path, vec![1], Delivery::Direct(tx), || Ok(1)).unwrap();
-        q.push(path, vec![2], Delivery::Direct(cancel), || Ok(2)).unwrap();
+        q.push(path, vec![1], Delivery::Direct(tx), || Ok(1))
+            .unwrap();
+        q.push(path, vec![2], Delivery::Direct(cancel), || Ok(2))
+            .unwrap();
         let task = q.begin().unwrap();
         assert_eq!(task.key, 1);
         assert!(nonce(&json!({"nonce":task.nonce})).is_err());
-        assert!(q.push(path, vec![1], Delivery::Receipt("duplicate"), || panic!()).is_err());
+        assert!(q
+            .push(path, vec![1], Delivery::Receipt("duplicate"), || panic!())
+            .is_err());
         q.cancel(2).unwrap();
         assert_eq!(canceled.try_recv().unwrap()["ok"], false);
-        assert!(q.running.is_some());
+        assert_eq!(q.running.len(), 1);
         let reply = json!({"ok":false,"error":"validation","draft_rejected":true});
-        q.done(task, reply.clone());
+        q.done(&task, reply.clone());
         assert_eq!(rx.try_recv().unwrap(), reply);
         assert!(q.receipts.is_empty());
-        assert!(q.running.is_none());
+        assert!(q.running.is_empty());
         assert!(q.waiting.is_empty());
     }
     #[test]
@@ -421,34 +513,53 @@ mod tests {
         let mut q = Queue::default();
         let path = "/api/native/edit";
         let (tx, rx) = sync_channel(1);
-        q.push(path, vec![1], Delivery::Receipt("panel"), || Ok(1)).unwrap();
-        q.push(path, vec![2], Delivery::Direct(tx), || Ok(2)).unwrap();
+        q.push(path, vec![1], Delivery::Receipt("panel"), || Ok(1))
+            .unwrap();
+        q.push(path, vec![2], Delivery::Direct(tx), || Ok(2))
+            .unwrap();
         let first = q.begin().unwrap();
         assert_eq!(first.key, 1);
-        q.done(first, json!({"ok":true}));
+        q.done(&first, json!({"ok":true}));
         let second = q.begin().unwrap();
         let reply = json!({"ok":true,"applied":true,"pending":true});
-        q.done(second, reply.clone());
+        q.done(&second, reply.clone());
         assert_eq!(rx.try_recv().unwrap(), reply);
         assert_eq!(q.receipts.len(), 1);
         assert_eq!(q.result("panel").unwrap()["result"], json!({"ok":true}));
-        assert_eq!(synchronous("/api/native/apply", &json!({})), Err(UNSUPPORTED));
-        assert_eq!(synchronous(path, &json!({"module":"network"})), Err(UNSUPPORTED));
+        assert_eq!(
+            synchronous("/api/native/apply", &json!({})),
+            Err(UNSUPPORTED)
+        );
+        assert_eq!(
+            synchronous(path, &json!({"module":"network"})),
+            Err(UNSUPPORTED)
+        );
     }
     #[test]
     fn fifo_duplicate_receipts_and_cancellation() {
         let mut q = Queue::default();
         let body = b"private".to_vec();
         let path = "/api/native/apply";
-        assert_eq!(q.push(path, body.clone(), Delivery::Receipt("token"), || Ok(1)), Ok(1));
         assert_eq!(
-            q.push(path, body.clone(), Delivery::Receipt("token"), || panic!("duplicate")),
+            q.push(path, body.clone(), Delivery::Receipt("token"), || Ok(1)),
             Ok(1)
         );
-        assert!(q.push(path, body.clone(), Delivery::Receipt("second"), || Ok(2)).is_err());
-        assert!(q.push(path, vec![2], Delivery::Receipt("token"), || Ok(2)).is_err());
-        q.push(path, vec![2], Delivery::Receipt("second"), || Ok(2)).unwrap();
-        q.push(path, vec![3], Delivery::Receipt("third"), || Ok(3)).unwrap();
+        assert_eq!(
+            q.push(path, body.clone(), Delivery::Receipt("token"), || panic!(
+                "duplicate"
+            )),
+            Ok(1)
+        );
+        assert!(q
+            .push(path, body.clone(), Delivery::Receipt("second"), || Ok(2))
+            .is_err());
+        assert!(q
+            .push(path, vec![2], Delivery::Receipt("token"), || Ok(2))
+            .is_err());
+        q.push(path, vec![2], Delivery::Receipt("second"), || Ok(2))
+            .unwrap();
+        q.push(path, vec![3], Delivery::Receipt("third"), || Ok(3))
+            .unwrap();
         assert_eq!(q.result("third").unwrap()["position"], 3);
         let first = q.begin().unwrap();
         assert_eq!(first.key, 1);
@@ -457,7 +568,7 @@ mod tests {
         q.cancel(2).unwrap();
         assert_eq!(q.result("token").unwrap()["state"], "running");
         assert_eq!(q.result("second").unwrap()["result"]["ok"], false);
-        q.done(first, json!({"ok":true,"message":"ok"}));
+        q.done(&first, json!({"ok":true,"message":"ok"}));
         assert!(!q.result("token").unwrap().to_string().contains("private"));
         assert!(q.result("other").is_err());
         assert_eq!(q.begin().unwrap().key, 3);
@@ -465,10 +576,16 @@ mod tests {
     #[test]
     fn rejected_draft_receipt_preserves_editor_error() {
         let mut q = Queue::default();
-        q.push("/api/native/edit", vec![1], Delivery::Receipt("editor"), || Ok(1082)).unwrap();
+        q.push(
+            "/api/native/edit",
+            vec![1],
+            Delivery::Receipt("editor"),
+            || Ok(1082),
+        )
+        .unwrap();
         let task = q.begin().unwrap();
         let rejection = json!({"ok":false,"message":"Проверьте правило","draft_rejected":true});
-        q.done(task, rejection.clone());
+        q.done(&task, rejection.clone());
         assert_eq!(q.result("editor").unwrap()["result"], rejection);
         assert!(q.result("another").is_err());
     }
@@ -476,15 +593,22 @@ mod tests {
     fn reject_overflow_before_ledger_and_expire_old_results() {
         let mut q = Queue::default();
         for n in 0..MAX_PENDING {
-            q.push("/edit", vec![n as u8], Delivery::Receipt(&n.to_string()), || Ok(n as u64))
-                .unwrap();
+            q.push(
+                "/edit",
+                vec![n as u8],
+                Delivery::Receipt(&n.to_string()),
+                || Ok(n as u64),
+            )
+            .unwrap();
         }
         assert_eq!(
-            q.push("/edit", vec![255], Delivery::Receipt("x"), || panic!("overflow")),
+            q.push("/edit", vec![255], Delivery::Receipt("x"), || panic!(
+                "overflow"
+            )),
             Err(FULL)
         );
         let active = q.begin().unwrap();
-        q.done(active, json!({"ok":true}));
+        q.done(&active, json!({"ok":true}));
         q.receipts[0].finished = Instant::now() - TTL;
         assert!(q.result("0").is_err());
     }

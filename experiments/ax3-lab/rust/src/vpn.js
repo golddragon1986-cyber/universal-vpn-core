@@ -104,7 +104,8 @@ function profileInfo(snapshot,name){
 // All three views use the same editors and cached public data. Each view
 // owns its filters and bulk selection, including when both wizard folds are open.
 function createPanel(section='',onBusy=null){
-let data={},initialized=false,latest='',task=null,running='',visible=[],stopping=false,checking=false;
+let data={},initialized=false,latest='',task=null,visible=[],stopping=false,checking=false;
+const running=new Set(),probeLimit=10;
 const root=section?el('div','vpn-panel stack'):$('vpn-extra');
 const profileOpen=new Set(),marks=new Set(),expanded=new Set();
 const clientLabels={'mihomo':'Mihomo','sing-box':'sing-box','xray':'Xray'};
@@ -182,7 +183,7 @@ function updateTools(){
 }
 function showResult(c,name){
   const d=latency.get(name);
-  c.textContent=running===name?'Проверяем…':d===false?'Нет ответа':typeof d==='string'?'Ошибка':d?d+' мс':'Проверить';
+  c.textContent=running.has(name)?'Проверяем…':d===false?'Нет ответа':typeof d==='string'?'Ошибка':d?d+' мс':'Проверить';
   c.className='v-test'+(d===false||typeof d==='string'?' negative':d?' positive':'');
   if(!c.disabled||d!==undefined)c.title=typeof d==='string'?d:c.dataset.hint||'Проверить соединение'
 }
@@ -200,30 +201,36 @@ async function checks(entries,select=false){
   const revision=data.revision;
   if(select)marks.clear();
   checking=true;stopping=false;total=targets.length;done=passed=failures=0;draw();
-  try{
-    for(const node of targets){
-      if(stopping||revision!==data.revision)break;
-      running=probeKey(node);
-      const paint=()=>items.querySelectorAll('.v-test').forEach(b=>{if(b.dataset.name===probeKey(node))showResult(b,probeKey(node))});
+  let next=0;
+  async function worker(){
+    while(!stopping&&revision===data.revision&&next<targets.length){
+      const node=targets[next++],key=probeKey(node);
+      running.add(key);
+      const paint=()=>items.querySelectorAll('.v-test').forEach(b=>{if(b.dataset.name===key)showResult(b,key)});
       paint();
       try{
         const out=await window.moduleRun('vpn','probe',{name:node.name,member:node.member});
         if(revision!==data.revision)break;
         if(!Number.isFinite(out.delay_ms)||out.delay_ms<=0)throw new Error('Сервер не ответил');
-        latency.set(running,out.delay_ms);passed++;
+        latency.set(key,out.delay_ms);passed++;
         if(!node.member)window.recordDelay?.(node.name,out.delay_ms);
         if(select)marks.add(node.name)
       }catch(e){
         const offline=e.message==='Сервер не ответил'||e.message==='Истекло время проверки сервера';
         if(revision!==data.revision)break;
-        latency.set(running,offline?false:e.message||'Ошибка проверки');
+        latency.set(key,offline?false:e.message||'Ошибка проверки');
         if(!offline)failures++;else if(!node.member)window.recordDelay?.(node.name,-1);
         if(total===1)toast(e.message,true)
+      }finally{
+        running.delete(key);
+        if(revision===data.revision){done++;paint();updateTools()}
       }
-      running='';done++;paint();updateTools()
     }
+  }
+  try{
+    await Promise.all(Array.from({length:Math.min(probeLimit,total)},worker));
     if(total>1)toast((done<total?'Остановлено · ':'')+progress())
-  }finally{checking=false;running='';draw()}
+  }finally{checking=false;running.clear();draw()}
 }
 let lastReport=null;
 const confirmChange=message=>confirm(window.uiText?.(message)??message);
@@ -429,7 +436,7 @@ function subscription(sub,members){
   const loading=!!task||checking;
   const eligible=visibleChecks(members);
   const probe=act('Проверка серверов',()=>checks(members),'',loading||!eligible.length);
-  probe.title='Будет проверено '+eligible.length+' из '+members.length+' показанных соединений без смены сценария';
+  probe.title='Будет проверено '+eligible.length+' из '+members.length+' показанных соединений без смены сценария. До '+probeLimit+' одновременно, таймаут 5 с';
   const refresh=act('Обновить',()=>save('refresh',{subscription:sub.id}),'',loading||!sub.configured);
   refresh.title=sub.configured?'Обновить список серверов и сценарии':'Укажите адрес подписки в редакторе';
   const buttons=row('flex wrap v-subtools',refresh,

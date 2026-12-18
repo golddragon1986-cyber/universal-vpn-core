@@ -925,12 +925,22 @@ fn catalogue<'a>(data: &'a Value, view: &Value) -> Checked<std::borrow::Cow<'a, 
     }
 }
 
+pub(crate) fn probe_target(
+    data: &Value,
+    args: &Value,
+    view: &Value,
+) -> Checked<(String, Option<String>)> {
+    let db = catalogue(data, view)?;
+    if args["name"] == "DIRECT" && args["member"].is_null() {
+        return Ok((crate::native::probe_path(view, "DIRECT")?, None));
+    }
+    probe::target(&db, args, view)
+}
+
 pub fn run(data: &Value, action: &str, args: &Value, view: &Value) -> Checked<Value> {
     let db = catalogue(data, view)?;
     let name = s(&args["name"]);
     match action {
-        "probe" if name == "DIRECT" && args["member"].is_null() => crate::native::probe(name),
-        "probe" => probe::run(&db, args, view),
         "compatibility" => sidecar::compatibility(&db, args),
         "connection" | "profile" => {
             let n = list(&db["nodes"])

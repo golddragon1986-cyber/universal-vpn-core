@@ -7,7 +7,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
 use std::process::Command;
-use std::sync::{Mutex, OnceLock, RwLock};
+use std::sync::{Condvar, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 #[cfg(all(test, target_arch = "aarch64"))]
@@ -40,7 +40,32 @@ pub(crate) fn diagnostic_labels() -> crate::diagnostics::Labels {
     crate::diagnostics::Labels::from_view(&view)
 }
 static START: OnceLock<Instant> = OnceLock::new();
-static PROBE: Mutex<()> = Mutex::new(());
+pub(crate) const PROBE_LIMIT: usize = 10;
+
+// The toolbar and background callers can also reach the core without
+// passing through the interactive queue. Share one limit across them.
+#[derive(Default)]
+struct ProbePool {
+    active: Mutex<usize>,
+    available: Condvar,
+}
+struct ProbePermit<'a>(&'a ProbePool);
+impl ProbePool {
+    fn acquire(&self) -> ProbePermit<'_> {
+        let count = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        let mut count = self.available.wait_while(count, |n| *n >= PROBE_LIMIT)
+            .unwrap_or_else(|e| e.into_inner());
+        *count += 1;
+        ProbePermit(self)
+    }
+}
+impl Drop for ProbePermit<'_> {
+    fn drop(&mut self) {
+        *self.0.active.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        self.0.available.notify_one();
+    }
+}
+static PROBES: std::sync::LazyLock<ProbePool> = std::sync::LazyLock::new(ProbePool::default);
 
 pub fn enabled() -> bool {
     std::env::var("UVPNC_NATIVE").as_deref() == Ok("1")
@@ -1161,6 +1186,9 @@ fn detach_channel(db: &mut Value, planned: &mut Value, view: &Value, action: &st
 }
 
 fn operation(edit: bool, req: Value, log: &mut Option<crate::system::Ticket>) -> Checked<Value> {
+    if !edit && req["module"] == "vpn" && req["action"] == "probe" {
+        return vpn_probe(&req["args"], Some(&req));
+    }
     let base = read(ACTIVE)?;
     let id = current_revision(&base, &req)?;
     let module = req["module"].as_str().ok_or("Нет раздела")?;
@@ -1202,10 +1230,8 @@ fn operation(edit: bool, req: Value, log: &mut Option<crate::system::Ticket>) ->
             return immediate::settings(&old, key, &args["settings"]);
         }
     }
-    // Delay probes must use the endpoints in the running core. Avoid cloning
-    // the staged configuration or rereading ACTIVE for each row in a batch.
     if !edit && module == "vpn" && action != "delete_preview" {
-        let data = if action == "probe" || !base["staged"].is_object() {
+        let data = if !base["staged"].is_object() {
             &base["modules"]["vpn"]
         } else {
             &base["staged"]["vpn"]
@@ -1431,7 +1457,7 @@ fn edit_policy(data: Value) -> Checked<Value> {
     Ok(json!({"ok":true,"message":"Настройки сохранены. Запущена проверка пула"}))
 }
 
-fn probe_path(v: &Value, name: &str) -> Checked<String> {
+pub(crate) fn probe_path(v: &Value, name: &str) -> Checked<String> {
     if name == "DIRECT" {
         return Ok("/proxies/DIRECT/delay".into());
     }
@@ -1471,11 +1497,31 @@ fn probe_path(v: &Value, name: &str) -> Checked<String> {
 
 pub(crate) fn probe(name: &str) -> Checked<Value> {
     let path = probe_path(&VIEW.read().unwrap_or_else(|e| e.into_inner()), name)?;
+    let _permit = PROBES.acquire();
     probe_delay(&path)
 }
 
-pub(crate) fn probe_delay(path: &str) -> Checked<Value> {
-    let _guard = PROBE.try_lock().map_err(|_| "Уже идёт проверка")?;
+fn vpn_probe(args: &Value, request: Option<&Value>) -> Checked<Value> {
+    let _permit = PROBES.acquire();
+    // Resolve against the active catalogue one at a time, then drop the
+    // entire configuration before waiting on a potentially slow network.
+    static RESOLVE: Mutex<()> = Mutex::new(());
+    let (path, member) = {
+        let _lock = RESOLVE.lock().unwrap_or_else(|e| e.into_inner());
+        let base = read(ACTIVE)?;
+        if let Some(req) = request {
+            current_revision(&base, req)?;
+        }
+        crate::vpn::probe_target(&base["modules"]["vpn"], args, &presented(&base))?
+    };
+    let mut reply = probe_delay(&path)?;
+    if let Some(tag) = member {
+        reply["member"] = tag.into();
+    }
+    Ok(reply)
+}
+
+fn probe_delay(path: &str) -> Checked<Value> {
     let answer = query(&format!(
         "{path}?url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204&timeout=5000&expected=204"
     ))?;
@@ -1602,9 +1648,7 @@ pub fn dispatch(path: &str, post: bool, body: &[u8]) -> (&'static str, Value) {
             // profile, including when its channel has not been enabled.
             let name = args["name"].as_str().unwrap_or("");
             if name.starts_with("profile-") || args["member"].is_string() {
-                read(ACTIVE).and_then(|base| {
-                    crate::vpn::run(&base["modules"]["vpn"], "probe", &args, &presented(&base))
-                })
+                vpn_probe(&args, None)
             } else {
                 probe(name)
             }
@@ -1723,6 +1767,26 @@ pub fn serve() -> Checked<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn probe_limit_releases_a_slot_as_soon_as_one_finishes() {
+        let pool = ProbePool::default();
+        let mut held: Vec<_> = (0..10).map(|_| pool.acquire()).collect();
+        let (ready, waiting) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                ready.send(false).unwrap();
+                let _permit = pool.acquire();
+                ready.send(true).unwrap();
+            });
+            assert!(!waiting.recv().unwrap());
+            let blocked = waiting.recv_timeout(Duration::from_millis(40)).is_err();
+            drop(held.pop());
+            assert!(blocked);
+            assert!(waiting.recv_timeout(Duration::from_secs(2)).unwrap());
+        });
+        drop(held);
+        assert_eq!(*pool.active.lock().unwrap(), 0);
+    }
     #[test]
     fn failed_delay_is_not_a_core_outage() {
         use ureq::Error::StatusCode;
