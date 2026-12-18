@@ -214,6 +214,9 @@ fn validate_url(input: &str) -> Checked<&str> {
 }
 fn meta(sub: &mut Value, body: &str, mut headers: BTreeMap<String, String>) -> String {
     let text = parse::expand(body);
+    if headers.get("profile-title").is_some_and(|v| v.trim().is_empty()) {
+        headers.remove("profile-title");
+    }
     if let Some(o) = sub.as_object_mut() {
         for k in ["happ", "provider_geo", "title", "interval_hours"] {
             o.remove(k);
@@ -355,7 +358,22 @@ fn download(db: &mut Value, sid: &str, stats: bool) -> Checked<()> {
         }
         return Ok(());
     }
+    import_subscription(db, sid, raw, headers)
+}
+
+fn import_subscription(
+    db: &mut Value,
+    sid: &str,
+    raw: &str,
+    headers: BTreeMap<String, String>,
+) -> Checked<()> {
     let clean = meta(&mut db["subscriptions"][sid], raw, headers);
+    // Only a new, unnamed subscription enters here with a blank name.
+    // Persist the resolved name so a later refresh cannot change it.
+    if s(&db["subscriptions"][sid]["name"]).trim().is_empty() {
+        let name = automatic_name(&db["subscriptions"], sid)?;
+        db["subscriptions"][sid]["name"] = name.into();
+    }
     let mut feed = parse::parse(&clean, "VPN")?;
     feed.happ = db["subscriptions"][sid]["happ"].take();
     ingest(db, sid, feed, false)
@@ -615,22 +633,48 @@ fn ingest_with_client(
     Ok(())
 }
 
+fn automatic_name(subs: &Value, id: &str) -> Checked<String> {
+    // Never use a subscription URL, file path or credential as a display name.
+    let base = label(s(&subs[id]["title"])).unwrap_or("Подписка");
+    let names: BTreeSet<_> = subs
+        .as_object()
+        .ok_or(DB_ERROR)?
+        .iter()
+        .filter(|(key, _)| key.as_str() != id)
+        .map(|(_, row)| s(&row["name"]).trim().to_lowercase())
+        .collect();
+    let mut name = base.to_owned();
+    let mut number = 1;
+    while names.contains(&name.to_lowercase()) {
+        number += 1;
+        let suffix = format!(" ({number})");
+        name = base.chars().take(160 - suffix.len()).collect();
+        name.push_str(&suffix);
+    }
+    Ok(name)
+}
+
 fn edit_sub(db: &mut Value, args: &Value) -> Checked<()> {
-    let name = label(s(&args["name"]))?;
+    let key = s(&args["subscription"]);
+    let create = key.is_empty();
+    let name = match &args["name"] {
+        Value::Null if create => "",
+        Value::String(value) if create && value.trim().is_empty() => "",
+        value => label(s(value))?,
+    };
     let profile = s(&args["profile"]);
     if !matches!(profile, "standard" | "happ" | "happ-hwid") {
         return Err("Выберите профиль запроса");
     }
-    let key = s(&args["subscription"]);
-    let create = key.is_empty();
     let id = if create { fresh()? } else { key.to_string() };
     let subs = db["subscriptions"].as_object_mut().ok_or(DB_ERROR)?;
     if !create && !subs.contains_key(&id) {
         return Err(SUB_MISSING);
     }
-    if subs
-        .iter()
-        .any(|(k, v)| k != &id && s(&v["name"]).to_lowercase() == name.to_lowercase())
+    if !name.is_empty()
+        && subs
+            .iter()
+            .any(|(k, v)| k != &id && s(&v["name"]).to_lowercase() == name.to_lowercase())
     {
         return Err("Подписка с таким именем уже есть");
     }
@@ -1442,6 +1486,58 @@ mod tests {
         assert!(d["subscriptions"]["s"]["provider_geo"].is_null());
         assert_eq!(d["subscriptions"]["s"]["url"], other["url"]);
     }
+    #[test]
+    fn subscription_name_uses_provider_title_only_on_initial_import() {
+        let mut d = db();
+        let connection = "trojan://PASS@relay.example.test:443#First";
+        d["subscriptions"]["new"] = json!({"name":"","url":"https://example.test/SECRET"});
+        let title = format!("base64:{}", STANDARD.encode("Север 🌐"));
+        let headers = BTreeMap::from([("profile-title".into(), title)]);
+        let body = format!("#profile-title: Body title\n{connection}");
+        import_subscription(&mut d, "new", &body, headers).unwrap();
+        assert_eq!(d["subscriptions"]["new"]["name"], "Север 🌐");
+        import_subscription(&mut d, "new", &body, BTreeMap::new()).unwrap();
+        assert_eq!(d["subscriptions"]["new"]["title"], "Body title");
+        assert_eq!(d["subscriptions"]["new"]["name"], "Север 🌐");
+
+        d["subscriptions"]["new"]["name"] = "My choice".into();
+        import_subscription(&mut d, "new", &body, BTreeMap::new()).unwrap();
+        assert_eq!(d["subscriptions"]["new"]["name"], "My choice");
+        let mut view = json!({"scenarios":[]});
+        render(&d, &mut view).unwrap();
+        assert!(!view.to_string().contains("SECRET"));
+        assert!(list(&view["subs"]).iter().any(|r| r["name"] == "My choice"));
+    }
+
+    #[test]
+    fn subscription_names_are_unique_and_never_derived_from_private_urls() {
+        let mut d = db();
+        let sub = json!({"name":"", "url":"https://example.test/SECRET?token=TOKEN"});
+        let connection = "trojan://PASS@relay.example.test:443#First";
+        d["subscriptions"]["new"] = sub.clone();
+        let body = STANDARD.encode(format!("#profile-title: DEMO\n{connection}"));
+        let headers = BTreeMap::from([("profile-title".into(), String::new())]);
+        import_subscription(&mut d, "new", &body, headers).unwrap();
+        assert_eq!(d["subscriptions"]["new"]["name"], "DEMO (2)");
+        for (i, title) in ["", "base64:!!!", "https://example.test/SECRET"].iter().enumerate() {
+            let key = format!("s{i}");
+            d["subscriptions"][&key] = sub.clone();
+            let headers = BTreeMap::from([("profile-title".into(), title.to_string())]);
+            import_subscription(&mut d, &key, connection, headers).unwrap();
+            let expected = ["Подписка", "Подписка (2)", "Подписка (3)"];
+            assert_eq!(d["subscriptions"][&key]["name"], expected[i]);
+        }
+        let long = "Я".repeat(160);
+        d["subscriptions"]["s"]["name"] = long.clone().into();
+        d["subscriptions"]["new"]["title"] = long.into();
+        let name = automatic_name(&d["subscriptions"], "new").unwrap();
+        assert_eq!(name.chars().count(), 160);
+        assert!(name.ends_with(" (2)"));
+        assert!(edit_sub(&mut d, &json!({"subscription":"s","name":" ","profile":"standard"})).is_err());
+        assert_eq!(edit_sub(&mut d, &json!({"subscription":"s","name":"my choice","profile":"standard","usage_interval":0})), Ok(()));
+        assert!(edit_sub(&mut d, &json!({"subscription":"new","name":"MY CHOICE","profile":"standard"})).is_err());
+    }
+
     #[test]
     fn subscription_editor_keeps_saved_urls_private() {
         let mut d = db();

@@ -784,8 +784,9 @@ async function subscriptionEditor(sub){
   const name=input(sub?.name||''),url=input(savedURL,'url','https://…'),profile=selector(modes,sub?.profile||'standard','Профиль запроса');
   url.autocomplete='off';url.spellcheck=false;url.autocapitalize='none';
   form.d.addEventListener('close',()=>{url.value=''},{once:true});
-  name.required=true;url.required=true;url.pattern='https://.+';url.maxLength=4096;name.maxLength=160;
-  const options=row('v-grid',field('Название',name),field('Профиль запроса',profile),field('HTTPS-адрес подписки',url,true));
+  name.required=!!sub;url.required=true;url.pattern='https://.+';url.maxLength=4096;name.maxLength=160;
+  if(!sub)name.placeholder='Из ответа сервера';
+  const options=row('v-grid',field(sub?'Название':'Название (необязательно)',name),field('Профиль запроса',profile),field('HTTPS-адрес подписки',url,true));
   const interval=input(source.usage_interval??(sub?0:5),'number'),client=chooseClient(source.client||'mihomo');
   interval.min=0;interval.max=10080;interval.step=1;interval.required=true;
   options.append(field('Клиент для новых соединений',client),field('Обновлять трафик и срок, мин',interval),

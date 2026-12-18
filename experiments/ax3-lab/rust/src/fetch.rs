@@ -130,7 +130,15 @@ fn download(
         let meta: BTreeMap<String, String> = r
             .headers()
             .iter()
-            .filter_map(|(k, v)| Some((k.as_str().to_lowercase(), v.to_str().ok()?.to_string())))
+            .filter_map(|(k, v)| {
+                // Some providers send their title as raw UTF-8 rather than Base64.
+                let value = if k.as_str().eq_ignore_ascii_case("profile-title") {
+                    std::str::from_utf8(v.as_bytes()).ok()?.trim()
+                } else {
+                    v.to_str().ok()?
+                };
+                Some((k.as_str().to_lowercase(), value.to_string()))
+            })
             .collect();
         // Some subscription providers keep counters in a comment in the body.
         if usage_only

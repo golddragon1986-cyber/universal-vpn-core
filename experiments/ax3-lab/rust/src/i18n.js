@@ -297,6 +297,8 @@ window.panelI18n.add({
   "Профиль": "Profile",
   "Да": "Yes",
   "Профиль запроса": "Request profile",
+  "Название (необязательно)": "Name (optional)",
+  "Из ответа сервера": "From server response",
   "Название": "Name",
   "Источники GeoDAT": "GeoDAT sources",
   "Данные провайдера": "Provider information",
