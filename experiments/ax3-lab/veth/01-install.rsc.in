@@ -1,5 +1,5 @@
 {
-# Universal VPN Core 0.8b. Clean installation only. No in-place upgrade.
+# Universal VPN Core 0.81b. Clean installation only. No in-place upgrade.
 :local lan "LAN"
 :local clients "uvpn-main-lan"
 :local tag "uvpn-main: base"
@@ -16,11 +16,11 @@
 :local tarBytes #@TAR_BYTES@
 # UPX archives must be staged on the dedicated RAM disk. Keep the
 # installation marker, config, scripts and rootfs on persistent storage.
-:local ramSlot "uvpn08ram"
+:local ramSlot "uvpn081ram"
 :local staged ($ramSlot . "/" . $packed)
 :local upx ([:len [/file find where name=$staged]] = 1)
 :if ($upx) do={
-    :if ([:len [/disk find where slot=$ramSlot and type="tmpfs" and mount-point=$ramSlot]] != 1) do={ :error "Expected a mounted uvpn08ram tmpfs" }
+    :if ([:len [/disk find where slot=$ramSlot and type="tmpfs" and mount-point=$ramSlot]] != 1) do={ :error "Expected a mounted uvpn081ram tmpfs" }
     # The bootstrap leaves 1 MiB for the scripts on persistent storage.
     :set minimum 49283072
     :local stageRam 67108864
@@ -28,7 +28,7 @@
         :set minimum 83886080
         :set stageRam 134217728
     }
-    :if ([/file get [find where name=$staged] size] != ($tarBytes->$packed)) do={ :error "Invalid 0.8b UPX TAR size" }
+    :if ([/file get [find where name=$staged] size] != ($tarBytes->$packed)) do={ :error "Invalid 0.81b UPX TAR size" }
     :if ([/system resource get free-memory] < $stageRam) do={
         :error ("Need " . ($stageRam / 1048576) . " MiB of free RAM after staging UPX")
     }
@@ -55,7 +55,7 @@
             :error ("Clean install only. Existing data or marker in " . $folder . ". Back up and remove the previous version using its own uninstaller.")
         }
     }
-    :if ([:len [/file find where name=($folder . "/" . $packed)]] > 0) do={ :error "Upload the UPX TAR to uvpn08ram, not to the installation folder" }
+    :if ([:len [/file find where name=($folder . "/" . $packed)]] > 0) do={ :error "Upload the UPX TAR to uvpn081ram, not to the installation folder" }
     :local item ($folder . "/" . $plain)
     :local hasPlain ([:len [/file find where name=$item]] = 1)
     :if ($upx && $hasPlain) do={ :error "Found both a plain and a staged UPX TAR" }
@@ -69,12 +69,12 @@
         } else={
             :set image $item
             :set digest ($digests->$plain)
-            :if ([/file get [find where name=$item] size] != ($tarBytes->$plain)) do={ :error "Invalid 0.8b plain TAR size" }
+            :if ([/file get [find where name=$item] size] != ($tarBytes->$plain)) do={ :error "Invalid 0.81b plain TAR size" }
         }
     }
 }
-:if ([:len $image] = 0) do={ :error ("Place " . $plain . " with the scripts, or " . $packed . " on uvpn08ram and 01-install.rsc in the target folder") }
-:if ([:len $digest] != 64) do={ :error "Use the 0.8b installation script" }
+:if ([:len $image] = 0) do={ :error ("Place " . $plain . " with the scripts, or " . $packed . " on uvpn081ram and 01-install.rsc in the target folder") }
+:if ([:len $digest] != 64) do={ :error "Use the 0.81b installation script" }
 :if (!$writable) do={ :error ("Need " . $minimum . " free bytes after upload on internal storage or a writable ext4 disk") }
 :local root ($base . "/rootfs")
 :local data ($base . "/data")
@@ -159,8 +159,8 @@ $checkVethSlot
 :if ([:len [/ip service find where disabled=no and port=8443]] > 0) do={ :error "REST port 8443 is already in use" }
 # Identify only this release's data. Do not write to an older volume.
 /file add name=$marker type=file
-/file set [find where name=$marker] contents="uvpnc-0.8b"
-:if ([/file get [find where name=$marker] contents] != "uvpnc-0.8b") do={ :error "Cannot write 0.8b installation marker" }
+/file set [find where name=$marker] contents="uvpnc-0.81b"
+:if ([/file get [find where name=$marker] contents] != "uvpnc-0.81b") do={ :error "Cannot write 0.81b installation marker" }
 :local vWorkerStage false
 :onerror installError in={
     :foreach network,present in=$clientNetworks do={
@@ -286,7 +286,7 @@ $checkVethSlot
 }
 # Verify the extracted OCI configuration before allowing any start.
 :if ([/container get $instance image-id] != $digest) do={
-    :error "Wrong image. Do not start. Remove this installation and use the exact 0.8b ARMv7 or ARM64 TAR from this release."
+    :error "Wrong image. Do not start. Remove this installation and use the exact 0.81b ARMv7 or ARM64 TAR from this release."
 }
 :if ($upx && $base = $internal && [/system resource get free-hdd-space] < 16777216) do={
     :error "Less than 16 MiB free on internal storage. Container remains stopped. Use external storage."

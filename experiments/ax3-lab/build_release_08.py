@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a clean Universal VPN Core 0.8b kit from pinned 0.77b rootfs and fresh binaries."""
+"""Build the Universal VPN Core 0.81b kit and the panel upgrade for stock 0.8b."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import io
@@ -19,7 +19,8 @@ from stage_update import check_binary
 from veth import render
 
 
-VERSION = "0.8b"
+VERSION = "0.81b"
+PREPARE = "prepare-components-081.rsc"
 BASE_VERSION = "0.77b"
 BASE_SUMS = "53e17d96b479f3e46c60fc3e2e15656f2cb9bafc544baf1abcda215de6f86b69"
 SOURCE = "mihomo-v1.19.35-uvpnc-source.tar.gz"
@@ -138,6 +139,7 @@ def image(source, target, old, plain, packed, arch, suffix, revision):
     del new_raw
     data = target.read_bytes()
     result = dict(version=tag, platform=PLATFORMS[arch], base_sha256=old["sha256"],
+                  layer_sha256=manifest["layers"][0]["digest"].removeprefix("sha256:"),
                   image_id=image_id, panel_sha256=sha(plain[arch, "panel"]), core_sha256=sha(plain[arch, "core"]),
                   sizes=sizes, bytes=len(data), sha256=sha(data))
     if suffix:
@@ -149,6 +151,29 @@ def image(source, target, old, plain, packed, arch, suffix, revision):
     check(measured == sizes, "Changed image sizes")
     print(target.name, image_id, flush=True)
     return result
+
+
+def prepare_panel(info, base):
+    """Only accept the official 0.8b binaries, including on an upgraded 0.77b image."""
+    kit = Path(__file__).resolve().parents[2] / "version/0.8b/universal-vpn"
+    hashes = sums(verified(kit / "SHA256SUMS", "b67d071a1c99929797e33c715146d7e620525eb3ebf6a4455351224c0ae9123e"))
+    old = json.loads(verified(kit / "BUILD-INFO.json", hashes["BUILD-INFO.json"]))
+    lines = []
+    for name, (_, suffix) in IMAGES.items():
+        src, dst = old["images"][name], info["images"][name]
+        prefix = "packed_" if suffix else ""
+        core, panel = prefix + "core_sha256", prefix + "panel_sha256"
+        check(src[core] == dst[core] and src[panel] != dst[panel], "Expected panel-only upgrade")
+        space = (dst["sizes"]["panel"] + 1023) // 1024 + 2048
+        args = f'{name} {dst["bytes"]} {dst["sha256"]} {dst["layer_sha256"]} {src[core]} {src[panel]} {dst[panel]} {space}'
+        for item in (src, base["images"][name]):
+            lines.append(':if ($current="' + item["image_id"] + '") do={ :set params "' + args + '" }')
+    script = render.swap(render.read("prepare-panel.rsc.in"), "#@MATCH_IMAGES@", "\n".join(lines))
+    shell = render.read("prepare-panel.sh")
+    check("'" not in shell and f"/v{VERSION}/" in shell, "Unsafe or mismatched shell command")
+    program = "\n".join(':set program ($program . ' + json.dumps(line + "\n").replace("$", "\\$") + ')'
+                        for line in shell.splitlines())
+    return render.encode(PREPARE, render.swap(script, "#@PREPARE_PROGRAM@", program))
 
 
 def build(base, panels, output, revision, changelog, upx, github=False):
@@ -164,7 +189,10 @@ def build(base, panels, output, revision, changelog, upx, github=False):
     plain = inputs(panels)
     assets[SOURCE] = source_archive(panels, assets["LICENSE.mihomo"], plain)
     packed = compressed(plain, upx)
+    original = {"images": info["images"].copy()}
     info.update(version=VERSION, created=CREATED, source_commit=revision, mihomo_source_sha256=sha(assets[SOURCE]),
+                component_abi="UVPNC-AX3-SUPERVISOR-1", component_updates=True,
+                clean_install_required=False, panel_upgrade_from="0.8b",
                 base_version=BASE_VERSION, core_patches=["patches/" + name for name in PATCHES])
     output.parent.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
@@ -178,11 +206,13 @@ def build(base, panels, output, revision, changelog, upx, github=False):
             info["images"][name] = image(base / name, folder / name, item, plain, packed, arch, suffix, revision)
         (folder / "BUILD-INFO.json").write_bytes((json.dumps(info, indent=2) + "\n").encode())
         (folder / "CHANGELOG.md").write_bytes(changes.encode())
+        if github:
+            (folder / PREPARE).write_bytes(prepare_panel(info, original))
         render.main(folder, github=github)
         check(VERSION in (folder / "README.md").read_text(encoding="utf-8").splitlines()[0], "Wrong README version")
         expected = {*IMAGES, *ASSETS, *SCRIPTS, "README.md", "CHANGELOG.md", "BUILD-INFO.json"}
         if github:
-            expected.add("install-latest.rsc")
+            expected.update(("install-latest.rsc", PREPARE))
         check({p.name for p in folder.iterdir()} == expected | {"SHA256SUMS"}, "Unexpected output files")
         checksums = "".join(f"{sha((folder / name).read_bytes())}  {name}\n" for name in sorted(expected))
         check((folder / "SHA256SUMS").read_bytes() == checksums.encode(), "Invalid release checksums")
