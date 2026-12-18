@@ -81,6 +81,12 @@ async function main(){
         }
       }
       assert.equal(await table.count(),60);
+      if(width===360){
+        const viewport=await ui('usage-table').boundingBox();
+        const second=await table.nth(1).boundingBox();
+        assert(second.y+second.height<=viewport.y+viewport.height+1,
+          'Two short traffic records should fit on a phone without scrolling');
+      }
       const before=await card.boundingBox();
       await ui('usage-kind').selectOption('clients');
       assert.equal(await table.count(),120);

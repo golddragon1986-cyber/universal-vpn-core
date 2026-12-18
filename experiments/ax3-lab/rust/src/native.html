@@ -107,7 +107,9 @@ a.editor-link,button.editor-link{display:inline;padding:0;margin:0;border:0;back
 #usage-table{overflow:auto;min-width:0}
 #usage-table .table{overflow:visible}
 #usage-table th{position:sticky;top:0}
-#usage-table :is(th,td){padding:8px 10px}
+@media(min-width:521px){
+  #usage-table :is(th,td){padding:8px 10px}
+}
 progress{height:6px;width:100%;overflow:hidden;border:0;border-radius:8px;background:#2c394f;accent-color:var(--blue)}
 progress::-webkit-progress-bar{background:#2c394f}
 progress::-webkit-progress-value{background:var(--blue);border-radius:6px}
@@ -222,6 +224,8 @@ dialog .flex{justify-content:flex-end}
   table:not(.wide) td:before{content:attr(data-label);font-size:12px;color:var(--muted);text-align:left;flex-shrink:0}
   table:not(.wide) td:first-child{font-size:14px;font-weight:630;text-align:left}
   table:not(.wide) td:first-child:before{display:none}
+  #usage-table tr{padding:8px 0}
+  #usage-table td{padding:2px 0}
 }
 #policy{margin-top:5px}
 @media(min-width:736px){
