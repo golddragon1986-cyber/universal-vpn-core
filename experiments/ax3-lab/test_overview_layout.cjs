@@ -9,7 +9,7 @@ const initial={active:id,revision:1,version:'0.8b',settings:{},channel:'DIRECT',
   scenarios:[{id,name:'Всё кроме России через VPN',subscription:'Провайдер'}],
   subs:[],nodes:[],network:{},traffic:{},pool:{servers:['a','b','c'],selected:['a','b']}};
 const system={model:'hAP ax³',architecture:'arm64',firmware:'7.25.1',core:'v1.19.35',
-  image:'0.8b',container_size:104857600,storage_total:2**35,storage_free:2**34};
+  image:'0.77b-upx',container_size:104857600,storage_total:2**35,storage_free:2**34};
 const subscriptions=Array.from({length:5},(_,i)=>({id:String(i),name:'Тариф '+(i+1),
   enabled:i,count:10,used_bytes:2**30,total_bytes:i===2?0:2**34,expire:i===3?0:2100000000}));
 const rows=n=>Object.fromEntries(Array.from({length:n},(_,i)=>['VPN '+(i+1),{download:2**24+i,upload:2**19}]));
@@ -56,6 +56,27 @@ async function main(){
     await p.goto('https://panel.test/?tab=overview');
     await ui('system').waitFor();
     await p.waitForFunction(()=>window.stream?.onmessage!==undefined);
+    const project='https://github.com/golddragon1986-cyber/universal-vpn-core';
+    const wiki=ui('wiki-link');
+    const panelLink=p.locator('#system>div').filter({hasText:'Панель'}).locator('a');
+    const imageLink=p.locator('#system>div').filter({hasText:'Образ'}).locator('a');
+    for(const [a,path] of [[panelLink,'/releases/tag/v0.8b'],[imageLink,'/releases/tag/v0.77b'],[wiki,'/wiki']]){
+      assert.equal(await a.getAttribute('href'),project+path);
+      assert.equal(await a.getAttribute('target'),'_blank');
+      assert.equal(await a.getAttribute('rel'),'noopener noreferrer');
+    }
+    assert.equal(await imageLink.innerText(),'0.77b-upx');
+    assert.equal(await wiki.innerText(),'Вики');
+    await ui('language-toggle').click();
+    await p.getByRole('link',{name:'Wiki',exact:true}).waitFor();
+    for(const width of [1388,621,420,360,320]){
+      await p.setViewportSize({width,height:900});
+      const [queue,help,lang]=await Promise.all([ui('queue-count'),wiki,ui('language-toggle')].map(a=>a.boundingBox()));
+      assert(queue.x+queue.width<=help.x&&help.x+help.width<=lang.x&&lang.x+lang.width<=width);
+      assert.equal(help.y,lang.y);
+    }
+    await ui('language-toggle').click();
+    await p.getByRole('link',{name:'Вики',exact:true}).waitFor();
     await send({traffic});
     for(const width of [1366,1024,640,360]){
       await p.setViewportSize({width,height:900});

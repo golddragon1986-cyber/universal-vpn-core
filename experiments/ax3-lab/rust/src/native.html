@@ -49,7 +49,7 @@ small,.small{font-size:12px}
 header{height:var(--bar);position:sticky;top:0;z-index:5;display:flex;align-items:center;justify-content:space-between;padding:0 20px;gap:14px;background:var(--surface);border-bottom:1px solid var(--line)}
 .brand{font-size:16px;font-weight:740;letter-spacing:-.3px}
 .brand svg{height:35px;width:35px;stroke:none}
-header button{padding:6px 8px}
+header :is(button,.button){padding:6px 8px}
 .shell{display:grid;grid-template-columns:202px minmax(0,1fr)}
 nav{position:sticky;top:var(--bar);min-height:calc(100dvh - var(--bar));display:flex;flex-direction:column;align-self:start;padding:10px 9px;gap:2px;background:var(--surface);border-right:1px solid var(--line)}
 nav a{border-radius:8px;padding:clamp(5px,calc(2.5dvh - 13px),9px) 10px;font-weight:580;color:#d4deed;line-height:20px;white-space:nowrap}
@@ -348,9 +348,9 @@ textarea:focus-visible{outline:2px solid var(--blue);outline-offset:3px}
 .job-details p{margin-block:5px;line-height:1.4}
 #recent-jobs p{white-space:pre-wrap;font-size:13px}
 #queue-more{margin:4px 12px 10px;flex:none}
-@media(max-width:620px){.brand-title{display:none}header .brand{margin-right:auto}.toolbar>button{padding-inline:7px;gap:5px}.toolbar-pop{right:7px;width:calc(100% - 14px)}}
-@media(max-width:420px){header .toolbar{gap:4px}.toolbar>button{font-size:13px;padding:7px 6px;gap:4px}#language-toggle svg{display:none}#language-toggle{min-width:34px}}
-@media(max-width:360px){header{padding-inline:5px;gap:4px}.toolbar>button{padding-inline:4px;font-size:12px}#menu-toggle{padding-inline:6px}header .brand svg{width:20px}}
+@media(max-width:620px){.brand-title{display:none}header .brand{margin-right:auto}.toolbar>:is(button,.button){padding-inline:7px;gap:5px}.toolbar-pop{right:7px;width:calc(100% - 14px)}}
+@media(max-width:420px){header .toolbar{gap:4px}.toolbar>:is(button,.button){font-size:13px;padding:7px 6px;gap:4px}#language-toggle svg,#wiki-link svg{display:none}#language-toggle{min-width:34px}}
+@media(max-width:360px){header{padding-inline:5px;gap:4px}.toolbar>:is(button,.button){padding-inline:4px;font-size:12px}#menu-toggle{padding-inline:6px}header .brand svg{width:20px}}
 /* A label can wrap independently of the controls in the same row. */
 .form-field{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;min-width:0;align-content:end}
 .form-field>span{font-size:13px;color:var(--muted)}
@@ -671,6 +671,7 @@ main{padding-top:10px}
       <ol class="toolbar-list" id="recent-jobs"></ol>
       <button type="button" hidden id="queue-more">Показать ещё</button>
     </section>
+    <a class="button" id="wiki-link" href="https://github.com/golddragon1986-cyber/universal-vpn-core/wiki" target="_blank" rel="noopener noreferrer" title="Вики проекта на GitHub"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6C9 4 5 4 2 5v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1Zm0 0v14"/></svg><span>Вики</span></a>
     <button type="button" id="language-toggle" title="English" translate="no"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg><span>EN</span></button>
   </div>
 </header>
@@ -1304,6 +1305,10 @@ function overviewSystem(){
     if(!value||!url)return value;
     const a=el('a','link',value);a.href=url;a.title=title;a.target='_blank';a.rel='noopener noreferrer';return a
   };
+  const release=(value,title)=>{
+    const tag=String(value||'').trim().match(/^v?(\d+\.\d+(?:\.\d+)?[a-z]?)(?:-upx)?$/i)?.[1];
+    return link(value,tag&&'https://github.com/golddragon1986-cyber/universal-vpn-core/releases/tag/v'+tag,title)
+  };
   const webfig=new URL('/webfig/',location.origin);webfig.port='';
   const firmware=String(sys.firmware||'').split(/\s/)[0],version=String(sys.core||'').match(/^v?(\d+\.\d+\.\d+)/)?.[1];
   info('system',[
@@ -1311,8 +1316,8 @@ function overviewSystem(){
     ['Архитектура',sys.architecture],
     ['RouterOS',link(sys.firmware,firmware&&'https://mikrotik.com/download/changelogs?channelFilter=&versionFilter='+encodeURIComponent(firmware),'Изменения RouterOS')],
     ['Mihomo',link(sys.core,version&&'https://github.com/MetaCubeX/mihomo/releases/tag/v'+version,'Версия Mihomo')],
-    ['Панель',link(state.version||sys.panel,'?tab=components','Версия панели и компоненты')],
-    sys.image&&['Образ',sys.image],['Время работы',uptime(state.uptime)],
+    ['Панель',release(state.version||sys.panel,'Релиз панели на GitHub')],
+    sys.image&&['Образ',release(sys.image,'Релиз образа на GitHub')],['Время работы',uptime(state.uptime)],
     ['Размер контейнера',size(sys.container_size)],
     ['Свободно на диске',size(sys.storage_free)+(sys.storage_total?' из '+size(sys.storage_total):'')] ]);
 }
