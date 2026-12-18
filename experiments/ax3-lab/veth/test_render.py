@@ -68,13 +68,13 @@ class Installer(unittest.TestCase):
         self.assertIn('get scheduler]) do={',self.worker)
         self.assertNotIn('device-mode update',self.setup)
         self.assertIn('system scheduler remove',self.files['04-uninstall.rsc'])
-        self.assertIn(':global uvpnRemove077',self.files['04-uninstall.rsc'])
-        self.assertIn('"DELETE-0.77b"',self.files['04-uninstall.rsc'])
+        self.assertIn(':global uvpnRemove08',self.files['04-uninstall.rsc'])
+        self.assertIn('"DELETE-0.8b"',self.files['04-uninstall.rsc'])
 
     def test_release_pins_git_assets_before_writes(self):
         loader=self.loader
-        self.assertIn(':local tag "v0.77b"',loader)
-        self.assertIn(':global uvpn077Package',loader)
+        self.assertIn(':local tag "v0.8b"',loader)
+        self.assertIn(':global uvpn08Package',loader)
         self.assertIn('https://api.github.com/repos/golddragon1986-cyber/universal-vpn-core/releases',loader)
         self.assertIn('"/tags/" . $tag',loader)
         self.assertNotIn('raw.githubusercontent.com',loader)
@@ -102,7 +102,7 @@ class Installer(unittest.TestCase):
 
     def test_tmpfs_for_both_upx_images(self):
         for script in (self.loader,self.setup):
-            self.assertIn(':local ramSlot "uvpn077ram"',script)
+            self.assertIn(':local ramSlot "uvpn08ram"',script)
             self.assertIn(':set model "arm64"',script)
             self.assertIn(':local model "armv7"',script)
             self.assertIn(' . $model . "-upx.tar"',script)
@@ -127,9 +127,9 @@ class Installer(unittest.TestCase):
         for asset in (*self.info['images'],'SHA256SUMS','BUILD-INFO.json'):
             self.assertIn(f'https://github.com/{repo}/releases/download/v{VERSION}/{asset}',guide)
         for variant in ('plain','upx'):
-            self.assertIn(f':global uvpn077Package "{variant}"',guide)
-        self.assertIn(f':global uvpnRemove077 "DELETE-{VERSION}"',guide)
-        for name in (*self.files,'uvpn077ram','uvpnVethAddress','uvpnVethGateway','uvpnVethNoPrompt'):
+            self.assertIn(f':global uvpn08Package "{variant}"',guide)
+        self.assertIn(f':global uvpnRemove08 "DELETE-{VERSION}"',guide)
+        for name in (*self.files,'uvpn08ram','uvpnVethAddress','uvpnVethGateway','uvpnVethNoPrompt'):
             self.assertIn(name,guide)
 
     def test_fetch_disabled_preserves_recovery_and_never_switches(self):

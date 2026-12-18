@@ -5,11 +5,11 @@ const path=require('node:path');
 const {chromium}=require('playwright');
 const source=path.join(__dirname,'rust','src');
 const id='0000000000000001';
-const initial={active:id,revision:1,version:'0.77b',settings:{},channel:'DIRECT',preferred:'DIRECT',
+const initial={active:id,revision:1,version:'0.8b',settings:{},channel:'DIRECT',preferred:'DIRECT',
   scenarios:[{id,name:'Всё кроме России через VPN',subscription:'Провайдер'}],
   subs:[],nodes:[],network:{},traffic:{},pool:{servers:['a','b','c'],selected:['a','b']}};
 const system={model:'hAP ax³',architecture:'arm64',firmware:'7.25.1',core:'v1.19.35',
-  image:'0.77b-personal1',container_size:104857600,storage_total:2**35,storage_free:2**34};
+  image:'0.8b',container_size:104857600,storage_total:2**35,storage_free:2**34};
 const subscriptions=Array.from({length:5},(_,i)=>({id:String(i),name:'Тариф '+(i+1),
   enabled:i,count:10,used_bytes:2**30,total_bytes:i===2?0:2**34,expire:i===3?0:2100000000}));
 const rows=n=>Object.fromEntries(Array.from({length:n},(_,i)=>['VPN '+(i+1),{download:2**24+i,upload:2**19}]));

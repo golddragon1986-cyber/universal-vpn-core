@@ -23,7 +23,7 @@ mod draft;
 mod immediate;
 pub(crate) use immediate::immediate_request;
 
-pub(crate) const PANEL_VERSION: &str = "0.77b-personal1";
+pub(crate) const PANEL_VERSION: &str = "0.8b";
 const ROOT: &str = "/etc/mihomo/native";
 const API: &str = "http://127.0.0.1:9090";
 pub(crate) const ACTIVE: &str = "/etc/mihomo/native/active.json";

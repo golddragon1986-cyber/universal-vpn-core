@@ -1,6 +1,6 @@
-# Персональные сценарии · 0.77b-personal1
+# Персональные сценарии · 0.8b
 
-Экспериментальная сборка для RouterOS ARM64. В ней одна панель и один процесс Mihomo. Исходная версия 0.77b не умеет разделять DNS клиентов. Для персональных назначений нужна парная сборка панели и ядра с признаком `uvpnc-client-dns` в ответе локального `GET /version`.
+Выпуск для RouterOS на ARMv7 и ARM64. В ней одна панель и один процесс Mihomo. Исходная версия 0.77b не умеет разделять DNS клиентов. Для персональных назначений нужна парная сборка панели и ядра с признаком `uvpnc-client-dns` в ответе локального `GET /version`.
 
 ## Назначение
 
@@ -45,13 +45,9 @@
 
 ## Сборка и проверки
 
-Для сборки используйте исходники Mihomo из комплекта 0.77b. В корне распакованного архива примените по порядку `git apply /путь/к/patches/mihomo-client-dns.patch`, `git apply /путь/к/patches/mihomo-protocol-totals.patch` и `git apply /путь/к/patches/mihomo-diagnostics.patch`. Нужен Go 1.27.5. В файле `build-uvpnc.sh` дополните метку `accounting-dns-v1` суффиксом `+uvpnc-client-dns-v1+protocol-totals-v1+uvpnc-diagnostics-v1`. Соберите бинарник с параметрами arm64 из этого скрипта. Установите `CGO_ENABLED=0` и проверьте ядро на хосте.
+В [исходниках Mihomo для 0.8b](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.8b/mihomo-v1.19.35-uvpnc-source.tar.gz) уже применены патчи DNS клиентов, счётчиков и диагностики. Не накладывайте их повторно. Для сборки четырёх вариантов образа используйте [инструкцию 0.8b](BUILD-0.8b.md).
 
-```bash
-go test -mod=readonly -buildvcs=false -tags with_gvisor ./config ./dns ./component/resolver ./hub/executor ./hub/route ./adapter/outbound ./tunnel ./component/sniffer ./rules ./common/net ./tunnel/statistic -run '(?i)uvpnc|RealityClientVersion|BitTorrent|HalfClose' -count=1
-```
-
-Соберите Rust-панель по [инструкции для ARM64](BUILD-0.77b.md) из этой ветки, без UPX. В корне репозитория выполните проверки и создайте образ в новом каталоге. В `BASE` должны лежать исходные `SHA256SUMS`, `BUILD-INFO.json` и обычный TAR ARM64 релиза 0.77b.
+Проверки панели выполняются из корня проекта. Браузерным тестам нужны Playwright и Chromium.
 
 ```bash
 LAB=experiments/ax3-lab
@@ -63,11 +59,6 @@ node "$LAB/test_dialog_scroll.cjs"
 node "$LAB/test_profile_links.cjs"
 node "$LAB/test_overview_layout.cjs"
 node "$LAB/test_scenario_rule_links.cjs"
-python3 "$LAB/build_personal_preview.py" --base "$BASE" --panel "$PANEL" --core "$MIHOMO" \
-  --revision "$(git rev-parse HEAD)" --output "$OUT"
-(cd "$OUT" && sha256sum -c SHA256SUMS)
 ```
-
-Скрипт собирает локальный образ с собственным идентификатором OCI. Публичный установщик 0.77b рассчитан на контрольные суммы прежнего выпуска. Перед возвратом к штатному образу снимите персональные назначения и проверьте резервную копию.
 
 Гостевые проверки для изолированного ARM64 хранятся в `personal-tests`. Используйте каждый тест в отдельной одноразовой системе с пустым томом, без сетевой карты и доступа к рабочему роутеру. Они изменяют данные тестового тома. Для запуска нужны локальные адреса и маршрут через TUN, указанные в комментарии к каждому тесту.
