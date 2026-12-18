@@ -85,6 +85,9 @@ canvas{display:block;width:100%;height:100%}
 .side .box{display:grid;gap:13px}
 .link{color:#97b7ff;font-size:13px;font-weight:600}
 .link:hover{text-decoration:underline}
+a.editor-link,button.editor-link{display:inline;padding:0;margin:0;border:0;background:none;color:#9ebfff;font:inherit;line-height:inherit;text-align:inherit;min-height:0;max-width:100%;overflow-wrap:anywhere;white-space:normal;cursor:pointer;text-decoration:underline;text-decoration-color:#709aff66;text-underline-offset:3px}
+.editor-link:hover,.editor-link:focus-visible{color:#c6dbff;text-decoration-color:currentColor}
+.editor-link:focus-visible{outline:2px solid currentColor;outline-offset:3px;border-radius:3px}
 .current{display:flex;align-items:center;gap:10px;font-size:17px;line-height:1.35;font-weight:660}
 .current svg{width:37px;height:37px;background:#263b64;color:#9abdff;border-radius:10px;padding:8px}
 .subrow{display:grid;gap:6px;padding:12px 0;border-top:1px solid var(--line)}
@@ -1271,7 +1274,9 @@ function liveMetrics(){
 }
 function overviewProfile(){
   const active=current(),pool=state.pool||{};
-  text('active',active?label(active):state.active);
+  if(stamp('active',[active?.id,active?.name,state.active]))$('active').replaceChildren(
+    window.editorLinks.scenario(active?.id,active?label(active):state.active)
+  );
   info('active-info',[active?.subscription&&['Подписка',active.subscription],['Режим DNS',dnsMode()],list(pool.servers).length&&['В пуле',list(pool.selected).length+' из '+list(pool.servers).length]]);
 }
 function overviewSystem(){
@@ -1440,10 +1445,11 @@ function scenarios(){
   const rows=data.map(s=>{
     const isActive=s.id===state.active;
     const row=el('div','scenario'+(isActive?' selected':'')),title=el('div');
-    title.append(el('h3','',label(s)));
+    const heading=el('h3');heading.append(window.editorLinks.scenario(s.id,label(s)));
+    title.append(heading);
     if(s.subscription||s.profile)title.append(el('small','',s.subscription||s.profile));
     const action=button(busy==='switch'&&switchTo===s.id?'Применяем…':'Выбрать',()=>{
-      switchTo=s.id;text('confirm-name',label(s));$('confirm').showModal()
+      switchTo=s.id;$('confirm-name').replaceChildren(window.editorLinks.scenario(s.id,label(s)));$('confirm').showModal()
     },!!state.pending||!!busy||!s.id||apiErrors.has('конфигурация'));
     row.append(title,isActive?badge('Активен','positive'):action);return row
   });
@@ -1534,12 +1540,16 @@ function updateDraftBar(){
   $('sr-edit').disabled=!allowed||disabled;
   $('draft-open').hidden=!state.draft;$('draft-bar').hidden=!allowed||!state.pending;
   const sections={vpn:'Подписки и соединения VPN',library:'Сценарии',main_channel:'Основной маршрут',geo:'GeoDAT',network:'Сетевые настройки',automation:'Балансировка и планировщик',restore:'Восстановление из копии'};
-  const changes=list(state.changes?.sections).map(k=>sections[k]).filter(Boolean);
-  for(const key of list(state.changes?.scenarios)){
-    const row=list(state.scenarios).find(s=>s.id===key);
-    changes.push(row?'Сценарий «'+label(row)+'»':'Настройки сценария');
+  if(stamp('draft-for',[state.revision,state.changes])){
+    const changes=list(state.changes?.sections).map(k=>sections[k]).filter(Boolean);
+    for(const key of list(state.changes?.scenarios)){
+      const row=list(state.scenarios).find(s=>s.id===key);
+      if(!row){changes.push('Настройки сценария');continue}
+      const part=el('span');part.append('Сценарий «',window.editorLinks.scenario(key,label(row)),'»');
+      changes.push(part)
+    }
+    $('draft-for').replaceChildren(...changes.flatMap(c=>[c,' · ']),'Пока действует прежняя конфигурация')
   }
-  text('draft-for',[...changes,'Пока действует прежняя конфигурация'].join(' · '));
   for(const id of actions)$(id).disabled=disabled;
   text('draft-apply',busy==='apply'?'Применяем…':'Применить');
   text('draft-discard',busy==='discard'?'Отменяем…':'Отменить');
@@ -1663,6 +1673,69 @@ function subscriptionScenario(snapshot,key){
   return !!(scenario?.profile&&!scenario.custom&&!scenario.builtin&&
     list(snapshot.nodes).some(n=>n.profile&&n.subscription_id&&n.name===scenario.profile));
 }
+// Link by stable ID only. A connection may outlive its original rule table.
+window.editorLinks=(()=>{
+  const definitions={
+    scenario:['scenarios','Редактировать сценарий'],
+    rule:['rules','Редактировать правило'],
+    route:['routes','Редактировать маршрут'],
+    scenarioRule:['rules','Редактировать правило']
+  };
+  const lookup=(kind,id)=>{
+    if(!id)return;
+    const rows=kind==='rule'?state.network?.rules:kind==='route'?state.network?.routes:state.scenarios;
+    return list(rows).find(r=>r.id===id)
+  };
+  let opening=false;
+  async function open(kind,id,ref){
+    if(opening||busy)return;
+    const row=lookup(kind,id);
+    if(!row||apiErrors.has('конфигурация'))return toast('Конфигурация изменилась. Откройте редактор заново.',true);
+    if($('scenario-editor').open)return;
+    if($('confirm').open)$('confirm').close();
+    opening=true;
+    try{
+      if(kind==='scenario')await openSettings(row);
+      else if(kind==='scenarioRule')await window.scenarioRules.openRule(id,ref);
+      else{
+        const actions=window.serviceRuleActions(state);
+        if(!actions[kind==='rule'?'openRule':'openRoute'](id))
+          toast('Конфигурация изменилась. Откройте редактор заново.',true)
+      }
+    }catch(err){toast(err.message,true)}finally{opening=false}
+  }
+  function link(kind,id,name,fallback,ref){
+    const display=fallback??el('span','',name);
+    if(!name||!lookup(kind,id))return display;
+    // Rule expressions and traffic details must not appear in URLs.
+    const ephemeral=kind==='scenarioRule';
+    const a=el(ephemeral?'button':'a','editor-link');
+    if(ephemeral)a.type='button';
+    else a.href='?tab='+definitions[kind][0]+'#edit-'+kind+'='+encodeURIComponent(id);
+    a.title=definitions[kind][1];
+    a.dataset.editor=kind;a.dataset.editorId=id;a.setAttribute('aria-haspopup','dialog');
+    a.append(display);
+    a.onclick=e=>{
+      if(!ephemeral&&(e.ctrlKey||e.metaKey||e.shiftKey||e.altKey||e.button!==0))return;
+      e.preventDefault();e.stopPropagation();open(kind,id,ref)
+    };
+    return a
+  }
+  window.addEventListener('hashchange',()=>window.editorLinks.restore());
+  return {
+    scenario:(id,title,node)=>link('scenario',id,title,node),
+    rule:(id,title,node)=>link('rule',id,title,node),
+    route:(id,title,node)=>link('route',id,title,node),
+    scenarioRule:(id,ref,title,node)=>link('scenarioRule',id,title,node,ref),
+    restore(){
+      const initial=location.hash.match(/^#edit-(scenario|rule|route)=(.+)$/);
+      if(!initial||!state.settings)return;
+      const [,kind,value]=initial;
+      history.replaceState(history.state,'',location.pathname+location.search);
+      try{open(kind,decodeURIComponent(value))}catch{ /* Ignore malformed fragments. */ }
+    }
+  }
+})();
 async function openSettings(item){
   const key=item?.id&&item?.name?item.id:(state.planned||state.active);
   const external=key!==(state.planned||state.active);
@@ -1751,6 +1824,7 @@ function render(){
   window.renderSystem?.(state,page);
   window.renderDiagnostics?.(state,page);
   if(page==='logs')window.renderCorelog?.(state);
+  window.editorLinks.restore();
 }
 
 async function moduleRequest(edit,module,action,args={},version){

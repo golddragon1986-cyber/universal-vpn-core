@@ -525,7 +525,7 @@ function makeEditor(data,settings,version){
  };
  $('sr-panel-rules').replaceChildren(appendix(parts,ctx));
  render();
- return {version,read:()=>({...model.read(restored.value,defaultEdited,changed),...geo.read()}),open(index){
+ return {version,parts,read:()=>({...model.read(restored.value,defaultEdited,changed),...geo.read()}),open(index){
    if(index==='add')edit(rows.length);
    else if(rows[index]){render(index);edit(index)}
    else restored.focus()
@@ -533,9 +533,96 @@ function makeEditor(data,settings,version){
 }
 function fill(data,settings,version){
  editor=makeEditor(data,settings,version);
+ version.ruleSettings=settings;
  $('sr-panel').hidden=!editor;$('sr-raw').hidden=!!editor;
  $('fallback').parentElement.hidden=!!editor;
  $('dns-mode').parentElement.classList.toggle('sr-wide',!!editor);
+}
+
+// A Mihomo row number is not an editor index. Protected and client rules
+// precede the main body, disabled rows take no slot, and a legacy service can
+// emit several conditions. The personal table already starts at the body.
+function locateRule(item,ref){
+ const settings=draftEdit.ruleSettings,lines=settings.routing||draftEdit.source;
+ const parts=editor?.parts||{rows:lines.slice(0,-1).map(split),before:[],after:[]};
+ if(ref.id){
+   const hits=parts.rows.flatMap((r,i)=>(r.original||r.metadata)?.id===ref.id?[i]:[]);
+   return hits.length===1?{index:hits[0]}:null;
+ }
+ const mapping=list(settings.rules).map((_,index)=>({index,extra:true}));
+ const append=(r,position)=>{
+   if(r.enabled)for(let n=0;n<(r.terms?.length??1);n++)mapping.push(position);
+ };
+ parts.before.forEach(r=>append(r,null));
+ parts.rows.forEach((r,index)=>append(r,{index}));
+ parts.after.forEach(r=>append(r,null));
+ mapping.push({index:'default'});
+ const raw=list(settings.rules).map(r=>r.type+','+r.payload+','+r.target+(r.type==='IP-CIDR'?flag:'')).concat(lines);
+ if(mapping.length!==raw.length)return null;
+ if(ref.line){
+   const pos=raw.indexOf(ref.line);
+   return pos>=0&&pos===raw.lastIndexOf(ref.line)?mapping[pos]:null;
+ }
+ if(!Number.isSafeInteger(ref.index)||ref.index<1||!ref.kind||typeof ref.payload!=='string'||!ref.target)return null;
+ const net=state.network||{},personal=!!ref.table;
+ if(!personal&&selectedKey()!==item.id)return null;
+ const pos=ref.index-1-(personal?0:(net.route_start||0)+list(net.route_owners).length);
+ if(!mapping[pos])return null;
+ const {match,target}=split(raw[pos]);
+ const kind=strip(match).split(',')[0],payload=strip(match).slice(kind.length+1);
+ const normalize=k=>k.replaceAll('-','').toUpperCase().replace(/^IPCIDR6$/,'IPCIDR');
+ if(normalize(kind)!==normalize(ref.kind))return null;
+ // Compound conditions are formatted differently by Logic.Payload().
+ function display(c){
+   if(!c.children)return c.kind==='NETWORK'?c.value.toLowerCase():c.value;
+   const children=c.children.map(n=>'('+normalize(n.kind)+','+display(n)+')');
+   return '('+(c.kind==='NOT'?'!':'')+children.join(c.kind==='AND'?' && ':' || ')+')';
+ }
+ if(payload!==ref.payload){
+   const tree=isGroup(kind)&&parse(match);
+   if(tree){
+     const canonical=val=>val.replace(/\(([A-Za-z0-9-]+),/g,(_,k)=>'('+normalize(k)+',');
+     if(canonical(ref.payload)!==display(tree))return null;
+   }else if(!['NETWORK','DOMAIN','DOMAIN-SUFFIX','DOMAIN-KEYWORD'].includes(kind)||payload.toLowerCase()!==ref.payload.toLowerCase())return null;
+ }
+ const expected=kind==='MATCH'&&settings.fallback&&settings.fallback!=='inherit'?settings.fallback:target;
+ const group=state.personal?.[item.id];
+ const rebound=personal&&group&&(expected==='SELECTOR'||group.profile&&expected==='CHANNEL-'+group.profile)
+   &&list(group.channels).includes(ref.target);
+ return expected===ref.target||rebound?mapping[pos]:null;
+}
+
+function openAt(index,extra=false){
+ if(extra){
+   $('extra-block').open=true;
+   $('extra-rules').children[index]?.querySelector('input')?.focus();return
+ }
+ if(editor?.version===draftEdit)editor.open(index);
+ else if(index==='default')$('fallback').focus();
+ else if(typeof index==='number'){
+   const raw=draftEdit.ruleSettings.routing||draftEdit.source,area=$('scenario-routing');
+   $('sr-raw').open=true;area.focus();
+   const from=raw.slice(0,index).reduce((n,line)=>n+line.length+1,0);
+   area.setSelectionRange(from,from+raw[index].length);
+ }
+}
+let opening=false;
+async function openRule(key,ref){
+ const item=list(state.scenarios).find(row=>row.id===key),host=$('scenario-editor');
+ if(!item?.name||!ref||opening||busy||host.open)return false;
+ opening=true;
+ try{
+   const version=state.revision;
+   await openSettings(item);
+   if(state.revision!==version||!host.open||draftEdit?.key!==key||stale(draftEdit))return false;
+   const position=locateRule(item,ref);
+   if(!position){
+     editorError('Не удалось однозначно определить правило в текущем сценарии. Проверьте список правил.');
+     return false;
+   }
+   openAt(position.index,position.extra);return true;
+ }catch(e){if(host.open)editorError(e.message);else toast(e.message,true);return false}
+ finally{opening=false}
 }
 
 // The list is built from the editable document, including disabled rows.
@@ -635,22 +722,15 @@ function renderRules(q,offset,limit){
    if(!guard())return;
    await openSettings(item);
    if(!guard()||!$('scenario-editor').open||draftEdit?.key!==key)return;
-   if(extra){$('extra-rules').children[index]?.querySelector('input')?.focus();return}
-   if(index===undefined)return;
-   if(editor?.version===draftEdit)editor.open(index);
-   else if(index==='default')$('fallback').focus();
-   else if(typeof index==='number'){
-     const area=$('scenario-routing');
-     $('sr-raw').open=true;area.focus();
-     const from=raw.slice(0,index).reduce((n,line)=>n+line.length+1,0);
-     area.setSelectionRange(from,from+raw[index].length);
-   }
+   if(index!==undefined)openAt(index,extra);
  };
  $('sr-new').hidden=!supported;$('sr-new').disabled=false;
  $('sr-new').onclick=()=>open('add');
- const note=external?'Просмотр без переключения. Сейчас действует '+label(current())+'.':
-   state.pending?'Показан черновик. Сейчас действует '+label(current())+'.':'Первое совпадение определяет маршрут. Для сетей учитываются метрика и длина префикса.';
- text('sr-scope',note);
+ if(external||state.pending){
+   const prefix=external?'Просмотр без переключения. Сейчас действует':'Показан черновик. Сейчас действует';
+   const title=label(current());
+   $('sr-scope').replaceChildren(el('span','',prefix),' ',window.editorLinks?.scenario(state.active,title)??title,'.');
+ }else text('sr-scope','Первое совпадение определяет маршрут. Для сетей учитываются метрика и длина префикса.');
  if(!stamp('rule-table',[key,version,epoch,state.pending,q,offset,settings,source,services,data.rule_labels,data.rules,lookup]))return;
  const blocks=[];
  const scenarioName=[item.subscription,item.name].filter(Boolean).join(' · ');
@@ -747,6 +827,9 @@ function renderRules(q,offset,limit){
 }
 
 window.addEventListener('DOMContentLoaded',()=>window.panelI18n?.add({
+ 'Просмотр без переключения. Сейчас действует':'Preview only. Active scenario',
+ 'Показан черновик. Сейчас действует':'Showing draft. Active scenario',
+ 'Не удалось однозначно определить правило в текущем сценарии. Проверьте список правил.':'Could not identify the rule in the current scenario. Check the rule list.',
  'Сверху вниз до первого совпадения. Нажмите на условие, чтобы изменить его. Записи — отдельные условия внутри правила.':'Rules run in order until the first match. Select a condition to edit it. Entries count individual conditions.',
  'Вернуть правила провайдера':'Restore provider rules','Записей':'Entries','Порядок':'Order',
  'Маршрут по умолчанию · остальной трафик':'Default route · remaining traffic','Остальной трафик':'Remaining traffic',
@@ -754,5 +837,5 @@ window.addEventListener('DOMContentLoaded',()=>window.panelI18n?.add({
  'Открыть в сценарии':'Open in scenario','Любое из условий':'Any condition','Все условия':'All conditions',
  'Формат условия не поддерживает визуальную правку. Исходная строка сохранится без изменений.':'Visual editing is unavailable for this expression. Its source will be preserved.'
 }));
-window.scenarioRules={fill,read:()=>editor?.read(),renderRules};
+window.scenarioRules={fill,read:()=>editor?.read(),renderRules,openRule};
 })();

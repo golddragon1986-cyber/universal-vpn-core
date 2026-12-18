@@ -170,6 +170,44 @@ const styleText=[
 ].join('\n');
 
 const raw=(text,cls='',tag='span')=>{const n=el(tag,cls,text);n.translate=false;return n};
+let catalog={};
+function scenarioLink(row,cls='',tag='span'){
+  const name=row?.scenario;
+  if(!name)return '';
+  const node=raw(name,cls,tag);
+  return window.editorLinks?.scenario(row.scenario_id,name,node)??node
+}
+// Live flows keep their original decision. Index alone cannot identify
+// a shared rule after a reload; verify the applied condition and destination.
+function reference(step){
+  if(!step?.scenario_id||!step.index||!step.kind)return;
+  const id=step.scenario_id;
+  if(step.kind==='SubRules')return {kind:'scenario',id};
+  if(step.rule_id)return {kind:'rule',id:step.rule_id};
+  if(step.route_id)return {kind:'route',id:step.route_id};
+  if(step.table)return {kind:'scenarioRule',id};
+  if(catalog.active!==id||catalog.pending)return;
+  const net=catalog.network||{},offset=step.index-1-(net.route_start||0);
+  if(offset<0)return;
+  const owners=list(net.route_owners);
+  if(offset>=owners.length)return {kind:'scenarioRule',id};
+  const owner=owners[offset],rule=list(catalog.rules)[step.index-1];
+  const kind=s=>String(s||'').replaceAll('-','').toUpperCase();
+  if(!owner||!rule||kind(rule.type)!==kind(step.kind)||rule.target!==step.target||
+      String(rule.payload??'')!==step.payload)return;
+  const row=owner>0?net.rules?.[owner-1]:net.routes?.[-owner-1];
+  if(row?.id)return {kind:owner>0?'rule':'route',id:row.id,name:row.name}
+}
+function ruleLink(step,name,node){
+  const target=reference(step),links=window.editorLinks;
+  if(!links||!target)return node;
+  return target.kind==='scenarioRule'?links.scenarioRule(target.id,step,name,node):
+    links[target.kind](target.id,name,node)
+}
+function sourceLine(v,ref){
+  if(!ref?.scenario_id)return raw(v,'','li');
+  return wrap('li','',raw(ref.address+' → '),scenarioLink({scenario_id:ref.scenario_id,scenario:ref.name}))
+}
 const wrap=(tag,cls,...children)=>{const n=el(tag,cls);n.append(...children);return n};
 const box=(cls,...children)=>wrap('div',cls,...children);
 const group=(...children)=>box('dg-group',...children);
@@ -217,10 +255,12 @@ function destination(row){
 function condition(step){
   const title=box('dg-rule-line');
   if(step.index)title.append(raw('№ '+step.index,'dim'));
-  title.append(raw(step.kind,'dg-kind'));
-  if(step.scenario)title.append(raw(step.scenario,'dim'));
+  const label=step.rule_name||reference(step)?.name;
+  const kind=raw(step.kind,'dg-kind');
+  title.append(label||step.kind==='SubRules'?kind:ruleLink(step,step.kind,kind));
+  if(step.scenario)title.append(scenarioLink(step,'dim'));
   const detail=box('');detail.append(title);
-  if(step.rule_name)detail.append(raw(step.rule_name,'','b'));
+  if(label)detail.append(ruleLink(step,label,raw(label,'','b')));
   if(step.payload)detail.append(raw(step.payload,'dg-expr','div'));
   else if(String(step.kind).toUpperCase()==='MATCH')detail.append(hint('Все остальные назначения'));
   if(step.table&&!step.scenario)detail.append(raw(step.table,'dim','small'));
@@ -241,7 +281,8 @@ function stepNode(step){
     result.append(why)
   }
   const exit=box('');
-  if(['branch','miss','skipped'].includes(step.state))exit.append(routeNode(step.target_label||step.target));
+  if(step.kind==='SubRules'&&step.scenario)exit.append(scenarioLink(step));
+  else if(['branch','miss','skipped'].includes(step.state))exit.append(routeNode(step.target_label||step.target));
   else{
     exit.append(chain(list(step.chain).length?step.chain:[step.target]));
     if(step.dynamic)exit.append(hint('Окончательный сервер выбирается при подключении.'))
@@ -325,14 +366,14 @@ function traceSummary(data,q,fromFlow){
   if(data.pending)root.append(el('div','warn','Есть неприменённые изменения. Расчёт выполнен по действующей конфигурации.'));
   root.append(head,meta([
     ['Клиент',ingress.client||q.client||el('span','dim','Клиент не задан')],
-    ['Правило клиента',ingress.source],['Сценарий',ingress.scenario],
+    ['Правило клиента',ingress.source],['Сценарий',scenarioLink(ingress)],
     ['Канал сценария',ingress.channel&&routeNode(ingress.channel)],['DNS',ingress.dns]
   ]));
   if(ingress.reason)root.append(hint(ingress.reason));
   if(list(ingress.router_path).length)root.append(el('h3','','Путь в RouterOS'),chain(ingress.router_path));
   if(list(ingress.sources).length){
     const sources=wrap('details','dg-more',wrap('summary','',el('span','','Политики клиентов'),raw(' · '+ingress.sources.length)),
-      wrap('ul','dg-sources',...ingress.sources.map(v=>raw(v,'','li'))));
+      wrap('ul','dg-sources',...ingress.sources.map((v,i)=>sourceLine(v,ingress.source_refs?.[i]))));
     sources.open=ingress.sources.length<=4;
     root.append(sources)
   }
@@ -491,7 +532,7 @@ function mount(root){
     details.append(meta([
       ['Клиент',address(row.source,row.source_port)],['Назначение',destination(row)],['Начало',clock(row.start,true)],
       ['Транспорт',[row.network?.toUpperCase(),row.protocol].filter(Boolean).join(' · ')],
-      ['Вход',row.inbound],['Сценарий',row.scenario],['DNS',row.dns_mode]
+      ['Вход',row.inbound],['Сценарий',scenarioLink(row)],['DNS',row.dns_mode]
     ]));
     const path=list(row.path);
     details.append(el('h3','','Сработавшие правила'));
@@ -499,7 +540,8 @@ function mount(root){
       const events=box('');
       for(const rule of path){
         const node=box('dg-event',condition(rule));
-        if(rule.target)node.append(chain([rule.target_label||rule.target]));
+        if(rule.kind==='SubRules'&&rule.scenario)node.append(scenarioLink(rule));
+        else if(rule.target)node.append(chain([rule.target_label||rule.target]));
         events.append(node)
       }
       details.append(events)
@@ -547,12 +589,15 @@ function mount(root){
     src.append(raw(address(row.source,row.source_port),'dg-source'),raw([row.network?.toUpperCase(),clock(row.start)].filter(Boolean).join(' · '),'','small'));
     target.append(destination(row));
     const hit=list(row.path).at(-1);
-    rule.append(raw([hit?.index?'№ '+hit.index:'',hit?.kind||row.rule].filter(Boolean).join(' '),'dg-kind'));
-    const term=hit?.rule_name||hit?.payload||(!hit?row.payload:'');
-    if(term)rule.append(raw(term,'','small'));
+    const caption=[hit?.index?'№ '+hit.index:'',hit?.kind||row.rule].filter(Boolean).join(' ');
+    const name=hit?.rule_name||reference(hit)?.name;
+    const kind=raw(caption,'dg-kind');
+    rule.append(name?kind:ruleLink(hit,caption,kind));
+    const term=name||hit?.payload||(!hit?row.payload:'');
+    if(term)rule.append(name?ruleLink(hit,name,raw(name,'','small')):raw(term,'','small'));
     const hops=list(row.chain);
     exit.append(routeNode(hops.at(-1)||row.route));
-    if(row.scenario)exit.append(raw(row.scenario,'','small'));
+    if(row.scenario)exit.append(scenarioLink(row,'','small'));
     const down=el('span','dg-bytes receive'),up=el('span','dg-bytes send');
     bytes.append(down,up);
     const open=button('Путь',()=>toggleDetails(id));open.setAttribute('aria-controls',details.id);tools.append(open);
@@ -711,6 +756,7 @@ function mount(root){
 }
 let instance;
 window.renderDiagnostics=(state,page)=>{
+  catalog=state;
   if(!instance&&page==='diagnostics'){
     const root=document.getElementById('diagnostics');
     if(root)instance=mount(root)

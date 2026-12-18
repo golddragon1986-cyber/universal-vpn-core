@@ -142,6 +142,7 @@ const namesOf=options=>new Map(options);
 const channelList=()=>list(view.nodes).filter(n=>!n.stale).map(n=>[n.name,(n.subscription?n.subscription+' · ':'')+(n.label||n.name)]);
 const subs=()=>list(view.subs).map(s=>[s.id||s.name,s.name]);
 const scenarioList=()=>list(view.scenarios).map(s=>[s.id,s.name||s.label||s.id]);
+const scenarioLink=(id,name)=>window.editorLinks?.scenario(id,name)??el('span','',name);
 const routeList=()=>[['DIRECT','Напрямую'],...entries(groups).map(([id,g])=>[id,g.name]),...channelList().map(([n,l])=>['CHANNEL-'+n,l])];
 const strategies=[['round-robin','По очереди'],['consistent-hashing','По назначению'],['sticky-sessions','Липкие сессии'],['url-test','Самый быстрый'],['fallback','Резервирование']];
 function sources(profile=false,pool=meta){
@@ -175,7 +176,7 @@ function dialog(title,save){
         finally{ok.disabled=false}
     },'primary');
     const tabs=actions();
-    const header=bar(el('h2','',title),tabs);
+    const header=bar(element('h2','',title),tabs);
     header.classList.add('au-head');area.classList.add('au-body');
     const foot=element('div','au-foot stack au-tight',err,bar(btn('Отмена',()=>dlg.close()),ok));
     dlg.append(element('div','dialog-card',header,area,foot));document.body.append(dlg);dlg.onclose=()=>dlg.remove();dlg.showModal();
@@ -238,7 +239,7 @@ function taskEditor(key='',source=null,clone=false,owner=null){
     const profile=key==='profile',health=key==='vpn-health';
     if(clone){task.name+=' · копия';task.enabled=false;delete task.owner_scenario;delete task.owner_scope}
     const personal=()=>!!task.owner_scenario&&(task.owner_scope==='personal'||!!view.personal?.[task.owner_scenario]);
-    const {area,tabs,dlg,err}=dialog(profile?'Отбор серверов · '+(owner?.name||pool.group||'Профиль'):key?'Редактировать задачу':'Создать задачу',async edit=>{
+    const {area,tabs,dlg,err}=dialog(profile?element('span','','Отбор серверов · ',owner?profileTitle(owner):pool.group||'Профиль'):key?'Редактировать задачу':'Создать задачу',async edit=>{
         if(jsonMode)task=readJSON();
         if(!profile&&!health&&personal()){
             if(task.steps.some(s=>s.template==='subscription_state'))throw Error('Для группы клиентов нельзя менять состояние подписки.');
@@ -459,10 +460,15 @@ const profileRows=()=>{
         const group=view.profiles_meta?.[s.id]||{};
         const name=[s.subscription,s.name||s.label||s.id,group.group].filter(Boolean).join(' · ');
         const node=byName.get(s.profile);
-        const display=node?[s.subscription,serverName(s.name||s.label||s.id),group.group].filter(Boolean).join(' · '):name;
-        return [{id:s.id,name,display,node,meta:group,...item}]
+        return [{id:s.id,name,scene:s,node,meta:group,...item}]
     }).sort((a,b)=>priority(b)-priority(a))
 };
+function profileTitle(p,compact=false){
+    const {scene,meta,node}=p;
+    const name=scene.name||scene.label||scene.id;
+    return element('span','',scene.subscription&&scene.subscription+' · ',
+        scenarioLink(scene.id,compact&&node?serverName(name):name),meta.group&&' · '+meta.group)
+}
 function cloneProfile(profile){
     const choices=profileRows().filter(p=>p.id!==profile.id);
     if(!choices.length){taskEditor('',profile.task,true);return}
@@ -478,7 +484,7 @@ function cloneProfile(profile){
             el('div',dst.modified?'warn':'hint',dst.modified?'Текущая пользовательская задача этой группы будет заменена в черновике.':'Изменения затронут только выбранную группу.'))
     }
     preview();
-    area.append(hint('Источник · '+profile.name),
+    area.append(element('div','au-sub','Источник · ',profileTitle(profile)),
         field('Куда скопировать',options(choices.map(p=>[p.id,p.name]),target,v=>{target=v;preview()})),note)
 }
 const manualProfile=p=>!!p.balance_strategy&&p.balance_strategy!=='provider';
@@ -490,7 +496,7 @@ function strategyEditor(p){
     const explain=()=>note.textContent=strategy==='provider'?
         'Отбор серверов выполняет задача профиля. Её сохранённые настройки и расписание будут восстановлены.':
         'Mihomo будет проверять всю группу провайдера. Задача отбора приостановится, её настройки сохранятся.';
-    area.append(hint(p.name),field('Стратегия',options(choices,strategy,v=>{strategy=v;explain()})),note);
+    area.append(element('div','au-sub',profileTitle(p)),field('Стратегия',options(choices,strategy,v=>{strategy=v;explain()})),note);
     explain()
 }
 window.editProfileStrategy=(snapshot,id)=>{
@@ -596,7 +602,7 @@ function profileGroup(p,profileCount,showTasks,updates){
         'цель '+rank.expected+' из '+candidateTags.size,p.task.enabled?'каждые '+p.task.interval+' с':'расписание отключено'])];
     const sizeLabel=()=>'В пуле '+(Array.isArray(pool?.selected)?selected.size:'—')+' из '+count;
     const size=enabled&&el('span','positive',sizeLabel());
-    const title=element('h3','au-profile-title',p.node&&window.vpnProfile?.flagIcon(p.node),el('span','',p.display),size);
+    const title=element('h3','au-profile-title',p.node&&window.vpnProfile?.flagIcon(p.node),profileTitle(p,true),size);
     const details=stack(enabled&&poolMonitor(p,pool,mode,showTasks));
     const disclosure=fold('Состав группы · '+count,details,'profile-'+p.id);
     let members,loaded=false;
@@ -665,7 +671,12 @@ function traceView(id,report){
                 const rows=stack();
                 for(const [name,reading] of entries(value))rows.append(bar(el('span','',name),el('span',reading.success?'positive':'negative',reading.success?(reading.time_ms+' мс'):'Нет ответа')));
                 published.append(el('strong','',r.step+' · '+labelOf(r.template)),rows);
-            }else if(value!=null)block.append(bar(fieldLabel(key),hint(showValue(value))))
+            }else if(value!=null){
+                const scene=key==='scenario'&&list(view.scenarios).find(s=>s.id===value);
+                const detail=hint(showValue(value));
+                if(scene)detail.replaceChildren(scenarioLink(scene.id,scene.name||scene.label||scene.id));
+                block.append(bar(fieldLabel(key),detail))
+            }
         }
         block.classList.add('au-result');steps.append(block)
     }
@@ -680,7 +691,8 @@ function taskRow(id,task,owner=null){
         !group&&(task.owner_scope==='personal'||!!task.owner_scenario&&task.owner_scenario!==view.active);
     const status=running?'Выполняется':inactive?(profile?'Профиль неактивен':'Другой сценарий'):task.enabled?'Включено':'Выключено';
     const when=profile?pool.checked_at:report?.checked_at,next=profile?pool.next_at:live.due?.[id];
-    const src=profile?(task.name==='Отбор серверов профиля'?'Отбор серверов':task.name)+' · '+(owner?.name||meta.group||'Текущий профиль'):task.name;
+    const src=profile?element('h3','',(task.name==='Отбор серверов профиля'?'Отбор серверов':task.name)+' · ',
+        owner?profileTitle(owner):meta.group||'Текущий профиль'):el('h3','',task.name);
     const control=actions(
         btn(task.enabled?'Отключить':'Включить',()=>submit('save_task',{key:id,scenario:owner?.id,task:{...task,enabled:!task.enabled}})),
         btn('Редактировать',()=>taskEditor(id,task,false,owner)),
@@ -695,9 +707,10 @@ function taskRow(id,task,owner=null){
     const details=profile?[owner?.issue&&el('div','warn',owner.issue),!inactive&&hint('В пуле · '+(list(pool.selected).join(', ')||'—'))]:traceView(id,report);
     const scene=list(view.scenarios).find(s=>s.id===task.owner_scenario);
     const scope=(group||task.owner_scope==='personal')&&element('div','au-sub au-personal',
-        el('span','',group?'Один запуск на группу':'Нет назначенных клиентов'),' · ',el('span','',group?.name||scene?.name||'Сценарий недоступен'));
+        el('span','',group?'Один запуск на группу':'Нет назначенных клиентов'),' · ',
+        scene?scenarioLink(scene.id,group?.name||scene.name||scene.label||scene.id):el('span','',group?.name||'Сценарий недоступен'));
     if(scope&&scene&&!scene.builtin)scope.lastChild.translate=false;
-    return box(bar(stack(el('h3','',src),hint(times),scope||false),control),...details)
+    return box(bar(stack(src,hint(times),scope||false),control),...details)
 }
 
 function failover(){

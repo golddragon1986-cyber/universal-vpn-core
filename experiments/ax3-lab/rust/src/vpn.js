@@ -680,7 +680,8 @@ async function balanceEditor(sub){
   if(profiles.length){
     const cards=profiles.map(s=>{
       const pool=data.automation?.profiles?.[s.id],task=pool?.task;
-      const title=el('b','',s.name);
+      const title=el('b');
+      title.append(window.editorLinks?.scenario(s.id,s.name)??s.name);
       if(pool?.balance_strategy&&pool.balance_strategy!=='provider'&&window.editProfileStrategy){
         return row('spread wrap',row('',title,el('small','hint','Выбор серверов · Mihomo')),
           act('Стратегия',()=>window.editProfileStrategy(data,pool.strategy_owner||s.id)))
@@ -746,6 +747,7 @@ function scenarioView(scenario){
   const button=act('Параметры и JSON',()=>openSettings(scenario));
   const body=row('v-info');
   const details=disclosure(scenario.name,row('spread wrap',el('small',active?'positive':'hint',active?'Выбран':'Не выбран'),button),body);
+  if(window.editorLinks)details.querySelector('summary').replaceChildren(window.editorLinks.scenario(scenario.id,scenario.name));
   let loaded=false;
   details.ontoggle=async()=>{
     if(!details.open||loaded)return;

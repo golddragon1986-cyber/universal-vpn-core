@@ -12,7 +12,10 @@
     }
     if(key==='scenario') {
       const s=list(view.scenarios).find(r=>r.id===report.scenario);
-      return s?'Сценарий · '+(s.name||s.label||s.id):choices.scenario;
+      if(!s)return choices.scenario;
+      const label=el('span','','Сценарий · '),name=s.name||s.label||s.id;
+      label.append(window.editorLinks?.scenario(s.id,name)??name);
+      return label;
     }
     return choices[key]||key;
   }
@@ -29,7 +32,7 @@
   function paint() {
     if(!visible()||!view)return;
     const host=$('quick-speed'), applied=view.channel||view.preferred;
-    if(!stamp('quick-speed',[data,issue,busy,view.pending,applied,view.active]))return;
+    if(!stamp('quick-speed',[data,issue,busy,view.pending,applied,view.active,view.revision]))return;
     const box=el('div','box stack'), controls=el('div','flex wrap'), running=!!data?.running;
     const title=el('h2','','Скорость соединения');
     const select=el('select'); select.setAttribute('aria-label','Маршруты измерения');
@@ -47,8 +50,11 @@
     if(issue)status.append(el('span','warn',issue));
     else if(running) {
       const step=data.current;
-      const label=stop?'Остановка…':step?routeLabel(data,step.route)+' · '+step.streams+' '+(step.streams===1?'поток':'потока')+' · проход '+step.pass:'Подключение…';
-      status.append(el('span','',label+' · '+data.done+' из '+data.total));
+      const label=el('span');
+      if(!stop&&step)label.append(routeLabel(data,step.route),' · '+step.streams+' '+(step.streams===1?'поток':'потока')+' · проход '+step.pass);
+      else label.textContent=stop?'Остановка…':'Подключение…';
+      label.append(' · '+data.done+' из '+data.total);
+      status.append(label);
     }else if(data?.status==='canceled')status.textContent='Измерение остановлено. Завершённые проходы сохранены.';
     else if(data?.status==='error')status.append(el('span','negative',data.error));
     else if(data?.status==='done')status.textContent='Измерение завершено.';

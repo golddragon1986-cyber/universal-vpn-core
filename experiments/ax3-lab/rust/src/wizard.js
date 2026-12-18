@@ -42,6 +42,10 @@ const channels=v=>{
   return options
 };
 const planned=v=>list(v.scenarios).find(i=>i.id===(v.planned||v.active));
+const plannedLink=v=>{
+  const scene=planned(v),name=caption(scene);
+  return scene&&window.editorLinks?window.editorLinks.scenario(scene.id,name):name
+};
 const selected=v=>channels(v).find(([k])=>k===v.preferred)?.[1]||v.preferred||'—';
 const host=()=>$('wizard');
 const tableBox=id=>{const box=el('div');box.id='wizard-'+id;return box};
@@ -275,7 +279,7 @@ function topology(v){
       ['RouterOS REST',(v.veth?.gateway||'—')+' · HTTPS 8443'],
       ['Контейнер',(v.veth?.ip||'—')+' · DNS 53'],
       ['Ядро',system.core||'Mihomo'],
-      ['Сценарий в черновике',caption(planned(v))],
+      ['Сценарий в черновике',plannedLink(v)],
       ['Выход',selected(v)]
     ];
     table(detail.id,['Участок','Значение'],points);
@@ -487,7 +491,7 @@ function summary(v){
     const finite=fake.length&&known.length===fake.length?fmt(domainsCount)+' · наборов '+known.length:fake.length?'Наборов '+fake.length+' · требуется отчёт':'Нет наборов с явным FakeIP';
     const items=[
       ['Состояние',v.pending?'Общий черновик':'Изменения применены'],
-      ['Сценарий',caption(planned(v))],
+      ['Сценарий',plannedLink(v)],
       ['Основной маршрут',selected(v)],
       ['Подписки / соединения / включено',[list(v.subs).length,list(v.nodes).length,list(v.nodes).filter(n=>n.enabled).length].join(' / ')],
       ['Правила ядра / наборы',rules.length+' / '+providers.length],

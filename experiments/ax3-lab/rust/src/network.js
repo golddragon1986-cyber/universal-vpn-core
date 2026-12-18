@@ -212,7 +212,7 @@ function personalRoutes(s,check){
     route.title=route.selectedOptions[0].textContent;
     return {route,scenario}
   }
-  return {editor,label,controls}
+  return {editor,label,summary,controls}
 }
 window.clientPolicyLabel=(s,key)=>personalKey(key)?personalRoutes(s).label(key):clientChoices(s).find(([k])=>k===key)?.[1]||key;
 const modes=[['parallel','Параллельно'],['serial','Последовательно']];
@@ -610,6 +610,14 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
   const personal=personalRoutes(s,check);
   const label=(v,kind)=>kind==='clients'&&personalKey(v)?personal.label(v):
     (kind==='clients'?clientOptions:targets).find(([k])=>k===v)?.[1]||targetLabel(v);
+  // Only the scenario name identifies an editor. The following channel
+  // belongs to the client assignment and may point to a different profile.
+  function policyCell(value){
+    const match=personalKey(value);
+    if(!match)return label(value,'clients');
+    const [name,channel]=personal.summary(value);
+    return define('span','',window.editorLinks?.scenario(match[1],name)??name,' · ',channel)
+  }
   function clientHint(route){
     const hint=note('');
     const update=()=>{
@@ -765,7 +773,9 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
   }
   function remove(kind,row){
     const dialog=modal('Удалить запись?');
-    dialog.content.append(el('div','',row.name||row.address||row.network),note('Изменение попадёт в общий черновик.'));
+    const title=row.name||row.address||row.network;
+    const record=kind==='rules'?window.editorLinks?.rule(row.id,title):kind==='routes'?window.editorLinks?.route(row.id,title):null;
+    dialog.content.append(define('div','',record??title),note('Изменение попадёт в общий черновик.'));
     dialog.save('Удалить',async()=>{check();await edit(kind,'remove',{key:row.id})});dialog.open()
   }
   // The DNS tab lists every source. Scenario groups can only be modified
@@ -890,11 +900,12 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
         finally{opening=false}
       }
       const linked=!prefix&&item;
-      const scenario=()=>linked?dnsLink(item.name,()=>open()):item?.name||'—';
+      const scenario=()=>item?window.editorLinks?.scenario(item.id,item.name)??dnsLink(item.name,()=>open()):'—';
       host.replaceChildren(...rows.map(g=>{
         const name=linked?dnsLink(g.name,()=>open(g.id)):el('strong','',g.name);
         if(linked)name.title='Открыть DNS-группу в редакторе сценария';
-        return groupCells('dns-scope-group',g,{name,scenario:scenario(),route:choices.get(g.route)||g.route,
+        const namedProfile=item?.profile&&!item.kind&&g.route==='CHANNEL-'+item.profile&&item.name;
+        return groupCells('dns-scope-group',g,{name,scenario:scenario(),route:namedProfile?scenario():choices.get(g.route)||g.route,
           inherit:g.fake_ip==null&&linked?scenario():null,labels:ctx.rule_labels,
           status:el('span',g.enabled?'positive':'dim',g.enabled?'Включено':'Отключено')})
       }));
@@ -986,9 +997,18 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
     }
   }
   if(sceneOnly)return scenarioGroups;
+  function openExisting(kind,id){
+    const row=id&&list(net[kind]).find(r=>r.id===id);
+    if(!row)return false;
+    check();
+    editor(kind,row);
+    return true
+  }
   if(serviceOnly)return {
     create:()=>editor('rules'),
     edit:r=>editor('rules',r),
+    openRule:id=>openExisting('rules',id),
+    openRoute:id=>openExisting('routes',id),
     copy(tree,target,name){
       const ids=new Set(net.providers);
       const missing=c=>c.children?c.children.some(missing):c.kind==='RULE-SET'&&!ids.has(c.value);
@@ -1045,12 +1065,17 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
     routes:['Сеть назначения','Метрика','Маршрут'],clients:['Клиент','Адрес или диапазон','Политика'],
     hosts:['Домен','Адреса'],zones:['Домен','Резолвер'],rules:['Правило','Условие','Маршрут']
   };
-  function cells(kind,row){
+  function cells(kind,row,removed=false){
     const two=(top,bottom)=>bottom?define('div','',el('b','',top),note(bottom)):top;
     switch(kind){
-      case 'routes':return [two(row.network,[row.name,row.export?'RouterOS':'Mihomo'].filter(Boolean).join(' · ')),row.metric,label(row.target)];
-      case 'clients':return [two(row.name||row.address,row.list),row.address,label(row.route,kind)];
-      case 'rules':return [row.name,shortCondition(row.condition),label(row.target)];
+      case 'routes':{
+        const detail=note('');
+        if(row.name)detail.append(removed?row.name:window.editorLinks?.route(row.id,row.name)??row.name,' · ');
+        detail.append(row.export?'RouterOS':'Mihomo');
+        return [define('div','',el('b','',row.network),detail),row.metric,label(row.target)]
+      }
+      case 'clients':return [two(row.name||row.address,row.list),row.address,policyCell(row.route)];
+      case 'rules':return [window.editorLinks?.rule(row.id,row.name)??row.name,shortCondition(row.condition),label(row.target)];
       case 'hosts':return [row.name,row.addresses.join(', ')];
       case 'zones':return [row.name,'RouterOS · '+gateway]
     }
@@ -1283,7 +1308,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
       const lines=visible.map(([row,i,change,old])=>{
         const op=(label,key,disabled=false)=>action(label,()=>{check();return edit(kind,key,{key:row.id})},disabled);
         if(change==='removed'){
-          return ['—',...cells(kind,row),el('strong','warn',titles.removed),op('Вернуть','reset')]
+          return ['—',...cells(kind,row,true),el('strong','warn',titles.removed),op('Вернуть','reset')]
         }
         let status=op(row.enabled?'Включено':'Отключено','toggle');
         status.classList.add(row.enabled?'positive':'dim');
@@ -1349,11 +1374,22 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
       grid(field('Поиск по маршрутам',filter),field('Источник',source)),spread(line(status,button('Сбросить поиск',()=>{filter.value='';source.value='';load()})),nav),warning,host,
       note('Одинаковые сети показаны по первому совпадению. Поиск по IP и CIDR учитывает пересечение сетей. Условия по портам, протоколам и доменам доступны в редакторе сценария.'));
     let at=1,ticket=0,timer;
-    function openSource(row){
+    function sourceLink(row){
       const [kind,key]=row.key.split(':');
-      if(kind==='scenario')return openSettings();
-      const item=list(net[kind]).find(r=>r.id===key);
-      if(item)editor(kind,item)
+      if(kind!=='scenario'){
+        const item=list(net[kind]).find(r=>r.id===key);
+        if(!item)return row.source;
+        const action=kind==='rules'?'rule':'route';
+        return window.editorLinks?.[action](key,row.source)??button(row.source,()=>editor(kind,item))
+      }
+      const id=s.planned||s.active;
+      // The server keys this row by the zero-based position in view.rules.
+      // System prefix and client dispatch entries have no editable rule.
+      const index=Number(key),rule=list(s.rules)[index];
+      if(!rule||index<Number(net.route_start||0)+list(net.route_owners).length)
+        return window.editorLinks?.scenario(id,row.source)??button(row.source,()=>openSettings());
+      const ref={index:index+1,kind:rule.type,payload:rule.payload,target:rule.target,table:''};
+      return window.editorLinks?.scenarioRule(id,ref,row.source)??button(row.source,()=>openSettings())
     }
     function render(data){
       const selected=source.value,options=[['','Все источники'],...list(data.sources)];
@@ -1365,11 +1401,12 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
       page.value=at;page.max=count;pages.textContent='из '+count;
       nav.hidden=count<=1;prev.disabled=at<=1;next.disabled=at>=count;
       const rows=list(data.rows).map(row=>{
-        const item=button(row.source,()=>openSource(row));
+        const item=sourceLink(row);
         const metric=row.metric??'По порядку';
         const exported=el('span',row.router_metric!=null?'positive':'dim',row.router_metric!=null?'Да · '+row.router_metric:'Нет');
         exported.title=row.router_metric!=null?'Метрика RouterOS · '+row.router_metric:'Для этой сети отдельный экспорт не задан';
-        const scenario=button(data.scenario||'Текущий сценарий',()=>openSettings());
+        const title=data.scenario||'Текущий сценарий';
+        const scenario=window.editorLinks?.scenario(s.planned||s.active,title)??button(title,()=>openSettings());
         const destination=el('span','',row.pool||label(row.target));destination.title=row.target;
         return [row.order,el('b','',row.network),scenario,item,destination,metric,exported]
       });
@@ -1403,7 +1440,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
       const data=await run('lookup',{address:ip.value.trim()});
       if(clients){
         const c=data.client;
-        output.replaceChildren(note(c?[c.name||c.address,c.address,label(c.route,'clients')].join(' · '):'Действуют правила сценария'))
+        output.replaceChildren(c?define('div','hint',c.name||c.address,' · ',c.address,' · ',policyCell(c.route)):note('Действуют правила сценария'))
       }else{
         table(id,['Приоритет','Сеть','Метрика','Маршрут'],list(data.routes).map((r,i)=>[i===0?'Первый':i+1,r.network,r.metric,label(r.target)]),'Пользовательские маршруты не найдены')
       }
@@ -1525,9 +1562,13 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
       };
       let dns=false;
       for(const row of choices){
-        const destination=row.route==='BYPASS'?'В обход ядра · uvpn-main-direct':'Через контейнер · '+label(row.route,'clients');
-        boxes.append(checkbox([row.name,row.address,destination].filter(Boolean).join(' · '),
-          enabled=>enabled?picked.add(row.id):picked.delete(row.id)))
+        const separate=!!personalKey(row.route);
+        const destination=row.route==='BYPASS'?'В обход ядра · uvpn-main-direct':
+          separate?'Через контейнер':'Через контейнер · '+label(row.route,'clients');
+        const choice=checkbox([row.name,row.address,destination].filter(Boolean).join(' · '),
+          enabled=>enabled?picked.add(row.id):picked.delete(row.id));
+        // Keep the editor control outside the label so it cannot change the selection.
+        boxes.append(separate?line(choice,' · ',policyCell(row.route)):choice)
       }
       boxes.style.cssText='gap:12px;padding:4px';
       const override=checkbox('Перенаправлять DNS выбранных клиентов в контейнер · '+ip+':53',b=>dns=b);

@@ -226,14 +226,14 @@ fn read_body<T: serde::de::DeserializeOwned>(
 // inbound users, process names, credentials, or the full controller response.
 fn flow(v: &Value, labels: &Labels) -> Value {
     let m = &v["metadata"];
-    let mut scenario = String::new();
+    let mut scenario_id = "";
     let mut truncated = v["uvpncPathTruncated"] == true;
     let path:Vec<_>=list(&v["uvpncPath"]).iter().take(12).map(|p|{
         let id=text(&p["scenarioId"]);
-        if !id.is_empty(){scenario=labels.scenario(id);}
+        if !id.is_empty(){scenario_id=id;}
         let mut step=json!({"table":safe(text(&p["table"])),"index":p["index"].as_u64().unwrap_or_default(),
           "kind":safe(text(&p["kind"])),"payload":safe(text(&p["payload"])),"target":safe(text(&p["target"])),
-          "scenario":labels.scenario(id)});
+          "scenario":labels.scenario(id),"scenario_id":id});
         step["target_label"]=labels.target(&step).into();
         step
     }).collect();
@@ -276,7 +276,8 @@ fn flow(v: &Value, labels: &Labels) -> Value {
         "dns_mode":safe(text(&m["dnsMode"])),"start":safe(text(&v["start"])),
         "download":v["download"].as_u64().unwrap_or_default(),"upload":v["upload"].as_u64().unwrap_or_default(),
         "rule":safe(text(&v["rule"])),"payload":if path.is_empty(){safe(text(&v["rulePayload"]))}else{String::new()},
-        "chain":chain,"path":path,"route":route,"scenario":scenario,"path_truncated":truncated})
+        "chain":chain,"path":path,"route":route,"scenario":labels.scenario(scenario_id),
+        "scenario_id":scenario_id,"path_truncated":truncated})
 }
 
 #[derive(Default)]
@@ -359,7 +360,9 @@ fn chain(target: &str, proxies: &Value, labels: &Labels) -> (Vec<String>, bool) 
     }
     (hops, true)
 }
-fn rule_name<'a>(step: &Value, view: &'a Value) -> &'a str {
+// A row number is meaningful only in the applied table that produced it.
+// Carry stable IDs for shared rules and manual routes across draft reorders.
+fn rule_owner<'a>(step: &Value, view: &'a Value) -> Option<(&'static str, &'a Value)> {
     if text(&step["table"]).is_empty() {
         let n = &view["network"];
         let start = n["route_start"].as_u64().unwrap_or_default();
@@ -368,22 +371,15 @@ fn rule_name<'a>(step: &Value, view: &'a Value) -> &'a str {
             .and_then(|i| i.checked_sub(start + 1))
         {
             if let Some(owner) = n["route_owners"][offset as usize].as_i64() {
-                let name = match owner {
-                    1.. => text(&n["rules"][owner as usize - 1]["name"]),
-                    0 => "",
-                    _ => text(&n["routes"][owner.unsigned_abs() as usize - 1]["name"]),
+                return match owner {
+                    1.. => Some(("rule_id", &n["rules"][owner as usize - 1])),
+                    0 => None,
+                    _ => Some(("route_id", &n["routes"][owner.unsigned_abs() as usize - 1])),
                 };
-                if !name.is_empty() {
-                    return name;
-                }
             }
         }
     }
-    if step["kind"] == "RuleSet" {
-        text(&view["rule_labels"][text(&step["payload"])])
-    } else {
-        ""
-    }
+    None
 }
 fn decorate(result: &mut Value, state: &Value, proxies: &Value, labels: &Labels) -> Checked<()> {
     let view = &state["view"];
@@ -400,14 +396,19 @@ fn decorate(result: &mut Value, state: &Value, proxies: &Value, labels: &Labels)
         } else {
             text(&step["table"])
         };
-        let scenario = tables
-            .get(table)
-            .map(|id| labels.scenario(id))
-            .unwrap_or_default();
-        let name = safe(rule_name(step, view));
-        step["scenario"] = scenario.into();
+        let id = tables.get(table).copied().unwrap_or_default();
+        step["scenario_id"] = id.into();
+        step["scenario"] = labels.scenario(id).into();
+        let mut name = "";
+        if let Some((field, row)) = rule_owner(step, view) {
+            step[field] = row["id"].clone();
+            name = text(&row["name"]);
+        }
+        if name.is_empty() && step["kind"] == "RuleSet" {
+            name = text(&view["rule_labels"][text(&step["payload"])]);
+        }
         step["target_label"] = labels.target(step).into();
-        step["rule_name"] = name.into();
+        step["rule_name"] = safe(name).into();
         if matches!(text(&step["state"]), "match" | "possible") && step["kind"] != "SubRules" {
             let (hops, dynamic) = chain(text(&step["target"]), proxies, labels);
             step["chain"] = hops.into();
@@ -431,13 +432,16 @@ fn policy(q: &Query, state: &Value, labels: &Labels) -> Checked<Value> {
             .filter(|r| r["enabled"] != false)
         {
             let route = text(&row["route"]);
-            let name = match route {
-                "" | "RULES" => labels.scenario(text(&state["id"])),
-                _ => personal::parse(route)
-                    .map(|(id, _)| labels.scenario(id))
-                    .unwrap_or_else(|_| labels.route(route)),
+            let id = match route {
+                "" | "RULES" => text(&state["id"]),
+                _ => personal::parse(route).map(|(id, _)| id).unwrap_or_default(),
             };
-            sources.insert(format!("{} → {}", text(&row["address"]), name));
+            let name = if id.is_empty() {
+                labels.route(route)
+            } else {
+                labels.scenario(id)
+            };
+            sources.insert((text(&row["address"]).to_owned(), name, id));
         }
         if crate::router::configured() {
             if let Ok(active) = crate::router::clients() {
@@ -446,16 +450,22 @@ fn policy(q: &Query, state: &Value, labels: &Labels) -> Checked<Value> {
                         .iter()
                         .filter(|r| r["active"] == true && r["list"] == "uvpn-main-lan")
                     {
-                        sources.insert(format!(
-                            "{} → {}",
-                            text(&row["address"]),
-                            labels.scenario(text(&state["id"]))
-                        ));
+                        let id = text(&state["id"]);
+                        sources.insert((text(&row["address"]).to_owned(), labels.scenario(id), id));
                     }
                 }
             }
         }
-        entry["sources"] = json!(sources);
+        entry["sources"] = sources
+            .iter()
+            .map(|(address, name, _)| format!("{address} → {name}"))
+            .collect::<Vec<_>>()
+            .into();
+        entry["source_refs"] = sources
+            .iter()
+            .map(|(address, name, id)| json!({"address":address,"name":name,"scenario_id":id}))
+            .collect::<Vec<_>>()
+            .into();
         entry["reason"] = "Без IP клиента показаны возможные пути для разных политик.".into();
         return Ok(entry);
     }
@@ -471,6 +481,7 @@ fn policy(q: &Query, state: &Value, labels: &Labels) -> Checked<Value> {
     if let Ok((id, channel)) = personal::parse(route) {
         let group = &view["personal"][id];
         entry["mode"] = "personal".into();
+        entry["scenario_id"] = id.into();
         entry["scenario"] = labels.scenario(id).into();
         entry["channel"] = labels
             .route(channel.unwrap_or_else(|| text(&group["channels"][0])))
@@ -485,6 +496,7 @@ fn policy(q: &Query, state: &Value, labels: &Labels) -> Checked<Value> {
         let general = matches!(route, "" | "RULES");
         entry["mode"] = if general { "general" } else { "forced" }.into();
         if general {
+            entry["scenario_id"] = state["id"].clone();
             entry["scenario"] = labels.scenario(text(&state["id"])).into();
         }
         entry["channel"] = labels
@@ -639,6 +651,8 @@ mod tests {
         let labels = Labels::from_view(&json!({"scenarios":[{"id":"now","name":"Other"}]}));
         let out = flow(&v, &labels);
         assert_eq!(out["scenario"], "old");
+        assert_eq!(out["scenario_id"], "old");
+        assert_eq!(out["path"][1]["scenario_id"], "old");
         assert_eq!(out["path"][1]["target"], "POOL");
         assert_eq!(out["chain"], json!(["SELECTOR", "POOL", "node"]));
         assert_eq!(out["port"], 443);
@@ -664,7 +678,7 @@ mod tests {
         let route = "SCENARIO:1111111111111111:CHANNEL-red";
         let key = personal::branch(route);
         let state = json!({"id":"main","view":{"scenarios":[{"id":"main","name":"General"},{"id":"1111111111111111","name":"Private"}],
-          "network":{"route_start":2,"route_owners":[0,1,-1],"rules":[{"name":"web"}],"routes":[{"name":"LAN"}]}},
+          "network":{"route_start":2,"route_owners":[0,1,-1],"rules":[{"id":"rule1","name":"web"}],"routes":[{"id":"route1","name":"LAN"}]}},
           "modules":{"network":{"clients":[{"route":route}]}}});
         let mut result = json!({"steps":[{"index":3,"kind":"SubRules","table":"","state":"branch","target":key},
             {"index":1,"kind":"Match","table":key,"target":"SELECTOR","state":"match"},
@@ -679,6 +693,10 @@ mod tests {
         .unwrap();
         let s = &result["steps"];
         assert_eq!(s[0]["scenario"], "Private");
+        assert_eq!(s[0]["scenario_id"], "1111111111111111");
+        assert_eq!(s[1]["scenario_id"], "1111111111111111");
+        assert_eq!(s[2]["rule_id"], "rule1");
+        assert_eq!(s[3]["route_id"], "route1");
         assert_eq!(s[1]["scenario"], "Private");
         assert_eq!(s[1]["dynamic"], true);
         assert_eq!(s[1]["chain"], json!(["SELECTOR", "POOL"]));

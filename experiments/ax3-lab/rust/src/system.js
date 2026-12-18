@@ -115,7 +115,9 @@ function geo(v){
    const name=el('a','link',r.key);name.href=r.url;name.target='_blank';name.rel='noopener noreferrer';
    const format=r.category==='*'?'MRS':'GeoDAT';
    const action=act(saved?'Обновить':'Скачать',()=>save('geo','builtin',{key:r.key}));
-   return [name,groups.get(r.scenario),typeLabel(r.kind)+' · '+format,saved?.available?size(saved.bytes):'Не загружен',action]
+   const group=groups.get(r.scenario),preset=list(v.scenarios).find(s=>s.builtin&&s.kind===r.scenario);
+   const scenario=group&&preset&&window.editorLinks?window.editorLinks.scenario(preset.id,group):group;
+   return [name,scenario,typeLabel(r.kind)+' · '+format,saved?.available?size(saved.bytes):'Не загружен',action]
   }))
  }
  const attached=()=>host.contains(grid);
@@ -210,6 +212,25 @@ function geo(v){
   const q=find.value.trim().toLowerCase(),f=scope.value;
   return data.filter(r=>(!f||r.kind===f||r[f]===true)&&[r.key,r.category,r.origin,r.file].join(' ').toLowerCase().includes(q))
  }
+ function binding(key,label){
+   const ref=note(label),match=/^Правило №(\d+)$/.exec(label);
+   // GeoDAT numbers refer to the applied root table. Do not resolve these
+   // against a reordered draft or another provider at the same position.
+   if(!match||v.pending||!window.editorLinks)return ref;
+   const index=Number(match[1]),rule=list(v.rules)[index-1];
+   if(!rule?.type||!rule.target)return ref;
+   const line=[rule.type,rule.payload,rule.target,rule.no_resolve?'no-resolve':''].filter(Boolean).join(',');
+   const words=line.split(',').map(s=>s.replace(/^[() ]+|[() ]+$/g,''));
+   if(!words.some((kind,i)=>kind.toUpperCase()==='RULE-SET'&&words[i+1]===key))return ref;
+   const net=v.network||{},owner=list(net.route_owners)[index-1-net.route_start];
+   if(owner>0){
+     const service=list(net.rules)[owner-1];
+     if(service?.id)ref.replaceChildren(window.editorLinks.rule(service.id,label))
+   }else if(owner==null){
+     ref.replaceChildren(window.editorLinks.scenarioRule(v.active,{index,kind:rule.type,payload:rule.payload,target:rule.target,table:'',line},label))
+   }
+   return ref
+ }
  function draw(){
   const items=filtered(),seen=new Set();
   const bytes=items.reduce((sum,r)=>{if(!r.file||seen.has(r.file))return sum;seen.add(r.file);return sum+(r.bytes||0)},0);
@@ -228,7 +249,7 @@ function geo(v){
     }
     if(r.count!=null)meta.append(note('Записей · '+fmt(r.count)))
    }
-   const refs=bindings.length?details('Связей · '+bindings.length,...bindings.map(x=>note(x))):note(targets.find(t=>t[0]===r.target)?.[1]||'—');
+   const refs=bindings.length?details('Связей · '+bindings.length,...bindings.map(x=>binding(r.key,x))):note(targets.find(t=>t[0]===r.target)?.[1]||'—');
    if(bindings.length){refs.className='geo-bindings';refs.querySelector('summary').textContent='Связи ('+bindings.length+')'}
    return [name,desc,meta,refs,actions(r)]
   }),'Подходящих наборов нет')

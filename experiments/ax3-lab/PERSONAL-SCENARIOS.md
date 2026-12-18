@@ -54,6 +54,8 @@ LAB=experiments/ax3-lab
 cargo test --locked --manifest-path "$LAB/rust/Cargo.toml"
 node "$LAB/test_personal.cjs"
 node "$LAB/test_diagnostics.cjs"
+node "$LAB/test_editor_links.cjs"
+node "$LAB/test_scenario_rule_links.cjs"
 python3 "$LAB/build_personal_preview.py" --base "$BASE" --panel "$PANEL" --core "$MIHOMO" \
   --revision "$(git rev-parse HEAD)" --output "$OUT"
 (cd "$OUT" && sha256sum -c SHA256SUMS)

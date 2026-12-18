@@ -622,6 +622,8 @@ window.panelI18n.add({
   "Состояние ядра": "Core status",
   "Обзор": "Overview",
   "Редактировать сценарий": "Edit scenario",
+  "Редактировать правило": "Edit rule",
+  "Редактировать маршрут": "Edit route",
   "Открыть DNS-группу в редакторе сценария": "Open the DNS group in the scenario editor",
   "DNS-группа изменилась. Выберите группу в сценарии.": "The DNS group changed. Select a group in the scenario.",
   "Открыть черновик": "Open draft",
