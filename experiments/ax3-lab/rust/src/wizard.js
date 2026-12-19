@@ -275,7 +275,11 @@ function topology(v){
   const service=make('div','box stack');
   window.renderVethCard(service,v.veth);
   const resources=make('details','box stack',el('summary','', 'Параметры RouterOS'),intro,checks);
-  const result=stack(panel(spread(heading('Ресурсы и подключение'),line(reload,navButtons())),advice),resources,service,panel(heading('Путь трафика'),detail));
+  const note=make('div','wizard-reboot-note',
+    el('strong','warn','После установки рекомендуем один раз перезагрузить роутер.'),' ',
+    el('span','','Так кеш установки не будет завышать оценку ОЗУ. Дождитесь запуска контейнера и нажмите «Проверить RouterOS».'));
+  note.setAttribute('role','note');
+  const result=stack(panel(spread(heading('Ресурсы и подключение'),line(reload,navButtons())),note,advice),resources,service,panel(heading('Путь трафика'),detail));
   async function check(){
     reload.disabled=true;
     advice.replaceChildren(hint('Проверяем параметры RouterOS…'));

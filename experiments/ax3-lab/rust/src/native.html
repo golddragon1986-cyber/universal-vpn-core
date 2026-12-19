@@ -370,14 +370,15 @@ dialog .form-grid .form-grid{grid-template-columns:repeat(auto-fit,minmax(min(20
 #wizard details.box[open]>summary{margin-bottom:10px}
 .cap,.cap-field,.cap-metric,.cap-rule,.cap-use,.cap-output{display:grid;min-width:0;gap:4px}
 .cap{gap:11px;grid-template-columns:minmax(0,1fr)}
-.cap-head,.cap-controls,.cap-picker,.cap-presets,.cap-legend{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.cap-head,.cap-controls{justify-content:space-between}
+.wizard-reboot-note{font-size:13px;color:var(--ink);border-left:3px solid var(--orange);background:rgba(255,171,121,.07);padding:9px 12px;border-radius:4px 8px 8px 4px}
+.cap-head,.cap-picker,.cap-presets,.cap-legend{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.cap-head{justify-content:space-between}
 .cap-head>b{font-size:15px}
 .cap-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border:1px solid var(--line);border-radius:10px;background:var(--alt)}
 .cap-metric{padding:10px 14px;gap:2px;align-content:start}
 .cap-metric+.cap-metric{border-left:1px solid var(--line)}
 .cap-metric b{font-size:18px}
-.cap-controls{align-items:flex-end;gap:8px 14px}
+.cap-field{grid-template-columns:max-content minmax(0,1fr);align-items:center;gap:12px}
 .cap-field label{font-size:13px;font-weight:600}
 .cap-picker,.cap-presets{gap:5px}
 .cap-picker input{width:80px;text-align:center}
@@ -418,7 +419,8 @@ dialog .form-grid .form-grid{grid-template-columns:repeat(auto-fit,minmax(min(20
   .cap-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
   .cap-metric:last-child{grid-column:1/-1;border-left:0;border-top:1px solid var(--line);grid-template-columns:1fr auto;align-items:center}
   .cap-metric:last-child small:last-child{grid-column:1/-1}
-  .cap-field,.cap-picker{width:100%}
+  .cap-field{grid-template-columns:minmax(0,1fr);gap:4px}
+  .cap-picker{width:100%}
   .cap-picker input{width:68px}
   .cap-presets{flex:1}
   .cap-presets button{min-width:32px;flex:1;padding-inline:5px}

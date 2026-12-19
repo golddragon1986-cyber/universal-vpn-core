@@ -24,18 +24,17 @@ function speed(info){
     arch(info.architecture)==='arm'&&mhz>0&&mhz<1000?20:null;
   return {perCore,total:perCore&&Number.isInteger(cores)&&cores>0?perCore*cores:null};
 }
-function estimate(info,clients,variant){
+function estimate(info,clients){
   const hw=platforms[arch(info.architecture)],setup=info.installation||{},memory=setup.memory||{};
   const installed=typeof setup.image==='string'&&/^\d[\w.+-]*$/i.test(setup.image)?
     (/-upx$/i.test(setup.image)?'upx':'plain'):null;
-  const selected=variant||installed;
   const total=mb(info.total_memory),free=mb(info.free_memory);
   const live=value(memory.total)===null?null:Math.ceil(+memory.total/MiB);
   const hard=mb(memory.limit),soft=mb(memory.high);
   const roots=[mb(setup.root_free),mb(setup.storage_free)].filter(n=>n!==null);
   const disk=roots.length?Math.min(...roots):setup.medium==='internal'?mb(info.free_disk):null;
-  const spec={hw,installed,selected,total,free,disk,live,hard,soft,speed:speed(info)};
-  if(!hw||!installed||!['plain','upx'].includes(selected)||!total||free===null||free>total||
+  const spec={hw,installed,total,free,disk,live,hard,soft,speed:speed(info)};
+  if(!hw||!installed||!total||free===null||free>total||
      !Number.isInteger(clients)||clients<1||clients>9999)return spec;
 
   // If cgroup accounting is not available, avoid charging the running base
@@ -57,19 +56,20 @@ function estimate(info,clients,variant){
     });
     return {base,rows};
   }
-  return {...spec,os,extra,reserve,...plan(selected),plain:plan('plain'),upx:plan('upx')};
+  // Only the storage advice compares alternatives. The table always uses the installed image.
+  const plain=plan('plain'),upx=plan('upx');
+  return {...spec,os,extra,reserve,...(installed==='upx'?upx:plain),plain,upx};
 }
 if(typeof module!=='undefined'&&module.exports){module.exports={estimate,speed};return}
 
-// The wizard keeps these two simulation inputs locally. They never enter a draft.
-let count='10',compare=null,refreshLanguage;
+// The client count stays local and never enters a draft.
+let count='10',refreshLanguage;
 const block=(cls,...kids)=>{const box=el('div',cls);box.append(...kids);return box};
 const b=(text,cls='')=>el('b',cls,text);
 const sub=text=>el('small','',text);
 const tr=(ru,en)=>window.panelI18n?.language==='en'?en:ru;
 const mbText=n=>n==null?'—':n+' '+tr('МиБ','MiB');
 const big=n=>n==null?'—':window.uiText(size(n*MiB));
-const imageName=type=>type==='upx'?'UPX':type==='plain'?tr('Обычный','Standard'):'—';
 const statuses={
   ok:['Есть запас','Fits with reserve','positive'],
   low:['Мало запаса','Low headroom','warn'],
@@ -99,7 +99,7 @@ function storageTip(q){
     'For a fresh installation, check free space before downloading. Prefer the standard image on external ext4.');
 }
 function report(host,info,state){
-  const q=estimate(info,Number(count),compare),sys=info.installation||{};
+  const q=estimate(info,Number(count)),sys=info.installation||{};
   const box=el('div','cap');
   box.setAttribute('translate','no');
   const metric=(label,main,detail)=>block('cap-metric',sub(label),b(main),sub(detail));
@@ -126,20 +126,14 @@ function report(host,info,state){
   input.id='capacity-count';input.value=count;
   const presets=block('cap-presets');
   const control=el('label','',tr('Активных клиентов','Active clients'));control.htmlFor=input.id;
-  const variants=el('select');variants.id='capacity-variant';
-  const label=el('label','',tr('Расчёт для образа','Estimate for'));label.htmlFor=variants.id;
-  for(const type of ['plain','upx']){
-    variants.append(new Option(imageName(type)+(q.installed===type?tr(' · установлен',' · installed'):''),type));
-  }
-  variants.value=q.selected;
   const output=el('div','cap-output');output.setAttribute('aria-live','polite');
-  const controls=block('cap-controls',block('cap-field',control,block('cap-picker',input,presets)),block('cap-field',label,variants));
+  const controls=block('cap-field',control,block('cap-picker',input,presets));
   const details=el('details','cap-details');
   details.append(el('summary','',tr('Как рассчитана нагрузка','How estimates work')));
   box.append(controls,output,details);
   function update(){
     count=input.value;
-    const plan=estimate(info,Number(count),variants.value);
+    const plan=estimate(info,Number(count));
     for(const node of presets.children)node.setAttribute('aria-pressed',String(node.textContent===count));
     input.setAttribute('aria-invalid',String(!plan.rows));
     output.replaceChildren();
@@ -180,7 +174,7 @@ function report(host,info,state){
         'Use 35% and 70% only when the remaining connections bypass the container. Use 100% for full capture.')));
     const tip=storageTip(plan);
     if(tip)output.append(block('cap-advice '+(plan.disk!==null&&plan.disk<16?'warn':'hint'),tip));
-    const extra=tr('Базовый расход образа ','Base image ')+mbText(plan.hw[plan.selected])+
+    const extra=tr('Базовый расход образа ','Base image ')+mbText(plan.hw[plan.installed])+
       tr(' · сверх базы сейчас ',' · current overhead ')+mbText(plan.extra)+'.';
     const thresholds=tr('Для чистой установки нужно свободно на диске от '+plan.hw.disk+' МиБ для обычного образа или от '+plan.hw.smallDisk+
       ' МиБ для UPX. Для загрузки UPX нужно от '+plan.hw.stage+' МиБ свободной ОЗУ.',
@@ -188,8 +182,8 @@ function report(host,info,state){
     details.replaceChildren(details.firstElementChild,sub(extra),
       sub(tr('Для RouterOS берём фактический расход вне контейнера, минимум 100 МиБ. Клиентов добавляем к текущей нагрузке. Учитываем лимиты контейнера и оставляем 10% ОЗУ для пиков.',
         'We use current memory outside the container, at least 100 MiB. Clients add to current load. We account for container limits and reserve 10% of router RAM for spikes.')),
-      sub(tr('Оценка для 50 соединений на устройство. Многопоточные загрузки, новые подписки и GeoDAT могут потребовать больше памяти. Выбор образа меняет только расчёт.',
-        'Estimates assume 50 connections per device. Parallel downloads, new subscriptions and GeoDAT can require more RAM. Image selection only changes the estimate.')),
+      sub(tr('Оценка для 50 соединений на устройство. Многопоточные загрузки, новые подписки и GeoDAT могут потребовать больше памяти.',
+        'Estimates assume 50 connections per device. Parallel downloads, new subscriptions and GeoDAT can require more RAM.')),
       sub(thresholds),
       sub(tr('Скорость рассчитана для нескольких потоков по всем ядрам. На неё влияют протокол, сервер и загрузка роутера.',
         'Throughput assumes several flows across all cores. Protocol, server and router load affect the result.')));
@@ -199,7 +193,6 @@ function report(host,info,state){
     presets.append(pick);
   }
   input.oninput=update;
-  variants.onchange=()=>{compare=variants.value===q.installed?null:variants.value;update()};
   update();
   host.replaceChildren(box);
 }

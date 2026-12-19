@@ -1930,6 +1930,8 @@ window.panelI18n.add({
   "С запуска ядра": "Since startup",
   "Параметры RouterOS": "RouterOS details",
   "Проверяем параметры RouterOS…": "Checking RouterOS…",
+  "После установки рекомендуем один раз перезагрузить роутер.": "We recommend rebooting the router once after installation.",
+  "Так кеш установки не будет завышать оценку ОЗУ. Дождитесь запуска контейнера и нажмите «Проверить RouterOS».": "This clears the installation cache for a more accurate RAM estimate. Wait for the container to start, then click “Check RouterOS”.",
   "Лимиты ОЗУ": "Memory limits",
   "RouterOS не подтвердил маршруты Telegram и обратный путь": "RouterOS did not confirm the Telegram routes and return path",
   "Жёсткий лимит ОЗУ": "Hard memory limit",

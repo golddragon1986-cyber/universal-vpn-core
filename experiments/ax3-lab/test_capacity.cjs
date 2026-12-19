@@ -39,7 +39,8 @@ for(const [model,architecture,cpu_mhz,total] of [
 ])assert.equal(speed({model,cores:'4',architecture,cpu_mhz}).total,total);
 const live=fixture(true,false,1024);live.free_memory=804*M;live.installation.memory.total=47*M;
 assert.equal(estimate(live,5).rows[0].used,245);
-assert.equal(estimate(live,5,'upx').rows[0].used,290);
+assert.equal(estimate(live,5).installed,'plain');
+assert.equal(estimate(fixture(true,true),5).installed,'upx');
 live.installation.memory.limit=100*M;
 live.installation.memory.high=80*M;
 assert.deepEqual(estimate(live,5).rows.map(r=>r.status),['ok','soft','limit']);
@@ -91,15 +92,26 @@ async function main(){
   assert.equal(calls,1);
   assert.equal(await lines.count(),3);
   assert.match(await root.innerText(),/80 Мбит/);
+  assert.equal(await root.locator('select').count(),0);
+  assert.match(await root.locator('.cap-head').innerText(),/Обычный образ/);
+  const note=p.locator('#wizard .wizard-reboot-note');
+  await note.waitFor({state:'visible'});
+  assert.match(await note.innerText(),/перезагрузить роутер.*кеш установки.*Проверить RouterOS/i);
   await fit();await shot('low');
   await click('5');
-  await p.selectOption('#capacity-variant','upx');
-  assert.match(await root.innerText(),/245 МиБ/);
+  await root.getByText('200 МиБ',{exact:true}).waitFor();
+  info=fixture(true,true);
+  await click('Проверить RouterOS');
+  await root.getByText('245 МиБ',{exact:true}).waitFor();
+  assert.match(await root.locator('.cap-head').innerText(),/UPX/);
+  assert.equal(await root.locator('select').count(),0);
+  assert.equal(await p.inputValue('#capacity-count'),'5');
   await p.fill('#capacity-count','0');
   assert.equal(await lines.count(),0);
   await p.fill('#capacity-count','12');
   await p.locator('#language-toggle').click();
   await root.getByText('Active clients',{exact:true}).waitFor();
+  assert.match(await note.innerText(),/rebooting.*installation cache.*Check RouterOS/i);
   assert(!/[а-яё]/i.test(await root.innerText()));
   assert.equal(await p.inputValue('#capacity-count'),'12');
   for(const width of [320,360,760,1024]){
@@ -121,6 +133,7 @@ async function main(){
   fail=false;await click('Проверить RouterOS');
   await root.getByText('Активных клиентов',{exact:true}).waitFor();
   await click('Далее');
+  assert.equal(await note.count(),0);
   await p.locator('#wizard').getByRole('button',{name:'Добавить подписку'}).first().waitFor();
   assert.deepEqual(errors,[]);
   console.log('PASS 48 reference cells, installed variants, caps, CPU, reserve, RU/EN, mobile, retry and navigation');
