@@ -783,7 +783,24 @@ pub(super) fn ingest(
 }
 
 pub fn catalog(data: &Value, catalog: &mut Value) -> Checked<()> {
+    let default = catalog["default"].clone();
     let scenarios = catalog["scenarios"].as_array_mut().ok_or(BAD)?;
+    // Imported legacy volumes also have a read-only copy of their original
+    // scenarios. Do not recreate a removed profile on the next boot.
+    let mut lost_default = false;
+    if data["nodes"].is_array() && !list(&data["original"]).is_empty() {
+        let mut removed: BTreeSet<_> = list(&data["original"]).iter().map(s)
+            .filter(|name| !name.is_empty()).collect();
+        for n in list(&data["nodes"]) {
+            removed.remove(node_name(n));
+        }
+        lost_default = scenarios.iter().any(|row| row["id"] == default
+            && removed.contains(s(&row["profile"])));
+        scenarios.retain(|row| !removed.contains(s(&row["profile"])));
+        if lost_default && !scenarios.iter().any(|r| r["id"] == crate::bootstrap::BASE) {
+            scenarios.push(json!({"id":crate::bootstrap::BASE,"profile":"","name":"Без сценария","subscription":""}));
+        }
+    }
     for n in list(&data["nodes"])
         .iter()
         .filter(|n| n["dynamic"].is_object())
@@ -803,6 +820,9 @@ pub fn catalog(data: &Value, catalog: &mut Value) -> Checked<()> {
         } else {
             scenarios.push(row)
         }
+    }
+    if lost_default {
+        catalog["default"] = crate::bootstrap::BASE.into();
     }
     Ok(())
 }
@@ -1147,6 +1167,18 @@ mod tests {
            "proxy-groups":[{"name":"SELECTOR","type":"select","proxies":["CHANNEL-old"]},{"name":"CHANNEL-old","type":"select","use":["USER-MANAGED"],"filter":"^old$"},{"name":"LOADBALANCE","type":"load-balance","proxies":["CHANNEL-old"]}],
            "rules":["DOMAIN,previous.invalid,REJECT","MATCH,CHANNEL-old"],"dns":{"nameserver":["udp://127.0.0.1:11400"],"nameserver-policy":{"local":["tcp://127.0.0.1:1054"]}}}})
     }
+    #[test]
+    fn deleted_original_does_not_return_from_static_catalog() {
+        let db=json!({"original":["profile-a","profile-b"],"nodes":[{"proxy":{"name":"profile-b"}}]});
+        let mut v=json!({"default":"a","scenarios":[{"profile":"profile-a","id":"a"},{"profile":"profile-b","id":"b"}]});
+        catalog(&db,&mut v).unwrap();
+        assert_eq!(v["default"],crate::bootstrap::BASE);
+        assert_eq!(v["scenarios"][0]["id"],"b");
+        assert_eq!(list(&v["scenarios"]).len(),2);
+        catalog(&db,&mut v).unwrap();
+        assert_eq!(list(&v["scenarios"]).len(),2);
+    }
+
     #[test]
     fn imported_dns_strategy_is_preserved_in_images_and_old_subscriptions() {
         let mut db = json!({"nodes":[],"subscriptions":{"s":{"name":"Provider"}}});

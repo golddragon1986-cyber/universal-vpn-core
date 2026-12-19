@@ -200,7 +200,12 @@ pub(super) fn vpn(base: &Value, req: &Value, action: &str) -> Checked<Value> {
             store_only(&old, input, None)?
         }
     } else {
-        for key in transferred.as_array().into_iter().flatten().filter_map(Value::as_str) {
+        if let Some(edits) = input.get_mut("edits").and_then(Value::as_object_mut) {
+            for key in transferred["deleted_scenarios"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                edits.remove(key);
+            }
+        }
+        for key in transferred["affected"].as_array().into_iter().flatten().filter_map(Value::as_str) {
             if key != selected { scenario_candidate(&input, key, None)?; }
         }
         let candidate = build(selected, &input)?;

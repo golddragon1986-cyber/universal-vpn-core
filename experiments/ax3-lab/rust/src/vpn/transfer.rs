@@ -4,6 +4,7 @@ use super::*;
 
 struct Plan {
     removed: BTreeMap<String, String>,
+    scenarios: BTreeSet<String>,
     references: BTreeSet<String>,
     blocked: BTreeSet<String>,
     destination: String,
@@ -11,6 +12,28 @@ struct Plan {
 }
 
 impl Plan {
+    fn owns(&self, id: &Value) -> bool {
+        self.scenarios.contains(s(id))
+    }
+
+    fn cleanup(&self, modules: &mut Value, overrides: &mut Value) {
+        if let Some(map) = overrides.as_object_mut() {
+            map.retain(|id, _| !self.scenarios.contains(id));
+        }
+        let Some(automation) = modules.get_mut("automation") else { return };
+        for key in ["profiles", "profile_strategies"] {
+            if let Some(map) = automation.get_mut(key).and_then(Value::as_object_mut) {
+                map.retain(|id, _| !self.scenarios.contains(id));
+            }
+        }
+        if let Some(map) = automation.get_mut("tasks").and_then(Value::as_object_mut) {
+            map.retain(|_, task| !self.owns(&task["owner_scenario"]));
+        }
+        if let Some(map) = automation.get_mut("balancers").and_then(Value::as_object_mut) {
+            map.retain(|key, _| !self.removed.contains_key(key));
+        }
+    }
+
     fn reference(&mut self, route: &str, label: &str) -> bool {
         let Some(node) = self.removed.get(route) else {
             return false;
@@ -115,12 +138,15 @@ impl Plan {
             .into_iter()
             .flat_map(|m| m.values())
         {
-            if task["enabled"] != true {
+            if self.owns(&task["owner_scenario"]) {
                 continue;
             }
             for (i, step) in list(&task["steps"]).iter().enumerate() {
                 let p = &step["inputs"];
-                if ["channel", "route", "target_route"]
+                if self.owns(&p["scenario"])
+                    || list(&p["sources"]).iter().filter_map(|v| s(v).strip_prefix("node:"))
+                        .any(|name| self.removed.contains_key(&format!("CHANNEL-{name}")))
+                    || ["channel", "route", "target_route", "profile"]
                     .iter()
                     .any(|k| refers(&p[*k]))
                     || ["channels", "routes"]
@@ -142,12 +168,15 @@ impl Plan {
                 }
             }
         }
-        for g in modules["automation"]["balancers"]
+        for (key, g) in modules["automation"]["balancers"]
             .as_object()
             .into_iter()
-            .flat_map(|m| m.values())
+            .flatten()
         {
-            if list(&g["members"]).iter().map(s).any(|m| {
+            if self.removed.contains_key(key) {
+                continue;
+            }
+            if self.removed.contains_key(s(&g["failure"])) || list(&g["members"]).iter().map(s).any(|m| {
                 m.strip_prefix("node:")
                     .is_some_and(|n| self.removed.contains_key(&format!("CHANNEL-{n}")))
                     || !sid.is_empty() && m.strip_prefix("sub:") == Some(sid)
@@ -180,7 +209,8 @@ impl Plan {
                 if let Ok((id, channel)) = crate::personal::parse(s(&item["route"])) {
                     let profile = list(&view["scenarios"]).iter().find(|r| r["id"] == id
                         && r["builtin"] != true && s(&r["kind"]).is_empty()).map(|r| s(&r["profile"]));
-                    if channel.is_some_and(|c| self.removed.contains_key(c))
+                    if self.scenarios.contains(id)
+                        || channel.is_some_and(|c| self.removed.contains_key(c))
                         || profile.is_some_and(|p| self.removed.contains_key(&format!("CHANNEL-{p}"))) {
                         self.blocked.insert(format!("Персональный сценарий клиента {}",s(&item["address"])));
                     }
@@ -203,12 +233,17 @@ impl Plan {
             .into_iter()
             .flatten()
         {
+            if self.owns(&item["source"]) {
+                self.blocked.insert(format!("Сценарий «{}»", s(&item["name"])));
+            }
             if let Some(v) = item.get_mut("settings") {
                 self.scenario(key, v, view);
             }
         }
         for (key, item) in settings.as_object_mut().into_iter().flatten() {
-            self.scenario(key, item, view);
+            if !self.scenarios.contains(key) {
+                self.scenario(key, item, view);
+            }
         }
     }
     fn choices(&self, view: &Value) -> Vec<Value> {
@@ -261,7 +296,9 @@ pub(crate) fn prepare(
         return Err(SUB_MISSING);
     }
     let mut removed = BTreeMap::new();
-    let mut retained = 0;
+    let mut profiles = BTreeSet::new();
+    let mut balancers = 0;
+    let mut blocked = BTreeSet::new();
     for n in list(&view["nodes"]) {
         let name = s(&n["name"]);
         if if sid.is_empty() {
@@ -272,11 +309,19 @@ pub(crate) fn prepare(
             continue;
         }
         if n["profile"] == true || name.starts_with("profile-") {
-            if sid.is_empty() {
+            if sid.is_empty() && (!s(&n["subscription_id"]).is_empty() || n["dynamic"] != true) {
                 return Err(PROFILE_ERR);
             }
-            retained += 1;
-            continue;
+            profiles.insert(name);
+            if n["is_balanced"] == true {
+                balancers += 1;
+            }
+            if n["active_profile"] == true || view["active_profile"] == name {
+                blocked.insert("Сначала переключите активный профиль".to_owned());
+            }
+            if n["assigned"] == true {
+                blocked.insert("Сначала измените назначения клиентов".to_owned());
+            }
         }
         let label = s(&n["label"]);
         removed.insert(
@@ -287,10 +332,33 @@ pub(crate) fn prepare(
     if !names.is_empty() {
         return Err(NOT_FOUND);
     }
+    let count = removed.len() - profiles.len();
+    // Built-ins and user copies can borrow a transport. Only the provider's
+    // own scenario belongs to the deleted profile.
+    let scenarios: BTreeSet<String> = list(&view["scenarios"]).iter()
+        .filter(|r| r["custom"] != true && r["builtin"] != true
+            && profiles.contains(s(&r["profile"])) && !s(&r["id"]).is_empty())
+        .map(|r| s(&r["id"]).to_owned()).collect();
+    if [&view["active"], &base["id"], &base["planned"]]
+        .iter().any(|id| scenarios.contains(s(id))) {
+        blocked.insert("Сначала выберите другой сценарий".to_owned());
+    }
+    if scenarios.iter().any(|id| base["staged_overrides"].get(id).is_some()) {
+        blocked.insert("Сначала примените или отмените текущий черновик".to_owned());
+    }
+    // Only named groups whose entire chain belongs to this subscription
+    // have an owner in the compiled view. Never remove the shared pool.
+    for (key, group) in view["automation"]["balancers"].as_object().into_iter().flatten() {
+        if !sid.is_empty() && key.starts_with("BAL-") && group["subscription_id"] == sid {
+            removed.insert(key.clone(),s(&group["name"]).to_owned());
+            balancers += 1;
+        }
+    }
     let mut plan = Plan {
         removed,
+        scenarios,
         references: BTreeSet::new(),
-        blocked: BTreeSet::new(),
+        blocked,
         affected: BTreeSet::new(),
         destination: if edit {
             s(&args["destination"]).to_owned()
@@ -316,8 +384,11 @@ pub(crate) fn prepare(
     }
     let choices = plan.choices(view);
     if !edit {
+        let tasks = modules["automation"]["tasks"].as_object().into_iter().flatten()
+            .filter(|(_, task)| plan.owns(&task["owner_scenario"])).count();
         return Ok(
-            json!({"references":plan.references,"blocked":plan.blocked,"choices":choices,"count":plan.removed.len(),"retained":retained}),
+            json!({"references":plan.references,"blocked":plan.blocked,"choices":choices,
+                   "count":count,"scenarios":plan.scenarios.len(),"balancers":balancers,"tasks":tasks}),
         );
     }
     if !plan.blocked.is_empty() {
@@ -332,7 +403,8 @@ pub(crate) fn prepare(
     } else if !s(&args["destination"]).is_empty() {
         return Err("Привязки изменились. Повторите удаление");
     }
-    Ok(json!(plan.affected))
+    plan.cleanup(modules, overrides);
+    Ok(json!({"affected":plan.affected,"deleted_scenarios":plan.scenarios}))
 }
 
 #[cfg(test)]
@@ -344,7 +416,7 @@ mod tests {
                    {"name":"profile-main","profile":true,"subscription_id":"s","channel":"CHANNEL-profile-main"}],
           "channels":["CHANNEL-old","CHANNEL-new","LOADBALANCE","DIRECT","CHANNEL-profile-main","BAL-empty"],
           "targets":[{"value":"CHANNEL-old"},{"value":"CHANNEL-new"},{"value":"LOADBALANCE"},{"value":"DIRECT"},{"value":"CHANNEL-profile-main"},{"value":"BAL-empty"}],
-          "scenarios":[{"id":"p","name":"One"},{"id":"other","name":"Two"}]})
+          "scenarios":[{"id":"p","name":"One"},{"id":"other","name":"Two"},{"id":"provider","profile":"profile-main"}]})
     }
     #[test]
     fn preview_and_transfer_only_route_fields() {
@@ -358,14 +430,14 @@ mod tests {
         let before = (m.clone(), overrides.clone());
         let mut args = json!({"subscription":"s"});
         let preview = prepare(&mut m, &mut overrides, &Value::Null, &view(), &args, false).unwrap();
-        assert_eq!(preview["retained"], 1);
+        assert_eq!(preview["scenarios"], 1);
         assert_eq!(preview["count"], 1);
         assert_eq!(list(&preview["choices"]).len(), 2);
         assert!(preview.to_string().contains("выключено"));
         assert_eq!(before, (m.clone(), overrides.clone()));
         args["destination"] = "CHANNEL-new".into();
         let touched = prepare(&mut m, &mut overrides, &Value::Null, &view(), &args, true).unwrap();
-        assert_eq!(touched, json!(["other", "p"]));
+        assert_eq!(touched["affected"], json!(["other", "p"]));
         for key in [
             "/network/clients/0/route",
             "/network/groups/0/route",
@@ -395,6 +467,79 @@ mod tests {
         assert_eq!(p["rules"][0]["target"], "CHANNEL-new");
         assert_eq!(p["dns_groups"][0]["route"], "CHANNEL-new");
     }
+    #[test]
+    fn subscription_delete_removes_only_owned_scenarios_and_groups() {
+        let mut v = view();
+        v["nodes"][2]["is_balanced"] = true.into();
+        v["nodes"][2]["label"] = "Same".into();
+        v["nodes"].as_array_mut().unwrap().push(json!({
+            "profile":true,"name":"profile-other","subscription_id":"other","label":"Same"
+        }));
+        v["scenarios"].as_array_mut().unwrap().extend([
+            json!({"id":"builtin","builtin":true,"profile":"profile-main"}),
+            json!({"id":"sibling","profile":"profile-other","name":"Same"}),
+        ]);
+        v["automation"]["balancers"] = json!({
+            "LOADBALANCE":{"name":"Shared"},
+            "BAL-sub":{"name":"Private","subscription_id":"s"},
+            "BAL-sibling":{"name":"Sibling","subscription_id":"other"}
+        });
+        let mut modules = json!({"automation":{
+            "tasks":{"keep":{"owner_scenario":"sibling"},"remove":{"owner_scenario":"provider"}},
+            "profiles":{"provider":{},"sibling":{},"builtin":{}},
+            "profile_strategies":{"provider":"fallback","sibling":"fallback"},
+            "balancers":{"BAL-sub":{"members":["sub:s"]},"BAL-sibling":{"members":["sub:other"]}}
+        }});
+        let mut settings = json!({"provider":{"fallback":"CHANNEL-old"},"sibling":{"fallback":"DIRECT"}});
+        let before = (modules.clone(),settings.clone());
+        let args = json!({"subscription":"s","destination":"CHANNEL-new"});
+        let report = prepare(&mut modules,&mut settings,&Value::Null,&v,&args,false).unwrap();
+        assert_eq!(report["count"],1);
+        assert_eq!(report["scenarios"],1);
+        assert_eq!(report["balancers"],2);
+        assert_eq!(report["tasks"],1);
+        assert_eq!(report["blocked"],json!([]));
+        assert_eq!(report["references"].as_array().unwrap().len(),1);
+        assert_eq!((modules.clone(),settings.clone()),before);
+        let change = prepare(&mut modules,&mut settings,&Value::Null,&v,&args,true).unwrap();
+        assert_eq!(change["deleted_scenarios"],json!(["provider"]));
+        let auto = &modules["automation"];
+        assert_eq!(auto["profiles"],json!({"sibling":{},"builtin":{}}));
+        assert_eq!(auto["profile_strategies"],json!({"sibling":"fallback"}));
+        assert_eq!(auto["tasks"],json!({"keep":{"owner_scenario":"sibling"}}));
+        assert_eq!(auto["balancers"],json!({"BAL-sibling":{"members":["sub:other"]}}));
+        assert_eq!(settings,json!({"sibling":{"fallback":"DIRECT"}}));
+        assert_eq!(modules["main_channel"],"CHANNEL-new");
+    }
+
+    #[test]
+    fn detached_profile_by_id_is_guarded_on_preview_and_commit() {
+        let mut v=view();
+        v["nodes"][2]["dynamic"]=true.into();
+        let args=json!({"names":["profile-main"]});
+        assert!(prepare(&mut json!({}),&mut json!({}),&Value::Null,&v,&args,false).is_err());
+        v["nodes"][2]["subscription_id"]="".into();
+        let mut db=json!({"subscriptions":{},"nodes":[
+          {"proxy":{"name":"profile-main"},"subscription":null,"dynamic":{"id":"provider"}},
+          {"proxy":{"name":"profile-other"},"subscription":"other","dynamic":{"id":"sibling"}}
+        ]});
+        assert_eq!(prepare(&mut json!({}),&mut json!({}),&Value::Null,&v,&args,false).unwrap()["scenarios"],1);
+        change_selection(&mut db,&args,true).unwrap();
+        assert_eq!(db["nodes"].as_array().unwrap().len(),1);
+        assert_eq!(db["nodes"][0]["proxy"]["name"],"profile-other");
+        for mut m in [
+            json!({"library":{"entries":{"copy":{"source":"provider","name":"Custom"}}}}),
+            json!({"automation":{"tasks":{"outside":{"steps":[{"inputs":{"scenario":"provider"}}]}}}}),
+            json!({"automation":{"balancers":{"BAL-mixed":{"members":["node:profile-main","sub:other"]}}}}),
+        ] {
+            let report=prepare(&mut m,&mut json!({}),&Value::Null,&v,&args,false).unwrap();
+            assert!(!list(&report["blocked"]).is_empty());
+            assert!(prepare(&mut m,&mut json!({}),&Value::Null,&v,&args,true).is_err());
+        }
+        v["active"]="provider".into();
+        assert!(prepare(&mut json!({}),&mut json!({}),&Value::Null,&v,&args,true).is_err());
+    }
+
     #[test]
     fn transfer_rechecks_selection_owners_and_pending_state() {
         let mut a = json!({"names":["old"]});

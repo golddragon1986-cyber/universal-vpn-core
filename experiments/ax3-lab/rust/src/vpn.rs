@@ -768,7 +768,6 @@ fn change_selection(db: &mut Value, args: &Value, remove: bool) -> Checked<()> {
         db["subscriptions"][sid]["balance_paused"] = (!prev).into();
     }
     let mut selected = BTreeSet::new();
-    let mut locked = false;
     for n in db["nodes"].as_array_mut().ok_or(DB_ERROR)? {
         if if by_sub {
             n["subscription"] != sid
@@ -781,11 +780,11 @@ fn change_selection(db: &mut Value, args: &Value, remove: bool) -> Checked<()> {
             if by_sub && !remove {
                 continue;
             }
-            if !by_sub {
+            // A detached provider snapshot may be removed explicitly by ID.
+            // A subscribed profile must be removed with its subscription.
+            if !by_sub && (!remove || !s(&n["subscription"]).is_empty() || !n["dynamic"].is_object()) {
                 return Err(PROFILE_ERR);
             }
-            locked = true;
-            continue;
         }
         selected.insert(node_name(n).to_owned());
         if !remove {
@@ -801,15 +800,6 @@ fn change_selection(db: &mut Value, args: &Value, remove: bool) -> Checked<()> {
             .ok_or(DB_ERROR)?
             .retain(|n| !selected.contains(node_name(n)));
         if by_sub {
-            if locked {
-                // Preserve compiled scenarios and their channel IDs as local
-                // snapshots after disconnecting their subscription source.
-                for n in db["nodes"].as_array_mut().ok_or(DB_ERROR)? {
-                    if n["subscription"] == sid {
-                        n["subscription"] = Value::Null
-                    }
-                }
-            }
             db["subscriptions"]
                 .as_object_mut()
                 .ok_or(DB_ERROR)?
@@ -1252,11 +1242,9 @@ mod tests {
         edit(&mut data, "delete", &json!({"subscription":"s"}), &view).unwrap();
         apply(&data, &mut cfg, &mut view).unwrap();
         assert_eq!(view["subs"], json!([]));
-        assert_eq!(list(&view["nodes"]).len(), 1);
-        assert_eq!(
-            cfg["proxy-groups"][1]["proxies"],
-            json!(["CHANNEL-profile-1"])
-        );
+        assert_eq!(view["nodes"], json!([]));
+        assert_eq!(cfg["proxy-groups"][1]["proxies"], json!(["REJECT"]));
+        assert!(!cfg.to_string().contains("CHANNEL-profile-1"));
     }
     #[test]
     fn importing_updates_all_groups() {

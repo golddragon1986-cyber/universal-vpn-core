@@ -53,7 +53,11 @@ pub(crate) fn snapshot(id: &str) -> Checked<Value> {
     if id.len() != 16 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("Неверный идентификатор");
     }
-    let mut image = crate::native::read(&format!("{ROOT}/{id}.json"))?;
+    let path = format!("{ROOT}/{id}.json");
+    if id == BASE && !std::path::Path::new(&path).try_exists().map_err(|_| INIT)? {
+        return Ok(baseline());
+    }
+    let mut image = crate::native::read(&path)?;
     rebind(&mut image, crate::veth::current())?;
     Ok(image)
 }

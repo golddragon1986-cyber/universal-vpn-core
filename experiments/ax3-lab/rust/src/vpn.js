@@ -269,7 +269,15 @@ async function remove(args,prompt,parent){
   const form=dialog(args.subscription?'Удаление подписки':'Удаление соединений',true);
   const links=list(report.references),blocked=list(report.blocked),choices=list(report.choices);
   form.content.append(el('strong','',prompt));
-  if(args.subscription)form.content.append(el('div','hint','Соединений к удалению · '+report.count+(report.retained?' · Сценариев останется отдельно · '+report.retained:'')));
+  if(args.subscription){
+    const counts=row('flex wrap hint');
+    const items=[['Соединения',report.count],['Сценарии',report.scenarios],['Балансировщики',report.balancers]];
+    if(report.tasks)items.push(['Задачи',report.tasks]);
+    for(const [label,total] of items){
+      counts.append(row('flex',el('span','',label),el('b','',String(total??0))));
+    }
+    form.content.append(counts);
+  }
   const section=(title,rows,cls)=>{
     const part=row('stack v-group',el('strong',cls,title+' · '+rows.length));
     const list=el('ul','v-dependencies');
@@ -442,7 +450,7 @@ function subscription(sub,members){
   const buttons=row('flex wrap v-subtools',refresh,
       act('Изменить',()=>subscriptionEditor(sub),'',loading),
       act('Балансировка',()=>balanceEditor(sub),sub.automation?.enabled?'positive':'',loading),probe,
-      act('Удалить',()=>remove({subscription:sub.id},'Удалить подписку «'+sub.name+'» и её обычные соединения?'),'negative',loading));
+      act('Удалить',()=>remove({subscription:sub.id},window.uiText('Удалить подписку «')+sub.name+window.uiText('» вместе с её соединениями, сценариями и балансировщиками?')),'negative',loading));
   head.append(title,buttons);details.append(head);
   const ordinary=members.filter(n=>!n.profile),actions=row('flex');
   const line=row('spread v-subline');
@@ -489,7 +497,9 @@ function matchFlag(n){
 }
 function filteredNodes(){
   const flat=tab(),term=search.value.toLowerCase().trim();
-  return nodes().filter(n=>(flat||n.subscription_id)&&(!group.value||(group.value==='-'?!n.subscription_id||n.stale:group.value===n.subscription_id))&&
+  const inGroup=n=>group.value==='-' ? !n.profile&&(!n.subscription_id||n.stale) :
+    !group.value||group.value===n.subscription_id;
+  return nodes().filter(n=>(flat||n.subscription_id)&&inGroup(n)&&
     (!kind.value||kind.value===protocol(n))&&(!clientFilter.value||clientFilter.value===(n.client||'mihomo'))&&matchFlag(n)&&
     (!term||[n.label,n.name,n.protocol,n.subscription,n.transport,n.security,countryCode(n),clientLabels[n.client||'mihomo']].some(v=>String(v||'').toLowerCase().includes(term))))
 }
