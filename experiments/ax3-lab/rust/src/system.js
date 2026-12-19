@@ -490,6 +490,6 @@ window.renderSystem=(v,p)=>{
  if(p==='logs'&&(changed||!window.telemetryLive?.()))logs(p).catch(fail);
  if(p==='queue'){if(window.renderQueue)window.renderQueue(v);else logs(p).catch(fail)}
  if(p==='components')window.renderReleases?.(v,changed);
- if(p==='quick-setup'){window.renderWizard?.(v);window.renderSpeed?.(v)}
+ if(p==='quick-setup'){window.renderWizard?.(v,changed);window.renderSpeed?.(v)}
 }
 })();

@@ -467,7 +467,7 @@ fn cpu() -> Value {
     json!({"cores":cores,"total_ticks":total,"idle_ticks":idle,"usage_percent_since_last_sample":percent})
 }
 
-fn container_memory() -> Value {
+pub(crate) fn container_memory() -> Value {
     let root = Path::new("/sys/fs/cgroup");
     let Some(total) = fs::read_to_string(root.join("memory.current")).ok()
         .and_then(|s| s.trim().parse::<u64>().ok()) else { return Value::Null };
@@ -833,6 +833,7 @@ fn handle(client: TcpStream) -> io::Result<()> {
                 "/assets/home_routes.js"=>return send(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!("home_routes.js")),
                 "/assets/toolbar.js"=>return send(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!("toolbar.js")),
                 "/assets/i18n.js"=>return send(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!("i18n.js")),
+                "/assets/capacity.js"=>return send(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!("capacity.js")),
                 "/assets/wizard.js"=>return send(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!("wizard.js")),
                 "/assets/memory.js"=>return send(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!("memory.js")),
                 "/assets/upgrade.js"=>return send(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!("upgrade.js")),

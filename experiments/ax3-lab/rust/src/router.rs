@@ -630,6 +630,40 @@ impl DashboardSession {
     }
 }
 
+// Return only the installation medium. Never publish paths or environment
+// variables from the RouterOS container inventory.
+fn root_medium(rows: &Value) -> Option<&'static str> {
+    let mut matched = rows.as_array()?.iter().filter(|row| {
+        row["name"] == "universal-vpn-core" && yes(&row["running"])
+    });
+    let row = matched.next()?;
+    if matched.next().is_some() {
+        return None;
+    }
+    let dir = row["root-dir"].as_str()?.trim_matches('/');
+    match dir.split('/').collect::<Vec<_>>().as_slice() {
+        ["universal-vpn", "rootfs"] | ["flash", "universal-vpn", "rootfs"] => Some("internal"),
+        [disk, "universal-vpn", "rootfs"] if !matches!(*disk, "" | "." | "..") => Some("external"),
+        _ => None,
+    }
+}
+
+#[test]
+fn wizard_detects_known_installation_layouts_only() {
+    let row = |dir: &str| json!({"running":"true","name":"universal-vpn-core","root-dir":dir});
+    for (path, medium) in [
+        ("/universal-vpn/rootfs", Some("internal")),
+        ("flash/universal-vpn/rootfs/", Some("internal")),
+        ("/usb1-part1/universal-vpn/rootfs", Some("external")),
+        ("/other/path", None),
+    ] {
+        assert_eq!(root_medium(&json!([row(path)])), medium);
+    }
+    let item = row("universal-vpn/rootfs");
+    assert_eq!(root_medium(&json!([item, item])), None);
+    assert_eq!(root_medium(&Value::Null), None);
+}
+
 pub fn inspect() -> Checked<Value> {
     let api = Session::new()?;
     let resources = api.get("system/resource")?;
@@ -646,8 +680,14 @@ pub fn inspect() -> Checked<Value> {
             routes.push(json!({"network":r["dst-address"],"active":yes(&r["active"]),"table":r["routing-table"],"distance":r["distance"],"comment":r["comment"]}))
         }
     }
+    let mut installation = crate::dashboard::installation();
+    installation["medium"] = api
+        .get("container?interface=uvpn-main-veth&.proplist=name,running,root-dir")
+        .ok()
+        .and_then(|rows| root_medium(&rows))
+        .into();
     Ok(
-        json!({"ok":true,"model":resources["board-name"],"version":resources["version"],"architecture":resources["architecture-name"],
+        json!({"ok":true,"installation":installation,"model":resources["board-name"],"version":resources["version"],"architecture":resources["architecture-name"],
         "free_memory":resources["free-memory"],"free_disk":resources["free-hdd-space"],"routes":routes,
         "total_memory":resources["total-memory"],"total_disk":resources["total-hdd-space"],"cores":resources["cpu-count"],
         "cpu_load":resources["cpu-load"],"cpu_mhz":resources["cpu-frequency"],"cache_used":dns["cache-used"],"cache_limit":dns["cache-size"]}),

@@ -50,7 +50,7 @@ const selected=v=>channels(v).find(([k])=>k===v.preferred)?.[1]||v.preferred||'�
 const host=()=>$('wizard');
 const tableBox=id=>{const box=el('div');box.id='wizard-'+id;return box};
 const fresh=()=>latest||{};
-const stateKey=v=>JSON.stringify([v.revision,v.active,v.planned,v.pending,v.channel,v.router_configured,v.veth,!!waiting]);
+const stateKey=v=>JSON.stringify([v.revision,v.active,v.planned,v.pending,v.channel,v.router_configured,v.published_scenario_capture,v.veth,!!waiting]);
 const stateStore='uvpn-lab-wizard-step';
 let step=0;
 try{const saved=Number(sessionStorage.getItem(stateStore));if(Number.isInteger(saved)&&saved>=0&&saved<pages.length)step=saved}catch{}
@@ -243,6 +243,7 @@ window.renderVethCard=(host,v)=>{
 };
 function navigate(index){
   step=Math.min(pages.length-1,Math.max(0,index));
+  if(step===0)router=null;
   try{sessionStorage.setItem(stateStore,String(step))}catch{}
   paint(true);
   host().scrollIntoView({block:'start'});
@@ -261,17 +262,33 @@ function navButtons(next){
 function card(title,next,...kids){
   return panel(spread(heading(title),navButtons(next)),...kids)
 }
+let inspection;
 async function inspect(){
-  router=await run('router','inspect');return router
+  if(inspection)return inspection;
+  inspection=run('router','inspect').then(value=>{router=value;return value}).finally(()=>{inspection=null});
+  return inspection
 }
 function topology(v){
-  const checks=tableBox('resources'),detail=tableBox('topology'),advice=el('div');
-  const reload=act('Проверить RouterOS',async()=>{await inspect();paint(true)});
+  const checks=tableBox('resources'),detail=tableBox('topology'),advice=tableBox('capacity');
+  const reload=act('Проверить RouterOS',check);
   const intro=hint(v.router_configured?'Подключение настроено. Проверка читает параметры роутера и состояние маршрутов.':'Параметры подключения RouterOS ещё не настроены. Остальные шаги мастера доступны.');
   const service=make('div','box stack');
   window.renderVethCard(service,v.veth);
-  const result=stack(card('Ресурсы и подключение',null,line(reload),intro,advice,checks),service,panel(heading('Путь трафика'),detail));
-  const draw=()=>{
+  const resources=make('details','box stack',el('summary','', 'Параметры RouterOS'),intro,checks);
+  const result=stack(panel(spread(heading('Ресурсы и подключение'),line(reload,navButtons())),advice),resources,service,panel(heading('Путь трафика'),detail));
+  async function check(){
+    reload.disabled=true;
+    advice.replaceChildren(hint('Проверяем параметры RouterOS…'));
+    checks.replaceChildren();
+    try{
+      await inspect();
+      if(result.isConnected)draw()
+    }catch(error){
+      router=null;
+      advice.replaceChildren(el('div','warn',error.message||'Не удалось прочитать параметры RouterOS'));
+    }finally{reload.disabled=false}
+  }
+  function draw(){
     const system=typeof dash==='object'?dash.system||{}:{};
     const points=[
       ['Устройство настройки',v.peer||'Адрес не определён'],
@@ -283,18 +300,19 @@ function topology(v){
       ['Выход',selected(v)]
     ];
     table(detail.id,['Участок','Значение'],points);
-    if(!router)return;
-    const r=router,limits=[[number(r.cores),4,'ядра CPU'],[number(r.free_memory),256*1024**2,'свободная ОЗУ'],[number(system.storage_free),128*1024**2,'свободное хранилище']];
-    const low=limits.filter(([n,min])=>n!=null&&n<min).map(([, ,name])=>name);
-    advice.className=low.length?'warn':'positive';
-    advice.textContent=low.length?'Подойдёт облегчённая настройка. Ниже рекомендуемого уровня · '+low.join(', '):
-      limits.some(([n])=>n==null)?'Не все ресурсы определены. Проверьте значения вручную.':'Ресурсов достаточно для работы панели.';
+    if(!router){
+      if(v.router_configured)check();
+      else advice.replaceChildren(intro.cloneNode(true));
+      return
+    }
+    const r=router,install=r.installation||system;
+    window.renderCapacity(advice,{...r,installation:install},v);
     table(checks.id,['Ресурс','Значение'],[
       ['Плата и архитектура',[r.model,r.architecture].filter(Boolean).join(' · ')],['RouterOS',r.version],
       ['Ядра · текущая частота · загрузка',[unit(r.cores,''),unit(r.cpu_mhz,' МГц'),unit(r.cpu_load,' %')].join(' · ')],
       ['ОЗУ роутера · свободно / всего',bytes(r.free_memory)+' / '+bytes(r.total_memory)],
       ['Диск роутера · свободно / всего',bytes(r.free_disk)+' / '+bytes(r.total_disk)],
-      ['Хранилище данных · свободно / всего',bytes(system.storage_free)+' / '+bytes(system.storage_total)],
+      ['Хранилище данных · свободно / всего',bytes(install.storage_free)+' / '+bytes(install.storage_total)],
       ['Маршруты через контейнер',list(r.routes).length],
       ['Активный маршрут FakeIP',list(r.routes).some(item=>item.active&&item.network==='198.18.0.0/16')?'Есть':'Не найден']
     ]);
@@ -538,6 +556,9 @@ function paint(force=false){
   if(opened.size)for(const d of root.querySelectorAll('details'))if(opened.has(d.querySelector('summary')?.textContent))d.open=true;
   last=key
 }
-window.renderWizard=v=>{latest=v;paint()};
+window.renderWizard=(v,entered=false)=>{
+  if(entered||latest&&(latest.router_configured!==v.router_configured||latest.veth?.cidr!==v.veth?.cidr))router=null;
+  latest=v;paint(entered&&step===0)
+};
 if(typeof page!=='undefined'&&page==='quick-setup'&&typeof state!=='undefined')window.renderWizard(state);
 })();

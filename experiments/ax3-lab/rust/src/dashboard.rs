@@ -486,6 +486,25 @@ struct System {
     mihomo_count: Option<usize>,
 }
 
+fn image_version() -> Option<String> {
+    fs::read_to_string("/usr/local/lib/mihomo-panel/VERSION").ok().and_then(|s| version(&s))
+}
+
+// Inspect the running image and both filesystems at the same time as the
+// RouterOS check. The data volume may be on a different device from root.
+pub(crate) fn installation() -> Value {
+    let data = space(c"/etc/mihomo");
+    let root = space(c"/");
+    json!({
+        "image": image_version(),
+        "memory": crate::panel::container_memory(),
+        "storage_free": data.as_ref().map(|s| s.available),
+        "storage_total": data.as_ref().map(|s| s.total),
+        "root_free": root.as_ref().map(|s| s.available),
+        "root_total": root.as_ref().map(|s| s.total),
+    })
+}
+
 impl System {
     fn read(device: Device, router: bool) -> Self {
         let lab = crate::panel::process_snapshot();
@@ -497,9 +516,7 @@ impl System {
             core: None,
             device,
             router,
-            image: fs::read_to_string("/usr/local/lib/mihomo-panel/VERSION")
-                .ok()
-                .and_then(|s| version(&s)),
+            image: image_version(),
             data: space(c"/etc/mihomo"),
             root: space(c"/"),
             container_size: DISK_USAGE.lock().ok().and_then(|v| *v),

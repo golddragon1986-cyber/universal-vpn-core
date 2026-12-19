@@ -1928,6 +1928,8 @@ window.panelI18n.add({
 
 window.panelI18n.add({
   "С запуска ядра": "Since startup",
+  "Параметры RouterOS": "RouterOS details",
+  "Проверяем параметры RouterOS…": "Checking RouterOS…",
   "Лимиты ОЗУ": "Memory limits",
   "RouterOS не подтвердил маршруты Telegram и обратный путь": "RouterOS did not confirm the Telegram routes and return path",
   "Жёсткий лимит ОЗУ": "Hard memory limit",

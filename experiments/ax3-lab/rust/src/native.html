@@ -366,6 +366,63 @@ dialog .form-grid .form-grid{grid-template-columns:repeat(auto-fit,minmax(min(20
 :is(.flex,.spread)>select{max-width:100%;text-overflow:ellipsis}
 #quick-speed .flex>select{flex:1 1 240px}
 #wizard{scroll-margin-top:calc(var(--bar) + 10px)}
+#wizard details.box>summary{cursor:pointer;font-weight:650}
+#wizard details.box[open]>summary{margin-bottom:10px}
+.cap,.cap-field,.cap-metric,.cap-rule,.cap-use,.cap-output{display:grid;min-width:0;gap:4px}
+.cap{gap:11px;grid-template-columns:minmax(0,1fr)}
+.cap-head,.cap-controls,.cap-picker,.cap-presets,.cap-legend{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.cap-head,.cap-controls{justify-content:space-between}
+.cap-head>b{font-size:15px}
+.cap-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border:1px solid var(--line);border-radius:10px;background:var(--alt)}
+.cap-metric{padding:10px 14px;gap:2px;align-content:start}
+.cap-metric+.cap-metric{border-left:1px solid var(--line)}
+.cap-metric b{font-size:18px}
+.cap-controls{align-items:flex-end;gap:8px 14px}
+.cap-field label{font-size:13px;font-weight:600}
+.cap-picker,.cap-presets{gap:5px}
+.cap-picker input{width:80px;text-align:center}
+.cap-presets button{min-width:40px;padding:4px 9px}
+.cap-presets [aria-pressed=true]{color:#e4eeff;background:#284574;border-color:var(--blue)}
+.cap-grid{display:grid;grid-template-columns:minmax(205px,1.3fr) minmax(155px,1.5fr) minmax(106px,.86fr) minmax(105px,.75fr);align-items:center;gap:14px}
+.cap-line{border-top:1px solid var(--line);padding:9px 0}
+.cap-max,.cap-status,.cap-titles :nth-child(n+3){text-align:right}
+.cap-max b{font-size:17px}
+.cap-max small{display:none}
+.cap-rule{gap:1px}
+.cap-meter{display:flex;position:relative;background:#35445a;height:9px;border-radius:4px;overflow:hidden}
+.cap-meter span{flex:none}
+.cap-meter i{position:absolute;height:100%;border-left:2px solid #dfe8ff}
+.cap-os,.cap-legend small:nth-child(1):before{background:#889ebb}
+.cap-base,.cap-legend small:nth-child(2):before{background:var(--blue)}
+.cap-users,.cap-legend small:nth-child(3):before{background:var(--green)}
+.cap-line[data-status=low] .cap-users,.cap-line[data-status=soft] .cap-users{background:var(--orange)}
+.cap-line[data-status=over] .cap-users,.cap-line[data-status=limit] .cap-users{background:var(--red)}
+.cap-status{font-size:13px}
+.cap-legend{gap:4px 16px}
+.cap-legend small:before{display:inline-block;content:"";width:9px;height:9px;border-radius:2px;margin-right:5px}
+.cap-legend small:last-child:before{width:2px;background:#dfe8ff}
+.cap-note,.cap-advice{font-size:13px;margin:6px 0 0}
+.cap-details summary{cursor:pointer;color:var(--blue);font-size:13px;font-weight:600}
+.cap-details small{display:block;margin-top:6px}
+@media(max-width:1020px){
+  .cap-grid{grid-template-columns:1.2fr 1fr 85px 90px;gap:9px}
+  .cap-metric{padding:9px}
+  .cap-metric b{font-size:16px}
+}
+@media(max-width:700px){
+  .cap-titles{display:none}
+  .cap-line{grid-template-columns:minmax(0,1fr) auto;gap:6px 10px}
+  .cap-status{grid-row:1;grid-column:2;max-width:100px}
+  .cap-max small{display:inline}
+  .cap-max b{font-size:15px}
+  .cap-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .cap-metric:last-child{grid-column:1/-1;border-left:0;border-top:1px solid var(--line);grid-template-columns:1fr auto;align-items:center}
+  .cap-metric:last-child small:last-child{grid-column:1/-1}
+  .cap-field,.cap-picker{width:100%}
+  .cap-picker input{width:68px}
+  .cap-presets{flex:1}
+  .cap-presets button{min-width:32px;flex:1;padding-inline:5px}
+}
 #wizard .box.list.stack{padding:var(--inset)}
 #wizard [data-vpn-section]>summary{cursor:pointer;font-weight:650}
 #wizard [data-vpn-section][open]>summary{margin-bottom:var(--inset)}
@@ -1878,6 +1935,7 @@ window.moduleRun=(...args)=>moduleRequest(false,...args);
 <script src="/assets/upgrade.js"></script>
 <script src="/assets/components.js"></script>
 <script src="/assets/home_routes.js"></script>
+<script src="/assets/capacity.js"></script>
 <script src="/assets/wizard.js"></script>
 <script src="/assets/memory.js"></script>
 <script src="/assets/portable.js"></script>
