@@ -26,7 +26,7 @@ const now=1797502010;
   await page.waitForFunction(()=>window.mockFeed&&typeof window.mockFeed.onmessage==='function');
   const push=frame=>page.evaluate(f=>window.mockFeed.onmessage({data:JSON.stringify(f)}),frame);
   async function point(t,rate,ram,extra={}){
-    const sample=[t,17,300*1048576,1024*1048576,41*1048576,null,ram*1048576];
+    const sample=[t,17,300*1048576,1024*1048576,ram*1048576,null,41*1048576];
     await push({now:t,resource:{source:'RouterOS',sample},rate:[t,[rate,0],[11000000,2500000]],...extra});
     return {legend:await page.locator('#legend-a').textContent(),processes:await page.locator('#container-key').textContent()};
   }
@@ -52,6 +52,6 @@ const now=1797502010;
   assert.match(d.legend,/· 5/);assert.match(d.processes,/104/);
   assert.deepEqual(await page.evaluate(()=>dash.channels.map(([at])=>at)),[now-295]);
   assert.deepEqual(errors,[]);
-  console.log('Clock OK: single late frame, confirmed rollback, traffic, PSS, channel history, cached future points');
+  console.log('Clock OK: single late frame, confirmed rollback, traffic, cgroup, channel history, cached future points');
  }finally{await browser.close()}
 })().catch(err=>{console.error(err);process.exitCode=1})

@@ -788,7 +788,7 @@ main{padding-top:10px}
       </div>
       <div class="box">
         <div class="spread"><h2>Нагрузка на роутер</h2><small id="resource-source"></small></div>
-        <div class="legend"><span class="key warn" id="cpu-key">Процессор</span><span class="key" style="color:var(--lilac)" id="ram-key">ОЗУ роутера</span><span class="key" style="color:#57dfaf" id="container-key">ОЗУ процессов (PSS)</span></div>
+        <div class="legend"><span class="key warn" id="cpu-key">Процессор</span><span class="key" style="color:var(--lilac)" id="ram-key">ОЗУ роутера</span><span class="key" style="color:#57dfaf" id="container-key">ОЗУ контейнера (cgroup)</span></div>
         <div class="figure"><canvas id="resources" role="img" aria-label="График нагрузки процессора и оперативной памяти"></canvas><div class="tooltip" hidden></div></div>
       </div>
     </div>
@@ -1501,19 +1501,18 @@ function charts(){
   text('chart-note',!point?'Ожидаем первый замер':'Нет свежих данных по выбранным каналам');
   const share=(used,total)=>total>0&&Number.isFinite(used)?used/total*100:null;
   // Plot percentages, but keep the historical bytes for the hovered sample.
-  // PSS and host usage share the host denominator. The old six-field
-  // format contains only cgroup counters; leave gaps for missing PSS.
-  const res=list(dash.resources).map(([time,cpu,used,total,,,pss])=>
-    [time,cpu,share(used,total),share(pss,total),used,pss]);
+  // Both resource formats carry memory.current at index 4. It includes file cache.
+  const res=list(dash.resources).map(([time,cpu,used,total,container])=>
+    [time,cpu,share(used,total),share(container,total),used,container]);
   const last=latestResources(),linux=dash.system?.resource_source==='Linux';
-  const ramName=linux?'ОЗУ Linux':'ОЗУ роутера',pssName='ОЗУ процессов (PSS)';
+  const ramName=linux?'ОЗУ Linux':'ОЗУ роутера',containerName='ОЗУ контейнера (cgroup)';
   const memory=(used,total)=>size(used)+(total?' из '+size(total):'');
   text('cpu-key','Процессор '+pct(last[1]));
   text('ram-key',ramName+' '+memory(last[2],last[3]));
-  text('container-key',pssName+' '+mib(last[6]));
+  text('container-key',containerName+' '+mib(last[4]));
   $('container-key').title=linux?'Доля от всей памяти Linux':'Доля от всей памяти роутера';
   chart('traffic',traffic,names,['#729fff','#57dfaf'].slice(0,names.length),false);
-  chart('resources',res,['Процессор',ramName,pssName],['#ffab79','#bf9dff','#57dfaf'],true)
+  chart('resources',res,['Процессор',ramName,containerName],['#ffab79','#bf9dff','#57dfaf'],true)
 }
 $('period').onchange=charts;
 window.addEventListener('resize',charts);

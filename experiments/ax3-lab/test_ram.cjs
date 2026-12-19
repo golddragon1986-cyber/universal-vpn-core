@@ -8,7 +8,7 @@ const MiB=1024**2;
 const pss='ОЗУ процессов (PSS)',cgroup='ОЗУ контейнера (cgroup)';
 const now=Math.floor(Date.now()/1000);
 const bytes=n=>n==null?null:n*MiB;
-const sample=(at,processes,online=true)=>[at,online?13:null,online?312:null,online?512:null,72,192,processes]
+const sample=(at,container,online=true)=>[at,online?13:null,online?312:null,online?512:null,container,192,72]
   .map((v,i)=>i<2?v:bytes(v));
 const initialLab={status:'ready',mihomo_count:1,pss_bytes:bytes(55),memory:{total:bytes(91)}};
 const nativeState={active:'base',revision:1,scenarios:[{id:'base',name:'test'}],settings:{mode:'redir-host'},
@@ -52,11 +52,11 @@ async function run(){
     const label=()=>page.locator('#container-key').innerText();
     const checkLegend=async value=>{
       const text=await label();
-      assert.ok(text.includes(pss),text);
+      assert.ok(text.includes(cgroup),text);
       if(value===null)assert.ok(text.includes('—')&&!/\d+\s*МиБ/.test(text),text);
       else if(value===0)assert.match(text,/\b0 (?:Б|МиБ)/);
       else assert.ok(text.includes(value+' МиБ'),text);
-      assert.doesNotMatch(text,/cgroup|контейнера|72 МиБ|91 МиБ|192 МиБ/i);
+      assert.doesNotMatch(text,/PSS|процессов|72 МиБ|91 МиБ|192 МиБ/i);
       assert.doesNotMatch(await page.locator('#container-key').getAttribute('title')||'',/лимит/i)
     };
     const chart=page.locator('#resources');
@@ -102,15 +102,15 @@ async function run(){
           if(pixels[i+1]>175&&pixels[i+1]-pixels[i]>70&&pixels[i+1]>pixels[i+2])return true;
         return false
       },secondsAgo/period);
-      assert.equal(hasLine,false,'green line crosses a gap in PSS samples')
+      assert.equal(hasLine,false,'green line crosses a gap in cgroup samples')
     }
     await load();
     await checkLegend(128);
     await plot(25);
     for(const [age,used] of [[30,64],[0,128]]){
       const text=await hover(age);
-      assert.ok(text.includes(pss+' '+used+' МиБ')&&text.includes('312 МиБ'),text);
-      assert.doesNotMatch(text,/72 МиБ|91 МиБ|192 МиБ|cgroup/i)
+      assert.ok(text.includes(cgroup+' '+used+' МиБ')&&text.includes('312 МиБ'),text);
+      assert.doesNotMatch(text,/72 МиБ|91 МиБ|192 МиБ|PSS/i)
     }
     // A fresh SSE point must replace the initial snapshot and stay independent of lab.memory.
     await live(sample(now+2,96));
@@ -123,11 +123,11 @@ async function run(){
     await checkLegend(0);await plot(0);
     rows=[sample(now-30,128),sample(now-15,null),sample(now,128)];
     await load();await plot(25);await gap(15);
-    assert.ok((await hover(15)).includes(pss+' —'));
+    assert.ok((await hover(15)).includes(cgroup+' —'));
     // A gap longer than the sampling window invalidates the legend but keeps history accessible.
     await push({now:now+95,rate:[now+95,[0,0],[0,0]]});
     await checkLegend(null);await hover(0,false);
-    assert.ok((await hover(95)).includes(pss+' 128 МиБ'));
+    assert.ok((await hover(95)).includes(cgroup+' 128 МиБ'));
     await live(sample(now+180,112));
     await checkLegend(112);await gap(90);await hover(90,false);
     // Older, coarser history from the dashboard must not overwrite live telemetry.
@@ -135,17 +135,19 @@ async function run(){
       system:{resource_source:'RouterOS',resource_online:false}}});
     await checkLegend(112);await plot(21.875);
     assert.match(await page.locator('#ram-key').innerText(),/312 МиБ/);
-    // start a clean canvas so an old valid marker cannot be mistaken for a fabricated point
-    rows=[sample(now,0).slice(0,6)];
+    rows=[sample(now,116).slice(0,6)];
+    await load();await checkLegend(116);await plot(116/512*100);
+    // Missing cgroup data must leave a gap even when PSS is available.
+    rows=[sample(now,null)];
     await load();await checkLegend(null);
-    assert.equal(await green(),null,'legacy six-field cgroup sample was drawn as PSS');
+    assert.equal(await green(),null,'PSS was substituted for missing cgroup usage');
     await live(sample(now+2,77.5,false));
     await checkLegend('77,5');
     assert.doesNotMatch(await label(),/%/);
-    assert.equal(await green(),null,'router is offline: no denominator for PSS');
+    assert.equal(await green(),null,'router is offline: no denominator for cgroup');
     assert.match(await page.locator('#ram-key').innerText(),/—/);
     const restored=sample(now+4,128);
-    restored[4]=restored[5]=null;
+    restored[6]=restored[5]=null;
     await live(restored);
     await checkLegend(128);await plot(25);
     const smaller=sample(now+6,128);
@@ -176,12 +178,12 @@ async function run(){
     assert.match(await page.locator('#ram-key').innerText(),/ОЗУ Linux/);
     assert.ok((await hover(0)).includes('ОЗУ Linux'));
     await page.locator('#language-toggle').click();
-    await page.waitForFunction(()=>document.querySelector('#container-key').textContent.includes('Process RAM (PSS)'));
-    assert.match(await label(),/Process RAM \(PSS\)\s+64 MiB/);
+    await page.waitForFunction(()=>document.querySelector('#container-key').textContent.includes('Container RAM (cgroup)'));
+    assert.match(await label(),/Container RAM \(cgroup\)\s+64 MiB/);
     assert.match(await page.locator('#ram-key').innerText(),/Linux RAM\s+312 MiB of 512 MiB/);
-    assert.match(await hover(0),/Process RAM \(PSS\)\s+64 MiB/);
+    assert.match(await hover(0),/Container RAM \(cgroup\)\s+64 MiB/);
     assert.deepEqual(errors,[]);
-    console.log('RAM OK: dashboard/SSE PSS, host denominator, hover, gaps and expiry, late stats, null/legacy/zero, offline and recovery, core / overview transitions, Linux');
+    console.log('RAM OK: dashboard/SSE cgroup, host denominator, hover, gaps and expiry, late stats, null/legacy/zero, offline and recovery, core / overview transitions, Linux');
   }finally{await browser.close()}
 }
 run().catch(e=>{console.error(e);process.exitCode=1});

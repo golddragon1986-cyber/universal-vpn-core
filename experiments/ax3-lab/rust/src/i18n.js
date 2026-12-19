@@ -22,7 +22,7 @@
   function fragment(text) {
     if (catalog.has(text)) return catalog.get(text);
     if (!ru.test(text)) return text;
-    const memory=/^(ОЗУ процессов \(PSS\)|ОЗУ Linux|ОЗУ роутера)(\s+[\d—].*)$/u.exec(text);
+    const memory=/^(ОЗУ контейнера \(cgroup\)|ОЗУ процессов \(PSS\)|ОЗУ Linux|ОЗУ роутера)(\s+[\d—].*)$/u.exec(text);
     if(memory)return lookup(memory[1])+fragment(memory[2]);
     if (/^Очередь [!\d]+$/.test(text)) return 'Queue '+text.slice(8);
     if (/^Сценарии подписки \(\d+\)$/.test(text)) return text.replace('Сценарии подписки','Subscription scenarios');
