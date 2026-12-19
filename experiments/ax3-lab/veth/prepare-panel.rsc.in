@@ -1,16 +1,16 @@
 {
-# Universal VPN Core 0.81b. Prepare the panel only, activation is performed in Components.
+# Universal VPN Core 0.82b. Prepare the panel only, activation is performed in Components.
 :local c [/container find where name="universal-vpn-core" and interface="uvpn-main-veth" and running=yes]
 :if ([:len $c]!=1) do={ :error "Expected one running universal-vpn-core container" }
 :local current [/container get $c image-id]
 :local params ""
-# TAR, bytes, SHA-256, layer, existing core and panel, incoming panel, required free KiB
+# TAR, bytes, SHA-256, layer, core, 0.8b panel, incoming panel, free KiB, 0.81b panel
 #@MATCH_IMAGES@
-:if ([:len $params]=0) do={ :error "Expected official image 0.8b or 0.77b with 0.8b components" }
+:if ([:len $params]=0) do={ :error "Expected an official 0.77b, 0.8b or 0.81b image with stock 0.8b or 0.81b components" }
 :if ([/system resource get free-memory]<67108864) do={ :error "Please free at least 64 MiB of RAM" }
 :local program ""
 #@PREPARE_PROGRAM@
-:put "Preparing the 0.81b panel. Keep this terminal open until Ready."
+:put "Preparing the 0.82b panel. Keep this terminal open until Ready."
 :if ([:len [/container find where name="universal-vpn-core" and interface="uvpn-main-veth" and image-id=$current and running=yes]]!=1) do={ :error "Container changed" }
 /container shell $c cmd=("/bin/sh -c '" . $program . "' prepare " . $params)
 }

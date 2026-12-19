@@ -8,7 +8,7 @@ import re
 
 
 HERE = Path(__file__).resolve().parent
-VERSION = "0.81b"
+VERSION = "0.82b"
 PLATFORMS = {"armv7": "linux/arm/v7", "arm64": "linux/arm64"}
 IMAGES = {
     f"universal-vpn-core-{arch}{suffix}.tar": (platform, VERSION + suffix)

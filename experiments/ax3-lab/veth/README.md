@@ -1,25 +1,33 @@
-# Установка и обновление Universal VPN Core 0.81b
+# Установка и обновление Universal VPN Core 0.82b
 
-## Обновление панели с 0.8b
+## Обновление с 0.81b через «Компоненты»
+
+Сохраните резервные копии панели и RouterOS. Дождитесь окончания операций и примените или отмените черновик. Откройте **Компоненты → Проверить доступные версии**. В строке **Панель** выберите **0.82b · GitHub** и нажмите **Обновить**. Дождитесь перезапуска панели. Для возврата предыдущей версии нажмите **Вернуть** в той же строке.
+
+Достаточно обновить панель. Mihomo v1.19.35, образ, подписки, настройки и накопленный учёт трафика сохраняются. Версия образа на главной может отличаться от версии панели. Для удаления и управления маршрутизацией используйте скрипты своего образа.
+
+**Изменилось удаление подписки.** Вместе с ней удаляются её соединения, сценарии, собственные балансировщики и задачи этих сценариев. Проверьте перечень перед подтверждением.
+
+## Обновление панели с 0.8b и резервный способ для 0.81b
 
 Сохраните резервные копии панели и RouterOS. Дождитесь окончания операций, примените или отмените черновик. Подключитесь к роутеру из доверенной локальной сети. Не удаляйте контейнер, том данных и правила.
 
 1. В терминале RouterOS выполните команду один раз и дождитесь сообщения `Ready`.
 
 ```routeros
-{ :local r [/tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/v0.81b/scripts/prepare-components-081.rsc" output=user as-value check-certificate=yes]; :if (($r->"status")!="finished") do={ :error "Download failed" }; :local run [:parse ($r->"data")]; $run }
+{ :local r [/tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/v0.82b/scripts/prepare-components-082.rsc" output=user as-value check-certificate=yes]; :if (($r->"status")!="finished") do={ :error "Download failed" }; :local run [:parse ($r->"data")]; $run }
 ```
 
-2. В панели 0.8b откройте **Компоненты → Локальные обновления → Проверить сборки**. Сверьте начало SHA-256 с сообщением в терминале и установите только **Панель Rust**.
-3. После перезапуска панели на главной странице появится **Панель 0.81b**. Образ останется прежним. Настройки, подписки и накопленный учёт трафика сохраняются. Mihomo v1.19.35 продолжает работать. Для маршрутизации и удаления используйте скрипты своего образа.
+2. В панели 0.8b откройте **Компоненты → Локальные обновления → Проверить сборки**. Сверьте начало SHA-256 с сообщением в терминале и установите только **Панель Rust**. В 0.81b обновите страницу «Компоненты», выберите «Подготовленная сборка» в строке панели и нажмите «Установить».
+3. После перезапуска панели на главной странице появится **Панель 0.82b**. Образ останется прежним. Настройки, подписки и накопленный учёт трафика сохраняются. Mihomo v1.19.35 продолжает работать. Для маршрутизации и удаления используйте скрипты своего образа.
 
 Скрипт определяет вариант по идентификатору образа, проверяет текущую панель и ядро, загружает TAR в оперативную память, сверяет SHA-256 архива и панели и готовит файл к установке. Требуются работающий контейнер, доступ к GitHub, не менее 64 МиБ свободной оперативной памяти и место для новой панели. При ошибке подготовки остановитесь и проверьте сообщение в терминале.
 
 Если запуск новой панели завершится ошибкой, супервизор попытается восстановить прежнюю. Для ручного отката откройте **Компоненты → Панель → Вернуть**. Следующие совместимые обновления можно будет устанавливать из GitHub после проверки версий в «Компонентах».
 
-Команда рассчитана на штатные компоненты 0.8b в образе 0.8b или 0.77b, включая UPX. Если у вас ещё панель или ядро 0.77b, сначала [обновите оба компонента до 0.8b](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/tag/v0.8b). Для ранних и сторонних сборок прямой переход не предусмотрен.
+Команда рассчитана на штатные компоненты 0.8b и 0.81b в образах 0.77b, 0.8b и 0.81b, включая UPX. Если у вас ещё панель или ядро 0.77b, сначала [обновите оба компонента до 0.8b](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/tag/v0.8b). Для ранних и сторонних сборок прямой переход не предусмотрен.
 
-## Чистая установка 0.81b
+## Чистая установка 0.82b
 
 Остальные разделы относятся к новой установке образа. Нужен пустой каталог. Сохраните резервные копии перед удалением старой установки. Не подключайте существующий том к новому образу.
 
@@ -46,12 +54,12 @@
 
 | Архитектура RouterOS | TAR | Место до загрузки | Место после загрузки | ОЗУ до и после загрузки |
 |---|---|---:|---:|---:|
-| `arm` (ARMv7) | [Обычный](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.81b/universal-vpn-core-armv7.tar) | 256 МиБ | 160 МиБ | — |
-| `arm64` | [Обычный](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.81b/universal-vpn-core-arm64.tar) | 320 МиБ | 192 МиБ | — |
-| `arm` (ARMv7) | [UPX](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.81b/universal-vpn-core-armv7-upx.tar) | 48 МиБ | 47 МиБ | 96 и 64 МиБ |
-| `arm64` | [UPX](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.81b/universal-vpn-core-arm64-upx.tar) | 81 МиБ | 80 МиБ | 192 и 128 МиБ |
+| `arm` (ARMv7) | [Обычный](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.82b/universal-vpn-core-armv7.tar) | 256 МиБ | 160 МиБ | — |
+| `arm64` | [Обычный](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.82b/universal-vpn-core-arm64.tar) | 320 МиБ | 192 МиБ | — |
+| `arm` (ARMv7) | [UPX](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.82b/universal-vpn-core-armv7-upx.tar) | 48 МиБ | 47 МиБ | 96 и 64 МиБ |
+| `arm64` | [UPX](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.82b/universal-vpn-core-arm64-upx.tar) | 81 МиБ | 80 МиБ | 192 и 128 МиБ |
 
-В таблице приведены пороги установщика. Для работы VPN с подписками и правилами оставьте дополнительную ОЗУ. Для обоих вариантов UPX архив размещается на временном диске `uvpn081ram` в ОЗУ. Скрипты, рабочие данные и распакованный образ хранятся на постоянном накопителе. При установке UPX во внутреннюю память после распаковки должно оставаться не менее 16 МиБ, иначе контейнер останется остановленным.
+В таблице приведены пороги установщика. Для работы VPN с подписками и правилами оставьте дополнительную ОЗУ. Для обоих вариантов UPX архив размещается на временном диске `uvpn082ram` в ОЗУ. Скрипты, рабочие данные и распакованный образ хранятся на постоянном накопителе. При установке UPX во внутреннюю память после распаковки должно оставаться не менее 16 МиБ, иначе контейнер останется остановленным.
 
 ## Выбор сети VETH
 
@@ -68,32 +76,32 @@
 
 ## Автоматическая установка из GitHub
 
-На целевом накопителе не должно быть каталога `universal-vpn`. Проверьте и остальные диски на наличие старых файлов установки. Убедитесь, что имя `uvpn-install-081.rsc` свободно. Выполните **одну** команду в терминале MikroTik. Загрузчик определит архитектуру и повторно проверит выбранную сеть после скачивания файлов.
+На целевом накопителе не должно быть каталога `universal-vpn`. Проверьте и остальные диски на наличие старых файлов установки. Убедитесь, что имя `uvpn-install-082.rsc` свободно. Выполните **одну** команду в терминале MikroTik. Загрузчик определит архитектуру и повторно проверит выбранную сеть после скачивания файлов.
 
 При установке **обычного образа** загрузчик сначала ищет внешний диск ext4. Если подходящих внешних дисков несколько, воспользуйтесь ручной установкой.
 
 ```routeros
-{ :global uvpn081Package "plain"; /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/v0.81b/scripts/install-latest.rsc" dst-path="uvpn-install-081.rsc" check-certificate=yes; /import file-name="uvpn-install-081.rsc" }
+{ :global uvpn082Package "plain"; /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/v0.82b/scripts/install-latest.rsc" dst-path="uvpn-install-082.rsc" check-certificate=yes; /import file-name="uvpn-install-082.rsc" }
 ```
 
-Для **UPX** загрузчик сначала проверяет внутренний накопитель. Он сам создаёт временный диск для TAR и удаляет его после распаковки. Если `uvpn081ram` уже существует, сначала выясните, кому принадлежит диск.
+Для **UPX** загрузчик сначала проверяет внутренний накопитель. Он сам создаёт временный диск для TAR и удаляет его после распаковки. Если `uvpn082ram` уже существует, сначала выясните, кому принадлежит диск.
 
 ```routeros
-{ :global uvpn081Package "upx"; /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/v0.81b/scripts/install-latest.rsc" dst-path="uvpn-install-081.rsc" check-certificate=yes; /import file-name="uvpn-install-081.rsc" }
+{ :global uvpn082Package "upx"; /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/v0.82b/scripts/install-latest.rsc" dst-path="uvpn-install-082.rsc" check-certificate=yes; /import file-name="uvpn-install-082.rsc" }
 ```
 
-Загрузчик сверяет SHA-256 и размеры из метаданных GitHub с закреплёнными в нём значениями для скриптов 01–04 и выбранного TAR. При отсутствии хеша или несовпадении проверка прерывает установку. После загрузки по HTTPS проверяется размер файлов на диске. RouterOS не пересчитывает SHA-256 всего TAR. После распаковки `01-install.rsc` сверяет `image-id` с SHA-256 конфигурации OCI из [BUILD-INFO.json](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.81b/BUILD-INFO.json). Если нужна проверка байтов самих файлов, используйте ручную установку.
+Загрузчик сверяет SHA-256 и размеры из метаданных GitHub с закреплёнными в нём значениями для скриптов 01–04 и выбранного TAR. При отсутствии хеша или несовпадении проверка прерывает установку. После загрузки по HTTPS проверяется размер файлов на диске. RouterOS не пересчитывает SHA-256 всего TAR. После распаковки `01-install.rsc` сверяет `image-id` с SHA-256 конфигурации OCI из [BUILD-INFO.json](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.82b/BUILD-INFO.json). Если нужна проверка байтов самих файлов, используйте ручную установку.
 
 Дождитесь сообщения об успешной установке и перейдите к проверке запуска. Сохраните показанный путь к каталогу и адрес панели.
 
 ## Ручная установка
 
-1. Скачайте из [выпуска 0.81b](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/tag/v0.81b) один TAR, `01-install.rsc`, `02-enable-routing.rsc`, `03-disable-routing.rsc` и `04-uninstall.rsc`. На компьютере сверьте хеши всех пяти файлов с [SHA256SUMS](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.81b/SHA256SUMS). В PowerShell используйте `Get-FileHash -Algorithm SHA256 -Path *.tar,*.rsc`.
+1. Скачайте из [выпуска 0.82b](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/tag/v0.82b) один TAR, `01-install.rsc`, `02-enable-routing.rsc`, `03-disable-routing.rsc` и `04-uninstall.rsc`. На компьютере сверьте хеши всех пяти файлов с [SHA256SUMS](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.82b/SHA256SUMS). В PowerShell используйте `Get-FileHash -Algorithm SHA256 -Path *.tar,*.rsc`.
 2. Создайте пустой каталог `universal-vpn` в корне выбранного диска ext4. Во внутренней памяти используйте `flash/universal-vpn`, если есть каталог `flash`, иначе `universal-vpn`. Загрузите туда четыре скрипта. В примерах ниже замените `usb1-part1/universal-vpn` на фактический путь.
 3. Обычный TAR положите рядом со скриптами без переименования и распаковки. Для **UPX** вместо этого создайте временный диск командой ниже, дождитесь его появления в Files и загрузите TAR с окончанием `-upx.tar` в корень этого диска. Данные на нём исчезнут после перезагрузки.
 
 ```routeros
-/disk add type=tmpfs slot=uvpn081ram tmpfs-max-size=48M smb-sharing=no media-sharing=no
+/disk add type=tmpfs slot=uvpn082ram tmpfs-max-size=48M smb-sharing=no media-sharing=no
 ```
 
 Запустите установку и дождитесь сообщения `Image verified`. При ошибке проверки образа не запускайте контейнер.
@@ -105,7 +113,7 @@
 Только при ручной установке UPX удалите созданный для неё временный диск. Убедитесь, что извлечение завершилось и посторонних данных на нём нет.
 
 ```routeros
-/disk remove [find where slot="uvpn081ram" and type="tmpfs" and mount-point="uvpn081ram"]
+/disk remove [find where slot="uvpn082ram" and type="tmpfs" and mount-point="uvpn082ram"]
 ```
 
 Запустите контейнер, затем импортируйте скрипт проверки готовности и включения маршрутизации.
@@ -129,7 +137,7 @@
 
 ## Клиенты и диагностика
 
-В разделе «Клиенты» нажмите «Обновить», чтобы сверить сети LAN и адреса доступа к панели. Найденные изменения применяются через очередь. Проверьте отчёт. Для отдельных клиентов можно задать [персональный сценарий](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.81b/experiments/ax3-lab/PERSONAL-SCENARIOS.md). В разделе [«Диагностика»](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.81b/experiments/ax3-lab/DIAGNOSTICS.md) доступны трассировщик и монитор соединений.
+В разделе «Клиенты» нажмите «Обновить», чтобы сверить сети LAN и адреса доступа к панели. Найденные изменения применяются через очередь. Проверьте отчёт. Для отдельных клиентов можно задать [персональный сценарий](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.82b/experiments/ax3-lab/PERSONAL-SCENARIOS.md). В разделе [«Диагностика»](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.82b/experiments/ax3-lab/DIAGNOSTICS.md) доступны трассировщик и монитор соединений.
 
 ## Изменение сети VETH из панели
 
@@ -160,12 +168,12 @@
 
 Контейнер и данные сохранятся. Для повторного включения выполните `02-enable-routing.rsc` на работающем контейнере и обновите DNS-кеш и соединения клиентов.
 
-## Удаление 0.81b
+## Удаление 0.82b
 
 **Скрипт удалит контейнер и рабочие данные, включая подписки и настройки.** Сохраните резервные копии на компьютер и выполните действия из раздела об отключении маршрутизации. Подтверждение действует один раз. После импорта дополнительного запроса не будет.
 
 ```routeros
-{ :global uvpnRemove081 "DELETE-0.81b"; /import file-name="usb1-part1/universal-vpn/04-uninstall.rsc" }
+{ :global uvpnRemove082 "DELETE-0.82b"; /import file-name="usb1-part1/universal-vpn/04-uninstall.rsc" }
 ```
 
-Скрипт проверит маркер `uvpnc-0.81b` и принадлежность служебных объектов, остановит контейнер и удалит его правила, выделенные ресурсы и каталоги `rootfs` и `data`. При незавершённой смене сети удаление блокируется. Каталог `universal-vpn` и файлы выпуска останутся. Для повторной установки с GitHub проверьте содержимое и освободите этот путь.
+Скрипт проверит маркер `uvpnc-0.82b` и принадлежность служебных объектов, остановит контейнер и удалит его правила, выделенные ресурсы и каталоги `rootfs` и `data`. При незавершённой смене сети удаление блокируется. Каталог `universal-vpn` и файлы выпуска останутся. Для повторной установки с GitHub проверьте содержимое и освободите этот путь.

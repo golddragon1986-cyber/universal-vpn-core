@@ -13,3 +13,5 @@ patches/mihomo-diagnostics.patch text eol=lf whitespace=-blank-at-eol,-space-bef
 scripts/prepare-components-08.rsc text eol=lf
 version/0.81b/universal-vpn/* text eol=lf
 scripts/prepare-components-081.rsc text eol=lf
+version/0.82b/universal-vpn/* text eol=lf
+scripts/prepare-components-082.rsc text eol=lf

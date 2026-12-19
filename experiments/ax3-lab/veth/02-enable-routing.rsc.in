@@ -1,5 +1,5 @@
 {
-# Universal VPN Core 0.81b. Enable routing only after readiness checks.
+# Universal VPN Core 0.82b. Enable routing only after readiness checks.
 :if ([/system device-mode get fetch] != true) do={ :error "Readiness checks require fetch=yes in device-mode" }
 :local lan "LAN"
 :local clients "uvpn-main-lan"
@@ -16,12 +16,12 @@
 :foreach folder,present in=$folders do={
     :local fileId [/file find where name=($folder . "/universal-vpn.install-marker")]
     :if ([:len $fileId] = 1) do={
-        :if ([/file get $fileId contents] != "uvpnc-0.81b") do={ :error "A different release owns this folder. Use its own scripts." }
+        :if ([/file get $fileId contents] != "uvpnc-0.82b") do={ :error "A different release owns this folder. Use its own scripts." }
         :if ([:len $base] > 0) do={ :error "More than one installation marker" }
         :set base $folder
     }
 }
-:if ([:len $base] = 0) do={ :error "Missing 0.81b marker. Check the disk before proceeding." }
+:if ([:len $base] = 0) do={ :error "Missing 0.82b marker. Check the disk before proceeding." }
 :local root ($base . "/rootfs")
 :local data ($base . "/data")
 :local instance [/container find where name="universal-vpn-core" and interface="uvpn-main-veth"]

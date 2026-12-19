@@ -1,5 +1,5 @@
 {
-# Universal VPN Core 0.81b. This is not an uninstaller.
+# Universal VPN Core 0.82b. This is not an uninstaller.
 :local folders {"universal-vpn"=true;"flash/universal-vpn"=true}
 :foreach disk in=[/disk find where mount-filesystem=yes] do={
     :local mount [/disk get $disk mount-point]
@@ -12,12 +12,12 @@
 :foreach folder,present in=$folders do={
     :local fileId [/file find where name=($folder . "/universal-vpn.install-marker")]
     :if ([:len $fileId] = 1) do={
-        :if ([/file get $fileId contents] != "uvpnc-0.81b") do={ :error "A different release owns this folder. Use its own scripts." }
+        :if ([/file get $fileId contents] != "uvpnc-0.82b") do={ :error "A different release owns this folder. Use its own scripts." }
         :if ([:len $base] > 0) do={ :error "More than one installation marker" }
         :set base $folder
     }
 }
-:if ([:len $base] = 0) do={ :error "Missing 0.81b marker. Check the disk before proceeding." }
+:if ([:len $base] = 0) do={ :error "Missing 0.82b marker. Check the disk before proceeding." }
 :local root ($base . "/rootfs")
 :local data ($base . "/data")
 :local instance [/container find where name="universal-vpn-core" and interface="uvpn-main-veth"]
@@ -26,7 +26,7 @@
     :if ($rootPath != $root && $rootPath != ("/" . $root)) do={ :error "Unexpected container root directory" }
     :if ([:tostr [/container get $instance mountlists]] != "uvpn-main" || [:tostr [/container get $instance envlists]] != "uvpn-main") do={ :error "Unexpected container environment or mount lists" }
 }
-:if ([:len $instance] != 1) do={ :error "0.81b container missing" }
+:if ([:len $instance] != 1) do={ :error "0.82b container missing" }
 :if ([:len [/ip firewall mangle find where comment~"^uvpn-main: rust clients "]] > 0 || [:len [/ip route find where comment="uvpn-main: native route"]] > 0 || [:len [/routing rule find where comment="uvpn-main: native return"]] > 0) do={
     :error "Select DIRECT and remove client overrides and exported routes in the panel before disabling routing"
 }
