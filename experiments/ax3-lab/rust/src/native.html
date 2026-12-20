@@ -140,7 +140,7 @@ td .status{white-space:nowrap}
 .segments button[aria-pressed=true]{color:white;background:#2c456e}
 .search{width:min(290px,100%);flex:1 1 190px}
 .filter{flex:0 1 230px}
-.scenario{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px var(--inset);border-bottom:1px solid var(--line)}
+.scenario{display:grid;grid-template-columns:minmax(0,1fr);align-items:center;gap:12px;padding:12px var(--inset);border-bottom:1px solid var(--line)}
 .scenario:last-child{border-bottom:0}
 .scenario.selected{background:#1b3337}
 .scenario .status,.scenario button{flex:none}
@@ -529,15 +529,21 @@ main{padding-top:10px}
   #overview #connections b{margin:0;padding:0}
 }
 #scenarios-list{container-type:inline-size}
+.scenario-clients{display:grid;min-width:0;gap:4px;font-size:13px;line-height:1.4}
+.scenario-clients summary{cursor:pointer;color:var(--blue)}
+.scenario-clients details>span{display:block;margin-top:4px}
+.scenario-clients .client-name{color:var(--muted)}
 .scenario>.scenario-actions{justify-content:flex-end;gap:8px}
 .scenario-actions>.scenario-choice{min-width:90px;justify-content:center}
 .scenario-actions>.scenario-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}
 .scenario-actions>.scenario-tools:empty{display:none}
 @container (min-width:790px){
-  .scenario{display:grid;grid-template-columns:minmax(0,1fr) auto}
+  .scenario{grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) min(470px,56%)}
+  #scenarios-list:has(.scenario-tools button+button) .scenario{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr) min(550px,56%)}
 }
 @container (max-width:789px){
-  .scenario{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+  .scenario{gap:8px}
+  .scenario-clients:empty{display:none}
   .scenario>.scenario-actions{justify-content:start}
   .scenario-actions>.scenario-tools{order:1}
 }
@@ -1520,20 +1526,43 @@ if(window.ResizeObserver){
   const chartResize=new ResizeObserver(charts);
   for(const id of ['traffic','resources'])chartResize.observe($(id).parentElement)
 }
+function scenarioClients(main,clients){
+  const column=el('div','scenario-clients');
+  if(main)column.append(el('strong','positive','Основной'));
+  if(!clients.length)return column;
+  column.setAttribute('role','group');
+  column.setAttribute('aria-label','Клиенты');
+  let host=column;
+  clients.forEach(({address,name},i)=>{
+    if(i===2&&clients.length>3){
+      host=el('details');
+      host.append(el('summary','','Показать ещё · '+(clients.length-i)));
+      column.append(host)
+    }
+    const ip=address.replace(/\/32$/,'');
+    const entry=el('span','',ip);
+    entry.translate=false;
+    if(name&&![ip,address,'uvpn-main: base','Контейнер · '+address].includes(name))
+      entry.append(el('span','client-name',' · '+name));
+    host.append(entry)
+  });
+  return column
+}
 function scenarios(){
   const data=list(state.scenarios);
-  if(!stamp('scenarios-list',[data,state.active,state.revision,!!state.pending,busy,switchTo,apiErrors.has('конфигурация')]))return;
+  const assignments=state.scenario_clients||{};
+  if(!stamp('scenarios-list',[data,state.active,assignments,state.revision,!!state.pending,busy,switchTo,apiErrors.has('конфигурация')]))return;
   $('scenarios-extra')._key=null;$('scenarios')._systemRev=null;
   const rows=data.map(s=>{
-    const isActive=s.id===state.active;
-    const row=el('div','scenario'+(isActive?' selected':'')),title=el('div');
+    const isActive=s.id===state.active,clients=list(assignments[s.id]);
+    const row=el('div','scenario'+(isActive||clients.length?' selected':'')),title=el('div');
     const heading=el('h3');heading.append(window.editorLinks.scenario(s.id,label(s)));
     title.append(heading);
     if(s.subscription||s.profile)title.append(el('small','',s.subscription||s.profile));
     const action=button(busy==='switch'&&switchTo===s.id?'Применяем…':'Выбрать',()=>{
       switchTo=s.id;$('confirm-name').replaceChildren(window.editorLinks.scenario(s.id,label(s)));$('confirm').showModal()
     },!!state.pending||!!busy||!s.id||apiErrors.has('конфигурация'));
-    row.append(title,isActive?badge('Активен','positive'):action);return row
+    row.append(title,scenarioClients(isActive,clients),isActive?badge('Активен','positive'):action);return row
   });
   $('scenarios-list').replaceChildren(...(data.length?rows:[empty('Нет подготовленных сценариев')]))
 }

@@ -793,7 +793,7 @@ fn reload(c: &Candidate) -> Checked<()> {
 
 fn persist(state: &Value) -> Checked<()> {
     save(ACTIVE, state)?;
-    *VIEW.write().unwrap_or_else(|e| e.into_inner()) = presented(state);
+    *VIEW.write().unwrap_or_else(|e| e.into_inner()) = published_view(state);
     Ok(())
 }
 fn publish(state: &Value) -> Checked<()> {
@@ -907,6 +907,30 @@ pub(crate) fn applied_module(name: &str) -> Checked<Value> {
         .get(name)
         .cloned()
         .unwrap_or_else(blank))
+}
+
+// Build once when publishing, including on a hot panel update. The scenario
+// list can include a preview, but usage must reflect the running client policy.
+fn published_view(state: &Value) -> Value {
+    let mut view = presented(state);
+    let network = &state["modules"]["network"];
+    let mut groups = std::collections::BTreeMap::<&str, Vec<Value>>::new();
+    if let Some(rows) = network["clients"].as_array() {
+        if let Ok(effective) = crate::network::assigned_ids(network) {
+            for row in rows {
+                if !row["id"].as_str().is_some_and(|id| effective.contains(id)) {
+                    continue;
+                }
+                if let Ok((id, _)) = crate::personal::parse(row["route"].as_str().unwrap_or_default()) {
+                    groups.entry(id).or_default().push(json!({
+                        "address":row["address"],"name":row["name"]
+                    }));
+                }
+            }
+        }
+    }
+    view["scenario_clients"] = json!(groups);
+    view
 }
 
 fn presented(state: &Value) -> Value {
@@ -1752,7 +1776,7 @@ pub fn serve() -> Checked<()> {
         &config,
         &state["view"]["settings"],
     )?;
-    *VIEW.write().map_err(|_| "Ошибка панели")? = presented(&state);
+    *VIEW.write().map_err(|_| "Ошибка панели")? = published_view(&state);
     reconcile_ingress(&state);
     drop(state);
     crate::meter::start();
@@ -1794,6 +1818,34 @@ mod tests {
         assert_eq!(core_request_error("/providers/proxies/g/a/healthcheck?url=test", StatusCode(504)), "Истекло время проверки сервера");
         assert_eq!(core_request_error("/connections", StatusCode(503)), "Нет ответа от ядра");
     }
+    #[test]
+    fn scenario_clients_follow_applied_policy_even_with_a_draft() {
+        let a = "1111111111111111";
+        let b = "2222222222222222";
+        let row = |id: &str, address: &str, route: &str, enabled: bool| {
+            json!({"id":id,"name":id,"address":address,"route":route,"enabled":enabled})
+        };
+        let live = json!({"clients":[
+            row("office","192.168.10.0/24",&format!("SCENARIO:{a}"),true),
+            row("except","192.168.10.2","RULES",true),
+            row("phone","192.168.11.3",&format!("SCENARIO:{a}:DIRECT"),true),
+            row("disabled","192.168.11.4",&format!("SCENARIO:{b}"),false),
+            row("covered","192.168.12.0/31",&format!("SCENARIO:{b}"),true),
+            row("left","192.168.12.0","BYPASS",true),
+            row("right","192.168.12.1","RULES",true)
+        ]});
+        let draft = json!({"clients":[row("new","192.168.11.3",&format!("SCENARIO:{b}"),true)]});
+        let state = json!({"id":b,"modules":{"network":live},"view":{"network":live},
+            "staged":{"network":draft},"preview":{"network":draft}});
+        let v = published_view(&state);
+        assert_eq!(v["scenario_clients"], json!({(a):[
+            {"address":"192.168.10.0/24","name":"office"},
+            {"address":"192.168.11.3","name":"phone"}
+        ]}));
+        assert_eq!(v["active"],b);
+        assert_eq!(v["network"],draft);
+    }
+
     #[test]
     fn header_uses_live_routes_while_draft_changes_the_profile() {
         let state = json!({
