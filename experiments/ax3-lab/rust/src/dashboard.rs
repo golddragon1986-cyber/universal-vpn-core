@@ -238,7 +238,7 @@ impl Cpu {
     }
 }
 
-fn bytes(text: &str, key: &str) -> Option<u64> {
+pub(crate) fn bytes(text: &str, key: &str) -> Option<u64> {
     text.lines().find_map(|line| {
         let mut parts = line.strip_prefix(key)?.split_whitespace();
         let kib = parts.next()?.parse::<u64>().ok()?;

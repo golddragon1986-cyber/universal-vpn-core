@@ -52,6 +52,18 @@ function library(v){
 // the chosen pair to a public MRS. Never trust a URL in a search result.
 window.metaCubePicker=route=>{
  const root=el('div','stack'),q=input('','search'),results=select([]),key=input(),status=el('small','hint');
+ const storage=select([['disk','На носителе'],['ram','Только в ОЗУ']]),hint=note('');
+ try{if(localStorage.getItem('uvpnc.indexStorage')==='ram')storage.value='ram'}catch{}
+ function describe(){
+  hint.textContent=storage.value==='ram'
+   ?'Индекс загружается на RAM-диск и удаляется после 5 минут без поиска. На носитель записываются только добавленные наборы.'
+   :'Индекс сохраняется на носителе и обновляется раз в неделю при поиске.';
+ }
+ storage.onchange=()=>{
+  reset();describe();
+  try{localStorage.setItem('uvpnc.indexStorage',storage.value)}catch{}
+ };
+ describe();
  q.placeholder='Например, google или www.youtube.com';q.maxLength=253;key.maxLength=64;
  status.setAttribute('role','status');
  const selected=el('div','stack');
@@ -62,31 +74,31 @@ window.metaCubePicker=route=>{
   selected.hidden=!item;
   key.value=item?('meta-'+item.kind+'-'+item.name.replace(/!/g,'not-').replace(/[^A-Za-z0-9_-]+/g,'-')).slice(0,64):'';
  }
- function reset(){seq++;matches=[];results.replaceChildren();choose();status.textContent=''}
+ function reset(){seq++;matches=[];results.replaceChildren();choose();status.textContent='';status.className='hint'}
  async function search(refresh){
   reset();
   if(!q.value.trim()){status.textContent='Введите название категории или домен';return}
   const id=seq;
   status.textContent=refresh?'Обновление индекса…':'Поиск по индексу…';
   try{
-   const r=await moduleRun('geo','index_search',{query:q.value.trim(),download_route:route.value,refresh});
+   const r=await moduleRun('geo','index_search',{query:q.value.trim(),download_route:route.value,refresh,index_storage:storage.value});
    if(id!==seq)return;
    matches=list(r.results);
    results.replaceChildren(...matches.map((v,i)=>new Option((v.kind==='geoip'?'GeoIP':'GeoSite')+' · '+v.name+' · '+fmt(v.count)+' · '+v.match,i)));
    choose();
    status.textContent=(r.stale?'Не удалось обновить индекс. Используется сохранённая копия. ':'')+
     (matches.length?'Найдено категорий · '+matches.length:'Совпадений нет');
-  }catch(e){if(id===seq)status.textContent=e.message}
+  }catch(e){if(id===seq){status.textContent=e.message;status.className='negative'}}
  }
  q.oninput=reset;results.onchange=choose;
  q.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();search(false)}};
- root.append(field('Категория или домен',q),row(button('Найти в MetaCubeX',()=>search(false)),button('Обновить индекс и найти',()=>search(true))),status,selected);
+ root.append(field('Хранение индекса',storage),hint,field('Категория или домен',q),row(button('Найти в MetaCubeX',()=>search(false)),button('Обновить индекс и найти',()=>search(true))),status,selected);
  reset();
  return {root,selected,args(){
   const item=matches[results.selectedIndex];
   if(!item)throw Error('Выберите категорию MetaCubeX');
   if(!key.value.trim())throw Error('Укажите название набора');
-  return {meta:{kind:item.kind,name:item.name},download_route:route.value,key:key.value.trim(),target:''}
+  return {meta:{kind:item.kind,name:item.name},index_storage:storage.value,download_route:route.value,key:key.value.trim(),target:''}
  }};
 };
 function geo(v){
@@ -285,7 +297,7 @@ function geo(v){
  }
  const presets=ui('Встроенные источники GeoDAT',note('Скачайте или обновите нужный набор. Изменения попадут в общий черновик.'),sourceGrid);
  const via=select([['DIRECT','Напрямую'],['SELECTOR','Основной маршрут']]),meta=window.metaCubePicker(via),dest=select(targets);
- const index=details('Каталог MetaCubeX',note('Поиск выполняется на роутере. При первом запросе панель загрузит индекс, затем будет обновлять его раз в неделю.'),
+ const index=details('Каталог MetaCubeX',note('Поиск выполняется на роутере.'),
   field('Маршрут загрузки',via),meta.root);
  meta.selected.append(field('Маршрут для набора',dest),row(
   act('Предпросмотр',()=>{const p=meta.args();inspect(p.meta.name,'preview',p)}),

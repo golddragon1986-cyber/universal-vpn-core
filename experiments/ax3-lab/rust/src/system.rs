@@ -212,7 +212,7 @@ fn inspection(module: &str, action: &str) -> bool {
         || matches!(
             (module, action),
             ("diagnostics","connections" | "trace")
-                | ("geo", "browse" | "catalog")
+                | ("geo", "browse" | "catalog" | "index_search")
                 | ("network", "routes_page" | "router_zones")
                 | ("router" | "scenario", "inspect")
                 | ("scenario", "legacy" | "lookup")
@@ -736,6 +736,7 @@ mod tests {
     fn opening_pages_does_not_consume_action_history() {
         for (module, action) in [
             ("geo", "catalog"),
+            ("geo", "index_search"),
             ("geo", "browse"),
             ("network", "routes_page"),
             ("scenario", "inspect"),

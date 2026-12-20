@@ -56,6 +56,7 @@ pub(crate) fn registration(row: &Value) -> bool {
 // The same weekly index as panel 0.7.3. Search terms never leave this host.
 // The downloaded SQLite file supplies names and counts only, never URLs.
 mod meta {
+    mod ram;
     use super::*;
     use rusqlite::{Connection, OpenFlags};
     use std::{fs, io::Read};
@@ -65,6 +66,7 @@ mod meta {
     const INVALID: &str = "Не удалось прочитать индекс MetaCubeX";
     const WRITE: &str = "Не удалось сохранить индекс MetaCubeX. Проверьте свободное место";
     const LIMIT: u64 = 256 * 1024 * 1024;
+    const ESTIMATE: u64 = 18_153_472;
     static LOCK: Mutex<()> = Mutex::new(());
 
     fn open(path: &Path) -> Checked<Connection> {
@@ -75,7 +77,12 @@ mod meta {
         Ok(db)
     }
 
-    fn unpack(raw: &[u8], path: &Path) -> Checked<()> {
+    struct Scratch<'a>(&'a Path);
+    impl Drop for Scratch<'_> {
+        fn drop(&mut self) { let _ = fs::remove_file(self.0); }
+    }
+
+    fn unpack(raw: &[u8], path: &Path, ram_only: bool) -> Checked<Connection> {
         // Single gzip member under 256 MiB. Never trust ISIZE to bound
         // decompression on its own or write past the checked allocation.
         let last = raw.last_chunk::<4>().ok_or(INVALID)?;
@@ -83,9 +90,20 @@ mod meta {
         if !(1..=LIMIT).contains(&expected) {
             return Err(INVALID);
         }
-        crate::storage::Target::Data.check(expected)?;
+        if ram_only {
+            ram::check(expected, 0)?;
+        } else {
+            crate::storage::Target::Data.check(expected)?;
+        }
         let mut gz = flate2::read::GzDecoder::new(raw);
-        let mut file = fs::File::create_new(path).map_err(|_| WRITE)?;
+        let mut opts = fs::OpenOptions::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.write(true).create_new(true).open(path).map_err(|_| WRITE)?;
+        let scratch = ram_only.then(|| Scratch(path));
         let size = std::io::copy(&mut (&mut gz).take(expected), &mut file).map_err(|_| WRITE)?;
         if size != expected || gz.read(&mut [0]).map_err(|_| INVALID)? != 0 {
             return Err(INVALID);
@@ -93,6 +111,10 @@ mod meta {
         file.sync_all().map_err(|_| WRITE)?;
         drop(file);
         let db = open(path)?;
+        if ram_only {
+            drop(scratch);
+            db.execute_batch("PRAGMA temp_store=MEMORY;").map_err(|_| INVALID)?;
+        }
         let check: String = db.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))
             .map_err(|_| INVALID)?;
         if check != "ok" {
@@ -104,13 +126,25 @@ mod meta {
         ] {
             db.query_row(sql, [], |_| Ok(())).map_err(|_| INVALID)?;
         }
-        Ok(())
+        Ok(db)
     }
 
-    fn index(route: &str, force: bool) -> Checked<(Connection, bool)> {
+    fn with_index<T>(args: &Value, force: bool, read: impl FnOnce(&Connection, bool) -> Checked<T>) -> Checked<T> {
+        let route = s(&args["download_route"]);
         if !matches!(route, "" | "DIRECT" | "SELECTOR") {
             return Err("Неизвестный маршрут загрузки GeoDAT");
         }
+        if args["index_storage"] == "ram" {
+            return ram::query(route, force, read);
+        }
+        if !args["index_storage"].is_null() && args["index_storage"] != "disk" {
+            return Err(INVALID);
+        }
+        let (db, stale) = index(route,force)?;
+        read(&db,stale)
+    }
+
+    fn index(route: &str, force: bool) -> Checked<(Connection, bool)> {
         let _lock = LOCK.lock().map_err(|_| INVALID)?;
         let path = Path::new(CACHE).join("geodata-search.sqlite");
         let fresh = path.metadata().and_then(|m| m.modified()).ok()
@@ -125,10 +159,10 @@ mod meta {
             let _writer = crate::storage::writer()?;
             // Until the gzip trailer arrives use the existing SQLite file
             // or the size of the index shipped with this release.
-            let estimate = path.metadata().map(|m| m.len()).unwrap_or(18_153_472);
+            let estimate = path.metadata().map(|m| m.len()).unwrap_or(ESTIMATE);
             crate::storage::Target::Data.check(estimate)?;
             let (raw, _) = fetch::geodata(INDEX_URL, MAX, route, true)?;
-            unpack(&raw, &tmp)?;
+            unpack(&raw, &tmp, false)?;
             fs::rename(&tmp, &path).map_err(|_| WRITE)
         })();
         if let Err(e) = update {
@@ -228,8 +262,10 @@ mod meta {
 
     pub(super) fn search(args: &Value) -> Checked<Value> {
         let q = terms(s(&args["query"]))?;
-        let (db, stale) = index(s(&args["download_route"]), args["refresh"] == true)?;
-        Ok(json!({"results":find(&db,&q)?,"stale":stale,"index":"MetaCubeX"}))
+        with_index(args, args["refresh"] == true, |db,stale| {
+            Ok(json!({"results":find(db,&q)?,"stale":stale,"index":"MetaCubeX",
+                "index_storage":if args["index_storage"]=="ram" {"ram"} else {"disk"}}))
+        })
     }
 
     fn provider(db: &Connection, kind: &str, name: &str, route: &str) -> Checked<Value> {
@@ -247,8 +283,7 @@ mod meta {
             return Err("Проверьте категорию MetaCubeX");
         }
         let route = s(&args["download_route"]);
-        let (db, _) = index(route, false)?;
-        provider(&db,kind,name,route)
+        with_index(args, false, |db,_| provider(db,kind,name,route))
     }
     #[cfg(test)]
     mod tests {
@@ -256,6 +291,7 @@ mod meta {
 
         #[test]
         fn local_search_pairs_and_validates_sources() {
+            assert!(search(&json!({"query":"news","index_storage":"invalid"})).is_err());
             let db = Connection::open_in_memory().unwrap();
             db.execute_batch("
               CREATE TABLE categories(kind TEXT,name TEXT,count INTEGER);
@@ -301,10 +337,10 @@ mod meta {
             let file = std::env::temp_dir().join(format!("uvpnc-index-{}.sqlite",std::process::id()));
             let raw = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"),"/../../../data/geodata-search.sqlite.gz")).unwrap();
             crate::storage::with_free(24 * crate::storage::MIB, || {
-                assert!(crate::storage::fatal(unpack(&raw,&file).unwrap_err()));
+                assert!(crate::storage::fatal(unpack(&raw,&file,false).unwrap_err()));
                 assert!(!file.exists());
             });
-            unpack(&raw,&file).unwrap();
+            unpack(&raw,&file,false).unwrap();
             let db = open(&file).unwrap();
             assert!(db.execute("DELETE FROM categories", []).is_err());
             assert!(!find(&db,&terms("www.youtube.com").unwrap()).unwrap().is_empty());
