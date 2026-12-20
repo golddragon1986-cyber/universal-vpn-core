@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="340" viewBox="0 0 1200 340" fill="none" role="img" aria-labelledby="title description">
+  <title id="title">One MikroTik router, two routes</title>
+  <desc id="description">The laptop reaches a site through a VPN server in Helsinki. The TV reaches the same site through the ISP.</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2="1"><stop stop-color="#132844"/><stop offset="1" stop-color="#091428"/></linearGradient>
+    <linearGradient id="tile" x2=".15" y2="1"><stop stop-color="#203f66"/><stop offset="1" stop-color="#11213b"/></linearGradient>
+    <linearGradient id="u" x2="0" y2="1"><stop stop-color="#63d5ff"/><stop offset="1" stop-color="#3768fc"/></linearGradient>
+    <linearGradient id="screen" x2=".85" y2="1"><stop stop-color="#2552ba"/><stop offset="1" stop-color="#47c8ff"/></linearGradient>
+    <linearGradient id="tv" x2=".85" y2="1"><stop stop-color="#0e7181"/><stop offset="1" stop-color="#27c7a6"/></linearGradient>
+    <radialGradient id="glow"><stop stop-color="#2e79d1" stop-opacity=".36"/><stop offset="1" stop-color="#2e79d1" stop-opacity="0"/></radialGradient>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse"><circle cx="12" cy="12" r="1.15" fill="#7090b4" opacity=".22"/></pattern>
+  </defs>
+  <rect width="1200" height="340" rx="26" fill="url(#bg)"/>
+  <rect width="1200" height="340" rx="26" fill="url(#grid)"/>
+  <ellipse cx="600" cy="167" rx="444" ry="167" fill="url(#glow)"/>
+  <g stroke="#78b3fc" opacity=".12"><circle cx="600" cy="170" r="150"/><circle cx="600" cy="170" r="166"/></g>
+  <g stroke-linejoin="round" stroke-linecap="round">
+    <g transform="translate(0 0)" stroke="#62bcff">
+      <path d="M305 90H370Q386 90 398 102L417 121Q427 131 445 131H468M732 131H755Q773 131 783 121L802 102Q814 90 830 90H902" stroke-width="12" opacity=".08"/>
+      <path d="M305 90H370Q386 90 398 102L417 121Q427 131 445 131H468M732 131H755Q773 131 783 121L802 102Q814 90 830 90H902" stroke-width="3"/>
+      <circle cx="306" cy="90" r="5" fill="#62bcff"/><circle cx="464" cy="131" r="5" fill="#62bcff"/><circle cx="736" cy="131" r="5" fill="#62bcff"/>
+      <path d="m348 83 8 7-8 7m539-17 15 10-15 10" stroke-width="3.5"/>
+    </g>
+    <g transform="translate(0 340) scale(1 -1)" stroke="#37dec3">
+      <path d="M305 90H370Q386 90 398 102L417 121Q427 131 445 131H468M732 131H755Q773 131 783 121L802 102Q814 90 830 90H902" stroke-width="12" opacity=".08"/>
+      <path d="M305 90H370Q386 90 398 102L417 121Q427 131 445 131H468M732 131H755Q773 131 783 121L802 102Q814 90 830 90H902" stroke-width="3"/>
+      <circle cx="306" cy="90" r="5" fill="#37dec3"/><circle cx="464" cy="131" r="5" fill="#37dec3"/><circle cx="736" cy="131" r="5" fill="#37dec3"/>
+      <path d="m348 83 8 7-8 7m539-17 15 10-15 10" stroke-width="3.5"/>
+    </g>
+    <g transform="translate(36 53)">
+      <rect x="7" y="2" width="86" height="59" rx="6" fill="#0d1931" stroke="#a9d8ff" stroke-width="3"/>
+      <rect x="13" y="8" width="74" height="46" rx="2" fill="url(#screen)"/>
+      <path d="M13 44 31 27 47 41 61 24 87 49V54H13Z" fill="#2045a0"/><path d="M13 53 44 32 72 54H13Z" fill="#2f74d6"/><circle cx="71" cy="18" r="5" fill="#fff3cd"/>
+      <path d="M7 62H93L100 69Q100 73 94 73H6Q0 73 0 69Z" fill="#89c8fc"/><path d="M40 65h20" stroke="#3166a6" stroke-width="3"/>
+    </g>
+    <g transform="translate(36 212)">
+      <path d="m26 61-9 12m57-12 9 12" stroke="#9cdedb" stroke-width="4"/><rect x="1" y="2" width="98" height="60" rx="6" fill="#0a2133" stroke="#9ce1db" stroke-width="3"/>
+      <rect x="7" y="8" width="86" height="48" rx="2" fill="url(#tv)"/><path d="M7 48Q40 26 58 38T93 30V56H7Z" fill="#094861" opacity=".43"/><path d="M43 19 63 32 43 45Z" fill="#eafffb"/>
+    </g>
+    <g transform="translate(918 49)">
+      <path d="M40 2C54 11 62 12 74 15V37Q74 63 40 81 6 63 6 37V15Q25 11 40 2Z" fill="#193e70" stroke="#78caff" stroke-width="3"/>
+      <path d="M40 10 66 21V36Q66 57 40 72Z" fill="#275b99"/><rect x="27" y="36" width="26" height="21" rx="4" fill="#9be0ff"/><path d="M32 36V31a8 8 0 0 1 16 0V36" stroke="#9be0ff" stroke-width="4"/><path d="M40 44v5" stroke="#0f3974" stroke-width="4"/>
+    </g>
+    <g transform="translate(958 250)" stroke="#59e5cf" stroke-width="3"><circle r="36" fill="#103b48"/><ellipse rx="16" ry="36"/><path d="M-36 0h72M-30-20Q0-8 30-20M-30 20Q0 8 30 20"/></g>
+  </g>
+  <rect x="469" y="46" width="262" height="265" rx="29" fill="#081629" stroke="#37577c" stroke-width="2"/>
+  <rect x="469" y="31" width="262" height="250" rx="29" fill="url(#tile)" stroke="#53769f" stroke-width="2"/>
+  <path d="M500 294h69m6 0h23" stroke="#354d69" stroke-width="6" stroke-linecap="round"/>
+  <g fill="#46e7bf"><circle cx="667" cy="294" r="3.5"/><circle cx="681" cy="294" r="3.5"/><circle cx="695" cy="294" r="3.5"/></g>
+  <g transform="translate(544 50) scale(1.75)">
+    <path d="M12 10v25a20 20 0 0 0 40 0V10" stroke="url(#u)" stroke-width="12"/>
+    <path fill="#ff702f" d="M32 10 42 16v12l-10 6-10-6V16z"/><path fill="#ffae49" d="m22 16 10 6v12l-10-6z"/><path fill="#ffe5ab" d="m22 16 10-6 10 6-10 6z"/>
+  </g>
+  <g font-family="Segoe UI, Arial, sans-serif" fill="#f3f8ff">
+    <text x="600" y="204" font-weight="700" font-size="49" text-anchor="middle">UvpnC</text>
+    <text x="600" y="242" font-size="22" text-anchor="middle" fill="#c6dbf3">MikroTik RouterOS</text>
+    <g font-size="27" font-weight="650">
+      <text x="157" y="82">Laptop</text><text x="157" y="242">TV</text>
+      <text x="1016" y="82" fill="#8ad2ff">VPN</text><text x="1016" y="242" fill="#5cf0d4">Direct</text>
+    </g>
+    <g font-size="21" fill="#bfcee3">
+      <text x="157" y="115">192.168.88.35</text><text x="157" y="275">192.168.88.45</text>
+      <text x="1016" y="115">Helsinki</text><text x="1016" y="275">Local ISP</text>
+    </g>
+  </g>
+</svg>

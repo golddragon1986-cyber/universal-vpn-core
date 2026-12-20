@@ -2,184 +2,168 @@
 
 # Universal VPN Core
 
-**English** · [Русский](#русский)　|　**[↓ Install 0.82b](#install)** · [User guide](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/English) · [Download 0.82b](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/tag/v0.82b) · [What's new](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.82b/version/0.82b/universal-vpn/CHANGELOG.md)
+**English** · [Русский](#русский)　 |　 **[Install on MikroTik ↓](#install)** · [Features](#features) · [Quick setup](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Quick-setup) · [User guide](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/English)
 
-Choose which devices and sites use a VPN on your **MikroTik router**. UvpnC runs Mihomo in a RouterOS container. Manage routes and DNS from one web panel, without installing a VPN app on each device.
+**UvpnC runs on your MikroTik router.** It uses Mihomo in a RouterOS container. Add a VPN subscription or server once, then use the local web panel to choose which devices and sites use it. No VPN app is needed on your phone, laptop or TV.
 
-[![One router sends the laptop through a VPN and the TV directly through the ISP](https://raw.githubusercontent.com/wiki/golddragon1986-cyber/universal-vpn-core/images/en/lan-routing.png)](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Personal-scenarios)
+[![A MikroTik router sends laptop traffic to a VPN server in Helsinki and TV traffic directly to the ISP](docs/images/network-en.svg)](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Personal-scenarios)
+
+**One network, two routes.** In this example the laptop uses the VPN for every site. The TV uses it only for sites on the block lists. [Set up this example →](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Personal-scenarios)
 
 <a name="install"></a>
 
-## Install UvpnC 0.82b
+## Install UvpnC on MikroTik
 
-[0.82b installation and update guide (Russian)](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.82b/version/0.82b/universal-vpn/README.md) · [Router checklist](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Prepare-MikroTik)
+**[Step-by-step installation →](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation)**　·　[Latest installer and files](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest)　·　[Update an existing installation](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Upgrade)
 
-**Upgrade from 0.81b**
+1. **Check the router.** Run the [WinBox check](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation#preflight) from your LAN. You need ARMv7 or ARM64, the RouterOS `container` package and permission to use `container` and `fetch`.
+2. **Choose the image.** The standard build uses less RAM. UPX saves disk space. [Compare storage and RAM for your network](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation#choose).
+3. **Back up RouterOS.** Keep a separate WinBox connection. The installer configures client routing and DNS. Run **one** fresh-install command from the [latest release](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest) or the section below.
 
-Back up the panel and RouterOS. Wait for the queue to finish and resolve any pending changes. In **Components**, check for available versions. In the **Panel** row, select **0.82b · GitHub** and click **Update**. The panel restarts. Mihomo keeps running, and the image version stays the same. Your settings, subscriptions and traffic totals are preserved. Use **Roll back** in the same row to restore the previous panel.
+<details>
+<summary><strong>Fresh install commands for WinBox</strong> · Standard and UPX</summary>
 
-**Before deleting a subscription**, check the confirmation dialog. Deletion now includes its connections, scenarios, dedicated balancers and scenario tasks. The shared pool and other subscriptions are preserved.
+For a new container only. If `172.31.41.0/24` is in use, [choose a different VETH subnet](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/VETH-network#install) first. In **WinBox → New Terminal**, run the command for your chosen build. The script detects the architecture.
 
-**Upgrade from 0.8b**
-
-Back up the panel and RouterOS. Wait for the queue to finish and resolve any pending changes. Run this command in the RouterOS terminal from your LAN.
-
-```routeros
-{ :local r [/tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/v0.82b/scripts/prepare-components-082.rsc" output=user as-value check-certificate=yes]; :if (($r->"status")!="finished") do={ :error "Download failed" }; :local run [:parse ($r->"data")]; $run }
-```
-
-Wait for **Ready**. Open **Components → Local updates → Check builds**, compare the hash and install only the **Rust panel**. Your panel will show 0.82b. This keeps the original image, subscriptions, settings, traffic totals and running Mihomo. For rollback, select **Components → Panel → Roll back**.
-
-For 0.77b, first [update both components to 0.8b](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/tag/v0.8b). Older and custom installations need a separate migration.
-
-**New installation**
-
-**Before you start**
-
-- Check RouterOS 7.25.x on ARMv7 or ARM64. ARM64 requires 4 KiB kernel pages.
-- Enable the `container` package and check `container=yes` and `fetch=yes` in device mode.
-- Use a trusted LAN and keep a separate connection to WinBox.
-
-Back up your router. If `172.31.41.0/24` is in use, [choose another VETH subnet](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/VETH#install) first. The installer enables client DNS redirection and routing after checking the container.
-
-In **WinBox → New Terminal**, run **one** of the commands below.
-
-### Standard image
-
-Use this when storage permits. You need 256 MiB free disk space on ARMv7 or 320 MiB on ARM64. The installer prefers an external ext4 disk.
+**Standard image** · At least 256 MiB free disk space on ARMv7 or 320 MiB on ARM64. The installer prefers a suitable external ext4 drive.
 
 ```routeros
 { :global uvpn082Package "plain"; /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/v0.82b/scripts/install-latest.rsc" dst-path="uvpn-install-082.rsc" check-certificate=yes; /import file-name="uvpn-install-082.rsc" }
 ```
 
-### UPX image
-
-The archive is staged in RAM. ARMv7 needs 48 MiB disk and 96 MiB RAM free before download. ARM64 needs 81 MiB disk and 192 MiB RAM. Leave extra RAM for normal use.
+**UPX image** · At least 48 MiB free disk space and 96 MiB free RAM on ARMv7, or 81 MiB and 192 MiB on ARM64. [Check RAM for active devices](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation#ram-load) as well.
 
 ```routeros
 { :global uvpn082Package "upx"; /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/v0.82b/scripts/install-latest.rsc" dst-path="uvpn-install-082.rsc" check-certificate=yes; /import file-name="uvpn-install-082.rsc" }
 ```
 
-**After installation**, open the LAN address printed by the installer. [Add your subscription or server](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Quick-setup) and [verify the route](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Route-diagnostics). Traffic goes directly through your ISP until you select a VPN route.
+</details>
 
----
+**First connection.** Open the LAN address printed by the installer. In [Quick setup](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Quick-setup), import your subscription or server, test it and enable it. Select the server as the **Main route**, choose a **Scenario** and apply. With `DIRECT` selected, traffic still goes through your ISP.
 
-## What you can do
+<a name="features"></a>
 
-- [Choose a built-in scenario](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Built-in-scenarios) to route all traffic, selected sites or everything outside your exceptions.
-- [Give a device its own rules and DNS](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Personal-scenarios) while other devices keep the shared policy.
-- [Trace a request](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Route-diagnostics) or inspect a live connection to find the rule and VPN server it used.
+## What you can do in the panel
 
-**Panel language** · Select **EN** at the top right for English or **RU** for Russian. [Language settings](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Change-language)
+The **main route** selects the VPN server or load balancer. The **scenario** decides which requests use it. Apply shared rules across the network and give individual devices or subnets their own routes and DNS settings.
+
+| What you want to do | Where to start |
+|---|---|
+| Add your VPN | [Import a subscription, server link or file](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Subscriptions-and-connections). Supported profiles include WireGuard, AmneziaWG and OpenVPN. |
+| Choose which sites use the VPN | [Pick a built-in scenario](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Built-in-scenarios) for all traffic, blocked sites, sites outside Russia or allow lists. |
+| Make a site an exception | [Find the matching domain or IP rule](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Rules-and-logs#match), then [send the site through your ISP](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Rules-and-logs#example) in a copy of the scenario. |
+| Set a policy for one device | [Find it by DHCP](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Clients-and-DNS#dhcp), assign a [personal scenario](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Personal-scenarios) and [check DNS](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Clients-and-DNS#dns). |
+| See why a site used a particular server | [Trace a request](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Route-diagnostics#trace) without contacting the site, then [inspect a live connection](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Route-diagnostics#monitor) to see the matching rule and exit. |
+| Monitor the router | Check traffic, connection counts and [peak RAM](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Core-status). Save a [backup](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Backup-and-restore) before changing network settings. |
 
 <details>
-<summary><strong>Downloads and compatibility</strong> · ARMv7, ARM64 and upgrade tools</summary>
+<summary><strong>See the web panel</strong> · Live traffic, current route and router load</summary>
 
-| Architecture | Standard image | UPX image |
-|---|---:|---:|
-| ARMv7 (`arm`) | [28.12 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.82b/universal-vpn-core-armv7.tar) | [19.38 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.82b/universal-vpn-core-armv7-upx.tar) |
-| ARM64 (`arm64`, 4 KiB pages) | [28.75 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.82b/universal-vpn-core-arm64.tar) | [20.87 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.82b/universal-vpn-core-arm64-upx.tar) |
+![UvpnC Overview with a Helsinki route, traffic charts and container memory](docs/images/panel-en.png)
 
-These are download sizes. Check [storage requirements](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Prepare-MikroTik) before extracting. Each image contains Alpine 3.25.1 and one patched Mihomo v1.19.35. The compressed variants use UPX 5.3.1.
-
-- [Panel update 0.8b → 0.82b](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.82b/prepare-components-082.rsc)
-- [0.77b → 0.8b](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/tag/v0.8b)
-- Technical notes in Russian — [Installer](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.82b/version/0.82b/universal-vpn/README.md), [personal scenarios](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.82b/experiments/ax3-lab/PERSONAL-SCENARIOS.md), [diagnostics](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.82b/experiments/ax3-lab/DIAGNOSTICS.md)
-- Earlier installation guides in Russian — [0.77b](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.82b/version/0.77b/universal-vpn/README.md), [0.76b](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.82b/version/0.76b/universal-vpn/README.md), [0.75b](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.82b/version/0.75b/universal-vpn/README.md)
+Sample data. Use **EN** or **RU** in the top right to [change the panel language](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Change-language).
 
 </details>
 
-[Release files](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/tag/v0.82b) · [Checksums](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.82b/SHA256SUMS) · [Build information](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.82b/BUILD-INFO.json) · [Mihomo source](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.82b/mihomo-v1.19.35-uvpnc-source.tar.gz) · [Build instructions](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.82b/experiments/ax3-lab/BUILD-0.82b.md)
+<details>
+<summary><strong>Manual installation, checksums and source code</strong></summary>
+
+[Manual installation](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Manual-installation) · [Router checklist](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Prepare-MikroTik) · [External storage](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation#storage)
+
+| Architecture | Standard image | UPX image |
+|---|---|---|
+| ARMv7 (`arm`) | [ARMv7 TAR](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7.tar) | [ARMv7 UPX TAR](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7-upx.tar) |
+| ARM64 (`arm64`) | [ARM64 TAR](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64.tar) | [ARM64 UPX TAR](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64-upx.tar) |
+
+Check [compatibility and installation instructions](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/README.md) before importing. The ARM64 build targets 4 KiB kernel pages.
+
+[SHA-256](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/SHA256SUMS) · [Build info](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/BUILD-INFO.json) · [Patched Mihomo source](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.82b/mihomo-v1.19.35-uvpnc-source.tar.gz) · [Build instructions](experiments/ax3-lab/BUILD-0.82b.md)
+
+</details>
+
+**[Open the wiki](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/English)** · [Troubleshooting](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Troubleshooting) · [Restore direct access](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Recovery-and-removal#disable) · [Release notes](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest)
 
 ---
 
 ## Русский
 
-[English](#english) · **Русский**　|　**[↓ Установить 0.82b](#установка)** · [Руководство](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Русский) · [Скачать 0.82b](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/tag/v0.82b) · [Что нового](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.82b/version/0.82b/universal-vpn/CHANGELOG.md)
+[English](#english) · **Русский**　 |　 **[Установка на MikroTik ↓](#установка)** · [Возможности](#возможности) · [Быстрая настройка](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Быстрая-настройка) · [Руководство](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Русский)
 
-Выберите, какие устройства и сайты будут работать через VPN на вашем **роутере MikroTik**. UvpnC запускает Mihomo в контейнере RouterOS. Маршруты и DNS настраиваются в одной веб-панели. Устанавливать приложение на каждое устройство не нужно.
+**UvpnC запускает ядро Mihomo на роутере MikroTik** в контейнере RouterOS. Добавьте подписку или сервер в локальной веб-панели и выберите, каким устройствам и сайтам нужен VPN. Устанавливать приложение на каждый телефон, ноутбук и телевизор не нужно.
 
-[![Ноутбук выходит в интернет через VPN, а телевизор — через провайдера](https://raw.githubusercontent.com/wiki/golddragon1986-cyber/universal-vpn-core/images/lan-routing.png)](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Персональные-сценарии)
+[![MikroTik направляет трафик ноутбука через VPN-сервер в Хельсинки, а телевизора — через провайдера](docs/images/network-ru.svg)](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Персональные-сценарии)
+
+**Одна сеть, два маршрута.** В этом примере ноутбук открывает все внешние сайты через Хельсинки. Телевизор использует VPN только для сайтов из списков блокировок. [Настроить по примеру →](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Персональные-сценарии)
 
 <a name="установка"></a>
 
-## Установка UvpnC 0.82b
+## Установка UvpnC на MikroTik
 
-[Установка и обновление 0.82b](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.82b/version/0.82b/universal-vpn/README.md) · [Подготовка MikroTik](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Подготовка-MikroTik)
+**[Пошаговая установка →](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Установка)**　·　[Установщик и файлы](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest)　·　[Обновление работающей системы](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Обновление)
 
-**Обновление с 0.81b**
+1. **Проверьте роутер.** Из локальной сети выполните [короткую проверку в WinBox](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Установка#preflight). Нужны ARMv7 или ARM64, пакет `container` и разрешения `container` и `fetch` в RouterOS.
+2. **Выберите образ.** Обычная сборка экономит ОЗУ, а UPX занимает меньше места на диске. [Сравните требования для своей сети](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Установка#choose).
+3. **Сохраните резервную копию RouterOS.** Оставьте отдельный доступ через WinBox. Установщик настраивает маршруты и DNS клиентов. Выполните **одну** команду чистой установки из [последнего релиза](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest) или из блока ниже.
 
-Сохраните резервные копии панели и RouterOS. Дождитесь окончания операций, примените или отмените черновик. Откройте **Компоненты → Проверить доступные версии**. В строке **Панель** выберите **0.82b · GitHub** и нажмите **Обновить**. Панель перезапустится. Mihomo продолжит работу. Образ, подписки, настройки и накопленный учёт трафика сохранятся. Для отката нажмите **Вернуть** в той же строке.
+<details>
+<summary><strong>Команды чистой установки в WinBox</strong> · Обычный образ и UPX</summary>
 
-**Перед удалением подписки** проверьте состав удаления в окне подтверждения. Теперь вместе с ней удаляются её соединения, сценарии, собственные балансировщики и задачи этих сценариев. Общий пул и другие подписки сохраняются.
+Только для новой установки. Если подсеть `172.31.41.0/24` занята, сначала [смените подсеть VETH](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Сеть-VETH#install). В **WinBox → New Terminal** выполните команду для выбранной сборки. Скрипт сам определит архитектуру.
 
-**Обновление с 0.8b**
-
-Сохраните резервные копии панели и RouterOS. Дождитесь окончания операций, примените или отмените черновик. В терминале RouterOS из локальной сети выполните одну команду.
-
-```routeros
-{ :local r [/tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/v0.82b/scripts/prepare-components-082.rsc" output=user as-value check-certificate=yes]; :if (($r->"status")!="finished") do={ :error "Download failed" }; :local run [:parse ($r->"data")]; $run }
-```
-
-Дождитесь сообщения **Ready**. В разделе **Компоненты → Локальные обновления → Проверить сборки** сверьте хеш и установите только **Панель Rust**. Версия панели станет 0.82b. Образ, подписки, настройки, накопленные счётчики и ядро сохранятся. Для отката выберите **Компоненты → Панель → Вернуть**.
-
-Для 0.77b сначала [обновите оба компонента до 0.8b](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/tag/v0.8b). Для ранних и сторонних сборок нужен отдельный перенос.
-
-**Чистая установка**
-
-**Перед установкой**
-
-- Проверьте версию RouterOS 7.25.x и архитектуру ARMv7 или ARM64. Для ARM64 нужны страницы памяти ядра 4 КиБ.
-- Включите пакет `container` и проверьте разрешения `container=yes` и `fetch=yes` в режиме устройства.
-- Работайте из доверенной локальной сети и сохраните отдельный доступ через WinBox.
-
-Сохраните резервную копию роутера. Если сеть `172.31.41.0/24` занята, сначала [задайте другую подсеть VETH](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Сеть-VETH#install). После проверки контейнера установщик включит перенаправление DNS и маршрутизацию клиентов.
-
-В **WinBox → New Terminal** выполните **одну** из команд ниже.
-
-### Обычный образ
-
-Выбирайте, если хватает места. Для ARMv7 нужно 256 МиБ на диске, для ARM64 — 320 МиБ. Приоритет у внешнего диска ext4.
+**Обычный образ** · Для установки нужны 256 МиБ свободного места на ARMv7 или 320 МиБ на ARM64. В первую очередь установщик ищет подходящий внешний диск ext4.
 
 ```routeros
 { :global uvpn082Package "plain"; /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/v0.82b/scripts/install-latest.rsc" dst-path="uvpn-install-082.rsc" check-certificate=yes; /import file-name="uvpn-install-082.rsc" }
 ```
 
-### Образ UPX
-
-Архив временно хранится в ОЗУ. До загрузки для ARMv7 нужны 48 МиБ на диске и 96 МиБ ОЗУ, для ARM64 — 81 МиБ и 192 МиБ соответственно. Для работы VPN оставьте запас памяти.
+**Образ UPX** · На ARMv7 нужны 48 МиБ свободного места и 96 МиБ свободной ОЗУ, на ARM64 — 81 МиБ и 192 МиБ соответственно. Отдельно [оцените ОЗУ под нагрузкой](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Установка#ram-load).
 
 ```routeros
 { :global uvpn082Package "upx"; /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/v0.82b/scripts/install-latest.rsc" dst-path="uvpn-install-082.rsc" check-certificate=yes; /import file-name="uvpn-install-082.rsc" }
 ```
 
-**После установки** откройте адрес панели из отчёта. [Добавьте подписку или сервер](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Быстрая-настройка) и [проверьте маршрут](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Диагностика-маршрутов). Пока вы не выберете VPN, трафик идёт через провайдера.
+</details>
 
----
+**Первое подключение.** Откройте адрес панели из отчёта установщика. В [быстрой настройке](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Быстрая-настройка) добавьте подписку или сервер, проверьте соединение и включите его. Выберите сервер в поле **Основной маршрут**, задайте **Сценарий** и примените изменения. Если оставить `DIRECT`, трафик пойдёт через провайдера.
 
-### Что можно настроить
+<a name="возможности"></a>
 
-- [Выберите встроенный сценарий](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Сценарии), чтобы направить через VPN весь трафик, отдельные сайты или всё за пределами списка исключений.
-- [Задайте устройству свои правила и DNS](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Персональные-сценарии). У остальных клиентов сохранится общий сценарий.
-- [Проверьте маршрут](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Диагностика-маршрутов) по адресу сайта или откройте активное соединение, чтобы увидеть сработавшее правило и сервер.
+## Что можно настроить в панели
 
-**Язык панели** · В правом верхнем углу нажмите **RU** для русского языка или **EN** для английского. [Настройка языка](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Смена-языка)
+В поле **Основной маршрут** выберите сервер или балансировщик. **Сценарий** определяет, какие запросы пойдут по этому маршруту. Для отдельных устройств и подсетей можно задать свои маршруты и DNS, сохранив общие правила для остальной сети.
+
+| Задача | С чего начать |
+|---|---|
+| Подключить свой VPN | [Добавьте подписку, ссылку на сервер или файл](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Подписки-и-соединения). Поддерживаются в том числе профили WireGuard, AmneziaWG и OpenVPN. |
+| Выбрать сайты для VPN | [Сравните четыре сценария](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Сценарии) для всего трафика, заблокированных ресурсов, сайтов за пределами России и белых списков. |
+| Открывать один сайт через провайдера | [Найдите правило по домену или IP](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Проверка-маршрута#match) и [добавьте исключение](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Проверка-маршрута#example) в копию сценария. |
+| Задать правила для устройства | [Найдите его в DHCP](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Клиенты-и-DNS#dhcp), назначьте [персональный сценарий](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Персональные-сценарии) и [проверьте DNS](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Клиенты-и-DNS#dns). |
+| Узнать, почему сайт открылся через конкретный сервер | [Рассчитайте путь запроса](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Диагностика-маршрутов#trace) без обращения к сайту. В [активном соединении](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Диагностика-маршрутов#monitor) посмотрите, какое правило сработало и куда ушёл трафик. |
+| Следить за нагрузкой | Проверьте трафик, число соединений и [пиковый расход ОЗУ](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Состояние-ядра). Перед изменениями сети сохраните [резервную копию](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Резервная-копия). |
 
 <details>
-<summary><strong>Файлы и совместимость</strong> · ARMv7, ARM64 и утилиты обновления</summary>
+<summary><strong>Посмотреть веб-панель</strong> · Трафик, текущий маршрут и нагрузка на роутер</summary>
 
-| Архитектура | Обычный образ | Образ UPX |
-|---|---:|---:|
-| ARMv7 (`arm`) | [28,12 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.82b/universal-vpn-core-armv7.tar) | [19,38 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.82b/universal-vpn-core-armv7-upx.tar) |
-| ARM64 (`arm64`, страницы 4 КиБ) | [28,75 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.82b/universal-vpn-core-arm64.tar) | [20,87 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.82b/universal-vpn-core-arm64-upx.tar) |
+![Главная UvpnC с маршрутом через Хельсинки, графиками трафика и расходом ОЗУ](docs/images/panel-ru.png)
 
-Здесь указаны размеры архивов. До распаковки проверьте [место на диске](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Подготовка-MikroTik). В образ входит Alpine 3.25.1 и один экземпляр Mihomo v1.19.35 с патчами проекта. Для сжатия используется UPX 5.3.1.
-
-- [Обновление панели 0.8b → 0.82b](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.82b/prepare-components-082.rsc)
-- [0.77b → 0.8b](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/tag/v0.8b)
-- Техническая документация — [установщик](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.82b/version/0.82b/universal-vpn/README.md), [персональные сценарии](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.82b/experiments/ax3-lab/PERSONAL-SCENARIOS.md), [диагностика](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.82b/experiments/ax3-lab/DIAGNOSTICS.md)
-- Инструкции для прошлых версий — [0.77b](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.82b/version/0.77b/universal-vpn/README.md), [0.76b](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.82b/version/0.76b/universal-vpn/README.md), [0.75b](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.82b/version/0.75b/universal-vpn/README.md)
+На снимке показаны учебные данные. Для [смены языка панели](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Смена-языка) нажмите **EN** или **RU** в правом верхнем углу.
 
 </details>
 
-[Файлы релиза](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/tag/v0.82b) · [Контрольные суммы](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.82b/SHA256SUMS) · [Сведения о сборках](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.82b/BUILD-INFO.json) · [Исходники Mihomo](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.82b/mihomo-v1.19.35-uvpnc-source.tar.gz) · [Сборка из исходников](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.82b/experiments/ax3-lab/BUILD-0.82b.md)
+<details>
+<summary><strong>Установка вручную, контрольные суммы и исходники</strong></summary>
+
+[Установка из файлов](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Ручная-установка) · [Проверка роутера](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Подготовка-MikroTik) · [Внешний накопитель](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Установка#storage)
+
+| Архитектура | Обычный образ | Образ UPX |
+|---|---|---|
+| ARMv7 (`arm`) | [ARMv7 TAR](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7.tar) | [ARMv7 UPX TAR](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7-upx.tar) |
+| ARM64 (`arm64`) | [ARM64 TAR](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64.tar) | [ARM64 UPX TAR](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64-upx.tar) |
+
+Перед импортом проверьте [совместимость и порядок установки](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/README.md). Сборка ARM64 рассчитана на страницы памяти ядра 4 КиБ.
+
+[SHA-256](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/SHA256SUMS) · [Сведения о сборке](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/BUILD-INFO.json) · [Исходники Mihomo с патчами](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.82b/mihomo-v1.19.35-uvpnc-source.tar.gz) · [Сборка из исходников](experiments/ax3-lab/BUILD-0.82b.md)
+
+</details>
+
+**[Открыть вики](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Русский)** · [Решение проблем](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Диагностика) · [Вернуть прямой доступ](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Отключение-и-удаление#disable) · [Что нового](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest)
