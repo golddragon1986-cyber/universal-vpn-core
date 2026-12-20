@@ -1697,7 +1697,10 @@ pub fn dispatch(path: &str, post: bool, body: &[u8]) -> (&'static str, Value) {
     }
     match result {
         Ok(v) => ("200 OK", v),
-        Err(e) => (BAD, json!({"ok":false,"message":e,"error":e})),
+        Err(e) => {
+            let message = crate::storage::message(e);
+            (BAD, json!({"ok":false,"message":message,"error":message}))
+        }
     }
 }
 

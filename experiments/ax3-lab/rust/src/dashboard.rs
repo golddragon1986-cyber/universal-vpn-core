@@ -284,6 +284,11 @@ fn space(_: &std::ffi::CStr) -> Option<Space> {
     None
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn available_on(path: &std::ffi::CStr) -> Option<u64> {
+    space(path).map(|s| s.available)
+}
+
 #[derive(Clone, Copy, Default)]
 struct Resources {
     cpu: Option<f64>,

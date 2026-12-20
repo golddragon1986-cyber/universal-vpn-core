@@ -307,6 +307,9 @@ pub(crate) fn run(
         return Err(BAD);
     }
     job.verify()?;
+    if !job.rollback {
+        crate::storage::Target::Upgrade.check(0)?;
+    }
     submit(log, &serde_json::to_value(&job).map_err(|_| IO)?)?;
     Ok(json!({"ok":true,"message":"Сборка проверена. Ожидается перезапуск"}))
 }

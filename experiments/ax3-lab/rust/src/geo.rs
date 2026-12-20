@@ -155,6 +155,7 @@ fn store(data: &[u8], kind: &str, mrs: bool) -> Checked<String> {
     if Path::new(&dest).is_file() {
         return Ok(dest);
     }
+    let _writer = crate::storage::writer()?;
     let stage = format!("{dest}.tmp");
     let fail = "Не удалось записать набор MRS";
     if mrs {
@@ -163,11 +164,18 @@ fn store(data: &[u8], kind: &str, mrs: bool) -> Checked<String> {
     // The global conversion lock serializes publishers. A crashed writer can
     // leave a stale staging file, but must never expose an incomplete cache hit.
     let _ = std::fs::remove_file(&stage);
+    let budget = crate::storage::Target::Data.check(if mrs { data.len() as u64 } else { 1 })?;
     let mut file = std::fs::File::create_new(&stage).map_err(|_| fail)?;
     let result = if mrs {
         file.write_all(data).map_err(|_| fail)
     } else {
-        mrs::write_mrs(data, kind, &mut file)
+        let mut out = LimitedOutput { file: &mut file, remaining: budget, exceeded: false };
+        let result = mrs::write_mrs(data, kind, &mut out);
+        if out.exceeded {
+            Err(crate::storage::shortage(budget.saturating_add(1), budget))
+        } else {
+            result
+        }
     };
     drop(file);
     if let Err(e) = result.and_then(|_| std::fs::rename(&stage, &dest).map_err(|_| fail)) {
@@ -175,6 +183,27 @@ fn store(data: &[u8], kind: &str, mrs: bool) -> Checked<String> {
         return Err(e);
     }
     Ok(dest)
+}
+// Generated MRS length is not known until zstd finishes. Limit the writer
+// itself rather than keeping a second copy of the encoded set in RAM.
+struct LimitedOutput<W> {
+    file: W,
+    remaining: u64,
+    exceeded: bool,
+}
+impl<W: Write> Write for LimitedOutput<W> {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if data.len() as u64 > self.remaining {
+            self.exceeded = true;
+            return Err(std::io::ErrorKind::StorageFull.into());
+        }
+        let n = self.file.write(data)?;
+        self.remaining -= n as u64;
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
 }
 pub(crate) fn import_mrs(data: &[u8], kind: &str) -> Checked<String> {
     let _guard = CONVERT.lock().map_err(|_| "Идёт преобразование")?;
@@ -303,6 +332,8 @@ impl Snapshot {
                     .push(start..bytes.len() - input.len());
             }
         }
+        let _writer = crate::storage::writer()?;
+        crate::storage::Target::Data.check(bytes.len() as u64)?;
         let mut nonce = [0; 16];
         SystemRandom::new()
             .fill(&mut nonce)
@@ -377,7 +408,7 @@ pub(crate) fn profile_provider(
 ) -> Checked<Value> {
     let _guard = CONVERT.lock().map_err(|_| "Идёт преобразование")?;
     let bytes = downloads.category(url, category, Path::new(CACHE), || {
-        fetch::get(url, &[], MAX).map(|(body, _)| body)
+        fetch::geodata(url, MAX, "DIRECT", true).map(|(body, _)| body)
     })?;
     let data = match decode(&bytes, kind, category) {
         Err(MIXED) if kind == "domain" => return inline_domains(&bytes, category),
@@ -560,6 +591,14 @@ pub fn run(data: &Value, action: &str, args: &Value, v: &Value) -> Checked<Value
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn generated_sets_stop_before_crossing_the_budget() {
+        let mut out = LimitedOutput { file: Vec::new(), remaining: 3, exceeded: false };
+        out.write_all(b"abc").unwrap();
+        assert!(out.write_all(b"d").is_err());
+        assert!(out.exceeded);
+        assert_eq!(out.file, b"abc");
+    }
     #[test]
     fn builtins_are_available_before_the_first_download() {
         let rows = builtin_sources().unwrap();

@@ -60,18 +60,21 @@ impl Resolver for External {
 }
 pub type Response = (Vec<u8>, BTreeMap<String, String>);
 pub fn get(url: &str, headers: &[(&str, &str)], limit: usize) -> Result<Response, &'static str> {
-    download(url, headers, limit, false, None)
+    download(url, headers, limit, false, None, false)
 }
 pub fn usage(url: &str, headers: &[(&str, &str)], limit: usize) -> Result<Response, &'static str> {
-    download(url, headers, limit, true, None)
+    download(url, headers, limit, true, None, false)
 }
-pub(crate) fn geodata(url: &str, limit: usize, route: &str) -> Result<Response, &'static str> {
+pub(crate) fn geodata(url: &str, limit: usize, route: &str, saving: bool) -> Result<Response, &'static str> {
     let proxy = match route {
         "DIRECT" | "" => None,
         "SELECTOR" => Some(ureq::Proxy::new(SELECTED).map_err(|_| "Нет основного маршрута")?),
         _ => return Err("Неизвестный маршрут загрузки GeoDAT"),
     };
-    download(url, &[], limit, false, proxy)
+    if saving {
+        crate::storage::Target::Data.check(1)?;
+    }
+    download(url, &[], limit, false, proxy, saving)
 }
 fn download(
     url: &str,
@@ -79,6 +82,7 @@ fn download(
     limit: usize,
     usage_only: bool,
     proxy: Option<ureq::Proxy>,
+    saving: bool,
 ) -> Result<Response, &'static str> {
     let mut uri = url::Url::parse(url).map_err(|_| "Проверьте адрес загрузки")?;
     let cfg = ureq::Agent::config_builder()
@@ -100,6 +104,9 @@ fn download(
             return Err("Нужен HTTPS-адрес без логина и пароля");
         }
         let mut req = agent.get(uri.as_str());
+        if saving {
+            req = req.header("accept-encoding", "identity");
+        }
         for (name, value) in headers {
             if uri.origin() == origin
                 || name.eq_ignore_ascii_case("user-agent")
@@ -148,6 +155,24 @@ fn download(
         {
             return Ok((Vec::new(), meta));
         }
+        if saving {
+            use std::io::Read;
+            // Check before consuming the body. Chunked/encoded responses
+            // are bounded by the remaining budget even without a length.
+            let size = meta.get("content-length").and_then(|v| v.parse::<u64>().ok());
+            if size.is_some_and(|n| n > limit as u64) {
+                return Err("Ответ повреждён или слишком велик");
+            }
+            let budget = crate::storage::Target::Data.check(size.unwrap_or(1))?;
+            let mut payload = Vec::new();
+            r.body_mut().as_reader().take(budget.min(limit as u64) + 1)
+                .read_to_end(&mut payload).map_err(|_| "Ответ повреждён или слишком велик")?;
+            if payload.len() > limit {
+                return Err("Ответ повреждён или слишком велик");
+            }
+            crate::storage::Target::Data.check(payload.len() as u64)?;
+            return Ok((payload, meta));
+        }
         let bytes = r
             .body_mut()
             .with_config()
@@ -164,8 +189,12 @@ mod tests {
     #[test]
     fn geodata_checks_targets_and_only_accepts_named_routes() {
         assert!(ureq::Proxy::new(SELECTED).unwrap().resolve_target());
-        assert!(geodata("https://127.0.0.1/", 128, "SELECTOR").is_err());
-        assert!(geodata("https://example.org/", 128, "socks5://localhost").is_err());
+        assert!(geodata("https://127.0.0.1/", 128, "SELECTOR", false).is_err());
+        assert!(geodata("https://example.org/", 128, "socks5://localhost", false).is_err());
+        crate::storage::with_free(0, || {
+            assert!(crate::storage::fatal(geodata("bad url", 128, "DIRECT", true).unwrap_err()));
+            assert!(!crate::storage::fatal(geodata("bad url", 128, "DIRECT", false).unwrap_err()));
+        });
     }
     #[test]
     fn deny_local_targets() {

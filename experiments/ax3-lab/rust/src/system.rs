@@ -287,7 +287,8 @@ pub(crate) fn checkpoint_component(id: u64, client: &str) -> Checked<()> {
 }
 
 pub fn finish((id, at): Ticket, error: Option<&'static str>) {
-    stage(id, if error.is_some() { "error" } else { "done" }, Some(at.elapsed()), error);
+    let message = error.map(crate::storage::message);
+    stage(id, if error.is_some() { "error" } else { "done" }, Some(at.elapsed()), message.as_deref());
 }
 pub fn summary() -> Value {
     let mut q = EVENTS.lock().unwrap_or_else(|e| e.into_inner());
@@ -419,16 +420,44 @@ const APK: [&str; 13] = [
     "python3",
 ];
 fn apk_list() -> Value {
-    let mut items = json!({});
     let db = std::fs::read_to_string("/lib/apk/db/installed").unwrap_or_default();
+    let mut items = installed_packages(&db);
+    items.as_object_mut().unwrap().retain(|k,_| APK.contains(&k.as_str()));
+    items
+}
+fn installed_packages(db: &str) -> Value {
+    let mut items = json!({});
     for paragraph in db.split("\n\n") {
         let f = |tag: &str| paragraph.lines().find_map(|l| l.strip_prefix(tag));
-        if let Some(k) = f("P:").filter(|p| APK.contains(p)) {
+        if let Some(k) = f("P:") {
             items[k] = f("V:").into();
         }
     }
     items
 }
+const APK_SIZE: &str = "Не удалось определить размер пакета и зависимостей. Обновите список версий";
+
+fn apk_peak(plan: &Value, installed: &Value, name: &str, version: &str) -> Checked<u64> {
+    let mut found = false;
+    let mut total = 0u64;
+    for row in plan.as_array().ok_or(APK_SIZE)? {
+        let package = row["name"].as_str().ok_or(APK_SIZE)?;
+        let ver = row["version"].as_str().ok_or(APK_SIZE)?;
+        if package == name {
+            if ver != version {
+                return Err(APK_SIZE);
+            }
+            found = true; // Include the requested package even for apk fix.
+        } else if installed[package] == ver {
+            continue;
+        }
+        let archive = row["file-size"].as_u64().filter(|n| *n > 0).ok_or(APK_SIZE)?;
+        let files = row["installed-size"].as_u64().ok_or(APK_SIZE)?;
+        total = total.checked_add(archive).and_then(|n| n.checked_add(files)).ok_or(APK_SIZE)?;
+    }
+    found.then_some(total).ok_or(APK_SIZE)
+}
+
 fn package(cmd: &str, names: &[&str]) -> Checked<String> {
     let mut child = Command::new("/sbin/apk")
         .arg(cmd)
@@ -438,6 +467,14 @@ fn package(cmd: &str, names: &[&str]) -> Checked<String> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(|_| "В образе нет менеджера APK")?;
+    // Recursive JSON output can exceed the pipe capacity. Keep the timeout
+    // active while consuming it and bound memory even for a broken repository.
+    use std::io::Read;
+    let stdout = child.stdout.take().ok_or(APK_SIZE)?;
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stdout.take(1024 * 1024 + 1).read_to_end(&mut bytes).map(|_| bytes)
+    });
     let begin = Instant::now();
     loop {
         match child.try_wait() {
@@ -453,8 +490,9 @@ fn package(cmd: &str, names: &[&str]) -> Checked<String> {
             _ => std::thread::sleep(Duration::from_millis(100)),
         }
     }
-    let out = child.wait_with_output().map_err(|_| "Нет ответа от APK")?;
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    let out = reader.join().ok().and_then(Result::ok)
+        .filter(|s| s.len() <= 1024 * 1024).ok_or("Нет ответа от APK")?;
+    Ok(String::from_utf8_lossy(&out).into_owned())
 }
 fn available() -> Checked<Value> {
     let mut args = vec!["--all-matches", "--available", "--no-progress"];
@@ -609,7 +647,17 @@ fn manage(args: &Value) -> Checked<Value> {
                 return Err("Сначала обновите доступные версии");
             }
             let spec = format!("{name}={version}");
-            if apk_list()[name] == version {
+            let _writer = crate::storage::writer()?;
+            let root = crate::storage::Target::Apk;
+            root.check(0)?;
+            let query = package("query", &["--recursive", "--fields",
+                "name,version,file-size,installed-size", "--format", "json", "--no-progress", &spec])
+                .map_err(|_| APK_SIZE)?;
+            let plan = serde_json::from_str(&query).map_err(|_| APK_SIZE)?;
+            let db = std::fs::read_to_string("/lib/apk/db/installed").map_err(|_| APK_SIZE)?;
+            let installed = installed_packages(&db);
+            root.check(apk_peak(&plan, &installed, name, version)?)?;
+            if installed[name] == version {
                 package("fix", &["--no-progress", "--reinstall", name])?;
             } else {
                 package("add", &["--no-progress", &spec])?;
@@ -653,6 +701,18 @@ pub fn run(action: &str, args: &Value, base: &Value) -> Checked<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn package_peak_includes_reinstall_and_changed_dependencies_only() {
+        let installed = installed_packages("P:openvpn\nV:2\n\nP:lib\nV:1\n\nP:other\nV:2\n");
+        let row = |name,version| json!({"name":name,"version":version,"file-size":5,"installed-size":17});
+        let plan = json!([row("openvpn","2"),row("lib","2"),row("other","2"),row("new","1")]);
+        assert_eq!(apk_peak(&plan,&installed,"openvpn","2"), Ok(66));
+        assert_eq!(apk_peak(&plan,&installed,"openvpn","1"), Err(APK_SIZE));
+        assert_eq!(apk_peak(&json!([]),&installed,"openvpn","2"), Err(APK_SIZE));
+        let mut broken = plan;
+        broken[1]["file-size"] = Value::Null;
+        assert_eq!(apk_peak(&broken,&installed,"openvpn","2"), Err(APK_SIZE));
+    }
     #[test]
     fn component_versions_keep_previous_when_source_fails() {
         let mut cache = json!({"releases":{"mihomo":["v1.19.34"],"xray":["v26.1.1"]}});

@@ -76,10 +76,18 @@ mod meta {
     }
 
     fn unpack(raw: &[u8], path: &Path) -> Checked<()> {
-        let mut gz = flate2::read::GzDecoder::new(raw).take(LIMIT + 1);
+        // Single gzip member under 256 MiB. Never trust ISIZE to bound
+        // decompression on its own or write past the checked allocation.
+        let last = raw.last_chunk::<4>().ok_or(INVALID)?;
+        let expected = u32::from_le_bytes(*last) as u64;
+        if !(1..=LIMIT).contains(&expected) {
+            return Err(INVALID);
+        }
+        crate::storage::Target::Data.check(expected)?;
+        let mut gz = flate2::read::GzDecoder::new(raw);
         let mut file = fs::File::create_new(path).map_err(|_| WRITE)?;
-        let size = std::io::copy(&mut gz, &mut file).map_err(|_| WRITE)?;
-        if size == 0 || size > LIMIT {
+        let size = std::io::copy(&mut (&mut gz).take(expected), &mut file).map_err(|_| WRITE)?;
+        if size != expected || gz.read(&mut [0]).map_err(|_| INVALID)? != 0 {
             return Err(INVALID);
         }
         file.sync_all().map_err(|_| WRITE)?;
@@ -113,12 +121,19 @@ mod meta {
         fs::create_dir_all(CACHE).map_err(|_| WRITE)?;
         let tmp = path.with_extension("sqlite.part");
         let _ = fs::remove_file(&tmp);
-        let update = fetch::geodata(INDEX_URL, MAX, route)
-            .and_then(|(raw, _)| unpack(&raw, &tmp))
-            .and_then(|_| fs::rename(&tmp, &path).map_err(|_| WRITE));
+        let update = (|| {
+            let _writer = crate::storage::writer()?;
+            // Until the gzip trailer arrives use the existing SQLite file
+            // or the size of the index shipped with this release.
+            let estimate = path.metadata().map(|m| m.len()).unwrap_or(18_153_472);
+            crate::storage::Target::Data.check(estimate)?;
+            let (raw, _) = fetch::geodata(INDEX_URL, MAX, route, true)?;
+            unpack(&raw, &tmp)?;
+            fs::rename(&tmp, &path).map_err(|_| WRITE)
+        })();
         if let Err(e) = update {
             let _ = fs::remove_file(&tmp);
-            if force || !path.is_file() {
+            if force || !path.is_file() || crate::storage::fatal(e) {
                 return Err(e);
             }
             return Ok((open(&path)?, true));
@@ -285,6 +300,10 @@ mod meta {
         fn shipped_index_opens_read_only_without_network() {
             let file = std::env::temp_dir().join(format!("uvpnc-index-{}.sqlite",std::process::id()));
             let raw = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"),"/../../../data/geodata-search.sqlite.gz")).unwrap();
+            crate::storage::with_free(24 * crate::storage::MIB, || {
+                assert!(crate::storage::fatal(unpack(&raw,&file).unwrap_err()));
+                assert!(!file.exists());
+            });
             unpack(&raw,&file).unwrap();
             let db = open(&file).unwrap();
             assert!(db.execute("DELETE FROM categories", []).is_err());
@@ -314,7 +333,7 @@ fn source(data: &Value, args: &Value) -> Checked<Value> {
     }
     Ok(row)
 }
-pub(super) fn from_source<T>(row: &Value, mut read: impl FnMut(&[u8]) -> Checked<T>) -> Checked<T> {
+fn from_source<T>(row: &Value, saving: bool, mut read: impl FnMut(&[u8]) -> Checked<T>) -> Checked<T> {
     if let Some(file) = row["upload"].as_str() {
         if file.len() > MAX_UPLOAD.div_ceil(3) * 4 {
             return Err("Файл превышает 8 МиБ");
@@ -327,8 +346,9 @@ pub(super) fn from_source<T>(row: &Value, mut read: impl FnMut(&[u8]) -> Checked
     }
     let mut error = FORMAT;
     for url in urls(row)? {
-        match fetch::geodata(url, MAX, s(&row["download_route"])).and_then(|(raw, _)| read(&raw)) {
+        match fetch::geodata(url, MAX, s(&row["download_route"]), saving).and_then(|(raw, _)| read(&raw)) {
             Ok(v) => return Ok(v),
+            Err(e) if crate::storage::fatal(e) => return Err(e),
             Err(e) => error = e,
         }
     }
@@ -676,7 +696,7 @@ pub(super) fn run(data: &Value, action: &str, args: &Value, view: &Value) -> Che
             let _guard = CONVERT
                 .try_lock()
                 .map_err(|_| "Идёт преобразование, повторите позже")?;
-            from_source(&item, |raw| {
+            from_source(&item, false, |raw| {
                 if action == "categories" {
                     let bytes = decode(raw, kind, "")?;
                     let keys = std::str::from_utf8(&bytes)
@@ -796,7 +816,7 @@ pub(super) fn edit(data: &mut Value, action: &str, args: &Value, view: &Value) -
         }
         store(text.as_bytes(), kind, false)?
     } else {
-        from_source(&item, |raw| {
+        from_source(&item, true, |raw| {
             if category == "*" {
                 store(raw, kind, true)
             } else {

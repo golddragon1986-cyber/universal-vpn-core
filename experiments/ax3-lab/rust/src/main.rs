@@ -38,6 +38,7 @@ mod scenario_geo;
 mod scenario;
 mod settings;
 mod speed;
+mod storage;
 mod system;
 mod veth;
 mod vpn;
