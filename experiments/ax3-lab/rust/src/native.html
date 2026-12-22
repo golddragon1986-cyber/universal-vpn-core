@@ -914,6 +914,7 @@ main{padding-top:10px}
   <div class="dialog-card">
   <h2 id="confirm-title">Сменить сценарий?</h2>
   <p>Применить «<strong id="confirm-name"></strong>» ко всем подключённым клиентам? Во время смены маршрута возможен перерыв связи.</p>
+  <div id="switch-capture" class="warning" role="alert" hidden></div>
   <div class="flex"><button id="cancel" autofocus>Отмена</button><button id="apply" class="primary">Переключить</button></div>
   </div>
 </dialog>
@@ -987,6 +988,7 @@ main{padding-top:10px}
   <div class="dialog-card">
   <h2 id="draft-title"></h2>
   <p id="draft-question"></p>
+  <div id="draft-capture" class="warning" role="alert" hidden></div>
   <div class="flex"><button id="draft-back" autofocus>Назад</button><button id="draft-submit" class="primary"></button></div>
   </div>
 </dialog>
@@ -1560,7 +1562,8 @@ function scenarios(){
     title.append(heading);
     if(s.subscription||s.profile)title.append(el('small','',s.subscription||s.profile));
     const action=button(busy==='switch'&&switchTo===s.id?'Применяем…':'Выбрать',()=>{
-      switchTo=s.id;$('confirm-name').replaceChildren(window.editorLinks.scenario(s.id,label(s)));$('confirm').showModal()
+      switchTo=s.id;$('confirm-name').replaceChildren(window.editorLinks.scenario(s.id,label(s)));$('confirm').showModal();
+      inspectCapture('switch',s.id)
     },!!state.pending||!!busy||!s.id||apiErrors.has('конфигурация'));
     row.append(title,scenarioClients(isActive,clients),isActive?badge('Активен','positive'):action);return row
   });
@@ -1568,11 +1571,12 @@ function scenarios(){
 }
 $('cancel').onclick=()=>$('confirm').close();
 $('apply').onclick=async()=>{
-  if(busy)return;
+  if(busy||switchReview?.checking)return;
+  if(stale(switchReview)){$('confirm').close();toast('Список сценариев изменился, откройте редактор повторно.',true);return}
   if(state.pending){$('confirm').close();toast('Примените или отмените черновик перед сменой сценария.',true);return}
   $('confirm').close();busy='switch';render();
   try{
-    const out=await request('native/switch',{id:switchTo});
+    const out=await request('native/switch',{id:switchTo,revision:switchReview.revision,allow_capture:switchReview.allow});
     if(out.active&&out.active!==switchTo)throw new Error('Ядро не подтвердило выбор сценария.');
     toast(out.message||'Сценарий применён')
   }catch(e){toast(e.message,true)}
@@ -1642,7 +1646,7 @@ function core(){
   table('processes',['Процесс','PID','ОЗУ · RSS','ОЗУ · PSS','Доля CPU','Такты CPU'],rows);
   if(stamp>sampleAt){previousTicks=fresh;sampleAt=stamp}
 }
-let draftEdit=null,confirmation=null;
+let draftEdit=null,confirmation=null,switchReview=null;
 const actions=['draft-open','draft-apply','draft-discard'];
 const ruleKinds=['DOMAIN','DOMAIN-SUFFIX','IP-CIDR'];
 function updateDraftBar(){
@@ -1664,7 +1668,7 @@ function updateDraftBar(){
   for(const id of actions)$(id).disabled=disabled;
   text('draft-apply',busy==='apply'?'Применяем…':'Применить');
   text('draft-discard',busy==='discard'?'Отменяем…':'Отменить');
-  $('apply').disabled=disabled||!!state.pending;
+  $('apply').disabled=disabled||!!state.pending||!!($('confirm').open&&switchReview?.checking);
   if($('scenario-editor').open&&stale(draftEdit))editorError('Настройки изменились. Скопируйте свои правки и откройте редактор повторно.')
 }
 function stale(version){
@@ -1706,8 +1710,26 @@ function addRule(rule={}){
     const control=button(icon,()=>{action();updateButtons()});
     control.title=title;control.setAttribute('aria-label',title);buttons.append(control)
   }
-  row.append(buttons);$('extra-rules').append(row);return input
+  row.append(buttons);
+  if(rule.dns_answer||(!rule.type&&draftEdit.selectiveDNS)){
+    const dns=el('select'),line=el('label','','DNS-ответ для доменов');
+    line.style.gridColumn='1/-1';
+    dns.className='extra-dns';
+    dns.replaceChildren(new Option('Как в сценарии',''),new Option('FakeIP','fake-ip'),new Option('Реальный IP','real-ip'),new Option('Автоматически','auto'));
+    let manual=!!rule.dns_answer;
+    dns.value=rule.dns_answer||'';
+    const update=()=>{
+      line.hidden=type.value==='IP-CIDR';
+      if(!manual)dns.value=!line.hidden&&$('dns-mode').value==='fake-ip'&&window.ruleForm.vpnTarget(target.value,draftEdit.preferred)?'fake-ip':'';
+    };
+    dns.onchange=()=>{manual=true};
+    type.addEventListener('change',update);target.addEventListener('change',update);
+    line.append(dns);row.append(line);update();
+    row.updateDNS=update
+  }
+  $('extra-rules').append(row);return input
 }
+$('dns-mode').addEventListener('change',()=>{for(const row of $('extra-rules').children)row.updateDNS?.()});
 $('source-reset').onclick=()=>{$('scenario-routing').value=draftEdit.source.join('\n')};
 function fillSettings(data){
   if(draftEdit.legacy&&!data.legacy)throw new Error('В текущем сценарии есть параметры 0.7.3. Сохраните раздел legacy.');
@@ -1728,7 +1750,8 @@ function readSettings(){
   const upstreams=$('upstreams').value.split('\n').map(s=>s.trim()).filter(Boolean);
   const rules=Array.from($('extra-rules').children,row=>({
     type:row.children[0].querySelector('select').value,payload:row.querySelector('input').value.trim(),
-    target:row.children[2].querySelector('select').value
+    target:row.children[2].querySelector('select').value,
+    ...(row.querySelector('.extra-dns')?.value&&row.children[0].querySelector('select').value!=='IP-CIDR'?{dns_answer:row.querySelector('.extra-dns').value}:{})
   }));
   const profile=scenarioRules.read();
   const withDNS=settings=>{
@@ -1762,7 +1785,7 @@ function checkedSettings(data,saving){
   }
   if(data.rules.length>64)throw new Error('Можно добавить не более 64 правил.');
   data.rules.forEach((r,i)=>{
-    if(!exact(r,'payload|target|type')||!ruleKinds.includes(r.type)||typeof r.payload!=='string'||/[\r\n]/.test(r.payload)||!known(r.target))
+    if(!(exact(r,'payload|target|type')||exact(r,'payload|target|type|dns_answer')&&r.type!=='IP-CIDR'&&['auto','real-ip','fake-ip'].includes(r.dns_answer))||!ruleKinds.includes(r.type)||typeof r.payload!=='string'||/[\r\n]/.test(r.payload)||!known(r.target))
       throw new Error('Проверьте поля type, payload и target в правиле № '+(i+1)+'.');
     if(!saving)return;
     const value=r.payload.trim();
@@ -1862,6 +1885,9 @@ async function openSettings(item){
   const context={scenario_geo:data.scenario_geo,geodata:data.geodata||state.geodata,dns_scope:data.dns_scope,panel_rules:data.panel_rules,rule_labels:data.rule_labels,providers:data.providers||data.network?.providers,targets:data.targets};
   const immediate=subscriptionScenario(state,key);
   draftEdit={id:state.active,key,external,revision,context,saveLabel:immediate?'Сохранить и применить':'Сохранить в черновик',originalLegacy:!!(data.draft||data.settings).legacy,legacy:(data.draft||data.settings).legacy,source:list(data.source_rules),targets:list(data.targets),privateDNS:list(data.settings.upstreams).length===0};
+  draftEdit.selectiveDNS=data.selective_dns;
+  draftEdit.preferred=data.preferred;
+  draftEdit.domainProviders=data.network?.domain_providers||data.domain_providers;
   text('editor-name',label(list(state.scenarios).find(i=>i.id===key)||current()));text('editor-heading',state.pending&&!immediate?'Черновик сценария':'Настройки сценария');
   text('draft-save',draftEdit.saveLabel);
   text('dns-help',draftEdit.privateDNS?'Оставьте поле пустым, чтобы сохранить исходный DNS. Или укажите до 8 общедоступных IPv4 или адресов HTTPS.':'От 1 до 8 общедоступных IPv4 или адресов HTTPS, по одному в строке. Допустимые пути /dns-query, /resolve, /.');
@@ -1891,25 +1917,60 @@ $('draft-save').onclick=async()=>{
   }catch(error){editorError(error instanceof SyntaxError?'Ошибка синтаксиса JSON. Проверьте скобки и запятые.':error.message)}
   finally{busy='';$('scenario-editor').inert=false;text('draft-save',draftEdit.saveLabel);render()}
 };
+// A draft can have provisional capture until the Telegram routes and their
+// return paths have been checked. Use the same RouterOS proof as commit.
+async function inspectCapture(action,key){
+  const switching=action==='switch';
+  const dialog=$(switching?'confirm':'draft-confirm'),warning=$(switching?'switch-capture':'draft-capture');
+  const submit=$(switching?'apply':'draft-submit');
+  const review={id:state.active,revision:state.revision,action,checking:false,allow:false};
+  if(switching)switchReview=review;else confirmation=review;
+  warning.hidden=true;warning.replaceChildren();submit.disabled=false;
+  if(action==='discard')return;
+  let capture=state.network?.scenario_capture;
+  if(switching||Array.isArray(state.network?.check_ipv4)){
+    review.checking=true;submit.disabled=true;
+    warning.hidden=false;warning.textContent='Проверяем маршрут LAN…';
+    try{
+      const result=await window.moduleRun('scenario','capture',switching?{key}:{},review);
+      capture=result.scenario_capture;
+    }catch{capture=undefined}
+    if(review!==(switching?switchReview:confirmation)||!dialog.open)return;
+    review.checking=false;
+    submit.disabled=!!busy||stale(review);
+    if(stale(review)){warning.textContent='Черновик изменился. Проверьте его перед продолжением.';return}
+  }
+  review.allow=capture!==false;
+  warning.hidden=!review.allow;
+  if(!review.allow){warning.replaceChildren();return}
+  const title=capture!==true?'Возможен перехват всего LAN':state.published_scenario_capture?
+    'Перехват всего LAN останется включён':'Включится перехват всего LAN';
+  warning.replaceChildren(el('strong','',title),el('p','',capture===true?
+    'Весь интернет-трафик клиентов с общим сценарием пройдёт через контейнер, включая торренты. Выход через VPN или напрямую определят правила Mihomo.':
+    'Проверить маршруты не удалось. Через контейнер может пройти весь интернет-трафик клиентов с общим сценарием.'));
+  if(!switching&&capture===true&&!state.published_scenario_capture)
+    warning.append(el('p','','Для выборочной маршрутизации проверьте DNS-ответы доменных правил и маршруты IP-сетей в RouterOS.'));
+}
 function askDraft(action){
   if(busy||!state.pending)return;
   const apply=action==='apply';
-  confirmation={id:state.active,revision:state.revision,action};
   text('draft-title',apply?'Применить изменения?':'Отменить черновик?');
   text('draft-question',apply?'Изменения общего черновика вступят в силу для подключённых клиентов. Возможен краткий перерыв связи.':'Все неприменённые изменения в общем черновике будут удалены.');
-  text('draft-submit',apply?'Применить':'Удалить черновик');$('draft-confirm').showModal()
+  text('draft-submit',apply?'Применить':'Удалить черновик');$('draft-confirm').showModal();
+  inspectCapture(action)
 }
 $('draft-discard').onclick=()=>askDraft('discard');
 $('draft-apply').onclick=()=>askDraft('apply');
 $('draft-back').onclick=()=>$('draft-confirm').close();
 $('draft-submit').onclick=async()=>{
+  if(confirmation?.checking)return;
   $('draft-confirm').close();
   if(busy)return;
   if(stale(confirmation)||!state.pending){toast('Черновик изменился. Проверьте его перед продолжением.',true);return}
   const {action,id,revision}=confirmation;
   busy=action;render();
   try{
-    const out=await request('native/'+action,{id,revision});
+    const out=await request('native/'+action,{id,revision,...(action==='apply'?{allow_capture:confirmation.allow}:{})});
     toast(out.message||(action==='apply'?'Настройки применены':'Черновик отменён'))
   }catch(error){toast(error.message,true)}
   finally{await refresh();busy='';render()}

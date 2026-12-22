@@ -106,9 +106,33 @@ pub(crate) fn same_settings(left: &Value, right: &Value) -> bool {
     matches!((normalized(left),normalized(right)),(Some(a),Some(b)) if a==b)
 }
 
-pub fn edit(data: &mut Value, action: &str, args: &Value, _view: &Value) -> Checked<()> {
+// A selective preset can still require live verification of Telegram routes.
+// In that case the compiler's provisional capture flag is deliberately true.
+pub(crate) fn selective_dns(view: &Value) -> bool {
+    let net = &view["network"];
+    view["settings"]["mode"] == "fake-ip"
+        && (net["scenario_capture"] == false || net["check_ipv4"].is_array())
+}
+
+fn default_rule_dns(row: &mut Value, view: &Value) {
+    if row.get("dns_answer").is_some() || !selective_dns(view) {
+        return;
+    }
+    let dest = match row["target"].as_str() {
+        Some("SELECTOR") => view["preferred"].as_str(),
+        other => other,
+    };
+    if matches!(dest, None | Some("" | "DIRECT" | "REJECT" | "TRANSIT" | "PASS" | "BYPASS")) {
+        return;
+    }
+    if policy::has_domain_destination(&row["condition"], &view["network"]["domain_providers"]) {
+        row["dns_answer"] = "fake-ip".into();
+    }
+}
+
+pub fn edit(data: &mut Value, action: &str, args: &Value, view: &Value) -> Checked<()> {
     if matches!(action, "client_change" | "client_lease") {
-        return client_edits::edit(data, action, args, _view);
+        return client_edits::edit(data, action, args, view);
     }
     if let Some(op) = action.strip_prefix("domain_") {
         return domain::edit(data, op, args);
@@ -146,7 +170,7 @@ pub fn edit(data: &mut Value, action: &str, args: &Value, _view: &Value) -> Chec
                 .ok_or("Требуется список записей")?
                 .clone()
         }
-        "reset" if kind == "routes" => routes::restore(rows, key, _view)?,
+        "reset" if kind == "routes" => routes::restore(rows, key, view)?,
         "remove" | "toggle" | "up" | "down" => {
             let i = position.ok_or("Запись изменилась, обновите таблицу")?;
             match action {
@@ -162,6 +186,15 @@ pub fn edit(data: &mut Value, action: &str, args: &Value, _view: &Value) -> Chec
             }
         }
         _ => return Err("Неизвестная операция с таблицей"),
+    }
+    if kind == "rules" && matches!(action, "upsert" | "replace") && args["inherit_dns"] != true {
+        let prior: std::collections::BTreeSet<_> = data["rules"].as_array().into_iter()
+            .flatten().filter_map(|row| row["id"].as_str()).collect();
+        for row in rows.iter_mut() {
+            if row["id"].as_str().is_some_and(|id| !prior.contains(id)) {
+                default_rule_dns(row, view);
+            }
+        }
     }
     read(&next)?;
     *data = next;
@@ -266,6 +299,9 @@ pub fn apply(data: &Value, cfg: &mut Value, view: &mut Value) -> Checked<()> {
     client_dns::compile(&net, cfg)?;
     shown["targets"] = available.clone().into();
     shown["count"] = additional.len().into();
+    shown["domain_providers"] = Value::Array(cfg["rule-providers"].as_object().into_iter()
+        .flatten().filter(|(_,r)| matches!(r["behavior"].as_str(),Some("domain"|"classical")))
+        .map(|(key,_)| Value::from(key.as_str())).collect());
     shown["providers"] = cfg["rule-providers"]
         .as_object()
         .into_iter()
@@ -413,6 +449,82 @@ pub fn activate(data: &Value, cfg: &Value, settings: &Value) -> Checked<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn new_vpn_domain_keeps_blocked_preset_selective() {
+        let mut v = view();
+        v["settings"] = json!({"mode":"fake-ip"});
+        v["active"] = "blocked".into();
+        v["scenarios"] = json!([{"id":"blocked","kind":"blocked"}]);
+        v["preferred"] = "LOADBALANCE".into();
+        v["network"] = json!({"scenario_capture":false});
+        let mut data = json!({});
+        let rule = json!({"id":"new","name":"Domain","enabled":true,"target":"SELECTOR",
+            "condition":{"kind":"DOMAIN-SUFFIX","value":"hermesagent.com"}});
+        let mut args = json!({"kind":"rules","row":rule});
+        edit(&mut data,"upsert",&args,&v).unwrap();
+        assert_eq!(data["rules"][0]["dns_answer"],"fake-ip");
+        let mut cfg = config();
+        cfg["dns"]["fake-ip-filter"] = json!(["MATCH,real-ip"]);
+        let mut displayed = v.clone();
+        apply(&data,&mut cfg,&mut displayed).unwrap();
+        assert!(!crate::scenario_capture::configure(&mut cfg,&mut displayed).unwrap());
+        assert!(cfg["dns"]["fake-ip-filter"].as_array().unwrap().iter()
+            .any(|x|x=="DOMAIN-SUFFIX,hermesagent.com,fake-ip"));
+
+        // Inherit is intentional on an edited rule. No silent migration.
+        edit(&mut data,"upsert",&args,&v).unwrap();
+        assert!(data["rules"][0].get("dns_answer").is_none());
+        let mut cfg = config();
+        cfg["dns"]["fake-ip-filter"] = json!(["MATCH,real-ip"]);
+        apply(&data,&mut cfg,&mut v).unwrap();
+        assert!(crate::scenario_capture::configure(&mut cfg,&mut v).unwrap());
+        args["row"]["dns_answer"] = "real-ip".into();
+        let mut other = json!({});
+        edit(&mut other,"upsert",&args,&displayed).unwrap();
+        assert_eq!(other["rules"][0]["dns_answer"],"real-ip");
+    }
+
+    #[test]
+    fn domain_defaults_follow_destinations_and_respect_dns_choices() {
+        let mut v = json!({"settings":{"mode":"fake-ip"},"preferred":"CHANNEL-vpn",
+            "network":{"scenario_capture":true,"check_ipv4":["91.108.4.0/22"],"domain_providers":["news"]}});
+        let domain = json!({"kind":"DOMAIN","value":"one.example"});
+        let ip = json!({"kind":"IP-CIDR","value":"1.1.1.1/32"});
+        let group = json!({"kind":"OR","children":[domain,ip]});
+        let row = |target:&str,cond:&Value| json!({"id":"new","name":"Rule","target":target,"enabled":true,"condition":cond});
+        for (t,c,want) in [
+            ("LOADBALANCE",group.clone(),true),("SELECTOR",domain.clone(),true),
+            ("CHANNEL-vpn",json!({"kind":"RULE-SET","value":"news"}),true),
+            ("SELECTOR",ip,false),("SELECTOR",json!({"kind":"RULE-SET","value":"ip"}),false),
+            ("DIRECT",domain.clone(),false),("TRANSIT",domain.clone(),false),
+            ("PASS",domain.clone(),false),("REJECT",domain.clone(),false),
+            ("SELECTOR",json!({"kind":"AND","children":[domain,{"kind":"DST-PORT","value":"443"}]}),false),
+        ] {
+            let mut r = row(t,&c);
+            default_rule_dns(&mut r,&v);
+            assert_eq!(r["dns_answer"]=="fake-ip",want,"{r}");
+        }
+        let mut inherit=json!({});
+        edit(&mut inherit,"upsert",&json!({"kind":"rules","row":row("SELECTOR",&domain),"inherit_dns":true}),&v).unwrap();
+        assert!(inherit["rules"][0].get("dns_answer").is_none());
+        for change in ["preferred","full","real"] {
+            let mut context=v.clone();
+            match change {
+                "preferred" => context["preferred"]="DIRECT".into(),
+                "full" => context["network"]["check_ipv4"]=Value::Null,
+                _ => context["settings"]["mode"]="redir-host".into(),
+            }
+            let mut r=row("SELECTOR",&domain);
+            default_rule_dns(&mut r,&context);
+            assert!(r.get("dns_answer").is_none());
+        }
+        v["network"]["scenario_capture"]=false.into();
+        let mut fresh=row("SELECTOR",&group);
+        fresh["id"]="second".into();
+        edit(&mut inherit,"replace",&json!({"kind":"rules","rows":[row("SELECTOR",&domain),fresh]}),&v).unwrap();
+        assert!(inherit["rules"][0].get("dns_answer").is_none());
+        assert_eq!(inherit["rules"][1]["dns_answer"],"fake-ip");
+    }
     fn config() -> Value {
         json!({"proxy-groups":[{"name":"SELECTOR"},{"name":"LOADBALANCE"},{"name":"CHANNEL-vpn"}],
             "rules":["OR,((IP-CIDR,10.0.0.0/8,no-resolve),(IP-CIDR,192.168.0.0/16,no-resolve)),TRANSIT","MATCH,DIRECT"],

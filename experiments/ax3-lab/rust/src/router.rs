@@ -1253,6 +1253,15 @@ fn verify_selective_path(api: &impl Rest, view: &Value) -> Checked<()> {
     Ok(())
 }
 
+// Read the same route and return-path evidence as commit, without publishing anything.
+pub(crate) fn preview_capture(state: &Value, data: &Value, view: &Value) -> Checked<bool> {
+    let mut input = proposed(data, view)?;
+    if configured() && view["network"]["check_ipv4"].is_array() {
+        resolve_ingress(&Session::new()?, &published(state)?, &mut input, view)?;
+    }
+    Ok(input["scenario_capture"] == true)
+}
+
 pub fn diff(data: &Value, view: &Value) -> Checked<Value> {
     let state = crate::native::read(crate::native::ACTIVE)?;
     if state["view"]["revision"] != view["revision"] {
@@ -1667,7 +1676,7 @@ pub fn recover(state: &Value) -> Checked<()> {
     clear()
 }
 
-pub fn commit<F>(old: &Value, next: &mut Value, cfg: &Value, publish: F) -> Checked<()>
+pub fn commit<F>(old: &Value, next: &mut Value, cfg: &Value, allow_capture: bool, publish: F) -> Checked<()>
 where
     F: FnOnce(&Value) -> Checked<()>,
 {
@@ -1682,6 +1691,10 @@ where
         Some(api)
     } else { None };
     let data = &input;
+    // The live RouterOS table may have changed since the confirmation dialog.
+    if !allow_capture && data["scenario_capture"] == true {
+        return Err("Теперь требуется перехват всего LAN. Проверьте изменения и подтвердите повторно.");
+    }
     next["published_scenario_routes"] = next["view"]["network"]["scenario_exports"].clone();
     next["published_scenario_capture"] = (configured() && data["scenario_capture"] == true).into();
     if before["scenario_capture"] == true && !configured() {

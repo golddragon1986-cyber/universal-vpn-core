@@ -215,7 +215,7 @@ fn inspection(module: &str, action: &str) -> bool {
                 | ("geo", "browse" | "catalog" | "index_search")
                 | ("network", "routes_page" | "router_zones")
                 | ("router" | "scenario", "inspect")
-                | ("scenario", "legacy" | "lookup")
+                | ("scenario", "legacy" | "lookup" | "capture")
                 | ("system", "legacy_preview" | "veth-check" | "memory-read")
                 | ("upgrade", "status")
                 | ("vpn", "delete_preview" | "subscription_address")
@@ -753,6 +753,7 @@ mod tests {
         }
         assert!(visible(&json!({"module":"","action":"draft"})));
         assert!(inspection("scenario", "lookup"));
+        assert!(inspection("scenario", "capture"));
         let args = json!({"revision":14,"args":{"kind":"rules","row":{"password":"secret"}}});
         let item = event(2, "network", "upsert", "/api/native/edit", &args, true);
         assert_eq!(item["revision"], 14);

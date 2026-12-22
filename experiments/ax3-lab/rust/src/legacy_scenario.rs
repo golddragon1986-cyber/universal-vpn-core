@@ -1033,6 +1033,20 @@ pub fn apply(cfg: &mut Value, settings: &Value, choices: &Value) -> Checked<()> 
             }
         }
     }
+    // Older scenarios can still have the short "extra rules" list. Keep
+    // their answers ahead of the scenario body just like the routing rows.
+    let mut extra_answers = Vec::new();
+    for (i, row) in value["rules"].as_array_mut().into_iter().flatten().enumerate() {
+        let Some(answer) = row.as_object_mut().and_then(|o| o.remove("dns_answer")) else { continue };
+        if !matches!(row["type"].as_str(), Some("DOMAIN" | "DOMAIN-SUFFIX"))
+            || !matches!(answer.as_str(), Some("fake-ip" | "real-ip" | "auto")) {
+            return Err(RULE);
+        }
+        extra_answers.push(json!({"id":format!("extra-{i}"),"name":"extra","enabled":true,
+            "condition":{"kind":row["type"],"value":row["payload"]},
+            "target":row["target"],"dns_answer":answer}));
+    }
+    extra_answers.append(&mut answers);
     let plain = scenario::apply(cfg, &value, choices)?;
     crate::settings::apply(cfg, &plain, choices)?;
     if let Some(rows) = explicit {
@@ -1042,7 +1056,7 @@ pub fn apply(cfg: &mut Value, settings: &Value, choices: &Value) -> Checked<()> 
     if let Some(groups) = groups {
         crate::network::scenario_groups(&groups, cfg, choices)?;
     }
-    crate::network::scenario_answers(answers, cfg)
+    crate::network::scenario_answers(extra_answers, cfg)
 }
 
 #[cfg(test)]
@@ -1136,6 +1150,24 @@ mod tests {
             bad["profile"]["removed_rules"] = invalid;
             assert!(convert(&json!({"document":bad}), &preview, &item).is_err());
         }
+    }
+
+    #[test]
+    fn extra_domain_can_request_fake_ip_without_rewriting_existing_rows() {
+        let (mut cfg, v, _) = fixture();
+        let mut settings = v["settings"].clone();
+        settings["mode"] = "fake-ip".into();
+        settings["rules"] = json!([
+            {"type":"DOMAIN-SUFFIX","payload":"new.example","target":"SELECTOR","dns_answer":"fake-ip"},
+            {"type":"DOMAIN","payload":"old.example","target":"SELECTOR"}
+        ]);
+        apply(&mut cfg,&settings,&v["targets"]).unwrap();
+        let filters = cfg["dns"]["fake-ip-filter"].as_array().unwrap();
+        assert!(filters.iter().any(|f| f=="DOMAIN-SUFFIX,new.example,fake-ip"));
+        assert!(!filters.iter().any(|f| f=="DOMAIN,old.example,fake-ip"));
+        settings["rules"][0]["type"]="IP-CIDR".into();
+        settings["rules"][0]["payload"]="1.1.1.1/32".into();
+        assert!(apply(&mut cfg,&settings,&v["targets"]).is_err());
     }
 
     #[test]

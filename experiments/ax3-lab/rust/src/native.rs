@@ -802,7 +802,11 @@ fn publish(state: &Value) -> Checked<()> {
     Ok(())
 }
 
-fn commit(mut next: Candidate, old: &Value) -> Checked<()> {
+fn commit(next: Candidate, old: &Value) -> Checked<()> {
+    commit_confirmed(next, old, true)
+}
+
+fn commit_confirmed(mut next: Candidate, old: &Value, allow_capture: bool) -> Checked<()> {
     next.state["view"] = next.view.take();
     // Reconstruct from the actual previous pool, not the boot snapshot.
     let prev = old["id"].as_str().ok_or("Нет активного сценария")?;
@@ -811,7 +815,7 @@ fn commit(mut next: Candidate, old: &Value) -> Checked<()> {
     let staging = crate::vpn::stage(&next.state)?;
     let _dns = crate::personal::DNS_CHANGE.write().map_err(|_| "Не удалось переключить DNS клиентов")?;
     if let Err(e) = reload(&next)
-        .and_then(|_| crate::router::commit(old, &mut next.state, &next.config, publish))
+        .and_then(|_| crate::router::commit(old, &mut next.state, &next.config, allow_capture, publish))
     {
         if reload(&previous).is_err() {
             return Err("Не удалось восстановить маршрут. Перезапустите контейнер");
@@ -824,8 +828,11 @@ fn commit(mut next: Candidate, old: &Value) -> Checked<()> {
 
 // Fetch missing dependencies before entering the commit section. An edit or
 // scheduled handover during the fetch invalidates the entire prepared choice.
-fn activate(source: Option<&str>, id: &str, route: &str) -> Checked<Value> {
+fn activate(source: Option<&str>, id: &str, route: &str, request: &Value) -> Checked<Value> {
     let old = read(ACTIVE)?;
+    if request.get("revision").is_some() && request["revision"] != old["view"]["revision"] {
+        return Err("Список сценариев изменился, откройте редактор повторно.");
+    }
     if source.is_some_and(|src| old["id"] != src) {
         return Err("Исходный сценарий уже изменён");
     }
@@ -848,13 +855,13 @@ fn activate(source: Option<&str>, id: &str, route: &str) -> Checked<Value> {
             return Err("Конфигурация изменилась во время загрузки. Повторите выбор");
         }
         ensure_clean(&current)?;
-        commit(build(id, &input)?, &current)?;
+        commit_confirmed(build(id, &input)?, &current, request["allow_capture"] != false)?;
     }
     Ok(json!({"ok":true,"active":id,"message":"Сценарий применён"}))
 }
 
 pub(crate) fn transition(source: &str, id: &str, route: &str) -> Checked<Value> {
-    activate(Some(source), id, route)
+    activate(Some(source), id, route, &Value::Null)
 }
 
 // A scheduled change targets the assignments from one committed revision only.
@@ -886,7 +893,7 @@ pub(crate) fn personal_transition(view: &Value, owner: &str, target: &str, route
 }
 
 pub(crate) fn switch(id: &str) -> Checked<Value> {
-    activate(None, id, "")
+    activate(None, id, "", &Value::Null)
 }
 fn current_revision(old: &Value, request: &Value) -> Checked<String> {
     let id = old["id"].as_str().ok_or("Нет активного сценария")?;
@@ -952,6 +959,7 @@ fn presented(state: &Value) -> Value {
     v["active"] = state["id"].clone();
     v["applied_policy"] = state["view"]["policy"].clone();
     v["published_scenario_capture"] = (state["published_scenario_capture"] == true).into();
+    v["selective_dns"] = crate::network::selective_dns(&v).into();
     if v["pending"] == true {
         v["changes"] = draft::summary(state);
         v["applied_clients"] = state["view"]["network"]["clients"].clone();
@@ -1061,7 +1069,7 @@ fn modify(path: &str, request: Value) -> Checked<Value> {
                 return Err("Нет сохранённого черновика");
             }
             let next = build(plan_id(&old, &id), &as_candidate(&old))?;
-            commit(next, &old)?;
+            commit_confirmed(next, &old, request["allow_capture"] != false)?;
             return Ok(json!({"ok":true,"message":"Изменения применены"}));
         }
         _ => return Err("Неизвестная операция"),
@@ -1164,8 +1172,10 @@ fn scenario_candidate(base: &Value, key: &str, settings: Option<&Value>) -> Chec
 
 fn inspect_scenario(base: &Value, key: &str, settings: Option<&Value>) -> Checked<Value> {
     let mut preview = scenario_candidate(base, key, settings)?.view;
+    let selective = crate::network::selective_dns(&preview);
     Ok(
-        json!({"source_rules":preview["source_rules"].take(),"settings":preview["settings"].take(),"targets":preview["targets"].take(),
+        json!({"selective_dns":selective,"preferred":preview["preferred"],"domain_providers":preview["network"]["domain_providers"],
+        "source_rules":preview["source_rules"].take(),"settings":preview["settings"].take(),"targets":preview["targets"].take(),
         "rules":preview["rules"].take(),"dns":preview["dns"].take(),"dns_scope":preview["dns_scope"].take(),
         "scenario_geo":preview["scenario_geo"].take(),"panel_rules":preview["panel_rules"].take(),"rule_labels":preview["rule_labels"].take(),"providers":preview["network"]["providers"].take()}),
     )
@@ -1289,6 +1299,16 @@ fn operation(edit: bool, req: Value, log: &mut Option<crate::system::Ticket>) ->
                     inspect_scenario(&base, key, Some(settings))?;
                 }
                 Ok(out)
+            }
+            "scenario" if action == "capture" => {
+                let capture = if let Some(key) = args["key"].as_str() {
+                    ensure_clean(&base)?;
+                    let trial = scenario_candidate(&base, key, None)?;
+                    crate::router::preview_capture(&base, &trial.state["modules"]["network"], &trial.view)?
+                } else {
+                    crate::router::preview_capture(&base, &db["network"], &view)?
+                };
+                Ok(json!({"scenario_capture":capture}))
             }
             "scenario" if action == "inspect" => {
                 inspect_scenario(&base, args["key"].as_str().ok_or("Нет сценария")?, None)
@@ -1666,7 +1686,7 @@ pub fn dispatch(path: &str, post: bool, body: &[u8]) -> (&'static str, Value) {
         (true, "/api/native/edit") => operation(true, args, &mut log),
         (true, "/api/native/run") => operation(false, args, &mut log),
         (false, "/api/native/events") => Ok(crate::system::events()),
-        (true, "/api/native/switch") => switch(args["id"].as_str().unwrap_or("")),
+        (true, "/api/native/switch") => activate(None, args["id"].as_str().unwrap_or(""), "", &args),
         (true, "/api/native/probe") => {
             // The compact toolbar and the full VPN editor must test the same
             // profile, including when its channel has not been enabled.

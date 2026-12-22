@@ -50,6 +50,8 @@ function installMocks(initial) {
     if (url === '/api/lab/status') return reply({status:'ready'});
     if (url === '/api/dashboard') return reply({core_online:true, system:{}, now:1});
     const {module, action, args} = JSON.parse(opts.body || '{}');
+    if (module === 'scenario' && action === 'capture' && status.scenarios.some(x => x.id === args.key))
+      return reply({ok:true, scenario_capture:false});
     if (module === 'vpn' && action === 'subscription') return reply({ok:true});
     if (module === 'network' && action === 'routes_page') return reply({ok:true, page:1, size:40, count:0, rows:[]});
     if (module === 'queue') {

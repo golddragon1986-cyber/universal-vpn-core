@@ -397,10 +397,12 @@ function makeEditor(data,settings,version){
    const d=modal(copy?'Создать копию правила':add?'Создать правило':'Правило '+(i+1)+' · '+title),target=select(controls,r.target);
    d.dialog.classList.add('sr-detail');
    const priorAnswer=(r.original||r.metadata)?.dns_answer||'auto';
+   const defaults=add&&ordinary&&version.selectiveDNS&&$('dns-mode').value==='fake-ip'&&
+     !(r.original||r.metadata)?.dns_answer?{preferred:version.preferred,domains:version.domainProviders}:null;
    const priorExport=exportsToRouter(r);
    const ipSets=new Set(list(data.scenario_geo).filter(s=>s.kind==='ipcidr'&&['mrs','inline'].includes(s.format)).map(s=>s.key));
    const ui=tree&&window.ruleForm.attach({condition:tree,scenarioDNS:ordinary,scenarioExport:true,ipSets,export:priorExport,
-     dns_answer:priorAnswer==='auto'?'':priorAnswer},ctx.providers,target,true);
+     dns_answer:priorAnswer==='auto'?'':priorAnswer},ctx.providers,target,true,defaults);
    const name=el('input');name.maxLength=100;name.placeholder='По условиям правила';
    name.value=r.name||'';
    d.content.append(field('Название правила',name));

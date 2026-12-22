@@ -651,6 +651,8 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
   }
   function editor(kind,existing,clientContext,duplicate=false){
     const row=existing?copy(existing):baseRow(kind);
+    const newRule=kind==='rules'&&!list(net.rules).some(r=>r.id===row.id);
+    let inheritDNS=()=>false;
     const scoped=kind==='groups'&&clientContext?.scenario;
     if(scoped&&!existing)row.route='INHERIT';
     if(kind==='clients'&&clientContext&&!existing)row.list=clientContext.group;
@@ -681,7 +683,9 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
           fields.append(clientHint(route),clientRange());
           extra=()=>({address:address.value.trim(),list:group.value.trim(),route:readRoute()})
         }else if(kind==='rules'){
-          const ui=window.ruleForm.attach(data,list(net.providers).map(k=>[k,s.rule_labels?.[k]||k]),route);
+          const defaults=newRule&&s.selective_dns&&!inheritDNS()?{preferred:s.preferred,domains:net.domain_providers}:null;
+          const ui=window.ruleForm.attach(data,list(net.providers).map(k=>[k,s.rule_labels?.[k]||k]),route,false,defaults);
+          if(defaults)inheritDNS=ui.inherit;
           fields.append(ui.root);
           extra=ui.read
         }else{
@@ -724,7 +728,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
       const record=source.hidden?readFields():parse();
       if(kind==='groups')validateSerialGroup(record);
       if(clientContext)await clientContext.save(record);
-      else await edit(kind,'upsert',{row:record});
+      else await edit(kind,'upsert',{row:record,...(newRule&&inheritDNS()?{inherit_dns:true}:{})});
     });
     if(kind==='groups'&&!scoped&&existing&&!duplicate){
       const clone=button('Копия',dialog.guard(()=>{
