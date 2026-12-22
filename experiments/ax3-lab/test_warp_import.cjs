@@ -62,8 +62,26 @@ const initial={active,revision:7,preferred:'DIRECT',channel:'DIRECT',nodes:[],su
   assert.equal(edits[0].body.args.enabled,false);
   assert.equal(initial.active,active);
   await p.getByText('Сценарии WARP',{exact:true}).waitFor();
+  const heading=p.locator('#vpn-extra .v-warp-heading'),panel=p.locator('#vpn-extra .v-index');
+  const report=p.locator('#vpn-extra .v-warp-report');
+  assert.equal(await report.evaluate(n=>getComputedStyle(n).marginBottom),'0px');
+  const layout=async()=>{
+    const pad=await heading.evaluate(n=>[getComputedStyle(n).paddingLeft,getComputedStyle(n).paddingTop].map(parseFloat));
+    assert(pad[0]>=12&&pad[1]>=8);
+    assert(await panel.evaluate(n=>n.scrollWidth<=n.clientWidth+1));
+  };
+  await layout();
   await p.getByRole('button',{name:'Состав профиля WARP group'}).click();
   await p.getByText('Удалить сценарий WARP',{exact:true}).waitFor();
+  for(const width of [1223,390,320]){
+    await p.setViewportSize({width,height:950});
+    await layout();
+    assert(await panel.locator('.v-warp-actions').evaluate(n=>n.scrollWidth<=n.clientWidth+1));
+    if(process.env.CAP_SHOTS)await p.locator('#vpn-extra').screenshot({path:path.join(process.env.CAP_SHOTS,'warp-'+width+'.png')});
+  }
+  await p.getByRole('button',{name:'Состав профиля WARP group'}).click();
+  assert.equal(await p.locator('#vpn-extra .v-members').isVisible(),false);
+  await layout();
   assert.deepEqual(errors,[]);
   console.log('PASS WARP file detection, inactive import, client, scenario link, member list and delete');
  }finally{await browser.close()}

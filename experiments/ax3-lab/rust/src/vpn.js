@@ -52,6 +52,12 @@ css.textContent=[
   '.v-dlg .v-sub>summary{padding:10px 12px;font-weight:650}.v-dlg .v-inside{padding:12px;display:grid;gap:10px;overflow-wrap:anywhere}.v-dlg .v-inside a{width:fit-content}.v-dlg .v-inside label{font-size:14px;gap:7px}.v-dlg .v-preview{white-space:pre-wrap;word-break:break-word;margin:0;font:13px/1.5 Consolas,monospace}.v-dlg .v-row{padding:9px 12px}',
   '.v-info{display:grid;gap:5px}.v-info .hint{font-size:12px}.v-dlg .v-sub small{margin-top:0}',
   `
+  .v-index>.v-warp-heading{padding:10px 15px;background:var(--alt);line-height:1.5}
+  .v-index>.v-warp-heading:not(:first-child){border-top:1px solid var(--line)}
+  .v-warp-report{padding:11px 15px;background:var(--surface);border:1px solid var(--line);border-radius:11px;overflow-wrap:anywhere}
+  .v-warp-report strong{color:var(--green)}
+  .v-warp-report small{display:block;margin-top:3px}
+  .v-warp-actions{justify-content:flex-end;border-top:1px solid var(--line);padding-top:8px;margin-top:3px}
   :is(#vpn-extra,.vpn-panel) :is(input:not([type=checkbox]),select),.v-dlg :is(input:not([type=checkbox]),select){
     height:36px;min-height:36px;padding-block:6px;text-overflow:ellipsis
   }
@@ -390,7 +396,7 @@ function item(n){
         const selected=n.enabled&&list(pool?.selected).includes(m.tag);
         return row('v-row',icon,link,el('small',selected?'positive':'hint',selected?'В пуле':!m.editable?'Цепочка провайдера':''),probeButton(entry))
       });
-      if(n.warp)rows.push(row('flex wrap',act('Удалить сценарий WARP',()=>remove({names:[n.name]},'Удалить сценарий WARP вместе с его соединениями и правилами?'),'negative',!!task||checking)));
+      if(n.warp)rows.push(row('flex wrap v-warp-actions',act('Удалить сценарий WARP',()=>remove({names:[n.name]},'Удалить сценарий WARP вместе с его соединениями и правилами?'),'negative',!!task||checking)));
       members.replaceChildren(...rows)
     }).catch(e=>{
       members.replaceChildren(el('small','negative',e.message||'Не удалось получить состав профиля'))
@@ -539,7 +545,7 @@ function draw(){
   if(flat&&visible.length){
     blocks.push(...visible.filter(n=>!n.warp).map(item));
     const warp=visible.filter(n=>n.warp);
-    if(warp.length)blocks.push(el('h3','','Сценарии WARP'),...warp.map(item))
+    if(warp.length)blocks.push(el('h3','v-warp-heading','Сценарии WARP'),...warp.map(item))
   }
   if(!flat){
     const byId=new Map();
@@ -559,6 +565,7 @@ function draw(){
   if(!section)summary.replaceChildren(el('div','hint',task?'Выполняется запрос…':'Нажмите на название, чтобы открыть редактор. Для просмотра состава нажмите на стрелку или свободное место в строке профиля.'),
     el('div','hint','↓ Принято · ↑ Отправлено. В строках показаны счётчики панели, в заголовке подписки — данные провайдера.'));
   const report=lastReport?.revision===data.revision?lastReport?.report:null;
+  flash.className=report?.warp?'v-warp-report':'warning';
   flash.hidden=!report;
   if(!flash.hidden)flash.textContent=report.assigned!=null?'Назначен клиент '+clientLabels[report.client]+' · соединений '+report.assigned+' · пропущено '+report.skipped:
     [report.added!=null?'Добавлено '+report.added:'',report.updated!=null?'Обновлено '+report.updated:'',report.skipped?'Пропущено несовместимых записей '+report.skipped:'',report.kept?'Сохранено прежних соединений '+report.kept:'',report.compiled?'Обработано сценариев '+report.compiled:'',report.routed?'Пропущено несовместимых профилей '+report.routed:'',report.fallback?'Оставлено на Mihomo из-за несовместимости с выбранным клиентом '+report.fallback:''].filter(Boolean).join(' · ');
@@ -566,7 +573,7 @@ function draw(){
     const scenario=list(data.scenarios).find(s=>s.id===report.scenario);
     flash.replaceChildren(el('strong','','Создан неактивный сценарий WARP'));
     if(scenario)flash.append(' · ',window.editorLinks.scenario(scenario.id,scenario.name));
-    flash.append(el('div','',report.warp+' · '+(window.uiText?.('Соединения')||'Соединения')+' '+report.members+' · '+(window.uiText?.('Правила')||'Правила')+' '+report.rules))
+    flash.append(el('small','',report.warp+' · '+(window.uiText?.('Соединения')||'Соединения')+' '+report.members+' · '+(window.uiText?.('Правила')||'Правила')+' '+report.rules))
   }
   if(!flash.textContent)flash.hidden=true
 }
