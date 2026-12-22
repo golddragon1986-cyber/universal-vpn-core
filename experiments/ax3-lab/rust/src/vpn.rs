@@ -18,6 +18,7 @@ pub(crate) use portable::{backup, validate_backup};
 #[path = "vpn/profiles.rs"]
 mod profiles;
 pub use profiles::{catalog, prepare};
+pub(crate) use profiles::warp_dns_defaults;
 pub(crate) use profiles::{default_geo_id, default_geo_source, geo_id};
 #[path = "vpn/sidecar.rs"]
 mod sidecar;
@@ -832,6 +833,7 @@ pub fn edit(data: &mut Value, action: &str, args: &Value, view: &Value) -> Check
             }
             download(&mut db, sid, action == "usage")?;
         }
+        "import" if profiles::import_warp(&mut db, args)? => {}
         "import" => {
             let feed = parse::parse(
                 s(&args["text"]),
@@ -1042,7 +1044,7 @@ pub(crate) fn render(db: &Value, view: &mut Value) -> Checked<()> {
         "subscription":s(&db["subscriptions"][sid]["name"]),"country":provider::country(title,p,&countries),
         "scenario_id":scenario.and_then(|r|r["id"].as_str()),"is_balanced":tags.len()>1,"probe_supported":true,"independent":independent,"active_profile":active_profile,"protocol":protocol,"transport":transport,"security":security,
         "assigned":n["assigned"]==true,"personal_only":n["personal_only"]==true && !active_profile,
-        "enabled":enabled,"client":sidecar::engine(n),"profile":profile(n),"dynamic":n["dynamic"].is_object(),"modified":n["connection_provider"].is_object()||n["member_edits"].as_object().is_some_and(|o|!o.is_empty()),
+        "enabled":enabled,"client":sidecar::engine(n),"profile":profile(n),"dynamic":n["dynamic"].is_object(),"warp":n["dynamic"]["warp"]==true,"modified":n["connection_provider"].is_object()||n["member_edits"].as_object().is_some_and(|o|!o.is_empty()),
         "conflict":n["conflict"]==true||!list(&n["connection_conflicts"]).is_empty(),"stale":n["stale"]==true}));
     }
     for (id, sub) in db["subscriptions"].as_object().ok_or(DB_ERROR)? {

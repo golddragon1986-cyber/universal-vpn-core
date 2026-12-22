@@ -557,6 +557,12 @@ function overlapsRoute(range,value){
 }
 const networkStyle=document.createElement('style');
 networkStyle.textContent=`
+#network-observed-routes-table .stack{gap:4px}
+@media(min-width:521px){
+  #network-observed-routes-table :is(td,th){padding:10px}
+  #network-observed-routes-table :is(th,td:nth-child(4),td:nth-child(5)){white-space:nowrap}
+  #network-observed-routes-table td:nth-child(3){min-width:124px}
+}
 #scenario-dns .dns-scope-group{gap:6px;border-top:1px solid var(--line);padding-top:12px;overflow-wrap:anywhere}
 .dns-table-panel{container-type:inline-size}
 .dns-table-panel>summary{cursor:pointer;font-size:16px;font-weight:650}
@@ -651,6 +657,8 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
   }
   function editor(kind,existing,clientContext,duplicate=false){
     const row=existing?copy(existing):baseRow(kind);
+    const newRule=kind==='rules'&&!list(net.rules).some(r=>r.id===row.id);
+    let inheritDNS=()=>false;
     const scoped=kind==='groups'&&clientContext?.scenario;
     if(scoped&&!existing)row.route='INHERIT';
     if(kind==='clients'&&clientContext&&!existing)row.list=clientContext.group;
@@ -681,7 +689,9 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
           fields.append(clientHint(route),clientRange());
           extra=()=>({address:address.value.trim(),list:group.value.trim(),route:readRoute()})
         }else if(kind==='rules'){
-          const ui=window.ruleForm.attach(data,list(net.providers).map(k=>[k,s.rule_labels?.[k]||k]),route);
+          const defaults=newRule&&s.selective_dns&&!inheritDNS()?{preferred:s.preferred,domains:net.domain_providers}:null;
+          const ui=window.ruleForm.attach(data,list(net.providers).map(k=>[k,s.rule_labels?.[k]||k]),route,false,defaults);
+          if(defaults)inheritDNS=ui.inherit;
           fields.append(ui.root);
           extra=ui.read
         }else{
@@ -690,7 +700,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
           addresses.placeholder='1.1.1.1\nhttps://dns.google/dns-query';zones.placeholder='example.org\nfull:cdn.example.org';
           form.append(field('Серверы · по одному в строке',addresses,true),grid(field('Порядок опроса',mode),field('Маршрут',route),
             field('Ответы',fake)),field('Домены · пусто для общей группы',zones,true));
-          fields.append(note('Допустимы публичные IPv4, UDP, TCP, DoT и DoH без ключей. Последовательный опрос нескольких серверов работает напрямую для UDP, TCP и DoH. Укажите по одной зоне в строке. Допустимы full:имя, geosite:тег и rule-set:имя. Несколько тегов одного типа можно разделить запятыми.'));
+          fields.append(note('Для UDP и TCP укажите публичный IPv4 или IPv6. Пример с портом — [2606:4700:4700::1111]:53. Для DoT и DoH используйте адреса без ключей. Последовательный опрос нескольких серверов работает напрямую для UDP, TCP и DoH. Укажите по одной зоне в строке. Допустимы full:имя, geosite:тег и rule-set:имя. Несколько тегов одного типа можно разделить запятыми.'));
           extra=()=>({route:route.value,mode:mode.value,addresses:split(addresses.value),zones:zones.value.split(/\r?\n/).flatMap(line=>/^(geosite|rule-set):/i.test(line.trim())?[line.trim()]:split(line)),fake_ip:fake.value==='inherit'?null:fake.value==='true'})
         }
       }else if(kind==='zones'){
@@ -724,7 +734,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
       const record=source.hidden?readFields():parse();
       if(kind==='groups')validateSerialGroup(record);
       if(clientContext)await clientContext.save(record);
-      else await edit(kind,'upsert',{row:record});
+      else await edit(kind,'upsert',{row:record,...(newRule&&inheritDNS()?{inherit_dns:true}:{})});
     });
     if(kind==='groups'&&!scoped&&existing&&!duplicate){
       const clone=button('Копия',dialog.guard(()=>{
@@ -881,7 +891,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
     const original=inherited;
     let reset=false,custom=data.dns_groups!=null,rows=copy(custom?data.dns_groups:list(saved).length?saved:original);
     const item=list(s.scenarios).find(i=>i.id===key);
-    const choices=new Map([['INHERIT','По умолчанию'],['DIRECT','Напрямую'],['SELECTOR','Основной маршрут']]);
+    const choices=new Map([['INHERIT','Без привязки к каналу'],['DIRECT','Напрямую'],['SELECTOR','Основной маршрут']]);
     for(const t of list(ctx.targets))if(t.value!=='REJECT')choices.set(t.value,targetLabel(t.value,t.label));
     if(!inside)for(const [v,title] of targets)if(v!=='REJECT')choices.set(v,title);
     if(item?.profile&&!item.kind)choices.set('CHANNEL-'+item.profile,item.name||'Профиль подписки');
@@ -1491,10 +1501,14 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
       const managed=r.comment==='uvpn-main: native route';
       const entry=managed&&manual.get(r.network);
       const item=managed?(entry?.row||lookup.get(r.network)):null;
+      const clients=list(r.scope?.clients);
       const source=item?((entry?.old||item).name||'Вручную'):r.network==='198.18.0.0/16'?'FakeIP · защищён':
+        r.scenario_export?'Маршрут сценария':
+        r.scope?.general?(clients.length?'Общий сценарий и отдельные клиенты':'Общий сценарий LAN'):
+        clients.length?'Только отдельные клиенты':
         r.network==='0.0.0.0/0'?'Перехват трафика · защищён':'RouterOS';
       const kind=item?.condition?'rules':item?'local':source==='RouterOS'?'system':'protected';
-      return {r,source,item,kind,change:entry?.change,key:[r.network,r.table,r.comment,source,item?.name].join(' ').toLowerCase()}
+      return {r,source,item,kind,change:entry?.change,key:[r.network,r.table,r.comment,source,item?.name,...clients].join(' ').toLowerCase()}
     });
     let at=0;
     function paint(){
@@ -1507,6 +1521,12 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
       total.textContent='Найдено · '+found.length+' из '+all.length+' · '+(at+1)+' / '+pages;
       const rows=found.slice(at*size,at*size+size).map(({r,source,item,change})=>{
         let origin=source,status=r.active?'Активен':'Неактивен';
+        const clients=list(r.scope?.clients);
+        if(clients.length){
+          const names=note(clients.join(', '));
+          origin=stack(el('span','',source),clients.length<=3?names:
+            define('details','',el('summary','hint','Клиенты · '+clients.length),names))
+        }
         if(change==='removed'){
           origin=line(source,action('Вернуть',()=>{check();return edit('routes','reset',{key:item.id})}));
           status=stack(status,el('strong','warn','Будет удалён'))

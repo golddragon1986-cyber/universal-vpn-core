@@ -448,6 +448,7 @@ fn download(client: &str, e: &Entry, path: &Path) -> Checked<File> {
         file.rewind().map_err(|_| IO)?;
         return Ok(file);
     }
+    crate::storage::Target::Client.check(archive_peak(e.size))?;
     let mut response = release_response(&e.url(client), 180)?;
     let mut file = OpenOptions::new()
         .create_new(true)
@@ -500,23 +501,10 @@ pub(crate) fn release_response(
     }
     Err("Слишком много перенаправлений GitHub")
 }
-#[cfg(target_os = "linux")]
-pub(crate) fn space(needed: u64) -> Checked<()> {
-    let mut out = std::mem::MaybeUninit::<libc::statvfs>::uninit();
-    // SAFETY: NUL terminated fixed path; read fields only on success.
-    if unsafe { libc::statvfs(c"/usr/local/bin".as_ptr(), out.as_mut_ptr()) } != 0 {
-        return Err(IO);
-    }
-    let stat = unsafe { out.assume_init() };
-    let free = (stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64);
-    if free < needed + 8 * 1024 * 1024 {
-        return Err("Недостаточно места для клиента и резерва в 8 МиБ");
-    }
-    Ok(())
-}
-#[cfg(not(target_os = "linux"))]
-pub(crate) fn space(_: u64) -> Checked<()> {
-    Ok(())
+// GitHub reports the compressed size only. Budget a 3:1 binary until
+// ZIP/TAR supplies the exact size. Both files coexist during extraction.
+fn archive_peak(size: u64) -> u64 {
+    size.saturating_add(size.saturating_mul(3).min(MAX))
 }
 fn release_pages(file: &File) -> Checked<()> {
     file.sync_data().map_err(|_| IO)?;
@@ -541,7 +529,7 @@ fn transfer(
         return Err(FORMAT);
     }
     if target.is_some() {
-        space(expected)?;
+        crate::storage::Target::Client.check(expected)?;
     }
     progress(phase, 0, expected);
     let mut data = vec![0u8; 128 * 1024];
@@ -821,6 +809,13 @@ fn install(client: &str, choice: Option<Entry>, rollback: bool) -> Checked<()> {
     if !arm() {
         return Err(ARCH);
     }
+    let writer = if choice.is_some() {
+        let guard = crate::storage::writer()?;
+        crate::storage::Target::Client.check(0)?;
+        Some(guard)
+    } else {
+        None
+    };
     let stage = Stage::new()?;
     let dest = Path::new(BIN).join(client);
     let mut installed = match fs::symlink_metadata(MANIFEST) {
@@ -889,6 +884,7 @@ fn install(client: &str, choice: Option<Entry>, rollback: bool) -> Checked<()> {
         installed[client] = Value::Null;
         None
     };
+    drop(writer);
     progress("Проверка действующей конфигурации", 0, 0);
     let _guard = native::CHANGE
         .lock()
@@ -992,9 +988,10 @@ fn complete(current: &mut Value, result: Checked<()>) -> (&'static str, String) 
     current["running"] = false.into();
     current["finished"] = now().into();
     current["success"] = result.is_ok().into();
-    current["phase"] = phase.into();
+    let phase = crate::storage::message(phase);
+    current["phase"] = phase.as_ref().into();
     let mut message = match s(&current["component"]) {
-        "" => phase.to_owned(),
+        "" => phase.into_owned(),
         name => format!("{name} · {phase}"),
     };
     if current["recovered"] == true {
@@ -1073,6 +1070,21 @@ pub fn run(action: &str, args: &Value, log: &mut Option<system::Ticket>) -> Chec
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn client_archive_and_binary_coexist() {
+        use crate::storage::{with_free, Target, MIB};
+        assert_eq!(archive_peak(15 * MIB), 60 * MIB);
+        assert_eq!(archive_peak(MAX), MAX * 2);
+        with_free(67 * MIB, || {
+            assert!(Target::Client.check(15 * MIB).is_ok());
+            assert!(Target::Client.check(archive_peak(15 * MIB)).is_err());
+            let mut j = json!({"component":"xray","action":"install"});
+            let (status, msg) = complete(&mut j, Target::Client.check(60*MIB).map(|_| ()));
+            assert_eq!(status, "error");
+            assert!(msg.contains("68 МиБ"));
+            assert!(s(&j["phase"]).contains("67 МиБ"));
+        });
+    }
     pub(super) fn test_directory(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "uvpnc-component-{name}-{}-{}",

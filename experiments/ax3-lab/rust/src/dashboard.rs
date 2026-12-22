@@ -238,7 +238,7 @@ impl Cpu {
     }
 }
 
-fn bytes(text: &str, key: &str) -> Option<u64> {
+pub(crate) fn bytes(text: &str, key: &str) -> Option<u64> {
     text.lines().find_map(|line| {
         let mut parts = line.strip_prefix(key)?.split_whitespace();
         let kib = parts.next()?.parse::<u64>().ok()?;
@@ -282,6 +282,11 @@ fn space(path: &std::ffi::CStr) -> Option<Space> {
 #[cfg(not(target_os = "linux"))]
 fn space(_: &std::ffi::CStr) -> Option<Space> {
     None
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn available_on(path: &std::ffi::CStr) -> Option<u64> {
+    space(path).map(|s| s.available)
 }
 
 #[derive(Clone, Copy, Default)]

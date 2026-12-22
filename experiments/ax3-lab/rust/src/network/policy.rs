@@ -421,6 +421,16 @@ fn destinations<'a>(c: &'a Condition, out: &mut Vec<&'a Condition>) -> bool {
     }
 }
 
+pub(super) fn has_domain_destination(value: &Value, domain_providers: &Value) -> bool {
+    let Ok(condition) = serde_json::from_value::<Condition>(value.clone()) else { return false };
+    let mut leaves = Vec::new();
+    destinations(&condition, &mut leaves) && leaves.iter().any(|c| match c.kind.as_str() {
+        "DOMAIN" | "DOMAIN-SUFFIX" | "DOMAIN-KEYWORD" | "DOMAIN-REGEX" | "GEOSITE" => true,
+        "RULE-SET" => domain_providers.as_array().is_some_and(|p| p.iter().any(|k| k == &c.value)),
+        _ => false,
+    })
+}
+
 pub(super) fn rule_answers(net: &Network, cfg: &Value) -> Checked<Vec<Value>> {
     let mut answers = vec![];
     for rule in net.rules.iter().filter(|r| r.enabled) {

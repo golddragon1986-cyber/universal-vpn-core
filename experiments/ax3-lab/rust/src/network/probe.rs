@@ -2,7 +2,7 @@
 //! Only enabled multi-server serial groups start a listener, after commit.
 use super::{dns::Endpoint, *};
 use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpStream, UdpSocket};
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
     Arc, Mutex, OnceLock, RwLock,
@@ -50,7 +50,7 @@ pub(super) fn flush() -> Checked<Value> {
 fn respond(endpoint: &Endpoint, packet: &[u8], timeout: Duration) -> Option<Vec<u8>> {
     match endpoint {
         Endpoint::Udp(socket) => {
-            let s = UdpSocket::bind("0.0.0.0:0").ok()?;
+            let s = UdpSocket::bind(if socket.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" }).ok()?;
             s.connect(socket).ok()?;
             s.set_read_timeout(Some(timeout)).ok()?;
             s.send(packet).ok()?;
@@ -63,7 +63,7 @@ fn respond(endpoint: &Endpoint, packet: &[u8], timeout: Duration) -> Option<Vec<
             Some(answer)
         }
         Endpoint::Tcp(socket) => {
-            let mut s = TcpStream::connect_timeout(&SocketAddr::V4(*socket), timeout).ok()?;
+            let mut s = TcpStream::connect_timeout(socket, timeout).ok()?;
             s.set_read_timeout(Some(timeout)).ok()?;
             s.set_write_timeout(Some(timeout)).ok()?;
             s.write_all(&(packet.len() as u16).to_be_bytes()).ok()?;
@@ -418,10 +418,7 @@ mod tests {
     fn loopback_falls_back_from_servfail() {
         let a = UdpSocket::bind("127.0.0.1:0").unwrap();
         let b = UdpSocket::bind("127.0.0.1:0").unwrap();
-        let addr = |s: &UdpSocket| match s.local_addr().unwrap() {
-            SocketAddr::V4(v) => Endpoint::Udp(v),
-            _ => unreachable!(),
-        };
+        let addr = |s: &UdpSocket| Endpoint::Udp(s.local_addr().unwrap());
         let endpoints = [addr(&a), addr(&b)];
         let worker = thread::spawn(move || {
             for (socket, code) in [(a, 2), (b, 3)] {

@@ -4,6 +4,10 @@ use super::*;
 use std::net::IpAddr;
 #[path = "happ.rs"]
 mod happ;
+#[path = "warp.rs"]
+mod warp;
+pub(super) use warp::import as import_warp;
+pub(crate) use warp::dns_defaults as warp_dns_defaults;
 
 const BAD: &str = "Не удалось безопасно перенести профиль, его правила или балансировщик";
 const PROBE: &str = "https://www.google.com/generate_204";
@@ -690,6 +694,16 @@ fn compile(
     )
 }
 
+fn push_profile(nodes: &mut Vec<Value>, sid: &str, title: &str, name: &str, dynamic: Value) -> Checked<()> {
+    let port = (18600..19600)
+        .find(|port| !nodes.iter().any(|n| n["proxy"]["port"] == *port))
+        .ok_or("Недостаточно локальных портов")?;
+    let sub = if sid.is_empty() { Value::Null } else { sid.into() };
+    nodes.push(json!({"subscription":sub,"source_label":title,"provider_profile":{},"dynamic":dynamic,
+        "proxy":{"name":name,"type":"socks5","server":"127.0.0.1","port":port,"udp":true}}));
+    Ok(())
+}
+
 pub(super) fn ingest(
     nodes: &mut Vec<Value>,
     sid: &str,
@@ -761,16 +775,7 @@ pub(super) fn ingest(
             nodes[i]["stale"] = false.into();
             nodes[i]["dynamic"] = dynamic
         } else {
-            let port = (18600..19600)
-                .find(|port| !nodes.iter().any(|n| n["proxy"]["port"] == *port))
-                .ok_or("Недостаточно локальных портов")?;
-            let sub = if sid.is_empty() {
-                Value::Null
-            } else {
-                sid.into()
-            };
-            nodes.push(json!({"subscription":sub,"source_label":title,"provider_profile":{},"dynamic":dynamic,
-                "proxy":{"name":name,"type":"socks5","server":"127.0.0.1","port":port,"udp":true}}))
+            push_profile(nodes, sid, title, &name, dynamic)?;
         }
         accepted += 1;
     }
@@ -984,13 +989,16 @@ pub(super) fn channel_image(n: &Value) -> Checked<Value> {
         .values()
         .cloned()
         .collect();
-    let config = json!({
+    let mut config = json!({
         "mode":"rule","proxies":proxies,
         "listeners":[{"name":"profile-connection","type":"socks","listen":"127.0.0.1","port":n["proxy"]["port"],"proxy":"PROFILE-POOL"}],
         "proxy-groups":[{"name":"PROFILE-POOL","type":"load-balance","strategy":"round-robin","use":["profile-pool"],"empty-fallback":"REJECT"}],
         "proxy-providers":{"profile-pool":{"type":"file","path":file,"health-check":{"enable":false}}},
         "managed_pool_file":file,
     });
+    if model["warp_select"] == true {
+        config["proxy-groups"][0] = json!({"name":"PROFILE-POOL","type":"select","use":["profile-pool"]});
+    }
     Ok(json!({"id":id,"profile":key,"channel":channel,"home":home,"model":model,"config":config}))
 }
 // Member overrides are stored privately alongside the subscription, never in
@@ -1162,7 +1170,7 @@ mod tests {
           "dns":{"servers":["https+local://1.1.1.1/dns-query","localhost"]},
           "burstObservatory":{"subjectSelector":["node-"],"pingConfig":{"sampling":3,"interval":"1m","timeout":"4s","destination":"https://www.google.com/generate_204"}}})
     }
-    fn base() -> Value {
+    pub(super) fn base() -> Value {
         json!({"local_zones":[],"main":{"panel_runtime":true,"mode":"rule","proxy-providers":{"USER-MANAGED":{"type":"file","path":"./user.yaml"},"SRV":{"type":"file","path":"./srv.yaml"}},"managed":{"proxies":[{"name":"old","type":"socks5","server":"127.0.0.1","port":18601,"udp":true}]},
            "proxy-groups":[{"name":"SELECTOR","type":"select","proxies":["CHANNEL-old"]},{"name":"CHANNEL-old","type":"select","use":["USER-MANAGED"],"filter":"^old$"},{"name":"LOADBALANCE","type":"load-balance","proxies":["CHANNEL-old"]}],
            "rules":["DOMAIN,previous.invalid,REJECT","MATCH,CHANNEL-old"],"dns":{"nameserver":["udp://127.0.0.1:11400"],"nameserver-policy":{"local":["tcp://127.0.0.1:1054"]}}}})

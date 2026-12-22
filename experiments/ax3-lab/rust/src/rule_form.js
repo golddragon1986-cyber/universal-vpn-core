@@ -241,12 +241,24 @@ function simpleForm(tree,providers,route,profile){
  }
  return {root,read};
 }
-function attach(data,providers,route,profile=false){
+function vpnTarget(target,preferred){
+ const route=target==='SELECTOR'?preferred:target;
+ return !!route&&!['DIRECT','REJECT','TRANSIT','PASS','BYPASS','RULES'].includes(route);
+}
+function attach(data,providers,route,profile=false,defaults=null){
  let tree=structuredClone(data.condition);
  const root=box('stack rule-entry'),form=box('stack'),error=el('p','negative');
  const mode=select([['simple','Простые условия'],['tree','Составные условия']],decompose(tree)?'simple':'tree');
  const publish=select([['no','Только в контейнере'],['yes','Передать сети в RouterOS']],data.export?'yes':'no');
  const dns=select([['','Как в сценарии'],['auto','Автоматически'],['fake-ip','FakeIP'],['real-ip','Реальный IP']],data.dns_answer||'');
+ let manual=!!data.dns_answer;
+ dns.onchange=()=>{manual=true};
+ function suggest(c,f){
+   if(!defaults||manual)return;
+   const eligible=f.dns&&vpnTarget(route.value,defaults.preferred)&&destinations(c).some(t=>
+     dom(t.kind)&&(t.kind!=='RULE-SET'||(defaults.domains?defaults.domains.includes(t.value):!data.ipSets?.has(t.value))));
+   dns.value=eligible?'fake-ip':'';
+ }
  publish.setAttribute('aria-label','Передача сетей в RouterOS');
  const info=el('small','hint'),ruleHint=el('small','hint');
  let simple=null;
@@ -254,6 +266,7 @@ function attach(data,providers,route,profile=false){
  function policies(){
    let c;try{c=current()}catch{c={kind:'unset'}}
    const f=flags(c,route.value,new Map(providers),data.ipSets);
+   suggest(c,f);
    publish.disabled=!f.export&&publish.value!=='yes';
    dns.disabled=route.value==='PASS'||!f.dns&&!dns.value;
    for(const option of dns.options)option.disabled=route.value==='TRANSIT'&&option.value==='real-ip'||route.value==='REJECT'&&option.value==='fake-ip';
@@ -291,8 +304,9 @@ function attach(data,providers,route,profile=false){
  }
  for(const event of ['change','input','click'])root.addEventListener(event,()=>queueMicrotask(policies));
  display();
- return {root,read(){
+ return {root,inherit:()=>manual&&dns.value==='',read(){
    const condition=current(),f=flags(condition,route.value,new Map(providers),data.ipSets);
+   suggest(condition,f);
    if(publish.value==='yes'&&!f.export)throw Error('Снимите передачу в RouterOS для этого набора условий или маршрута.');
    if(route.value!=='PASS'&&dns.value&&!f.dns)throw Error('Для этих условий выберите ответ DNS «Как в сценарии».');
    const out={condition,target:route.value};
@@ -314,5 +328,5 @@ function prepareDialog(d,clone){
  d.buttons.classList.add('rule-footer');
  if(clone)d.buttons.firstElementChild.after(button('Клонировать',d.guard(clone)));
 }
-window.ruleForm={attach,flags,identity,prepareDialog};
+window.ruleForm={attach,flags,identity,prepareDialog,vpnTarget};
 })();

@@ -1,6 +1,6 @@
 //! DNS policy generation. Inherited settings (including provider URLs) never enter the editor.
 use super::*;
-use std::net::{IpAddr, Ipv4Addr, SocketAddrV4};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -196,8 +196,8 @@ fn public(s: &str) -> bool {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) enum Endpoint {
-    Udp(SocketAddrV4),
-    Tcp(SocketAddrV4),
+    Udp(SocketAddr),
+    Tcp(SocketAddr),
     Doh(String),
     Tls(String),
 }
@@ -210,6 +210,23 @@ impl Endpoint {
             return Err("Нужен адрес DNS без логина, ключей и параметров");
         }
         let (scheme, rest) = address.split_once("://").unwrap_or(("udp", address));
+        // A bare IPv6 literal (including a final :53) is the address itself.
+        // Only a bracketed literal can specify a separate port.
+        if matches!(scheme, "udp" | "tcp") && (rest.starts_with('[') || rest.matches(':').count() > 1) {
+            let bad = "Укажите публичный IPv6-адрес DNS. Для порта используйте [IPv6]:порт";
+            if rest.contains('%') { return Err(bad); }
+            let socket = if let Ok(ip) = rest.parse::<Ipv6Addr>() {
+                SocketAddr::new(ip.into(), 53)
+            } else if let Some(inner) = rest.strip_prefix('[').and_then(|v| v.strip_suffix(']')) {
+                SocketAddr::new(inner.parse::<Ipv6Addr>().map_err(|_| bad)?.into(), 53)
+            } else {
+                rest.parse::<SocketAddr>().map_err(|_| bad)?
+            };
+            if !socket.ip().to_canonical().is_ipv6() || socket.port() == 0 || !crate::fetch::public(socket.ip()) {
+                return Err(bad);
+            }
+            return Ok(if scheme == "udp" { Self::Udp(socket) } else { Self::Tcp(socket) });
+        }
         let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
         let (host, port) = match authority.split_once(':') {
             Some((h, n)) => (
@@ -238,9 +255,8 @@ impl Endpoint {
             ))),
             "tls" if path.is_empty() => Ok(Self::Tls(format!("tls://{authority}"))),
             "tcp" | "udp" if path.is_empty() => {
-                let socket = SocketAddrV4::new(
-                    host.parse()
-                        .map_err(|_| "Для UDP и TCP задайте IPv4-адрес")?,
+                let socket = SocketAddr::new(
+                    host.parse::<Ipv4Addr>().map_err(|_| "Для UDP и TCP задайте IP-адрес")?.into(),
                     port,
                 );
                 Ok(if scheme == "udp" {
@@ -249,7 +265,7 @@ impl Endpoint {
                     Self::Tcp(socket)
                 })
             }
-            _ => Err("Укажите IPv4, udp://, tcp://, tls:// или https://сервер/dns-query"),
+            _ => Err("Укажите IP-адрес, udp://, tcp://, tls:// или https://сервер/dns-query"),
         }
     }
     fn upstream(&self, route: &str) -> String {
@@ -836,6 +852,46 @@ pub(super) fn compile(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mixed_warp_resolvers_are_one_editable_scenario_group() {
+        let addresses = json!(["1.1.1.1", "1.0.0.1", "2606:4700:4700::1111", "2606:4700:4700::1001"]);
+        let mut cfg = json!({"dns":{"nameserver":addresses,"enhanced-mode":"redir-host","ipv6":false}});
+        let choices = json!([{"value":"DIRECT"}]);
+        let scope = dns_scope(&cfg,&choices);
+        assert_eq!(scope["retained"],0);
+        assert_eq!(scope["groups"].as_array().unwrap().len(),1);
+        let mut groups = scope["groups"].clone();
+        assert_eq!(groups[0]["addresses"],addresses);
+        assert_eq!(groups[0]["route"],"INHERIT");
+        crate::network::scenario_groups(&groups,&mut cfg,&choices).unwrap();
+        assert_eq!(cfg["dns"]["nameserver"],addresses);
+        assert_eq!(cfg["dns"]["ipv6"],false);
+        groups[0]["route"]="DIRECT".into();
+        crate::network::scenario_groups(&groups,&mut cfg,&choices).unwrap();
+        assert_eq!(cfg["dns"]["nameserver"][2],"udp://[2606:4700:4700::1111]:53#DIRECT");
+        assert_eq!(dns_scope(&cfg,&choices)["groups"][0]["addresses"][3],"udp://[2606:4700:4700::1001]:53");
+        groups[0]["mode"]="serial".into();
+        let serial = scenario_forwarders(&json!({"dns_groups":groups})).unwrap();
+        assert_eq!(serial[0].1.len(),4);
+        assert!(matches!(serial[0].1[3], Endpoint::Udp(a) if a.is_ipv6() && a.port()==53));
+    }
+
+    #[test]
+    fn public_ipv6_resolvers_preserve_ports_and_protect_private_groups() {
+        let v6="2606:4700:4700::53";
+        assert_eq!(Endpoint::parse(v6).unwrap().upstream("DIRECT"),"udp://[2606:4700:4700::53]:53#DIRECT");
+        assert_eq!(Endpoint::parse("tcp://[2606:4700:4700::1111]:5353").unwrap().upstream("SELECTOR"),
+            "tcp://[2606:4700:4700::1111]:5353#SELECTOR");
+        for invalid in ["::","::1","fc00::1","fe80::1","ff02::1","2001:db8::1",
+            "::ffff:127.0.0.1","[2606:4700:4700::1111]:0","tcp://[2606:4700:4700::1111%3]:53",
+            "udp://[::1]:53","https://example.org/a?token=private"] {
+            let cfg=json!({"dns":{"nameserver":["1.1.1.1",v6,invalid]}});
+            let scope=dns_scope(&cfg,&json!([]));
+            assert_eq!(scope["groups"],json!([]));
+            assert_eq!(scope["retained"],1);
+        }
+    }
 
     #[test]
     fn router_zones_merge_with_draft_without_duplicates_or_public_fallback() {

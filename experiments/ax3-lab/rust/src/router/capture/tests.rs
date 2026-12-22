@@ -4,6 +4,25 @@ use std::cell::{Cell, RefCell};
 const LEGACY: &str = "uvpn-main: client policy";
 
 #[test]
+fn default_route_distinguishes_personal_policy_from_full_lan() {
+    let data = json!({"clients":[
+        client("vpn","192.168.88.0/24","SCENARIO:020eaf8699eca110"),
+        client("wan","10.0.0.35","BYPASS")
+    ]});
+    for general in [false,true] {
+        let mut state = json!({"modules":{"network":data},"published_scenario_capture":general,
+            "staged":{"network":{"clients":[]}}});
+        let policy=Policy::new(&checked_sources(&data).unwrap(),general).unwrap();
+        let row=&policy.entries.iter().find(|r| r.path==ROUTE).unwrap().fields;
+        let scope=route_scope(&state,row).unwrap();
+        assert_eq!(scope["general"],general);
+        assert_eq!(scope["clients"],json!(["192.168.88.0/24"]));
+        state["published_scenario_capture"]=(!general).into();
+        assert!(route_scope(&state,row).is_none());
+    }
+}
+
+#[test]
 fn service_addresses_cannot_become_lan_sources() {
     let net = crate::veth::current();
     for source in [&net.network, &net.ip, &net.gateway] {

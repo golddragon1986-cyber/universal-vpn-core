@@ -258,6 +258,7 @@ fn customize(id: &str, old: &Value, catalog: &mut Value, config: &mut Value) -> 
     let original = crate::scenario::body(config)?;
     catalog["source_rules"] = original;
     catalog["dns_scope"] = crate::network::dns_scope(config, &options);
+    crate::vpn::warp_dns_defaults(id, &old["modules"]["vpn"], &mut catalog["dns_scope"], config, &options)?;
     let mut params = match old["overrides"].get(id).or_else(|| {
         catalog["seed_settings"]
             .as_object()
@@ -793,7 +794,7 @@ fn reload(c: &Candidate) -> Checked<()> {
 
 fn persist(state: &Value) -> Checked<()> {
     save(ACTIVE, state)?;
-    *VIEW.write().unwrap_or_else(|e| e.into_inner()) = presented(state);
+    *VIEW.write().unwrap_or_else(|e| e.into_inner()) = published_view(state);
     Ok(())
 }
 fn publish(state: &Value) -> Checked<()> {
@@ -802,7 +803,11 @@ fn publish(state: &Value) -> Checked<()> {
     Ok(())
 }
 
-fn commit(mut next: Candidate, old: &Value) -> Checked<()> {
+fn commit(next: Candidate, old: &Value) -> Checked<()> {
+    commit_confirmed(next, old, true)
+}
+
+fn commit_confirmed(mut next: Candidate, old: &Value, allow_capture: bool) -> Checked<()> {
     next.state["view"] = next.view.take();
     // Reconstruct from the actual previous pool, not the boot snapshot.
     let prev = old["id"].as_str().ok_or("Нет активного сценария")?;
@@ -811,7 +816,7 @@ fn commit(mut next: Candidate, old: &Value) -> Checked<()> {
     let staging = crate::vpn::stage(&next.state)?;
     let _dns = crate::personal::DNS_CHANGE.write().map_err(|_| "Не удалось переключить DNS клиентов")?;
     if let Err(e) = reload(&next)
-        .and_then(|_| crate::router::commit(old, &mut next.state, &next.config, publish))
+        .and_then(|_| crate::router::commit(old, &mut next.state, &next.config, allow_capture, publish))
     {
         if reload(&previous).is_err() {
             return Err("Не удалось восстановить маршрут. Перезапустите контейнер");
@@ -824,8 +829,11 @@ fn commit(mut next: Candidate, old: &Value) -> Checked<()> {
 
 // Fetch missing dependencies before entering the commit section. An edit or
 // scheduled handover during the fetch invalidates the entire prepared choice.
-fn activate(source: Option<&str>, id: &str, route: &str) -> Checked<Value> {
+fn activate(source: Option<&str>, id: &str, route: &str, request: &Value) -> Checked<Value> {
     let old = read(ACTIVE)?;
+    if request.get("revision").is_some() && request["revision"] != old["view"]["revision"] {
+        return Err("Список сценариев изменился, откройте редактор повторно.");
+    }
     if source.is_some_and(|src| old["id"] != src) {
         return Err("Исходный сценарий уже изменён");
     }
@@ -848,13 +856,13 @@ fn activate(source: Option<&str>, id: &str, route: &str) -> Checked<Value> {
             return Err("Конфигурация изменилась во время загрузки. Повторите выбор");
         }
         ensure_clean(&current)?;
-        commit(build(id, &input)?, &current)?;
+        commit_confirmed(build(id, &input)?, &current, request["allow_capture"] != false)?;
     }
     Ok(json!({"ok":true,"active":id,"message":"Сценарий применён"}))
 }
 
 pub(crate) fn transition(source: &str, id: &str, route: &str) -> Checked<Value> {
-    activate(Some(source), id, route)
+    activate(Some(source), id, route, &Value::Null)
 }
 
 // A scheduled change targets the assignments from one committed revision only.
@@ -886,7 +894,7 @@ pub(crate) fn personal_transition(view: &Value, owner: &str, target: &str, route
 }
 
 pub(crate) fn switch(id: &str) -> Checked<Value> {
-    activate(None, id, "")
+    activate(None, id, "", &Value::Null)
 }
 fn current_revision(old: &Value, request: &Value) -> Checked<String> {
     let id = old["id"].as_str().ok_or("Нет активного сценария")?;
@@ -909,6 +917,48 @@ pub(crate) fn applied_module(name: &str) -> Checked<Value> {
         .unwrap_or_else(blank))
 }
 
+// Build once when publishing, including on a hot panel update. The scenario
+// list can include a preview, but usage must reflect the running client policy.
+fn published_view(state: &Value) -> Value {
+    let mut view = presented(state);
+    // A hot panel update can inherit a saved pre-IPv6 view. Re-project the
+    // unmodified WARP source, without exposing other provider data or reloading
+    // the running core. Explicit scenario overrides still take precedence.
+    if view["dns_scope"]["retained"] == 1
+        && view["dns_scope"]["groups"].as_array().is_some_and(Vec::is_empty)
+    {
+        let id = plan_id(state, state["id"].as_str().unwrap_or_default());
+        let modules = if state["staged"].is_object() { &state["staged"] } else { &state["modules"] };
+        if let Some(node) = modules["vpn"]["nodes"].as_array().into_iter().flatten()
+            .find(|n| n["dynamic"]["warp"] == true && n["dynamic"]["id"] == id)
+        {
+            let cfg = json!({"dns":{"nameserver":node["dynamic"]["dns"]["nameserver"]}});
+            let scope = crate::network::dns_scope(&cfg,&view["targets"]);
+            if scope["retained"] == 0 && scope["groups"][0].is_object() {
+                view["dns_scope"] = scope;
+            }
+        }
+    }
+    let network = &state["modules"]["network"];
+    let mut groups = std::collections::BTreeMap::<&str, Vec<Value>>::new();
+    if let Some(rows) = network["clients"].as_array() {
+        if let Ok(effective) = crate::network::assigned_ids(network) {
+            for row in rows {
+                if !row["id"].as_str().is_some_and(|id| effective.contains(id)) {
+                    continue;
+                }
+                if let Ok((id, _)) = crate::personal::parse(row["route"].as_str().unwrap_or_default()) {
+                    groups.entry(id).or_default().push(json!({
+                        "address":row["address"],"name":row["name"]
+                    }));
+                }
+            }
+        }
+    }
+    view["scenario_clients"] = json!(groups);
+    view
+}
+
 fn presented(state: &Value) -> Value {
     let mut v = if state["preview"].is_object() {
         state["preview"].clone()
@@ -928,6 +978,7 @@ fn presented(state: &Value) -> Value {
     v["active"] = state["id"].clone();
     v["applied_policy"] = state["view"]["policy"].clone();
     v["published_scenario_capture"] = (state["published_scenario_capture"] == true).into();
+    v["selective_dns"] = crate::network::selective_dns(&v).into();
     if v["pending"] == true {
         v["changes"] = draft::summary(state);
         v["applied_clients"] = state["view"]["network"]["clients"].clone();
@@ -1037,7 +1088,7 @@ fn modify(path: &str, request: Value) -> Checked<Value> {
                 return Err("Нет сохранённого черновика");
             }
             let next = build(plan_id(&old, &id), &as_candidate(&old))?;
-            commit(next, &old)?;
+            commit_confirmed(next, &old, request["allow_capture"] != false)?;
             return Ok(json!({"ok":true,"message":"Изменения применены"}));
         }
         _ => return Err("Неизвестная операция"),
@@ -1140,8 +1191,10 @@ fn scenario_candidate(base: &Value, key: &str, settings: Option<&Value>) -> Chec
 
 fn inspect_scenario(base: &Value, key: &str, settings: Option<&Value>) -> Checked<Value> {
     let mut preview = scenario_candidate(base, key, settings)?.view;
+    let selective = crate::network::selective_dns(&preview);
     Ok(
-        json!({"source_rules":preview["source_rules"].take(),"settings":preview["settings"].take(),"targets":preview["targets"].take(),
+        json!({"selective_dns":selective,"preferred":preview["preferred"],"domain_providers":preview["network"]["domain_providers"],
+        "source_rules":preview["source_rules"].take(),"settings":preview["settings"].take(),"targets":preview["targets"].take(),
         "rules":preview["rules"].take(),"dns":preview["dns"].take(),"dns_scope":preview["dns_scope"].take(),
         "scenario_geo":preview["scenario_geo"].take(),"panel_rules":preview["panel_rules"].take(),"rule_labels":preview["rule_labels"].take(),"providers":preview["network"]["providers"].take()}),
     )
@@ -1266,6 +1319,16 @@ fn operation(edit: bool, req: Value, log: &mut Option<crate::system::Ticket>) ->
                 }
                 Ok(out)
             }
+            "scenario" if action == "capture" => {
+                let capture = if let Some(key) = args["key"].as_str() {
+                    ensure_clean(&base)?;
+                    let trial = scenario_candidate(&base, key, None)?;
+                    crate::router::preview_capture(&base, &trial.state["modules"]["network"], &trial.view)?
+                } else {
+                    crate::router::preview_capture(&base, &db["network"], &view)?
+                };
+                Ok(json!({"scenario_capture":capture}))
+            }
             "scenario" if action == "inspect" => {
                 inspect_scenario(&base, args["key"].as_str().ok_or("Нет сценария")?, None)
             }
@@ -1280,7 +1343,7 @@ fn operation(edit: bool, req: Value, log: &mut Option<crate::system::Ticket>) ->
             "upgrade" => crate::upgrade::run(action, args, log),
             "components" => crate::components::run(action, args, log),
             "system" => crate::system::run(action, args, &base),
-            "router" if action == "inspect" => crate::router::inspect(),
+            "router" if action == "inspect" => crate::router::inspect(&base),
             "router" if action == "leases" => crate::router::leases(),
             _ => Err("Неизвестная операция"),
         };
@@ -1642,7 +1705,7 @@ pub fn dispatch(path: &str, post: bool, body: &[u8]) -> (&'static str, Value) {
         (true, "/api/native/edit") => operation(true, args, &mut log),
         (true, "/api/native/run") => operation(false, args, &mut log),
         (false, "/api/native/events") => Ok(crate::system::events()),
-        (true, "/api/native/switch") => switch(args["id"].as_str().unwrap_or("")),
+        (true, "/api/native/switch") => activate(None, args["id"].as_str().unwrap_or(""), "", &args),
         (true, "/api/native/probe") => {
             // The compact toolbar and the full VPN editor must test the same
             // profile, including when its channel has not been enabled.
@@ -1673,7 +1736,10 @@ pub fn dispatch(path: &str, post: bool, body: &[u8]) -> (&'static str, Value) {
     }
     match result {
         Ok(v) => ("200 OK", v),
-        Err(e) => (BAD, json!({"ok":false,"message":e,"error":e})),
+        Err(e) => {
+            let message = crate::storage::message(e);
+            (BAD, json!({"ok":false,"message":message,"error":message}))
+        }
     }
 }
 
@@ -1752,7 +1818,7 @@ pub fn serve() -> Checked<()> {
         &config,
         &state["view"]["settings"],
     )?;
-    *VIEW.write().map_err(|_| "Ошибка панели")? = presented(&state);
+    *VIEW.write().map_err(|_| "Ошибка панели")? = published_view(&state);
     reconcile_ingress(&state);
     drop(state);
     crate::meter::start();
@@ -1794,6 +1860,48 @@ mod tests {
         assert_eq!(core_request_error("/providers/proxies/g/a/healthcheck?url=test", StatusCode(504)), "Истекло время проверки сервера");
         assert_eq!(core_request_error("/connections", StatusCode(503)), "Нет ответа от ядра");
     }
+    #[test]
+    fn previous_warp_view_recovers_only_public_scenario_dns() {
+        let servers = json!(["1.1.1.1","1.0.0.1","2606:4700:4700::1111","2606:4700:4700::1001"]);
+        let mut state = json!({"id":"warp","view":{"dns_scope":{"groups":[],"retained":1},
+            "network":{"groups":[]},"targets":[]},"modules":{"vpn":{"nodes":[
+                {"dynamic":{"warp":true,"id":"warp","dns":{"nameserver":servers},"secret":"hidden"}}]}}});
+        let view=published_view(&state);
+        assert_eq!(view["dns_scope"]["groups"][0]["addresses"],servers);
+        assert_eq!(view["network"]["groups"],json!([]));
+        assert!(!view.to_string().contains("hidden"));
+        state["modules"]["vpn"]["nodes"][0]["dynamic"]["dns"]["nameserver"][3]="::1".into();
+        assert_eq!(published_view(&state)["dns_scope"]["groups"],json!([]));
+    }
+
+    #[test]
+    fn scenario_clients_follow_applied_policy_even_with_a_draft() {
+        let a = "1111111111111111";
+        let b = "2222222222222222";
+        let row = |id: &str, address: &str, route: &str, enabled: bool| {
+            json!({"id":id,"name":id,"address":address,"route":route,"enabled":enabled})
+        };
+        let live = json!({"clients":[
+            row("office","192.168.10.0/24",&format!("SCENARIO:{a}"),true),
+            row("except","192.168.10.2","RULES",true),
+            row("phone","192.168.11.3",&format!("SCENARIO:{a}:DIRECT"),true),
+            row("disabled","192.168.11.4",&format!("SCENARIO:{b}"),false),
+            row("covered","192.168.12.0/31",&format!("SCENARIO:{b}"),true),
+            row("left","192.168.12.0","BYPASS",true),
+            row("right","192.168.12.1","RULES",true)
+        ]});
+        let draft = json!({"clients":[row("new","192.168.11.3",&format!("SCENARIO:{b}"),true)]});
+        let state = json!({"id":b,"modules":{"network":live},"view":{"network":live},
+            "staged":{"network":draft},"preview":{"network":draft}});
+        let v = published_view(&state);
+        assert_eq!(v["scenario_clients"], json!({(a):[
+            {"address":"192.168.10.0/24","name":"office"},
+            {"address":"192.168.11.3","name":"phone"}
+        ]}));
+        assert_eq!(v["active"],b);
+        assert_eq!(v["network"],draft);
+    }
+
     #[test]
     fn header_uses_live_routes_while_draft_changes_the_profile() {
         let state = json!({

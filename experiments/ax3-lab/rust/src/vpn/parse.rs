@@ -512,7 +512,7 @@ fn tls(p: &mut Value, q: &Value, sec: &str) -> Checked<()> {
     Ok(())
 }
 
-fn wg(address: &Value, p: &mut Value, fields: &Value) -> Checked<()> {
+pub(super) fn wg(address: &Value, p: &mut Value, fields: &Value) -> Checked<()> {
     for subnet in csv(address).as_array().ok_or(BAD)? {
         let ip = s(subnet)
             .split('/')
@@ -553,7 +553,7 @@ fn wg(address: &Value, p: &mut Value, fields: &Value) -> Checked<()> {
     Ok(())
 }
 
-fn wg_ini(text: &str, name: &str) -> Checked<Value> {
+pub(super) fn wg_ini(text: &str, name: &str) -> Checked<Value> {
     let mut section = "";
     let mut fields = json!({});
     let mut opts = json!({});
@@ -612,7 +612,11 @@ fn wg_ini(text: &str, name: &str) -> Checked<Value> {
                 };
                 v3 = true;
                 opts[key] = if matches!(k, "randomtrailers" | "disablecookies") {
-                    flag(&v)?.into()
+                    match s(&v).to_ascii_lowercase().as_str() {
+                        "on" => true.into(),
+                        "off" => false.into(),
+                        _ => flag(&v)?.into(),
+                    }
                 } else {
                     v
                 };
@@ -1025,6 +1029,10 @@ impl Feed {
 // proxies list is imported. Unrelated sections (such as proxy-groups and rules)
 // are skipped via IgnoredAny by the derived deserializer below.
 fn check_yaml(text: &str) -> Checked<()> {
+    check_yaml_events(text, false)
+}
+
+pub(super) fn check_yaml_events(text: &str, strict: bool) -> Checked<()> {
     use std::mem::MaybeUninit;
     use unsafe_libyaml as yaml;
     const INVALID: &str = "Некорректный YAML";
@@ -1066,7 +1074,7 @@ fn check_yaml(text: &str) -> Checked<()> {
                         let seq = &(*event).data.sequence_start;
                         !seq.anchor.is_null() || !seq.tag.is_null()
                     };
-                    reject = (depth == 1 && key) || ((depth == 0 || proxies) && special);
+                    reject = (depth == 1 && key) || ((strict || depth == 0 || proxies) && special);
                     depth += 1;
                 }
                 yaml::YAML_MAPPING_END_EVENT | yaml::YAML_SEQUENCE_END_EVENT => {
@@ -1077,14 +1085,14 @@ fn check_yaml(text: &str) -> Checked<()> {
                     }
                 }
                 yaml::YAML_ALIAS_EVENT => {
-                    reject = proxies || depth == 0 || (depth == 1 && key);
+                    reject = strict || proxies || depth == 0 || (depth == 1 && key);
                     if depth == 1 {
                         key = true;
                     }
                 }
                 yaml::YAML_SCALAR_EVENT => {
                     let scalar = &(*event).data.scalar;
-                    reject = (proxies || (depth == 1 && key))
+                    reject = (strict || proxies || (depth == 1 && key))
                         && (!scalar.anchor.is_null() || !scalar.tag.is_null());
                     if depth == 1 {
                         proxies = key

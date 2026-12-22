@@ -364,12 +364,14 @@ fn download(sel: &Selection, ticket: &mut Option<system::Ticket>) -> Checked<()>
     if sel.tag != release.tag || sel.digest != file.hash {
         return Err(CHANGED);
     }
-    components::space(file.size)?;
+    let writer = crate::storage::writer()?;
     let path = kind.slot("github-tmp");
     // A previous interrupted download can only leave this unlinked scratch file.
     if path.exists() {
         fs::remove_file(&path).map_err(|_| IO)?
     }
+    // The OCI tar is streamed and the previous binary is hard-linked.
+    crate::storage::Target::Upgrade.check(file.size)?;
     let mut dst = File::create_new(&path).map_err(|_| IO)?;
     let tmp = Temp(path);
     let mut response =
@@ -382,6 +384,7 @@ fn download(sel: &Selection, ticket: &mut Option<system::Ticket>) -> Checked<()>
     )?;
     dst.sync_all().map_err(|_| IO)?;
     drop(dst);
+    drop(writer);
     components::progress("Проверка сборки", 0, 0);
     if digest(&tmp.0)? != file.hash {
         return Err(BAD);
@@ -438,7 +441,8 @@ pub(super) fn install(args: &Value, log: &mut Option<system::Ticket>) -> Checked
             }
             let mut job = components::job();
             job["running"] = false.into();
-            job["phase"] = result.err().unwrap_or("Сборка передана супервизору").into();
+            let phase = result.err().unwrap_or("Сборка передана супервизору");
+            job["phase"] = crate::storage::message(phase).as_ref().into();
             if result.is_err() {
                 job["success"] = false.into()
             }
