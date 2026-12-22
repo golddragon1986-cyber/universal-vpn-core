@@ -15,3 +15,5 @@ version/0.81b/universal-vpn/* text eol=lf
 scripts/prepare-components-081.rsc text eol=lf
 version/0.82b/universal-vpn/* text eol=lf
 scripts/prepare-components-082.rsc text eol=lf
+version/0.83b/universal-vpn/* text eol=lf
+scripts/prepare-components-083.rsc text eol=lf

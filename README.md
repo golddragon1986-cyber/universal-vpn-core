@@ -28,13 +28,13 @@ For a new container only. If `172.31.41.0/24` is in use, [choose a different VET
 **Standard image** · At least 256 MiB free disk space on ARMv7 or 320 MiB on ARM64. The installer prefers a suitable external ext4 drive.
 
 ```routeros
-{ :global uvpn082Package "plain"; /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/v0.82b/scripts/install-latest.rsc" dst-path="uvpn-install-082.rsc" check-certificate=yes; /import file-name="uvpn-install-082.rsc" }
+{ :global uvpn083Package "plain"; /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/v0.83b/scripts/install-latest.rsc" dst-path="uvpn-install-083.rsc" check-certificate=yes; /import file-name="uvpn-install-083.rsc" }
 ```
 
 **UPX image** · At least 48 MiB free disk space and 96 MiB free RAM on ARMv7, or 81 MiB and 192 MiB on ARM64. [Check RAM for active devices](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation#ram-load) as well.
 
 ```routeros
-{ :global uvpn082Package "upx"; /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/v0.82b/scripts/install-latest.rsc" dst-path="uvpn-install-082.rsc" check-certificate=yes; /import file-name="uvpn-install-082.rsc" }
+{ :global uvpn083Package "upx"; /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/v0.83b/scripts/install-latest.rsc" dst-path="uvpn-install-083.rsc" check-certificate=yes; /import file-name="uvpn-install-083.rsc" }
 ```
 
 </details>
@@ -77,7 +77,9 @@ Sample data. Use **EN** or **RU** in the top right to [change the panel language
 
 Check [compatibility and installation instructions](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/README.md) before importing. The ARM64 build targets 4 KiB kernel pages.
 
-[SHA-256](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/SHA256SUMS) · [Build info](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/BUILD-INFO.json) · [Patched Mihomo source](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.82b/mihomo-v1.19.35-uvpnc-source.tar.gz) · [Build instructions](experiments/ax3-lab/BUILD-0.82b.md)
+[SHA-256](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/SHA256SUMS) · [Build info](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/BUILD-INFO.json) · [Patched Mihomo source](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.83b/mihomo-v1.19.35-uvpnc-source.tar.gz) · [Build instructions](experiments/ax3-lab/BUILD-0.83b.md)
+
+[Changes in 0.83b and upgrade instructions](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/tag/v0.83b)
 
 </details>
 
@@ -113,13 +115,13 @@ Check [compatibility and installation instructions](https://github.com/golddrago
 **Обычный образ** · Для установки нужны 256 МиБ свободного места на ARMv7 или 320 МиБ на ARM64. В первую очередь установщик ищет подходящий внешний диск ext4.
 
 ```routeros
-{ :global uvpn082Package "plain"; /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/v0.82b/scripts/install-latest.rsc" dst-path="uvpn-install-082.rsc" check-certificate=yes; /import file-name="uvpn-install-082.rsc" }
+{ :global uvpn083Package "plain"; /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/v0.83b/scripts/install-latest.rsc" dst-path="uvpn-install-083.rsc" check-certificate=yes; /import file-name="uvpn-install-083.rsc" }
 ```
 
 **Образ UPX** · На ARMv7 нужны 48 МиБ свободного места и 96 МиБ свободной ОЗУ, на ARM64 — 81 МиБ и 192 МиБ соответственно. Отдельно [оцените ОЗУ под нагрузкой](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Установка#ram-load).
 
 ```routeros
-{ :global uvpn082Package "upx"; /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/v0.82b/scripts/install-latest.rsc" dst-path="uvpn-install-082.rsc" check-certificate=yes; /import file-name="uvpn-install-082.rsc" }
+{ :global uvpn083Package "upx"; /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/v0.83b/scripts/install-latest.rsc" dst-path="uvpn-install-083.rsc" check-certificate=yes; /import file-name="uvpn-install-083.rsc" }
 ```
 
 </details>
@@ -162,7 +164,9 @@ Check [compatibility and installation instructions](https://github.com/golddrago
 
 Перед импортом проверьте [совместимость и порядок установки](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/README.md). Сборка ARM64 рассчитана на страницы памяти ядра 4 КиБ.
 
-[SHA-256](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/SHA256SUMS) · [Сведения о сборке](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/BUILD-INFO.json) · [Исходники Mihomo с патчами](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.82b/mihomo-v1.19.35-uvpnc-source.tar.gz) · [Сборка из исходников](experiments/ax3-lab/BUILD-0.82b.md)
+[SHA-256](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/SHA256SUMS) · [Сведения о сборке](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/BUILD-INFO.json) · [Исходники Mihomo с патчами](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.83b/mihomo-v1.19.35-uvpnc-source.tar.gz) · [Сборка из исходников](experiments/ax3-lab/BUILD-0.83b.md)
+
+[Изменения и обновление до 0.83b](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/tag/v0.83b) · [Импорт WARP](experiments/ax3-lab/WARP-IMPORT.md)
 
 </details>
 

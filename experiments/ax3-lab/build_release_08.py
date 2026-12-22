@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build Universal VPN Core 0.82b and the panel upgrade for stock 0.8b and 0.81b."""
+"""Build Universal VPN Core 0.83b and the panel upgrade for stock 0.8b, 0.81b and 0.82b."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import io
@@ -19,8 +19,8 @@ from stage_update import check_binary
 from veth import render
 
 
-VERSION = "0.82b"
-PREPARE = "prepare-components-082.rsc"
+VERSION = "0.83b"
+PREPARE = "prepare-components-083.rsc"
 BASE_VERSION = "0.77b"
 BASE_SUMS = "53e17d96b479f3e46c60fc3e2e15656f2cb9bafc544baf1abcda215de6f86b69"
 SOURCE = "mihomo-v1.19.35-uvpnc-source.tar.gz"
@@ -154,25 +154,28 @@ def image(source, target, old, plain, packed, arch, suffix, revision):
 
 
 def prepare_panel(info, base):
-    """Pin both source panels. A component upgrade preserves the installation image ID."""
+    """Pin the supported source panels. A component upgrade preserves the installation image ID."""
     kit = Path(__file__).resolve().parents[2] / "version/0.8b/universal-vpn"
     hashes = sums(verified(kit / "SHA256SUMS", "b67d071a1c99929797e33c715146d7e620525eb3ebf6a4455351224c0ae9123e"))
     old = json.loads(verified(kit / "BUILD-INFO.json", hashes["BUILD-INFO.json"]))
     kit = kit.parents[1] / "0.81b/universal-vpn"
     hashes = sums(verified(kit / "SHA256SUMS", "7f25670397d8695575dd6a7ab74512cdd3bfb3eb28115f3c13dbf3a15b5b510c"))
     prior = json.loads(verified(kit / "BUILD-INFO.json", hashes["BUILD-INFO.json"]))
+    kit = kit.parents[1] / "0.82b/universal-vpn"
+    hashes = sums(verified(kit / "SHA256SUMS", "1162a06ee5a158c7cb23fdc3ee74c26c24d9ff2c9226e7d59846cfc315c18339"))
+    last = json.loads(verified(kit / "BUILD-INFO.json", hashes["BUILD-INFO.json"]))
     lines = []
     for name, (_, suffix) in IMAGES.items():
         src, dst = old["images"][name], info["images"][name]
         prefix = "packed_" if suffix else ""
         core, panel = prefix + "core_sha256", prefix + "panel_sha256"
-        prev = prior["images"][name]
-        check(src[core] == prev[core] == dst[core] and dst[panel] not in (src[panel], prev[panel]),
+        prev, latest = prior["images"][name], last["images"][name]
+        check(src[core] == prev[core] == latest[core] == dst[core] and dst[panel] not in (src[panel], prev[panel], latest[panel]),
               "Expected panel-only upgrade")
-        space = (dst["sizes"]["panel"] + 1023) // 1024 + 2048
+        space = (dst["sizes"]["panel"] + 1023) // 1024 + 8192
         args = f'{name} {dst["bytes"]} {dst["sha256"]} {dst["layer_sha256"]} {src[core]} {src[panel]} {dst[panel]} {space}'
-        args += f' {prev[panel]}'
-        for item in (src, prev, base["images"][name]):
+        args += f' {prev[panel]} {latest[panel]}'
+        for item in (src, prev, latest, base["images"][name]):
             lines.append(':if ($current="' + item["image_id"] + '") do={ :set params "' + args + '" }')
     script = render.swap(render.read("prepare-panel.rsc.in"), "#@MATCH_IMAGES@", "\n".join(lines))
     shell = render.read("prepare-panel.sh")
