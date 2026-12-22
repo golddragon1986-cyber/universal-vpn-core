@@ -1,9 +1,10 @@
 //! Fixed-destination, bounded HTTPS throughput probe. The same Mihomo that
-//! services LAN clients handles all three paths. No temporary config, nested
+//! services LAN clients handles all paths. No temporary config, nested
 //! core, provider credentials, or caller-supplied URL is needed.
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpStream};
 use std::path::Path;
@@ -27,26 +28,26 @@ const WORKER: &str = "Не удалось запустить поток изме
 type Checked<T> = Result<T, &'static str>;
 
 #[derive(Clone, Copy)]
-struct Route {
+struct Input {
     key: &'static str,
     listener: &'static str,
     port: u16,
     proxy: Option<&'static str>,
 }
-const ROUTES: [Route; 3] = [
-    Route {
+const INPUTS: [Input; 3] = [
+    Input {
         key: "scenario",
         listener: "lab-speed-scenario",
         port: 19072,
         proxy: None,
     },
-    Route {
+    Input {
         key: "DIRECT",
         listener: "lab-speed-direct",
         port: 19073,
         proxy: Some("DIRECT"),
     },
-    Route {
+    Input {
         key: "selected",
         listener: "lab-speed-selected",
         port: 19074,
@@ -54,7 +55,39 @@ const ROUTES: [Route; 3] = [
     },
 ];
 
-pub fn configure(cfg: &mut Value) -> Checked<()> {
+const TEST_GROUP: &str = "LAB-SPEED-CHANNEL";
+const CHANNEL_INPUT: Input = Input {
+    key: "channels",
+    listener: "lab-speed-channel",
+    port: 19075,
+    proxy: Some(TEST_GROUP),
+};
+const UNAVAILABLE: &str = "Канал измерения недоступен";
+
+// Use only applied VPN nodes. A profile counts once, regardless of how many
+// servers the profile manages. Do not expand a subscription into test targets.
+fn channels(view: &Value) -> impl Iterator<Item = (&str, &str)> {
+    let mut seen = BTreeSet::new();
+    view["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(move |n| {
+            let channel = n["channel"].as_str()?;
+            if n["enabled"] != true || !channel.starts_with("CHANNEL-") || !seen.insert(channel) {
+                return None;
+            }
+            Some((
+                channel,
+                n["label"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(channel),
+            ))
+        })
+}
+
+pub fn configure(cfg: &mut Value, view: &Value) -> Checked<()> {
     if !cfg["proxy-groups"]
         .as_array()
         .is_some_and(|g| g.iter().any(|r| r["name"] == "SELECTOR"))
@@ -66,7 +99,12 @@ pub fn configure(cfg: &mut Value) -> Checked<()> {
         .map(|v| v.as_array().cloned().ok_or("Проверьте входы ядра"))
         .transpose()?
         .unwrap_or_default();
-    for route in ROUTES {
+    // One isolated selector regardless of channel count. A core reload resets it to
+    // REJECT, so an interrupted run cannot fall through to a different VPN.
+    let mut members = vec!["REJECT"];
+    members.extend(channels(view).map(|(key, _)| key));
+    let extra = (members.len() > 1).then_some(CHANNEL_INPUT);
+    for route in INPUTS.into_iter().chain(extra) {
         let mut row = json!({"name":route.listener,"listen":"127.0.0.1","port":route.port,"type":"socks","udp":false});
         if let Some(proxy) = route.proxy {
             row["proxy"] = proxy.into();
@@ -83,6 +121,21 @@ pub fn configure(cfg: &mut Value) -> Checked<()> {
             listeners.push(row);
         }
     }
+    if extra.is_some() {
+        let groups = cfg["proxy-groups"].as_array_mut().ok_or(UNAVAILABLE)?;
+        let names: BTreeSet<_> = groups.iter().filter_map(|g| g["name"].as_str()).collect();
+        if members.iter().skip(1).any(|key| !names.contains(key)) {
+            return Err(UNAVAILABLE);
+        }
+        let selector = json!({"name":TEST_GROUP,"type":"select","hidden":true,"proxies":members});
+        if let Some(old) = groups.iter().find(|g| g["name"] == TEST_GROUP) {
+            if old != &selector {
+                return Err("Имя группы измерения занято");
+            }
+        } else {
+            groups.push(selector);
+        }
+    }
     cfg["listeners"] = listeners.into();
     Ok(())
 }
@@ -94,32 +147,76 @@ struct Active {
     generation: u64,
 }
 fn active() -> Checked<Active> {
-    let bytes = crate::snapshot(Path::new("/etc/mihomo/native/active.json"))
+    let bytes = crate::snapshot(Path::new(crate::native::ACTIVE))
         .ok_or("Не удалось получить активный маршрут")?;
     serde_json::from_slice(&bytes).map_err(|_| "Неизвестный активный маршрут")
 }
-fn plan(active: &Active, requested: &str) -> Checked<Vec<Route>> {
-    if !matches!(requested, "all" | "scenario" | "DIRECT" | "selected") {
-        return Err("Выберите допустимый маршрут измерения");
-    }
+#[derive(Debug)]
+struct Route {
+    key: String,
+    port: u16,
+    label: Option<String>,
+}
+
+fn plan(active: &Active, view: &Value, requested: &str) -> Checked<Vec<Route>> {
     if requested == "selected" && active.channel == "REJECT" {
         return Err("Выбранный маршрут блокирует трафик");
     }
     let mut routes = Vec::new();
-    for r in ROUTES {
-        if requested != "all" && r.key != requested {
+    let basic = matches!(requested, "all" | "basic");
+    for r in INPUTS {
+        if !basic && r.key != requested {
             continue;
         }
-        // Avoid testing the direct path twice if it is also the primary route.
+        // A selected individual channel already has a row in the full run.
         if r.key == "selected"
-            && requested == "all"
-            && matches!(active.channel.as_str(), "DIRECT" | "REJECT")
+            && basic
+            && (matches!(active.channel.as_str(), "DIRECT" | "REJECT")
+                || requested == "all" && channels(view).any(|(key, _)| key == active.channel))
         {
             continue;
         }
-        routes.push(r);
+        routes.push(Route {
+            key: r.key.into(),
+            port: r.port,
+            label: None,
+        });
+    }
+    if matches!(requested, "channels" | "all") || requested.starts_with("CHANNEL-") {
+        for (key, label) in channels(view) {
+            if matches!(requested, "channels" | "all") || key == requested {
+                routes.push(Route {
+                    key: key.into(),
+                    port: CHANNEL_INPUT.port,
+                    label: Some(label.into()),
+                });
+            }
+        }
+    }
+    if routes.is_empty() {
+        return Err("Выберите доступный маршрут измерения");
     }
     Ok(routes)
+}
+
+fn select_channel(key: &str) -> Checked<()> {
+    // The controller path is constant and does not address the main SELECTOR.
+    let response = ureq::Agent::config_builder()
+        .proxy(None)
+        .max_redirects(0)
+        .timeout_global(Some(CONNECT))
+        .build()
+        .new_agent()
+        .put(format!("http://127.0.0.1:9090/proxies/{TEST_GROUP}"))
+        .header("Content-Type", "application/json")
+        .send(json!({"name":key}).to_string())
+        .map_err(|_| UNAVAILABLE)?;
+    if response.status().as_u16() != 204
+        || crate::native::query(&format!("/proxies/{TEST_GROUP}"))?["now"] != key
+    {
+        return Err(UNAVAILABLE);
+    }
+    Ok(())
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -524,7 +621,7 @@ fn initial(active: &Active, routes: &[Route], id: u64) -> Value {
     let rows: Vec<_> = routes
         .iter()
         .map(|r| {
-            json!({"route":r.key,"results":[
+            json!({"route":r.key,"label":r.label,"results":[
         {"streams":1,"passes":[]},{"streams":4,"passes":[]}]})
         })
         .collect();
@@ -535,6 +632,7 @@ fn measure(active_at_start: &Active, routes: &[Route], stop: &Arc<Stop>) -> Chec
     let tls = tls_config()?;
     let mut done = 0;
     for (index, r) in routes.iter().enumerate() {
+        let mut ready = Ok(());
         for (group, streams) in [1, 4].into_iter().enumerate() {
             for pass in 1..=2 {
                 stop.check()?;
@@ -542,7 +640,16 @@ fn measure(active_at_start: &Active, routes: &[Route], stop: &Arc<Stop>) -> Chec
                     return Err(CHANGED);
                 }
                 session().report["current"] = json!({"route":r.key,"streams":streams,"pass":pass});
-                let result = measure_pass(r.port, streams, &tls, stop)?;
+                if r.port == CHANNEL_INPUT.port && group == 0 && pass == 1 {
+                    ready = select_channel(&r.key);
+                    stop.check()?;
+                }
+                let result = match ready {
+                    Ok(()) => measure_pass(r.port, streams, &tls, stop)?,
+                    Err(e) => {
+                        json!({"mbps":null,"opened":0,"completed":0,"errors":[e],"retries":0})
+                    }
+                };
                 if active()? != *active_at_start {
                     return Err(CHANGED);
                 }
@@ -586,9 +693,12 @@ fn cancel(s: &mut Session, args: &Value) -> Checked<Value> {
     }
     Ok(s.report.clone())
 }
-pub fn run(action: &str, args: &Value) -> Checked<Value> {
+pub fn status() -> Value {
+    session().report.clone()
+}
+pub fn run(action: &str, args: &Value, base: &Value) -> Checked<Value> {
     match action {
-        "status" => Ok(session().report.clone()),
+        "status" => Ok(status()),
         "stop" => cancel(&mut session(), args),
         "start" => {
             static COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -597,12 +707,18 @@ pub fn run(action: &str, args: &Value) -> Checked<Value> {
                 return Err("Другой замер уже выполняется");
             }
             let current = active()?;
+            if base["generation"] != current.generation
+                || base["id"] != current.id
+                || base["channel"] != current.channel
+            {
+                return Err(CHANGED);
+            }
             let requested = args
                 .get("route")
                 .map(|v| v.as_str().ok_or("Проверьте маршрут"))
                 .transpose()?
-                .unwrap_or("all");
-            let routes = plan(&current, requested)?;
+                .unwrap_or("basic");
+            let routes = plan(&current, &base["view"], requested)?;
             let stop = Arc::new(Stop::default());
             s.report = initial(&current, &routes, COUNTER.fetch_add(1, Ordering::Relaxed));
             s.cancel = Some(stop.clone());
@@ -610,6 +726,10 @@ pub fn run(action: &str, args: &Value) -> Checked<Value> {
                 .name("quick-speed".into())
                 .spawn(move || {
                     let result = measure(&current, &routes, &stop);
+                    // Leave the dedicated listener closed to traffic between runs.
+                    if routes.iter().any(|r| r.port == CHANNEL_INPUT.port) {
+                        let _ = select_channel("REJECT");
+                    }
                     finish(&mut session(), result);
                 })
                 .is_err()
@@ -636,11 +756,12 @@ mod tests {
         }
     }
     #[test]
-    fn only_three_loopback_listeners_no_child_or_subscription_fanout() {
+    fn basic_measurements_keep_three_loopback_listeners_without_enabled_nodes() {
+        let view = json!({});
         let mut cfg = json!({"proxy-groups":[{"name":"SELECTOR","proxies":["CHANNEL-a","CHANNEL-b","CHANNEL-c"]}],
           "listeners":[{"name":"old","port":19899}]});
-        configure(&mut cfg).unwrap();
-        configure(&mut cfg).unwrap();
+        configure(&mut cfg, &view).unwrap();
+        configure(&mut cfg, &view).unwrap();
         assert_eq!(cfg["listeners"].as_array().unwrap().len(), 4);
         for i in 1..4 {
             assert_eq!(cfg["listeners"][i]["listen"], "127.0.0.1");
@@ -649,18 +770,71 @@ mod tests {
         assert!(cfg["listeners"][1]["proxy"].is_null());
         assert_eq!(cfg["listeners"][2]["proxy"], "DIRECT");
         assert_eq!(cfg["listeners"][3]["proxy"], "SELECTOR");
-        let routes = plan(&current(), "all").unwrap();
+        let routes = plan(&current(), &view, "all").unwrap();
         let data = initial(&current(), &routes, 11);
         assert_eq!(data["total"], 12);
         assert_eq!(data["selected"], "CHANNEL-a");
-        assert_eq!(plan(&current(), "selected").unwrap().len(), 1);
-        assert!(plan(&current(), "CHANNEL-b").is_err());
+        assert_eq!(plan(&current(), &view, "selected").unwrap().len(), 1);
+        assert!(plan(&current(), &view, "CHANNEL-b").is_err());
+        assert!(plan(&current(), &view, "channels").is_err());
         let mut direct = current();
         direct.channel = "DIRECT".into();
-        assert_eq!(plan(&direct, "all").unwrap().len(), 2);
+        assert_eq!(plan(&direct, &view, "all").unwrap().len(), 2);
         let mut conflict = json!({"proxy-groups":[{"name":"SELECTOR"}],"listeners":[{"name":"old","port":"19074"}]});
-        assert!(configure(&mut conflict).is_err());
+        assert!(configure(&mut conflict, &view).is_err());
         assert_eq!(conflict["listeners"].as_array().unwrap().len(), 1);
+    }
+    #[test]
+    fn channel_tests_use_one_private_selector_and_only_enabled_applied_nodes() {
+        let view = json!({"nodes":[
+            {"channel":"CHANNEL-a","enabled":true,"label":"First"},
+            {"channel":"CHANNEL-b","enabled":false},
+            {"channel":"CHANNEL-profile-w","enabled":true,"warp":true,"label":"WARP"},
+            {"channel":"CHANNEL-a","enabled":true},
+            {"channel":"DIRECT","enabled":true}
+        ]});
+        let main = json!({"name":"SELECTOR","proxies":["BAL-main","CHANNEL-a","CHANNEL-b","CHANNEL-profile-w"]});
+        let mut cfg = json!({"proxy-groups":[main,{"name":"CHANNEL-a"},{"name":"CHANNEL-b"},{"name":"CHANNEL-profile-w"}]});
+        let mut conflict = cfg.clone();
+        conflict["listeners"] = json!([{"name":"existing","port":19075}]);
+        assert!(configure(&mut conflict, &view).is_err());
+        configure(&mut cfg, &view).unwrap();
+        configure(&mut cfg, &view).unwrap();
+        assert_eq!(cfg["proxy-groups"][0], main);
+        assert_eq!(cfg["proxy-groups"].as_array().unwrap().len(), 5);
+        assert_eq!(
+            cfg["proxy-groups"][4]["proxies"],
+            json!(["REJECT", "CHANNEL-a", "CHANNEL-profile-w"])
+        );
+        assert_eq!(cfg["listeners"].as_array().unwrap().len(), 4);
+        assert_eq!(
+            cfg["listeners"][3],
+            json!({"type":"socks","udp":false,"listen":"127.0.0.1",
+            "port":19075,"name":"lab-speed-channel","proxy":TEST_GROUP})
+        );
+        let mut active = current();
+        for bad in [
+            "CHANNEL-b",
+            "CHANNEL-unknown",
+            "BAL-main",
+            "SELECTOR",
+            "REJECT",
+            "",
+        ] {
+            assert!(plan(&active, &view, bad).is_err());
+        }
+        let one = plan(&active, &view, "CHANNEL-profile-w").unwrap();
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].port, CHANNEL_INPUT.port);
+        let batch = plan(&active, &view, "channels").unwrap();
+        let report = initial(&active, &batch, 9);
+        assert_eq!(report["total"], 8);
+        assert_eq!(report["routes"][0]["route"], "CHANNEL-a");
+        assert_eq!(report["routes"][1]["label"], "WARP");
+        assert_eq!(plan(&active, &view, "basic").unwrap().len(), 3);
+        assert_eq!(plan(&active, &view, "all").unwrap().len(), 4);
+        active.channel = "BAL-main".into();
+        assert_eq!(plan(&active, &view, "all").unwrap().len(), 5);
     }
     #[test]
     fn response_must_match_requested_range_and_preserve_prefetched_body() {
@@ -705,7 +879,11 @@ mod tests {
         let (mut peer, _) = listener.accept().unwrap();
         let token = Arc::new(Stop::default());
         let mut s = Session {
-            report: initial(&current(), &ROUTES, 5),
+            report: initial(
+                &current(),
+                &plan(&current(), &Value::Null, "basic").unwrap(),
+                5,
+            ),
             cancel: Some(token.clone()),
         };
         s.report["done"] = 1.into();
