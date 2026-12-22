@@ -54,6 +54,8 @@ function installMocks(initial) {
       return reply({ok:true, scenario_capture:false});
     if (module === 'vpn' && action === 'subscription') return reply({ok:true});
     if (module === 'network' && action === 'routes_page') return reply({ok:true, page:1, size:40, count:0, rows:[]});
+    if (module === 'router' && action === 'inspect' && status.fixtureRoutes)
+      return reply({ok:true, routes:status.fixtureRoutes});
     if (module === 'queue') {
       if (action === 'submit') {
         const {path, body, nonce} = args;
@@ -199,6 +201,27 @@ async function dns(browser, errors) {
   const conflict = await dialog.locator('[role=alert]').isVisible() &&
     await page.evaluate(() => testAPI.submissions.length === 3 && state.network.hosts[0].addresses[0] === '192.0.2.3');
   return {ok:edited && conflict, control:control.saved, afterReturn:back.saved, edited, conflict};
+}
+
+async function routeScope(browser, errors) {
+  const data = status();
+  data.router_configured=true;
+  const route={network:'0.0.0.0/0',active:true,table:'uvpn-rc-1234',distance:1};
+  data.fixtureRoutes=[
+    {...route,scope:{general:false,clients:['192.168.88.0/24']}},
+    {...route,table:'uvpn-rc-5678',scope:{general:true,clients:['10.0.0.35/32']}},
+    {...route,table:'main',network:'91.108.4.0/22',scenario_export:true}
+  ];
+  const page=await openPanel(browser,'routes',data,errors);
+  const area=page.locator('#routes');
+  await button(area,'RouterOS').click();
+  const table=area.locator('#network-observed-routes-table');
+  await table.getByText('Только отдельные клиенты',{exact:true}).waitFor();
+  const body=await table.innerText();
+  const exact=body.includes('192.168.88.0/24')&&body.includes('Общий сценарий и отдельные клиенты')&&body.includes('Маршрут сценария');
+  await area.getByPlaceholder('Сеть, таблица, название или комментарий').fill('192.168.88');
+  const filtered=await table.innerText();
+  return {ok:exact&&filtered.includes('192.168.88.0/24')&&!filtered.includes('10.0.0.35/32'),exact};
 }
 
 async function routes(browser, errors) {
@@ -363,7 +386,7 @@ async function main() {
     '--disable-background-networking', '--disable-sync', '--no-first-run',
     '--disable-component-update', '--host-resolver-rules=MAP * ~NOTFOUND'
   ]});
-  const tests = [scenarios, dns, routes, staleTask, availability, nestedOr];
+  const tests = [scenarios, dns, routes, routeScope, staleTask, availability, nestedOr];
   let failed = 0, broken = 0;
   try {
     for (const test of tests) {

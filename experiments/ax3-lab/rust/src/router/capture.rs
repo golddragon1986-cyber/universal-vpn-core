@@ -81,6 +81,19 @@ fn checked_sources(data: &Value) -> Checked<Sources> {
     Ok(out)
 }
 
+// Match the installed generation, not an unsaved draft or a user-created default.
+pub(super) fn route_scope(state: &Value, route: &Value) -> Option<Value> {
+    let general = state["published_scenario_capture"] == true;
+    let sources = checked_sources(&state["modules"]["network"]).ok()?;
+    let policy = Policy::new(&sources, general).ok()?;
+    if route["routing-table"] != policy.name || route["comment"] != format!("{}1",policy.tag) {
+        return None;
+    }
+    let clients: Vec<_> = sources.into_iter().filter_map(|(net,wan)| (!wan).then_some(net)).collect();
+    if !general && clients.is_empty() { return None; }
+    Some(json!({"general":general,"clients":clients}))
+}
+
 impl Policy {
     fn new(sources: &Sources, scenario: bool) -> Checked<Self> {
         // Check journal data too. No field supplied by a browser selects a REST path,

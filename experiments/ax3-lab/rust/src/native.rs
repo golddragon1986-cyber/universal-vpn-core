@@ -258,6 +258,7 @@ fn customize(id: &str, old: &Value, catalog: &mut Value, config: &mut Value) -> 
     let original = crate::scenario::body(config)?;
     catalog["source_rules"] = original;
     catalog["dns_scope"] = crate::network::dns_scope(config, &options);
+    crate::vpn::warp_dns_defaults(id, &old["modules"]["vpn"], &mut catalog["dns_scope"], config, &options)?;
     let mut params = match old["overrides"].get(id).or_else(|| {
         catalog["seed_settings"]
             .as_object()
@@ -1342,7 +1343,7 @@ fn operation(edit: bool, req: Value, log: &mut Option<crate::system::Ticket>) ->
             "upgrade" => crate::upgrade::run(action, args, log),
             "components" => crate::components::run(action, args, log),
             "system" => crate::system::run(action, args, &base),
-            "router" if action == "inspect" => crate::router::inspect(),
+            "router" if action == "inspect" => crate::router::inspect(&base),
             "router" if action == "leases" => crate::router::leases(),
             _ => Err("Неизвестная операция"),
         };

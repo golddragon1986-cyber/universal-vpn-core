@@ -93,6 +93,37 @@ fn imported(src: &str) -> Value {
     db
 }
 #[test]
+fn default_dns_uses_own_transport_except_explicit_xray_direct() {
+    for (text, direct) in [
+        (wg_ini("I1 = <b 0x01>", "192.0.2.0/24"), false),
+        (clash(), false),
+        (xray_file().to_string(), true),
+    ] {
+        let db=imported(&text);
+        let node=&db["nodes"][0];
+        let channel=format!("CHANNEL-{}",node_name(node));
+        let id=s(&node["dynamic"]["id"]);
+        let options=json!([{"value":"DIRECT"},{"value":channel}]);
+        let mut cfg=image(super::super::tests::base(),node).unwrap()["main"].clone();
+        let original=cfg["dns"].clone();
+        let mut scope=crate::network::dns_scope(&cfg,&options);
+        dns_defaults("unrelated",&db,&mut scope,&mut cfg,&options).unwrap();
+        assert_eq!(cfg["dns"],original);
+        dns_defaults(id,&db,&mut scope,&mut cfg,&options).unwrap();
+        let target=if direct {"DIRECT"} else {channel.as_str()};
+        let group=list(&scope["groups"]).iter().find(|g|list(&g["zones"]).is_empty()).unwrap();
+        assert_eq!(group["route"],target);
+        assert_eq!(group["addresses"],original["nameserver"]);
+        let servers=list(&cfg["dns"]["nameserver"]);
+        assert!(!servers.is_empty()&&servers.iter().all(|v|s(v).ends_with(&format!("#{target}"))));
+        let mut edited=group.clone();
+        edited["route"]="INHERIT".into();
+        crate::network::scenario_groups(&json!([edited]),&mut cfg,&options).unwrap();
+        assert_eq!(cfg["dns"]["nameserver"],original["nameserver"]);
+    }
+}
+
+#[test]
 fn split_and_dual_stack() {
     let cfg=wg_ini("S1 = 0\nH1 = 1\nI1 = <b 0x1234>\nI2 = <b 0x1235>\nRandomTrailers = on\nDisableCookies = on","192.0.2.1/24, 192.0.2.0/24, 2001:db8:1::/64");
     let db = imported(&cfg);

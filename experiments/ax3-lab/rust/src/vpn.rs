@@ -18,6 +18,7 @@ pub(crate) use portable::{backup, validate_backup};
 #[path = "vpn/profiles.rs"]
 mod profiles;
 pub use profiles::{catalog, prepare};
+pub(crate) use profiles::warp_dns_defaults;
 pub(crate) use profiles::{default_geo_id, default_geo_source, geo_id};
 #[path = "vpn/sidecar.rs"]
 mod sidecar;

@@ -7,6 +7,7 @@ mod happ;
 #[path = "warp.rs"]
 mod warp;
 pub(super) use warp::import as import_warp;
+pub(crate) use warp::dns_defaults as warp_dns_defaults;
 
 const BAD: &str = "Не удалось безопасно перенести профиль, его правила или балансировщик";
 const PROBE: &str = "https://www.google.com/generate_204";

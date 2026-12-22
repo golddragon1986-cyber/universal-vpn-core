@@ -93,7 +93,7 @@ fn dns_ips(raw: &Value) -> Checked<Vec<String>> {
     let mut out = Vec::new();
     for item in raw.as_array().filter(|v| v.len() <= 8).ok_or(INVALID)? {
         let addr = s(item).parse::<IpAddr>().map_err(|_| INVALID)?;
-        if addr.is_unspecified() || addr.is_multicast() || addr.is_loopback() {
+        if !crate::fetch::public(addr) || addr.to_canonical() != addr {
             return Err(INVALID);
         }
         let ip = addr.to_string();
@@ -103,6 +103,34 @@ fn dns_ips(raw: &Value) -> Checked<Vec<String>> {
     }
     Ok(out)
 }
+
+// DNS queries originate in Mihomo, outside the client's data routing rules.
+// Bind only the imported profile's own default group, before applying edits.
+// Do not inherit its DNS if another scenario merely borrows this transport.
+pub(crate) fn dns_defaults(
+    id: &str,
+    vpn: &Value,
+    scope: &mut Value,
+    cfg: &mut Value,
+    options: &Value,
+) -> Checked<()> {
+    let Some(node) = list(&vpn["nodes"]).iter()
+        .find(|n| n["dynamic"]["warp"] == true && n["dynamic"]["id"] == id)
+    else { return Ok(()) };
+    let source = &node["dynamic"];
+    let upstreams = &source["dns"]["nameserver"];
+    if list(upstreams).is_empty() { return Ok(()) }
+    let Some(group) = scope["groups"].as_array_mut().into_iter().flatten().find(|g| {
+        g["route"] == "INHERIT" && list(&g["zones"]).is_empty() && g["addresses"] == *upstreams
+    }) else { return Ok(()) };
+    group["route"] = if source["rules"][0] == "DST-PORT,53,DIRECT" {
+        "DIRECT".into()
+    } else {
+        format!("CHANNEL-{}",node_name(node)).into()
+    };
+    crate::network::scenario_groups(&json!([group]),cfg,options)
+}
+
 fn wireguard(text: &str) -> Checked<Profile> {
     let mut clean = String::new();
     let mut fields = BTreeMap::new();

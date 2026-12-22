@@ -664,7 +664,7 @@ fn wizard_detects_known_installation_layouts_only() {
     assert_eq!(root_medium(&Value::Null), None);
 }
 
-pub fn inspect() -> Checked<Value> {
+pub fn inspect(state: &Value) -> Checked<Value> {
     let api = Session::new()?;
     let resources = api.get("system/resource")?;
     let resources = resources
@@ -677,7 +677,16 @@ pub fn inspect() -> Checked<Value> {
     let mut routes = vec![];
     for r in list(&route)? {
         if s(r, "gateway").split(['%', '@']).next() == Some(veth_ip()) {
-            routes.push(json!({"network":r["dst-address"],"active":yes(&r["active"]),"table":r["routing-table"],"distance":r["distance"],"comment":r["comment"]}))
+            let mut item = json!({"network":r["dst-address"],"active":yes(&r["active"]),"table":r["routing-table"],"distance":r["distance"],"comment":r["comment"]});
+            if r["dst-address"] == "0.0.0.0/0" {
+                if let Some(scope) = capture::route_scope(state, r) {
+                    item["scope"] = scope;
+                }
+            } else if r["comment"] == ROUTE_TAG && state["published_scenario_routes"].as_array()
+                .is_some_and(|nets| nets.contains(&r["dst-address"])) {
+                item["scenario_export"] = true.into();
+            }
+            routes.push(item)
         }
     }
     let mut installation = crate::dashboard::installation();
