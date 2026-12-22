@@ -8,7 +8,7 @@ use ureq::unversioned::{
 #[derive(Debug)]
 pub(crate) struct External;
 
-fn public(ip: IpAddr) -> bool {
+pub(crate) fn public(ip: IpAddr) -> bool {
     match ip.to_canonical() {
         IpAddr::V4(ip) => !matches!(
             ip.octets(),

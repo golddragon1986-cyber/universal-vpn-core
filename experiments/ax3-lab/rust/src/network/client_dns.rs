@@ -391,10 +391,7 @@ impl Plan {
     fn shared(packet: &[u8]) -> Option<Vec<u8>> {
         probe::deliver(
             packet,
-            &[Endpoint::Udp(std::net::SocketAddrV4::new(
-                Ipv4Addr::LOCALHOST,
-                53,
-            ))],
+            &[Endpoint::Udp((Ipv4Addr::LOCALHOST, 53).into())],
         )
     }
 
@@ -559,6 +556,9 @@ fn socks(s: &mut (impl Read + Write), host: &str, port: u16) -> Option<()> {
     let mut req = vec![5, 1, 0];
     if let Ok(ip) = host.parse::<Ipv4Addr>() {
         req.push(1);
+        req.extend(ip.octets());
+    } else if let Ok(ip) = host.parse::<std::net::Ipv6Addr>() {
+        req.push(4);
         req.extend(ip.octets());
     } else {
         req.extend([3, u8::try_from(host.len()).ok()?]);
@@ -915,7 +915,7 @@ mod tests {
         assert!(!plan.local("not-office.org"));
         assert!(!plan.local("www.site.org"));
         assert!(
-            matches!(plan.domain_policy("www.site.org"), Selection::Routed([Endpoint::Udp(addr)]) if addr.ip().octets()==[9,9,9,9])
+            matches!(plan.domain_policy("www.site.org"), Selection::Routed([Endpoint::Udp(addr)]) if addr.ip()==Ipv4Addr::new(9,9,9,9))
         );
         assert!(matches!(
             plan.domain_policy("unrelated.org"),
@@ -1059,20 +1059,20 @@ mod tests {
         let choose = |key: &str| plan.select("www.example.org", |_| Some(key.to_owned()));
         for key in ["geosite:video", "geosite:CHAT"] {
             assert!(
-                matches!(choose(key), Selection::Routed([Endpoint::Udp(addr)]) if addr.ip().octets()==[8,8,8,8])
+                matches!(choose(key), Selection::Routed([Endpoint::Udp(addr)]) if addr.ip()==Ipv4Addr::new(8,8,8,8))
             );
         }
         for key in ["rule-set:VPN-A", "rule-set:VPN-B"] {
             assert!(
-                matches!(choose(key), Selection::Routed([Endpoint::Tcp(addr)]) if addr.ip().octets()==[1,0,0,1])
+                matches!(choose(key), Selection::Routed([Endpoint::Tcp(addr)]) if addr.ip()==Ipv4Addr::new(1,0,0,1))
             );
         }
         assert!(matches!(choose("rule-set:LAN"), Selection::Shared));
         assert!(
-            matches!(choose(""), Selection::Routed([Endpoint::Udp(addr)]) if addr.ip().octets()==[9,9,9,9])
+            matches!(choose(""), Selection::Routed([Endpoint::Udp(addr)]) if addr.ip()==Ipv4Addr::new(9,9,9,9))
         );
         assert!(
-            matches!(plan.select("site.org",|_|Some(String::new())),Selection::Routed([Endpoint::Udp(addr)]) if addr.ip().octets()==[9,9,9,9])
+            matches!(plan.select("site.org",|_|Some(String::new())),Selection::Routed([Endpoint::Udp(addr)]) if addr.ip()==Ipv4Addr::new(9,9,9,9))
         );
         assert!(matches!(
             plan.select("unknown.com", |_| Some(String::new())),

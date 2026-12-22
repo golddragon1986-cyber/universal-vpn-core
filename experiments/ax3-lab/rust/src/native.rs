@@ -920,6 +920,24 @@ pub(crate) fn applied_module(name: &str) -> Checked<Value> {
 // list can include a preview, but usage must reflect the running client policy.
 fn published_view(state: &Value) -> Value {
     let mut view = presented(state);
+    // A hot panel update can inherit a saved pre-IPv6 view. Re-project the
+    // unmodified WARP source, without exposing other provider data or reloading
+    // the running core. Explicit scenario overrides still take precedence.
+    if view["dns_scope"]["retained"] == 1
+        && view["dns_scope"]["groups"].as_array().is_some_and(Vec::is_empty)
+    {
+        let id = plan_id(state, state["id"].as_str().unwrap_or_default());
+        let modules = if state["staged"].is_object() { &state["staged"] } else { &state["modules"] };
+        if let Some(node) = modules["vpn"]["nodes"].as_array().into_iter().flatten()
+            .find(|n| n["dynamic"]["warp"] == true && n["dynamic"]["id"] == id)
+        {
+            let cfg = json!({"dns":{"nameserver":node["dynamic"]["dns"]["nameserver"]}});
+            let scope = crate::network::dns_scope(&cfg,&view["targets"]);
+            if scope["retained"] == 0 && scope["groups"][0].is_object() {
+                view["dns_scope"] = scope;
+            }
+        }
+    }
     let network = &state["modules"]["network"];
     let mut groups = std::collections::BTreeMap::<&str, Vec<Value>>::new();
     if let Some(rows) = network["clients"].as_array() {
@@ -1841,6 +1859,20 @@ mod tests {
         assert_eq!(core_request_error("/providers/proxies/g/a/healthcheck?url=test", StatusCode(504)), "Истекло время проверки сервера");
         assert_eq!(core_request_error("/connections", StatusCode(503)), "Нет ответа от ядра");
     }
+    #[test]
+    fn previous_warp_view_recovers_only_public_scenario_dns() {
+        let servers = json!(["1.1.1.1","1.0.0.1","2606:4700:4700::1111","2606:4700:4700::1001"]);
+        let mut state = json!({"id":"warp","view":{"dns_scope":{"groups":[],"retained":1},
+            "network":{"groups":[]},"targets":[]},"modules":{"vpn":{"nodes":[
+                {"dynamic":{"warp":true,"id":"warp","dns":{"nameserver":servers},"secret":"hidden"}}]}}});
+        let view=published_view(&state);
+        assert_eq!(view["dns_scope"]["groups"][0]["addresses"],servers);
+        assert_eq!(view["network"]["groups"],json!([]));
+        assert!(!view.to_string().contains("hidden"));
+        state["modules"]["vpn"]["nodes"][0]["dynamic"]["dns"]["nameserver"][3]="::1".into();
+        assert_eq!(published_view(&state)["dns_scope"]["groups"],json!([]));
+    }
+
     #[test]
     fn scenario_clients_follow_applied_policy_even_with_a_draft() {
         let a = "1111111111111111";

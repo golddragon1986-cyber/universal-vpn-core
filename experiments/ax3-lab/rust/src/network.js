@@ -694,7 +694,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
           addresses.placeholder='1.1.1.1\nhttps://dns.google/dns-query';zones.placeholder='example.org\nfull:cdn.example.org';
           form.append(field('Серверы · по одному в строке',addresses,true),grid(field('Порядок опроса',mode),field('Маршрут',route),
             field('Ответы',fake)),field('Домены · пусто для общей группы',zones,true));
-          fields.append(note('Допустимы публичные IPv4, UDP, TCP, DoT и DoH без ключей. Последовательный опрос нескольких серверов работает напрямую для UDP, TCP и DoH. Укажите по одной зоне в строке. Допустимы full:имя, geosite:тег и rule-set:имя. Несколько тегов одного типа можно разделить запятыми.'));
+          fields.append(note('Для UDP и TCP укажите публичный IPv4 или IPv6. Пример с портом — [2606:4700:4700::1111]:53. Для DoT и DoH используйте адреса без ключей. Последовательный опрос нескольких серверов работает напрямую для UDP, TCP и DoH. Укажите по одной зоне в строке. Допустимы full:имя, geosite:тег и rule-set:имя. Несколько тегов одного типа можно разделить запятыми.'));
           extra=()=>({route:route.value,mode:mode.value,addresses:split(addresses.value),zones:zones.value.split(/\r?\n/).flatMap(line=>/^(geosite|rule-set):/i.test(line.trim())?[line.trim()]:split(line)),fake_ip:fake.value==='inherit'?null:fake.value==='true'})
         }
       }else if(kind==='zones'){
