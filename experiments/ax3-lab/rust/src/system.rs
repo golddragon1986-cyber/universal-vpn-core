@@ -145,6 +145,9 @@ pub(crate) fn note_lan_sync(id: u64, report: &Value) {
 
 // Return true only when the error belongs in the private editor receipt.
 pub fn stage(id: u64, state: &str, elapsed: Option<Duration>, error: Option<&str>) -> bool {
+    stage_result(id, state, elapsed, error, None)
+}
+pub fn stage_result(id: u64, state: &str, elapsed: Option<Duration>, error: Option<&str>, result: Option<&Value>) -> bool {
     let mut q = EVENTS.lock().unwrap_or_else(|e| e.into_inner());
     let Some(index) = q.iter().position(|r| r["key"] == id) else {
         return false;
@@ -164,6 +167,11 @@ pub fn stage(id: u64, state: &str, elapsed: Option<Duration>, error: Option<&str
     }
     if let Some(e) = error {
         item["message"] = e.chars().take(360).collect::<String>().into();
+    }
+    if state == "done" && item["module"] == "system" && item["action"] == "versions" {
+        if let Some(report) = result {
+            catalog_result(item, &report["errors"]);
+        }
     }
     if state != "running" {
         persist(&q);
@@ -287,8 +295,11 @@ pub(crate) fn checkpoint_component(id: u64, client: &str) -> Checked<()> {
 }
 
 pub fn finish((id, at): Ticket, error: Option<&'static str>) {
+    finish_result((id, at), error, None);
+}
+pub fn finish_result((id, at): Ticket, error: Option<&'static str>, result: Option<&Value>) {
     let message = error.map(crate::storage::message);
-    stage(id, if error.is_some() { "error" } else { "done" }, Some(at.elapsed()), message.as_deref());
+    stage_result(id, if error.is_some() { "error" } else { "done" }, Some(at.elapsed()), message.as_deref(), result);
 }
 pub fn summary() -> Value {
     let mut q = EVENTS.lock().unwrap_or_else(|e| e.into_inner());
@@ -539,6 +550,32 @@ fn merge_catalog(cache: &mut Value, catalog: &Value, errors: &mut Value) {
     }
 }
 
+// Store only the names of unavailable sources in the public operation log.
+fn catalog_result(item: &mut Value, errors: &Value) {
+    let sources = [("uvpnc", "Universal VPN Core"), ("mihomo", "Mihomo"),
+        ("sing-box", "sing-box"), ("xray", "Xray"), ("apk", "Alpine")];
+    let missing: Vec<_> = sources.iter().filter_map(|&(key, label)| {
+        (errors[key].is_string() || (errors["github"].is_string()
+            && crate::components::SOURCES.contains(&key))).then_some(label)
+    }).collect();
+    if !missing.is_empty() {
+        item["state"] = if missing.len() == sources.len() { "error" } else { "partial" }.into();
+        item["message"] = format!("Не удалось проверить {}", missing.join(", ")).into();
+    }
+}
+
+fn merge_native(cache: &mut Value, result: Checked<Value>, errors: &mut Value) {
+    match result {
+        Ok(item) => {
+            cache["uvpnc"] = item;
+            cache["verified_at"]["uvpnc"] = now().into();
+        }
+        // Keep the last known release and its original verification time.
+        // upgrade::github::download still rechecks the live tag and digest.
+        Err(e) => errors["uvpnc"] = e.into(),
+    }
+}
+
 fn versions() -> Checked<Value> {
     let _lock = PACKAGES
         .try_lock()
@@ -572,16 +609,8 @@ fn versions() -> Checked<Value> {
         }
         Err(e) => errors["apk"] = e.into(),
     }
-    match native_release.ok().and_then(|h| h.join().ok()).unwrap_or(Err("Нет ответа GitHub")) {
-        Ok(item) => {
-            cache["uvpnc"] = item;
-            cache["verified_at"]["uvpnc"] = now().into();
-        }
-        Err(e) => {
-            cache["uvpnc"] = Value::Null;
-            errors["uvpnc"] = e.into();
-        }
-    }
+    let release = native_release.ok().and_then(|h| h.join().ok()).unwrap_or(Err("Нет ответа GitHub"));
+    merge_native(&mut cache, release, &mut errors);
     cache["errors"] = errors;
     cache["checked"] = now().into();
     native::save(CACHE, &cache)?;
@@ -712,6 +741,28 @@ mod tests {
         let mut broken = plan;
         broken[1]["file-size"] = Value::Null;
         assert_eq!(apk_peak(&broken,&installed,"openvpn","2"), Err(APK_SIZE));
+    }
+    #[test]
+    fn native_catalog_preserves_release_and_original_timestamp_during_outage() {
+        let mut cache = json!({"uvpnc":{"tag":"v0.83b"},"verified_at":{"uvpnc":123}});
+        let mut errors = json!({});
+        merge_native(&mut cache, Err("timeout"), &mut errors);
+        assert_eq!(cache["uvpnc"]["tag"], "v0.83b");
+        assert_eq!(cache["verified_at"]["uvpnc"], 123);
+        let mut job = json!({"state":"done"});
+        catalog_result(&mut job, &errors);
+        assert_eq!(job["state"],"partial");
+        assert_eq!(job["message"],"Не удалось проверить Universal VPN Core");
+        catalog_result(&mut job, &json!({"apk":"a","github":"b","uvpnc":"c"}));
+        assert_eq!(job["state"],"error");
+        let mut empty = json!({});
+        merge_native(&mut empty, Err("offline"), &mut errors);
+        assert!(empty.get("uvpnc").is_none());
+        let mut fresh = json!({});
+        merge_native(&mut cache, Ok(json!({"tag":"v0.84b"})), &mut fresh);
+        assert_eq!(cache["uvpnc"]["tag"], "v0.84b");
+        assert!(cache["verified_at"]["uvpnc"].as_u64().unwrap() > 123);
+        assert_eq!(fresh,json!({}));
     }
     #[test]
     fn component_versions_keep_previous_when_source_fails() {

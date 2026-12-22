@@ -15,7 +15,8 @@
       const same=row?.current===release[key];
       const localPanel=key==='panel'&&data.installed?.panel===release.version&&!same;
       const tag=key==='panel'?release.version:release.core+' · UvpnC '+release.version;
-      entries.push({tag,source:'GitHub'+(release.upx?' · UPX':'')+(same?' · '+tr('Установлено'):''),
+      const cached=data.cache?.errors?.uvpnc?' · '+tr('Сохранённые данные'):'';
+      entries.push({tag,source:'GitHub'+cached+(release.upx?' · UPX':'')+(same?' · '+tr('Установлено'):''),
         id:'uvpnc:'+release.tag,digest:release[key],op:same||localPanel?null:'github',
         release:release.tag,localPanel})
     }

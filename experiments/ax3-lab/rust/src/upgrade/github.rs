@@ -178,14 +178,9 @@ fn latest() -> Checked<Release> {
 }
 
 fn resolve(base: &str, armv7: bool, upx: bool) -> Checked<Release> {
-    let mut reply = components::agent(18)
-        .get(format!(
-            "https://api.github.com/repos/{REPO}/releases/latest"
-        ))
-        .header("User-Agent", "Universal-VPN-Core")
-        .header("Accept", "application/vnd.github+json")
-        .call()
-        .map_err(|_| "Не удалось проверить выпуск Universal VPN Core на GitHub")?;
+    let mut reply = components::github::get(
+        &format!("https://api.github.com/repos/{REPO}/releases/latest"), 18, None,
+    )?;
     if reply.status().as_u16() != 200 {
         return Err("GitHub не вернул актуальный выпуск панели");
     }

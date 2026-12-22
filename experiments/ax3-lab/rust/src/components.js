@@ -264,8 +264,8 @@
     if(github.mihomo?.error)issues.mihomo=github.mihomo.error;
     for(const [key,msg] of Object.entries(issues)){
       const when=cache.verified_at?.[key],source=labels[key]||({apk:'Alpine',github:'GitHub'})[key]||key;
-      const warning=el('div','warn',source+' · '+msg);
-      if(when)warning.append(note('Сохранённые данные · '+new Date(when*1000).toLocaleString('ru-RU')));
+      const warning=el('div','warn',source+' · '+tr(msg));
+      if(when&&(key!=='uvpnc'||cache.uvpnc))warning.append(note(tr('Сохранённые данные')+' · '+new Date(when*1000).toLocaleString('ru-RU')));
       wrapper.append(warning)
     }
     if(!github.supported)wrapper.append(note('Установка доступна в образах Linux ARMv7 и ARM64.'));

@@ -1732,7 +1732,7 @@ pub fn dispatch(path: &str, post: bool, body: &[u8]) -> (&'static str, Value) {
         }
     };
     if let Some(ticket) = log {
-        crate::system::finish(ticket, result.as_ref().err().copied());
+        crate::system::finish_result(ticket, result.as_ref().err().copied(), result.as_ref().ok());
     }
     match result {
         Ok(v) => ("200 OK", v),

@@ -30,7 +30,7 @@
     categories:'Проверка категорий',preset:'Обновление GeoDAT',settings:'Настройки',flush:'Очистка DNS',
     import:'Импорт соединений',save:'Сохранение',clear:'Очистка журнала',domain_refresh:'Обновление доменов'
   };
-  const labels={done:'Готово',running:'Выполняется',queued:'Ожидает',error:'Ошибка',canceled:'Отменено',interrupted:'Прервано'};
+  const labels={done:'Готово',partial:'Частично',running:'Выполняется',queued:'Ожидает',error:'Ошибка',canceled:'Отменено',interrupted:'Прервано'};
   const active=row=>['running','queued'].includes(row.state);
   const failure=row=>['error','interrupted'].includes(row.state);
   // Old panels may still supply failed draft saves in /events. Match the
@@ -136,7 +136,7 @@
       const li=el('li'),head=el('div','spread');
       const name=msg(operationName(r));
       head.append(el('strong','','№'+r.key+' · '+name),badge(labels[r.state]||r.state,
-        failure(r)?'negative':r.state==='done'?'positive':active(r)?'warn':'dim'));
+        failure(r)?'negative':r.state==='done'?'positive':active(r)||r.state==='partial'?'warn':'dim'));
       const stampTime=r.started||r.at;
       li.append(head,el('small','',[msg(sectionName(r)),timestamp(stampTime,true),timestamp(stampTime),
         r.ms==null?'':renderTime(r.ms)].filter(Boolean).join(' · ')));
@@ -213,7 +213,7 @@
           catch(error){toast(error.message,true)}finally{b.disabled=false;schedule(50)}
        }):'—';
        return [title,timestamp(r.at,true),sectionName(r),
-          badge(labels[r.state]||r.state,failure(r)?'negative':r.state==='done'?'positive':active(r)?'warn':'dim'),
+          badge(labels[r.state]||r.state,failure(r)?'negative':r.state==='done'?'positive':active(r)||r.state==='partial'?'warn':'dim'),
           elapsed==null?'—':renderTime(elapsed),cancel]
     }),'Подходящих операций нет');
     if(tableHost.firstElementChild)tableHost.firstElementChild.scrollTop=scroll;
@@ -250,7 +250,7 @@
   function mount(){
     const panel=el('div','box stack'),tools=el('div','flex wrap');
     filter=el('select');filter.setAttribute('aria-label','Состояние операций');
-    for(const [key,value] of [['','Все состояния'],['active','В работе и ожидают'],['error','Ошибки и прерванные'],['done','Успешные'],['canceled','Отменённые']])filter.add(new Option(value,key));
+    for(const [key,value] of [['','Все состояния'],['active','В работе и ожидают'],['error','Ошибки и прерванные'],['partial','Частично'],['done','Успешные'],['canceled','Отменённые']])filter.add(new Option(value,key));
     find=el('input');find.type='search';find.placeholder='Номер, операция или ошибка';find.setAttribute('aria-label','Найти операцию');
     filter.onchange=find.oninput=draw;
     clear=button('Очистить завершённые',async()=>{
