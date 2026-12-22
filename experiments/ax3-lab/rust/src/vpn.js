@@ -390,6 +390,7 @@ function item(n){
         const selected=n.enabled&&list(pool?.selected).includes(m.tag);
         return row('v-row',icon,link,el('small',selected?'positive':'hint',selected?'В пуле':!m.editable?'Цепочка провайдера':''),probeButton(entry))
       });
+      if(n.warp)rows.push(row('flex wrap',act('Удалить сценарий WARP',()=>remove({names:[n.name]},'Удалить сценарий WARP вместе с его соединениями и правилами?'),'negative',!!task||checking)));
       members.replaceChildren(...rows)
     }).catch(e=>{
       members.replaceChildren(el('small','negative',e.message||'Не удалось получить состав профиля'))
@@ -497,7 +498,7 @@ function matchFlag(n){
 }
 function filteredNodes(){
   const flat=tab(),term=search.value.toLowerCase().trim();
-  const inGroup=n=>group.value==='-' ? !n.profile&&(!n.subscription_id||n.stale) :
+  const inGroup=n=>group.value==='-' ? n.warp||!n.profile&&(!n.subscription_id||n.stale) :
     !group.value||group.value===n.subscription_id;
   return nodes().filter(n=>(flat||n.subscription_id)&&inGroup(n)&&
     (!kind.value||kind.value===protocol(n))&&(!clientFilter.value||clientFilter.value===(n.client||'mihomo'))&&matchFlag(n)&&
@@ -535,7 +536,11 @@ function draw(){
   const keep=new Set(visible.map(n=>n.name));
   for(const name of marks)if(!keep.has(name))marks.delete(name);
   const blocks=[];
-  if(flat&&visible.length)blocks.push(...visible.map(item));
+  if(flat&&visible.length){
+    blocks.push(...visible.filter(n=>!n.warp).map(item));
+    const warp=visible.filter(n=>n.warp);
+    if(warp.length)blocks.push(el('h3','','Сценарии WARP'),...warp.map(item))
+  }
   if(!flat){
     const byId=new Map();
     for(const n of visible){
@@ -557,6 +562,12 @@ function draw(){
   flash.hidden=!report;
   if(!flash.hidden)flash.textContent=report.assigned!=null?'Назначен клиент '+clientLabels[report.client]+' · соединений '+report.assigned+' · пропущено '+report.skipped:
     [report.added!=null?'Добавлено '+report.added:'',report.updated!=null?'Обновлено '+report.updated:'',report.skipped?'Пропущено несовместимых записей '+report.skipped:'',report.kept?'Сохранено прежних соединений '+report.kept:'',report.compiled?'Обработано сценариев '+report.compiled:'',report.routed?'Пропущено несовместимых профилей '+report.routed:'',report.fallback?'Оставлено на Mihomo из-за несовместимости с выбранным клиентом '+report.fallback:''].filter(Boolean).join(' · ');
+  if(report?.warp){
+    const scenario=list(data.scenarios).find(s=>s.id===report.scenario);
+    flash.replaceChildren(el('strong','','Создан неактивный сценарий WARP'));
+    if(scenario)flash.append(' · ',window.editorLinks.scenario(scenario.id,scenario.name));
+    flash.append(el('div','',report.warp+' · '+(window.uiText?.('Соединения')||'Соединения')+' '+report.members+' · '+(window.uiText?.('Правила')||'Правила')+' '+report.rules))
+  }
   if(!flash.textContent)flash.hidden=true
 }
 function updateLatency(){
@@ -845,19 +856,43 @@ function importEditor(){
   body.required=true;body.spellcheck=false;body.placeholder='vless://…\nss://…\n\nили вставьте конфигурацию целиком';
   const name=input('','text','VPN'),file=input('','file'),enabled=box(false,'Включить в пул');
   const client=chooseClient();
+  const hint=el('small','hint','Файлы WARP создают отдельный неактивный сценарий с соединениями и правилами.');
+  const notice=el('div','warning');notice.hidden=true;
+  let warpFile=false,readId=0;
+  function update(){
+    const raw=body.value;
+    const wire=/^\s*Ip\s*=\s*quic\s*$/im.test(raw);
+    const xray=/"dialerProxy"\s*:\s*"noise-out"/.test(raw)&&/"protocol"\s*:\s*"wireguard"/.test(raw);
+    const warp=warpFile||wire||xray||/^(?:warp-common: &warp-common|msq: &msq)\s*$/m.test(raw)||
+      /^\s*\[Interface\]/i.test(raw)&&/^\s*Jc\s*=\s*6\s*$/im.test(raw)&&/^\s*I1\s*=/im.test(raw)&&/(?:172\.16\.0\.2\b|cloudflareclient\.com|llimonix\.pw|Endpoint\s*=\s*(?:162\.159\.|188\.114\.|8\.(?:6|34|35|39|47)\.))/i.test(raw);
+    enabled.disabled=client.disabled=warp;
+    if(warp){enabled.checked=false;client.value='mihomo'}
+    form.submit.textContent=warp?'Создать сценарий WARP':'Сохранить и применить';
+    notice.hidden=!warp;
+    notice.replaceChildren(el('strong','','WARP · Mihomo'),el('div','','Сценарий останется выключенным. Основной маршрут и общие правила сохранятся.'));
+    if(wire||xray)notice.append(el('div','',wire?'WireSock будет преобразован в AmneziaWG с QUIC и указанным именем сервера. Отпечаток TLS может отличаться.':'Шумовые пакеты Xray будут преобразованы в параметры AmneziaWG. Интервалы отправки могут отличаться.'))
+  }
+  body.oninput=()=>{warpFile=false;update()};
   file.accept='.txt,.conf,.ovpn,.json,.yaml,.yml';
   file.onchange=async()=>{
     const source=file.files[0];if(!source)return;
+    const id=++readId;body.value='';warpFile=false;update();
     if(source.size>2097152){form.warn('Выберите файл до 2 МиБ');return}
-    try{body.value=await source.text();form.error.textContent=''}
-    catch{form.warn('Не удалось прочитать файл')}
+    form.submit.disabled=true;
+    try{
+      const text=await source.text();if(id!==readId)return;
+      body.value=text;form.error.textContent='';
+      warpFile=/(?:WARP(?:v[123]|w)_\d+\.conf|ClashWARP_\d+\.ya?ml|XrayWARP_\d+\.json)$/i.test(source.name);
+      update()
+    }catch{if(id===readId)form.warn('Не удалось прочитать файл')}
+    finally{if(id===readId)form.submit.disabled=false}
   };
   form.content.append(el('div','hint','Вставьте URI по одному на строку, Base64, JSON или YAML Mihomo, JSON Xray с серверами и правилами либо конфигурацию WireGuard / AmneziaWG или OpenVPN (.ovpn со встроенными сертификатами). До 200 записей и 2 МиБ.'),
     row('v-grid',field('Загрузить из файла',file),field('Название для WG / AWG / OpenVPN',name),
       field('Клиент для новых соединений',client),
       el('small','','Сценарии и несовместимые с выбранным клиентом подключения будут добавлены в Mihomo.')),
-    field('Конфигурация',body),checkbox('Сразу включить импортированные соединения в пул',enabled));
-  form.show(()=>['import',{name:name.value,text:body.value,enabled:enabled.checked,client:client.value}])
+    hint,notice,field('Конфигурация',body),checkbox('Сразу включить импортированные соединения в пул',enabled));
+  form.show(()=>['import',{name:name.value,text:body.value,enabled:enabled.checked,client:client.value,...(warpFile?{warp_file:true}:{})}])
 }
 const read=(obj,path)=>path.reduce((v,k)=>v?.[k],obj)??null;
 function write(obj,path,value){
