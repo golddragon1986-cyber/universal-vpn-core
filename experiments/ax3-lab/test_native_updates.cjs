@@ -19,7 +19,8 @@ async function main(){
   const errors=[],calls=[];
   let fail=false;
   p.on('pageerror',err=>errors.push(err.message));
-  p.on('dialog',dlg=>dlg.accept());
+  const prompts=[];
+  p.on('dialog',dlg=>{prompts.push(dlg.message());return dlg.accept()});
   await p.addInitScript(()=>{window.EventSource=class{close(){}}});
   await p.route('**/*',r=>{
     const url=new URL(r.request().url()),u=url.pathname;
@@ -110,9 +111,33 @@ async function main(){
   await Promise.all([p.waitForEvent('load'),op('panel','rollback').click()]);
   await op('panel','github').waitFor();
   assert.equal(calls.at(-1).args.digest,a);
+  // The RouterOS script finished after the catalog was rendered.
+  const count=calls.length;
+  supervisor.items[0].next='e'.repeat(64);
+  await op('panel','github').click();
+  await p.getByText('Подготовлена другая сборка. Сверьте SHA-256 перед установкой.',{exact:true}).first().waitFor();
+  assert.equal(calls.length,count);
+  await op('panel','install').waitFor();
+  assert.match(await panel.locator('select option:checked').innerText(),/SHA-256 e{12}/);
+  delete supervisor.items[0].next;
+  await p.reload();
+  await op('panel','github').waitFor();
   supervisor.items[0].next=c;
+  await Promise.all([p.waitForEvent('load'),op('panel','github').click()]);
+  assert.equal(calls.length,count+1);
+  assert.deepEqual(calls.at(-1),{action:'install',args:{component:'panel',rollback:false,current:a,digest:c}});
+  assert.match(prompts.at(-1),/Установить подготовленную сборку.*\n.*0\.81b/);
+  await op('panel','rollback').waitFor();
+  await Promise.all([p.waitForEvent('load'),op('panel','rollback').click()]);
+  await op('panel','github').waitFor();
+  supervisor.items[0].next=c;
+  catalog.cache.errors={apk:'Превышено время ожидания APK'};
   await p.reload();
   await op('panel','install').waitFor();
+  assert(await op('panel','install').isEnabled());
+  assert.equal(await panel.locator('select option').count(),1);
+  assert.match(await panel.locator('select option:checked').innerText(),/Подготовленная сборка · 0\.81b/);
+  await p.getByText(/Можно установить подготовленную сборку панели без обновления пакетов Alpine/).first().waitFor();
   assert.equal(await op('panel','github').count(),0);
   await p.goto('https://panel.test/?tab=queue');
   await p.locator('#queue tbody tr').filter({hasText:'Частично'}).waitFor();

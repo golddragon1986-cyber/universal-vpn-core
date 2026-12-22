@@ -265,6 +265,9 @@
     for(const [key,msg] of Object.entries(issues)){
       const when=cache.verified_at?.[key],source=labels[key]||({apk:'Alpine',github:'GitHub'})[key]||key;
       const warning=el('div','warn',source+' · '+tr(msg));
+      if(key==='apk'&&data.updater?.items?.some(r=>r.component==='panel'&&r.next)){
+        warning.append(note(tr('Можно установить подготовленную сборку панели без обновления пакетов Alpine.')));
+      }
       if(when&&(key!=='uvpnc'||cache.uvpnc))warning.append(note(tr('Сохранённые данные')+' · '+new Date(when*1000).toLocaleString('ru-RU')));
       wrapper.append(warning)
     }
@@ -286,6 +289,8 @@
     else if(!timer&&!live())fallback();
   };
   window.addEventListener('DOMContentLoaded',()=>window.panelI18n?.add({
+    'Можно установить подготовленную сборку панели без обновления пакетов Alpine.':'You can install the prepared panel build without updating Alpine packages.',
+    'Превышено время ожидания APK':'APK request timed out',
     'Версий':'Versions','Проверка каталогов…':'Checking catalogs…','Версия неизвестна':'Unknown version',
     'Патч учёта и DNS':'Metering and DNS patch','Установленная сборка':'Installed build',
     'Официальные версии Mihomo доступны для просмотра. В них нет патча для точного учёта трафика и персонального DNS.':'Official Mihomo versions are listed for reference. They lack the patch for precise traffic metering and individual DNS.',
