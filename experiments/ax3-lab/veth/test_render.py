@@ -189,7 +189,12 @@ class Installer(unittest.TestCase):
     def test_release_instructions(self):
         guide=(HERE/'README.md').read_text(encoding='utf-8')
         repo='golddragon1986-cyber/universal-vpn-core'
-        self.assertEqual(guide.count(f'https://raw.githubusercontent.com/{repo}/v{VERSION}/scripts/install-latest.rsc'),2)
+        self.assertIn('https://raw.githubusercontent.com/'+repo+'/',guide)
+        self.assertEqual(guide.count('/scripts/install-latest.rsc'),1)
+        self.assertIn('/scripts/01-install.rsc',guide)
+        self.assertIn('100 МиБ',guide)
+        self.assertIn('50 МиБ',guide)
+        self.assertNotIn('/disk remove',guide)
         for asset in (*self.info['images'],'SHA256SUMS','BUILD-INFO.json'):
             self.assertIn(f'https://github.com/{repo}/releases/download/v{VERSION}/{asset}',guide)
         for variant in ('plain','upx'):

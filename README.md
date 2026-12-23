@@ -14,30 +14,34 @@
 
 ## Install UvpnC on MikroTik
 
-**[Step-by-step installation →](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation)**　·　[Latest installer and files](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest)　·　[Update an existing installation](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Upgrade)
+**[Step-by-step installation →](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation)**　·　[Installer and files](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation#command)　·　[Update an existing installation](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Upgrade)
 
 1. **Check the router.** Run the [WinBox check](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation#preflight) from your LAN. You need ARMv7 or ARM64, the RouterOS `container` package and permission to use `container` and `fetch`.
 2. **Choose the image.** The standard build uses less RAM. UPX saves disk space. [Compare storage and RAM for your network](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation#choose).
-3. **Back up RouterOS.** Keep a separate WinBox connection. The installer configures client routing and DNS. Run **one** fresh-install command from the [latest release](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest) or the section below.
+3. **Back up RouterOS.** Keep a separate WinBox connection. Installation changes client routing and DNS.
 
-<details>
-<summary><strong>Fresh install commands for WinBox</strong> · Standard and UPX</summary>
+### Fresh install of 0.83b with image and drive selection
 
-For a new container only. If `172.31.41.0/24` is in use, [choose a different VETH subnet](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/VETH-network#install) first. In **WinBox → New Terminal**, run the command for your chosen build. The script detects the architecture.
+If UvpnC is already installed, follow the [upgrade guide](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Upgrade). For a new installation, check free disk space and RAM.
 
-**Standard image** · At least 256 MiB free disk space on ARMv7 or 320 MiB on ARM64. The installer prefers a suitable external ext4 drive.
+| Architecture | Image | Free disk | Free RAM | Measured RAM peak on 0.81b |
+|---|---|---:|---:|---:|
+| ARMv7 | Full | **100 MiB** | 96 MiB | 38.7 MiB |
+| ARMv7 | UPX | **50 MiB** | 96 MiB | 81.8 MiB |
+| ARM64 | Full | **100 MiB** | 96 MiB | 48.9 MiB |
+| ARM64 | UPX | **50 MiB** | 192 MiB | 97.1 MiB |
+
+The installer checks free space **before downloading**. Disk requirements include 15 MiB for subscription data and logs. Peak RAM is the increase measured during a clean **0.81b** installation and first start. Those tests staged the full TAR on disk and UPX in RAM. The 96 MiB full-image threshold allows 32 MiB for the archive and 64 MiB for extraction. [Measurements and estimates for your network](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation#ram).
+
+Check that `uvpn-menu-083.rsc` is unused in **Files**. Paste the entire line into **WinBox → New Terminal**. The [installer](https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/d9e5aa27c591a3fc23e9b1c65e39cb86925a761f/scripts/install-latest.rsc) detects the architecture.
 
 ```routeros
-{ :global uvpn083Package "plain"; /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/v0.83b/scripts/install-latest.rsc" dst-path="uvpn-install-083.rsc" check-certificate=yes; /import file-name="uvpn-install-083.rsc" }
+{ /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/d9e5aa27c591a3fc23e9b1c65e39cb86925a761f/scripts/install-latest.rsc" dst-path="uvpn-menu-083.rsc" check-certificate=yes; /import file-name="uvpn-menu-083.rsc" }
 ```
 
-**UPX image** · At least 48 MiB free disk space and 96 MiB free RAM on ARMv7, or 81 MiB and 192 MiB on ARM64. [Check RAM for active devices](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation#ram-load) as well.
+At **Image**, enter `1` for Full or `2` for UPX. At **Disk number**, choose a drive by number. `Internal` appears first if it fits, followed by eligible writable ext4 drives using their RouterOS mount names, such as `usb1-part1`. Enter `0` or press Enter at either menu to cancel.
 
-```routeros
-{ :global uvpn083Package "upx"; /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/v0.83b/scripts/install-latest.rsc" dst-path="uvpn-install-083.rsc" check-certificate=yes; /import file-name="uvpn-install-083.rsc" }
-```
-
-</details>
+The installer downloads only the selected TAR to the temporary `uvpn083ram` RAM disk. After extraction and image verification the installer removes that disk and the archive. The container, settings and scripts remain on the selected drive. If the service subnet is in use, [choose a different VETH subnet](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/VETH-network#install). Wait for `Panel from LAN`.
 
 **First connection.** Open the LAN address printed by the installer. In [Quick setup](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Quick-setup), import your subscription or server, test it and enable it. Select the server as the **Main route**, choose a **Scenario** and apply. With `DIRECT` selected, traffic still goes through your ISP.
 
@@ -72,12 +76,12 @@ Sample data. Use **EN** or **RU** in the top right to [change the panel language
 
 | Architecture | Standard image | UPX image |
 |---|---|---|
-| ARMv7 (`arm`) | [ARMv7 TAR](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7.tar) | [ARMv7 UPX TAR](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7-upx.tar) |
-| ARM64 (`arm64`) | [ARM64 TAR](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64.tar) | [ARM64 UPX TAR](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64-upx.tar) |
+| ARMv7 (`arm`) | [ARMv7 TAR](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.83b/universal-vpn-core-armv7.tar) | [ARMv7 UPX TAR](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.83b/universal-vpn-core-armv7-upx.tar) |
+| ARM64 (`arm64`) | [ARM64 TAR](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.83b/universal-vpn-core-arm64.tar) | [ARM64 UPX TAR](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.83b/universal-vpn-core-arm64-upx.tar) |
 
-Check [compatibility and installation instructions](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/README.md) before importing. The ARM64 build targets 4 KiB kernel pages.
+Follow [the RAM disk installation guide](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Manual-installation) before importing. The ARM64 build targets 4 KiB kernel pages.
 
-[SHA-256](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/SHA256SUMS) · [Build info](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/BUILD-INFO.json) · [Patched Mihomo source](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.83b/mihomo-v1.19.35-uvpnc-source.tar.gz) · [Build instructions](experiments/ax3-lab/BUILD-0.83b.md)
+[SHA-256](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.83b/SHA256SUMS) · [Build info](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.83b/BUILD-INFO.json) · [Patched Mihomo source](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.83b/mihomo-v1.19.35-uvpnc-source.tar.gz) · [Build instructions](experiments/ax3-lab/BUILD-0.83b.md)
 
 [Changes in 0.83b and upgrade instructions](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/tag/v0.83b)
 
@@ -101,30 +105,34 @@ Check [compatibility and installation instructions](https://github.com/golddrago
 
 ## Установка UvpnC на MikroTik
 
-**[Пошаговая установка →](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Установка)**　·　[Установщик и файлы](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest)　·　[Обновление работающей системы](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Обновление)
+**[Пошаговая установка →](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Установка)**　·　[Установщик и файлы](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Установка#command)　·　[Обновление работающей системы](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Обновление)
 
 1. **Проверьте роутер.** Из локальной сети выполните [короткую проверку в WinBox](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Установка#preflight). Нужны ARMv7 или ARM64, пакет `container` и разрешения `container` и `fetch` в RouterOS.
 2. **Выберите образ.** Обычная сборка экономит ОЗУ, а UPX занимает меньше места на диске. [Сравните требования для своей сети](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Установка#choose).
-3. **Сохраните резервную копию RouterOS.** Оставьте отдельный доступ через WinBox. Установщик настраивает маршруты и DNS клиентов. Выполните **одну** команду чистой установки из [последнего релиза](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest) или из блока ниже.
+3. **Сохраните резервную копию RouterOS.** Оставьте отдельный доступ через WinBox. При установке изменятся маршруты и DNS клиентов.
 
-<details>
-<summary><strong>Команды чистой установки в WinBox</strong> · Обычный образ и UPX</summary>
+### Чистая установка 0.83b с выбором образа и диска
 
-Только для новой установки. Если подсеть `172.31.41.0/24` занята, сначала [смените подсеть VETH](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Сеть-VETH#install). В **WinBox → New Terminal** выполните команду для выбранной сборки. Скрипт сам определит архитектуру.
+Если UvpnC уже установлен, откройте [инструкцию по обновлению](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Обновление). Для новой установки проверьте свободное место и ОЗУ.
 
-**Обычный образ** · Для установки нужны 256 МиБ свободного места на ARMv7 или 320 МиБ на ARM64. В первую очередь установщик ищет подходящий внешний диск ext4.
+| Архитектура | Образ | Свободно на диске | Свободно ОЗУ | Пик ОЗУ в замере 0.81b |
+|---|---|---:|---:|---:|
+| ARMv7 | Полный | **100 МиБ** | 96 МиБ | 38,7 МиБ |
+| ARMv7 | UPX | **50 МиБ** | 96 МиБ | 81,8 МиБ |
+| ARM64 | Полный | **100 МиБ** | 96 МиБ | 48,9 МиБ |
+| ARM64 | UPX | **50 МиБ** | 192 МиБ | 97,1 МиБ |
+
+Минимумы проверяются **перед загрузкой**. В место на диске уже входят 15 МиБ под подписки и журналы. Пик показывает прирост занятой ОЗУ при чистой установке и первом запуске **0.81b**. В том тесте полный TAR загружался на накопитель, UPX — в ОЗУ. Для полной сборки с RAM-диском порог 96 МиБ рассчитан с учётом 32 МиБ на архив и 64 МиБ на распаковку. [Замеры и расчёт для вашей сети](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Установка#ram).
+
+Убедитесь, что имя `uvpn-menu-083.rsc` в **Files** свободно. Вставьте всю строку в **WinBox → New Terminal**. [Установщик](https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/d9e5aa27c591a3fc23e9b1c65e39cb86925a761f/scripts/install-latest.rsc) сам определит архитектуру.
 
 ```routeros
-{ :global uvpn083Package "plain"; /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/v0.83b/scripts/install-latest.rsc" dst-path="uvpn-install-083.rsc" check-certificate=yes; /import file-name="uvpn-install-083.rsc" }
+{ /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/d9e5aa27c591a3fc23e9b1c65e39cb86925a761f/scripts/install-latest.rsc" dst-path="uvpn-menu-083.rsc" check-certificate=yes; /import file-name="uvpn-menu-083.rsc" }
 ```
 
-**Образ UPX** · На ARMv7 нужны 48 МиБ свободного места и 96 МиБ свободной ОЗУ, на ARM64 — 81 МиБ и 192 МиБ соответственно. Отдельно [оцените ОЗУ под нагрузкой](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Установка#ram-load).
+В меню **Image** введите `1` для полного образа или `2` для UPX. В **Disk number** выберите номер накопителя. Если места хватает, первым будет `Internal`. Далее идут доступные для записи диски ext4 с именами RouterOS, например `usb1-part1`. Для отмены в любом меню нажмите Enter или введите `0`.
 
-```routeros
-{ :global uvpn083Package "upx"; /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/v0.83b/scripts/install-latest.rsc" dst-path="uvpn-install-083.rsc" check-certificate=yes; /import file-name="uvpn-install-083.rsc" }
-```
-
-</details>
+Установщик скачивает только выбранный TAR на временный RAM-диск `uvpn083ram`. После распаковки и проверки образа установщик удаляет этот диск вместе с архивом. Контейнер, настройки и скрипты остаются на выбранном накопителе. Если служебная сеть занята, [выберите другую подсеть VETH](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Сеть-VETH#install). Дождитесь сообщения `Panel from LAN`.
 
 **Первое подключение.** Откройте адрес панели из отчёта установщика. В [быстрой настройке](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Быстрая-настройка) добавьте подписку или сервер, проверьте соединение и включите его. Выберите сервер в поле **Основной маршрут**, задайте **Сценарий** и примените изменения. Если оставить `DIRECT`, трафик пойдёт через провайдера.
 
@@ -159,12 +167,12 @@ Check [compatibility and installation instructions](https://github.com/golddrago
 
 | Архитектура | Обычный образ | Образ UPX |
 |---|---|---|
-| ARMv7 (`arm`) | [ARMv7 TAR](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7.tar) | [ARMv7 UPX TAR](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7-upx.tar) |
-| ARM64 (`arm64`) | [ARM64 TAR](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64.tar) | [ARM64 UPX TAR](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64-upx.tar) |
+| ARMv7 (`arm`) | [ARMv7 TAR](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.83b/universal-vpn-core-armv7.tar) | [ARMv7 UPX TAR](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.83b/universal-vpn-core-armv7-upx.tar) |
+| ARM64 (`arm64`) | [ARM64 TAR](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.83b/universal-vpn-core-arm64.tar) | [ARM64 UPX TAR](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.83b/universal-vpn-core-arm64-upx.tar) |
 
-Перед импортом проверьте [совместимость и порядок установки](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/README.md). Сборка ARM64 рассчитана на страницы памяти ядра 4 КиБ.
+Перед импортом откройте [инструкцию для RAM-диска](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Ручная-установка). Сборка ARM64 рассчитана на страницы памяти ядра 4 КиБ.
 
-[SHA-256](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/SHA256SUMS) · [Сведения о сборке](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/BUILD-INFO.json) · [Исходники Mihomo с патчами](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.83b/mihomo-v1.19.35-uvpnc-source.tar.gz) · [Сборка из исходников](experiments/ax3-lab/BUILD-0.83b.md)
+[SHA-256](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.83b/SHA256SUMS) · [Сведения о сборке](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.83b/BUILD-INFO.json) · [Исходники Mihomo с патчами](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.83b/mihomo-v1.19.35-uvpnc-source.tar.gz) · [Сборка из исходников](experiments/ax3-lab/BUILD-0.83b.md)
 
 [Изменения и обновление до 0.83b](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/tag/v0.83b) · [Импорт WARP](experiments/ax3-lab/WARP-IMPORT.md)
 

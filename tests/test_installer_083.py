@@ -153,28 +153,35 @@ class Installer083(unittest.TestCase):
 
     def test_github_entry_points(self):
         wrapper = read(ROOT / "scripts/install-from-github.rsc")
-        self.assertEqual(re.findall(r'/tool fetch url="([^"]+)"', wrapper), [BOOTSTRAP])
-        self.assertIn('dst-path="uvpn-install-083.rsc"', wrapper)
-        self.assertIn('check-certificate=yes', wrapper)
-        self.assertLess(wrapper.index("/tool fetch"), wrapper.index('/import file-name="uvpn-install-083.rsc"'))
-        for doc in (ROOT / "README.md", KIT / "README.md"):
+        command, = [line for line in wrapper.splitlines() if "/tool fetch" in line]
+        self.assertRegex(command, r'url="https://raw\.githubusercontent\.com/' + REPO + r'/[a-f0-9]{40}/scripts/install-latest\.rsc"')
+        self.assertNotIn("uvpn083Package", command)
+        for doc, count in [(ROOT / "README.md", 2), (VETH / "README.md", 1)]:
             text = read(doc)
-            with self.subTest(document=doc):
-                self.assertIn(f"{RELEASES}/tag/{TAG}", text)
-                for variant in ("plain", "upx"):
-                    selection = f'uvpn083Package "{variant}"'
-                    commands = [line for line in text.splitlines() if selection in line and "/tool fetch" in line]
-                    self.assertTrue(commands, selection)
-                    for line in commands:
-                        self.assertIn(f'url="{BOOTSTRAP}"', line)
-                        self.assertIn('dst-path="uvpn-install-083.rsc"', line)
-                        self.assertIn("check-certificate=yes", line)
-                        self.assertIn('/import file-name="uvpn-install-083.rsc"', line)
-                self.assertNotRegex(text, r"uvpn07[67]Package|uvpn-install-07[67]\.rsc|uvpnVethPackage")
-        guide = read(KIT / "README.md")
+            self.assertEqual(text.count(command), count)
+            self.assertNotIn(BOOTSTRAP, text)
+            self.assertNotRegex(text, r"uvpn07[67]Package|uvpn-install-07[67]\.rsc|uvpnVethPackage")
+        self.assertIn(f"{RELEASES}/tag/{TAG}", read(ROOT / "README.md"))
+        self.assertIn('dst-path="uvpn-menu-083.rsc"', wrapper)
+        self.assertIn('check-certificate=yes', wrapper)
+        self.assertLess(wrapper.index("/tool fetch"), wrapper.index('/import file-name="uvpn-menu-083.rsc"'))
+
+    def test_published_entry_points(self):
+        text = read(KIT / "README.md")
+        self.assertIn(f"{RELEASES}/tag/{TAG}", text)
+        for variant in ("plain", "upx"):
+            selection = f'uvpn083Package "{variant}"'
+            commands = [line for line in text.splitlines() if selection in line and "/tool fetch" in line]
+            self.assertTrue(commands, selection)
+            for line in commands:
+                self.assertIn(f'url="{BOOTSTRAP}"', line)
+                self.assertIn('dst-path="uvpn-install-083.rsc"', line)
+                self.assertIn("check-certificate=yes", line)
+                self.assertIn('/import file-name="uvpn-install-083.rsc"', line)
+        self.assertNotRegex(text, r"uvpn07[67]Package|uvpn-install-07[67]\.rsc|uvpnVethPackage")
         for asset in (*TARS, "SHA256SUMS", "BUILD-INFO.json"):
-            self.assertIn(f"{RELEASES}/download/{TAG}/{asset}", guide)
-        self.assertIn(':global uvpnRemove083 "DELETE-0.83b"', guide)
+            self.assertIn(f"{RELEASES}/download/{TAG}/{asset}", text)
+        self.assertIn(':global uvpnRemove083 "DELETE-0.83b"', text)
 
     def test_github_integrity_and_clean_installation(self):
         loader = self.loader
