@@ -5,8 +5,9 @@
 :local tag "uvpn-main: base"
 :local arch [/system resource get architecture-name]
 :local model "armv7"
-:local minimum 167772160
-:if ($arch = "arm64") do={ :set model "arm64"; :set minimum 201326592 } else={
+# Leave one MiB of the 100/50 MiB pre-download budget for the scripts.
+:local minimum 103809024
+:if ($arch = "arm64") do={ :set model "arm64" } else={
     :if ($arch != "arm") do={ :error "ARM or ARM64 RouterOS required" }
 }
 :if ([/system device-mode get container] != true || [/system device-mode get fetch] != true) do={ :error "Enable container and fetch in device mode first" }
@@ -14,25 +15,32 @@
 :local packed ("universal-vpn-core-" . $model . "-upx.tar")
 :local digests #@IMAGE_IDS@
 :local tarBytes #@TAR_BYTES@
-# UPX archives must be staged on the dedicated RAM disk. Keep the
-# installation marker, config, scripts and rootfs on persistent storage.
+# The installer only accepts the matching TAR on the dedicated tmpfs.
 :local ramSlot "uvpn083ram"
-:local staged ($ramSlot . "/" . $packed)
-:local upx ([:len [/file find where name=$staged]] = 1)
-:if ($upx) do={
-    :if ([:len [/disk find where slot=$ramSlot and type="tmpfs" and mount-point=$ramSlot]] != 1) do={ :error "Expected a mounted uvpn083ram tmpfs" }
-    # The bootstrap leaves 1 MiB for the scripts on persistent storage.
-    :set minimum 49283072
-    :local stageRam 67108864
-    :if ($arch = "arm64") do={
-        :set minimum 83886080
-        :set stageRam 134217728
-    }
-    :if ([/file get [find where name=$staged] size] != ($tarBytes->$packed)) do={ :error "Invalid 0.83b UPX TAR size" }
-    :if ([/system resource get free-memory] < $stageRam) do={
-        :error ("Need " . ($stageRam / 1048576) . " MiB of free RAM after staging UPX")
+:local ramList [/disk find where slot=$ramSlot and type="tmpfs" and mount-point=$ramSlot and mounted=yes]
+:if ([:len $ramList] != 1) do={ :error "Expected a mounted uvpn083ram tmpfs" }
+:local ramId [:pick $ramList 0]
+:local tarName ""
+:foreach item in=[/file find where name~"^uvpn083ram/"] do={
+    :local path [/file get $item name]
+    :if ($path = ($ramSlot . "/" . $plain)) do={ :set tarName $plain } else={
+        :if ($path = ($ramSlot . "/" . $packed)) do={ :set tarName $packed } else={ :error "Unexpected files. Retained uvpn083ram." }
     }
 }
+:if ([:len $tarName] = 0 || [:len [/file find where name~"^uvpn083ram/"]] != 1) do={ :error "Place exactly one matching TAR on uvpn083ram" }
+:local image ($ramSlot . "/" . $tarName)
+:local digest ($digests->$tarName)
+:local upx ($tarName = $packed)
+:local stageRam 67108864
+:if ($upx) do={
+    :set minimum 51380224
+    :if ($arch = "arm64") do={ :set stageRam 134217728 }
+}
+:if ([/file get [find where name=$image] size] != ($tarBytes->$tarName)) do={ :error "Invalid 0.83b TAR size" }
+:if ([/system resource get free-memory] < $stageRam) do={
+    :error ("Need " . ($stageRam / 1048576) . " MiB of free RAM after staging the TAR")
+}
+#@RELEASE_RAM@
 :local internal "universal-vpn"
 :if ([:len [/file find where name="flash"]] > 0) do={ :set internal "flash/universal-vpn" }
 :local candidates [:toarray ""]
@@ -42,12 +50,10 @@
     :local mount [/disk get $disk mount-point]
     :if ([:len $mount] > 0 && $mount != "flash") do={
         :local folder ($mount . "/universal-vpn")
-        :set ($candidates->$folder) ([/disk get $disk fs] = "ext4" && [/disk get $disk mount-read-only] = false && [/disk get $disk free] >= $minimum)
+        :set ($candidates->$folder) ([/disk get $disk mounted] = true && [/disk get $disk type] != "tmpfs" && [/disk get $disk fs] = "ext4" && [/disk get $disk mount-read-only] = false && [/disk get $disk free] >= $minimum)
     }
 }
-:local image ""
 :local base ""
-:local digest ""
 :local writable false
 :foreach folder,usable in=$candidates do={
     :foreach suffix in={"rootfs";"data";"universal-vpn.install-marker"} do={
@@ -55,25 +61,16 @@
             :error ("Clean install only. Existing data or marker in " . $folder . ". Back up and remove the previous version using its own uninstaller.")
         }
     }
-    :if ([:len [/file find where name=($folder . "/" . $packed)]] > 0) do={ :error "Upload the UPX TAR to uvpn083ram, not to the installation folder" }
-    :local item ($folder . "/" . $plain)
-    :local hasPlain ([:len [/file find where name=$item]] = 1)
-    :if ($upx && $hasPlain) do={ :error "Found both a plain and a staged UPX TAR" }
-    :if ($hasPlain || ($upx && [:len [/file find where name=($folder . "/01-install.rsc")]] = 1)) do={
+    :foreach archive in={$plain;$packed} do={
+        :if ([:len [/file find where name=($folder . "/" . $archive)]] > 0) do={ :error "Place the TAR on uvpn083ram only" }
+    }
+    :if ([:len [/file find where name=($folder . "/01-install.rsc")]] = 1) do={
         :if ([:len $base] > 0) do={ :error "Multiple installation folders. Keep one target only." }
         :set base $folder
         :set writable $usable
-        :if ($upx) do={
-            :set image $staged
-            :set digest ($digests->$packed)
-        } else={
-            :set image $item
-            :set digest ($digests->$plain)
-            :if ([/file get [find where name=$item] size] != ($tarBytes->$plain)) do={ :error "Invalid 0.83b plain TAR size" }
-        }
     }
 }
-:if ([:len $image] = 0) do={ :error ("Place " . $plain . " with the scripts, or " . $packed . " on uvpn083ram and 01-install.rsc in the target folder") }
+:if ([:len $base] = 0) do={ :error "Place 01-install.rsc in the installation folder" }
 :if ([:len $digest] != 64) do={ :error "Use the 0.83b installation script" }
 :if (!$writable) do={ :error ("Need " . $minimum . " free bytes after upload on internal storage or a writable ext4 disk") }
 :local root ($base . "/rootfs")
@@ -157,6 +154,9 @@ $checkVethSlot
     :error "Existing REST or WAN bypass resources; remove the previous version using its own uninstaller"
 }
 :if ([:len [/ip service find where disabled=no and port=8443]] > 0) do={ :error "REST port 8443 is already in use" }
+# The VETH prompt may have taken time. Revalidate the archive before changing RouterOS.
+:if ([:len [/disk find where slot=$ramSlot and type="tmpfs" and mount-point=$ramSlot and mounted=yes]] != 1 || [/disk get $ramId mount-point] != $ramSlot || [/file get [find where name=$image] size] != ($tarBytes->$tarName)) do={ :error "RAM disk or TAR changed" }
+:if ([/system resource get free-memory] < $stageRam) do={ :error "Insufficient free RAM for extraction" }
 # Identify only this release's data. Do not write to an older volume.
 /file add name=$marker type=file
 /file set [find where name=$marker] contents="uvpnc-0.83b"
@@ -288,6 +288,8 @@ $checkVethSlot
 :if ([/container get $instance image-id] != $digest) do={
     :error "Wrong image. Do not start. Remove this installation and use the exact 0.83b ARMv7 or ARM64 TAR from this release."
 }
+# Only release this installation's temporary storage after extraction and verification.
+:if ([$releaseRam owned=$ramId slotName=$ramSlot tarName=$tarName] != true) do={ :error "RAM disk still in use. Inspect uvpn083ram." }
 :if ($upx && $base = $internal && [/system resource get free-hdd-space] < 16777216) do={
     :error "Less than 16 MiB free on internal storage. Container remains stopped. Use external storage."
 }

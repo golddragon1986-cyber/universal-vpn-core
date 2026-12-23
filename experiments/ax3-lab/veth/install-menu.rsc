@@ -16,10 +16,8 @@
 :local diskOrder {"internal"}
 :foreach key,diskId in=$diskIds do={ :set diskOrder ($diskOrder,$key) }
 :local promptImage ([:len $variant] = 0)
-# The disk plan includes 15 MiB for subscription data and logs. Peak RAM is
-# the measured increase on clean 0.81b boots. Neither value gates installation.
-:local fullPlan 100
-:local upxPlan 50
+# Measurements are reference data only. The old full TAR was downloaded to disk.
+:local downloadRam $fullRam
 :local fullPeak "38.7"
 :local upxPeak "81.8"
 :if ($arch = "arm64") do={
@@ -30,26 +28,27 @@
 :while ([:len $target] = 0) do={
     :if ($promptImage) do={
         :put ("Universal VPN Core " . $tag . " | " . $model)
-        :put "Disk plan includes 15 MiB for subscriptions and logs."
-        :put "RAM peaks measured during a clean 0.81b install and first start."
-        :put ("1. Full (uncompressed) - plan " . $fullPlan . " MiB disk | RAM peak " . $fullPeak . " MiB")
-        :put ("   Installer minimum: " . ($fullBytes / 1048576) . " MiB free disk")
-        :put ("2. UPX (compressed) - plan " . $upxPlan . " MiB disk | RAM peak " . $upxPeak . " MiB")
-        :put ("   Installer minimum: " . ($upxBytes / 1048576) . " MiB free disk, " . ($downloadRam / 1048576) . " MiB free RAM")
+        :put "Disk minimum includes 15 MiB for subscriptions and logs."
+        :put "0.81b RAM peaks are reference only (Full used disk, UPX used RAM)."
+        :put ("1. Full (uncompressed) - " . ($fullBytes / 1048576) . " MiB disk, " . ($fullRam / 1048576) . " MiB free RAM")
+        :put ("   Previous RAM peak: " . $fullPeak . " MiB")
+        :put ("2. UPX (compressed) - " . ($upxBytes / 1048576) . " MiB disk, " . ($upxRam / 1048576) . " MiB free RAM")
+        :put ("   Previous RAM peak: " . $upxPeak . " MiB")
         :local pickImage [$askNumber "Image [1-2, 0 or Enter cancels]: " 2]
         :set variant "plain"
         :if ($pickImage = 2) do={ :set variant "upx" }
     }
     :set required $fullBytes
-    :if ($variant = "upx") do={ :set required $upxBytes }
+    :set downloadRam $fullRam
+    :if ($variant = "upx") do={ :set required $upxBytes; :set downloadRam $upxRam }
     :local choices [:toarray ""]
     :local canTryOther false
-    :local ramOK ([/system resource get free-memory] >= $downloadRam)
+    :local freeRam [/system resource get free-memory]
     :foreach key in=$diskOrder do={
         :local freeBytes ($freeByName->$key)
         :if ([:typeof $freeBytes] = "num" && ([:len $diskChoice] = 0 || $key = $diskChoice)) do={
-            :if ($freeBytes >= $fullBytes || ($ramOK && $freeBytes >= $upxBytes)) do={ :set canTryOther true }
-            :if ($freeBytes >= $required && ($variant = "plain" || $ramOK)) do={ :set choices ($choices,$key) }
+            :if (($freeRam >= $fullRam && $freeBytes >= $fullBytes) || ($freeRam >= $upxRam && $freeBytes >= $upxBytes)) do={ :set canTryOther true }
+            :if ($freeBytes >= $required && $freeRam >= $downloadRam) do={ :set choices ($choices,$key) }
         }
     }
     :if ([:len $diskChoice] = 0 && [:len $choices] > 0) do={
@@ -60,9 +59,7 @@
             :local title $key
             :if ($key = "internal") do={ :set title "Internal" }
             :local freeMiB (($freeByName->$key) / 1048576)
-            :local warning ""
-            :if ($variant = "upx" && $freeMiB < $upxPlan) do={ :set warning (" (below " . $upxPlan . " MiB plan)") }
-            :put ($index . ". " . $title . " - " . $freeMiB . " MiB free" . $warning)
+            :put ($index . ". " . $title . " - " . $freeMiB . " MiB free")
         }
         :local pickDisk [$askNumber "Disk number [0 or Enter cancels]: " $index]
         :set diskChoice [:pick $choices ($pickDisk - 1)]
@@ -71,8 +68,8 @@
         :set target ($diskChoice . "/universal-vpn")
         :if ($diskChoice = "internal") do={ :set target $internal }
     } else={
-        :if ($variant = "upx" && !$ramOK) do={
-            :put ("UPX needs " . ($downloadRam / 1048576) . " MiB of free RAM before download")
+        :if ($freeRam < $downloadRam) do={
+            :put ($variant . " needs " . ($downloadRam / 1048576) . " MiB of free RAM before download")
         } else={
             :put ("No suitable target for " . $variant . ". Need " . ($required / 1048576) . " MiB on internal storage or a writable ext4 disk.")
         }
@@ -80,15 +77,10 @@
         :put "Choose a different image."
     }
 }
-:local upx ($variant = "upx")
 :local image $plain
-:if ($upx) do={
-    :set image $packed
-    :if ([:len [/disk find where slot=$ramSlot or mount-point=$ramSlot]] > 0 || [:len [/file find where name=$ramSlot]] > 0) do={ :error "uvpn083ram already exists. Check its owner before retrying." }
-    :if ([:len [/container find where extracting=yes]] > 0) do={ :error "Another container is extracting" }
-} else={
-    :if ([:len [/file find where name=($ramSlot . "/" . $packed)]] > 0) do={ :error "A staged UPX TAR already exists. Check uvpn083ram first." }
-}
+:if ($variant = "upx") do={ :set image $packed }
+:if ([:len [/disk find where slot=$ramSlot or mount-point=$ramSlot]] > 0 || [:len [/file find where name=$ramSlot]] > 0) do={ :error "uvpn083ram already exists. Check its owner before retrying." }
+:if ([:len [/container find where extracting=yes]] > 0) do={ :error "Another container is extracting" }
 # A drive may have been unplugged during a prompt or a download.
 :local checkTarget do={
     :if ([:len [/file find where name=$4]] > 0) do={ :error ("Target already exists: " . $4) }

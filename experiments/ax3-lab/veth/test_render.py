@@ -61,22 +61,20 @@ class Installer(unittest.TestCase):
 
     def test_size_plan_and_measured_peaks_are_separate_from_limits(self):
         loader=self.loader
-        self.assertIn(':local fullPlan 100',loader)
-        self.assertIn(':local upxPlan 50',loader)
         self.assertIn('15 MiB for subscriptions and logs', loader)
-        self.assertIn('0.81b install and first start', loader)
+        self.assertIn('0.81b RAM peaks are reference only', loader)
+        self.assertIn('Full used disk, UPX used RAM', loader)
         for field,v7,v64 in [('fullPeak','38.7','48.9'),('upxPeak','81.8','97.1')]:
             self.assertIn(f':local {field} "{v7}"',loader)
             self.assertIn(f':set {field} "{v64}"',loader)
-        self.assertEqual(loader.count('Installer minimum:'),2)
+        self.assertEqual(loader.count('Previous RAM peak:'), 2)
         self.assertIn(':set required $fullBytes',loader)
         self.assertIn(':set required $upxBytes',loader)
-        self.assertIn('$freeMiB < $upxPlan',loader)
-        self.assertIn('MiB plan)',loader)
+        self.assertIn('$freeRam >= $downloadRam',loader)
 
     def test_disk_eligibility_and_recheck(self):
         loader=self.loader
-        for field,values in [('fullBytes',[256,320]),('upxBytes',[48,81]),('downloadRam',[96,192])]:
+        for field,values in [('fullBytes',[100]),('upxBytes',[50]),('fullRam',[96]),('upxRam',[96,192])]:
             for mib in values:
                 self.assertIn(f'{field} {mib*1048576}',loader)
         for check in ('[/disk get $disk mounted] = true','[/disk get $disk fs] = "ext4"',
@@ -91,7 +89,8 @@ class Installer(unittest.TestCase):
         self.assertLess(loader.index(verify),loader.index('/tool fetch'))
         self.assertLess(loader.index('dst-path=$archive'),loader.rindex(verify))
         self.assertLess(loader.rindex(verify),loader.index('/file add name=$target'))
-        self.assertIn('/import file-name=($target . "/01-install.rsc")',loader)
+        self.assertIn(':local setupFile ($target . "/01-install.rsc")',loader)
+        self.assertIn('/import file-name=$setupFile',loader)
         self.assertIn('/import file-name=($target . "/02-enable-routing.rsc")',loader)
 
     def test_bundle_and_dynamic_addresses(self):
@@ -129,18 +128,22 @@ class Installer(unittest.TestCase):
         self.assertIn(':global uvpn083Package',loader)
         self.assertIn('https://api.github.com/repos/golddragon1986-cyber/universal-vpn-core/releases',loader)
         self.assertIn('"/tags/" . $tag',loader)
-        self.assertNotIn('raw.githubusercontent.com',loader)
+        self.assertRegex(loader,r':local setupUrl "https://raw\.githubusercontent\.com/golddragon1986-cyber/universal-vpn-core/[0-9a-f]{40}/scripts/01-install\.rsc"')
+        setup=self.setup.encode("ascii")
+        self.assertIn(f':local setupHash "{hashlib.sha512(setup).hexdigest()}"',loader)
+        self.assertIn(f':local setupBytes {len(setup)}',loader)
+        self.assertLess(loader.index("transform=sha512"),loader.index("/import file-name=$setupFile"))
         self.assertIn('($metadata->"tag_name") != $tag',loader)
         self.assertIn('($metadata->"draft") = true',loader)
         for line in loader.splitlines():
             if '/tool fetch' in line:
                 self.assertIn('check-certificate=yes',line)
-        self.assertEqual(loader.count('"sha256:'),8)
+        self.assertEqual(loader.count('"sha256:'),7)
         for name,row in self.info['images'].items():
             self.assertIn(f'"{name}"="sha256:{row["sha256"]}"',loader)
             self.assertIn(f'"{name}"={row["bytes"]}',loader)
         for name,payload in render(self.info).items():
-            if name=='install-latest.rsc':continue
+            if name in ('install-latest.rsc','01-install.rsc'):continue
             self.assertIn(f'"{name}"="sha256:{hashlib.sha256(payload).hexdigest()}"',loader)
             self.assertIn(f'"{name}"={len(payload)}',loader)
         for check in ('($item->"digest") != ($expectedHashes->$key)', '($item->"size") != ($sizes->$key)',
@@ -152,7 +155,7 @@ class Installer(unittest.TestCase):
         self.assertLess(loader.index('Image verification did not complete'),loader.index('/container start $instance'))
         self.assertLess(loader.index('/container start $instance'),loader.index('"/02-enable-routing.rsc"'))
 
-    def test_tmpfs_for_both_upx_images(self):
+    def test_tmpfs_for_all_images(self):
         for script in (self.loader,self.setup):
             self.assertIn(':local ramSlot "uvpn083ram"',script)
             self.assertIn(':set model "arm64"',script)
@@ -162,15 +165,26 @@ class Installer(unittest.TestCase):
         self.assertIn('tmpfs-max-size=48M smb-sharing=no media-sharing=no',self.loader)
         self.assertIn('($ramSlot . "/" . $image)',self.loader)
         self.assertIn('($ramSlot . "/" . $packed)',self.setup)
-        self.assertIn('size] != ($tarBytes->$packed)',self.setup)
-        self.assertIn('size] != ($tarBytes->$plain)',self.setup)
-        self.assertIn(':set image $staged',self.setup)
+        self.assertIn('($ramSlot . "/" . $plain)',self.setup)
+        self.assertIn(':local image ($ramSlot . "/" . $tarName)',self.setup)
+        self.assertIn('size] != ($tarBytes->$tarName)',self.setup)
+        self.assertIn('file=$image interface=uvpn-main-veth root-dir=$root',self.setup)
+        self.assertIn('Place exactly one matching TAR',self.setup)
         self.assertLess(self.loader.index('dst-path=$archive'), self.loader.index(':set files {'))
-        self.assertNotIn('$image',next(l for l in self.loader.splitlines() if ':set files {' in l))
-        for marker in ('RAM disk identity changed','Extraction still in progress','Unexpected files'):
-            self.assertLess(self.loader.index(marker),self.loader.index('/disk remove $owned'))
-        for mib in (48,81,96,192):self.assertIn(str(mib*1024*1024),self.loader)
-        for mib in (47,80,64,128,16):self.assertIn(str(mib*1024*1024),self.setup)
+        self.assertNotIn(':if ($upx)', self.loader)
+        self.assertEqual(self.loader.count('dst-path=$archive'),1)
+        self.assertEqual(self.loader.count('/disk add type=tmpfs'),1)
+        self.assertIn(':set files {"02-enable-routing.rsc";"03-disable-routing.rsc";"04-uninstall.rsc"}',self.loader)
+        self.assertLess(self.setup.index('image-id] != $digest'),self.setup.index('[$releaseRam owned='))
+        self.assertLess(self.setup.index('[$releaseRam owned='),self.setup.index('/container set $instance start-on-boot=yes'))
+        self.assertLess(self.loader.index('RAM disk not released'),self.loader.index('/container start $instance'))
+        for script in (self.loader,self.setup):
+            for marker in ('RAM disk identity changed','RAM disk mount changed','Extraction still in progress','Unexpected files'):
+                self.assertLess(script.index(marker),script.index('/disk remove $owned'))
+        for mib in (100,50,96,192):self.assertIn(str(mib*1024*1024),self.loader)
+        for mib in (99,49,64,128,16):self.assertIn(str(mib*1024*1024),self.setup)
+        self.assertNotIn('167772160',self.setup)
+        self.assertNotIn('84934656',self.loader)
 
     def test_release_instructions(self):
         guide=(HERE/'README.md').read_text(encoding='utf-8')
@@ -216,6 +230,10 @@ class Installer(unittest.TestCase):
             info=data()
             info['images']['universal-vpn-core-armv7-upx.tar'][key]=bad
             with self.assertRaises(ValueError):render(info)
+        for tar in self.info['images']:
+            bad=data()
+            bad['images'][tar]['bytes']=32*1024*1024+1
+            with self.assertRaises(ValueError):render(bad)
         for arg in ({'version':'0.76b'}, {'version':VERSION,'images':{}}):
             with self.assertRaises(ValueError):render(arg)
 

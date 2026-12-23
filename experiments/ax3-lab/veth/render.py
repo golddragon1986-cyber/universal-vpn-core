@@ -44,8 +44,8 @@ def validate_images(info):
         size = item.get("bytes")
         if type(size) is not int or size < 1:
             raise ValueError("Invalid TAR size: " + name)
-        if name.endswith("-upx.tar") and size > 32 * 1024 * 1024:
-            raise ValueError("UPX budget exceeded: " + name)
+        if size > 32 * 1024 * 1024:
+            raise ValueError("RAM staging budget exceeded: " + name)
     return images
 
 
@@ -77,17 +77,30 @@ def render(info):
     setup = swap(setup, "#@VETH_WORKER@", worker)
     setup = swap(setup, "#@IMAGE_IDS@", mapping(image_ids))
     setup = swap(setup, "#@TAR_BYTES@", mapping(sizes))
+    setup = swap(setup, "#@RELEASE_RAM@", read("release-ram.rsc"))
     result = {"01-install.rsc": encode("01-install.rsc", setup)}
     check = read("check-owned.rsc")
     for name in ("02-enable-routing.rsc", "03-disable-routing.rsc", "04-uninstall.rsc"):
         result[name] = encode(name, swap(read(name + ".in"), "#@VETH_CHECK@", check))
 
+    # 01 uses both TARs from RAM. Do not mix it with the older release step.
+    setup_url = ("https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/"
+                 "0ea5a7a8db9137c10063ccb03d50b1a79d93d3f1/scripts/01-install.rsc")
+    step = result["01-install.rsc"]
+    if len(step) >= 60 * 1024:
+        raise ValueError("01-install.rsc exceeds RouterOS file contents limit")
     # Hash the exact LF-terminated asset bytes. The bootstrap does not fetch itself.
     for name, payload in result.items():
+        if name == "01-install.rsc":
+            continue
         sizes[name] = len(payload)
         hashes[name] = "sha256:" + hashlib.sha256(payload).hexdigest()
     loader = swap(read("install-latest.rsc.in"), "#@INSTALL_MENU@", read("install-menu.rsc"))
     loader = swap(loader, "#@VETH_PROMPT@", prompt)
+    loader = swap(loader, "#@RELEASE_RAM@", read("release-ram.rsc"))
+    loader = swap(loader, "#@SETUP_URL@", setup_url)
+    loader = swap(loader, "#@SETUP_BYTES@", str(len(step)))
+    loader = swap(loader, "#@SETUP_SHA512@", hashlib.sha512(step).hexdigest())
     loader = swap(loader, "#@ASSET_HASHES@", mapping(hashes))
     loader = swap(loader, "#@ASSET_BYTES@", mapping(sizes))
     if f':local tag "v{VERSION}"' not in loader:

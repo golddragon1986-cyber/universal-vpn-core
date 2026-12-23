@@ -12,14 +12,14 @@
 :local api "https://api.github.com/repos/golddragon1986-cyber/universal-vpn-core/releases"
 :local arch [/system resource get architecture-name]
 :local model "armv7"
-:local fullBytes 268435456
-:local upxBytes 50331648
-:local downloadRam 100663296
+:local fullBytes 104857600
+:local upxBytes 52428800
+# A full TAR fits in 32 MiB. Keep another 64 MiB free for extraction.
+:local fullRam 100663296
+:local upxRam 100663296
 :if ($arch = "arm64") do={
     :set model "arm64"
-    :set fullBytes 335544320
-    :set upxBytes 84934656
-    :set downloadRam 201326592
+    :set upxRam 201326592
 } else={
     :if ($arch != "arm") do={ :error "Universal VPN Core requires RouterOS ARM or ARM64" }
 }
@@ -82,10 +82,8 @@
 :local diskOrder {"internal"}
 :foreach key,diskId in=$diskIds do={ :set diskOrder ($diskOrder,$key) }
 :local promptImage ([:len $variant] = 0)
-# The disk plan includes 15 MiB for subscription data and logs. Peak RAM is
-# the measured increase on clean 0.81b boots. Neither value gates installation.
-:local fullPlan 100
-:local upxPlan 50
+# Measurements are reference data only. The old full TAR was downloaded to disk.
+:local downloadRam $fullRam
 :local fullPeak "38.7"
 :local upxPeak "81.8"
 :if ($arch = "arm64") do={
@@ -96,26 +94,27 @@
 :while ([:len $target] = 0) do={
     :if ($promptImage) do={
         :put ("Universal VPN Core " . $tag . " | " . $model)
-        :put "Disk plan includes 15 MiB for subscriptions and logs."
-        :put "RAM peaks measured during a clean 0.81b install and first start."
-        :put ("1. Full (uncompressed) - plan " . $fullPlan . " MiB disk | RAM peak " . $fullPeak . " MiB")
-        :put ("   Installer minimum: " . ($fullBytes / 1048576) . " MiB free disk")
-        :put ("2. UPX (compressed) - plan " . $upxPlan . " MiB disk | RAM peak " . $upxPeak . " MiB")
-        :put ("   Installer minimum: " . ($upxBytes / 1048576) . " MiB free disk, " . ($downloadRam / 1048576) . " MiB free RAM")
+        :put "Disk minimum includes 15 MiB for subscriptions and logs."
+        :put "0.81b RAM peaks are reference only (Full used disk, UPX used RAM)."
+        :put ("1. Full (uncompressed) - " . ($fullBytes / 1048576) . " MiB disk, " . ($fullRam / 1048576) . " MiB free RAM")
+        :put ("   Previous RAM peak: " . $fullPeak . " MiB")
+        :put ("2. UPX (compressed) - " . ($upxBytes / 1048576) . " MiB disk, " . ($upxRam / 1048576) . " MiB free RAM")
+        :put ("   Previous RAM peak: " . $upxPeak . " MiB")
         :local pickImage [$askNumber "Image [1-2, 0 or Enter cancels]: " 2]
         :set variant "plain"
         :if ($pickImage = 2) do={ :set variant "upx" }
     }
     :set required $fullBytes
-    :if ($variant = "upx") do={ :set required $upxBytes }
+    :set downloadRam $fullRam
+    :if ($variant = "upx") do={ :set required $upxBytes; :set downloadRam $upxRam }
     :local choices [:toarray ""]
     :local canTryOther false
-    :local ramOK ([/system resource get free-memory] >= $downloadRam)
+    :local freeRam [/system resource get free-memory]
     :foreach key in=$diskOrder do={
         :local freeBytes ($freeByName->$key)
         :if ([:typeof $freeBytes] = "num" && ([:len $diskChoice] = 0 || $key = $diskChoice)) do={
-            :if ($freeBytes >= $fullBytes || ($ramOK && $freeBytes >= $upxBytes)) do={ :set canTryOther true }
-            :if ($freeBytes >= $required && ($variant = "plain" || $ramOK)) do={ :set choices ($choices,$key) }
+            :if (($freeRam >= $fullRam && $freeBytes >= $fullBytes) || ($freeRam >= $upxRam && $freeBytes >= $upxBytes)) do={ :set canTryOther true }
+            :if ($freeBytes >= $required && $freeRam >= $downloadRam) do={ :set choices ($choices,$key) }
         }
     }
     :if ([:len $diskChoice] = 0 && [:len $choices] > 0) do={
@@ -126,9 +125,7 @@
             :local title $key
             :if ($key = "internal") do={ :set title "Internal" }
             :local freeMiB (($freeByName->$key) / 1048576)
-            :local warning ""
-            :if ($variant = "upx" && $freeMiB < $upxPlan) do={ :set warning (" (below " . $upxPlan . " MiB plan)") }
-            :put ($index . ". " . $title . " - " . $freeMiB . " MiB free" . $warning)
+            :put ($index . ". " . $title . " - " . $freeMiB . " MiB free")
         }
         :local pickDisk [$askNumber "Disk number [0 or Enter cancels]: " $index]
         :set diskChoice [:pick $choices ($pickDisk - 1)]
@@ -137,8 +134,8 @@
         :set target ($diskChoice . "/universal-vpn")
         :if ($diskChoice = "internal") do={ :set target $internal }
     } else={
-        :if ($variant = "upx" && !$ramOK) do={
-            :put ("UPX needs " . ($downloadRam / 1048576) . " MiB of free RAM before download")
+        :if ($freeRam < $downloadRam) do={
+            :put ($variant . " needs " . ($downloadRam / 1048576) . " MiB of free RAM before download")
         } else={
             :put ("No suitable target for " . $variant . ". Need " . ($required / 1048576) . " MiB on internal storage or a writable ext4 disk.")
         }
@@ -146,15 +143,10 @@
         :put "Choose a different image."
     }
 }
-:local upx ($variant = "upx")
 :local image $plain
-:if ($upx) do={
-    :set image $packed
-    :if ([:len [/disk find where slot=$ramSlot or mount-point=$ramSlot]] > 0 || [:len [/file find where name=$ramSlot]] > 0) do={ :error "uvpn083ram already exists. Check its owner before retrying." }
-    :if ([:len [/container find where extracting=yes]] > 0) do={ :error "Another container is extracting" }
-} else={
-    :if ([:len [/file find where name=($ramSlot . "/" . $packed)]] > 0) do={ :error "A staged UPX TAR already exists. Check uvpn083ram first." }
-}
+:if ($variant = "upx") do={ :set image $packed }
+:if ([:len [/disk find where slot=$ramSlot or mount-point=$ramSlot]] > 0 || [:len [/file find where name=$ramSlot]] > 0) do={ :error "uvpn083ram already exists. Check its owner before retrying." }
+:if ([:len [/container find where extracting=yes]] > 0) do={ :error "Another container is extracting" }
 # A drive may have been unplugged during a prompt or a download.
 :local checkTarget do={
     :if ([:len [/file find where name=$4]] > 0) do={ :error ("Target already exists: " . $4) }
@@ -325,10 +317,10 @@ $checkTarget $diskChoice ($diskIds->$diskChoice) $required $target
     :set metadata [:deserialize ($response->"data") from=json options=json.no-string-conversion]
 } on-error={ :error "Could not read the v0.83b release from GitHub" }
 :if (($metadata->"tag_name") != $tag || ($metadata->"draft") = true) do={ :error "Unexpected release" }
-:local files {"01-install.rsc";"02-enable-routing.rsc";"03-disable-routing.rsc";"04-uninstall.rsc";$image}
+:local files {"02-enable-routing.rsc";"03-disable-routing.rsc";"04-uninstall.rsc";$image}
 # Pin the GitHub asset digests to this build. Check sizes on disk separately.
-:local expectedHashes {"01-install.rsc"="sha256:1dbbdca53cbd664023e0698d7372e38171b1ecf223a03820b24e3fb99dd31b05";"02-enable-routing.rsc"="sha256:513c9ea16cc9e85d14f9efa6e144817f7c8290a976e16c65f73dcc25005df28b";"03-disable-routing.rsc"="sha256:fcb6c536b90724b5e17aaeb7a95eece152289c260dc04b9c647c7d725dbbf990";"04-uninstall.rsc"="sha256:d12a4f3418f62540584e4ac0f8ce6e5a8c0b91995ace7494c3dd1ea44261677f";"universal-vpn-core-arm64-upx.tar"="sha256:40d7afbe65fa951212597eee6506a8c4bfceefb35e6ce929c5eb0b81c2caf406";"universal-vpn-core-arm64.tar"="sha256:b7d61a4b6ba49d319330423d695f1b276a8e5404fa7f1db4a2f66be26efae754";"universal-vpn-core-armv7-upx.tar"="sha256:0757bffb58968d2bf9a41efed9e257caf10d07898f4062b840a304dc16a5328e";"universal-vpn-core-armv7.tar"="sha256:df231390f441b26f2a93cc25d44cf60f26a0e4d82197ae4e5240b7814f982768"}
-:local sizes {"01-install.rsc"=48275;"02-enable-routing.rsc"=11648;"03-disable-routing.rsc"=9272;"04-uninstall.rsc"=21656;"universal-vpn-core-arm64-upx.tar"=21913600;"universal-vpn-core-arm64.tar"=30187520;"universal-vpn-core-armv7-upx.tar"=20346880;"universal-vpn-core-armv7.tar"=29521920}
+:local expectedHashes {"02-enable-routing.rsc"="sha256:513c9ea16cc9e85d14f9efa6e144817f7c8290a976e16c65f73dcc25005df28b";"03-disable-routing.rsc"="sha256:fcb6c536b90724b5e17aaeb7a95eece152289c260dc04b9c647c7d725dbbf990";"04-uninstall.rsc"="sha256:d12a4f3418f62540584e4ac0f8ce6e5a8c0b91995ace7494c3dd1ea44261677f";"universal-vpn-core-arm64-upx.tar"="sha256:40d7afbe65fa951212597eee6506a8c4bfceefb35e6ce929c5eb0b81c2caf406";"universal-vpn-core-arm64.tar"="sha256:b7d61a4b6ba49d319330423d695f1b276a8e5404fa7f1db4a2f66be26efae754";"universal-vpn-core-armv7-upx.tar"="sha256:0757bffb58968d2bf9a41efed9e257caf10d07898f4062b840a304dc16a5328e";"universal-vpn-core-armv7.tar"="sha256:df231390f441b26f2a93cc25d44cf60f26a0e4d82197ae4e5240b7814f982768"}
+:local sizes {"02-enable-routing.rsc"=11648;"03-disable-routing.rsc"=9272;"04-uninstall.rsc"=21656;"universal-vpn-core-arm64-upx.tar"=21913600;"universal-vpn-core-arm64.tar"=30187520;"universal-vpn-core-armv7-upx.tar"=20346880;"universal-vpn-core-armv7.tar"=29521920}
 :local ids [:toarray ""]
 :foreach item in=($metadata->"assets") do={
     :local key ($item->"name")
@@ -342,12 +334,19 @@ $checkTarget $diskChoice ($diskIds->$diskChoice) $required $target
 :foreach key in=$files do={
     :if ([:typeof ($ids->$key)] != "num" || ($ids->$key) < 1) do={ :error ("Missing release asset: " . $key) }
 }
+# 0.83b's original step 01 requires plain TARs on disk. Pin the matching
+# RAM-aware replacement separately; release assets 02-04 and images stay intact.
+:local setupUrl "https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/0ea5a7a8db9137c10063ccb03d50b1a79d93d3f1/scripts/01-install.rsc"
+:local setupBytes 49642
+:local setupHash "fa5ed7c59e9ffabc96fdbb9d2ac40ddc108a9c75fa3bd2d618b2dd06c93a404e3514c1e0ff07f619c627da53c5a6906f797d54138dd399216825426b441b8739"
 :local ramId
 :local releaseRam do={
     :if ([:typeof $owned] != "id") do={ :return false }
     :local found [/disk find where slot=$slotName and type="tmpfs"]
+    :if ([:len $found] = 0) do={ :return false }
     :if ([:len $found] != 1 || [:pick $found 0] != $owned) do={ :error "RAM disk identity changed; not removing it" }
-    :if ([:len [/container find where name="universal-vpn-core" and extracting=yes]] > 0) do={
+    :if ([/disk get $owned mount-point] != $slotName) do={ :error "RAM disk mount changed; not removing it" }
+    :if ([:len [/container find where extracting=yes]] > 0) do={
         :put "Extraction still in progress. Retained uvpn083ram."
         :return false
     }
@@ -359,21 +358,21 @@ $checkTarget $diskChoice ($diskIds->$diskChoice) $required $target
 }
 :put ("Universal VPN Core " . $tag . " | " . $image . " | " . $target)
 :onerror setupError in={
-    :if ($upx) do={
-        :if ([/system resource get free-memory] < $downloadRam) do={ :error "Free RAM changed. Run setup again." }
-        /disk add type=tmpfs slot=$ramSlot tmpfs-max-size=48M smb-sharing=no media-sharing=no
-        :set ramId [:pick [/disk find where slot=$ramSlot and type="tmpfs"] 0]
-        :if ([:typeof $ramId] != "id") do={ :error "Cannot identify UPX RAM disk" }
-        :local deadline ([/system resource get uptime] + 10s)
-        :while ([:len [/file find where name=$ramSlot and type="disk"]] = 0 && [/system resource get uptime] < $deadline) do={ :delay 250ms }
-        :if ([/disk get $ramId mount-point] != $ramSlot || [:len [/file find where name=$ramSlot and type="disk"]] != 1) do={ :error "RAM disk not mounted" }
-        :local archive ($ramSlot . "/" . $image)
-        :if (($sizes->$image) > 33554432) do={ :error "Unexpected UPX TAR size" }
-        :put ("Downloading " . $image . " to RAM")
-        /tool fetch url=($api . "/assets/" . ($ids->$image)) http-header-field="Accept: application/octet-stream" dst-path=$archive check-certificate=yes
-        :if ([/file get [find where name=$archive] size] != ($sizes->$image)) do={ :error "Incomplete UPX TAR" }
-        :set files {"01-install.rsc";"02-enable-routing.rsc";"03-disable-routing.rsc";"04-uninstall.rsc"}
-    }
+    $checkTarget $diskChoice ($diskIds->$diskChoice) $required $target
+    :if ([/system resource get free-memory] < $downloadRam) do={ :error "Free RAM changed. Run setup again." }
+    :if ([:len [/disk find where slot=$ramSlot or mount-point=$ramSlot]] > 0 || [:len [/file find where name=$ramSlot]] > 0) do={ :error "RAM disk name already in use" }
+    /disk add type=tmpfs slot=$ramSlot tmpfs-max-size=48M smb-sharing=no media-sharing=no
+    :set ramId [:pick [/disk find where slot=$ramSlot and type="tmpfs"] 0]
+    :if ([:typeof $ramId] != "id") do={ :error "Cannot identify RAM disk" }
+    :local deadline ([/system resource get uptime] + 10s)
+    :while ([:len [/file find where name=$ramSlot and type="disk"]] = 0 && [/system resource get uptime] < $deadline) do={ :delay 250ms }
+    :if ([/disk get $ramId mount-point] != $ramSlot || [:len [/file find where name=$ramSlot and type="disk"]] != 1) do={ :error "RAM disk not mounted" }
+    :local archive ($ramSlot . "/" . $image)
+    :if (($sizes->$image) > 33554432) do={ :error "Unexpected TAR size" }
+    :put ("Downloading " . $image . " to RAM")
+    /tool fetch url=($api . "/assets/" . ($ids->$image)) http-header-field="Accept: application/octet-stream" dst-path=$archive check-certificate=yes
+    :if ([/file get [find where name=$archive] size] != ($sizes->$image)) do={ :error "Incomplete TAR" }
+    :set files {"02-enable-routing.rsc";"03-disable-routing.rsc";"04-uninstall.rsc"}
     $checkTarget $diskChoice ($diskIds->$diskChoice) $required $target
     /file add name=$target type=directory
     :foreach key in=$files do={
@@ -385,20 +384,24 @@ $checkTarget $diskChoice ($diskIds->$diskChoice) $required $target
         :local fileId [/file find where name=$destination]
         :if ([:len $fileId] != 1 || [/file get $fileId size] != $fileBytes) do={ :error ("Invalid download: " . $key) }
     }
+    :local setupFile ($target . "/01-install.rsc")
+    /tool fetch url=$setupUrl dst-path=$setupFile check-certificate=yes
+    :local stepId [/file find where name=$setupFile]
+    :if ([:len $stepId] != 1 || [/file get $stepId size] != $setupBytes) do={ :error "Incomplete setup script" }
+    :if ([:convert [/file get $stepId contents] from=raw to=hex transform=sha512] != $setupHash) do={ :error "Setup script SHA-512 mismatch" }
+    :if ([:pick [/disk find where slot=$ramSlot and type="tmpfs" and mount-point=$ramSlot] 0] != $ramId) do={ :error "RAM disk changed before setup" }
     :set uvpnVethAddress $vCidr
     :set uvpnVethGateway $vGw
     :set uvpnVethNoPrompt $vQuiet
-    /import file-name=($target . "/01-install.rsc")
+    /import file-name=$setupFile
 } do={
     :set uvpnVethAddress
     :set uvpnVethGateway
     :set uvpnVethNoPrompt
-    :if ($upx) do={ :do { $releaseRam owned=$ramId slotName=$ramSlot tarName=$image } on-error={ :put "Check uvpn083ram before retrying." } }
+    :do { $releaseRam owned=$ramId slotName=$ramSlot tarName=$image } on-error={ :put "Check uvpn083ram before retrying." }
     :error ("Setup failed: " . $setupError)
 }
-:if ($upx) do={
-    :if ([$releaseRam owned=$ramId slotName=$ramSlot tarName=$image] != true) do={ :error "UPX staging not released. Check uvpn083ram." }
-}
+:if ([:len [/disk find where slot=$ramSlot and type="tmpfs"]] > 0) do={ :error "RAM disk not released. Check uvpn083ram." }
 :local instance [/container find where name="universal-vpn-core" and interface="uvpn-main-veth"]
 :if ([:len $instance] != 1 || [/container get $instance start-on-boot] != true) do={ :error "Image verification did not complete" }
 /container start $instance

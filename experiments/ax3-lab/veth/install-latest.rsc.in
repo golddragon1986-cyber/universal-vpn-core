@@ -12,14 +12,14 @@
 :local api "https://api.github.com/repos/golddragon1986-cyber/universal-vpn-core/releases"
 :local arch [/system resource get architecture-name]
 :local model "armv7"
-:local fullBytes 268435456
-:local upxBytes 50331648
-:local downloadRam 100663296
+:local fullBytes 104857600
+:local upxBytes 52428800
+# A full TAR fits in 32 MiB. Keep another 64 MiB free for extraction.
+:local fullRam 100663296
+:local upxRam 100663296
 :if ($arch = "arm64") do={
     :set model "arm64"
-    :set fullBytes 335544320
-    :set upxBytes 84934656
-    :set downloadRam 201326592
+    :set upxRam 201326592
 } else={
     :if ($arch != "arm") do={ :error "Universal VPN Core requires RouterOS ARM or ARM64" }
 }
@@ -74,7 +74,7 @@
     :set metadata [:deserialize ($response->"data") from=json options=json.no-string-conversion]
 } on-error={ :error "Could not read the v0.83b release from GitHub" }
 :if (($metadata->"tag_name") != $tag || ($metadata->"draft") = true) do={ :error "Unexpected release" }
-:local files {"01-install.rsc";"02-enable-routing.rsc";"03-disable-routing.rsc";"04-uninstall.rsc";$image}
+:local files {"02-enable-routing.rsc";"03-disable-routing.rsc";"04-uninstall.rsc";$image}
 # Pin the GitHub asset digests to this build. Check sizes on disk separately.
 :local expectedHashes #@ASSET_HASHES@
 :local sizes #@ASSET_BYTES@
@@ -91,38 +91,30 @@
 :foreach key in=$files do={
     :if ([:typeof ($ids->$key)] != "num" || ($ids->$key) < 1) do={ :error ("Missing release asset: " . $key) }
 }
+# 0.83b's original step 01 requires plain TARs on disk. Pin the matching
+# RAM-aware replacement separately; release assets 02-04 and images stay intact.
+:local setupUrl "#@SETUP_URL@"
+:local setupBytes #@SETUP_BYTES@
+:local setupHash "#@SETUP_SHA512@"
 :local ramId
-:local releaseRam do={
-    :if ([:typeof $owned] != "id") do={ :return false }
-    :local found [/disk find where slot=$slotName and type="tmpfs"]
-    :if ([:len $found] != 1 || [:pick $found 0] != $owned) do={ :error "RAM disk identity changed; not removing it" }
-    :if ([:len [/container find where name="universal-vpn-core" and extracting=yes]] > 0) do={
-        :put "Extraction still in progress. Retained uvpn083ram."
-        :return false
-    }
-    :foreach item in=[/file find where name~"^uvpn083ram/"] do={
-        :if ([/file get $item name] != ($slotName . "/" . $tarName)) do={ :error "Unexpected files. Retained uvpn083ram." }
-    }
-    /disk remove $owned
-    :return true
-}
+#@RELEASE_RAM@
 :put ("Universal VPN Core " . $tag . " | " . $image . " | " . $target)
 :onerror setupError in={
-    :if ($upx) do={
-        :if ([/system resource get free-memory] < $downloadRam) do={ :error "Free RAM changed. Run setup again." }
-        /disk add type=tmpfs slot=$ramSlot tmpfs-max-size=48M smb-sharing=no media-sharing=no
-        :set ramId [:pick [/disk find where slot=$ramSlot and type="tmpfs"] 0]
-        :if ([:typeof $ramId] != "id") do={ :error "Cannot identify UPX RAM disk" }
-        :local deadline ([/system resource get uptime] + 10s)
-        :while ([:len [/file find where name=$ramSlot and type="disk"]] = 0 && [/system resource get uptime] < $deadline) do={ :delay 250ms }
-        :if ([/disk get $ramId mount-point] != $ramSlot || [:len [/file find where name=$ramSlot and type="disk"]] != 1) do={ :error "RAM disk not mounted" }
-        :local archive ($ramSlot . "/" . $image)
-        :if (($sizes->$image) > 33554432) do={ :error "Unexpected UPX TAR size" }
-        :put ("Downloading " . $image . " to RAM")
-        /tool fetch url=($api . "/assets/" . ($ids->$image)) http-header-field="Accept: application/octet-stream" dst-path=$archive check-certificate=yes
-        :if ([/file get [find where name=$archive] size] != ($sizes->$image)) do={ :error "Incomplete UPX TAR" }
-        :set files {"01-install.rsc";"02-enable-routing.rsc";"03-disable-routing.rsc";"04-uninstall.rsc"}
-    }
+    $checkTarget $diskChoice ($diskIds->$diskChoice) $required $target
+    :if ([/system resource get free-memory] < $downloadRam) do={ :error "Free RAM changed. Run setup again." }
+    :if ([:len [/disk find where slot=$ramSlot or mount-point=$ramSlot]] > 0 || [:len [/file find where name=$ramSlot]] > 0) do={ :error "RAM disk name already in use" }
+    /disk add type=tmpfs slot=$ramSlot tmpfs-max-size=48M smb-sharing=no media-sharing=no
+    :set ramId [:pick [/disk find where slot=$ramSlot and type="tmpfs"] 0]
+    :if ([:typeof $ramId] != "id") do={ :error "Cannot identify RAM disk" }
+    :local deadline ([/system resource get uptime] + 10s)
+    :while ([:len [/file find where name=$ramSlot and type="disk"]] = 0 && [/system resource get uptime] < $deadline) do={ :delay 250ms }
+    :if ([/disk get $ramId mount-point] != $ramSlot || [:len [/file find where name=$ramSlot and type="disk"]] != 1) do={ :error "RAM disk not mounted" }
+    :local archive ($ramSlot . "/" . $image)
+    :if (($sizes->$image) > 33554432) do={ :error "Unexpected TAR size" }
+    :put ("Downloading " . $image . " to RAM")
+    /tool fetch url=($api . "/assets/" . ($ids->$image)) http-header-field="Accept: application/octet-stream" dst-path=$archive check-certificate=yes
+    :if ([/file get [find where name=$archive] size] != ($sizes->$image)) do={ :error "Incomplete TAR" }
+    :set files {"02-enable-routing.rsc";"03-disable-routing.rsc";"04-uninstall.rsc"}
     $checkTarget $diskChoice ($diskIds->$diskChoice) $required $target
     /file add name=$target type=directory
     :foreach key in=$files do={
@@ -134,20 +126,24 @@
         :local fileId [/file find where name=$destination]
         :if ([:len $fileId] != 1 || [/file get $fileId size] != $fileBytes) do={ :error ("Invalid download: " . $key) }
     }
+    :local setupFile ($target . "/01-install.rsc")
+    /tool fetch url=$setupUrl dst-path=$setupFile check-certificate=yes
+    :local stepId [/file find where name=$setupFile]
+    :if ([:len $stepId] != 1 || [/file get $stepId size] != $setupBytes) do={ :error "Incomplete setup script" }
+    :if ([:convert [/file get $stepId contents] from=raw to=hex transform=sha512] != $setupHash) do={ :error "Setup script SHA-512 mismatch" }
+    :if ([:pick [/disk find where slot=$ramSlot and type="tmpfs" and mount-point=$ramSlot] 0] != $ramId) do={ :error "RAM disk changed before setup" }
     :set uvpnVethAddress $vCidr
     :set uvpnVethGateway $vGw
     :set uvpnVethNoPrompt $vQuiet
-    /import file-name=($target . "/01-install.rsc")
+    /import file-name=$setupFile
 } do={
     :set uvpnVethAddress
     :set uvpnVethGateway
     :set uvpnVethNoPrompt
-    :if ($upx) do={ :do { $releaseRam owned=$ramId slotName=$ramSlot tarName=$image } on-error={ :put "Check uvpn083ram before retrying." } }
+    :do { $releaseRam owned=$ramId slotName=$ramSlot tarName=$image } on-error={ :put "Check uvpn083ram before retrying." }
     :error ("Setup failed: " . $setupError)
 }
-:if ($upx) do={
-    :if ([$releaseRam owned=$ramId slotName=$ramSlot tarName=$image] != true) do={ :error "UPX staging not released. Check uvpn083ram." }
-}
+:if ([:len [/disk find where slot=$ramSlot and type="tmpfs"]] > 0) do={ :error "RAM disk not released. Check uvpn083ram." }
 :local instance [/container find where name="universal-vpn-core" and interface="uvpn-main-veth"]
 :if ([:len $instance] != 1 || [/container get $instance start-on-boot] != true) do={ :error "Image verification did not complete" }
 /container start $instance

@@ -130,14 +130,8 @@ class Installer083(unittest.TestCase):
         self.assertEqual(set(generated), {*SCRIPTS, "install-latest.rsc"})
         for name, payload in generated.items():
             self.assertLess(len(payload), 65535)
-            if name == "install-latest.rsc":
-                # The working installer has interactive prompts. Keep the published
-                # release immutable and verify that both pin exactly the same assets.
-                def pins(text):
-                    return [line for line in text.splitlines() if line.startswith(
-                        (":local tag ", ":local api ", ":local expectedHashes ", ":local sizes "))]
-                self.assertEqual(len(pins(self.loader)), 4)
-                self.assertEqual(pins(payload.decode("ascii")), pins(self.loader))
+            if name in ("install-latest.rsc", "01-install.rsc"):
+                self.assertEqual((ROOT / "scripts" / name).read_bytes(), payload, name)
             else:
                 self.assertEqual((KIT / name).read_bytes(), payload, name)
             self.assertNotRegex(payload, rb'0\.7[67]b|veth1|uvpn(?:Remove)?07[67]|uvpnVethPackage|uvpnRemoveVeth|#@')
@@ -146,6 +140,16 @@ class Installer083(unittest.TestCase):
         self.assertIn(b':global uvpnRemove083', generated[SCRIPTS[-1]])
         self.assertIn(b'"DELETE-0.83b"', generated[SCRIPTS[-1]])
         self.assertEqual((ROOT / "scripts/install-latest.rsc").read_bytes(), generated["install-latest.rsc"])
+
+    def test_ram_loader_and_published_release_are_compatible(self):
+        menu = read(ROOT / "scripts/install-latest.rsc")
+        step = (ROOT / "scripts/01-install.rsc").read_bytes()
+        self.assertIn(f':local tag "{TAG}"',menu)
+        self.assertIn(f':local setupHash "{hashlib.sha512(step).hexdigest()}"',menu)
+        self.assertIn(f':local setupBytes {len(step)}',menu)
+        for asset in (*SCRIPTS[1:],*TARS):
+            for match in re.findall(r'"'+re.escape(asset)+r'"=(?:"sha256:[a-f0-9]{64}"|[0-9]+)',self.loader):
+                self.assertIn(match,menu)
 
     def test_github_entry_points(self):
         wrapper = read(ROOT / "scripts/install-from-github.rsc")
