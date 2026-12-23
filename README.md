@@ -26,17 +26,17 @@ If UvpnC is already installed, follow the [upgrade guide](https://github.com/gol
 
 | Architecture | Image | Free disk | Free RAM | Measured RAM peak on 0.81b |
 |---|---|---:|---:|---:|
-| ARMv7 | Full | **100 MiB** | 96 MiB | 38.7 MiB |
-| ARMv7 | UPX | **50 MiB** | 96 MiB | 81.8 MiB |
-| ARM64 | Full | **100 MiB** | 96 MiB | 48.9 MiB |
-| ARM64 | UPX | **50 MiB** | 192 MiB | 97.1 MiB |
+| ARMv7 | Full | **100 MiB** | **48 MiB** | 38.7 MiB |
+| ARMv7 | UPX | **50 MiB** | **100 MiB** | 81.8 MiB |
+| ARM64 | Full | **100 MiB** | **60 MiB** | 48.9 MiB |
+| ARM64 | UPX | **50 MiB** | **120 MiB** | 97.1 MiB |
 
-The installer checks free space **before downloading**. Disk requirements include 15 MiB for subscription data and logs. Peak RAM is the increase measured during a clean **0.81b** installation and first start. Those tests staged the full TAR on disk and UPX in RAM. The 96 MiB full-image threshold allows 32 MiB for the archive and 64 MiB for extraction. [Measurements and estimates for your network](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation#ram).
+The minimum free RAM **before download** is the measured peak plus 20%, rounded up to the next multiple of 4 MiB. Calculations use unrounded measurements. The 0.81b tests staged Full on disk and UPX in RAM. The peak for Full may differ with RAM staging. The disk budget includes 15 MiB for subscription data and logs. [Measurements and estimates for your network](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation#ram).
 
-Check that `uvpn-menu-083.rsc` is unused in **Files**. Paste the entire line into **WinBox → New Terminal**. The [installer](https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/d9e5aa27c591a3fc23e9b1c65e39cb86925a761f/scripts/install-latest.rsc) detects the architecture.
+Check that `uvpn-menu-083.rsc` is unused in **Files**. Paste the entire line into **WinBox → New Terminal**. The [installer](https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/394cf6fc7750bd6915dd0f5994a65a48db6f9ff9/scripts/install-latest.rsc) detects the architecture.
 
 ```routeros
-{ /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/d9e5aa27c591a3fc23e9b1c65e39cb86925a761f/scripts/install-latest.rsc" dst-path="uvpn-menu-083.rsc" check-certificate=yes; /import file-name="uvpn-menu-083.rsc" }
+{ /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/394cf6fc7750bd6915dd0f5994a65a48db6f9ff9/scripts/install-latest.rsc" dst-path="uvpn-menu-083.rsc" check-certificate=yes; /import file-name="uvpn-menu-083.rsc" }
 ```
 
 At **Image**, enter `1` for Full or `2` for UPX. At **Disk number**, choose a drive by number. `Internal` appears first if it fits, followed by eligible writable ext4 drives using their RouterOS mount names, such as `usb1-part1`. Enter `0` or press Enter at either menu to cancel.
@@ -117,17 +117,17 @@ Follow [the RAM disk installation guide](https://github.com/golddragon1986-cyber
 
 | Архитектура | Образ | Свободно на диске | Свободно ОЗУ | Пик ОЗУ в замере 0.81b |
 |---|---|---:|---:|---:|
-| ARMv7 | Полный | **100 МиБ** | 96 МиБ | 38,7 МиБ |
-| ARMv7 | UPX | **50 МиБ** | 96 МиБ | 81,8 МиБ |
-| ARM64 | Полный | **100 МиБ** | 96 МиБ | 48,9 МиБ |
-| ARM64 | UPX | **50 МиБ** | 192 МиБ | 97,1 МиБ |
+| ARMv7 | Полный | **100 МиБ** | **48 МиБ** | 38,7 МиБ |
+| ARMv7 | UPX | **50 МиБ** | **100 МиБ** | 81,8 МиБ |
+| ARM64 | Полный | **100 МиБ** | **60 МиБ** | 48,9 МиБ |
+| ARM64 | UPX | **50 МиБ** | **120 МиБ** | 97,1 МиБ |
 
-Минимумы проверяются **перед загрузкой**. В место на диске уже входят 15 МиБ под подписки и журналы. Пик показывает прирост занятой ОЗУ при чистой установке и первом запуске **0.81b**. В том тесте полный TAR загружался на накопитель, UPX — в ОЗУ. Для полной сборки с RAM-диском порог 96 МиБ рассчитан с учётом 32 МиБ на архив и 64 МиБ на распаковку. [Замеры и расчёт для вашей сети](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Установка#ram).
+Минимум свободной ОЗУ **до загрузки** равен измеренному пику с запасом 20%, округлённому вверх до ближайших 4 МиБ. Расчёт использует исходные замеры до округления. В тесте 0.81b полный TAR хранился на диске, а UPX — в ОЗУ. С новым RAM-диском фактический пик для полного образа может отличаться. В требования к диску уже входят 15 МиБ под подписки и журналы. [Замеры и расчёт для вашей сети](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Установка#ram).
 
-Убедитесь, что имя `uvpn-menu-083.rsc` в **Files** свободно. Вставьте всю строку в **WinBox → New Terminal**. [Установщик](https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/d9e5aa27c591a3fc23e9b1c65e39cb86925a761f/scripts/install-latest.rsc) сам определит архитектуру.
+Убедитесь, что имя `uvpn-menu-083.rsc` в **Files** свободно. Вставьте всю строку в **WinBox → New Terminal**. [Установщик](https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/394cf6fc7750bd6915dd0f5994a65a48db6f9ff9/scripts/install-latest.rsc) сам определит архитектуру.
 
 ```routeros
-{ /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/d9e5aa27c591a3fc23e9b1c65e39cb86925a761f/scripts/install-latest.rsc" dst-path="uvpn-menu-083.rsc" check-certificate=yes; /import file-name="uvpn-menu-083.rsc" }
+{ /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/394cf6fc7750bd6915dd0f5994a65a48db6f9ff9/scripts/install-latest.rsc" dst-path="uvpn-menu-083.rsc" check-certificate=yes; /import file-name="uvpn-menu-083.rsc" }
 ```
 
 В меню **Image** введите `1` для полного образа или `2` для UPX. В **Disk number** выберите номер накопителя. Если места хватает, первым будет `Internal`. Далее идут доступные для записи диски ext4 с именами RouterOS, например `usb1-part1`. Для отмены в любом меню нажмите Enter или введите `0`.
