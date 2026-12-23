@@ -31,9 +31,10 @@ class Installer(unittest.TestCase):
     def test_interactive_conflict_precedes_changes(self):
         for script,first in [(self.loader,'/tool fetch'),(self.setup,'/file add name=$marker')]:
             self.assertLess(script.index(':while (($vResult->"ok") != true)'),script.index(first))
-            self.assertEqual(script.count('[:terminal/ask'),2)
+            veth=script[script.index(':global uvpnVethAddress'):]
+            self.assertEqual(veth.count('[:terminal/ask'),2)
             self.assertIn(':if ($vQuiet)',script)
-            self.assertLess(script.index(':set uvpnVethAddress\n'),script.index('[:terminal/ask'))
+            self.assertLess(veth.index(':set uvpnVethAddress\n'),veth.index('[:terminal/ask'))
             self.assertIn('172.31.41.2/24',script)
             self.assertNotIn(':parse ',script)
         self.assertIn(':set uvpnVethAddress $vCidr',self.loader)
@@ -41,6 +42,57 @@ class Installer(unittest.TestCase):
         self.assertNotIn('armUpxSetup',self.loader)
         for path in ('/ip route','/interface veth','/ip arp','/ip pool','/ip address','/ip dhcp-server lease','/ip dns'):
             self.assertIn(path,(HERE/'validate.rsc').read_text())
+
+    def test_image_and_disk_choices_before_veth_and_downloads(self):
+        loader=self.loader
+        image=loader.index('[$askNumber "Image ')
+        disk=loader.index('[$askNumber "Disk ')
+        for key in ('uvpn083Package','uvpn083Disk'):
+            self.assertLess(loader.index(':set '+key+'\n'),image)
+        self.assertLess(loader.index('Clean installation only'),image)
+        self.assertLess(image,disk)
+        self.assertLess(disk,loader.index(':global uvpnVethAddress'))
+        self.assertLess(loader.index('Installation cancelled'),loader.index('/tool fetch'))
+        self.assertIn('[:tostr $number] = $reply',loader)
+        self.assertIn('$number >= 1 && $number <= $2',loader)
+        self.assertIn(':set diskChoice [:pick $choices ($pickDisk - 1)]',loader)
+        self.assertNotIn('Multiple suitable ext4 disks',loader)
+        self.assertNotIn('$internalFits',loader)
+
+    def test_size_plan_and_measured_peaks_are_separate_from_limits(self):
+        loader=self.loader
+        self.assertIn(':local fullPlan 100',loader)
+        self.assertIn(':local upxPlan 50',loader)
+        self.assertIn('15 MiB for subscriptions and logs', loader)
+        self.assertIn('0.81b install and first start', loader)
+        for field,v7,v64 in [('fullPeak','38.7','48.9'),('upxPeak','81.8','97.1')]:
+            self.assertIn(f':local {field} "{v7}"',loader)
+            self.assertIn(f':set {field} "{v64}"',loader)
+        self.assertEqual(loader.count('Installer minimum:'),2)
+        self.assertIn(':set required $fullBytes',loader)
+        self.assertIn(':set required $upxBytes',loader)
+        self.assertIn('$freeMiB < $upxPlan',loader)
+        self.assertIn('MiB plan)',loader)
+
+    def test_disk_eligibility_and_recheck(self):
+        loader=self.loader
+        for field,values in [('fullBytes',[256,320]),('upxBytes',[48,81]),('downloadRam',[96,192])]:
+            for mib in values:
+                self.assertIn(f'{field} {mib*1048576}',loader)
+        for check in ('[/disk get $disk mounted] = true','[/disk get $disk fs] = "ext4"',
+                      '[/disk get $disk mount-read-only] = false','[/disk get $disk type] != "tmpfs"',
+                      '[:len [/file find where name=$folder]] = 0','[:len [/file find where name=$internal]] = 0',
+                      '$freeBytes >= $required','[:pick $found 0] != $2','[/disk get $2 free] < $3'):
+            self.assertIn(check,loader)
+        self.assertIn(':local diskOrder {"internal"}',loader)
+        self.assertIn(':set target $internal',loader)
+        self.assertIn(':set internal "flash/universal-vpn"',loader)
+        verify='$checkTarget $diskChoice ($diskIds->$diskChoice) $required $target'
+        self.assertLess(loader.index(verify),loader.index('/tool fetch'))
+        self.assertLess(loader.index('dst-path=$archive'),loader.rindex(verify))
+        self.assertLess(loader.rindex(verify),loader.index('/file add name=$target'))
+        self.assertIn('/import file-name=($target . "/01-install.rsc")',loader)
+        self.assertIn('/import file-name=($target . "/02-enable-routing.rsc")',loader)
 
     def test_bundle_and_dynamic_addresses(self):
         for name,row in self.info['images'].items():

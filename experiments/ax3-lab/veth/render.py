@@ -86,7 +86,8 @@ def render(info):
     for name, payload in result.items():
         sizes[name] = len(payload)
         hashes[name] = "sha256:" + hashlib.sha256(payload).hexdigest()
-    loader = swap(read("install-latest.rsc.in"), "#@VETH_PROMPT@", prompt)
+    loader = swap(read("install-latest.rsc.in"), "#@INSTALL_MENU@", read("install-menu.rsc"))
+    loader = swap(loader, "#@VETH_PROMPT@", prompt)
     loader = swap(loader, "#@ASSET_HASHES@", mapping(hashes))
     loader = swap(loader, "#@ASSET_BYTES@", mapping(sizes))
     if f':local tag "v{VERSION}"' not in loader:

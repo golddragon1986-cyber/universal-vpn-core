@@ -1,73 +1,60 @@
 {
 # Universal VPN Core. This installer must use its matching release and scripts.
-# Optional one-shot selector in the caller's terminal: :global uvpn083Package "upx"
+# One-shot overrides. Omit either to select it in the terminal.
 :global uvpn083Package
-:local variant "plain"
-:if ([:len [:tostr $uvpn083Package]] > 0) do={ :set variant [:tostr $uvpn083Package] }
+:global uvpn083Disk
+:local variant [:tostr $uvpn083Package]
+:local diskChoice [:tostr $uvpn083Disk]
 :set uvpn083Package
-:if ($variant != "plain" && $variant != "upx") do={ :error "Choose plain or upx" }
+:set uvpn083Disk
+:if ([:len $variant] > 0 && $variant != "plain" && $variant != "upx") do={ :error "Choose plain or upx" }
 :local tag "v0.83b"
 :local api "https://api.github.com/repos/golddragon1986-cyber/universal-vpn-core/releases"
 :local arch [/system resource get architecture-name]
 :local model "armv7"
-:local required 268435456
-:if ($arch = "arm64") do={ :set model "arm64"; :set required 335544320 } else={
+:local fullBytes 268435456
+:local upxBytes 50331648
+:local downloadRam 100663296
+:if ($arch = "arm64") do={
+    :set model "arm64"
+    :set fullBytes 335544320
+    :set upxBytes 84934656
+    :set downloadRam 201326592
+} else={
     :if ($arch != "arm") do={ :error "Universal VPN Core requires RouterOS ARM or ARM64" }
 }
 :if ([/system device-mode get container] != true || [/system device-mode get fetch] != true) do={ :error "Enable container and fetch in device mode first" }
 :if ([:len [/container find where name="universal-vpn-core" or interface="uvpn-main-veth"]] > 0 || [:len [/interface find where name="uvpn-main-veth" or name="uvpn-main-br"]] > 0 || [:len [/container mounts find where list="uvpn-main"]] > 0 || [:len [/container envs find where list="uvpn-main"]] > 0) do={
     :error "Clean installation only. Back up the current version and use its own uninstaller first."
 }
-:local upx ($variant = "upx")
 :local ramSlot "uvpn083ram"
 :local plain ("universal-vpn-core-" . $model . ".tar")
 :local packed ("universal-vpn-core-" . $model . "-upx.tar")
-:local image $plain
-:if ($upx) do={ :set image $packed }
 :local internal "universal-vpn"
 :if ([:len [/file find where name="flash"]] > 0) do={ :set internal "flash/universal-vpn" }
-:if (!$upx && [:len [/file find where name=($ramSlot . "/" . $packed)]] > 0) do={ :error "A staged UPX TAR already exists. Check uvpn083ram first." }
-:if ($upx) do={
-    # 01 requires 47/80 MiB after the small scripts, with 1 MiB extra here.
-    :set required 50331648
-    :local downloadRam 100663296
-    :if ($arch = "arm64") do={
-        :set required 84934656
-        :set downloadRam 201326592
-    }
-    :if ([/system resource get free-memory] < $downloadRam) do={
-        :error ("UPX needs " . ($downloadRam / 1048576) . " MiB of free RAM before download")
-    }
-    :if ([:len [/disk find where slot=$ramSlot or mount-point=$ramSlot]] > 0 || [:len [/file find where name=$ramSlot]] > 0) do={ :error "uvpn083ram already exists. Check its owner before retrying." }
-    :if ([:len [/container find where extracting=yes]] > 0) do={ :error "Another container is extracting" }
-}
-:local target ""
-:local eligible 0
-:local internalFits ([/system resource get free-hdd-space] >= $required)
+
+# Keep the actual mount point and RouterOS disk ID, never a path typed by the user.
+:local freeByName [:toarray ""]
+:local diskIds [:toarray ""]
 :local folders [:toarray ""]
 :set ($folders->"universal-vpn") true
 :set ($folders->$internal) true
+:if ([:len [/file find where name=$internal]] = 0) do={
+    :set ($freeByName->"internal") [/system resource get free-hdd-space]
+}
 :foreach disk in=[/disk find where mount-filesystem=yes] do={
     :local mount [/disk get $disk mount-point]
     :if ([:len $mount] > 0 && $mount != "flash") do={
         :local folder ($mount . "/universal-vpn")
         :set ($folders->$folder) true
-        :if ([/disk get $disk fs] = "ext4" && [/disk get $disk mount-read-only] = false && [/disk get $disk free] >= $required) do={
-            :set target $folder
-            :set eligible ($eligible + 1)
+        :local usableName ($mount != "internal" && $mount != "." && $mount != ".." && [:typeof [:find $mount "/"]] = "nil")
+        :local writable ($usableName && [/disk get $disk mounted] = true && [/disk get $disk type] != "tmpfs" && [/disk get $disk fs] = "ext4" && [/disk get $disk mount-read-only] = false)
+        :if ($writable && [:len [/file find where name=$folder]] = 0) do={
+            :set ($freeByName->$mount) [/disk get $disk free]
+            :set ($diskIds->$mount) $disk
         }
     }
 }
-:if ($upx && $internalFits) do={
-    :set target $internal
-} else={
-    :if ($eligible > 1) do={ :error "Multiple suitable ext4 disks. Use the manual installer." }
-    :if ($eligible = 0) do={
-        :if (!$internalFits) do={ :error ("Need " . ($required / 1048576) . " MiB on internal storage or a writable ext4 disk") }
-        :set target $internal
-    }
-}
-:if ([:len [/file find where name=$target]] > 0) do={ :error ("Target already exists: " . $target . ". Clean installation only.") }
 :foreach folder,present in=$folders do={
     :foreach suffix in={"01-install.rsc";"rootfs";"data";"universal-vpn.install-marker";$plain;$packed} do={
         :if ([:len [/file find where name=($folder . "/" . $suffix)]] > 0) do={ :error ("Existing installation files in " . $folder . ". Clean installation only.") }
@@ -77,6 +64,109 @@
 :if ([:len [/system script find where name="uvpn-main-veth-change"]] > 0 || [:len [/system scheduler find where name="uvpn-main-veth-change"]] > 0 || [:len [/ip firewall address-list find where list="uvpn-main-veth-request"]] > 0) do={
     :error "A VETH change script, scheduler or request list already exists. Clean installation only."
 }
+# Both prompts run before the first download or write. Numbers refer only to
+# this menu. An unattended installation must use stable mount names.
+:local askNumber do={
+    :local reply ""
+    :while (true) do={
+        :onerror inputError in={
+            :set reply [:tostr [:terminal/ask $1]]
+        } do={ :error "No interactive terminal. Set uvpn083Package and uvpn083Disk before import." }
+        :if ([:len $reply] = 0 || $reply = "0") do={ :error "Installation cancelled" }
+        :local number [:tonum $reply]
+        :if ([:typeof $number] = "num" && [:tostr $number] = $reply && $number >= 1 && $number <= $2) do={ :return $number }
+        :put ("Choose a number from 1 to " . $2 . ", or 0 to cancel.")
+    }
+}
+:local required $fullBytes
+:local diskOrder {"internal"}
+:foreach key,diskId in=$diskIds do={ :set diskOrder ($diskOrder,$key) }
+:local promptImage ([:len $variant] = 0)
+# The disk plan includes 15 MiB for subscription data and logs. Peak RAM is
+# the measured increase on clean 0.81b boots. Neither value gates installation.
+:local fullPlan 100
+:local upxPlan 50
+:local fullPeak "38.7"
+:local upxPeak "81.8"
+:if ($arch = "arm64") do={
+    :set fullPeak "48.9"
+    :set upxPeak "97.1"
+}
+:local target ""
+:while ([:len $target] = 0) do={
+    :if ($promptImage) do={
+        :put ("Universal VPN Core " . $tag . " | " . $model)
+        :put "Disk plan includes 15 MiB for subscriptions and logs."
+        :put "RAM peaks measured during a clean 0.81b install and first start."
+        :put ("1. Full (uncompressed) - plan " . $fullPlan . " MiB disk | RAM peak " . $fullPeak . " MiB")
+        :put ("   Installer minimum: " . ($fullBytes / 1048576) . " MiB free disk")
+        :put ("2. UPX (compressed) - plan " . $upxPlan . " MiB disk | RAM peak " . $upxPeak . " MiB")
+        :put ("   Installer minimum: " . ($upxBytes / 1048576) . " MiB free disk, " . ($downloadRam / 1048576) . " MiB free RAM")
+        :local pickImage [$askNumber "Image [1-2, 0 or Enter cancels]: " 2]
+        :set variant "plain"
+        :if ($pickImage = 2) do={ :set variant "upx" }
+    }
+    :set required $fullBytes
+    :if ($variant = "upx") do={ :set required $upxBytes }
+    :local choices [:toarray ""]
+    :local canTryOther false
+    :local ramOK ([/system resource get free-memory] >= $downloadRam)
+    :foreach key in=$diskOrder do={
+        :local freeBytes ($freeByName->$key)
+        :if ([:typeof $freeBytes] = "num" && ([:len $diskChoice] = 0 || $key = $diskChoice)) do={
+            :if ($freeBytes >= $fullBytes || ($ramOK && $freeBytes >= $upxBytes)) do={ :set canTryOther true }
+            :if ($freeBytes >= $required && ($variant = "plain" || $ramOK)) do={ :set choices ($choices,$key) }
+        }
+    }
+    :if ([:len $diskChoice] = 0 && [:len $choices] > 0) do={
+        :put ("Installation disk - " . ($required / 1048576) . " MiB free required")
+        :local index 0
+        :foreach key in=$choices do={
+            :set index ($index + 1)
+            :local title $key
+            :if ($key = "internal") do={ :set title "Internal" }
+            :local freeMiB (($freeByName->$key) / 1048576)
+            :local warning ""
+            :if ($variant = "upx" && $freeMiB < $upxPlan) do={ :set warning (" (below " . $upxPlan . " MiB plan)") }
+            :put ($index . ". " . $title . " - " . $freeMiB . " MiB free" . $warning)
+        }
+        :local pickDisk [$askNumber "Disk number [0 or Enter cancels]: " $index]
+        :set diskChoice [:pick $choices ($pickDisk - 1)]
+    }
+    :if ([:len $choices] > 0) do={
+        :set target ($diskChoice . "/universal-vpn")
+        :if ($diskChoice = "internal") do={ :set target $internal }
+    } else={
+        :if ($variant = "upx" && !$ramOK) do={
+            :put ("UPX needs " . ($downloadRam / 1048576) . " MiB of free RAM before download")
+        } else={
+            :put ("No suitable target for " . $variant . ". Need " . ($required / 1048576) . " MiB on internal storage or a writable ext4 disk.")
+        }
+        :if (!$promptImage || !$canTryOther) do={ :error "Check the selected disk, free space and RAM." }
+        :put "Choose a different image."
+    }
+}
+:local upx ($variant = "upx")
+:local image $plain
+:if ($upx) do={
+    :set image $packed
+    :if ([:len [/disk find where slot=$ramSlot or mount-point=$ramSlot]] > 0 || [:len [/file find where name=$ramSlot]] > 0) do={ :error "uvpn083ram already exists. Check its owner before retrying." }
+    :if ([:len [/container find where extracting=yes]] > 0) do={ :error "Another container is extracting" }
+} else={
+    :if ([:len [/file find where name=($ramSlot . "/" . $packed)]] > 0) do={ :error "A staged UPX TAR already exists. Check uvpn083ram first." }
+}
+# A drive may have been unplugged during a prompt or a download.
+:local checkTarget do={
+    :if ([:len [/file find where name=$4]] > 0) do={ :error ("Target already exists: " . $4) }
+    :if ($1 = "internal") do={
+        :if ([/system resource get free-hdd-space] < $3) do={ :error "Insufficient internal storage" }
+    } else={
+        :local found [/disk find where mount-point=$1 and mounted=yes and mount-filesystem=yes]
+        :if ([:len $found] != 1 || [:pick $found 0] != $2) do={ :error "Selected disk changed or unmounted" }
+        :if ([/disk get $2 fs] != "ext4" || [/disk get $2 mount-read-only] != false || [/disk get $2 type] = "tmpfs" || [:typeof [/disk get $2 free]] != "num" || [/disk get $2 free] < $3) do={ :error "Selected disk is no longer suitable" }
+    }
+}
+$checkTarget $diskChoice ($diskIds->$diskChoice) $required $target
 :local validateVeth do={
     :local vOut {"ok"=false}
     :local vWhy "Use IPv4 or IPv4/prefix, prefix 8 to 30"
@@ -270,6 +360,7 @@
 :put ("Universal VPN Core " . $tag . " | " . $image . " | " . $target)
 :onerror setupError in={
     :if ($upx) do={
+        :if ([/system resource get free-memory] < $downloadRam) do={ :error "Free RAM changed. Run setup again." }
         /disk add type=tmpfs slot=$ramSlot tmpfs-max-size=48M smb-sharing=no media-sharing=no
         :set ramId [:pick [/disk find where slot=$ramSlot and type="tmpfs"] 0]
         :if ([:typeof $ramId] != "id") do={ :error "Cannot identify UPX RAM disk" }
@@ -283,6 +374,7 @@
         :if ([/file get [find where name=$archive] size] != ($sizes->$image)) do={ :error "Incomplete UPX TAR" }
         :set files {"01-install.rsc";"02-enable-routing.rsc";"03-disable-routing.rsc";"04-uninstall.rsc"}
     }
+    $checkTarget $diskChoice ($diskIds->$diskChoice) $required $target
     /file add name=$target type=directory
     :foreach key in=$files do={
         :local destination ($target . "/" . $key)

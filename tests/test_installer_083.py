@@ -130,7 +130,16 @@ class Installer083(unittest.TestCase):
         self.assertEqual(set(generated), {*SCRIPTS, "install-latest.rsc"})
         for name, payload in generated.items():
             self.assertLess(len(payload), 65535)
-            self.assertEqual((KIT / name).read_bytes(), payload, name)
+            if name == "install-latest.rsc":
+                # The working installer has interactive prompts. Keep the published
+                # release immutable and verify that both pin exactly the same assets.
+                def pins(text):
+                    return [line for line in text.splitlines() if line.startswith(
+                        (":local tag ", ":local api ", ":local expectedHashes ", ":local sizes "))]
+                self.assertEqual(len(pins(self.loader)), 4)
+                self.assertEqual(pins(payload.decode("ascii")), pins(self.loader))
+            else:
+                self.assertEqual((KIT / name).read_bytes(), payload, name)
             self.assertNotRegex(payload, rb'0\.7[67]b|veth1|uvpn(?:Remove)?07[67]|uvpnVethPackage|uvpnRemoveVeth|#@')
             if name in SCRIPTS:
                 self.assertIn(b"uvpnc-0.83b", payload)
