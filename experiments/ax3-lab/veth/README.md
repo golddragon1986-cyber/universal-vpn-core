@@ -56,7 +56,7 @@
 
 - В `device-mode` нужны `container=yes` и `fetch=yes`, в том числе при ручной установке. Планировщик необязателен. Скрипты не меняют режим устройства.
 - Проверьте время, внешний IPv4 DNS и доступ к GitHub по HTTPS для автоматической загрузки. Укажите интернет-интерфейс в списке `WAN`, доверенные клиентские интерфейсы в `LAN`. Панель доступна в этой сети по HTTP. Исключите гостевые интерфейсы и не открывайте порт 19091 в интернет.
-- Освободите для установки сеть `198.18.0.0/16` для FakeIP и порты TCP 19091 и 8443. Скрипт создаёт служебную сеть VETH между контейнером и мостом RouterOS, сертификаты и пользователя панели. Доступ к REST по HTTPS на порту 8443 ограничен адресом контейнера. Если `www-ssl` уже настроена, установка прервётся. Не отключайте имеющийся доступ к роутеру ради установки.
+- Освободите для установки сеть `198.18.0.0/16` для FakeIP и порты TCP 19091 и 8443. Скрипт создаёт служебную сеть VETH между контейнером и мостом RouterOS, сертификаты и пользователя панели. Доступ к REST по HTTPS на порту 8443 ограничен адресом контейнера. Служба `www-ssl` должна быть выключена, порт — 443, сертификат — `none`. Список `available-from` можно оставить. Установщик сохранит его и разрешит HTTPS REST на порту 8443 только с IP контейнера. При удалении используйте сохранённый установщиком `04-uninstall.rsc`, чтобы вернуть исходный список. Не отключайте имеющийся доступ к роутеру ради установки.
 
 ## Образы и свободное место
 
@@ -91,19 +91,24 @@
 На выбранном диске не должно быть каталога `universal-vpn`. Проверьте, что имя `uvpn-menu-083.rsc` свободно. В **WinBox → New Terminal** выполните одну команду.
 
 ```routeros
-{ /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/394cf6fc7750bd6915dd0f5994a65a48db6f9ff9/scripts/install-latest.rsc" dst-path="uvpn-menu-083.rsc" check-certificate=yes; /import file-name="uvpn-menu-083.rsc" }
+{ /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/4f32fa520d46363e3b3da16f96663e7a1f5f9925/scripts/install-latest.rsc" dst-path="uvpn-menu-083.rsc" check-certificate=yes; /import file-name="uvpn-menu-083.rsc" }
 ```
 
 В меню **Image** введите `1` для полного образа или `2` для UPX. В **Disk number** выберите номер накопителя. Если места хватает, первым будет `Internal`. Далее идут доступные для записи диски ext4 с именами RouterOS, например `usb1-part1`. Для отмены в любом меню нажмите Enter или введите `0`. Если подходящий диск только один, подтвердите его номер. Когда подходит другой вариант образа, меню предложит выбрать его. При отключении выбранного диска установка остановится.
 
 Для запуска без меню задайте в том же терминале `uvpn083Package` и `uvpn083Disk`. Они действуют один раз. Для полного образа на внешнем диске используйте `:global uvpn083Package "plain"` и `:global uvpn083Disk "usb1-part1"`. Для UPX во внутренней памяти используйте `:global uvpn083Package "upx"` и `:global uvpn083Disk "internal"`. Чтобы остановиться при конфликте адресов, задайте `:global uvpnVethNoPrompt true`.
 
-Загрузчик проверяет размеры и SHA-256 по метаданным GitHub для архива и скриптов 02–04. Новый `01-install.rsc` он получает из закреплённой ревизии и сверяет его размер и SHA-512. После распаковки скрипт 01 проверяет `image-id` по [BUILD-INFO.json](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.83b/BUILD-INFO.json). Для проверки байтов TAR на компьютере используйте ручную установку.
+Загрузчик сверяет размеры и SHA-256 по метаданным GitHub для архива и скриптов 02–03. Он получает скрипты 01 и 04 из одной закреплённой ревизии и проверяет размер и SHA-512 каждого файла. После распаковки скрипт 01 проверяет `image-id` по [BUILD-INFO.json](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.83b/BUILD-INFO.json). Для проверки байтов TAR на компьютере используйте ручную установку.
 
 ## Ручная установка
 
-1. Скачайте [новый 01-install.rsc](https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/f90aa58aad120fbb46fa50085d7dd2fd68b78cf1/scripts/01-install.rsc). SHA-256 файла — `f512efe3794044503227a808fdc9c75cd944a0737928ee841960c41c52455243`. Скрипт 01 из исходного релиза использует прежний порядок размещения TAR.
-2. Из [релиза 0.83b](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/tag/v0.83b) скачайте `02-enable-routing.rsc`, `03-disable-routing.rsc`, `04-uninstall.rsc` и один архив. Для этих четырёх файлов проверьте [SHA256SUMS](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.83b/SHA256SUMS). Команда PowerShell — `Get-FileHash -Algorithm SHA256 -Path *.tar,*.rsc`.
+1. Скачайте [01-install.rsc](https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/289823970507646efc2f4381f0cff321fd561779/scripts/01-install.rsc) и [04-uninstall.rsc](https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/289823970507646efc2f4381f0cff321fd561779/scripts/04-uninstall.rsc) вместе. Сверьте SHA-256 каждого файла по таблице.
+2. Из [релиза 0.83b](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/tag/v0.83b) скачайте `02-enable-routing.rsc`, `03-disable-routing.rsc` и один архив. Для этих трёх файлов используйте [SHA256SUMS](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.83b/SHA256SUMS). Команда PowerShell — `Get-FileHash -Algorithm SHA256 -Path *.tar,*.rsc`.
+
+| Файл | SHA-256 |
+|---|---|
+| `01-install.rsc` | `cb6204231ba1c19f4577649c3e010f14ed30c33e7172f64e7ec4ec4ce9665548` |
+| `04-uninstall.rsc` | `b97c2aac0f4182657ed931d607f5f6492c4fbdc9bfd90df41adfbef72ebfa3db` |
 
 | Платформа | Полный | UPX |
 |---|---|---|
@@ -185,6 +190,8 @@
 Контейнер и данные сохранятся. Для повторного включения выполните `02-enable-routing.rsc` на работающем контейнере и обновите DNS-кеш и соединения клиентов.
 
 ## Удаление 0.83b
+
+Файл `www-ssl-before.json` появляется в папке установки, если у выключенной службы был список разрешённых адресов. Сохраните этот файл до удаления. Скрипт 04 проверит его контрольную сумму перед остановкой контейнера, выключит `www-ssl` и восстановит список. При утрате или несовпадении файла восстановите его из копии с этого роутера.
 
 **Скрипт удалит контейнер и рабочие данные, включая подписки и настройки.** Сохраните резервные копии на компьютер и выполните действия из раздела об отключении маршрутизации. Подтверждение действует один раз. После импорта дополнительного запроса не будет.
 
