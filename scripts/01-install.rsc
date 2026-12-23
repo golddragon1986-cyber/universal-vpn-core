@@ -307,17 +307,41 @@ $checkVethSlot
 :if ([:len $routerDnsPrimary] = 0) do={ :error "No independent upstream DNS in RouterOS; configure a DNS server outside this router and container" }
 :local firstFilter [:pick [/ip firewall filter find where dynamic=no] 0]
 :local firstNat [:pick [/ip firewall nat find where dynamic=no] 0]
-:local restService [/ip service find where name="www-ssl" and dynamic=no]
-:if ([:len $restService] != 1) do={ :error "RouterOS HTTPS service unavailable" }
-:if ([/ip service get $restService disabled] = false || [/ip service get $restService port] != 443 || [/ip service get $restService certificate] != "none") do={
-    :error "www-ssl is already configured; cannot provision an isolated REST endpoint"
+# Only a disabled, unassigned HTTPS service may be used. Its address list
+# is preserved by 01 and restored by the matching 04.
+:local checkRest do={
+    :local svc [/ip service find where name="www-ssl" and dynamic=no]
+    :if ([:len $svc] != 1) do={ :error "RouterOS HTTPS service unavailable" }
+    :if ([/ip service get $svc disabled] != true || [/ip service get $svc port] != 443 || [/ip service get $svc certificate] != "none") do={
+        :error "www-ssl is already configured; cannot provision an isolated REST endpoint"
+    }
+    :if ([:len [/ip service find where disabled=no and port=8443]] > 0) do={ :error "REST port 8443 is already in use" }
+    :local prior [/ip service get $svc available-from]
+    :if ([:len $prior] > 0) do={
+        :local encoded [:serialize value=$prior to=json options=json.no-string-conversion]
+        :if ([:typeof $prior] != "array" || [:len $encoded] >= 60000) do={ :error "Cannot save www-ssl address restrictions" }
+        :local decoded [:deserialize value=$encoded from=json options=json.no-string-conversion]
+        :if ([:tostr $decoded] != [:tostr $prior]) do={ :error "Cannot restore www-ssl address restrictions" }
+    }
+    :return [:pick $svc 0]
 }
-:local serviceAddresses [/ip service get $restService available-from]
-:if ([:len $serviceAddresses] > 0) do={ :error "www-ssl already has address restrictions; cannot provision REST" }
+:local restService [$checkRest]
+:local serviceAddresses ""
+:local aclPath ($base . "/www-ssl-before.json")
+:local aclId
+:local aclJson ""
+:if ([:len [/file find where name=$aclPath]] > 0) do={ :error "Existing www-ssl backup. Inspect the installation folder." }
+:if ([:len [/ip service get $restService available-from]] > 0) do={
+    :set serviceAddresses [/ip service get $restService available-from]
+    :set aclJson [:serialize value=$serviceAddresses to=json options=json.no-string-conversion]
+    :local uninstaller [/file find where name=($base . "/04-uninstall.rsc")]
+    :if ([:len $uninstaller] != 1 || [:convert [/file get $uninstaller contents] from=raw to=hex transform=sha512] != "395a3d722e746747328a8286fa78b15caa66f0408a39ec74ac0d728f41ef7b4a100e8fd7c1aff54dc3a7eca6c01d583d40c1e638117fb1f976eb3a80bf8eac3a") do={
+        :error "A matching 04-uninstall.rsc is required to restore the www-ssl address list"
+    }
+}
 :if ([:len [/user find where name="uvpn-main-panel"]] > 0 || [:len [/user group find where name="uvpn-main-rest"]] > 0 || [:len [/certificate find where name="uvpn-main-ca" or name="uvpn-main-rest"]] > 0 || [:len [/routing table find where name="uvpn-main-direct"]] > 0 || [:len [/file find where name="uvpn-main-ca-export.crt"]] > 0) do={
     :error "Existing REST or WAN bypass resources; remove the previous version using its own uninstaller"
 }
-:if ([:len [/ip service find where disabled=no and port=8443]] > 0) do={ :error "REST port 8443 is already in use" }
 # The VETH prompt may have taken time. Revalidate the archive before changing RouterOS.
 :if ([:len [/disk find where slot=$ramSlot and type="tmpfs" and mount-point=$ramSlot and mounted=yes]] != 1 || [/disk get $ramId mount-point] != $ramSlot || [/file get [find where name=$image] size] != ($tarBytes->$tarName)) do={ :error "RAM disk or TAR changed" }
 :if ([/system resource get free-memory] < $stageRam) do={ :error "Insufficient free RAM for extraction" }
@@ -326,7 +350,18 @@ $checkVethSlot
 /file set [find where name=$marker] contents="uvpnc-0.83b"
 :if ([/file get [find where name=$marker] contents] != "uvpnc-0.83b") do={ :error "Cannot write 0.83b installation marker" }
 :local vWorkerStage false
+:local restOwned false
 :onerror installError in={
+    # Keep the list outside the container mount. Older removal scripts reject
+    # the extra digest key instead of silently clearing a pre-existing ACL.
+    :if ([:len $aclJson] > 0) do={
+        /file add name=$aclPath type=file
+        :set aclId [:pick [/file find where name=$aclPath] 0]
+        /file set $aclId contents=$aclJson
+        :if ([/file get $aclId contents] != $aclJson) do={ :error "Cannot verify www-ssl backup" }
+        /container envs add list=uvpn-main key=UVPNC_WWW_SSL_SHA512 value=[:convert $aclJson from=raw to=hex transform=sha512]
+        :put "Saved the disabled www-ssl address list for removal."
+    }
     :foreach network,present in=$clientNetworks do={
         /ip firewall address-list add list=$clients address=$network comment=$tag
     }
@@ -390,7 +425,11 @@ $checkVethSlot
     /ip firewall filter add chain=input in-interface=uvpn-main-br src-address=$vIp dst-address=$vGw protocol=tcp dst-port=8443 action=accept comment=$tag place-before=$restDrop
     /ip firewall filter add chain=input in-interface=uvpn-main-br src-address=$vIp dst-address=$vGw protocol=udp dst-port=53 action=accept comment=$tag place-before=$restDrop
     /ip firewall filter add chain=input in-interface=uvpn-main-br src-address=$vIp dst-address=$vGw protocol=tcp dst-port=53 action=accept comment=$tag place-before=$restDrop
+    :if ([$checkRest] != $restService || [:tostr [/ip service get $restService available-from]] != [:tostr $serviceAddresses]) do={ :error "www-ssl changed during installation" }
     /ip service set $restService disabled=no port=8443 certificate=uvpn-main-rest available-from=($vIp . "/32")
+    :set restOwned true
+    :local newAccess [:tostr [/ip service get $restService available-from]]
+    :if ($newAccess != ($vIp . "/32") && $newAccess != $vIp) do={ :error "Cannot restrict REST to container" }
     # Recheck after the interactive prompt and certificate provisioning.
     $checkVethSlot
     :set vWorkerStage true
@@ -687,8 +726,12 @@ $checkVethSlot
             :foreach id in=[/system script find where name="uvpn-main-veth-change" and comment="uvpn-main: veth worker"] do={ /system script remove $id }
             :foreach id in=[/ip firewall address-list find where list="uvpn-main-veth-request" and address="127.0.0.1" and disabled=yes and comment="idle"] do={ /ip firewall address-list remove $id }
         }
-        :foreach id in=[/ip service find where name="www-ssl" and dynamic=no and certificate="uvpn-main-rest"] do={
-            /ip service set $id disabled=yes port=443 certificate=none available-from=""
+        :if ($restOwned) do={
+            /ip service set $restService disabled=yes port=443 certificate=none available-from=$serviceAddresses
+            :if ([:tostr [/ip service get $restService available-from]] != [:tostr $serviceAddresses]) do={ :error "Check www-ssl recovery. Backup retained." }
+        }
+        :if ([:typeof $aclId] = "id") do={
+            :if ([/file get $aclId name] = $aclPath) do={ /file remove $aclId }
         }
         :foreach id in=[/user find where name="uvpn-main-panel" and group="uvpn-main-rest"] do={ /user remove $id }
         :if ([:len [/user find where group="uvpn-main-rest"]] = 0) do={
