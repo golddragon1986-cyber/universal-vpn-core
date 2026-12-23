@@ -45,3 +45,59 @@ sh tproxy-tcp-test.sh off
 Временные правила выбирают новые внешние TCP-сеансы клиента и последующие пакеты сокетов TProxy. Вход привязан к `127.0.0.1:19076`. DNS на порту 53, UDP, локальные назначения и уже идущие TCP-сеансы TUN сохраняют свой путь. В мониторе соединений проверьте тип входа, канал и рост счётчиков ответов.
 
 Перед повторным применением конфигурации Mihomo или заменой ядра завершите эксперимент командой `off`. Перезапуск контейнера очищает временные сетевые правила. При смене режима часть активных сеансов может переподключиться.
+
+## Один поиск TCP-сессии на блок GSO
+
+Диагностическая сборка `uvpnc-meter2+gso-batch1+cpu-prof` работает с Mihomo v1.19.35 и sing-tun v0.4.30. Изменён цикл обработки Linux TUN со стеком `system`. Для первого сегмента остаётся штатный поиск. В пределах одного чтения повторно используются только адреса и порты преобразования, только для проверенных TCP-сегментов IPv4 одного потока. Контрольные суммы пересчитывает штатная функция. Смена адреса или порта, IPv4 с опциями или фрагментацией, служебные флаги TCP, UDP и IPv6 обрабатываются прежним путём. Между чтениями результат не сохраняется.
+
+### Сборка для ARM64
+
+Используйте распакованный исходный архив 0.83b, Go 1.27.5 и переменную `REPO` из раздела про учёт трафика. Запускайте команды из отдельного каталога `core` вне рабочего дерева Git. Приготовьте рядом свободный каталог для копии зависимости. Изменять общий кеш модулей не требуется.
+
+```bash
+set -euo pipefail
+export CGO_ENABLED=0 GOWORK=off GOTOOLCHAIN=local
+test "$(go env GOVERSION)" = go1.27.5
+test ! -e ../sing-tun
+go mod download github.com/metacubex/sing-tun
+cp -R "$(go env GOMODCACHE)/github.com/metacubex/sing-tun@v0.4.30" ../sing-tun
+chmod -R u+w ../sing-tun
+(cd ../sing-tun && git apply "$REPO/patches/sing-tun-gso-batch.patch")
+git apply "$REPO/patches/mihomo-meter-groups.patch"
+git apply "$REPO/patches/mihomo-cpu-profile.patch"
+cp go.mod ../prof.mod
+cp go.sum ../prof.sum
+printf '\nreplace github.com/metacubex/sing-tun => ../sing-tun\n' >> ../prof.mod
+flags=(-mod=readonly -modfile=../prof.mod -buildvcs=false -tags with_gvisor -trimpath)
+go test "${flags[@]}" -run '^TestUVPNC' github.com/metacubex/sing-tun ./tunnel/statistic
+go test "${flags[@]}" -run '^TestUVPNCProfile' uvpnc_profiler.go uvpnc_profiler_test.go
+ldflags=$(sed -n "s/^ldflags='\(.*\)'$/\1/p" build-uvpnc.sh)
+test -n "$ldflags"
+ldflags=${ldflags/diagnostics-v1/diagnostics-v1+uvpnc-meter2+gso-batch1+cpu-prof}
+GOOS=linux GOARCH=arm64 GOARM64=v8.0 go build "${flags[@]}" -ldflags "$ldflags" -o ../mihomo-arm64 .
+```
+
+Для воспроизведения микротеста соберите `go test "${flags[@]}" -c -o ../gso-check github.com/metacubex/sing-tun` под Linux ARM64. На ax³ выполните `GOMAXPROCS=1 ./gso-check -test.run '^TestUVPNC' -test.bench '^BenchmarkUVPNC' -test.benchtime 80ms -test.count 5`.
+
+Медианное сокращение времени на разделение и обработку синтетического блока в этом тесте на ax³ приведено ниже. Время передачи в сеть, повторной сборки GRO и работы VPN в тест не входит.
+
+| Сегментов | Прямое направление | Обратное направление |
+|---:|---:|---:|
+| 1 | 4,1% | 0,7% |
+| 2 | 10,3% | 3,9% |
+| 8 | 20,8% | 18,9% |
+| 32 | 29,1% | 20,8% |
+
+### Снятие CPU-профиля
+
+Внутри контейнера укажите `d=/dev/shm/uvpnc-cpu-$(pidof mihomo)`. Только владелец рабочего каталога может управлять записью. HTTP-отладка не требуется. Запускайте по одной команде.
+
+| Команда | Действие |
+|---|---|
+| `touch "$d/probe"` | Проверка на 3 секунды с записью `probe.pprof` и `probe.json` |
+| `touch "$d/arm"` | Однократный профиль на 30 секунд после первой секунды с суммой приёма и передачи от 1 250 000 байт |
+| `touch "$d/now"` | Профиль на 30 секунд без ожидания порога |
+
+Во время записи появляется скрытый файл `.recording-…`. По завершении заберите `cpu.pprof` и `cpu.json` из этого каталога. Повторный запуск заменит последнюю пару. Файл `cpu.error` сообщает об ошибке. Файлы находятся в tmpfs и теряются при остановке контейнера. Для анализа используйте `go tool pprof -top cpu.pprof` и `go tool pprof -top -cum cpu.pprof`.
+
+JSON содержит два снимка счётчиков, в начале и конце записи. Разница `Reused` показывает, сколько повторных поисков удалось пропустить. `BatchReads` и `Segments` учитывают только чтения с несколькими сегментами. Для замера нужен трафик реального клиента через TUN с включённым GSO. Встроенный тест через SOCKS может вызвать запись по порогу, но не проходит через TUN.

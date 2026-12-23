@@ -11,6 +11,8 @@ patches/mihomo-client-dns.patch text eol=lf whitespace=-blank-at-eol,-space-befo
 patches/mihomo-protocol-totals.patch text eol=lf whitespace=-blank-at-eol,-space-before-tab
 patches/mihomo-diagnostics.patch text eol=lf whitespace=-blank-at-eol,-space-before-tab
 patches/mihomo-meter-groups.patch text eol=lf whitespace=-blank-at-eol,-space-before-tab
+patches/mihomo-cpu-profile.patch text eol=lf whitespace=-blank-at-eol,-space-before-tab
+patches/sing-tun-gso-batch.patch text eol=lf whitespace=-blank-at-eol,-space-before-tab
 experiments/ax3-lab/tproxy-tcp-test.sh text eol=lf
 scripts/prepare-components-08.rsc text eol=lf
 version/0.81b/universal-vpn/* text eol=lf

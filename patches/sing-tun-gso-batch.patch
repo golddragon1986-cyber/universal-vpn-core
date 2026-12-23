@@ -1,0 +1,297 @@
+diff --git a/stack_system.go b/stack_system.go
+--- a/stack_system.go
++++ b/stack_system.go
+@@ -258,17 +258,7 @@
+ 		if n == 0 {
+ 			continue
+ 		}
+-		for i := 0; i < n; i++ {
+-			packetSize := packetSizes[i]
+-			if packetSize < header.IPv4MinimumSize {
+-				continue
+-			}
+-			packetBuffer := packetBuffers[i]
+-			packet := packetBuffer[s.frontHeadroom : s.frontHeadroom+packetSize]
+-			if s.processPacket(packet) {
+-				writeBuffers = append(writeBuffers, packetBuffer[:s.frontHeadroom+packetSize])
+-			}
+-		}
++		writeBuffers = s.processLinuxBatch(packetBuffers[:n], packetSizes[:n], writeBuffers)
+ 		if len(writeBuffers) > 0 {
+ 			_, err = linuxTUN.BatchWrite(writeBuffers, s.frontHeadroom)
+ 			if err != nil {
+diff --git a/uvpnc_batch.go b/uvpnc_batch.go
+new file mode 100644
+--- /dev/null
++++ b/uvpnc_batch.go
+@@ -0,0 +1,81 @@
++package tun
++
++import (
++	"net/netip"
++	"sync/atomic"
++
++	"github.com/metacubex/sing-tun/internal/gtcpip/header"
++)
++
++// Only count multi-segment reads. Leave the ordinary one-packet path alone.
++var batchReads, batchSegments, batchReused atomic.Uint64
++
++func UVPNCBatchStats() (reads, segments, reused uint64) {
++	return batchReads.Load(), batchSegments.Load(), batchReused.Load()
++}
++
++// Restrict reuse to unfragmented IPv4 TCP data. The IPv4 header is exactly
++// 20 bytes, so bytes 12..23 are both addresses followed by both TCP ports.
++func tcpBatchEligible(p []byte) bool {
++	if len(p) < 40 || p[0] != 0x45 || p[9] != 6 || p[6]&0xbf != 0 || p[7] != 0 ||
++		p[33]&0x17 != 0x10 || !header.IPv4(p).IsValid(len(p)) {
++		return false
++	}
++	hlen := int(p[32]>>4) * 4
++	return hlen >= 20 && int(header.IPv4(p).TotalLength()) == len(p) && 20+hlen < len(p)
++}
++
++func (s *System) processLinuxBatch(buffers [][]byte, sizes []int, out [][]byte) [][]byte {
++	if len(buffers) == 1 {
++		if sizes[0] >= header.IPv4MinimumSize {
++			buf := buffers[0][:s.frontHeadroom+sizes[0]]
++			if s.processPacket(buf[s.frontHeadroom:]) {
++				out = append(out, buf)
++			}
++		}
++		return out
++	}
++	if len(buffers) == 0 {
++		return out
++	}
++	return s.processGSOSegments(buffers, sizes, out)
++}
++
++// A Linux virtual-header read splits a single GSO frame. Keep the mapping
++// only until this batch ends, and check every segment before reusing it.
++func (s *System) processGSOSegments(buffers [][]byte, sizes []int, out [][]byte) [][]byte {
++	var key [12]byte
++	var src, dst netip.AddrPort
++	var reused uint64
++	canCache := len(s.inet4LoopbackAddress) == 0
++	for i, buf := range buffers {
++		if sizes[i] < header.IPv4MinimumSize {
++			continue
++		}
++		buf = buf[:s.frontHeadroom+sizes[i]]
++		p := buf[s.frontHeadroom:]
++		if i == 0 && canCache && tcpBatchEligible(p) {
++			key = [12]byte(p[12:24])
++			if !s.processPacket(p) {
++				continue
++			}
++			ip := header.IPv4(p)
++			tcp := header.TCP(ip.Payload())
++			src = netip.AddrPortFrom(ip.SourceAddr(), tcp.SourcePort())
++			dst = netip.AddrPortFrom(ip.DestinationAddr(), tcp.DestinationPort())
++		} else if src.IsValid() && tcpBatchEligible(p) && [12]byte(p[12:24]) == key {
++			rewriteIPv4TCP(header.IPv4(p), header.TCP(p[20:]), s.txChecksumOffload,
++				src.Addr(), src.Port(), true, dst.Addr(), dst.Port(), true)
++			reused++
++		} else if !s.processPacket(p) {
++			continue
++		}
++		out = append(out, buf)
++	}
++	batchReads.Add(1)
++	batchSegments.Add(uint64(len(buffers)))
++	if reused != 0 {
++		batchReused.Add(reused)
++	}
++	return out
++}
+diff --git a/uvpnc_batch_test.go b/uvpnc_batch_test.go
+new file mode 100644
+--- /dev/null
++++ b/uvpnc_batch_test.go
+@@ -0,0 +1,184 @@
++package tun
++
++import (
++	"bytes"
++	"context"
++	"encoding/binary"
++	"fmt"
++
++	"net/netip"
++	"testing"
++	"time"
++)
++
++type axTestBatch struct {
++	s       *System
++	input   []byte
++	buffers [][]byte
++	sizes   []int
++	opt     GSOOptions
++}
++
++func makeAxTest(t testing.TB, count int, back bool) *axTestBatch {
++	ctx, cancel := context.WithCancel(context.Background())
++	t.Cleanup(cancel)
++	a := netip.MustParseAddrPort("10.0.0.35:49500")
++	b := netip.MustParseAddrPort("203.0.113.70:443")
++	s := &System{frontHeadroom: 10, inet4Address: netip.MustParseAddr("198.18.0.0"), inet4NextAddress: netip.MustParseAddr("198.18.0.1"), tcpPort: 34091, tcpNat4: NewNat(ctx, time.Hour)}
++	port, e := s.tcpNat4.Lookup(a, b)
++	if e != nil {
++		t.Fatal(e)
++	}
++	if back {
++		a = netip.AddrPortFrom(s.inet4Address, s.tcpPort)
++		b = netip.AddrPortFrom(s.inet4NextAddress, port)
++	}
++	in := make([]byte, 40+1448*count-135)
++	in[0] = 0x45
++	in[6] = 0x40
++	in[8] = 60
++	in[9] = 6
++	binary.BigEndian.PutUint16(in[2:], uint16(len(in)))
++	copy(in[12:16], a.Addr().AsSlice())
++	copy(in[16:20], b.Addr().AsSlice())
++	binary.BigEndian.PutUint16(in[20:], a.Port())
++	binary.BigEndian.PutUint16(in[22:], b.Port())
++	binary.BigEndian.PutUint32(in[24:], 111222)
++	binary.BigEndian.PutUint32(in[28:], 333444)
++	in[32] = 0x50
++	in[33] = 0x18
++	in[34] = 0x44
++	for i := 40; i < len(in); i++ {
++		in[i] = byte(i * 27)
++	}
++	buffers := make([][]byte, count)
++	for i := range buffers {
++		buffers[i] = make([]byte, 9010)
++	}
++	return &axTestBatch{s, in, buffers, make([]int, count), GSOOptions{GSOType: GSOTCPv4, HdrLen: 40, CsumStart: 20, CsumOffset: 16, GSOSize: 1448, NeedsCsum: true}}
++}
++
++func (a *axTestBatch) split() {
++	n, err := GSOSplit(a.input, a.opt, a.buffers, a.sizes, 10)
++	if err != nil || n != len(a.buffers) {
++		panic("split failed")
++	}
++}
++func (a *axTestBatch) reference(out [][]byte) [][]byte {
++	for i, buf := range a.buffers {
++		if a.sizes[i] < 20 {
++			continue
++		}
++		buf = buf[:10+a.sizes[i]]
++		if a.s.processPacket(buf[10:]) {
++			out = append(out, buf)
++		}
++	}
++	return out
++}
++func TestUVPNCGSOMapping(t *testing.T) {
++	for _, back := range []bool{false, true} {
++		for _, offload := range []bool{false, true} {
++			for _, n := range []int{1, 2, 3, 4, 8, 16, 32, 44} {
++				x, y := makeAxTest(t, n, back), makeAxTest(t, n, back)
++				x.s.txChecksumOffload = offload
++				y.s.txChecksumOffload = offload
++				x.split()
++				y.split()
++				ref := x.reference(nil)
++				_, _, base := UVPNCBatchStats()
++				got := y.s.processLinuxBatch(y.buffers, y.sizes, nil)
++				_, _, now := UVPNCBatchStats()
++				if now-base != uint64(n-1) || len(ref) != n || len(got) != n {
++					t.Fatal("lookup count", back, n, offload, now-base)
++				}
++				for i := range ref {
++					if !bytes.Equal(ref[i], got[i]) {
++						t.Fatal("different TCP bytes", back, n, offload, i)
++					}
++				}
++			}
++		}
++	}
++}
++func TestUVPNCGSOFallback(t *testing.T) {
++	for _, change := range []string{"port", "src", "dst", "fin", "syn", "rst", "fragment", "short", "loopback"} {
++		x, y := makeAxTest(t, 4, false), makeAxTest(t, 4, false)
++		for _, a := range []*axTestBatch{x, y} {
++			a.split()
++			p := a.buffers[1][10:]
++			switch change {
++			case "port":
++				p[21] ^= 3
++			case "src":
++				p[15] ^= 1
++			case "dst":
++				p[19] ^= 1
++			case "fin":
++				p[33] |= 1
++			case "syn":
++				p[33] |= 2
++			case "rst":
++				p[33] |= 4
++			case "fragment":
++				p[6] = 0x20
++			case "short":
++				a.sizes[1] = 12
++			case "loopback":
++				a.s.inet4LoopbackAddress = []netip.Addr{netip.MustParseAddr("203.0.113.70")}
++			}
++		}
++		ref := x.reference(nil)
++		_, _, base := UVPNCBatchStats()
++		got := y.s.processLinuxBatch(y.buffers, y.sizes, nil)
++		_, _, now := UVPNCBatchStats()
++		want := uint64(2)
++		if change == "loopback" {
++			want = 0
++		}
++		if now-base != want || len(ref) != len(got) {
++			t.Fatal(change, now-base, len(got))
++		}
++		for i := range ref {
++			if !bytes.Equal(ref[i], got[i]) {
++				t.Fatal(change, i)
++			}
++		}
++	}
++}
++func TestUVPNCNoBatchCarry(t *testing.T) {
++	a := makeAxTest(t, 4, false)
++	a.split()
++	output := a.s.processLinuxBatch(a.buffers, a.sizes, nil)
++	prev := binary.BigEndian.Uint16(output[0][30:32])
++	a.s.tcpNat4 = NewNat(t.Context(), time.Hour)
++	a.s.tcpNat4.portIndex = prev + 20
++	a.split()
++	next := a.s.processLinuxBatch(a.buffers, a.sizes, nil)
++	for _, p := range next {
++		if binary.BigEndian.Uint16(p[30:32]) != prev+20 {
++			t.Fatal("reused previous batch")
++		}
++	}
++}
++func BenchmarkUVPNCGSOBatch(b *testing.B) {
++	for _, back := range []bool{false, true} {
++		for _, n := range []int{1, 2, 8, 32} {
++			for _, mode := range []string{"old", "batch"} {
++				b.Run(fmt.Sprintf("back%v_seg%d_%s", back, n, mode), func(b *testing.B) {
++					a := makeAxTest(b, n, back)
++					out := make([][]byte, 0, n)
++					b.ResetTimer()
++					for i := 0; i < b.N; i++ {
++						a.split()
++						if mode == "old" {
++							out = a.reference(out[:0])
++						} else {
++							out = a.s.processLinuxBatch(a.buffers, a.sizes, out[:0])
++						}
++					}
++				})
++			}
++		}
++	}
++}
