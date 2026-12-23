@@ -5,9 +5,9 @@ import tempfile
 import unittest
 from pathlib import Path
 if __package__:
-    from .render import main, render, VERSION, HERE
+    from .render import main, render, ram_bytes, VERSION, HERE
 else:
-    from render import main, render, VERSION, HERE
+    from render import main, render, ram_bytes, VERSION, HERE
 
 def data():
     entries = {}
@@ -59,14 +59,27 @@ class Installer(unittest.TestCase):
         self.assertNotIn('Multiple suitable ext4 disks',loader)
         self.assertNotIn('$internalFits',loader)
 
-    def test_size_plan_and_measured_peaks_are_separate_from_limits(self):
+    def test_ram_is_peak_plus_twenty_percent_rounded_up_to_four_mib(self):
+        mib=1024**2
+        self.assertEqual(ram_bytes(10*1024),12*mib)
+        self.assertEqual(ram_bytes(10*1024+1),16*mib)
+        self.assertEqual(ram_bytes(10*1024-1),12*mib)
+        for variant,peak,limit in [('armv7',38.7,48),('armv7-upx',81.8,100),
+                                   ('arm64',48.9,60),('arm64-upx',97.1,120)]:
+            name=f'universal-vpn-core-{variant}.tar'
+            for script in (self.loader,self.setup):
+                self.assertIn(f'"{name}"={limit*mib}',script)
+            self.assertIn(f'"{name}"="{peak}"',self.loader)
+        self.assertIn(':local stageRam (($ramBytes->$tarName) - ($tarBytes->$tarName))',self.setup)
+        self.assertEqual(self.setup.count('[/system resource get free-memory] < $stageRam'),2)
+
+    def test_menu_uses_the_matching_ram_limit(self):
         loader=self.loader
         self.assertIn('15 MiB for subscriptions and logs', loader)
-        self.assertIn('0.81b RAM peaks are reference only', loader)
-        self.assertIn('Full used disk, UPX used RAM', loader)
-        for field,v7,v64 in [('fullPeak','38.7','48.9'),('upxPeak','81.8','97.1')]:
-            self.assertIn(f':local {field} "{v7}"',loader)
-            self.assertIn(f':set {field} "{v64}"',loader)
+        self.assertIn('0.81b peak + 20%', loader)
+        for field,tar in [('full','plain'),('upx','packed')]:
+            self.assertIn(f':local {field}Peak ($ramPeaks->${tar})',loader)
+            self.assertIn(f':local {field}Ram ($ramBytes->${tar})',loader)
         self.assertEqual(loader.count('Previous RAM peak:'), 2)
         self.assertIn(':set required $fullBytes',loader)
         self.assertIn(':set required $upxBytes',loader)
@@ -74,9 +87,8 @@ class Installer(unittest.TestCase):
 
     def test_disk_eligibility_and_recheck(self):
         loader=self.loader
-        for field,values in [('fullBytes',[100]),('upxBytes',[50]),('fullRam',[96]),('upxRam',[96,192])]:
-            for mib in values:
-                self.assertIn(f'{field} {mib*1048576}',loader)
+        for field,mib in [('fullBytes',100),('upxBytes',50)]:
+            self.assertIn(f'{field} {mib*1048576}',loader)
         for check in ('[/disk get $disk mounted] = true','[/disk get $disk fs] = "ext4"',
                       '[/disk get $disk mount-read-only] = false','[/disk get $disk type] != "tmpfs"',
                       '[:len [/file find where name=$folder]] = 0','[:len [/file find where name=$internal]] = 0',
@@ -181,8 +193,8 @@ class Installer(unittest.TestCase):
         for script in (self.loader,self.setup):
             for marker in ('RAM disk identity changed','RAM disk mount changed','Extraction still in progress','Unexpected files'):
                 self.assertLess(script.index(marker),script.index('/disk remove $owned'))
-        for mib in (100,50,96,192):self.assertIn(str(mib*1024*1024),self.loader)
-        for mib in (99,49,64,128,16):self.assertIn(str(mib*1024*1024),self.setup)
+        for mib in (100,50,48,60,120):self.assertIn(str(mib*1024*1024),self.loader)
+        for mib in (99,49,48,100,60,120,16):self.assertIn(str(mib*1024*1024),self.setup)
         self.assertNotIn('167772160',self.setup)
         self.assertNotIn('84934656',self.loader)
 

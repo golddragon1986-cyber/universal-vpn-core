@@ -15,6 +15,7 @@
 :local packed ("universal-vpn-core-" . $model . "-upx.tar")
 :local digests #@IMAGE_IDS@
 :local tarBytes #@TAR_BYTES@
+:local ramBytes #@RAM_BYTES@
 # The installer only accepts the matching TAR on the dedicated tmpfs.
 :local ramSlot "uvpn083ram"
 :local ramList [/disk find where slot=$ramSlot and type="tmpfs" and mount-point=$ramSlot and mounted=yes]
@@ -31,14 +32,13 @@
 :local image ($ramSlot . "/" . $tarName)
 :local digest ($digests->$tarName)
 :local upx ($tarName = $packed)
-:local stageRam 67108864
-:if ($upx) do={
-    :set minimum 51380224
-    :if ($arch = "arm64") do={ :set stageRam 134217728 }
-}
+:if ($upx) do={ :set minimum 51380224 }
 :if ([/file get [find where name=$image] size] != ($tarBytes->$tarName)) do={ :error "Invalid 0.83b TAR size" }
+# The verified TAR is already resident on tmpfs. Count it once, using its
+# exact byte length rather than the size limit of the temporary disk.
+:local stageRam (($ramBytes->$tarName) - ($tarBytes->$tarName))
 :if ([/system resource get free-memory] < $stageRam) do={
-    :error ("Need " . ($stageRam / 1048576) . " MiB of free RAM after staging the TAR")
+    :error ("Need " . (($ramBytes->$tarName) / 1048576) . " MiB of RAM including the staged TAR")
 }
 #@RELEASE_RAM@
 :local internal "universal-vpn"

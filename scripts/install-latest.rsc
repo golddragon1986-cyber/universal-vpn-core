@@ -14,12 +14,8 @@
 :local model "armv7"
 :local fullBytes 104857600
 :local upxBytes 52428800
-# A full TAR fits in 32 MiB. Keep another 64 MiB free for extraction.
-:local fullRam 100663296
-:local upxRam 100663296
 :if ($arch = "arm64") do={
     :set model "arm64"
-    :set upxRam 201326592
 } else={
     :if ($arch != "arm") do={ :error "Universal VPN Core requires RouterOS ARM or ARM64" }
 }
@@ -30,6 +26,10 @@
 :local ramSlot "uvpn083ram"
 :local plain ("universal-vpn-core-" . $model . ".tar")
 :local packed ("universal-vpn-core-" . $model . "-upx.tar")
+:local ramBytes {"universal-vpn-core-arm64-upx.tar"=125829120;"universal-vpn-core-arm64.tar"=62914560;"universal-vpn-core-armv7-upx.tar"=104857600;"universal-vpn-core-armv7.tar"=50331648}
+:local ramPeaks {"universal-vpn-core-arm64-upx.tar"="97.1";"universal-vpn-core-arm64.tar"="48.9";"universal-vpn-core-armv7-upx.tar"="81.8";"universal-vpn-core-armv7.tar"="38.7"}
+:local fullRam ($ramBytes->$plain)
+:local upxRam ($ramBytes->$packed)
 :local internal "universal-vpn"
 :if ([:len [/file find where name="flash"]] > 0) do={ :set internal "flash/universal-vpn" }
 
@@ -82,20 +82,16 @@
 :local diskOrder {"internal"}
 :foreach key,diskId in=$diskIds do={ :set diskOrder ($diskOrder,$key) }
 :local promptImage ([:len $variant] = 0)
-# Measurements are reference data only. The old full TAR was downloaded to disk.
 :local downloadRam $fullRam
-:local fullPeak "38.7"
-:local upxPeak "81.8"
-:if ($arch = "arm64") do={
-    :set fullPeak "48.9"
-    :set upxPeak "97.1"
-}
+:local fullPeak ($ramPeaks->$plain)
+:local upxPeak ($ramPeaks->$packed)
 :local target ""
 :while ([:len $target] = 0) do={
     :if ($promptImage) do={
         :put ("Universal VPN Core " . $tag . " | " . $model)
         :put "Disk minimum includes 15 MiB for subscriptions and logs."
-        :put "0.81b RAM peaks are reference only (Full used disk, UPX used RAM)."
+        :put "Free RAM = 0.81b peak + 20%, rounded up to 4 MiB steps."
+        :put "In those tests Full staged the TAR on disk, UPX in RAM."
         :put ("1. Full (uncompressed) - " . ($fullBytes / 1048576) . " MiB disk, " . ($fullRam / 1048576) . " MiB free RAM")
         :put ("   Previous RAM peak: " . $fullPeak . " MiB")
         :put ("2. UPX (compressed) - " . ($upxBytes / 1048576) . " MiB disk, " . ($upxRam / 1048576) . " MiB free RAM")
@@ -336,9 +332,9 @@ $checkTarget $diskChoice ($diskIds->$diskChoice) $required $target
 }
 # 0.83b's original step 01 requires plain TARs on disk. Pin the matching
 # RAM-aware replacement separately; release assets 02-04 and images stay intact.
-:local setupUrl "https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/0ea5a7a8db9137c10063ccb03d50b1a79d93d3f1/scripts/01-install.rsc"
-:local setupBytes 49642
-:local setupHash "fa5ed7c59e9ffabc96fdbb9d2ac40ddc108a9c75fa3bd2d618b2dd06c93a404e3514c1e0ff07f619c627da53c5a6906f797d54138dd399216825426b441b8739"
+:local setupUrl "https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/f90aa58aad120fbb46fa50085d7dd2fd68b78cf1/scripts/01-install.rsc"
+:local setupBytes 49962
+:local setupHash "46b16df2c0fcf10ad7c338db96c5b6b3b889f670503436bb7b1c6483e80788195b1c78a74371ebe4e8c6ac3be6cf6d920b96f4eb1c5af5e4910d16f60370d40e"
 :local ramId
 :local releaseRam do={
     :if ([:typeof $owned] != "id") do={ :return false }

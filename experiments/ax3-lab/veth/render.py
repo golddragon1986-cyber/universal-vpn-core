@@ -16,6 +16,23 @@ IMAGES = {
     for suffix in ("", "-upx")
 }
 
+# Maximum drop in free RouterOS memory during the 0.81b clean install and
+# first start, measured in KiB on RB4011 and hAP ax3. Full used disk for
+# the TAR, UPX used tmpfs. Round only after applying the 20% margin.
+PEAK_KIB = {
+    "universal-vpn-core-armv7.tar": 39596,
+    "universal-vpn-core-armv7-upx.tar": 83764,
+    "universal-vpn-core-arm64.tar": 50108,
+    "universal-vpn-core-arm64-upx.tar": 99428,
+}
+
+
+def ram_bytes(peak_kib):
+    """ceil(peak KiB * 6/5 / 4096) in 4 MiB blocks, returned in bytes."""
+    block_kib = 4 * 1024
+    blocks = (peak_kib * 6 + 5 * block_kib - 1) // (5 * block_kib)
+    return blocks * block_kib * 1024
+
 
 def read(name):
     return (HERE / name).read_text(encoding="utf-8").strip()
@@ -64,6 +81,8 @@ def encode(name, script):
 
 def render(info):
     images = validate_images(info)
+    ram = mapping({name: ram_bytes(PEAK_KIB[name]) for name in images})
+    peaks = mapping({name: f"{PEAK_KIB[name] / 1024:.1f}" for name in images})
     image_ids = {name: item["image_id"] for name, item in images.items()}
     sizes = {name: item["bytes"] for name, item in images.items()}
     hashes = {name: "sha256:" + item["sha256"] for name, item in images.items()}
@@ -77,6 +96,7 @@ def render(info):
     setup = swap(setup, "#@VETH_WORKER@", worker)
     setup = swap(setup, "#@IMAGE_IDS@", mapping(image_ids))
     setup = swap(setup, "#@TAR_BYTES@", mapping(sizes))
+    setup = swap(setup, "#@RAM_BYTES@", ram)
     setup = swap(setup, "#@RELEASE_RAM@", read("release-ram.rsc"))
     result = {"01-install.rsc": encode("01-install.rsc", setup)}
     check = read("check-owned.rsc")
@@ -85,7 +105,7 @@ def render(info):
 
     # 01 uses both TARs from RAM. Do not mix it with the older release step.
     setup_url = ("https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/"
-                 "0ea5a7a8db9137c10063ccb03d50b1a79d93d3f1/scripts/01-install.rsc")
+                 "f90aa58aad120fbb46fa50085d7dd2fd68b78cf1/scripts/01-install.rsc")
     step = result["01-install.rsc"]
     if len(step) >= 60 * 1024:
         raise ValueError("01-install.rsc exceeds RouterOS file contents limit")
@@ -96,6 +116,8 @@ def render(info):
         sizes[name] = len(payload)
         hashes[name] = "sha256:" + hashlib.sha256(payload).hexdigest()
     loader = swap(read("install-latest.rsc.in"), "#@INSTALL_MENU@", read("install-menu.rsc"))
+    loader = swap(loader, "#@RAM_BYTES@", ram)
+    loader = swap(loader, "#@RAM_PEAKS@", peaks)
     loader = swap(loader, "#@VETH_PROMPT@", prompt)
     loader = swap(loader, "#@RELEASE_RAM@", read("release-ram.rsc"))
     loader = swap(loader, "#@SETUP_URL@", setup_url)

@@ -14,12 +14,8 @@
 :local model "armv7"
 :local fullBytes 104857600
 :local upxBytes 52428800
-# A full TAR fits in 32 MiB. Keep another 64 MiB free for extraction.
-:local fullRam 100663296
-:local upxRam 100663296
 :if ($arch = "arm64") do={
     :set model "arm64"
-    :set upxRam 201326592
 } else={
     :if ($arch != "arm") do={ :error "Universal VPN Core requires RouterOS ARM or ARM64" }
 }
@@ -30,6 +26,10 @@
 :local ramSlot "uvpn083ram"
 :local plain ("universal-vpn-core-" . $model . ".tar")
 :local packed ("universal-vpn-core-" . $model . "-upx.tar")
+:local ramBytes #@RAM_BYTES@
+:local ramPeaks #@RAM_PEAKS@
+:local fullRam ($ramBytes->$plain)
+:local upxRam ($ramBytes->$packed)
 :local internal "universal-vpn"
 :if ([:len [/file find where name="flash"]] > 0) do={ :set internal "flash/universal-vpn" }
 

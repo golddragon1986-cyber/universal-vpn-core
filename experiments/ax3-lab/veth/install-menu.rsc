@@ -16,20 +16,16 @@
 :local diskOrder {"internal"}
 :foreach key,diskId in=$diskIds do={ :set diskOrder ($diskOrder,$key) }
 :local promptImage ([:len $variant] = 0)
-# Measurements are reference data only. The old full TAR was downloaded to disk.
 :local downloadRam $fullRam
-:local fullPeak "38.7"
-:local upxPeak "81.8"
-:if ($arch = "arm64") do={
-    :set fullPeak "48.9"
-    :set upxPeak "97.1"
-}
+:local fullPeak ($ramPeaks->$plain)
+:local upxPeak ($ramPeaks->$packed)
 :local target ""
 :while ([:len $target] = 0) do={
     :if ($promptImage) do={
         :put ("Universal VPN Core " . $tag . " | " . $model)
         :put "Disk minimum includes 15 MiB for subscriptions and logs."
-        :put "0.81b RAM peaks are reference only (Full used disk, UPX used RAM)."
+        :put "Free RAM = 0.81b peak + 20%, rounded up to 4 MiB steps."
+        :put "In those tests Full staged the TAR on disk, UPX in RAM."
         :put ("1. Full (uncompressed) - " . ($fullBytes / 1048576) . " MiB disk, " . ($fullRam / 1048576) . " MiB free RAM")
         :put ("   Previous RAM peak: " . $fullPeak . " MiB")
         :put ("2. UPX (compressed) - " . ($upxBytes / 1048576) . " MiB disk, " . ($upxRam / 1048576) . " MiB free RAM")
