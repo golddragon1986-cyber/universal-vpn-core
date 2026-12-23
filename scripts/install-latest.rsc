@@ -89,9 +89,12 @@
     :local reply ""
     :while (true) do={
         :onerror inputError in={
-            :set reply [:tostr [:terminal/ask $1]]
+            :set reply [:terminal/ask $1]
         } do={ :error "No interactive terminal. Set uvpn083Package and uvpn083Disk before import." }
-        :if ([:len $reply] = 0 || $reply = "0") do={ :error "Installation cancelled" }
+        # Enter returns an empty string. A missing terminal returns nil.
+        :if ([:typeof $reply] != "str") do={ :error "No interactive terminal. Set uvpn083Package and uvpn083Disk before import." }
+        :if ($reply = "0") do={ :error "Installation cancelled" }
+        :if ([:len $reply] = 0) do={ :return $3 }
         :local number [:tonum $reply]
         :if ([:typeof $number] = "num" && [:tostr $number] = $reply && $number >= 1 && $number <= $2) do={ :return $number }
         :put ("Choose a number from 1 to " . $2 . ", or 0 to cancel.")
@@ -106,6 +109,17 @@
 :local upxPeak ($ramPeaks->$packed)
 :local target ""
 :while ([:len $target] = 0) do={
+    # Derive defaults from the same eligible disks presented in the next menu.
+    :local freeRam [/system resource get free-memory]
+    :local fullDisks [:toarray ""]
+    :local upxDisks [:toarray ""]
+    :foreach key in=$diskOrder do={
+        :local freeBytes ($freeByName->$key)
+        :if ([:typeof $freeBytes] = "num" && ([:len $diskChoice] = 0 || $key = $diskChoice)) do={
+            :if ($freeRam >= $fullRam && $freeBytes >= $fullBytes) do={ :set fullDisks ($fullDisks,$key) }
+            :if ($freeRam >= $upxRam && $freeBytes >= $upxBytes) do={ :set upxDisks ($upxDisks,$key) }
+        }
+    }
     :if ($promptImage) do={
         :put ("Universal VPN Core " . $tag . " | " . $model)
         :put "Disk minimum includes 15 MiB for subscriptions and logs."
@@ -115,22 +129,20 @@
         :put ("   Previous RAM peak: " . $fullPeak . " MiB")
         :put ("2. UPX (compressed) - " . ($upxBytes / 1048576) . " MiB disk, " . ($upxRam / 1048576) . " MiB free RAM")
         :put ("   Previous RAM peak: " . $upxPeak . " MiB")
-        :local pickImage [$askNumber "Image [1-2, 0 or Enter cancels]: " 2]
+        :if ([:len $fullDisks] = 0 && [:len $upxDisks] = 0) do={ :error "No image fits. Check free disk space and RAM." }
+        :local firstImage 1
+        :if ([:len $fullDisks] = 0) do={ :set firstImage 2 }
+        :local pickImage [$askNumber ("Image [1-2, Enter=" . $firstImage . ", 0 cancels]: ") 2 $firstImage]
         :set variant "plain"
         :if ($pickImage = 2) do={ :set variant "upx" }
     }
     :set required $fullBytes
     :set downloadRam $fullRam
-    :if ($variant = "upx") do={ :set required $upxBytes; :set downloadRam $upxRam }
-    :local choices [:toarray ""]
-    :local canTryOther false
-    :local freeRam [/system resource get free-memory]
-    :foreach key in=$diskOrder do={
-        :local freeBytes ($freeByName->$key)
-        :if ([:typeof $freeBytes] = "num" && ([:len $diskChoice] = 0 || $key = $diskChoice)) do={
-            :if (($freeRam >= $fullRam && $freeBytes >= $fullBytes) || ($freeRam >= $upxRam && $freeBytes >= $upxBytes)) do={ :set canTryOther true }
-            :if ($freeBytes >= $required && $freeRam >= $downloadRam) do={ :set choices ($choices,$key) }
-        }
+    :local choices $fullDisks
+    :if ($variant = "upx") do={
+        :set required $upxBytes
+        :set downloadRam $upxRam
+        :set choices $upxDisks
     }
     :if ([:len $diskChoice] = 0 && [:len $choices] > 0) do={
         :put ("Installation disk - " . ($required / 1048576) . " MiB free required")
@@ -142,7 +154,7 @@
             :local freeMiB (($freeByName->$key) / 1048576)
             :put ($index . ". " . $title . " - " . $freeMiB . " MiB free")
         }
-        :local pickDisk [$askNumber "Disk number [0 or Enter cancels]: " $index]
+        :local pickDisk [$askNumber "Disk number [Enter=1, 0 cancels]: " $index 1]
         :set diskChoice [:pick $choices ($pickDisk - 1)]
     }
     :if ([:len $choices] > 0) do={
@@ -154,7 +166,7 @@
         } else={
             :put ("No suitable target for " . $variant . ". Need " . ($required / 1048576) . " MiB on internal storage or a writable ext4 disk.")
         }
-        :if (!$promptImage || !$canTryOther) do={ :error "Check the selected disk, free space and RAM." }
+        :if (!$promptImage) do={ :error "Check the selected disk, free space and RAM." }
         :put "Choose a different image."
     }
 }

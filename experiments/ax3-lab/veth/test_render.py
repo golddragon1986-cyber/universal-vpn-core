@@ -45,7 +45,7 @@ class Installer(unittest.TestCase):
 
     def test_image_and_disk_choices_before_veth_and_downloads(self):
         loader=self.loader
-        image=loader.index('[$askNumber "Image ')
+        image=loader.index('[$askNumber ("Image ')
         disk=loader.index('[$askNumber "Disk ')
         for key in ('uvpn083Package','uvpn083Disk'):
             self.assertLess(loader.index(':set '+key+'\n'),image)
@@ -58,6 +58,18 @@ class Installer(unittest.TestCase):
         self.assertIn(':set diskChoice [:pick $choices ($pickDisk - 1)]',loader)
         self.assertNotIn('Multiple suitable ext4 disks',loader)
         self.assertNotIn('$internalFits',loader)
+
+    def test_enter_selects_only_an_available_default(self):
+        menu=self.loader
+        self.assertIn(':set reply [:terminal/ask $1]',menu)
+        self.assertLess(menu.index('[:typeof $reply] != "str"'),menu.index('[:len $reply] = 0'))
+        self.assertIn(':if ([:len $reply] = 0) do={ :return $3 }',menu)
+        self.assertIn(':if ($reply = "0") do={ :error "Installation cancelled" }',menu)
+        self.assertIn('[:len $fullDisks] = 0 && [:len $upxDisks] = 0',menu)
+        self.assertIn(':if ([:len $fullDisks] = 0) do={ :set firstImage 2 }',menu)
+        self.assertIn('2 $firstImage]',menu)
+        self.assertIn('0 cancels]: " $index 1]',menu)
+        self.assertNotIn('0 or Enter cancels',menu)
 
     def test_ram_is_peak_plus_twenty_percent_rounded_up_to_four_mib(self):
         mib=1024**2
@@ -83,7 +95,8 @@ class Installer(unittest.TestCase):
         self.assertEqual(loader.count('Previous RAM peak:'), 2)
         self.assertIn(':set required $fullBytes',loader)
         self.assertIn(':set required $upxBytes',loader)
-        self.assertIn('$freeRam >= $downloadRam',loader)
+        self.assertIn('$freeRam >= $fullRam && $freeBytes >= $fullBytes',loader)
+        self.assertIn('$freeRam >= $upxRam && $freeBytes >= $upxBytes',loader)
 
     def test_disk_eligibility_and_recheck(self):
         loader=self.loader
@@ -92,7 +105,7 @@ class Installer(unittest.TestCase):
         for check in ('[/disk get $disk mounted] = true','[/disk get $disk fs] = "ext4"',
                       '[/disk get $disk mount-read-only] = false','[/disk get $disk type] != "tmpfs"',
                       '[:len [/file find where name=$folder]] = 0','[:len [/file find where name=$internal]] = 0',
-                      '$freeBytes >= $required','[:pick $found 0] != $2','[/disk get $2 free] < $3'):
+                      '[:pick $found 0] != $2','[/disk get $2 free] < $3'):
             self.assertIn(check,loader)
         self.assertIn(':local diskOrder {"internal"}',loader)
         self.assertIn(':set target $internal',loader)
