@@ -130,7 +130,7 @@ class Installer083(unittest.TestCase):
         self.assertEqual(set(generated), {*SCRIPTS, "install-latest.rsc"})
         for name, payload in generated.items():
             self.assertLess(len(payload), 65535)
-            if name in ("install-latest.rsc", "01-install.rsc"):
+            if name in ("install-latest.rsc", "01-install.rsc", "04-uninstall.rsc"):
                 self.assertEqual((ROOT / "scripts" / name).read_bytes(), payload, name)
             else:
                 self.assertEqual((KIT / name).read_bytes(), payload, name)
@@ -143,11 +143,12 @@ class Installer083(unittest.TestCase):
 
     def test_ram_loader_and_published_release_are_compatible(self):
         menu = read(ROOT / "scripts/install-latest.rsc")
-        step = (ROOT / "scripts/01-install.rsc").read_bytes()
         self.assertIn(f':local tag "{TAG}"',menu)
-        self.assertIn(f':local setupHash "{hashlib.sha512(step).hexdigest()}"',menu)
-        self.assertIn(f':local setupBytes {len(step)}',menu)
-        for asset in (*SCRIPTS[1:],*TARS):
+        for name in ("01-install.rsc", "04-uninstall.rsc"):
+            step = (ROOT / "scripts" / name).read_bytes()
+            self.assertIn(f'"{name}"="{hashlib.sha512(step).hexdigest()}"',menu)
+            self.assertIn(f'"{name}"={len(step)}',menu)
+        for asset in (*SCRIPTS[1:3],*TARS):
             for match in re.findall(r'"'+re.escape(asset)+r'"=(?:"sha256:[a-f0-9]{64}"|[0-9]+)',self.loader):
                 self.assertIn(match,menu)
 

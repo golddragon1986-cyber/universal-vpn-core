@@ -140,22 +140,23 @@ class Installer(unittest.TestCase):
         self.assertIn(':global uvpn083Package',loader)
         self.assertIn('https://api.github.com/repos/golddragon1986-cyber/universal-vpn-core/releases',loader)
         self.assertIn('"/tags/" . $tag',loader)
-        self.assertRegex(loader,r':local setupUrl "https://raw\.githubusercontent\.com/golddragon1986-cyber/universal-vpn-core/[0-9a-f]{40}/scripts/01-install\.rsc"')
-        setup=self.setup.encode("ascii")
-        self.assertIn(f':local setupHash "{hashlib.sha512(setup).hexdigest()}"',loader)
-        self.assertIn(f':local setupBytes {len(setup)}',loader)
+        self.assertRegex(loader,r':local stepRoot "https://raw\.githubusercontent\.com/golddragon1986-cyber/universal-vpn-core/[0-9a-f]{40}/scripts/"')
+        for name in ('01-install.rsc','04-uninstall.rsc'):
+            data=self.files[name].encode('ascii')
+            self.assertIn(f'"{name}"="{hashlib.sha512(data).hexdigest()}"',loader)
+            self.assertIn(f'"{name}"={len(data)}',loader)
         self.assertLess(loader.index("transform=sha512"),loader.index("/import file-name=$setupFile"))
         self.assertIn('($metadata->"tag_name") != $tag',loader)
         self.assertIn('($metadata->"draft") = true',loader)
         for line in loader.splitlines():
             if '/tool fetch' in line:
                 self.assertIn('check-certificate=yes',line)
-        self.assertEqual(loader.count('"sha256:'),7)
+        self.assertEqual(loader.count('"sha256:'),6)
         for name,row in self.info['images'].items():
             self.assertIn(f'"{name}"="sha256:{row["sha256"]}"',loader)
             self.assertIn(f'"{name}"={row["bytes"]}',loader)
         for name,payload in render(self.info).items():
-            if name in ('install-latest.rsc','01-install.rsc'):continue
+            if name in ('install-latest.rsc','01-install.rsc','04-uninstall.rsc'):continue
             self.assertIn(f'"{name}"="sha256:{hashlib.sha256(payload).hexdigest()}"',loader)
             self.assertIn(f'"{name}"={len(payload)}',loader)
         for check in ('($item->"digest") != ($expectedHashes->$key)', '($item->"size") != ($sizes->$key)',
@@ -166,6 +167,32 @@ class Installer(unittest.TestCase):
         self.assertLess(self.setup.index('image-id] != $digest'),self.setup.index('start-on-boot=yes'))
         self.assertLess(loader.index('Image verification did not complete'),loader.index('/container start $instance'))
         self.assertLess(loader.index('/container start $instance'),loader.index('"/02-enable-routing.rsc"'))
+
+    def test_rest_preflight_and_rollback(self):
+        guard=(HERE/'check-rest.rsc').read_text(encoding='ascii').strip()
+        self.assertLess(self.loader.index(guard),self.loader.index('/tool fetch'))
+        self.assertLess(self.setup.index(guard),self.setup.index('/file add name=$marker'))
+        for token in ('disabled] != true','port] != 443','certificate] != "none"','disabled=no and port=8443'):
+            self.assertIn(token,guard)
+        self.assertNotIn('www-ssl already has address restrictions',self.setup)
+        activate=self.setup.index('/ip service set $restService disabled=no')
+        self.assertLess(self.setup.index('Cannot verify www-ssl backup'), activate)
+        self.assertLess(self.setup.index('www-ssl changed during installation'),activate)
+        self.assertIn('certificate=uvpn-main-rest available-from=($vIp . "/32")',self.setup)
+        self.assertIn('disabled=yes port=443 certificate=none available-from=$serviceAddresses',self.setup)
+        self.assertIn('($base . "/www-ssl-before.json")',self.setup)
+
+    def test_rest_uninstall_preserves_access_list(self):
+        remove=self.files['04-uninstall.rsc']
+        self.assertIn(hashlib.sha512(remove.encode('ascii')).hexdigest(),self.setup)
+        for script in (self.setup,remove):
+            self.assertIn('UVPNC_WWW_SSL_SHA512',script)
+            self.assertNotIn('available-from=""',script)
+        for guard in ('Incomplete www-ssl backup','www-ssl backup checksum mismatch','Invalid www-ssl backup','REST service ownership changed'):
+            self.assertLess(remove.index(guard),remove.index('/container stop'))
+        restore=remove.index('disabled=yes port=443 certificate=none available-from=$restoreFrom')
+        self.assertLess(restore,remove.index('/file remove $aclFile'))
+        self.assertLess(restore,remove.index('/container envs remove'))
 
     def test_tmpfs_for_all_images(self):
         for script in (self.loader,self.setup):
@@ -186,7 +213,8 @@ class Installer(unittest.TestCase):
         self.assertNotIn(':if ($upx)', self.loader)
         self.assertEqual(self.loader.count('dst-path=$archive'),1)
         self.assertEqual(self.loader.count('/disk add type=tmpfs'),1)
-        self.assertIn(':set files {"02-enable-routing.rsc";"03-disable-routing.rsc";"04-uninstall.rsc"}',self.loader)
+        self.assertIn(':set files {"02-enable-routing.rsc";"03-disable-routing.rsc"}',self.loader)
+        self.assertIn(':foreach key in={"04-uninstall.rsc";"01-install.rsc"}',self.loader)
         self.assertLess(self.setup.index('image-id] != $digest'),self.setup.index('[$releaseRam owned='))
         self.assertLess(self.setup.index('[$releaseRam owned='),self.setup.index('/container set $instance start-on-boot=yes'))
         self.assertLess(self.loader.index('RAM disk not released'),self.loader.index('/container start $instance'))

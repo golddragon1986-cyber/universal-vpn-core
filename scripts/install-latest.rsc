@@ -64,6 +64,25 @@
 :if ([:len [/system script find where name="uvpn-main-veth-change"]] > 0 || [:len [/system scheduler find where name="uvpn-main-veth-change"]] > 0 || [:len [/ip firewall address-list find where list="uvpn-main-veth-request"]] > 0) do={
     :error "A VETH change script, scheduler or request list already exists. Clean installation only."
 }
+# Only a disabled, unassigned HTTPS service may be used. Its address list
+# is preserved by 01 and restored by the matching 04.
+:local checkRest do={
+    :local svc [/ip service find where name="www-ssl" and dynamic=no]
+    :if ([:len $svc] != 1) do={ :error "RouterOS HTTPS service unavailable" }
+    :if ([/ip service get $svc disabled] != true || [/ip service get $svc port] != 443 || [/ip service get $svc certificate] != "none") do={
+        :error "www-ssl is already configured; cannot provision an isolated REST endpoint"
+    }
+    :if ([:len [/ip service find where disabled=no and port=8443]] > 0) do={ :error "REST port 8443 is already in use" }
+    :local prior [/ip service get $svc available-from]
+    :if ([:len $prior] > 0) do={
+        :local encoded [:serialize value=$prior to=json options=json.no-string-conversion]
+        :if ([:typeof $prior] != "array" || [:len $encoded] >= 60000) do={ :error "Cannot save www-ssl address restrictions" }
+        :local decoded [:deserialize value=$encoded from=json options=json.no-string-conversion]
+        :if ([:tostr $decoded] != [:tostr $prior]) do={ :error "Cannot restore www-ssl address restrictions" }
+    }
+    :return [:pick $svc 0]
+}
+:local restService [$checkRest]
 # Both prompts run before the first download or write. Numbers refer only to
 # this menu. An unattended installation must use stable mount names.
 :local askNumber do={
@@ -313,10 +332,10 @@ $checkTarget $diskChoice ($diskIds->$diskChoice) $required $target
     :set metadata [:deserialize ($response->"data") from=json options=json.no-string-conversion]
 } on-error={ :error "Could not read the v0.83b release from GitHub" }
 :if (($metadata->"tag_name") != $tag || ($metadata->"draft") = true) do={ :error "Unexpected release" }
-:local files {"02-enable-routing.rsc";"03-disable-routing.rsc";"04-uninstall.rsc";$image}
+:local files {"02-enable-routing.rsc";"03-disable-routing.rsc";$image}
 # Pin the GitHub asset digests to this build. Check sizes on disk separately.
-:local expectedHashes {"02-enable-routing.rsc"="sha256:513c9ea16cc9e85d14f9efa6e144817f7c8290a976e16c65f73dcc25005df28b";"03-disable-routing.rsc"="sha256:fcb6c536b90724b5e17aaeb7a95eece152289c260dc04b9c647c7d725dbbf990";"04-uninstall.rsc"="sha256:d12a4f3418f62540584e4ac0f8ce6e5a8c0b91995ace7494c3dd1ea44261677f";"universal-vpn-core-arm64-upx.tar"="sha256:40d7afbe65fa951212597eee6506a8c4bfceefb35e6ce929c5eb0b81c2caf406";"universal-vpn-core-arm64.tar"="sha256:b7d61a4b6ba49d319330423d695f1b276a8e5404fa7f1db4a2f66be26efae754";"universal-vpn-core-armv7-upx.tar"="sha256:0757bffb58968d2bf9a41efed9e257caf10d07898f4062b840a304dc16a5328e";"universal-vpn-core-armv7.tar"="sha256:df231390f441b26f2a93cc25d44cf60f26a0e4d82197ae4e5240b7814f982768"}
-:local sizes {"02-enable-routing.rsc"=11648;"03-disable-routing.rsc"=9272;"04-uninstall.rsc"=21656;"universal-vpn-core-arm64-upx.tar"=21913600;"universal-vpn-core-arm64.tar"=30187520;"universal-vpn-core-armv7-upx.tar"=20346880;"universal-vpn-core-armv7.tar"=29521920}
+:local expectedHashes {"02-enable-routing.rsc"="sha256:513c9ea16cc9e85d14f9efa6e144817f7c8290a976e16c65f73dcc25005df28b";"03-disable-routing.rsc"="sha256:fcb6c536b90724b5e17aaeb7a95eece152289c260dc04b9c647c7d725dbbf990";"universal-vpn-core-arm64-upx.tar"="sha256:40d7afbe65fa951212597eee6506a8c4bfceefb35e6ce929c5eb0b81c2caf406";"universal-vpn-core-arm64.tar"="sha256:b7d61a4b6ba49d319330423d695f1b276a8e5404fa7f1db4a2f66be26efae754";"universal-vpn-core-armv7-upx.tar"="sha256:0757bffb58968d2bf9a41efed9e257caf10d07898f4062b840a304dc16a5328e";"universal-vpn-core-armv7.tar"="sha256:df231390f441b26f2a93cc25d44cf60f26a0e4d82197ae4e5240b7814f982768"}
+:local sizes {"02-enable-routing.rsc"=11648;"03-disable-routing.rsc"=9272;"universal-vpn-core-arm64-upx.tar"=21913600;"universal-vpn-core-arm64.tar"=30187520;"universal-vpn-core-armv7-upx.tar"=20346880;"universal-vpn-core-armv7.tar"=29521920}
 :local ids [:toarray ""]
 :foreach item in=($metadata->"assets") do={
     :local key ($item->"name")
@@ -330,11 +349,10 @@ $checkTarget $diskChoice ($diskIds->$diskChoice) $required $target
 :foreach key in=$files do={
     :if ([:typeof ($ids->$key)] != "num" || ($ids->$key) < 1) do={ :error ("Missing release asset: " . $key) }
 }
-# 0.83b's original step 01 requires plain TARs on disk. Pin the matching
-# RAM-aware replacement separately; release assets 02-04 and images stay intact.
-:local setupUrl "https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/f90aa58aad120fbb46fa50085d7dd2fd68b78cf1/scripts/01-install.rsc"
-:local setupBytes 49962
-:local setupHash "46b16df2c0fcf10ad7c338db96c5b6b3b889f670503436bb7b1c6483e80788195b1c78a74371ebe4e8c6ac3be6cf6d920b96f4eb1c5af5e4910d16f60370d40e"
+# Use a matching installer and uninstaller so the original HTTPS ACL survives.
+:local stepRoot "https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/289823970507646efc2f4381f0cff321fd561779/scripts/"
+:local stepBytes {"01-install.rsc"=52671;"04-uninstall.rsc"=23008}
+:local stepHashes {"01-install.rsc"="3c706fa28095ad77266b2be916fcdc6231a9b1b6d1308ef99e4265b939dbca718e1838c8ca515ef8b8d711d78cd9edbd5edaef48561ae1753a701e38acd2551d";"04-uninstall.rsc"="395a3d722e746747328a8286fa78b15caa66f0408a39ec74ac0d728f41ef7b4a100e8fd7c1aff54dc3a7eca6c01d583d40c1e638117fb1f976eb3a80bf8eac3a"}
 :local ramId
 :local releaseRam do={
     :if ([:typeof $owned] != "id") do={ :return false }
@@ -368,7 +386,7 @@ $checkTarget $diskChoice ($diskIds->$diskChoice) $required $target
     :put ("Downloading " . $image . " to RAM")
     /tool fetch url=($api . "/assets/" . ($ids->$image)) http-header-field="Accept: application/octet-stream" dst-path=$archive check-certificate=yes
     :if ([/file get [find where name=$archive] size] != ($sizes->$image)) do={ :error "Incomplete TAR" }
-    :set files {"02-enable-routing.rsc";"03-disable-routing.rsc";"04-uninstall.rsc"}
+    :set files {"02-enable-routing.rsc";"03-disable-routing.rsc"}
     $checkTarget $diskChoice ($diskIds->$diskChoice) $required $target
     /file add name=$target type=directory
     :foreach key in=$files do={
@@ -381,10 +399,13 @@ $checkTarget $diskChoice ($diskIds->$diskChoice) $required $target
         :if ([:len $fileId] != 1 || [/file get $fileId size] != $fileBytes) do={ :error ("Invalid download: " . $key) }
     }
     :local setupFile ($target . "/01-install.rsc")
-    /tool fetch url=$setupUrl dst-path=$setupFile check-certificate=yes
-    :local stepId [/file find where name=$setupFile]
-    :if ([:len $stepId] != 1 || [/file get $stepId size] != $setupBytes) do={ :error "Incomplete setup script" }
-    :if ([:convert [/file get $stepId contents] from=raw to=hex transform=sha512] != $setupHash) do={ :error "Setup script SHA-512 mismatch" }
+    :foreach key in={"04-uninstall.rsc";"01-install.rsc"} do={
+        :local destination ($target . "/" . $key)
+        /tool fetch url=($stepRoot . $key) dst-path=$destination check-certificate=yes
+        :local stepId [/file find where name=$destination]
+        :if ([:len $stepId] != 1 || [/file get $stepId size] != ($stepBytes->$key)) do={ :error ("Incomplete setup script: " . $key) }
+        :if ([:convert [/file get $stepId contents] from=raw to=hex transform=sha512] != ($stepHashes->$key)) do={ :error ("Setup script SHA-512 mismatch: " . $key) }
+    }
     :if ([:pick [/disk find where slot=$ramSlot and type="tmpfs" and mount-point=$ramSlot] 0] != $ramId) do={ :error "RAM disk changed before setup" }
     :set uvpnVethAddress $vCidr
     :set uvpnVethGateway $vGw

@@ -92,26 +92,32 @@ def render(info):
     validate = read("validate.rsc")
     prompt = validate + "\n" + read("prompt.rsc")
     worker = swap(read("worker.rsc.in"), "#@VALIDATOR@", validate)
+    check = read("check-owned.rsc")
+    rest = read("check-rest.rsc")
+    removal = swap(read("04-uninstall.rsc.in"), "#@VETH_CHECK@", check)
+    remove_bytes = encode("04-uninstall.rsc", removal)
     setup = swap(read("01-install.rsc.in"), "#@VETH_PROMPT@", prompt)
+    setup = swap(setup, "#@REST_CHECK@", rest)
+    setup = swap(setup, "#@REMOVE_HASH@", hashlib.sha512(remove_bytes).hexdigest())
     setup = swap(setup, "#@VETH_WORKER@", worker)
     setup = swap(setup, "#@IMAGE_IDS@", mapping(image_ids))
     setup = swap(setup, "#@TAR_BYTES@", mapping(sizes))
     setup = swap(setup, "#@RAM_BYTES@", ram)
     setup = swap(setup, "#@RELEASE_RAM@", read("release-ram.rsc"))
     result = {"01-install.rsc": encode("01-install.rsc", setup)}
-    check = read("check-owned.rsc")
-    for name in ("02-enable-routing.rsc", "03-disable-routing.rsc", "04-uninstall.rsc"):
+    for name in ("02-enable-routing.rsc", "03-disable-routing.rsc"):
         result[name] = encode(name, swap(read(name + ".in"), "#@VETH_CHECK@", check))
+    result["04-uninstall.rsc"] = remove_bytes
 
-    # 01 uses both TARs from RAM. Do not mix it with the older release step.
-    setup_url = ("https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/"
-                 "f90aa58aad120fbb46fa50085d7dd2fd68b78cf1/scripts/01-install.rsc")
-    step = result["01-install.rsc"]
-    if len(step) >= 60 * 1024:
-        raise ValueError("01-install.rsc exceeds RouterOS file contents limit")
+    # Pin the pair independently of the unmodified 0.83b release.
+    step_root = ("https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/"
+                 "289823970507646efc2f4381f0cff321fd561779/scripts/")
+    steps = {name: result[name] for name in ("01-install.rsc", "04-uninstall.rsc")}
+    if any(len(step) >= 60 * 1024 for step in steps.values()):
+        raise ValueError("Paired script exceeds RouterOS file contents limit")
     # Hash the exact LF-terminated asset bytes. The bootstrap does not fetch itself.
     for name, payload in result.items():
-        if name == "01-install.rsc":
+        if name in steps:
             continue
         sizes[name] = len(payload)
         hashes[name] = "sha256:" + hashlib.sha256(payload).hexdigest()
@@ -120,9 +126,10 @@ def render(info):
     loader = swap(loader, "#@RAM_PEAKS@", peaks)
     loader = swap(loader, "#@VETH_PROMPT@", prompt)
     loader = swap(loader, "#@RELEASE_RAM@", read("release-ram.rsc"))
-    loader = swap(loader, "#@SETUP_URL@", setup_url)
-    loader = swap(loader, "#@SETUP_BYTES@", str(len(step)))
-    loader = swap(loader, "#@SETUP_SHA512@", hashlib.sha512(step).hexdigest())
+    loader = swap(loader, "#@REST_CHECK@", rest)
+    loader = swap(loader, "#@STEP_ROOT@", step_root)
+    loader = swap(loader, "#@STEP_BYTES@", mapping({k:len(b) for k,b in steps.items()}))
+    loader = swap(loader, "#@STEP_HASHES@", mapping({k:hashlib.sha512(b).hexdigest() for k,b in steps.items()}))
     loader = swap(loader, "#@ASSET_HASHES@", mapping(hashes))
     loader = swap(loader, "#@ASSET_BYTES@", mapping(sizes))
     if f':local tag "v{VERSION}"' not in loader:

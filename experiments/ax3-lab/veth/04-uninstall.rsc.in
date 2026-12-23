@@ -56,7 +56,7 @@
 :if ([:len $instance] = 1 && [:len [/container mounts find where list="uvpn-main"]] != 1) do={ :error "Missing or ambiguous VPN data mount" }
 :foreach id in=[/container envs find where list="uvpn-main"] do={
     :local envKey [/container envs get $id key]
-    :if ($envKey != "MIHOMO_ROUTEROS_REST_PASSWORD" && $envKey != "MIHOMO_ROUTEROS_REST_CA" && $envKey != "UVPNC_VETH_CIDR" && $envKey != "UVPNC_VETH_GATEWAY") do={ :error "Unexpected keys in the environment list" }
+    :if ($envKey != "MIHOMO_ROUTEROS_REST_PASSWORD" && $envKey != "MIHOMO_ROUTEROS_REST_CA" && $envKey != "UVPNC_VETH_CIDR" && $envKey != "UVPNC_VETH_GATEWAY" && $envKey != "UVPNC_WWW_SSL_SHA512") do={ :error "Unexpected keys in the environment list" }
     :if ([:len [/container envs find where list="uvpn-main" and key=$envKey]] != 1) do={ :error "Ambiguous container environment key" }
 }
 # Read the live network as one unit. No address is provided by the caller.
@@ -94,6 +94,19 @@
     :if ([:len [/ip firewall nat find where comment=$tag and chain=dstnat and in-interface-list="LAN" and src-address-list="uvpn-main-lan" and action=dst-nat and (protocol=udp or protocol=tcp) and dst-port=53 and to-addresses=$vIp and to-ports=53]] != [:len [/ip firewall nat find where comment=$tag]]) do={ :error "Unrecognized routing NAT rule" }
     :if ([:len [/ip firewall filter find where comment=$tag and chain=forward and ((in-interface="uvpn-main-br" and out-interface-list="LAN" and dst-address-list="uvpn-main-lan" and action=accept) or (out-interface="uvpn-main-br" and in-interface-list="LAN" and src-address-list="uvpn-main-lan" and action=accept) or (out-interface="uvpn-main-br" and dst-address="198.18.0.0/16" and action=drop))]] != [:len [/ip firewall filter find where comment=$tag]]) do={ :error "Unrecognized routing filter" }
     :if ([:len [/ip route find where comment=$tag and gateway=$vIp and dst-address="198.18.0.0/16" and routing-table="main"]] != [:len [/ip route find where comment=$tag]]) do={ :error "Unrecognized Fake-IP route" }
+}
+# Validate both halves before stopping anything. No saved ACL is normal
+# for earlier installs and for services whose address list was empty.
+:local aclFile [/file find where name=($base . "/www-ssl-before.json")]
+:local aclKey [/container envs find where list="uvpn-main" and key="UVPNC_WWW_SSL_SHA512"]
+:local restoreFrom ""
+:if ([:len $aclKey] > 0 || [:len $aclFile] > 0) do={
+    :if ([:len $aclKey] != 1 || [:len $aclFile] != 1) do={ :error "Incomplete www-ssl backup. No changes made." }
+    :local aclJson [/file get $aclFile contents]
+    :if ([:convert $aclJson from=raw to=hex transform=sha512] != [/container envs get $aclKey value]) do={ :error "www-ssl backup checksum mismatch. No changes made." }
+    :set restoreFrom [:deserialize value=$aclJson from=json options=json.no-string-conversion]
+    :if ([:typeof $restoreFrom] != "array" || [:len $restoreFrom] = 0) do={ :error "Invalid www-ssl backup. No changes made." }
+    :if ([:len [/ip service find where name="www-ssl" and dynamic=no and certificate="uvpn-main-rest"]] != 1) do={ :error "REST service ownership changed. Backup retained." }
 }
 # Do not reset a service subsequently assigned to other administrators.
 :foreach id in=[/ip service find where name="www-ssl" and dynamic=no and certificate="uvpn-main-rest"] do={
@@ -171,11 +184,13 @@
     }
 }
 :foreach id in=[/container mounts find where list="uvpn-main"] do={ /container mounts remove $id }
-:foreach id in=[/container envs find where list="uvpn-main"] do={ /container envs remove $id }
 # Close REST before removing the input filter.
 :foreach id in=[/ip service find where name="www-ssl" and dynamic=no and certificate="uvpn-main-rest"] do={
-    /ip service set $id disabled=yes port=443 certificate=none available-from=""
+    /ip service set $id disabled=yes port=443 certificate=none available-from=$restoreFrom
+    :if ([:tostr [/ip service get $id available-from]] != [:tostr $restoreFrom]) do={ :error "Check www-ssl recovery. Backup retained." }
 }
+:if ([:len $aclFile] = 1) do={ /file remove $aclFile }
+:foreach id in=[/container envs find where list="uvpn-main"] do={ /container envs remove $id }
 :foreach id in=[/user find where name="uvpn-main-panel" and group="uvpn-main-rest"] do={ /user remove $id }
 :if ([:len [/user find where group="uvpn-main-rest"]] = 0) do={
     :foreach id in=[/user group find where name="uvpn-main-rest"] do={ /user group remove $id }

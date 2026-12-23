@@ -64,6 +64,7 @@
 :if ([:len [/system script find where name="uvpn-main-veth-change"]] > 0 || [:len [/system scheduler find where name="uvpn-main-veth-change"]] > 0 || [:len [/ip firewall address-list find where list="uvpn-main-veth-request"]] > 0) do={
     :error "A VETH change script, scheduler or request list already exists. Clean installation only."
 }
+#@REST_CHECK@
 #@INSTALL_MENU@
 #@VETH_PROMPT@
 
@@ -74,7 +75,7 @@
     :set metadata [:deserialize ($response->"data") from=json options=json.no-string-conversion]
 } on-error={ :error "Could not read the v0.83b release from GitHub" }
 :if (($metadata->"tag_name") != $tag || ($metadata->"draft") = true) do={ :error "Unexpected release" }
-:local files {"02-enable-routing.rsc";"03-disable-routing.rsc";"04-uninstall.rsc";$image}
+:local files {"02-enable-routing.rsc";"03-disable-routing.rsc";$image}
 # Pin the GitHub asset digests to this build. Check sizes on disk separately.
 :local expectedHashes #@ASSET_HASHES@
 :local sizes #@ASSET_BYTES@
@@ -91,11 +92,10 @@
 :foreach key in=$files do={
     :if ([:typeof ($ids->$key)] != "num" || ($ids->$key) < 1) do={ :error ("Missing release asset: " . $key) }
 }
-# 0.83b's original step 01 requires plain TARs on disk. Pin the matching
-# RAM-aware replacement separately; release assets 02-04 and images stay intact.
-:local setupUrl "#@SETUP_URL@"
-:local setupBytes #@SETUP_BYTES@
-:local setupHash "#@SETUP_SHA512@"
+# Use a matching installer and uninstaller so the original HTTPS ACL survives.
+:local stepRoot "#@STEP_ROOT@"
+:local stepBytes #@STEP_BYTES@
+:local stepHashes #@STEP_HASHES@
 :local ramId
 #@RELEASE_RAM@
 :put ("Universal VPN Core " . $tag . " | " . $image . " | " . $target)
@@ -114,7 +114,7 @@
     :put ("Downloading " . $image . " to RAM")
     /tool fetch url=($api . "/assets/" . ($ids->$image)) http-header-field="Accept: application/octet-stream" dst-path=$archive check-certificate=yes
     :if ([/file get [find where name=$archive] size] != ($sizes->$image)) do={ :error "Incomplete TAR" }
-    :set files {"02-enable-routing.rsc";"03-disable-routing.rsc";"04-uninstall.rsc"}
+    :set files {"02-enable-routing.rsc";"03-disable-routing.rsc"}
     $checkTarget $diskChoice ($diskIds->$diskChoice) $required $target
     /file add name=$target type=directory
     :foreach key in=$files do={
@@ -127,10 +127,13 @@
         :if ([:len $fileId] != 1 || [/file get $fileId size] != $fileBytes) do={ :error ("Invalid download: " . $key) }
     }
     :local setupFile ($target . "/01-install.rsc")
-    /tool fetch url=$setupUrl dst-path=$setupFile check-certificate=yes
-    :local stepId [/file find where name=$setupFile]
-    :if ([:len $stepId] != 1 || [/file get $stepId size] != $setupBytes) do={ :error "Incomplete setup script" }
-    :if ([:convert [/file get $stepId contents] from=raw to=hex transform=sha512] != $setupHash) do={ :error "Setup script SHA-512 mismatch" }
+    :foreach key in={"04-uninstall.rsc";"01-install.rsc"} do={
+        :local destination ($target . "/" . $key)
+        /tool fetch url=($stepRoot . $key) dst-path=$destination check-certificate=yes
+        :local stepId [/file find where name=$destination]
+        :if ([:len $stepId] != 1 || [/file get $stepId size] != ($stepBytes->$key)) do={ :error ("Incomplete setup script: " . $key) }
+        :if ([:convert [/file get $stepId contents] from=raw to=hex transform=sha512] != ($stepHashes->$key)) do={ :error ("Setup script SHA-512 mismatch: " . $key) }
+    }
     :if ([:pick [/disk find where slot=$ramSlot and type="tmpfs" and mount-point=$ramSlot] 0] != $ramId) do={ :error "RAM disk changed before setup" }
     :set uvpnVethAddress $vCidr
     :set uvpnVethGateway $vGw
