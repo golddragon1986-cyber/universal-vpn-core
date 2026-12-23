@@ -8,10 +8,11 @@ const A='0000000000000001',B='0000000000000002';
 const targets=['SELECTOR','LOADBALANCE','CHANNEL-vpn','DIRECT','TRANSIT','REJECT'].map(value=>({value,label:value}));
 const initial={
   active:A,revision:7,pending:false,preferred:'LOADBALANCE',channel:'LOADBALANCE',selective_dns:true,
+  providers:['telegram-ip'],scenario_geo:[{key:'telegram-ip',kind:'ipcidr',format:'mrs',preset:true,label:'Сети Telegram'}],
   published_scenario_capture:false,router_configured:true,
   scenarios:[{id:A,name:'Selective',kind:'blocked',builtin:true},{id:B,name:'Full',kind:'all',builtin:true}],
   nodes:[],network:{targets,clients:[],hosts:[],groups:[],zones:[],routes:[],providers:[],rules:[],scenario_capture:false},
-  targets,subs:[],traffic:{},vpn:{},automation:{},source_rules:['DOMAIN-SUFFIX,a.test,DIRECT','MATCH,DIRECT'],
+  targets,subs:[],traffic:{},vpn:{},automation:{},source_rules:['DOMAIN-SUFFIX,a.test,DIRECT','RULE-SET,telegram-ip,SELECTOR','MATCH,DIRECT'],
   settings:{fallback:'inherit',mode:'fake-ip',upstreams:['8.8.8.8'],rules:[]}
 };
 (async()=>{
@@ -50,6 +51,14 @@ const initial={
   const dns=field('DNS-ответ для доменов'),destination=field('Маршрутизация');
   const input=dialog.locator('.rule-entry textarea').first();
   async function add(){await p.locator('#sr-add-service').click();await input.fill('hermesagent.com')}
+  await goto();
+  await p.locator('#rule-table .sr-link').filter({hasText:'Сети Telegram'}).first().click();
+  const publish=dialog.locator('[aria-label="Передача сетей в RouterOS"]');
+  assert.equal(await publish.locator('option:checked').innerText(),'Автоматически');
+  assert.match(await dialog.innerText(),/недостающие маршруты Telegram/);
+  await destination.selectOption('DIRECT');
+  await p.waitForFunction(()=>document.querySelector('dialog[open] [aria-label="Передача сетей в RouterOS"]').disabled);
+  assert.equal(await publish.locator('option:checked').innerText(),'Только в контейнере');
   await goto();await add();
   assert.equal(await dns.inputValue(),'fake-ip');
   await destination.selectOption('DIRECT');assert.equal(await dns.inputValue(),'');

@@ -1060,7 +1060,7 @@ fn verify_owners(data: &Value, leases: &Value, actions: &[Dhcp]) -> Checked<()> 
     }
     Ok(())
 }
-fn plan(api: &impl Rest, old: &Value, data: &Value, cfg: &Value) -> Checked<Vec<Change>> {
+fn plan_routes(api: &impl Rest, old: &Value, data: &Value, cfg: &Value) -> Checked<Vec<Change>> {
     let (before, after) = (exports(old)?, exports(data)?);
     let mut output = vec![];
     if before != after {
@@ -1111,6 +1111,11 @@ fn plan(api: &impl Rest, old: &Value, data: &Value, cfg: &Value) -> Checked<Vec<
             }
         }
     }
+    Ok(output)
+}
+
+fn plan(api: &impl Rest, old: &Value, data: &Value, cfg: &Value) -> Checked<Vec<Change>> {
+    let mut output = plan_routes(api, old, data, cfg)?;
     output.extend(clients::plan(api, data)?.into_iter().map(Change::Captured));
     if let Some(delta) = capture::plan(api, old, data)? {
         output.push(Change::Clients(delta));
@@ -1185,12 +1190,18 @@ fn proposed(data: &Value, view: &Value) -> Checked<Value> {
         view["network"]["scenario_capture"] == true)
 }
 
-// Never claim an existing route just because it covers a preset. A route
-// scheduled for deletion cannot serve as coverage for the next generation.
-fn resolve_ingress(api: &impl Rest, before: &Value, data: &mut Value, view: &Value) -> Checked<()> {
-    let Some(required) = view["network"]["check_ipv4"].as_array() else { return Ok(()) };
+// Only the compiled blocked preset can request automatic Telegram routes.
+// check_ipv4 is emitted only when every other rule permits selective ingress.
+fn resolve_ingress(api: &impl Rest, before: &Value, data: &mut Value, view: &Value) -> Checked<Vec<Value>> {
+    let automatic = view["active"].is_string() && view["scenarios"].as_array()
+        .is_some_and(|rows| rows.iter().any(|r| r["id"] == view["active"] && r["kind"] == "blocked"));
+    check_ingress(api, before, data, view, automatic)
+}
+
+fn check_ingress(api: &impl Rest, before: &Value, data: &mut Value, view: &Value, automatic: bool) -> Checked<Vec<Value>> {
+    let Some(required) = view["network"]["check_ipv4"].as_array() else { return Ok(vec![]) };
     let previous = exports(before)?;
-    let next = exports(data)?;
+    let mut next = exports(data)?;
     let routes = api.get(ROUTE)?;
     let routes = list(&routes)?;
     let rules = api.get(RULE)?;
@@ -1228,6 +1239,26 @@ fn resolve_ingress(api: &impl Rest, before: &Value, data: &mut Value, view: &Val
             conflicts.insert(prefix);
         }
     }
+    // Keep working independent pairs outside our journal. Only create a pair
+    // if both halves are absent, or retain one already owned by this panel.
+    // plan_routes rechecks ownership, disabled rows, local addresses and VPN
+    // endpoints before any write. Never fill just one half of a foreign pair.
+    let mut added = Vec::new();
+    if automatic {
+        for value in required {
+            let prefix = value.as_str().ok_or("Проверьте сети Telegram")?;
+            if next.contains_key(prefix) { continue; }
+            if previous.contains_key(prefix) || (!verified.contains(prefix)
+                && !returns.contains(prefix) && !conflicts.contains(prefix))
+            {
+                added.push(value.clone());
+            }
+        }
+        if !added.is_empty() {
+            *data = with_scenario(data, &json!(added))?;
+            next = exports(data)?;
+        }
+    }
     let covered = bypass && !required.is_empty() && required.iter().all(|v| {
         let Some(p) = v.as_str() else { return false };
         let Ok((first,last)) = net_parts(p,true) else { return false };
@@ -1245,9 +1276,21 @@ fn resolve_ingress(api: &impl Rest, before: &Value, data: &mut Value, view: &Val
     });
     if covered {
         if let Some(fields) = data.as_object_mut() { fields.remove("scenario_capture"); }
+    } else if automatic {
+        return Err("Не подтверждены маршруты Telegram и обратный путь. Проверьте конфликты в RouterOS.");
     } else {
         data["scenario_capture"] = true.into();
     }
+    Ok(added)
+}
+
+fn store_scenario_routes(state: &mut Value, mut routes: Value, added: Vec<Value>) -> Checked<()> {
+    if !added.is_empty() {
+        if routes.is_null() { routes = json!([]); }
+        routes.as_array_mut().ok_or("Проверьте сети сценария")?.extend(added);
+    }
+    state["view"]["network"]["scenario_exports"] = routes.clone();
+    state["published_scenario_routes"] = routes;
     Ok(())
 }
 
@@ -1255,7 +1298,8 @@ fn resolve_ingress(api: &impl Rest, before: &Value, data: &mut Value, view: &Val
 // after the final route mutation, before detaching the old LAN policy.
 fn verify_selective_path(api: &impl Rest, view: &Value) -> Checked<()> {
     let mut proof = json!({});
-    resolve_ingress(api, &Value::Null, &mut proof, view)?;
+    // Verify only live pairs, without assuming that any will be provisioned.
+    check_ingress(api, &Value::Null, &mut proof, view, false)?;
     if proof["scenario_capture"] == true {
         return Err("RouterOS не подтвердил маршруты Telegram и обратный путь");
     }
@@ -1693,9 +1737,10 @@ where
     let before = &published(old)?;
     let mut input = proposed(&next["modules"]["network"], &next["view"])?;
     let verify = configured() && next["view"]["network"]["check_ipv4"].is_array();
+    let mut added = Vec::new();
     let session = if verify {
         let api = Session::new()?;
-        resolve_ingress(&api, before, &mut input, &next["view"])?;
+        added = resolve_ingress(&api, before, &mut input, &next["view"])?;
         next["view"]["network"]["scenario_capture"] = (input["scenario_capture"] == true).into();
         Some(api)
     } else { None };
@@ -1704,7 +1749,7 @@ where
     if !allow_capture && data["scenario_capture"] == true {
         return Err("Теперь требуется перехват всего LAN. Проверьте изменения и подтвердите повторно.");
     }
-    next["published_scenario_routes"] = next["view"]["network"]["scenario_exports"].clone();
+    store_scenario_routes(next, next["view"]["network"]["scenario_exports"].clone(), added)?;
     next["published_scenario_capture"] = (configured() && data["scenario_capture"] == true).into();
     if before["scenario_capture"] == true && !configured() {
         return Err("Для изменения перехвата LAN восстановите подключение к RouterOS");
@@ -1731,8 +1776,8 @@ pub(crate) fn needs_capture_restore(state: &Value) -> bool {
         })
 }
 
-// Reconcile the applied LAN policy only. Never replay DHCP actions, publish
-// a staged profile or change service routes as a side effect of starting.
+// Reconcile only the committed LAN policy and missing Telegram pairs.
+// Never replay DHCP actions, staged profiles or unrelated route edits.
 pub(crate) fn restore_capture(old: &Value, publish: impl FnOnce(&Value) -> Checked<()>) -> Checked<()> {
     recover(old)?;
     let was = old["published_scenario_capture"] == true;
@@ -1740,14 +1785,19 @@ pub(crate) fn restore_capture(old: &Value, publish: impl FnOnce(&Value) -> Check
     if !configured() || !needs_capture_restore(old) {
         return Ok(());
     }
-    let network = &old["modules"]["network"];
-    let before = router_input(network, &Value::Null, was)?;
-    let mut after = router_input(network, &Value::Null, requested)?;
+    let before = published(old)?;
+    let mut after = router_input(&old["modules"]["network"], &old["published_scenario_routes"], requested)?;
     let api = Session::new()?;
-    resolve_ingress(&api, &before, &mut after, &old["view"])?;
+    let added = resolve_ingress(&api, &before, &mut after, &old["view"])?;
+    let mut changes = if added.is_empty() {
+        Vec::new()
+    } else {
+        let cfg = crate::native::read("/etc/mihomo/native/run.json")?;
+        plan_routes(&api, &before, &after, &cfg)?
+    };
     let want = after["scenario_capture"] == true;
     let delta = capture::restore(&api, &before, &after)?;
-    if delta.is_none() && was == want && requested == want {
+    if changes.is_empty() && delta.is_none() && was == want && requested == want {
         return Ok(());
     }
     let mut next = old.clone();
@@ -1759,7 +1809,9 @@ pub(crate) fn restore_capture(old: &Value, publish: impl FnOnce(&Value) -> Check
     }
     next["published_scenario_capture"] = want.into();
     next["view"]["network"]["scenario_capture"] = want.into();
-    transact(api, old, &mut next, delta.into_iter().map(Change::Clients).collect(), publish)
+    store_scenario_routes(&mut next, old["published_scenario_routes"].clone(), added)?;
+    changes.extend(delta.map(Change::Clients));
+    transact(api, old, &mut next, changes, publish)
 }
 
 /// Reconcile the installed client ACL independently of the editor draft.
@@ -2002,6 +2054,79 @@ mod tests {
         assert!(!probe(old.clone(),old));
         api.rows.borrow_mut()[ROUTE][0]["active"] = false.into();
         assert!(probe(json!({}),json!({})));
+    }
+
+    #[test]
+    fn blocked_preset_plans_and_verifies_only_missing_telegram_pairs() {
+        let api = Demo::new();
+        let empty = json!({});
+        let manual = "91.108.4.0/22";
+        let missing = "95.161.64.0/20";
+        let view = json!({"active":"b","scenarios":[{"id":"b","kind":"blocked"}],
+            "network":{"scenario_capture":true, "check_ipv4":[manual,missing]}});
+        api.rows.borrow_mut()[ROUTE].as_array_mut().unwrap().push(json!({
+            "dst-address":manual,"gateway":veth_ip(),"routing-table":"main","active":true
+        }));
+        api.rows.borrow_mut()[RULE].as_array_mut().unwrap().push(json!({
+            "src-address":veth_ip(),"dst-address":manual,"action":"lookup-only-in-table","table":BYPASS
+        }));
+        let original = api.rows.borrow().clone();
+        let mut data = proposed(&empty, &view).unwrap();
+        let added = resolve_ingress(&api, &empty, &mut data, &view).unwrap();
+        assert_eq!(json!(added), json!([missing]));
+        assert_ne!(data["scenario_capture"], true);
+        let changes = plan_routes(&api, &empty, &data, &empty).unwrap();
+        assert_eq!(changes.len(), 2);
+        assert_eq!(*api.rows.borrow(), original);
+        assert!(matches!(changes[0], Change::Return { add:true, .. }));
+        assert!(verify_selective_path(&api, &view).is_err());
+        for change in &changes { execute(&api, change, false).unwrap(); }
+        assert!(verify_selective_path(&api, &view).is_err());
+        api.rows.borrow_mut()[ROUTE][2]["active"] = true.into();
+        verify_selective_path(&api, &view).unwrap();
+
+        let mut state = json!({"modules":{"network":{}},"view":view});
+        store_scenario_routes(&mut state, Value::Null, added).unwrap();
+        let installed = published(&state).unwrap();
+        assert_eq!(installed, data);
+        // Fresh compilation retains ownership. Restart must not create duplicates.
+        let mut fresh = proposed(&empty, &view).unwrap();
+        let retained = resolve_ingress(&api, &installed, &mut fresh, &view).unwrap();
+        assert_eq!(json!(retained), json!([missing]));
+        assert!(plan_routes(&api, &installed, &fresh, &empty).unwrap().is_empty());
+        assert!(resolve_ingress(&api, &installed, &mut fresh, &view).unwrap().is_empty());
+        for change in plan_routes(&api, &installed, &empty, &empty).unwrap() {
+            execute(&api, &change, false).unwrap();
+        }
+        assert_eq!(*api.rows.borrow(), original);
+    }
+
+    #[test]
+    fn telegram_auto_export_respects_conflicts_explicit_routes_and_other_scenarios() {
+        let api = Demo::new();
+        let empty = json!({});
+        let prefix = "91.108.8.0/21";
+        let mut v = json!({"active":"a","scenarios":[{"id":"a","kind":"all"},{"id":"b","kind":"blocked"}],
+            "network":{"scenario_capture":true,"check_ipv4":[prefix]}});
+        let mut data = proposed(&empty, &v).unwrap();
+        assert!(resolve_ingress(&api, &empty, &mut data, &v).unwrap().is_empty());
+        assert_eq!(data["scenario_capture"], true);
+        v["active"] = "b".into();
+        let mut explicit = route(prefix, 42);
+        assert!(resolve_ingress(&api, &empty, &mut explicit, &v).unwrap().is_empty());
+        assert_eq!(exports(&explicit).unwrap()[prefix], 42);
+        let mut guarded = empty.clone();
+        resolve_ingress(&api, &empty, &mut guarded, &v).unwrap();
+        assert!(plan_routes(&api, &empty, &guarded, &json!({"proxies":[{"server":"91.108.8.1"}]})).is_err());
+        api.rows.borrow_mut()[ROUTE].as_array_mut().unwrap().push(json!({
+            "dst-address":prefix,"gateway":veth_ip(),"routing-table":"main","active":true
+        }));
+        let original = api.rows.borrow().clone();
+        assert!(resolve_ingress(&api, &empty, &mut data, &v).is_err());
+        assert_eq!(*api.rows.borrow(), original);
+        api.rows.borrow_mut()[ROUTE][1]["dst-address"] = "91.108.8.0/24".into();
+        api.rows.borrow_mut()[ROUTE][1]["gateway"] = "wan".into();
+        assert!(resolve_ingress(&api, &empty, &mut data, &v).is_err());
     }
 
     #[test]

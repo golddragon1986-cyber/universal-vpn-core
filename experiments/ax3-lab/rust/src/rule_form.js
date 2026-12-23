@@ -267,12 +267,18 @@ function attach(data,providers,route,profile=false,defaults=null){
    let c;try{c=current()}catch{c={kind:'unset'}}
    const f=flags(c,route.value,new Map(providers),data.ipSets);
    suggest(c,f);
+   const telegram=data.blockedPreset&&f.export&&c.kind==='RULE-SET'&&c.value==='telegram-ip';
+   if(data.blockedPreset)publish.options[0].textContent=telegram?'Автоматически':'Только в контейнере';
    publish.disabled=!f.export&&publish.value!=='yes';
    dns.disabled=route.value==='PASS'||!f.dns&&!dns.value;
    for(const option of dns.options)option.disabled=route.value==='TRANSIT'&&option.value==='real-ip'||route.value==='REJECT'&&option.value==='fake-ip';
    if(route.value==='PASS'){info.textContent='PASS продолжает проверку по списку правил. DNS и маршруты RouterOS не меняются.';return}
    info.textContent=f.export?'При применении IPv4-сети будут доступны для экспорта с метрикой 100.':'Передать в RouterOS можно простые сети IPv4 с маршрутом VPN или блокировкой.';
    if(profile&&f.export)info.textContent='При применении активного сценария RouterOS направит выбранные сети IPv4 в контейнер с метрикой 100. Общий предел — 128 маршрутов. При смене сценария лишние маршруты удалятся.';
+   if(telegram&&publish.value==='no'){
+     info.textContent='При выборочной маршрутизации панель добавит в RouterOS недостающие маршруты Telegram и обратные правила. Существующие ручные маршруты сохранятся.';
+     return;
+   }
    if(!f.dns)info.textContent+=' Для портов и составных условий действует DNS сценария.';
    else if(['REJECT','TRANSIT'].includes(route.value))info.textContent+=route.value==='TRANSIT'?' Для транзита нужен FakeIP.':' Для блокировки используется реальный IP.';
  }

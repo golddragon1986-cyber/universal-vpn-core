@@ -1973,6 +1973,8 @@ window.panelI18n.add({
   "Адрес контейнера и шлюз должны различаться.": "The container and gateway addresses must be different.",
   "Изменить сеть VETH": "Change the VETH network",
   "Автоматически": "Automatic",
+  "При выборочной маршрутизации панель добавит в RouterOS недостающие маршруты Telegram и обратные правила. Существующие ручные маршруты сохранятся.": "For selective routing, the panel adds missing Telegram routes and return rules in RouterOS. Existing manual routes are preserved.",
+  "Не подтверждены маршруты Telegram и обратный путь. Проверьте конфликты в RouterOS.": "Could not verify Telegram routes and the return path. Check for conflicts in RouterOS.",
   "IPv4 контейнера / маска": "Container IPv4 / prefix",
   "Шлюз RouterOS (IPv4)": "RouterOS gateway (IPv4)",
   "Укажите частную подсеть с маской от /8 до /30. Оставьте шлюз пустым для автоматического выбора.": "Use a private subnet with a /8 to /30 prefix. Leave the gateway blank to select it automatically.",
