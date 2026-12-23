@@ -91,10 +91,10 @@
 На выбранном диске не должно быть каталога `universal-vpn`. Проверьте, что имя `uvpn-menu-083.rsc` свободно. В **WinBox → New Terminal** выполните одну команду.
 
 ```routeros
-{ /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/4f32fa520d46363e3b3da16f96663e7a1f5f9925/scripts/install-latest.rsc" dst-path="uvpn-menu-083.rsc" check-certificate=yes; /import file-name="uvpn-menu-083.rsc" }
+{ /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/067ee1f35ac37a7292358073fdfa602cb4e5656f/scripts/install-latest.rsc" dst-path="uvpn-menu-083.rsc" check-certificate=yes; /import file-name="uvpn-menu-083.rsc" }
 ```
 
-В меню **Image** введите `1` для полного образа или `2` для UPX. В **Disk number** выберите номер накопителя. Если места хватает, первым будет `Internal`. Далее идут доступные для записи диски ext4 с именами RouterOS, например `usb1-part1`. Для отмены в любом меню нажмите Enter или введите `0`. Если подходящий диск только один, подтвердите его номер. Когда подходит другой вариант образа, меню предложит выбрать его. При отключении выбранного диска установка остановится.
+В меню **Image** нажмите **Enter**, чтобы выбрать первый подходящий образ. По умолчанию выбран `1` (полный). Если по месту на диске и свободной ОЗУ подходит только UPX, подсказка покажет `Enter=2`. В меню **Disk number** нажмите **Enter** для первого доступного диска. Сначала идёт `Internal`, если места хватает, затем доступные для записи диски ext4, например `usb1-part1`. Для другого варианта введите его номер. **Для отмены введите `0`.** Когда подходит другой вариант образа, меню предложит выбрать его. При отключении выбранного диска установка остановится.
 
 Для запуска без меню задайте в том же терминале `uvpn083Package` и `uvpn083Disk`. Они действуют один раз. Для полного образа на внешнем диске используйте `:global uvpn083Package "plain"` и `:global uvpn083Disk "usb1-part1"`. Для UPX во внутренней памяти используйте `:global uvpn083Package "upx"` и `:global uvpn083Disk "internal"`. Чтобы остановиться при конфликте адресов, задайте `:global uvpnVethNoPrompt true`.
 

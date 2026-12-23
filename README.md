@@ -35,13 +35,13 @@ The minimum free RAM **before download** is the measured peak plus 20%, rounded 
 
 Keep `www-ssl` disabled on port 443 with certificate `none`. An existing `available-from` list is supported. Setup saves the list and restricts HTTPS REST on port 8443 to the container IP. Use the installed copy of `04-uninstall.rsc` to restore the original list when removing UvpnC.
 
-Check that `uvpn-menu-083.rsc` is unused in **Files**. Paste the entire line into **WinBox → New Terminal**. The [installer](https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/4f32fa520d46363e3b3da16f96663e7a1f5f9925/scripts/install-latest.rsc) detects the architecture.
+Check that `uvpn-menu-083.rsc` is unused in **Files**. Paste the entire line into **WinBox → New Terminal**. The [installer](https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/067ee1f35ac37a7292358073fdfa602cb4e5656f/scripts/install-latest.rsc) detects the architecture.
 
 ```routeros
-{ /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/4f32fa520d46363e3b3da16f96663e7a1f5f9925/scripts/install-latest.rsc" dst-path="uvpn-menu-083.rsc" check-certificate=yes; /import file-name="uvpn-menu-083.rsc" }
+{ /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/067ee1f35ac37a7292358073fdfa602cb4e5656f/scripts/install-latest.rsc" dst-path="uvpn-menu-083.rsc" check-certificate=yes; /import file-name="uvpn-menu-083.rsc" }
 ```
 
-At **Image**, enter `1` for Full or `2` for UPX. At **Disk number**, choose a drive by number. `Internal` appears first if it fits, followed by eligible writable ext4 drives using their RouterOS mount names, such as `usb1-part1`. Enter `0` or press Enter at either menu to cancel.
+At **Image**, press **Enter** to select the first image that fits. The default is `1` (Full) if enough RAM and storage are available, or `2` (UPX) if only UPX fits. At **Disk number**, press **Enter** for the first eligible drive. `Internal` comes first when it fits, followed by writable ext4 drives such as `usb1-part1`. Enter a different number to override the default. **Enter `0` to cancel.**
 
 The installer downloads only the selected TAR to the temporary `uvpn083ram` RAM disk. After extraction and image verification the installer removes that disk and the archive. The container, settings and scripts remain on the selected drive. If the service subnet is in use, [choose a different VETH subnet](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/VETH-network#install). Wait for `Panel from LAN`.
 
@@ -128,13 +128,13 @@ Follow [the RAM disk installation guide](https://github.com/golddragon1986-cyber
 
 Служба `www-ssl` должна быть выключена, порт — 443, сертификат — `none`. Список `available-from` можно оставить. Установщик сохранит его и разрешит HTTPS REST на порту 8443 только с IP контейнера. При удалении используйте сохранённый установщиком `04-uninstall.rsc`, чтобы вернуть исходный список.
 
-Убедитесь, что имя `uvpn-menu-083.rsc` в **Files** свободно. Вставьте всю строку в **WinBox → New Terminal**. [Установщик](https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/4f32fa520d46363e3b3da16f96663e7a1f5f9925/scripts/install-latest.rsc) сам определит архитектуру.
+Убедитесь, что имя `uvpn-menu-083.rsc` в **Files** свободно. Вставьте всю строку в **WinBox → New Terminal**. [Установщик](https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/067ee1f35ac37a7292358073fdfa602cb4e5656f/scripts/install-latest.rsc) сам определит архитектуру.
 
 ```routeros
-{ /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/4f32fa520d46363e3b3da16f96663e7a1f5f9925/scripts/install-latest.rsc" dst-path="uvpn-menu-083.rsc" check-certificate=yes; /import file-name="uvpn-menu-083.rsc" }
+{ /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/067ee1f35ac37a7292358073fdfa602cb4e5656f/scripts/install-latest.rsc" dst-path="uvpn-menu-083.rsc" check-certificate=yes; /import file-name="uvpn-menu-083.rsc" }
 ```
 
-В меню **Image** введите `1` для полного образа или `2` для UPX. В **Disk number** выберите номер накопителя. Если места хватает, первым будет `Internal`. Далее идут доступные для записи диски ext4 с именами RouterOS, например `usb1-part1`. Для отмены в любом меню нажмите Enter или введите `0`.
+В меню **Image** нажмите **Enter**, чтобы выбрать первый подходящий образ. По умолчанию выбран `1` (полный). Если по месту на диске и свободной ОЗУ подходит только UPX, подсказка покажет `Enter=2`. В меню **Disk number** нажмите **Enter** для первого доступного диска. Сначала идёт `Internal`, если места хватает, затем доступные для записи диски ext4, например `usb1-part1`. Для другого варианта введите его номер. **Для отмены введите `0`.**
 
 Установщик скачивает только выбранный TAR на временный RAM-диск `uvpn083ram`. После распаковки и проверки образа установщик удаляет этот диск вместе с архивом. Контейнер, настройки и скрипты остаются на выбранном накопителе. Если служебная сеть занята, [выберите другую подсеть VETH](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Сеть-VETH#install). Дождитесь сообщения `Panel from LAN`.
 
