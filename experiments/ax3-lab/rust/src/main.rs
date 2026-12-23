@@ -158,13 +158,18 @@ impl Controller {
 }
 
 fn snapshot(file: &Path) -> Option<Vec<u8>> {
+    read_snapshot(file).ok()
+}
+
+fn read_snapshot(file: &Path) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    fs::File::open(file)
-        .ok()?
+    fs::File::open(file)?
         .take(MAX_CONFIG + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    (!bytes.is_empty() && bytes.len() as u64 <= MAX_CONFIG).then_some(bytes)
+        .read_to_end(&mut bytes)?;
+    if bytes.is_empty() || bytes.len() as u64 > MAX_CONFIG {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(bytes)
 }
 
 #[derive(PartialEq, Debug)]

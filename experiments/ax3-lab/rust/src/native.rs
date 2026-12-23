@@ -72,8 +72,50 @@ pub fn enabled() -> bool {
 }
 
 pub(crate) fn read(path: &str) -> Checked<Value> {
-    let bytes = crate::snapshot(Path::new(path)).ok_or("Ошибка чтения конфигурации")?;
+    let bytes = crate::read_snapshot(Path::new(path)).map_err(|e| {
+        match (e.kind(), path) {
+            (std::io::ErrorKind::PermissionDenied, ACTIVE) =>
+                "Нет доступа к native/active.json. Проверьте владельца файла и режим privileged",
+            (std::io::ErrorKind::PermissionDenied, CATALOG) =>
+                "Нет доступа к native/catalog.json. Проверьте владельца файла и режим privileged",
+            (std::io::ErrorKind::PermissionDenied, RUN) =>
+                "Нет доступа к native/run.json. Проверьте владельца файла и режим privileged",
+            (std::io::ErrorKind::PermissionDenied, _) => "Нет доступа к файлу конфигурации",
+            _ => "Ошибка чтения конфигурации",
+        }
+    })?;
     serde_json::from_slice(&bytes).map_err(|_| "Ошибка формата конфигурации")
+}
+
+// A privileged boot can see the ordinary container root as a different UID.
+// Only hand a fresh private inode to that user when the image and the existing
+// volume agree. Never take the owner from a replaceable destination file.
+pub(crate) fn sync_config(file: &fs::File, path: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    if path.parent() == Some(Path::new(ROOT))
+        || (path.starts_with("/etc/mihomo/profile-runtime") && path.ends_with("pool.json"))
+    {
+        use std::os::unix::fs::{fchown, MetadataExt};
+        let parent = fs::symlink_metadata(path.parent().unwrap())?;
+        if parent.uid() != 0 && unsafe { libc::geteuid() } == 0 {
+            let image = fs::symlink_metadata("/usr/local/bin/native-entrypoint.sh")?;
+            let catalog = fs::symlink_metadata(CATALOG)?;
+            let owner = (parent.uid(), parent.gid());
+            if !parent.is_dir() || !image.is_file() || !catalog.is_file()
+                || matches!(owner.0, 65534 | u32::MAX)
+                || matches!(owner.1, 0 | 65534 | u32::MAX)
+                || (image.mode() | catalog.mode() | parent.mode()) & 0o022 != 0
+                || (image.uid(), image.gid()) != owner
+                || (catalog.uid(), catalog.gid()) != owner
+            {
+                return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
+            fchown(file, Some(owner.0), Some(owner.1))?;
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = path;
+    file.sync_all()
 }
 
 pub(crate) fn save(path: &str, data: &Value) -> Checked<()> {
@@ -88,19 +130,21 @@ pub(crate) fn save(path: &str, data: &Value) -> Checked<()> {
     if bytes.len() as u64 > crate::MAX_CONFIG {
         return Err("Размер конфигурации превышен");
     }
-    let result = options
-        .create(true)
-        .truncate(true)
+    // A previous boot may have left a .next file. Do not truncate or chown it.
+    let _ = fs::remove_file(&tmp);
+    let mut f = options
+        .create_new(true)
         .write(true)
         .open(&tmp)
-        .and_then(|mut f| {
-            f.write_all(&bytes)?;
-            f.sync_all()?;
-            drop(f);
-            fs::rename(&tmp, path)
-        });
+        .map_err(|_| "Не удалось создать временный файл конфигурации")?;
+    let staged = f.write_all(&bytes).and_then(|_| sync_config(&f, Path::new(path)));
+    drop(f);
+    let result = staged.and_then(|_| fs::rename(&tmp, path));
     if result.is_err() {
         let _ = fs::remove_file(tmp);
+        if result.is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied) {
+            return Err("Не удалось сохранить конфигурацию. Проверьте владельца файлов и режим privileged");
+        }
         return Err("Не удалось сохранить изменения");
     }
     #[cfg(unix)]
