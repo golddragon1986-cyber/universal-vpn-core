@@ -167,6 +167,14 @@ class Installer(unittest.TestCase):
         for arg in ({'version':'0.76b'}, {'version':VERSION,'images':{}}):
             with self.assertRaises(ValueError):render(arg)
 
+    def test_worker_accepts_only_the_owned_disabled_direct_binding(self):
+        w=self.worker
+        self.assertIn('bridge="uvpn-main-br" and interface="uvpn-main-veth" and disabled=yes and comment=$vTag',w)
+        self.assertIn('interface=$wLink and comment=$wBase',w)
+        self.assertIn('interface=$wLink and comment=$wTag',w)
+        self.assertIn('($wR->"in-interface")=$wLink',w)
+        self.assertIn('Bridge ownership changed',w)
+
     def test_archive_sha256_and_manifest(self):
         with tempfile.TemporaryDirectory() as work:
             folder=Path(work)

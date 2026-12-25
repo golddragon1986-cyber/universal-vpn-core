@@ -572,6 +572,7 @@ fn build_view(id: &str, old: &Value, preview_only: bool) -> Checked<Candidate> {
     catalog["network"]["ingress_version"] = 2.into();
     crate::speed::configure(&mut config, &catalog)?;
     crate::corelog::configure(&mut config)?;
+    crate::tcp_ingress::configure(&mut config)?;
     catalog["router_configured"] = crate::router::configured().into();
     let rules: Vec<_> = config["rules"]
         .as_array()
@@ -644,6 +645,7 @@ pub fn prepare() -> Checked<()> {
     candidate.state["published_scenario_routes"] = old["published_scenario_routes"].clone();
     candidate.state["published_scenario_capture"] = old["published_scenario_capture"].clone();
     crate::vpn::channels::seed(&candidate.state)?;
+    crate::tcp_ingress::install()?;
     save(RUN, &candidate.config)?;
     candidate.state["view"] = candidate.view;
     if old["staged"].is_object() || !old["view"]["draft"].is_null() {
@@ -744,7 +746,7 @@ fn route() -> Checked<()> {
             "rule", "add", "pref", "8099", "iif", ingress, "lookup", "206",
         ])?;
     }
-    Ok(())
+    crate::tcp_ingress::verify(ingress)
 }
 
 fn verify(state: &Value) -> Checked<()> {
@@ -1642,6 +1644,9 @@ fn current_pool(active: &Value) -> Value {
 
 pub(crate) fn status() -> Value {
     let mut v = VIEW.read().unwrap_or_else(|e| e.into_inner()).clone();
+    if crate::tcp_ingress::enabled() {
+        v["tcp_ingress"] = json!({"mode":"redirect","port":19077,"udp":"tun","gso":true});
+    }
     v["veth"] = crate::veth::status();
     v["uptime"] = START.get_or_init(Instant::now).elapsed().as_secs().into();
     v["queue"] = crate::system::summary();

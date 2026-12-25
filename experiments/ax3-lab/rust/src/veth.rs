@@ -193,9 +193,26 @@ fn preflight(old: &Network, new: &Network, read: impl Fn(&str) -> Checked<Value>
         return Err(CHANGED);
     }
     let interfaces = read("ip/address")?;
+    // A disabled, owned bridge port is the direct VETH installation. Do
+    // not treat unrelated VETH addresses as owned or mix both topologies.
+    let gateway_iface = if rows(&interfaces)?.iter().any(|r| s(r, "interface") == VETH) {
+        let ports = read("interface/bridge/port")?;
+        let binding: Vec<_> = rows(&ports)?.iter()
+            .filter(|r| s(r, "interface") == VETH || s(r, "bridge") == BRIDGE)
+            .collect();
+        if binding.len() != 1 || !disabled(binding[0])
+            || s(binding[0],"bridge") != BRIDGE || s(binding[0],"interface") != VETH
+            || s(binding[0],"comment") != BASE || rows(&interfaces)?.iter().any(|r| s(r,"interface")==BRIDGE)
+        {
+            return Err(CHANGED);
+        }
+        VETH
+    } else {
+        BRIDGE
+    };
     let mut found = false;
     for r in rows(&interfaces)? {
-        if s(r, "interface") == BRIDGE {
+        if s(r, "interface") == gateway_iface {
             if found || s(r, "address") != old.bridge || disabled(r) || s(r, "comment") != BASE {
                 return Err(CHANGED);
             }
@@ -211,7 +228,7 @@ fn preflight(old: &Network, new: &Network, read: impl Fn(&str) -> Checked<Value>
         let dst = s(r, "dst-address");
         if dst == "0.0.0.0/0"
             || (dst == old.network
-                && s(r, "gateway") == BRIDGE
+                && s(r, "gateway") == gateway_iface
                 && (r["dynamic"] == true || matches!(s(r, "dynamic"), "true" | "yes")))
         {
             continue;
@@ -227,7 +244,7 @@ fn preflight(old: &Network, new: &Network, read: impl Fn(&str) -> Checked<Value>
         ("ip/firewall/address-list", "address"),
     ] {
         for r in rows(&read(path)?)? {
-            if path == "ip/arp" && s(r, "interface") == BRIDGE && s(r, key) == old.ip {
+            if path == "ip/arp" && s(r, "interface") == gateway_iface && s(r, key) == old.ip {
                 continue;
             }
             if path == "ip/firewall/address-list"
@@ -550,6 +567,24 @@ mod tests {
                 Ok(v)
             })
             .is_err());
+        }
+    }
+    #[test]
+    fn direct_port_requires_a_single_owned_disabled_bridge_binding() {
+        let (old, _) = pair();
+        let new = Network::parse("172.31.41.42/24", "").unwrap();
+        for enabled in [false,true] {
+            let result=preflight(&old,&new,|path|{
+                let mut v=fixture(&old,path);
+                match path {
+                    "interface/bridge/port" => v=json!([{"interface":VETH,"bridge":BRIDGE,"disabled":!enabled,"comment":BASE}]),
+                    "ip/address" | "ip/arp" => v[0]["interface"]=VETH.into(),
+                    "ip/route" => v[0]["gateway"]=VETH.into(),
+                    _=>{}
+                }
+                Ok(v)
+            });
+            assert_eq!(result,if enabled {Err(CHANGED)} else {Ok(false)});
         }
     }
     #[test]
