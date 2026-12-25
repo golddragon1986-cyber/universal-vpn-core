@@ -643,7 +643,7 @@ fn root_medium(rows: &Value) -> Option<&'static str> {
     let dir = row["root-dir"].as_str()?.trim_matches('/');
     match dir.split('/').collect::<Vec<_>>().as_slice() {
         ["universal-vpn", "rootfs"] | ["flash", "universal-vpn", "rootfs"] => Some("internal"),
-        [disk, "universal-vpn", "rootfs"] if !matches!(*disk, "" | "." | "..") => Some("external"),
+        [disk, "universal-vpn", "rootfs" | "rootfs-redir83"] if !matches!(*disk, "" | "." | ".." | "flash") => Some("external"),
         _ => None,
     }
 }
@@ -655,6 +655,7 @@ fn wizard_detects_known_installation_layouts_only() {
         ("/universal-vpn/rootfs", Some("internal")),
         ("flash/universal-vpn/rootfs/", Some("internal")),
         ("/usb1-part1/universal-vpn/rootfs", Some("external")),
+        ("/usb1-part1/universal-vpn/rootfs-redir83", Some("external")),
         ("/other/path", None),
     ] {
         assert_eq!(root_medium(&json!([row(path)])), medium);

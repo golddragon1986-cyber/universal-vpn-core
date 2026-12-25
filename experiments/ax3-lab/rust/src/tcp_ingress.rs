@@ -1,4 +1,4 @@
-//! Optional ARM64 image variant. Only the container controls the ingress mode.
+//! Optional ARM image variants. Only the container controls the ingress mode.
 //! Never trust an imported profile to pick a bind address, interface or policy.
 use crate::veth;
 use serde_json::{json, Value};
@@ -12,9 +12,13 @@ const PORT: u16 = 19077;
 const ERROR: &str = "Не удалось настроить TCP REDIRECT";
 const CONFLICT: &str = "Порт или имя TCP REDIRECT заняты";
 const NFT: &str = "/usr/sbin/nft";
+mod legacy;
 
 pub fn enabled() -> bool {
-    std::env::var("UVPNC_TCP_INGRESS").as_deref() == Ok("redirect")
+    matches!(
+        std::env::var("UVPNC_TCP_INGRESS").as_deref(),
+        Ok("redirect" | "redirect-legacy")
+    )
 }
 
 // Called for every build, including preview, hot apply, rollback and restart.
@@ -74,7 +78,7 @@ fn inject(config: &mut Value, net: &veth::Network) -> Checked<()> {
     Ok(())
 }
 
-fn program(iface: &str, net: &veth::Network) -> Checked<String> {
+fn valid_interface(iface: &str) -> Checked<()> {
     if iface.is_empty()
         || iface.len() > 15
         || !iface
@@ -83,6 +87,11 @@ fn program(iface: &str, net: &veth::Network) -> Checked<String> {
     {
         return Err(ERROR);
     }
+    Ok(())
+}
+
+fn program(iface: &str, net: &veth::Network) -> Checked<String> {
+    valid_interface(iface)?;
     // The local table precedes the iif rule for Meta. Exclude DNS, service
     // traffic and destinations owned by this namespace. Outer VPN replies
     // remain local. The FakeIP range must reach the same Mihomo rules.
@@ -167,6 +176,9 @@ pub fn install() -> Checked<()> {
     }
     let net = veth::current();
     let iface = ethernet(net)?;
+    if legacy::selected() {
+        return legacy::install(&iface, net);
+    }
     if exists()? {
         return installed(&iface, net);
     }
@@ -209,7 +221,11 @@ pub fn verify(iface: &str) -> Checked<()> {
         return Ok(());
     }
     let net = veth::current();
-    installed(iface, net)?;
+    if legacy::selected() {
+        legacy::verify(iface, net)?;
+    } else {
+        installed(iface, net)?;
+    }
     let ip = net.ip.parse::<std::net::Ipv4Addr>().map_err(|_| ERROR)?;
     let target = format!("{:08X}:{PORT:04X}", u32::from_le_bytes(ip.octets()));
     let table = std::fs::read_to_string("/proc/net/tcp").map_err(|_| ERROR)?;
