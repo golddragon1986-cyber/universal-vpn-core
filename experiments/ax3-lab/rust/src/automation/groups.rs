@@ -188,19 +188,30 @@ pub(super) fn compile(data: &Value, cfg: &mut Value, view: &mut Value) -> Checke
         .ok_or("Нет групп маршрутизации")?;
     let channels: BTreeSet<_> = groups.iter().filter_map(|g| g["name"].as_str()).collect();
     let default = groups.iter().find(|g| g["name"] == SHARED);
+    let mut shared_routes = Vec::new();
     if !all[SHARED].is_object() {
         let strategy = default
             .map(|g| first(&g["strategy"], &g["type"]))
             .unwrap_or("round-robin");
-        let routes: Vec<_> = default
-            .into_iter()
-            .flat_map(|g| iter(&g["proxies"]))
-            .filter_map(Value::as_str)
-            .collect();
-        let names: Vec<_> = iter(&view["nodes"])
-            .filter(|n| routes.contains(&node_route(n).as_str()))
-            .map(|n| &n["name"])
-            .collect();
+        // Independent profiles are attached after vpn::apply builds the initial
+        // pool. Resolve membership against the final set of live channels.
+        let mut names = Vec::new();
+        let mut seen = BTreeSet::new();
+        for node in iter(&view["nodes"]) {
+            let route = node_route(node);
+            if node["enabled"] == true
+                && node["personal_only"] != true
+                && node["stale"] != true
+                && channels.contains(route.as_str())
+                && seen.insert(route.clone())
+            {
+                shared_routes.push(route);
+                names.push(&node["name"]);
+            }
+        }
+        if shared_routes.is_empty() {
+            shared_routes.push("REJECT".to_owned());
+        }
         public[SHARED] = json!({"name":SHARED,"strategy":strategy,"members":["enabled"],"failure":"REJECT",
             "conditions":{"include":[],"exclude":[],"enabled_only":true,"interval":120,"timeout":5000},
             "effective":names,"default":true});
@@ -311,6 +322,8 @@ pub(super) fn compile(data: &Value, cfg: &mut Value, view: &mut Value) -> Checke
         .ok_or("Нет групп маршрутизации")?;
     if all[SHARED].is_object() {
         groups.retain(|g| g["name"] != SHARED);
+    } else if let Some(shared) = groups.iter_mut().find(|g| g["name"] == SHARED) {
+        shared["proxies"] = shared_routes.into();
     }
     for g in groups.iter_mut().filter(|g| g["name"] == "SELECTOR") {
         let options = g["proxies"].as_array_mut().ok_or("Нет списка маршрутов")?;

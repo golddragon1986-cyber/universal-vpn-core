@@ -8,7 +8,9 @@ const REPO: &str = "golddragon1986-cyber/universal-vpn-core";
 const INVALID: &str = "Не удалось подтвердить выпуск Universal VPN Core";
 const CHANGED: &str = "Состав выпуска изменился. Проверьте доступные версии заново.";
 const ARCHIVE: &str = "Архив не соответствует выпуску Universal VPN Core";
-const STAGED: &str = "Уже подготовлена другая сборка этого компонента";
+const STAGED: &str = "Файлы обновления уже есть. Проверьте подготовленную сборку.";
+const INCOMPLETE: &str = "Подготовка не завершена. Отсутствует файл сборки или его контрольная сумма.";
+const ACCESS: &str = "У панели нет доступа к каталогу /usr/local/lib/uvpnc-updates. Проверьте владельца и права доступа.";
 const PHASE: &str = "Загрузка выпуска с GitHub";
 const MIB: u64 = 1024 * 1024;
 const MAX_TAR: u64 = 96 * MIB;
@@ -178,14 +180,9 @@ fn latest() -> Checked<Release> {
 }
 
 fn resolve(base: &str, armv7: bool, upx: bool) -> Checked<Release> {
-    let mut reply = components::agent(18)
-        .get(format!(
-            "https://api.github.com/repos/{REPO}/releases/latest"
-        ))
-        .header("User-Agent", "Universal-VPN-Core")
-        .header("Accept", "application/vnd.github+json")
-        .call()
-        .map_err(|_| "Не удалось проверить выпуск Universal VPN Core на GitHub")?;
+    let mut reply = components::github::get(
+        &format!("https://api.github.com/repos/{REPO}/releases/latest"), 18, None,
+    )?;
     if reply.status().as_u16() != 200 {
         return Err("GitHub не вернул актуальный выпуск панели");
     }
@@ -343,13 +340,25 @@ fn clean() -> Checked<()> {
 }
 fn vacant(k: Kind) -> Checked<()> {
     let next = k.slot("next");
-    for path in [&next, &suffix(&next, "sha256")] {
-        if !matches!(fs::symlink_metadata(path),Err(ref e) if e.kind()==std::io::ErrorKind::NotFound)
-        {
-            return Err(STAGED);
+    check_slot([&next, &suffix(&next, "sha256")].map(|p| fs::symlink_metadata(p).map(|_| ())))
+}
+// Only ENOENT proves a path is vacant. Never overwrite an unreadable slot.
+fn check_slot(paths: [std::io::Result<()>; 2]) -> Checked<()> {
+    use std::io::ErrorKind;
+    let mut present = 0;
+    for path in paths {
+        match path {
+            Ok(()) => present += 1,
+            Err(e) if e.kind() == ErrorKind::NotFound => (),
+            Err(e) if e.kind() == ErrorKind::PermissionDenied => return Err(ACCESS),
+            Err(_) => return Err(IO),
         }
     }
-    Ok(())
+    match present {
+        0 => Ok(()),
+        1 => Err(INCOMPLETE),
+        _ => Err(STAGED),
+    }
 }
 struct Temp(PathBuf);
 impl Drop for Temp {
@@ -458,6 +467,18 @@ pub(super) fn install(args: &Value, log: &mut Option<system::Ticket>) -> Checked
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn inaccessible_files_are_not_reported_as_another_build() {
+        use std::io::ErrorKind::{NotFound, PermissionDenied, Other};
+        let missing = || Err(NotFound.into());
+        assert_eq!(check_slot([missing(), missing()]), Ok(()));
+        assert_eq!(check_slot([Err(PermissionDenied.into()), missing()]), Err(ACCESS));
+        assert_eq!(check_slot([Ok(()), Err(PermissionDenied.into())]), Err(ACCESS));
+        assert_eq!(check_slot([missing(), Err(Other.into())]), Err(IO));
+        assert_eq!(check_slot([missing(), Ok(())]), Err(INCOMPLETE));
+        assert_eq!(check_slot([Ok(()), missing()]), Err(INCOMPLETE));
+        assert_eq!(check_slot([Ok(()), Ok(())]), Err(STAGED));
+    }
     const DOC: &[u8] = include_bytes!("../../../../../version/0.8b/universal-vpn/BUILD-INFO.json");
 
     fn meta() -> Value {

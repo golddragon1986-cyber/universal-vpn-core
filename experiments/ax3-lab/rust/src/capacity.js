@@ -18,6 +18,9 @@ const scenarios=[
 // CPU clock scales down when idle. Board-specific rates take precedence.
 function speed(info){
   const model=String(info.model||'').toLowerCase().replace(/³|\^3/g,'3').replace(/\s/g,'');
+  // The ac³ measurement covers the entire router, including the LTE board.
+  if(/^hapac3(?:[^0-9]|$)/.test(model)||/^(?:rb)?d53(?:ig|gr)-5hacd2hnd(?:[-&+]|$)/.test(model))
+    return {perCore:null,total:40,measured:true};
   const cores=value(info.cores),mhz=value(info.cpu_mhz);
   const perCore=/^rb5009(?:[a-z+]|$)/.test(model)?40:
     /^rb4011(?:[a-z+]|$)/.test(model)||/^hapax3(?:[^0-9]|$)/.test(model)?35:
@@ -105,8 +108,10 @@ function report(host,info,state){
   const metric=(label,main,detail)=>block('cap-metric',sub(label),b(main),sub(detail));
   const media={internal:tr('Внутренняя память','Internal storage'),external:tr('Внешний диск','External storage')};
   const speeds=q.speed;
-  const rate=speeds.total?tr('≈ '+speeds.total+' Мбит/с','≈ '+speeds.total+' Mbps') :tr('Нужен замер','Test required');
-  const cpu=speeds.total?tr(info.cores+' × '+speeds.perCore+' Мбит/с на ядро',info.cores+' × '+speeds.perCore+' Mbps per core'):
+  const rate=speeds.measured?tr('до '+speeds.total+' Мбит/с','up to '+speeds.total+' Mbps'):
+    speeds.total?tr('≈ '+speeds.total+' Мбит/с','≈ '+speeds.total+' Mbps'):tr('Нужен замер','Test required');
+  const cpu=speeds.measured?tr('Суммарно для роутера','Router total'):
+    speeds.total?tr(info.cores+' × '+speeds.perCore+' Мбит/с на ядро',info.cores+' × '+speeds.perCore+' Mbps per core'):
     tr('Нет оценки для этого CPU','No estimate for this CPU');
   const image=q.installed==='plain'?tr('Обычный образ','Standard image'):q.installed==='upx'?'UPX':null;
   const machine=[String(info.model||'').replace(/\^3\b/g,'³'),q.hw?.name||info.architecture,image].filter(Boolean).join(' · ');
@@ -115,7 +120,9 @@ function report(host,info,state){
       metric(tr('Свободно ОЗУ','Free RAM'),big(q.free),tr('Всего ','Total ')+mbText(q.total)),
       metric(tr('Свободно на диске','Free storage'),big(q.disk),media[sys.medium]||tr('Хранилище контейнера','Container storage')),
       metric(tr('VPN без Vision','VPN without Vision'),rate,cpu)),
-    sub(tr('С Vision скорость может быть значительно выше. Проверьте её на своём сервере на последнем шаге.',
+    sub(speeds.measured?tr('Ориентир по замерам на hAP ac³. Проверьте скорость на своём сервере на последнем шаге.',
+      'Based on hAP ac³ tests. Test your own server in the final step.'):
+      tr('С Vision скорость может быть значительно выше. Проверьте её на своём сервере на последнем шаге.',
       'Vision can be substantially faster. Test your own server in the final step.')));
   if(!q.hw||!q.installed||!q.total||q.free===null||q.free>q.total){
     box.append(block('warn',tr('Для расчёта нужны архитектура ARM, тип образа и показатели ОЗУ RouterOS. Повторите проверку.',
@@ -185,7 +192,9 @@ function report(host,info,state){
       sub(tr('Оценка для 50 соединений на устройство. Многопоточные загрузки, новые подписки и GeoDAT могут потребовать больше памяти.',
         'Estimates assume 50 connections per device. Parallel downloads, new subscriptions and GeoDAT can require more RAM.')),
       sub(thresholds),
-      sub(tr('Скорость рассчитана для нескольких потоков по всем ядрам. На неё влияют протокол, сервер и загрузка роутера.',
+      sub(speeds.measured?tr('Указана суммарная скорость VPN по замерам. Скорость одного соединения зависит от протокола, сервера и нагрузки на роутер.',
+        'The estimate uses measured total VPN throughput. Single-connection speed depends on the protocol, server and router load.'):
+        tr('Скорость рассчитана для нескольких потоков по всем ядрам. На неё влияют протокол, сервер и загрузка роутера.',
         'Throughput assumes several flows across all cores. Protocol, server and router load affect the result.')));
   }
   for(const n of [5,10,20,30]){

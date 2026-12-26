@@ -1,0 +1,263 @@
+diff --git a/tunnel/statistic/uvpnc_meter.go b/tunnel/statistic/uvpnc_meter.go
+--- a/tunnel/statistic/uvpnc_meter.go
++++ b/tunnel/statistic/uvpnc_meter.go
+@@ -8,25 +8,43 @@
+ 	"github.com/metacubex/mihomo/common/utils"
+ )
+ 
+-// Register the four buckets once, before publishing a tracker. The hot path
+-// only touches counters, including any last reads racing with Close.
++// Bound both the visible dimensions and the private combination cache.
++// A full cache must never merge unrelated clients or discard traffic.
+ const meterLimit = 1024
++const meterGroupLimit = 2048
+ 
+ type bytePair struct{ down, up atomic.Uint64 }
+-type trafficBuckets [4]*bytePair
++type meterAxis struct {
++	overflow bytePair
++	sum      [2]uint64 // scratch space used only under the snapshot lock
++}
++type meterAxes [4]*meterAxis
++type trafficBuckets struct {
++	pair     *bytePair
++	separate *meterAxes
++}
++
++func (p *bytePair) add(n uint64, down bool) {
++	if down {
++		p.down.Add(n)
++	} else {
++		p.up.Add(n)
++	}
++}
+ 
+ func (b *trafficBuckets) credit(n int64, down bool) {
+ 	if n <= 0 {
+ 		return
+ 	}
+-	for _, counter := range b {
+-		if counter == nil {
+-			continue
+-		}
+-		if down {
+-			counter.down.Add(uint64(n))
+-		} else {
+-			counter.up.Add(uint64(n))
++	if b.pair != nil {
++		b.pair.add(uint64(n), down)
++		return
++	}
++	if b.separate != nil {
++		for _, axis := range b.separate {
++			if axis != nil {
++				axis.overflow.add(uint64(n), down)
++			}
+ 		}
+ 	}
+ }
+@@ -35,13 +53,14 @@
+ 	mu      sync.Mutex
+ 	session string
+ 	capped  bool
+-	slots   [4]map[string]*bytePair
++	slots   [4]map[string]*meterAxis
++	groups  map[meterAxes]*bytePair
+ }
+ 
+ var ledger trafficLedger
+ var dimensions = [...]string{"clients", "rules", "nodes", "routes"}
+ 
+-func (l *trafficLedger) bucket(i int, key string) *bytePair {
++func (l *trafficLedger) bucket(i int, key string) *meterAxis {
+ 	if key == "" {
+ 		return nil
+ 	}
+@@ -49,7 +68,7 @@
+ 		return v
+ 	}
+ 	if l.slots[i] == nil {
+-		l.slots[i] = make(map[string]*bytePair)
++		l.slots[i] = make(map[string]*meterAxis)
+ 	}
+ 	if len(l.slots[i]) >= meterLimit || len(key) > 256 {
+ 		l.capped = true
+@@ -58,10 +77,29 @@
+ 			return v
+ 		}
+ 	}
+-	v := &bytePair{}
++	v := &meterAxis{}
+ 	l.slots[i][key] = v
+ 	return v
+ }
++
++// Each tracker holds stable counters for its full lifetime, even if a final
++// read races with Close. Only the uncommon overflow path needs four adds.
++func (l *trafficLedger) counters(key meterAxes) trafficBuckets {
++	if p := l.groups[key]; p != nil {
++		return trafficBuckets{pair: p}
++	}
++	if len(l.groups) >= meterGroupLimit {
++		separate := key
++		return trafficBuckets{separate: &separate}
++	}
++	if l.groups == nil {
++		l.groups = make(map[meterAxes]*bytePair)
++	}
++	p := new(bytePair)
++	l.groups[key] = p
++	return trafficBuckets{pair: p}
++}
++
+ func (l *trafficLedger) attach(info *TrackerInfo) trafficBuckets {
+ 	var src, node, route string
+ 	if m := info.Metadata; m != nil && m.SrcIP.IsValid() {
+@@ -84,7 +122,7 @@
+ 	}
+ 	l.mu.Lock()
+ 	defer l.mu.Unlock()
+-	b := trafficBuckets{l.bucket(0, src), l.bucket(1, info.Rule), l.bucket(2, node), l.bucket(3, route)}
++	b := l.counters(meterAxes{l.bucket(0, src), l.bucket(1, info.Rule), l.bucket(2, node), l.bucket(3, route)})
+ 	b.credit(info.DownloadTotal.Load(), true)
+ 	b.credit(info.UploadTotal.Load(), false)
+ 	return b
+@@ -103,10 +141,22 @@
+ 		l.session = utils.NewUUIDV4().String()
+ 	}
+ 	s := TrafficSnapshot{Session: l.session, Capped: l.capped, Totals: make(map[string]map[string][2]uint64)}
++	// Read each combination once, so a transfer concurrent with this poll
++	// contributes the same number of bytes to each of its dimensions.
++	for axes, pair := range l.groups {
++		down, up := pair.down.Load(), pair.up.Load()
++		for _, axis := range axes {
++			if axis != nil {
++				axis.sum[0] += down
++				axis.sum[1] += up
++			}
++		}
++	}
+ 	for i, axis := range l.slots {
+ 		rows := make(map[string][2]uint64, len(axis))
+ 		for k, v := range axis {
+-			rows[k] = [2]uint64{v.down.Load(), v.up.Load()}
++			rows[k] = [2]uint64{v.sum[0] + v.overflow.down.Load(), v.sum[1] + v.overflow.up.Load()}
++			v.sum = [2]uint64{}
+ 		}
+ 		s.Totals[dimensions[i]] = rows
+ 	}
+diff --git a/tunnel/statistic/uvpnc_meter_fast_test.go b/tunnel/statistic/uvpnc_meter_fast_test.go
+new file mode 100644
+--- /dev/null
++++ b/tunnel/statistic/uvpnc_meter_fast_test.go
+@@ -0,0 +1,110 @@
++package statistic
++
++import (
++	C "github.com/metacubex/mihomo/constant"
++	"net/netip"
++	"strconv"
++	"sync"
++	"testing"
++)
++
++func sampleTracker(i int) *TrackerInfo {
++	return &TrackerInfo{
++		Metadata: &C.Metadata{SrcIP: netip.AddrFrom4([4]byte{10, 0, byte(i / 256), byte(i)})},
++		Rule:     "DomainSuffix", Chain: C.Chain{"sv", "SELECTOR"},
++	}
++}
++
++func BenchmarkUVPNCCredit(b *testing.B) {
++	var l trafficLedger
++	c := l.attach(sampleTracker(1))
++	b.ResetTimer()
++	for i := 0; i < b.N; i++ {
++		c.credit(1448, i%2 == 0)
++	}
++}
++func BenchmarkUVPNCAttach(b *testing.B) {
++	var l trafficLedger
++	p := sampleTracker(1)
++	for i := 0; i < b.N; i++ {
++		c := l.attach(p)
++		c.credit(43, true)
++	}
++}
++func BenchmarkUVPNCSnapshot(b *testing.B) {
++	var l trafficLedger
++	for i := 0; i < 256; i++ {
++		c := l.attach(sampleTracker(i))
++		c.credit(17, true)
++	}
++	b.ResetTimer()
++	for i := 0; i < b.N; i++ {
++		l.snapshot()
++	}
++}
++func TestUVPNCConcurrentSnapshots(t *testing.T) {
++	var l trafficLedger
++	var wg sync.WaitGroup
++	var expected uint64
++	for i := 0; i < 12; i++ {
++		p := sampleTracker(i % 3)
++		p.UploadTotal.Store(10)
++		c := l.attach(p)
++		wg.Add(1)
++		expected += 20000
++		go func() {
++			defer wg.Done()
++			for j := 0; j < 10000; j++ {
++				c.credit(2, true)
++				c.credit(3, false)
++			}
++		}()
++	}
++	for i := 0; i < 50; i++ {
++		l.snapshot()
++	}
++	wg.Wait()
++	for i := 0; i < 3; i++ {
++		totals := l.snapshot().Totals
++		for _, k := range dimensions {
++			var sum [2]uint64
++			for _, v := range totals[k] {
++				sum[0] += v[0]
++				sum[1] += v[1]
++			}
++			if sum != [2]uint64{expected, 12 * (10 + 30000)} {
++				t.Fatalf("%s: %v", k, sum)
++			}
++		}
++	}
++}
++func TestUVPNCMixedKeys(t *testing.T) {
++	var l trafficLedger
++	for i := 0; i < 5000; i++ {
++		p := sampleTracker(i % 100)
++		p.Rule = "r" + strconv.Itoa(i/100)
++		c := l.attach(p)
++		c.credit(1, true)
++		c.credit(7, false)
++		c.credit(-2, false)
++	}
++	for i := 0; i < 3; i++ {
++		s := l.snapshot()
++		if s.Capped || len(s.Totals["clients"]) != 100 || len(s.Totals["rules"]) != 50 {
++			t.Fatal("group limit leaked into buckets")
++		}
++		for _, v := range s.Totals["clients"] {
++			if v != [2]uint64{50, 350} {
++				t.Fatal(v)
++			}
++		}
++		for _, v := range s.Totals["rules"] {
++			if v != [2]uint64{100, 700} {
++				t.Fatal(v)
++			}
++		}
++		if s.Totals["routes"]["SELECTOR"] != [2]uint64{5000, 35000} {
++			t.Fatal("missing route bytes")
++		}
++	}
++}

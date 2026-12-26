@@ -35,8 +35,11 @@ for(const [arm,upx,wants] of [
 for(const [model,architecture,cpu_mhz,total] of [
  ['hAP ax³','arm64',864,140],['hAP ax^3','arm64',1800,140],['RB4011iGS+5HacQ2HnD','arm',533,140],
  ['RB5009UG+S+','arm64',350,160],['RB5009UPr+S+IN','arm64',1400,160],['cAP','arm',999,80],
+ ['hAP ac³','arm',896,40],['hAP ac^3','arm',864,40],['hAP ac3 LTE6 kit','arm',448,40],
+ ['RBD53GR-5HacD2HnD','arm',896,40],['RBD53iG-5HacD2HnD','arm',716,40],['hAP ac30','arm',896,80],
  ['unknown','arm',1000,null],['hAP ax3','arm64',864,140],['Other','arm64',1800,null],
 ])assert.equal(speed({model,cores:'4',architecture,cpu_mhz}).total,total);
+assert.deepEqual(speed({model:'RBD53GR-5HacD2HnD'}),{perCore:null,total:40,measured:true});
 const live=fixture(true,false,1024);live.free_memory=804*M;live.installation.memory.total=47*M;
 assert.equal(estimate(live,5).rows[0].used,245);
 assert.equal(estimate(live,5).installed,'plain');
@@ -91,7 +94,9 @@ async function main(){
   await root.getByText('190 МиБ',{exact:true}).waitFor();
   assert.equal(calls,1);
   assert.equal(await lines.count(),3);
-  assert.match(await root.innerText(),/80 Мбит/);
+  assert.match(await root.innerText(),/до 40 Мбит\/с/);
+  assert.match(await root.innerText(),/Суммарно для роутера/);
+  assert.doesNotMatch(await root.innerText(),/на ядро|80 Мбит/);
   assert.equal(await root.locator('select').count(),0);
   assert.match(await root.locator('.cap-head').innerText(),/Обычный образ/);
   const note=p.locator('#wizard .wizard-reboot-note');
@@ -101,9 +106,11 @@ async function main(){
   await click('5');
   await root.getByText('200 МиБ',{exact:true}).waitFor();
   info=fixture(true,true);
+  info.model='RBD53GR-5HacD2HnD';info.cpu_mhz='896';
   await click('Проверить RouterOS');
   await root.getByText('245 МиБ',{exact:true}).waitFor();
   assert.match(await root.locator('.cap-head').innerText(),/UPX/);
+  assert.match(await root.innerText(),/до 40 Мбит\/с/);
   assert.equal(await root.locator('select').count(),0);
   assert.equal(await p.inputValue('#capacity-count'),'5');
   await p.fill('#capacity-count','0');
@@ -111,6 +118,8 @@ async function main(){
   await p.fill('#capacity-count','12');
   await p.locator('#language-toggle').click();
   await root.getByText('Active clients',{exact:true}).waitFor();
+  assert.match(await root.innerText(),/up to 40 Mbps/);
+  assert.doesNotMatch(await root.innerText(),/per core/);
   assert.match(await note.innerText(),/rebooting.*installation cache.*Check RouterOS/i);
   assert(!/[а-яё]/i.test(await root.innerText()));
   assert.equal(await p.inputValue('#capacity-count'),'12');

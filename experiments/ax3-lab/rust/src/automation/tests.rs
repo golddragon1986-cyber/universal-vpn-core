@@ -74,6 +74,41 @@ fn subscriptions_and_groups_are_resolved_at_apply() {
     );
 }
 #[test]
+fn factory_pool_tracks_independent_profiles_and_keeps_private_routes_out() {
+    let mut cfg = config();
+    let mut v = catalog();
+    let factory = |cfg: &Value| iter(&cfg["proxy-groups"])
+        .find(|g| g["name"] == SHARED).unwrap()["proxies"].clone();
+    v["nodes"][0]["enabled"] = false.into();
+    v["nodes"][1]["enabled"] = false.into();
+    for key in ["warp", "warp2", "private", "stale", "off", "missing", "warp"] {
+        let name = format!("profile-{key}");
+        let channel = format!("CHANNEL-{name}");
+        v["nodes"].as_array_mut().unwrap().push(json!({
+            "name":name,"profile":true,"independent":true,"channel":channel,
+            "warp":true,"enabled":key!="off","personal_only":key=="private","stale":key=="stale"
+        }));
+        if key != "missing" && !iter(&cfg["proxy-groups"]).any(|g| g["name"] == channel) {
+            cfg["proxy-groups"].as_array_mut().unwrap().push(json!({"name":channel}));
+        }
+    }
+    cfg["proxy-groups"].as_array_mut().unwrap().iter_mut()
+        .find(|g| g["name"] == SHARED).unwrap()["proxies"] = json!(["REJECT"]);
+    apply(&json!({}), &mut cfg, &mut v).unwrap();
+    assert_eq!(factory(&cfg), json!(["CHANNEL-profile-warp","CHANNEL-profile-warp2"]));
+    assert_eq!(v["automation"]["balancers"][SHARED]["effective"],json!(["profile-warp","profile-warp2"]));
+    v["nodes"][0]["enabled"] = true.into();
+    v["nodes"][4]["enabled"] = false.into();
+    apply(&json!({}), &mut cfg, &mut v).unwrap();
+    assert_eq!(factory(&cfg), json!(["CHANNEL-a","CHANNEL-profile-warp"]));
+    for node in v["nodes"].as_array_mut().unwrap() {
+        node["enabled"] = false.into();
+    }
+    apply(&json!({}), &mut cfg, &mut v).unwrap();
+    assert_eq!(factory(&cfg), json!(["REJECT"]));
+    assert_eq!(v["automation"]["balancers"][SHARED]["effective"], json!([]));
+}
+#[test]
 fn independent_profile_is_a_live_balancer_member() {
     let (mut data, mut cfg, mut v) = (json!({}), config(), catalog());
     v["nodes"].as_array_mut().unwrap().push(json!({
@@ -91,6 +126,7 @@ fn independent_profile_is_a_live_balancer_member() {
     let mut live = cfg.clone();
     apply(&data, &mut live, &mut v).unwrap();
     assert_eq!(v["automation"]["balancers"][&key]["effective"], json!(["profile-y"]));
+    assert_eq!(v["automation"]["balancers"][SHARED]["effective"], json!(["a","b","profile-y"]));
     let pool = iter(&live["proxy-groups"])
         .find(|g| g["name"] == format!("{key}-POOL"))
         .unwrap();
@@ -98,6 +134,7 @@ fn independent_profile_is_a_live_balancer_member() {
     v["nodes"][3]["enabled"] = false.into();
     apply(&data, &mut cfg, &mut v).unwrap();
     assert_eq!(v["automation"]["balancers"][&key]["effective"], json!([]));
+    assert_eq!(v["automation"]["balancers"][SHARED]["effective"], json!(["a","b"]));
 }
 
 #[test]

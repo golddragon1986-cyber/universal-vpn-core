@@ -42,7 +42,9 @@
             :delay 1s
         }
         :local wIf [/interface veth find where name="uvpn-main-veth" and comment=$wTag]
-        :local wBr [/ip address find where interface="uvpn-main-br" and comment=$wTag]
+        :local wLink "uvpn-main-br"
+        :if ([:len [/interface bridge port find where bridge="uvpn-main-br" and interface="uvpn-main-veth" and disabled=yes and comment=$wTag]]=1) do={ :set wLink "uvpn-main-veth" }
+        :local wBr [/ip address find where interface=$wLink and comment=$wTag]
         :if ([:len $wIf]!=1 || [:len $wBr]!=1) do={ :error "VETH resources changed" }
         :local wNetwork ($wTo->"network")
         /interface veth set $wIf address=($wTo->"cidr") gateway=$wRouter
@@ -54,7 +56,7 @@
         :foreach wF in=[/ip firewall filter find where comment=$wTag or comment="uvpn-main: routing" or comment~"^uvpn-main: rust clients "] do={
             :local wR [/ip firewall filter get $wF]
             :local wDst [:tostr ($wR->"dst-address")]
-            :if (($wR->"chain")="input" && ($wR->"comment")=$wTag && ($wR->"in-interface")="uvpn-main-br" && ($wR->"action")="accept") do={
+            :if (($wR->"chain")="input" && ($wR->"comment")=$wTag && ($wR->"in-interface")=$wLink && ($wR->"action")="accept") do={
                 /ip firewall filter set $wF src-address=$wNext dst-address=$wRouter
             } else={
                 :if ($wDst=$wOldIP || $wDst=($wOldIP . "/32")) do={ /ip firewall filter set $wF dst-address=$wNext }
@@ -111,7 +113,9 @@
         :if ([:len $wId]!=1 || [/container get $wId name]!="universal-vpn-core" || [:tostr [/container get $wId envlists]]!="uvpn-main" || [:tostr [/container get $wId mountlists]]!="uvpn-main") do={ :error "Unexpected container" }
         :if ([:len [/interface bridge find where name="uvpn-main-br" and comment=$wBase]]!=1 || [:len [/interface bridge port find where bridge="uvpn-main-br"]]!=1 || [:len [/interface bridge port find where bridge="uvpn-main-br" and interface="uvpn-main-veth" and comment=$wBase]]!=1) do={ :error "Bridge ownership changed" }
         :local wIf [/interface veth find where name="uvpn-main-veth" and comment=$wBase]
-        :local wBr [/ip address find where interface="uvpn-main-br" and comment=$wBase]
+        :local wLink "uvpn-main-br"
+        :if ([:len [/interface bridge port find where bridge="uvpn-main-br" and interface="uvpn-main-veth" and disabled=yes and comment=$wBase]]=1) do={ :set wLink "uvpn-main-veth" }
+        :local wBr [/ip address find where interface=$wLink and comment=$wBase]
         :local wEnv [/container envs find where list="uvpn-main" and key="UVPNC_VETH_CIDR"]
         :local wGwEnv [/container envs find where list="uvpn-main" and key="UVPNC_VETH_GATEWAY"]
         :if ([:len $wIf]!=1 || [:len $wBr]!=1 || [:len $wEnv]!=1 || [:len $wGwEnv]!=1) do={ :error "Missing VETH resources" }

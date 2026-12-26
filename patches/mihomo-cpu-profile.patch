@@ -1,0 +1,164 @@
+diff --git a/main.go b/main.go
+--- a/main.go
++++ b/main.go
+@@ -235,6 +235,8 @@
+ 	}
+ 
+ 	defer executor.Shutdown()
++	stopCPU := startUVPNCProfiler()
++	defer stopCPU()
+ 
+ 	termSign := make(chan os.Signal, 1)
+ 	hupSign := make(chan os.Signal, 1)
+diff --git a/uvpnc_profiler.go b/uvpnc_profiler.go
+new file mode 100644
+--- /dev/null
++++ b/uvpnc_profiler.go
+@@ -0,0 +1,98 @@
++package main
++
++import (
++	"encoding/json"
++	"os"
++	"path/filepath"
++	"runtime/pprof"
++	"strconv"
++	"time"
++
++	"github.com/metacubex/mihomo/tunnel/statistic"
++	tun "github.com/metacubex/sing-tun"
++)
++
++// Lab only. No listener or debug HTTP routes. Commands and results live in a
++// private, per-process tmpfs directory. Only an explicit request starts a run.
++type profilePoint struct {
++	Time                         time.Time
++	Upload, Download             int64
++	BatchReads, Segments, Reused uint64
++}
++
++func sampleProfilePoint() profilePoint {
++	var p profilePoint
++	p.Time = time.Now().UTC()
++	p.Upload, p.Download = statistic.DefaultManager.Total()
++	p.BatchReads, p.Segments, p.Reused = tun.UVPNCBatchStats()
++	return p
++}
++
++func recordCPU(dir, name string, duration time.Duration, stop <-chan struct{}) error {
++	path := filepath.Join(dir, name)
++	f, err := os.CreateTemp(dir, ".recording-")
++	if err != nil {
++		return err
++	}
++	defer os.Remove(f.Name())
++	start := sampleProfilePoint()
++	if err = pprof.StartCPUProfile(f); err != nil {
++		f.Close()
++		return err
++	}
++	timer := time.NewTimer(duration)
++	select {
++	case <-stop:
++		timer.Stop()
++	case <-timer.C:
++	}
++	pprof.StopCPUProfile()
++	end := sampleProfilePoint()
++	if err = f.Close(); err != nil {
++		return err
++	}
++	data, err := json.Marshal([2]profilePoint{start, end})
++	if err != nil {
++		return err
++	}
++	if err = os.WriteFile(path+".json", data, 0600); err != nil {
++		return err
++	}
++	return os.Rename(f.Name(), path+".pprof")
++}
++
++func startUVPNCProfiler() func() {
++	dir := "/dev/shm/uvpnc-cpu-" + strconv.Itoa(os.Getpid())
++	if os.Mkdir(dir, 0700) != nil {
++		return func() {}
++	}
++	stop, done := make(chan struct{}), make(chan struct{})
++	go func() {
++		defer close(done)
++		tick := time.NewTicker(time.Second)
++		defer tick.Stop()
++		for {
++			select {
++			case <-stop:
++				return
++			case <-tick.C:
++			}
++			up, down := statistic.DefaultManager.Now()
++			name, span := "cpu", 30*time.Second
++			switch {
++			case os.Remove(filepath.Join(dir, "probe")) == nil:
++				name, span = "probe", 3*time.Second
++			case os.Remove(filepath.Join(dir, "now")) == nil:
++			case up+down >= 1250000 && os.Remove(filepath.Join(dir, "arm")) == nil:
++			default:
++				continue
++			}
++			path := filepath.Join(dir, name)
++			os.Remove(path + ".error")
++			if err := recordCPU(dir, name, span, stop); err != nil {
++				_ = os.WriteFile(path+".error", []byte(err.Error()), 0600)
++			}
++		}
++	}()
++	return func() { close(stop); <-done }
++}
+diff --git a/uvpnc_profiler_test.go b/uvpnc_profiler_test.go
+new file mode 100644
+--- /dev/null
++++ b/uvpnc_profiler_test.go
+@@ -0,0 +1,44 @@
++package main
++
++import (
++	"compress/gzip"
++	"encoding/json"
++	"io"
++	"os"
++	"path/filepath"
++	"testing"
++	"time"
++)
++
++func TestUVPNCProfile(t *testing.T) {
++	dir := t.TempDir()
++	for _, name := range []string{"probe", "cpu"} {
++		stop := make(chan struct{})
++		if name == "cpu" {
++			close(stop)
++		}
++		if err := recordCPU(dir, name, 120*time.Millisecond, stop); err != nil {
++			t.Fatal(err)
++		}
++		file := filepath.Join(dir, name)
++		data, err := os.ReadFile(file + ".json")
++		var pair [2]profilePoint
++		if err != nil || json.Unmarshal(data, &pair) != nil || pair[1].Time.Before(pair[0].Time) {
++			t.Fatal("missing or invalid stats")
++		}
++		f, err := os.Open(file + ".pprof")
++		if err != nil {
++			t.Fatal(err)
++		}
++		z, err := gzip.NewReader(f)
++		if err != nil {
++			t.Fatal(err)
++		}
++		contents, err := io.ReadAll(z)
++		if err != nil || len(contents) == 0 {
++			t.Fatal("incomplete CPU profile")
++		}
++		z.Close()
++		f.Close()
++	}
++}

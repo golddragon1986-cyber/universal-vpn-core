@@ -1,0 +1,98 @@
+// Offline wizard test. No browser request leaves the synthetic panel.
+'use strict';
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const {chromium} = require('playwright');
+const src = path.join(__dirname, 'rust', 'src');
+const active = '0000000000000000';
+const channels = ['WARP · AmneziaWG','WARP · WireSock','WARP · Clash','WARP · AmneziaWG (2)','WARP · AmneziaWG (3)']
+  .map((label,i)=>({name:'profile-'+i,channel:'CHANNEL-profile-'+i,label,enabled:true,profile:true}));
+const state = {active,channel:'BAL-warp',preferred:'BAL-warp',revision:4,pending:true,
+  health_nodes:channels, nodes:[...channels.slice(1),{name:'draft',channel:'CHANNEL-draft',enabled:true}],
+  scenarios:[{id:active,name:'Demo'}],targets:[{value:'BAL-warp',label:'Warp'}],
+  network:{},settings:{},traffic:{},subs:[],vpn:{},automation:{}};
+
+(async()=>{
+  const browser=await chromium.launch({executablePath:process.env.CHROME_BIN||undefined,headless:true,
+    args:['--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND']});
+  try {
+    const page=await browser.newPage({offline:true,serviceWorkers:'block',viewport:{width:1180,height:950}});
+    page.setDefaultTimeout(5500);
+    const errors=[],calls=[];
+    page.on('pageerror',err=>errors.push(err.message));
+    await page.addInitScript(()=>{
+      window.EventSource=class{close(){}};
+      sessionStorage.setItem('uvpn-lab-wizard-step','6');
+    });
+    let report={ok:true,running:false,status:'idle',routes:[]};
+    await page.route('**/*',async r=>{
+      const {host,pathname:k}=new URL(r.request().url());
+      if(host!=='panel.test')return r.abort();
+      if(k==='/'||/^\/assets\/[\w-]+\.(js|css)$/.test(k))
+        return r.fulfill({path:path.join(src,k==='/'?'native.html':path.basename(k))});
+      const reply=json=>r.fulfill({json});
+      if(k==='/api/native/status')return reply(state);
+      if(k==='/api/dashboard')return reply({system:{},now:1});
+      if(k==='/api/lab/status')return reply({status:'ready',mihomo_count:1});
+      if(k==='/api/native/run'){
+        const {module,action,args}=r.request().postDataJSON();
+        if(module==='speed'){
+          if(action==='start'){
+            calls.push(args.route);
+            const nodes=channels.filter(n=>args.route==='channels'||args.route===n.channel);
+            const routes=nodes.map(n=>({route:n.channel,label:n.label,
+              results:[1,4].map(streams=>({streams,passes:[{mbps:21.5},{mbps:23}]}))}));
+            report={ok:true,run_id:42,running:true,status:'running',routes,done:1,total:4*routes.length,
+              current:{route:routes[0].route,streams:1,pass:2}};
+          }
+          if(action==='stop'){
+            calls.push(args.run_id);
+            report={...report,running:false,status:'canceled',current:null};
+          }
+          return reply(report);
+        }
+      }
+      errors.push(k);return r.abort();
+    });
+    await page.goto('https://panel.test/?tab=quick-setup');
+    const box=page.locator('#quick-speed'),select=box.locator('select'),button=box.locator('button');
+    await select.waitFor();
+    assert.equal(await select.inputValue(),'basic');
+    assert.deepEqual(await select.locator('optgroup option').allTextContents(),channels.map(n=>n.label));
+    await select.selectOption('all');
+    assert.match(await box.innerText(),/2000 МиБ/);
+    await select.selectOption(channels[0].channel);
+    assert.match(await box.innerText(),/250 МиБ/);
+    await button.click();
+    await box.getByText('Остановить измерение',{exact:true}).waitFor();
+    assert(await select.isDisabled());
+    assert.equal(await box.locator('tbody tr').count(),1);
+    await button.click();
+    await box.getByText(/Завершённые проходы сохранены/).waitFor();
+    await select.selectOption('channels');
+    assert.match(await box.innerText(),/1250 МиБ/);
+    await button.click();
+    await box.locator('tbody tr').nth(4).waitFor();
+    assert.equal(await box.locator('tbody strong').count(),20);
+    assert.deepEqual(await box.locator('tbody td:first-child').allTextContents(),channels.map(n=>n.label));
+    await button.click();
+    await box.getByText(/Завершённые проходы сохранены/).waitFor();
+    assert.deepEqual(calls,['CHANNEL-profile-0',42,'channels',42]);
+    for(const width of [1180,390,320]){
+      await page.setViewportSize({width,height:900});
+      assert(await box.evaluate(e=>e.scrollWidth<=e.clientWidth+1),'width '+width);
+      if(process.env.SPEED_SCREENSHOTS)await box.screenshot({path:path.join(process.env.SPEED_SCREENSHOTS,width+'.png')});
+    }
+    await page.evaluate(()=>window.panelI18n.setLanguage('en'));
+    await box.getByText('Connection speed',{exact:true}).waitFor();
+    assert.equal(await select.inputValue(),'channels');
+    assert.equal(await select.locator('option[value=channels]').innerText(),'All enabled channels');
+    await page.evaluate(v=>window.renderSpeed({...v,health_nodes:[],channel:'DIRECT'}),state);
+    assert.equal(await select.inputValue(),'basic');
+    assert.equal(await select.locator('optgroup option').count(),0);
+    assert.equal(await select.locator('option[value=channels]').count(),0);
+    assert.deepEqual(await box.locator('tbody td:first-child').allTextContents(),channels.map(n=>n.label));
+    assert.deepEqual(errors,[]);
+    console.log('PASS individual and batch speed tests, applied channels, cancel, RU/EN and 320–1180 px');
+  }finally{await browser.close()}
+})().catch(err=>{console.error(err);process.exitCode=1});

@@ -188,9 +188,7 @@ impl Stream {
                 }
             }
             "quick-setup" => {
-                if let Ok(report) = speed::run("status", &Value::Null) {
-                    self.changed(&mut frame, "speed", report, false);
-                }
+                self.changed(&mut frame, "speed", speed::status(), false);
             }
             "components" => self.changed(
                 &mut frame,

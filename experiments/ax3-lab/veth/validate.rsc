@@ -57,6 +57,7 @@
         }
         :local vB "uvpn-main-br"
         :local vTag "uvpn-main: base"
+        :if ($owned && [:len [/interface bridge port find where bridge="uvpn-main-br" and interface="uvpn-main-veth" and disabled=yes and comment=$vTag]]=1) do={ :set vB "uvpn-main-veth" }
         :local vOld ""
         :local vNet ""
         :local vBridge ""

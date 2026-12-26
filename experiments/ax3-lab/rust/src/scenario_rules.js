@@ -402,6 +402,7 @@ function makeEditor(data,settings,version){
    const priorExport=exportsToRouter(r);
    const ipSets=new Set(list(data.scenario_geo).filter(s=>s.kind==='ipcidr'&&['mrs','inline'].includes(s.format)).map(s=>s.key));
    const ui=tree&&window.ruleForm.attach({condition:tree,scenarioDNS:ordinary,scenarioExport:true,ipSets,export:priorExport,
+     blockedPreset:ctx.item.kind==='blocked',
      dns_answer:priorAnswer==='auto'?'':priorAnswer},ctx.providers,target,true,defaults);
    const name=el('input');name.maxLength=100;name.placeholder='По условиям правила';
    name.value=r.name||'';

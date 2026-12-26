@@ -6,23 +6,43 @@
   const tr=s=>window.uiText?.(s)||s;
   const labels={mihomo:'Mihomo',panel:'Панель'};
   const valid=s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
+  const conflict='Подготовлена другая сборка. Сверьте SHA-256 перед установкой.';
+  function staged(digest,tag){
+    return {tag:tr('Подготовленная сборка')+' · '+(tag||'SHA-256 '+digest.slice(0,12)),
+      id:'stage:'+digest,op:'install',digest};
+  }
   function options(key,data){
     const row=data.updater?.items?.find(r=>r.component===key);
     const release=data.cache?.uvpnc;
     const entries=[];
-    if(valid(row?.next))entries.push({tag:tr('Подготовленная сборка'),id:'stage:'+row.next,op:'install',digest:row.next});
+    if(valid(row?.next))entries.push(staged(row.next));
     if(release&&/^v\d{1,4}\.\d{1,6}b$/.test(release.tag)&&release.tag==='v'+release.version&&valid(release[key])){
       const same=row?.current===release[key];
       const localPanel=key==='panel'&&data.installed?.panel===release.version&&!same;
       const tag=key==='panel'?release.version:release.core+' · UvpnC '+release.version;
-      entries.push({tag,source:'GitHub'+(release.upx?' · UPX':'')+(same?' · '+tr('Установлено'):''),
+      if(row?.next===release[key]){
+        return [{...staged(row.next,tag),release:release.tag}];
+      }
+      const cached=data.cache?.errors?.uvpnc?' · '+tr('Сохранённые данные'):'';
+      entries.push({tag,source:'GitHub'+cached+(release.upx?' · UPX':'')+(same?' · '+tr('Установлено'):''),
         id:'uvpnc:'+release.tag,digest:release[key],op:same||localPanel?null:'github',
         release:release.tag,localPanel})
     }
     return entries
   }
   async function change(row,choice,notify){
-    const component=row.component,action=choice.op;
+    const component=row.component;
+    // RouterOS can prepare the same binary while this tab is open. Check
+    // the supervisor before the confirmation and never substitute a different build.
+    if(choice.op==='github'){
+      const current=(await api('status')).items?.find(r=>r.component===component);
+      if(!current||current.current!==row.current)throw Error(tr('Версия компонента изменилась. Проверьте её ещё раз.'));
+      if(valid(current.next)){
+        if(current.next!==choice.digest)throw Error(tr(conflict));
+        choice=staged(current.next,choice.tag);
+      }
+    }
+    const action=choice.op;
     const restart=action==='restart',rollback=action==='rollback';
     const effect=component==='panel'?'Панель перезапустится.':'Ядро и панель перезапустятся. Соединения VPN прервутся.';
     const prompt=restart?'Перезапустить установленную версию Mihomo':rollback?'Вернуть предыдущую сборку?':
@@ -80,13 +100,18 @@
       if(choice.localPanel)host.append(el('small','dim',tr('Локальная сборка')))
     }
     if(choice?.op==='install')add('Установить',choice);
-    if(choice?.op==='github')add('Обновить',choice,!!row.next);
+    if(choice?.op==='github'){
+      add('Обновить',choice,!!row.next);
+      if(row.next)host.append(el('small','warn',tr(conflict)));
+    }
     if(valid(row.previous))add('Вернуть',{op:'rollback',digest:row.previous});
     if(key==='mihomo'&&data.updater.can_restart)add('Перезапустить',{op:'restart'})
   }
   window.nativeComponents={options,actions,change};
   window.addEventListener('DOMContentLoaded',()=>window.panelI18n?.add({
     'Панель':'Panel','Подготовленная сборка':'Prepared build','Локальная сборка':'Local build',
+    [conflict]:'A different build is staged. Verify its SHA-256 before installing.',
+    'Версия компонента изменилась. Проверьте её ещё раз.':'The installed component has changed. Check its version again.',
     'Панель и Mihomo обновляются из выпусков Universal VPN Core. Версии Mihomo из MetaCubeX доступны только для просмотра.':'The panel and Mihomo use Universal VPN Core releases. MetaCubeX versions are listed for reference only.',
     'Проверка выпуска GitHub':'Checking GitHub release','Загрузка выпуска с GitHub':'Downloading GitHub release',
     'Установить обновление из GitHub?':'Install the update from GitHub?',

@@ -283,11 +283,12 @@ fn execute(task: &Task) {
             system::note_lan_sync(task.key, report);
         }
     }
-    let draft_rejected = system::stage(
+    let draft_rejected = system::stage_result(
         task.key,
         if success { "done" } else { "error" },
         Some(start.elapsed()),
         error,
+        success.then_some(&result),
     );
     if draft_rejected {
         // The caller must still receive the validation error in its editor.

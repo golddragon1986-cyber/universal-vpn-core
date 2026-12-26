@@ -1,7 +1,8 @@
 //! GitHub catalog and installers for the two optional ARM sidecars. No user-provided
 //! URLs, shell commands, archive paths or unverified binaries reach exec.
 mod history;
-use crate::{fetch::External, native, system, vpn};
+pub(crate) mod github;
+use crate::{native, system, vpn};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -12,7 +13,6 @@ use std::process::{Command, Stdio};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use ureq::unversioned::transport::DefaultConnector;
 type Checked<T> = Result<T, &'static str>;
 const CLIENTS: [&str; 2] = ["xray", "sing-box"];
 pub(crate) const SOURCES: [&str; 3] = ["mihomo", "sing-box", "xray"];
@@ -174,16 +174,6 @@ fn entry(client: &str, release: Release) -> Option<Entry> {
     }
     None
 }
-pub(crate) fn agent(timeout: u64) -> ureq::Agent {
-    let cfg = ureq::Agent::config_builder()
-        .proxy(None)
-        .https_only(true)
-        .max_redirects(0)
-        .timeout_connect(Some(Duration::from_secs(8)))
-        .timeout_global(Some(Duration::from_secs(timeout)))
-        .build();
-    ureq::Agent::with_parts(cfg, DefaultConnector::default(), External)
-}
 // Parse one release at a time. Mihomo provides hundreds of assets per release.
 // Keep a stable tag for display even when GitHub has not published a digest.
 // Installation still requires a fully validated Entry for an optional client.
@@ -241,19 +231,10 @@ fn releases(client: &str, prior: &Value) -> Checked<Value> {
         "https://api.github.com/repos/{}/releases?per_page=100",
         repo(client)
     );
-    let api = agent(32);
-    let mut req = api
-        .get(&url)
-        .header("User-Agent", "Universal-VPN-Core")
-        .header("Accept", "application/vnd.github+json");
-    if let Some(tag) = prior["etag"].as_str().filter(|v| {
+    let etag = prior["etag"].as_str().filter(|v| {
         prior["tags"].is_array() && !v.is_empty() && v.len() < 128 && v.is_ascii() && !v.chars().any(char::is_control)
-    }) {
-        req = req.header("If-None-Match", tag);
-    }
-    let mut response = req
-        .call()
-        .map_err(|_| "Не удалось получить релизы GitHub. Доступны сохранённые версии")?;
+    });
+    let mut response = github::get(&url, 32, etag)?;
     if response.status().as_u16() == 304 && prior["items"].is_array() {
         return Ok(prior.clone());
     }
@@ -473,18 +454,12 @@ pub(crate) fn release_response(
     source: &str,
     timeout: u64,
 ) -> Checked<ureq::http::Response<ureq::Body>> {
-    let agent = agent(timeout);
     let mut url = url::Url::parse(source).map_err(|_| BAD)?;
     for _ in 0..5 {
         if !release_url(&url) {
             return Err("Переадресация за пределы GitHub");
         }
-        let response = agent
-            .get(url.as_str())
-            .header("User-Agent", "Universal-VPN-Core")
-            .header("Accept-Encoding", "identity")
-            .call()
-            .map_err(|_| "GitHub не ответил при загрузке архива")?;
+        let response = github::get(url.as_str(), timeout, None)?;
         if response.status().is_redirection() {
             let to = response
                 .headers()

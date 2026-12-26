@@ -331,7 +331,7 @@ fn snapshot(api: &impl Rest) -> Checked<State> {
             } else if !nat
                 && row["action"] == "accept"
                 && row["chain"] == "forward"
-                && row["out-interface"] == "uvpn-main-br"
+                && matches!(s(row,"out-interface"), "uvpn-main-br" | "uvpn-main-veth")
             {
                 group.routes.push(Binding::from(nat, row))
             }

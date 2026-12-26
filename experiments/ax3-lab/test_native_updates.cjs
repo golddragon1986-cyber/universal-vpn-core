@@ -19,7 +19,8 @@ async function main(){
   const errors=[],calls=[];
   let fail=false;
   p.on('pageerror',err=>errors.push(err.message));
-  p.on('dialog',dlg=>dlg.accept());
+  const prompts=[];
+  p.on('dialog',dlg=>{prompts.push(dlg.message());return dlg.accept()});
   await p.addInitScript(()=>{window.EventSource=class{close(){}}});
   await p.route('**/*',r=>{
     const url=new URL(r.request().url()),u=url.pathname;
@@ -28,6 +29,10 @@ async function main(){
       return r.fulfill({path:path.join(src,u==='/'?'native.html':path.basename(u))});
     const reply=json=>r.fulfill({json});
     if(u==='/api/native/status')return reply(state);
+    if(u==='/api/native/events')return reply({entries:[
+      {key:2,at:1,action:'versions',module:'system',state:'partial',message:'Не удалось проверить Universal VPN Core'},
+      {key:1,at:1,action:'versions',module:'system',state:'done'}
+    ]});
     if(u==='/api/lab/status')return reply({status:'ready',mihomo_count:1});
     if(u==='/api/dashboard')return reply({system:{},now:1});
     if(u==='/api/native/run'){
@@ -74,6 +79,17 @@ async function main(){
   await p.getByRole('button',{name:'Проверить доступные версии'}).click();
   await op('panel','github').waitFor();
   assert.match(await core.locator('select option:checked').innerText(),/0.81b.*UPX/);
+  catalog.cache.errors={uvpnc:'DNS не вернул доступный публичный адрес GitHub'};
+  catalog.cache.verified_at={uvpnc:1};
+  await p.reload();
+  await op('panel','github').waitFor();
+  assert.match(await panel.locator('select option:checked').innerText(),/Сохранённые данные/);
+  assert.match(await p.locator('#components .warn').first().innerText(),/Universal VPN Core.*DNS/);
+  assert(await op('panel','github').isEnabled());
+  catalog.cache.errors={};
+  await p.reload();
+  await op('panel','github').waitFor();
+  assert.doesNotMatch(await panel.locator('select option:checked').innerText(),/Сохранённые данные/);
   await core.locator('select').selectOption('git:v1.19.36');
   assert.equal(await op('mihomo','github').count(),0);
   await core.locator('select').selectOption('uvpnc:v0.81b');
@@ -95,10 +111,40 @@ async function main(){
   await Promise.all([p.waitForEvent('load'),op('panel','rollback').click()]);
   await op('panel','github').waitFor();
   assert.equal(calls.at(-1).args.digest,a);
+  // The RouterOS script finished after the catalog was rendered.
+  const count=calls.length;
+  supervisor.items[0].next='e'.repeat(64);
+  await op('panel','github').click();
+  await p.getByText('Подготовлена другая сборка. Сверьте SHA-256 перед установкой.',{exact:true}).first().waitFor();
+  assert.equal(calls.length,count);
+  await op('panel','install').waitFor();
+  assert.match(await panel.locator('select option:checked').innerText(),/SHA-256 e{12}/);
+  delete supervisor.items[0].next;
+  await p.reload();
+  await op('panel','github').waitFor();
   supervisor.items[0].next=c;
+  await Promise.all([p.waitForEvent('load'),op('panel','github').click()]);
+  assert.equal(calls.length,count+1);
+  assert.deepEqual(calls.at(-1),{action:'install',args:{component:'panel',rollback:false,current:a,digest:c}});
+  assert.match(prompts.at(-1),/Установить подготовленную сборку.*\n.*0\.81b/);
+  await op('panel','rollback').waitFor();
+  await Promise.all([p.waitForEvent('load'),op('panel','rollback').click()]);
+  await op('panel','github').waitFor();
+  supervisor.items[0].next=c;
+  catalog.cache.errors={apk:'Превышено время ожидания APK'};
   await p.reload();
   await op('panel','install').waitFor();
+  assert(await op('panel','install').isEnabled());
+  assert.equal(await panel.locator('select option').count(),1);
+  assert.match(await panel.locator('select option:checked').innerText(),/Подготовленная сборка · 0\.81b/);
+  await p.getByText(/Можно установить подготовленную сборку панели без обновления пакетов Alpine/).first().waitFor();
   assert.equal(await op('panel','github').count(),0);
+  await p.goto('https://panel.test/?tab=queue');
+  await p.locator('#queue tbody tr').filter({hasText:'Частично'}).waitFor();
+  await p.locator('#queue select[aria-label="Состояние операций"]').selectOption('partial');
+  assert.equal(await p.locator('#queue tbody tr').count(),1);
+  await p.locator('#queue tbody details summary').click();
+  await p.getByText('Не удалось проверить Universal VPN Core',{exact:true}).waitFor();
   assert.deepEqual(errors,[]);
   console.log('PASS native GitHub, hidden local block, separate installs and rollback, restart, bad transfer, local staging and mobile')
  }finally{await browser.close()}
