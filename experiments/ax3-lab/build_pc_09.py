@@ -149,6 +149,7 @@ def build(base, inputs, output, revision, upx):
     (output/"BUILD-INFO.json").write_bytes((json.dumps(info,indent=2)+"\n").encode())
     for name, text in installer.render(info,VERSION,pc=True).items():
         (output/name).write_bytes(text)
+    (output/"README.md").write_bytes((HERE/"INSTALL-PC-0.9b.md").read_bytes().replace(b"\r\n", b"\n"))
     (output/"SHA256SUMS").write_bytes("".join(
         f"{sha(path.read_bytes())}  {path.name}\n" for path in sorted(output.iterdir())
         if path.is_file() and path.name != "SHA256SUMS").encode())

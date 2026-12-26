@@ -21,6 +21,28 @@ def data():
     return {'version':VERSION,'images':entries}
 
 class Installer(unittest.TestCase):
+    def test_pc_is_distinct_from_arm_bootstrap(self):
+        images = {}
+        for i, cpu in enumerate(("386", "amd64")):
+            for j, suffix in enumerate(("", "-upx")):
+                images[f"universal-vpn-core-{cpu}{suffix}.tar"] = {
+                    "platform": "linux/" + cpu, "version": "0.9b" + suffix,
+                    "image_id": str(i * 2 + j + 1) * 64, "sha256": "a" * 64, "bytes": 35 * 1024**2,
+                }
+        meta = {"version": "0.9b", "images": images}
+        scripts = render(meta, "0.9b", pc=True)
+        self.assertNotIn("install-latest.rsc", scripts)
+        source = scripts["01-install.rsc"].decode()
+        self.assertNotRegex(source, "arm64|armv7|uvpn083")
+        self.assertIn('($arch="x86_64")', source)
+        self.assertIn('($arch!="x86")', source)
+        self.assertIn(hashlib.sha512(scripts["04-uninstall.rsc"]).hexdigest(), source)
+        with self.assertRaises(ValueError):
+            render(meta, "0.9b")
+        images["universal-vpn-core-386.tar"]["platform"] = "linux/amd64"
+        with self.assertRaises(ValueError):
+            render(meta, "0.9b", pc=True)
+
     def setUp(self):
         self.info=data()
         self.files={k:b.decode() for k,b in render(self.info).items()}
