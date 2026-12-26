@@ -119,6 +119,7 @@ async function main(){
   await p.locator('#language-toggle').click();
   await root.getByText('Active clients',{exact:true}).waitFor();
   assert.match(await root.innerText(),/up to 40 Mbps/);
+  assert.match(await root.locator('.cap-details').textContent(),/100 MiB of free disk space for standard or 50 MiB for UPX/);
   assert.doesNotMatch(await root.innerText(),/per core/);
   assert.match(await note.innerText(),/rebooting.*installation cache.*Check RouterOS/i);
   assert(!/[а-яё]/i.test(await root.innerText()));
@@ -130,6 +131,21 @@ async function main(){
   }
   await p.locator('#language-toggle').click();
   await p.setViewportSize({width:1280,height:940});
+  // Use plenty of RAM so only the available disk space changes the advice.
+  for(const arm of [true,false]){
+    info=fixture(arm,true,1024);
+    for(const [freeMiB,advice] of [
+      [49,/проверьте свободное место/],
+      [50,/подойдёт UPX/],
+      [99,/подойдёт UPX/],
+      [100,/хватает для обычного образа/],
+    ]){
+      info.installation.storage_free=freeMiB*M;
+      await go();
+      assert.match(await root.locator('.cap-advice').innerText(),advice);
+      assert.match(await root.locator('.cap-details').textContent(),/100 МиБ для обычного образа или от 50 МиБ для UPX/);
+    }
+  }
   for(const architecture of ['x86','x86_64']){
     info={...fixture(false,false),architecture,model:'CHR'};
     await go();await root.getByText(/Для x86 и CHR пока нет замеров/).waitFor();
