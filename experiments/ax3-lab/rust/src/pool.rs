@@ -208,7 +208,7 @@ fn publish(path: &Path, pool: &Value, refresh: impl Fn() -> bool) -> Checked<()>
         .create_new(true)
         .open(&tmp)
         .map_err(|_| "stage_failed")?;
-    let staged = output.write_all(&bytes).and_then(|_| output.sync_all());
+    let staged = output.write_all(&bytes).and_then(|_| crate::native::sync_config(&output, path));
     drop(output);
     if staged.is_err() || fs::hard_link(path, &old).is_err() {
         let _ = fs::remove_file(tmp);

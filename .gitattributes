@@ -23,3 +23,5 @@ version/0.82b/universal-vpn/* text eol=lf
 scripts/prepare-components-082.rsc text eol=lf
 version/0.83b/universal-vpn/* text eol=lf
 scripts/prepare-components-083.rsc text eol=lf
+scripts/repair-native-owner.sh text eol=lf
+experiments/ax3-lab/test-native-owner.sh text eol=lf
