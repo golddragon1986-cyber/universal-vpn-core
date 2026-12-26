@@ -127,7 +127,7 @@ function report(host,info,state){
   if(/^(x86([-_]64)?|amd64|i[3-6]86)$/i.test(info.architecture)){
     box.append(sub(tr('Для x86 и CHR пока нет замеров нагрузки по сценариям. Ориентируйтесь на свободную память и тест скорости.',
       'Scenario capacity measurements for x86 and CHR are not available yet. Check free memory and run the speed test.')));
-    return box;
+    host.replaceChildren(box);return
   }
   if(!q.hw||!q.installed||!q.total||q.free===null||q.free>q.total){
     box.append(block('warn',tr('Для расчёта нужны архитектура ARM, тип образа и показатели ОЗУ RouterOS. Повторите проверку.',

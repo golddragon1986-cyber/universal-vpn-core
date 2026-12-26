@@ -130,6 +130,12 @@ async function main(){
   }
   await p.locator('#language-toggle').click();
   await p.setViewportSize({width:1280,height:940});
+  for(const architecture of ['x86','x86_64']){
+    info={...fixture(false,false),architecture,model:'CHR'};
+    await go();await root.getByText(/Для x86 и CHR пока нет замеров/).waitFor();
+    assert.match(await root.innerText(),/Свободно ОЗУ/);
+    assert.doesNotMatch(await root.innerText(),/архитектура ARM|140 Мбит/);
+  }
   info=fixture(false,false);info.free_memory=310*M;info.installation.memory.total=70*M;
   initial.published_scenario_capture=true;
   await go();await root.getByText('Активных клиентов',{exact:true}).waitFor();
