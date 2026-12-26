@@ -8,6 +8,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use url::Url;
+pub(crate) mod endpoints;
 #[path = "vpn/openvpn.rs"]
 mod openvpn;
 #[path = "vpn/parse.rs"]

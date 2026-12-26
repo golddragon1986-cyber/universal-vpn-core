@@ -30,3 +30,4 @@ scripts/upgrade09/*.rsc.in text eol=lf
 scripts/upgrade09/*.md text eol=lf
 version/0.9b/universal-vpn/* text eol=lf
 experiments/ax3-lab/pc-ingress.sh text eol=lf
+patches/mihomo-redirect-halfclose.patch text eol=lf whitespace=-blank-at-eol,-space-before-tab

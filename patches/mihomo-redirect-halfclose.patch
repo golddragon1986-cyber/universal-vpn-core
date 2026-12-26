@@ -1,0 +1,63 @@
+diff --git a/tunnel/tunnel.go b/tunnel/tunnel.go
+--- a/tunnel/tunnel.go
++++ b/tunnel/tunnel.go
+@@ -636,11 +636,20 @@
+ 	peekMutex.Lock()
+ 	defer peekMutex.Unlock()
+ 	_ = conn.SetReadDeadline(time.Time{}) // reset
+-	if metadata.Type == C.SOCKS5 && metadata.InName == "priority-direct" && metadata.SrcIP.IsLoopback() {
+-		N.RelayWithHalfCloseTimeout(conn, remoteConn, 30*time.Second)
++	if idle := relayHalfCloseIdle(metadata); idle > 0 {
++		N.RelayWithHalfCloseTimeout(conn, remoteConn, idle)
+ 		return
+ 	}
+ 	handleSocket(conn, remoteConn)
++}
++
++// Do not impose a lifetime on a healthy TCP session. Only an EOF starts the
++// idle grace period. Further progress in the opposite direction postpones it.
++func relayHalfCloseIdle(m *C.Metadata) time.Duration {
++	if m.Type == C.REDIR || (m.Type == C.SOCKS5 && m.InName == "priority-direct" && m.SrcIP.IsLoopback()) {
++		return 30 * time.Second
++	}
++	return 0
+ }
+ 
+ func logMetadataErr(metadata *C.Metadata, rule C.Rule, proxy C.ProxyAdapter, err error) {
+diff --git a/tunnel/uvpnc_halfclose_test.go b/tunnel/uvpnc_halfclose_test.go
+new file mode 100644
+--- /dev/null
++++ b/tunnel/uvpnc_halfclose_test.go
+@@ -0,0 +1,32 @@
++package tunnel
++
++import (
++	"net/netip"
++	"testing"
++	"time"
++
++	C "github.com/metacubex/mihomo/constant"
++)
++
++func TestUvpncRedirectHalfClosePolicy(t *testing.T) {
++	loopback := netip.MustParseAddr("127.0.0.1")
++	lan := netip.MustParseAddr("192.168.10.15")
++	for _, tc := range []struct {
++		kind C.Type
++		name string
++		src  netip.Addr
++		want time.Duration
++	}{
++		{C.REDIR, "uvpnc-tcp-in", lan, 30 * time.Second},
++		{C.REDIR, "", lan, 30 * time.Second},
++		{C.SOCKS5, "priority-direct", loopback, 30 * time.Second},
++		{C.SOCKS5, "priority-direct", lan, 0},
++		{C.SOCKS5, "other", loopback, 0},
++		{C.TUN, "uvpnc-tcp-in", lan, 0},
++		{C.TPROXY, "", lan, 0},
++	} {
++		if got := relayHalfCloseIdle(&C.Metadata{Type: tc.kind, InName: tc.name, SrcIP: tc.src}); got != tc.want {
++			t.Errorf("%v: got %v, want %v", tc, got, tc.want)
++		}
++	}
++}

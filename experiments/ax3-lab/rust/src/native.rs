@@ -543,6 +543,9 @@ fn assemble(id: &str, old: &Value, preview_only: bool, primary: bool) -> Checked
         return Err("Нет основной группы");
     }
     catalog["active_profile"] = profile.clone().into();
+    if primary {
+        state["vpn_endpoints"] = crate::vpn::endpoints::collect(&vpn, &catalog)?;
+    }
     crate::vpn::apply(&vpn, &mut config, &mut catalog)?;
     crate::vpn::channels::configure(&vpn, &mut config, &mut state)?;
     crate::automation::apply(&auto, &mut config, &mut catalog)?;
@@ -613,7 +616,8 @@ fn build_view(id: &str, old: &Value, preview_only: bool) -> Checked<Candidate> {
     )?;
     let capture = crate::scenario_capture::configure(&mut config, &mut catalog)?;
     catalog["network"]["scenario_capture"] = capture.into();
-    catalog["network"]["ingress_version"] = 2.into();
+    crate::vpn::endpoints::real_dns(&mut config, &state["vpn_endpoints"])?;
+    catalog["network"]["ingress_version"] = 3.into();
     crate::speed::configure(&mut config, &catalog)?;
     crate::corelog::configure(&mut config)?;
     crate::tcp_ingress::configure(&mut config)?;
@@ -688,6 +692,7 @@ pub fn prepare() -> Checked<()> {
     // Rebuilding a view on boot cannot change which routes RouterOS owns.
     candidate.state["published_scenario_routes"] = old["published_scenario_routes"].clone();
     candidate.state["published_scenario_capture"] = old["published_scenario_capture"].clone();
+    candidate.state["published_vpn_endpoints"] = old["published_vpn_endpoints"].clone();
     if crate::migrate083::pending() {
         crate::migrate083::check_state(&old, &candidate.state)?;
     }
@@ -1801,7 +1806,7 @@ pub fn dispatch(path: &str, post: bool, body: &[u8]) -> (&'static str, Value) {
 // inherit an old view and a live core without protocol recognition.
 fn migrate_live_view(state: &mut Value) -> Checked<()> {
     let previous = &state["view"]["network"]["scenario_capture"];
-    if previous == true || (previous == false && state["view"]["network"]["ingress_version"] == 2) {
+    if previous.is_boolean() && state["view"]["network"]["ingress_version"] == 3 {
         return Ok(());
     }
     let id = state["id"].as_str().ok_or("Нет активного сценария")?;
@@ -1809,10 +1814,12 @@ fn migrate_live_view(state: &mut Value) -> Checked<()> {
     let candidate = build(&id, state)?;
     // On a hot upgrade a previously selective policy may need sniffing
     // and a different ingress. Do not disturb an unchanged running core.
-    if !previous.is_boolean() || candidate.view["network"]["scenario_capture"] == true {
+    if !previous.is_boolean() || candidate.view["network"]["scenario_capture"] == true
+        || candidate.state["vpn_endpoints"] != state["vpn_endpoints"] {
         reload(&candidate)?;
         save(RUN, &candidate.config)?;
     }
+    state["vpn_endpoints"] = candidate.state["vpn_endpoints"].clone();
     state["view"] = candidate.view;
     if state["preview"].is_object() {
         let _ = prepare_preview(state, &id);

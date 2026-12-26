@@ -7,6 +7,7 @@ use std::fmt::Write as _;
 
 const CHAIN: &str = "uvpn-lab-clients";
 const FORCED: &str = "uvpn-lab-core";
+const SERVERS: &str = "uvpn-lab-servers";
 const BYPASS: &str = "uvpn-lab-wan";
 const WAN: &str = "uvpn-main-direct";
 const SECTIONS: [&str; 5] = [
@@ -48,7 +49,13 @@ fn cleanup() -> String {
     out
 }
 
-pub(in crate::network) fn generate(net: &Network, args: &Value, view: &Value) -> Checked<Value> {
+#[cfg(test)]
+fn generate(net: &Network, args: &Value, view: &Value) -> Checked<Value> {
+    generate_with_servers(net, args, view, &BTreeSet::new())
+}
+pub(in crate::network) fn generate_with_servers(net: &Network, args: &Value, view: &Value,
+    servers: &crate::vpn::endpoints::Servers) -> Checked<Value> {
+    crate::vpn::endpoints::check(servers)?;
     if view["pending"] == true {
         return Err("Сначала примените или отмените общий черновик");
     }
@@ -105,6 +112,10 @@ pub(in crate::network) fn generate(net: &Network, args: &Value, view: &Value) ->
     hash.update(veth.cidr.as_bytes());
     hash.update(veth.gateway.as_bytes());
     hash.update([u8::from(dns)]);
+    for server in servers {
+        hash.update(server.as_bytes());
+        hash.update([0]);
+    }
     for (source, name) in &list {
         hash.update(source.as_bytes());
         hash.update(name.as_bytes());
@@ -160,7 +171,7 @@ pub(in crate::network) fn generate(net: &Network, args: &Value, view: &Value) ->
         &format!("jump-target=\"{CHAIN}\""),
         "Client chain already referenced",
     );
-    for name in [FORCED, BYPASS] {
+    for name in [FORCED, BYPASS, SERVERS] {
         reject_existing(
             &mut out,
             "ip firewall address-list",
@@ -205,7 +216,7 @@ pub(in crate::network) fn generate(net: &Network, args: &Value, view: &Value) ->
             "Container is not responding",
         );
     }
-    if bypass {
+    if bypass || (core && !servers.is_empty()) {
         guard(&mut out,&format!("[:len [/ip route find where routing-table=\"{WAN}\" and dst-address=\"0.0.0.0/0\" and active=yes]] = 0"),"Missing active direct WAN default route");
     }
     if dns {
@@ -217,6 +228,11 @@ pub(in crate::network) fn generate(net: &Network, args: &Value, view: &Value) ->
         );
     }
     out.push_str(":do {\n");
+    if core {
+        for server in servers {
+            let _=writeln!(out,"    /ip firewall address-list add list=\"{SERVERS}\" address={server} disabled=yes comment=$tag");
+        }
+    }
     // All packet matches use disabled, isolated address-list records. No
     // policy becomes reachable until the final enable command.
     for (source, name) in &list {
@@ -257,6 +273,9 @@ pub(in crate::network) fn generate(net: &Network, args: &Value, view: &Value) ->
     }
     if bypass {
         let _=writeln!(out,"{mangle} src-address-list=\"{BYPASS}\" dst-address=198.18.0.0/16 action=return comment=$tag");
+    }
+    if core && !servers.is_empty() {
+        let _=writeln!(out,"{mangle} src-address-list=\"{FORCED}\" dst-address-list=\"{SERVERS}\" action=mark-routing new-routing-mark=\"{WAN}\" passthrough=no comment=$tag");
     }
     for (enabled, name, table) in [(core, FORCED, CHAIN), (bypass, BYPASS, WAN)] {
         if enabled {

@@ -391,7 +391,11 @@ pub fn run(data: &Value, action: &str, args: &Value, view: &Value) -> Checked<Va
         "domains" => domain::search(data, args),
         "router_zones" => crate::router::dns_zones(),
         "leases" => crate::router::leases(),
-        "client_rsc" => policy::rsc::generate(&read(data)?, args, view),
+        "client_rsc" => {
+            let active = crate::native::read(crate::native::ACTIVE)?;
+            let servers = crate::vpn::endpoints::read(&active["vpn_endpoints"])?;
+            policy::rsc::generate_with_servers(&read(data)?, args, view, &servers)
+        },
         "router_clients" => crate::router::clients(),
         "router_diff" => crate::router::diff(data, view),
         "dns" => probe::lookup(args, &read(data)?),

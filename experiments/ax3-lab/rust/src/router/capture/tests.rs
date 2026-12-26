@@ -12,7 +12,7 @@ fn default_route_distinguishes_personal_policy_from_full_lan() {
     for general in [false,true] {
         let mut state = json!({"modules":{"network":data},"published_scenario_capture":general,
             "staged":{"network":{"clients":[]}}});
-        let policy=Policy::new(&checked_sources(&data).unwrap(),general).unwrap();
+        let policy=Policy::new(&checked_sources(&data).unwrap(),general, &Servers::new()).unwrap();
         let row=&policy.entries.iter().find(|r| r.path==ROUTE).unwrap().fields;
         let scope=route_scope(&state,row).unwrap();
         assert_eq!(scope["general"],general);
@@ -27,7 +27,7 @@ fn service_addresses_cannot_become_lan_sources() {
     let net = crate::veth::current();
     for source in [&net.network, &net.ip, &net.gateway] {
         let clients = Sources::from([(source.clone(), false)]);
-        assert!(Policy::new(&clients, false).is_err());
+        assert!(Policy::new(&clients, false, &Servers::new()).is_err());
     }
 }
 
@@ -36,12 +36,12 @@ fn capture_requires_the_current_router_gateway_and_prefix() {
     let api = Router::new();
     let snap = Snapshot::read(&api).unwrap();
     let clients = Sources::new();
-    assert!(snap.prerequisites(&api, &clients, true).is_ok());
+    assert!(snap.prerequisites(&api, &clients, true, &Servers::new()).is_ok());
     api.db.borrow_mut()["ip/address"][0]["address"] = crate::veth::current().cidr.clone().into();
-    assert!(snap.prerequisites(&api, &clients, true).is_err());
+    assert!(snap.prerequisites(&api, &clients, true, &Servers::new()).is_err());
     api.db.borrow_mut()["ip/address"][0]["address"] = crate::veth::current().bridge.clone().into();
     api.db.borrow_mut()["ip/address"][0]["disabled"] = true.into();
-    assert!(snap.prerequisites(&api, &clients, true).is_err());
+    assert!(snap.prerequisites(&api, &clients, true, &Servers::new()).is_err());
 }
 
 struct Router {
@@ -166,6 +166,76 @@ fn apply(api: &Router, old: &Value, next: &Value) {
     let delta = plan(api, old, next).unwrap().unwrap();
     execute(api, &delta, false).unwrap();
     assert!(plan(api, next, next).unwrap().is_none());
+}
+
+#[test]
+fn endpoints_precede_full_and_personal_marks_and_follow_the_generation() {
+    let api = Router::new();
+    let old = json!({"scenario_capture":true, "clients":[client("pc","10.0.0.35","SELECTOR")]});
+    apply(&api, &json!({}), &old);
+    let mut new = old.clone();
+    new["vpn_endpoints"] = json!(["9.9.9.9","vpn.example.org","9.9.9.9"]);
+    let change = restore(&api,&old,&new).unwrap().unwrap();
+    execute(&api,&change,false).unwrap();
+    let db = api.snapshot();
+    let entries: Vec<_> = list(&db[ACL]).unwrap().iter().filter(|v| owned(v) && s(v,"list").ends_with("-servers")).collect();
+    assert_eq!(entries.len(),2);
+    let rules = list(&db[MANGLE]).unwrap();
+    let marks: Vec<_> = rules.iter().filter(|v| owned(v) && v["action"]=="mark-routing").collect();
+    assert_eq!(marks.len(),3);
+    assert_eq!(marks[0]["new-routing-mark"],BYPASS);
+    assert_eq!(marks[0]["dst-address-list"],entries[0]["list"]);
+    assert!(marks[1..].iter().all(|v| v["new-routing-mark"] != BYPASS));
+    assert!(rules.iter().filter(|v| owned(v) && v["action"]=="jump").all(|v|v["connection-nat-state"]=="!dstnat"));
+    assert!(plan(&api,&new,&new).unwrap().is_none());
+    execute(&api,&change,true).unwrap();
+    assert!(plan(&api,&old,&old).unwrap().is_none());
+    assert!(list(&api.snapshot()[ACL]).unwrap().iter().all(|r|!s(r,"list").ends_with("-servers")));
+}
+
+#[test]
+fn endpoint_only_policy_never_intercepts_the_lan() {
+    let api = Router::new();
+    let empty = json!({});
+    let endpoints = json!({"vpn_endpoints":["vpn.example.org"]});
+    apply(&api,&empty,&endpoints);
+    let snap = api.snapshot();
+    let acl = list(&snap[ACL]).unwrap().iter().find(|r|owned(r)).unwrap();
+    let jump = list(&snap[MANGLE]).unwrap().iter().find(|r|owned(r)&&r["action"]=="jump").unwrap();
+    assert_eq!(jump["dst-address-list"], acl["list"]);
+    assert_eq!(jump["src-address-list"], LAN_LIST);
+    for path in [TABLE,ROUTE,FILTER,NAT] {
+        assert!(list(&snap[path]).unwrap().iter().all(|r|!owned(r)));
+    }
+    let mut resolved = acl.clone();
+    resolved[".id"]="*F1".into();
+    resolved["address"]="9.9.9.9".into();
+    resolved["dynamic"]="true".into();
+    api.db.borrow_mut()[ACL].as_array_mut().unwrap().push(resolved);
+    assert!(plan(&api,&endpoints,&endpoints).unwrap().is_none());
+    api.db.borrow_mut()[ACL].as_array_mut().unwrap().pop();
+    apply(&api,&endpoints,&json!({"vpn_endpoints":["8.8.4.4"]}));
+    apply(&api,&json!({"vpn_endpoints":["8.8.4.4"]}),&empty);
+    assert!(plan(&api,&empty,&json!({"vpn_endpoints":["0.0.0.0/0"]})).is_err());
+}
+
+#[test]
+fn endpoints_recover_after_an_interrupted_change() {
+    let from = json!({"scenario_capture":true});
+    let to = json!({"scenario_capture":true, "vpn_endpoints":["9.9.9.9"]});
+    for offset in [1,4,9,13,16,19,21] {
+        let api = Router::new();
+        apply(&api,&json!({}),&from);
+        let delta = plan(&api,&from,&to).unwrap().unwrap();
+        api.fail_at.set(api.writes.get()+offset);
+        let result=execute(&api,&delta,false);
+        api.fail_at.set(0);
+        assert!(result.is_err());
+        let saved=serde_json::to_vec(&delta).unwrap();
+        let reloaded=serde_json::from_slice(&saved).unwrap();
+        execute(&api,&reloaded,true).unwrap();
+        assert!(plan(&api,&from,&from).unwrap().is_none());
+    }
 }
 
 fn jumps(db: &mut Value) -> impl Iterator<Item = &mut Value> {
@@ -351,7 +421,7 @@ fn interrupted_install_or_retirement_recovers_from_journal() {
         apply(&api, &empty, &vpn);
         let changes = super::super::plan(&api, &vpn, &wan, &json!({})).unwrap();
         assert_eq!(changes.len(), 1);
-        let install_size = Policy::new(&checked_sources(&wan).unwrap(), false)
+        let install_size = Policy::new(&checked_sources(&wan).unwrap(), false, &Servers::new())
             .unwrap()
             .entries
             .len();

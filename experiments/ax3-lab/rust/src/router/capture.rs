@@ -1,6 +1,7 @@
 //! Scoped RouterOS ingress. A replacement is built ahead of its predecessor.
 //! The existing 0.7.3 policy and all access lists remain the fallback.
 use super::*;
+use crate::vpn::endpoints::{self, Servers};
 type Sources = BTreeMap<String, bool>; // true = bypass the container
 const TABLE: &str = "routing/table";
 const FILTER: &str = "ip/firewall/filter";
@@ -23,6 +24,10 @@ pub(super) struct Delta {
     before_scenario: bool,
     #[serde(default)]
     after_scenario: bool,
+    #[serde(default)]
+    before_servers: Servers,
+    #[serde(default)]
+    after_servers: Servers,
 }
 impl Delta {
     pub(super) fn summary(&self) -> Value {
@@ -52,12 +57,17 @@ impl Delta {
                 "from":path(self.before_scenario),"to":path(self.after_scenario)}),
             );
         }
+        if self.before_servers != self.after_servers {
+            rows.push(json!({"what":"VPN-серверы вне перехвата","key":"IPv4 / DNS","action":"Изменить",
+                "from":self.before_servers.len(), "to":self.after_servers.len()}));
+        }
         rows
     }
 }
 pub(super) fn needed(a: &Value, b: &Value) -> bool {
     [a, b].iter().any(|v| {
-        v["scenario_capture"] == true || v["clients"].as_array().is_some_and(|r| !r.is_empty())
+        v["vpn_endpoints"].as_array().is_some_and(|s| !s.is_empty())
+            || v["scenario_capture"] == true || v["clients"].as_array().is_some_and(|r| !r.is_empty())
     })
 }
 struct Entry {
@@ -85,7 +95,8 @@ fn checked_sources(data: &Value) -> Checked<Sources> {
 pub(super) fn route_scope(state: &Value, route: &Value) -> Option<Value> {
     let general = state["published_scenario_capture"] == true;
     let sources = checked_sources(&state["modules"]["network"]).ok()?;
-    let policy = Policy::new(&sources, general).ok()?;
+    let servers = endpoints::read(&state["published_vpn_endpoints"]).ok()?;
+    let policy = Policy::new(&sources, general, &servers).ok()?;
     if route["routing-table"] != policy.name || route["comment"] != format!("{}1",policy.tag) {
         return None;
     }
@@ -95,13 +106,18 @@ pub(super) fn route_scope(state: &Value, route: &Value) -> Option<Value> {
 }
 
 impl Policy {
-    fn new(sources: &Sources, scenario: bool) -> Checked<Self> {
+    fn new(sources: &Sources, scenario: bool, servers: &Servers) -> Checked<Self> {
+        endpoints::check(servers)?;
         // Check journal data too. No field supplied by a browser selects a REST path,
         // a firewall action, a comment or an interface.
         // Preserve the original digest and exact entry order for existing client rules.
         let mut hash = Sha256::new();
         if scenario {
             hash.update(b"scenario\0");
+        }
+        if !servers.is_empty() {
+            hash.update(b"vpn-endpoints-v1\0");
+            hash.update(serde_json::to_vec(servers).map_err(|_| CONFLICT)?);
         }
         hash.update(serde_json::to_vec(sources).map_err(|_| CONFLICT)?);
         let digest = format!("{:x}", hash.finalize());
@@ -132,6 +148,10 @@ impl Policy {
                 return Err("Проверьте сеть клиента LAN");
             }
             emit(ACL, json!({"list":group(*b),"address":net}));
+        }
+        let dest = format!("{name}-servers");
+        for server in servers {
+            emit(ACL, json!({"list":dest,"address":server}));
         }
         // Explicit groups are disjoint and must match before the broader scenario
         // list. Reuse the base ACL without copying or changing any of its members.
@@ -175,7 +195,7 @@ impl Policy {
                 emit(NAT, rule)
             }
         }
-        if !scopes.is_empty() {
+        if !scopes.is_empty() || !servers.is_empty() {
             // Local traffic returns to the pre-existing rules. DNS that is to be
             // translated to a local address must not inherit a WAN routing mark.
             for net in [
@@ -195,6 +215,17 @@ impl Policy {
                 MANGLE,
                 json!({"chain":name,"action":"return","dst-address-type":"local"}),
             );
+            // The WAN table also wins over public prefixes exported into main.
+            // Keep local services, forwarded replies, DNS and FakeIP untouched.
+            if !servers.is_empty() {
+                emit(MANGLE, json!({"chain":name,"action":"return","dst-address":"198.18.0.0/15","dst-address-list":dest}));
+                for proto in ["tcp", "udp"] {
+                    emit(MANGLE, json!({"chain":name,"action":"accept","dst-address-list":dest,
+                        "protocol":proto,"dst-port":"53"}));
+                }
+                emit(MANGLE, json!({"chain":name,"action":"mark-routing","dst-address-list":dest,
+                    "new-routing-mark":BYPASS,"passthrough":"false"}));
+            }
             if modes.contains(&true) {
                 emit(
                     MANGLE,
@@ -218,6 +249,11 @@ impl Policy {
             }
             // Replies from LAN servers to forwarded ports belong to the inbound
             // connection. Leave their return path to RouterOS.
+            if !scenario && !servers.is_empty() {
+                // In selective mode match only endpoints, never add a VPN default.
+                emit(MANGLE, json!({"chain":"prerouting","in-interface-list":"LAN","src-address-list":LAN_LIST,
+                    "dst-address-list":dest,"connection-nat-state":"!dstnat","action":"jump","jump-target":name}));
+            }
             for (acl, _) in scopes {
                 emit(
                     MANGLE,
@@ -279,11 +315,20 @@ impl Snapshot {
     fn rows(&self, path: &str) -> &[Value] {
         self.0[path].as_array().unwrap()
     }
+    // A RouterOS FQDN entry owns dynamic /32 children. They can change on
+    // every DNS refresh and must never be treated as static records or deleted.
+    fn generated(path: &str, row: &Value, p: &Policy) -> bool {
+        path == ACL && yes(&row["dynamic"]) && s(row,"list") == format!("{}-servers", p.name)
+            && s(row,"address").trim_end_matches("/32").parse::<Ipv4Addr>().is_ok()
+            && p.entries.iter().any(|e| e.path == ACL && e.fields["list"] == row["list"]
+                && s(&e.fields,"address").parse::<Ipv4Addr>().is_err())
+    }
     fn validate(&self, a: &Policy, b: &Policy) -> Checked<()> {
         let names = [a.name.as_str(), b.name.as_str()];
         let mut seen = BTreeSet::new();
         for path in PATHS {
             for r in self.rows(path) {
+                if Self::generated(path, r, a) || Self::generated(path, r, b) { continue; }
                 let t = s(r, "comment");
                 if t.starts_with(TAG) {
                     let (p, n) = [a, b]
@@ -326,7 +371,7 @@ impl Snapshot {
             .map(|path| {
                 self.rows(path)
                     .iter()
-                    .filter(|r| s(r, "comment").starts_with(&p.tag))
+                    .filter(|r| !yes(&r["dynamic"]) && s(r, "comment").starts_with(&p.tag))
                     .count()
             })
             .sum()
@@ -338,8 +383,8 @@ impl Snapshot {
                 && r["action"] == "jump" && r["connection-nat-state"] != "!dstnat"
         })
     }
-    fn prerequisites(&self, api: &impl Rest, sources: &Sources, scenario: bool) -> Checked<()> {
-        if sources.is_empty() && !scenario {
+    fn prerequisites(&self, api: &impl Rest, sources: &Sources, scenario: bool, servers: &Servers) -> Checked<()> {
+        if sources.is_empty() && !scenario && servers.is_empty() {
             return Ok(());
         }
         if !list(&api.get("interface/list/member")?)?
@@ -348,7 +393,7 @@ impl Snapshot {
         {
             return Err("Не найден активный интерфейс в списке LAN");
         }
-        if sources.values().any(|b| *b)
+        if (!servers.is_empty() || sources.values().any(|b| *b))
             && !self.rows(ROUTE).iter().any(|r| {
                 r["routing-table"] == BYPASS
                     && r["dst-address"] == "0.0.0.0/0"
@@ -397,7 +442,7 @@ impl Snapshot {
             let mut doomed = self
                 .rows(path)
                 .iter()
-                .filter(|r| s(r, "comment").starts_with(&p.tag))
+                .filter(|r| !yes(&r["dynamic"]) && s(r, "comment").starts_with(&p.tag))
                 .collect::<Vec<_>>();
             doomed.sort_by_key(|r| r["action"] != "jump");
             for row in doomed {
@@ -455,7 +500,8 @@ pub(super) fn restore(api: &impl Rest, old: &Value, data: &Value) -> Checked<Opt
         }
     }
     // Explicit overrides from older releases may have been local only.
-    if old["scenario_capture"] != true && data["scenario_capture"] != true {
+    if old["scenario_capture"] != true && data["scenario_capture"] != true
+        && !delta.as_ref().is_some_and(|d| d.before_servers != d.after_servers) {
         return Ok(None);
     }
     Ok(delta)
@@ -465,26 +511,30 @@ fn inspect(api: &impl Rest, old: &Value, data: &Value) -> Checked<(Option<Delta>
     if !needed(old, data) {
         return Ok((None, vec![]));
     }
+    let mut before_servers = endpoints::read(&old["vpn_endpoints"])?;
+    let after_servers = endpoints::read(&data["vpn_endpoints"])?;
     let mut before = checked_sources(old)?;
     let after = checked_sources(data)?;
     let mut before_scenario = old["scenario_capture"] == true;
     let after_scenario = data["scenario_capture"] == true;
-    if before.is_empty() && after.is_empty() && !before_scenario && !after_scenario {
+    if before.is_empty() && after.is_empty() && !before_scenario && !after_scenario
+        && before_servers.is_empty() && after_servers.is_empty() {
         return Ok((None, vec![]));
     }
-    let prev = Policy::new(&before, before_scenario)?;
-    let next = Policy::new(&after, after_scenario)?;
+    let prev = Policy::new(&before, before_scenario, &before_servers)?;
+    let next = Policy::new(&after, after_scenario, &after_servers)?;
     let live = Snapshot::read(api)?;
     live.validate(&prev, &next)?;
-    live.prerequisites(api, &after, after_scenario)?;
+    live.prerequisites(api, &after, after_scenario, &after_servers)?;
     // A previous Rust version could persist local client overrides without ROS.
     if live.count(&prev) == 0 {
         before.clear();
+        before_servers.clear();
         before_scenario = false;
     } else if !live.ready(&prev) {
         return Err(CONFLICT);
     }
-    if before == after && before_scenario == after_scenario {
+    if before == after && before_scenario == after_scenario && before_servers == after_servers {
         let ids = live.legacy_jumps(&prev)
             .map(|r| rid(r).map(str::to_owned))
             .collect::<Checked<_>>()?;
@@ -498,13 +548,15 @@ fn inspect(api: &impl Rest, old: &Value, data: &Value) -> Checked<(Option<Delta>
         after,
         before_scenario,
         after_scenario,
+        before_servers,
+        after_servers,
     };
     Ok((Some(delta), vec![]))
 }
 
 pub(super) fn execute(api: &impl Rest, d: &Delta, undo: bool) -> Checked<()> {
-    let before = (&d.before, d.before_scenario);
-    let after = (&d.after, d.after_scenario);
+    let before = (&d.before, d.before_scenario, &d.before_servers);
+    let after = (&d.after, d.after_scenario, &d.after_servers);
     if before == after {
         return Ok(());
     }
@@ -513,15 +565,15 @@ pub(super) fn execute(api: &impl Rest, d: &Delta, undo: bool) -> Checked<()> {
     } else {
         (before, after)
     };
-    let old = Policy::new(a.0, a.1)?;
-    let target = Policy::new(b.0, b.1)?;
+    let old = Policy::new(a.0, a.1, a.2)?;
+    let target = Policy::new(b.0, b.1, b.2)?;
     let mut live = Snapshot::read(api)?;
     live.validate(&old, &target)?;
     if !undo && (!live.ready(&old) || live.count(&target) > 0) {
         return Err(CONFLICT);
     }
     if !live.complete(&target) {
-        live.prerequisites(api, b.0, b.1)?;
+        live.prerequisites(api, b.0, b.1, b.2)?;
         if live.count(&target) > 0 {
             // The old generation may have been partly removed before power loss.
             live.remove(api, &target)?;

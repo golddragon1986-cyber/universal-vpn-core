@@ -1174,6 +1174,7 @@ fn router_input(data: &Value, prefixes: &Value, capture: bool) -> Checked<Value>
     let mut result = with_scenario(data, prefixes)?;
     if let Some(fields) = result.as_object_mut() {
         fields.remove("scenario_capture");
+        fields.remove("vpn_endpoints");
     }
     if capture {
         result["scenario_capture"] = true.into();
@@ -1182,8 +1183,12 @@ fn router_input(data: &Value, prefixes: &Value, capture: bool) -> Checked<Value>
 }
 
 fn published(state: &Value) -> Checked<Value> {
-    router_input(&state["modules"]["network"], &state["published_scenario_routes"],
-        state["published_scenario_capture"] == true)
+    let mut before = router_input(&state["modules"]["network"], &state["published_scenario_routes"],
+        state["published_scenario_capture"] == true)?;
+    if !state["published_vpn_endpoints"].is_null() {
+        before["vpn_endpoints"] = state["published_vpn_endpoints"].clone();
+    }
+    Ok(before)
 }
 
 fn proposed(data: &Value, view: &Value) -> Checked<Value> {
@@ -1323,6 +1328,8 @@ pub fn diff(data: &Value, view: &Value) -> Checked<Value> {
     }
     let baseline = published(&state)?;
     let mut data = proposed(data, view)?;
+    let modules = if state["staged"].is_object() { &state["staged"] } else { &state["modules"] };
+    data["vpn_endpoints"] = crate::vpn::endpoints::collect(&modules["vpn"], view)?;
     let api = Session::new()?;
     resolve_ingress(&api, &baseline, &mut data, view)?;
     let cfg = crate::native::read("/etc/mihomo/native/run.json")?;
@@ -1737,6 +1744,7 @@ where
     recover(old)?;
     let before = &published(old)?;
     let mut input = proposed(&next["modules"]["network"], &next["view"])?;
+    input["vpn_endpoints"] = next["vpn_endpoints"].clone();
     let verify = configured() && next["view"]["network"]["check_ipv4"].is_array();
     let mut added = Vec::new();
     let session = if verify {
@@ -1752,6 +1760,8 @@ where
     }
     store_scenario_routes(next, next["view"]["network"]["scenario_exports"].clone(), added)?;
     next["published_scenario_capture"] = (configured() && data["scenario_capture"] == true).into();
+    next["published_vpn_endpoints"] = if configured() { data["vpn_endpoints"].clone() }
+        else { old["published_vpn_endpoints"].clone() };
     if before["scenario_capture"] == true && !configured() {
         return Err("Для изменения перехвата LAN восстановите подключение к RouterOS");
     }
@@ -1769,7 +1779,9 @@ where
 }
 
 pub(crate) fn needs_capture_restore(state: &Value) -> bool {
-    state["view"]["network"]["scenario_capture"] == true
+    ["vpn_endpoints", "published_vpn_endpoints"].into_iter().any(|k|
+        state[k].as_array().is_some_and(|servers| !servers.is_empty()))
+        || state["view"]["network"]["scenario_capture"] == true
         || state["view"]["network"]["check_ipv4"].is_array()
         || state["published_scenario_capture"] == true
         || state["modules"]["network"]["clients"].as_array().is_some_and(|rows| {
@@ -1788,6 +1800,7 @@ pub(crate) fn restore_capture(old: &Value, publish: impl FnOnce(&Value) -> Check
     }
     let before = published(old)?;
     let mut after = router_input(&old["modules"]["network"], &old["published_scenario_routes"], requested)?;
+    after["vpn_endpoints"] = old["vpn_endpoints"].clone();
     let api = Session::new()?;
     let added = resolve_ingress(&api, &before, &mut after, &old["view"])?;
     let mut changes = if added.is_empty() {
@@ -1809,6 +1822,7 @@ pub(crate) fn restore_capture(old: &Value, publish: impl FnOnce(&Value) -> Check
         pool["generation"] = generation.into();
     }
     next["published_scenario_capture"] = want.into();
+    next["published_vpn_endpoints"] = after["vpn_endpoints"].clone();
     next["view"]["network"]["scenario_capture"] = want.into();
     store_scenario_routes(&mut next, old["published_scenario_routes"].clone(), added)?;
     changes.extend(delta.map(Change::Clients));
