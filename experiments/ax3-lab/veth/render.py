@@ -87,7 +87,7 @@ def render(info, release=VERSION):
     def template(name):
         body = read(name)
         if release == "0.9b":
-            body = body.replace("0.83b",release).replace("uvpn083ram","uvpn09ram").replace("uvpnRemove083","uvpnRemove09")
+            body = body.replace("0.83b",release).replace("uvpn083","uvpn09").replace("uvpnRemove083","uvpnRemove09")
             if name == "release-ram.rsc":
                 # RouterOS can report an error after removing tmpfs. Keep the pinned 0.83b pair intact.
                 body = swap(body, "/disk remove $owned\n    :return true",
@@ -121,13 +121,10 @@ def render(info, release=VERSION):
     for name in ("02-enable-routing.rsc", "03-disable-routing.rsc"):
         result[name] = encode(name, swap(template(name + ".in"), "#@VETH_CHECK@", check), release)
     result["04-uninstall.rsc"] = remove_bytes
-    if release != VERSION:
-        # A local build has no published GitHub assets or pinned loader URL.
-        return result
-
-    # Pin the pair independently of the unmodified 0.83b release.
-    step_root = ("https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/"
-                 "289823970507646efc2f4381f0cff321fd561779/scripts/")
+    # Keep the fixed 0.83b pair pinned. Later tags ship the exact steps in version/.
+    pair = ("289823970507646efc2f4381f0cff321fd561779/scripts/" if release == VERSION
+            else f"v{release}/version/{release}/universal-vpn/")
+    step_root = "https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/" + pair
     steps = {name: result[name] for name in ("01-install.rsc", "04-uninstall.rsc")}
     if any(len(step) >= 60 * 1024 for step in steps.values()):
         raise ValueError("Paired script exceeds RouterOS file contents limit")
@@ -137,20 +134,20 @@ def render(info, release=VERSION):
             continue
         sizes[name] = len(payload)
         hashes[name] = "sha256:" + hashlib.sha256(payload).hexdigest()
-    loader = swap(read("install-latest.rsc.in"), "#@INSTALL_MENU@", read("install-menu.rsc"))
+    loader = swap(template("install-latest.rsc.in"), "#@INSTALL_MENU@", template("install-menu.rsc"))
     loader = swap(loader, "#@RAM_BYTES@", ram)
     loader = swap(loader, "#@RAM_PEAKS@", peaks)
     loader = swap(loader, "#@VETH_PROMPT@", prompt)
-    loader = swap(loader, "#@RELEASE_RAM@", read("release-ram.rsc"))
+    loader = swap(loader, "#@RELEASE_RAM@", template("release-ram.rsc"))
     loader = swap(loader, "#@REST_CHECK@", rest)
     loader = swap(loader, "#@STEP_ROOT@", step_root)
     loader = swap(loader, "#@STEP_BYTES@", mapping({k:len(b) for k,b in steps.items()}))
     loader = swap(loader, "#@STEP_HASHES@", mapping({k:hashlib.sha512(b).hexdigest() for k,b in steps.items()}))
     loader = swap(loader, "#@ASSET_HASHES@", mapping(hashes))
     loader = swap(loader, "#@ASSET_BYTES@", mapping(sizes))
-    if f':local tag "v{VERSION}"' not in loader:
+    if f':local tag "v{release}"' not in loader:
         raise ValueError("Mismatched release tag")
-    result["install-latest.rsc"] = encode("install-latest.rsc", loader)
+    result["install-latest.rsc"] = encode("install-latest.rsc", loader, release)
     return result
 
 

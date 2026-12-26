@@ -5,9 +5,10 @@ import io
 import json
 import re
 import tarfile
+import zipfile
 from pathlib import Path
 import sys
-from build_ac3_redirect import extra, DIRECTORY, FILES, CORE
+from build_ac3_redirect import extra, DIRECTORY, FILES, CORE, BUNDLE
 from build_ax3_redirect import METER2
 from build_release_076 import ENTRY, FLAGS, CREATED
 from build_release_077 import NOTICES
@@ -28,8 +29,15 @@ def finish(output):
     for name,payload in installer.render(info,VERSION).items():
         (output/name).write_bytes(payload)
     upgrade.emit(output,output)
-    for name in ("README.md", "VALIDATION.md"):
+    docs = ("README.md", "VALIDATION.md", "CHANGELOG.md")
+    for name in docs:
         (output/name).write_bytes((upgrade.HERE/name).read_bytes().replace(b"\r\n",b"\n"))
+    # One small download for the upgrade. The router selects a single TAR at preflight.
+    with zipfile.ZipFile(output/"upgrade-083-to-09.zip", "w") as archive:
+        for name in [file + ".rsc" for _,file in upgrade.ACTIONS] + list(docs):
+            entry = zipfile.ZipInfo(name)
+            entry.external_attr = 0o100644 << 16
+            archive.writestr(entry, (output/name).read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
     (output/"SHA256SUMS").write_bytes("".join(
         f"{sha(p.read_bytes())}  {p.name}\n" for p in sorted(output.iterdir()) if p.is_file() and p.name!="SHA256SUMS").encode())
 
@@ -51,6 +59,7 @@ def build(base, panels, legacy, upx, revision, output):
     check(not output.exists(), "Use a new output directory")
     packed = compressed(programs, upx)
     output.mkdir(parents=True)
+    (output/"iptables-armv7-tools.tar").write_bytes(verified(legacy, BUNDLE))
     info.update(version=VERSION, created=CREATED, source_commit=revision, base_version="0.83b",
                 component_updates=False, component_abi="UVPNC-AX3-SUPERVISOR-1+REDIRECT-1",
                 upgrade_from="0.83b", clean_install_required=False,
@@ -120,7 +129,7 @@ def build(base, panels, legacy, upx, revision, output):
         _,_,row["sizes"] = layer(body, updates, fingerprints)
         info["images"][name] = row
         print(name, ident, len(data), flush=True)
-    (output/"BUILD-INFO.json").write_text(json.dumps(info,indent=2)+"\n",encoding="utf-8")
+    (output/"BUILD-INFO.json").write_bytes((json.dumps(info,indent=2)+"\n").encode("utf-8"))
     finish(output)
 
 

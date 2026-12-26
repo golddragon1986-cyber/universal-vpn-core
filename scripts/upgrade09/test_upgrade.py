@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+import zipfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -47,7 +48,23 @@ class Upgrade(unittest.TestCase):
     def test_release(self):
         finish(self.folder)
         scripts = {f.name: f.read_bytes() for f in self.folder.glob("*.rsc")}
-        self.assertEqual(len(scripts), 9)
+        self.assertEqual(len(scripts), 10)
+        with zipfile.ZipFile(self.folder / "upgrade-083-to-09.zip") as archive:
+            self.assertIsNone(archive.testzip())
+            self.assertEqual({name for name in archive.namelist() if name.endswith(".rsc")},
+                             {file + ".rsc" for _, file in upgrade.ACTIONS})
+            for name in archive.namelist():
+                self.assertEqual(archive.read(name), (self.folder / name).read_bytes())
+        loader = scripts.pop("install-latest.rsc")
+        self.assertIn(b':local tag "v0.9b"', loader)
+        self.assertIn(b'/v0.9b/version/0.9b/universal-vpn/', loader)
+        self.assertNotIn(b'uvpn083', loader)
+        self.assertNotIn(b'0.83b', loader)
+        self.assertIn(b'uvpn09ram', loader)
+        for key in ("01-install.rsc", "04-uninstall.rsc"):
+            self.assertIn(hashlib.sha512(scripts[key]).hexdigest().encode(), loader)
+        for key in ("02-enable-routing.rsc", "03-disable-routing.rsc"):
+            self.assertIn(hashlib.sha256(scripts[key]).hexdigest().encode(), loader)
         for name, script in scripts.items():
             self.assertNotIn(b"\r", script)
             self.assertLess(len(script), 60 * 1024)
@@ -61,6 +78,7 @@ class Upgrade(unittest.TestCase):
         self.assertNotIn(b"uvpn083ram", setup)
         self.assertNotIn(b"0.83b", setup)
         for name, row in self.info["images"].items():
+            self.assertIn(row["sha256"].encode(), loader)
             self.assertIn(row["image_id"].encode(), setup)
             mem = installer.ram_bytes(installer.PEAK_KIB[name])
             pair = '"{}"={{"archive"="{}";"target"="{}";"bytes"={};"engine"="{}";"space"={};"memory"={}}}'.format(

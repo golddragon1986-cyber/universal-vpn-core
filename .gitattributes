@@ -28,3 +28,4 @@ experiments/ax3-lab/test-native-owner.sh text eol=lf
 experiments/ax3-lab/native-entrypoint.sh text eol=lf
 scripts/upgrade09/*.rsc.in text eol=lf
 scripts/upgrade09/*.md text eol=lf
+version/0.9b/universal-vpn/* text eol=lf
