@@ -68,7 +68,7 @@ impl Job {
         {
             return Err(BAD);
         }
-        crate::components::check_arm(&self.input())?;
+        crate::components::check_elf(&self.input())?;
         Ok(())
     }
 }
@@ -326,7 +326,7 @@ fn compatible(k: Kind, s: &str) -> bool {
         Kind::Mihomo => {
             s.starts_with("Mihomo Meta ")
                 && s.split_ascii_whitespace().skip_while(|v| *v != "linux").nth(1)
-                    == Some(if crate::components::ARMV7 { "arm" } else { "arm64" })
+                    == Some(crate::components::GOARCH)
                 && s.contains("uvpnc-accounting-dns-v1")
         }
     }
@@ -348,11 +348,11 @@ mod tests {
     }
     #[test]
     fn patch_is_required() {
-        for arch in ["arm", "arm64", "amd64", "arm64-extra"] {
+        for arch in ["arm", "arm64", "amd64", "386", "arm64-extra"] {
             let version = format!("Mihomo Meta v1.19.35 linux {arch} with go1.26");
             assert!(!compatible(Kind::Mihomo, &version));
             let patched = format!("{version} uvpnc-accounting-dns-v1");
-            let expected = if crate::components::ARMV7 { "arm" } else { "arm64" };
+            let expected = crate::components::GOARCH;
             assert_eq!(compatible(Kind::Mihomo, &patched), arch == expected);
         }
         assert!(!compatible(Kind::Panel, "UVPNC-AX3-SUPERVISOR-0"));

@@ -124,6 +124,11 @@ function report(host,info,state){
       'Based on hAP ac³ tests. Test your own server in the final step.'):
       tr('С Vision скорость может быть значительно выше. Проверьте её на своём сервере на последнем шаге.',
       'Vision can be substantially faster. Test your own server in the final step.')));
+  if(/^(x86([-_]64)?|amd64|i[3-6]86)$/i.test(info.architecture)){
+    box.append(sub(tr('Для x86 и CHR пока нет замеров нагрузки по сценариям. Ориентируйтесь на свободную память и тест скорости.',
+      'Scenario capacity measurements for x86 and CHR are not available yet. Check free memory and run the speed test.')));
+    return box;
+  }
   if(!q.hw||!q.installed||!q.total||q.free===null||q.free>q.total){
     box.append(block('warn',tr('Для расчёта нужны архитектура ARM, тип образа и показатели ОЗУ RouterOS. Повторите проверку.',
       'The estimate needs the ARM architecture, image type and RouterOS memory readings. Run the check again.')));

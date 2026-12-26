@@ -97,7 +97,11 @@ fn release_tag(meta: &Value) -> Checked<&str> {
     }
     Ok(tag)
 }
+#[cfg(test)]
 fn parse(meta: &Value, manifest: &[u8], armv7: bool, upx: bool) -> Checked<Release> {
+    parse_target(meta, manifest, if armv7 { "arm" } else { "arm64" }, upx)
+}
+fn parse_target(meta: &Value, manifest: &[u8], cpu: &str, upx: bool) -> Checked<Release> {
     let tag = release_tag(meta)?;
     let info = asset(meta, tag, "BUILD-INFO.json", 128 * 1024)?;
     if info.size != manifest.len() as u64 || info.hash != format!("{:x}", Sha256::digest(manifest))
@@ -106,10 +110,12 @@ fn parse(meta: &Value, manifest: &[u8], armv7: bool, upx: bool) -> Checked<Relea
     }
     let doc: Value = serde_json::from_slice(manifest).map_err(|_| INVALID)?;
     let rev = &tag[1..];
-    let (arch, platform) = if armv7 {
-        ("armv7", "linux/arm/v7")
-    } else {
-        ("arm64", "linux/arm64")
+    let (arch, platform) = match cpu {
+        "arm" => ("armv7", "linux/arm/v7"),
+        "arm64" => ("arm64", "linux/arm64"),
+        "386" => ("386", "linux/386"),
+        "amd64" => ("amd64", "linux/amd64"),
+        _ => return Err(INVALID),
     };
     let suffix = if upx { "-upx" } else { "" };
     let name = format!("universal-vpn-core-{arch}{suffix}.tar");
@@ -124,7 +130,7 @@ fn parse(meta: &Value, manifest: &[u8], armv7: bool, upx: bool) -> Checked<Relea
         || row["version"] != format!("{rev}{suffix}")
         || row["sha256"] != tar.hash
         || row["bytes"] != tar.size
-        || (!armv7 && doc["arm64_page_kib"] != 4)
+        || (cpu == "arm64" && doc["arm64_page_kib"] != 4)
         || doc.get("component_abi").is_some_and(|abi| abi != ABI)
         || doc["component_updates"] == false
     {
@@ -176,10 +182,10 @@ fn latest() -> Checked<Release> {
     if version(base).is_none() {
         return Err("Неизвестный вариант образа контейнера");
     }
-    resolve(base, components::ARMV7, upx)
+    resolve(base, components::GOARCH, upx)
 }
 
-fn resolve(base: &str, armv7: bool, upx: bool) -> Checked<Release> {
+fn resolve(base: &str, cpu: &str, upx: bool) -> Checked<Release> {
     let mut reply = components::github::get(
         &format!("https://api.github.com/repos/{REPO}/releases/latest"), 18, None,
     )?;
@@ -200,7 +206,7 @@ fn resolve(base: &str, armv7: bool, upx: bool) -> Checked<Release> {
         .take(build.size + 1)
         .read_to_end(&mut manifest)
         .map_err(|_| INVALID)?;
-    let release = parse(&meta, &manifest, armv7, upx)?;
+    let release = parse_target(&meta, &manifest, cpu, upx)?;
     if version(&release.version) < version(base)
         || version(&release.version) < version(native::PANEL_VERSION)
     {
@@ -398,7 +404,7 @@ fn download(sel: &Selection, ticket: &mut Option<system::Ticket>) -> Checked<()>
     if digest(&tmp.0)? != file.hash {
         return Err(BAD);
     }
-    components::check_arm(&tmp.0)?;
+    components::check_elf(&tmp.0)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -572,7 +578,7 @@ mod tests {
     #[ignore = "explicit GitHub integration check"]
     fn public_github_download() {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let r = resolve("0.77b", false, false).unwrap();
+        let r = resolve("0.77b", "arm64", false).unwrap();
         for component in [Kind::Panel, Kind::Mihomo] {
             let mut response =
                 components::release_response(&asset_url(&r.tag, &r.tar.name), 120).unwrap();

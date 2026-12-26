@@ -54,7 +54,7 @@ pub(super) fn candidate(dir: &Path, client: &str, digest: &str, staged: &Path) -
     }
     fs::hard_link(&backup, staged).map_err(|_| IO)?;
     verify(staged, digest, "Проверка локальной копии для отката")?;
-    check_arm(staged)?;
+    check_elf(staged)?;
     Ok(true)
 }
 
@@ -106,7 +106,8 @@ mod tests {
     use super::*;
 
     fn binary(marker: u8) -> Vec<u8> {
-        let mut bytes = super::super::tests::executable(ARMV7);
+        let mut bytes = super::super::tests::executable(ARMV7 || I386);
+        if PC { bytes[18] = if I386 { 3 } else { 62 }; }
         bytes[149] = marker;
         bytes
     }
@@ -192,7 +193,7 @@ mod tests {
         let backup = path(&temp.0, client, hash).unwrap();
         let test = || -> Checked<()> {
             fs::hard_link(&live, &binary).map_err(|_| IO)?;
-            check_arm(&binary)?;
+            check_elf(&binary)?;
             check_version(&binary, client, &entry.version)?;
             // Reject a failed version check and require a verified restart.
             fs::write(&staged, b"not an executable").map_err(|_| IO)?;
@@ -200,7 +201,7 @@ mod tests {
                 &binary,
                 Some(&staged),
                 &old,
-                || check_arm(&binary),
+                || check_elf(&binary),
                 || check_version(&binary, client, &entry.version),
             );
             assert_eq!(result, Err(ARCH));
@@ -239,7 +240,7 @@ mod tests {
             candidate(&dir, "xray", &digest(2), &dir.join("stage")),
             Ok(false)
         ));
-        assert!(check_arm(&dir).is_err());
+        assert!(check_elf(&dir).is_err());
         assert!(run(
             "rollback",
             &json!({"component":"xray","version":"../x"}),

@@ -728,9 +728,9 @@ impl Runtime {
     }
     fn spawn(client: &str, cfg: Value) -> Checked<Self> {
         let exe = binary(client)?;
-        // Also check pre-existing sidecars before launching them on ARMv7.
-        #[cfg(target_arch = "arm")]
-        crate::components::check_arm(std::path::Path::new(exe))?;
+        // Also check pre-existing sidecars before launching them on Linux.
+        #[cfg(target_os = "linux")]
+        crate::components::check_elf(std::path::Path::new(exe))?;
         let mut ports = BTreeSet::new();
         for inbound in list(&cfg["inbounds"]) {
             let port = inbound[if client == SB { "listen_port" } else { "port" }]

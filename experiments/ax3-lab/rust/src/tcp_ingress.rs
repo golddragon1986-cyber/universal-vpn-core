@@ -1,4 +1,4 @@
-//! Optional ARM image variants. Only the container controls the ingress mode.
+//! Image-specific REDIRECT backends. Only the container controls the ingress mode.
 //! Never trust an imported profile to pick a bind address, interface or policy.
 use crate::veth;
 use serde_json::{json, Value};
@@ -26,7 +26,8 @@ fn supported(value: &str, armv7: bool) -> bool {
 pub fn validate_mode() -> Checked<()> {
     match std::env::var("UVPNC_TCP_INGRESS") {
         Err(std::env::VarError::NotPresent) => Ok(()), // stock pre-0.9 image
-        Ok(v) if supported(&v, crate::components::ARMV7) => Ok(()),
+        Ok(v) if supported(&v, crate::components::ARMV7)
+            || (crate::components::PC && v == "redirect-legacy") => Ok(()),
         _ => Err("Неверный режим TCP для архитектуры образа"),
     }
 }

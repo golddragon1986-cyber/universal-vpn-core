@@ -18,13 +18,26 @@ const CLIENTS: [&str; 2] = ["xray", "sing-box"];
 pub(crate) const SOURCES: [&str; 3] = ["mihomo", "sing-box", "xray"];
 // Never reuse another architecture's ETag, archive or rollback metadata.
 pub(crate) const ARMV7: bool = cfg!(target_arch = "arm");
-const PLATFORM: &str = if ARMV7 { "Linux ARMv7" } else { "Linux ARM64" };
-const CACHE: &str = if ARMV7 {
+pub(crate) const I386: bool = cfg!(all(target_os = "linux", target_arch = "x86"));
+pub(crate) const AMD64: bool = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+pub(crate) const PC: bool = I386 || AMD64;
+pub(crate) const GOARCH: &str = if AMD64 { "amd64" } else if I386 { "386" }
+    else if ARMV7 { "arm" } else { "arm64" };
+const PLATFORM: &str = if AMD64 { "Linux x86-64" } else if I386 { "Linux x86" } else if ARMV7 { "Linux ARMv7" } else { "Linux ARM64" };
+const CACHE: &str = if AMD64 {
+    "/etc/mihomo/native/github-releases-amd64.json"
+} else if I386 {
+    "/etc/mihomo/native/github-releases-386.json"
+} else if ARMV7 {
     "/etc/mihomo/native/github-releases-armv7.json"
 } else {
     "/etc/mihomo/native/github-releases.json"
 };
-const MANIFEST: &str = if ARMV7 {
+const MANIFEST: &str = if AMD64 {
+    "/etc/mihomo/native/github-installed-amd64.json"
+} else if I386 {
+    "/etc/mihomo/native/github-installed-386.json"
+} else if ARMV7 {
     "/etc/mihomo/native/github-installed-armv7.json"
 } else {
     "/etc/mihomo/native/github-installed.json"
@@ -35,7 +48,9 @@ const MAX: u64 = 150_000_000;
 const IO: &str = "Ошибка записи. Проверьте свободное место в контейнере";
 const HASH: &str = "SHA-256 архива не совпадает с опубликованной суммой";
 const FORMAT: &str = "Некорректный архив клиента";
-const ARCH: &str = if ARMV7 {
+const ARCH: &str = if PC {
+    "Нужен исполняемый файл Linux для текущей архитектуры x86 или x86-64 (musl или статический)"
+} else if ARMV7 {
     "Нужен исполняемый файл Linux ARMv7 для musl или статической сборки"
 } else {
     "Нужен исполняемый файл Linux ARM64 для musl или статической сборки"
@@ -70,13 +85,19 @@ fn valid_tag(tag: &str) -> bool {
     matches!(count, 2 | 3)
 }
 fn files(client: &str, tag: &str) -> Vec<String> {
-    files_for(client, tag, ARMV7)
+    files_for(client, tag, if ARMV7 { "armv7" } else { GOARCH })
 }
-fn files_for(client: &str, tag: &str, armv7: bool) -> Vec<String> {
-    let arch = if armv7 { "armv7" } else { "arm64" };
+fn files_for(client: &str, tag: &str, arch: &str) -> Vec<String> {
     match client {
+        "mihomo" if arch == "amd64" => vec![
+            format!("mihomo-linux-amd64-compatible-{tag}.gz"),
+            format!("mihomo-linux-amd64-v1-{tag}.gz"),
+            format!("mihomo-linux-amd64-{tag}.gz"),
+        ],
         "mihomo" => vec![format!("mihomo-linux-{arch}-{tag}.gz")],
-        "xray" if armv7 => vec!["Xray-linux-arm32-v7a.zip".into()],
+        "xray" if arch == "amd64" => vec!["Xray-linux-64.zip".into()],
+        "xray" if arch == "386" => vec!["Xray-linux-32.zip".into()],
+        "xray" if arch == "armv7" => vec!["Xray-linux-arm32-v7a.zip".into()],
         "xray" => vec!["Xray-linux-arm64-v8a.zip".into()],
         "sing-box" => {
             let name = format!("sing-box-{}-linux-{arch}", tag.trim_start_matches('v'));
@@ -118,7 +139,7 @@ impl Entry {
 // installation from a pre-positioned official archive when GitHub is down.
 fn pinned(client: &str) -> Option<Entry> {
     // The pinned sizes and hashes below are valid only for ARM64 archives.
-    if ARMV7 {
+    if ARMV7 || PC {
         return None;
     }
     let (version, size, digest) = if client == "xray" {
@@ -342,7 +363,7 @@ fn check_exclusive() -> Checked<()> {
     Ok(())
 }
 
-pub(crate) fn check_arm(path: &Path) -> Checked<()> {
+pub(crate) fn check_elf(path: &Path) -> Checked<()> {
     elf(&mut history::regular(path)?)
 }
 
@@ -352,8 +373,8 @@ pub(crate) fn progress(phase: &'static str, n: u64, total: u64) {
     j["bytes"] = n.into();
     j["total"] = total.into();
 }
-fn arm() -> bool {
-    cfg!(all(target_os = "linux", any(target_arch = "arm", target_arch = "aarch64")))
+fn supported_target() -> bool {
+    cfg!(all(target_os = "linux", any(target_arch = "arm", target_arch = "aarch64", target_arch = "x86", target_arch = "x86_64")))
 }
 fn local(client: &str, e: &Entry) -> Option<PathBuf> {
     // Xray reuses the same filename for all tags. Only the pinned version
@@ -385,7 +406,7 @@ pub(crate) fn snapshot() -> Value {
             "previous":if present&&valid_tag(previous){previous}else{""},
             "checked":cache[client]["checked"],"error":cache[client]["error"],"tags":cache[client]["tags"]});
     }
-    json!({"ok":true,"mihomo":cache["mihomo"],"clients":rows,"job":job().clone(),"supported":arm(),"platform":PLATFORM})
+    json!({"ok":true,"mihomo":cache["mihomo"],"clients":rows,"job":job().clone(),"supported":supported_target(),"platform":PLATFORM})
 }
 
 fn release_url(url: &url::Url) -> bool {
@@ -592,16 +613,19 @@ fn unpack(client: &str, archive: File, out: &mut File) -> Checked<String> {
 }
 // Reject glibc, scripts and archives for another architecture before exec.
 fn elf(input: &mut (impl Read + Seek)) -> Checked<()> {
-    elf_for(input, ARMV7)
+    elf_for(input, GOARCH)
 }
 
-fn elf_for(input: &mut (impl Read + Seek), armv7: bool) -> Checked<()> {
+fn elf_for(input: &mut (impl Read + Seek), arch: &str) -> Checked<()> {
     // Program headers have different field offsets and widths in ELF32 and ELF64.
-    let (class, machine, width, loader): (u8, u8, usize, &[u8]) = if armv7 {
-        (1, 40, 32, b"/lib/ld-musl-armhf.so.1\0")
-    } else {
-        (2, 183, 56, b"/lib/ld-musl-aarch64.so.1\0")
+    let (class, machine, width, loader): (u8, u8, usize, &[u8]) = match arch {
+        "arm" => (1, 40, 32, b"/lib/ld-musl-armhf.so.1\0"),
+        "arm64" => (2, 183, 56, b"/lib/ld-musl-aarch64.so.1\0"),
+        "386" => (1, 3, 32, b"/lib/ld-musl-i386.so.1\0"),
+        "amd64" => (2, 62, 56, b"/lib/ld-musl-x86_64.so.1\0"),
+        _ => return Err(ARCH),
     };
+    let elf32 = class == 1;
     let mut head = [0; 64];
     input.rewind().map_err(|_| ARCH)?;
     input.read_exact(&mut head).map_err(|_| ARCH)?;
@@ -613,15 +637,15 @@ fn elf_for(input: &mut (impl Read + Seek), armv7: bool) -> Checked<()> {
         return Err(ARCH);
     }
     let word = |bytes: &[u8]| -> Checked<u64> {
-        if armv7 {
+        if elf32 {
             Ok(u32::from_le_bytes(bytes[..4].try_into().map_err(|_| ARCH)?) as u64)
         } else {
             Ok(u64::from_le_bytes(bytes[..8].try_into().map_err(|_| ARCH)?))
         }
     };
-    let sizes = if armv7 { &head[42..] } else { &head[54..] };
+    let sizes = if elf32 { &head[42..] } else { &head[54..] };
     let n = u16::from_le_bytes([sizes[2], sizes[3]]);
-    let offset = word(if armv7 { &head[28..] } else { &head[32..] })?;
+    let offset = word(if elf32 { &head[28..] } else { &head[32..] })?;
     if sizes[..2] != [width as u8, 0] || n == 0 || n > 256 || offset > MAX {
         return Err(ARCH);
     }
@@ -632,8 +656,8 @@ fn elf_for(input: &mut (impl Read + Seek), armv7: bool) -> Checked<()> {
             .map_err(|_| ARCH)?;
         input.read_exact(&mut header[..width]).map_err(|_| ARCH)?;
         if header[..4] == [3, 0, 0, 0] {
-            let target = word(if armv7 { &header[4..] } else { &header[8..] })?;
-            let len = word(if armv7 { &header[16..] } else { &header[32..] })?;
+            let target = word(if elf32 { &header[4..] } else { &header[8..] })?;
+            let len = word(if elf32 { &header[16..] } else { &header[32..] })?;
             if len != loader.len() as u64 || target > MAX {
                 return Err(ARCH);
             }
@@ -781,7 +805,7 @@ fn swap(
 }
 fn install(client: &str, choice: Option<Entry>, rollback: bool) -> Checked<()> {
     check_exclusive()?;
-    if !arm() {
+    if !supported_target() {
         return Err(ARCH);
     }
     let writer = if choice.is_some() {
@@ -1263,7 +1287,7 @@ mod tests {
         assert!(transfer(&b""[..], None, MAX + 1, "test").is_err());
         for armv7 in [true, false] {
             let mut bytes = executable(armv7);
-            let validate = |data: &[u8]| elf_for(&mut std::io::Cursor::new(data), armv7);
+            let validate = |data: &[u8]| elf_for(&mut std::io::Cursor::new(data), if armv7 { "arm" } else { "arm64" });
             assert!(validate(&bytes).is_ok());
             assert!(validate(&executable(!armv7)).is_err());
             bytes[18] = 62;
@@ -1307,13 +1331,13 @@ mod tests {
     #[test]
     fn catalogue_and_offline_entries_match_the_target() {
         let tag = "v1.2.3";
-        assert_eq!(files_for("mihomo", tag, true), ["mihomo-linux-armv7-v1.2.3.gz"]);
-        assert_eq!(files_for("xray", tag, true), ["Xray-linux-arm32-v7a.zip"]);
-        assert_eq!(files_for("sing-box", tag, true),
+        assert_eq!(files_for("mihomo", tag, "armv7"), ["mihomo-linux-armv7-v1.2.3.gz"]);
+        assert_eq!(files_for("xray", tag, "armv7"), ["Xray-linux-arm32-v7a.zip"]);
+        assert_eq!(files_for("sing-box", tag, "armv7"),
             ["sing-box-1.2.3-linux-armv7-musl.tar.gz", "sing-box-1.2.3-linux-armv7.tar.gz"]);
         for client in CLIENTS {
-            assert_eq!(pinned(client).is_some(), !ARMV7);
-            let foreign = json!({"version":tag,"asset":files_for(client,tag,!ARMV7)[0],
+            assert_eq!(pinned(client).is_some(), !ARMV7 && !PC);
+            let foreign = json!({"version":tag,"asset":files_for(client,tag,if ARMV7 { "arm64" } else { "armv7" })[0],
                 "size":12345,"sha256":"a".repeat(64)});
             let cache = json!({client: {"items":[foreign.clone()]}});
             assert!(previous_entry(&foreign, client).is_none());
@@ -1322,7 +1346,22 @@ mod tests {
     }
     #[cfg(not(target_arch = "arm"))]
     #[test]
+    fn pc_architectures_have_distinct_elf_and_assets() {
+        for (cpu, machine, is32, xray) in [("386", 3, true, "32"), ("amd64", 62, false, "64")] {
+            let mut elf = executable(is32);
+            elf[18] = machine;
+            for other in ["arm", "arm64", "386", "amd64"] {
+                assert_eq!(elf_for(&mut std::io::Cursor::new(&elf), other).is_ok(), cpu == other);
+            }
+            assert_eq!(files_for("xray", "v1", cpu), [format!("Xray-linux-{xray}.zip")]);
+            assert!(files_for("sing-box", "v1.2.3", cpu)[0].contains(cpu));
+            assert!(files_for("mihomo", "v1.2.3", cpu)[0].contains(cpu));
+        }
+    }
+
+    #[test]
     fn official_arm64_archives_when_available() {
+        if PC || ARMV7 { return; }
         let Some(dir) = std::env::var_os("UVPNC_TEST_RELEASES") else {
             return;
         };

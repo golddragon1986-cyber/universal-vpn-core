@@ -20,7 +20,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 type Checked<T> = Result<T, &'static str>;
 const LOG: &str = "/etc/mihomo/native/events.json";
 const KEY: &str = "/etc/mihomo/native/.backup-key";
-const CACHE: &str = if crate::components::ARMV7 {
+const CACHE: &str = if crate::components::AMD64 {
+    "/etc/mihomo/native/versions-amd64.json"
+} else if crate::components::I386 {
+    "/etc/mihomo/native/versions-386.json"
+} else if crate::components::ARMV7 {
     "/etc/mihomo/native/versions-armv7.json"
 } else {
     "/etc/mihomo/native/versions.json"

@@ -44,13 +44,20 @@ def swap(script, token, value):
     return script.replace(token, value)
 
 
-def validate_images(info, release=VERSION):
+PC_IMAGES = {
+    f"universal-vpn-core-{cpu}{suffix}.tar": (f"linux/{cpu}", VERSION + suffix)
+    for cpu in ("amd64", "386") for suffix in ("", "-upx")
+}
+
+
+def validate_images(info, release=VERSION, pc=False):
     if info.get("version") != release:
         raise ValueError("Mismatched version")
     images = info.get("images")
-    if not isinstance(images, dict) or images.keys() != IMAGES.keys():
+    expected_images = PC_IMAGES if pc else IMAGES
+    if not isinstance(images, dict) or images.keys() != expected_images.keys():
         raise ValueError("Incomplete image set")
-    for name, (platform, version) in IMAGES.items():
+    for name, (platform, version) in expected_images.items():
         item = images[name]
         expected = release + version[len(VERSION):]
         if item.get("version", expected) != expected or item.get("platform", platform) != platform:
@@ -62,7 +69,7 @@ def validate_images(info, release=VERSION):
         size = item.get("bytes")
         if type(size) is not int or size < 1:
             raise ValueError("Invalid TAR size: " + name)
-        if size > 32 * 1024 * 1024:
+        if size > (64 if pc else 32) * 1024 * 1024:
             raise ValueError("RAM staging budget exceeded: " + name)
     return images
 
@@ -80,10 +87,12 @@ def encode(name, script, release=VERSION):
     return payload
 
 
-def render(info, release=VERSION):
+def render(info, release=VERSION, pc=False):
     if release not in (VERSION, "0.9b"):
         raise ValueError("Unknown template version")
-    images = validate_images(info, release)
+    if pc and release != "0.9b":
+        raise ValueError("Unexpected PC release")
+    images = validate_images(info, release, pc)
     def template(name):
         body = read(name)
         if release == "0.9b":
@@ -94,8 +103,9 @@ def render(info, release=VERSION):
                             ":do { /disk remove $owned } on-error={ :delay 1s }\n"
                             "    :delay 1s\n    :return ([:len [/disk find where slot=$slotName]] = 0)")
         return body
-    ram = mapping({name: ram_bytes(PEAK_KIB[name]) for name in images})
-    peaks = mapping({name: f"{PEAK_KIB[name] / 1024:.1f}" for name in images})
+    # PC staging reserves are provisional, independent of the ARM measurements.
+    ram = mapping({name: ((256 if "-upx" in name else 192) * 1024**2
+                          if pc else ram_bytes(PEAK_KIB[name])) for name in images})
     image_ids = {name: item["image_id"] for name, item in images.items()}
     sizes = {name: item["bytes"] for name, item in images.items()}
     hashes = {name: "sha256:" + item["sha256"] for name, item in images.items()}
@@ -110,6 +120,19 @@ def render(info, release=VERSION):
     removal = swap(template("04-uninstall.rsc.in"), "#@VETH_CHECK@", check)
     remove_bytes = encode("04-uninstall.rsc", removal, release)
     setup = swap(template("01-install.rsc.in"), "#@VETH_PROMPT@", prompt)
+    if pc:
+        start = setup.index(':local model "armv7"')
+        end = setup.index(':if ([/system device-mode', start)
+        setup = setup[:start] + """:local model "386"
+:local minimum 134217728
+:if (($arch="x86_64") || ($arch="amd64") || ($arch="x86-64")) do={
+    :set model "amd64"
+} else={
+    :if (($arch!="x86") && ($arch!="i386") && ($arch!="i686")) do={ :error "RouterOS x86 or x86_64 required" }
+}
+""" + setup[end:]
+        setup = swap(setup, ":set minimum 51380224", ":set minimum 67108864")
+        setup = swap(setup, "ARMv7 or ARM64 TAR", "386 or amd64 TAR")
     setup = swap(setup, "#@REST_CHECK@", rest)
     setup = swap(setup, "#@REMOVE_HASH@", hashlib.sha512(remove_bytes).hexdigest())
     setup = swap(setup, "#@VETH_WORKER@", worker)
@@ -121,6 +144,9 @@ def render(info, release=VERSION):
     for name in ("02-enable-routing.rsc", "03-disable-routing.rsc"):
         result[name] = encode(name, swap(template(name + ".in"), "#@VETH_CHECK@", check), release)
     result["04-uninstall.rsc"] = remove_bytes
+    if pc:
+        return result  # Offline kit. The published v0.9b loader only has ARM assets.
+    peaks = mapping({name: f"{PEAK_KIB[name] / 1024:.1f}" for name in images})
     # Keep the fixed 0.83b pair pinned. Later tags ship the exact steps in version/.
     pair = ("289823970507646efc2f4381f0cff321fd561779/scripts/" if release == VERSION
             else f"v{release}/version/{release}/universal-vpn/")

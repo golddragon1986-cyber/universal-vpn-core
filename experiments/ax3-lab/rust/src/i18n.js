@@ -1919,7 +1919,7 @@ window.panelI18n.add({
   "из проверенного архива? Если клиент работает, он будет перезапущен.": "from the verified archive? A running client will be restarted.",
   "? Для этого может потребоваться загрузка с GitHub.": "? This may require a download from GitHub.",
   "Linux ARM64 · Установщик проверяет SHA-256, архитектуру и версию. При ошибке запуска он возвращает прежний файл.": "Linux ARM64 · The installer checks SHA-256, architecture and version. If startup fails, it restores the previous file.",
-  "Установка доступна в образах Linux ARMv7 и ARM64.": "Installation is available in Linux ARMv7 and ARM64 images.",
+  "Установка доступна в образах Linux ARMv7, ARM64, x86 и x86-64.": "Installation is available in Linux ARMv7, ARM64, x86 and x86-64 images.",
   "Входные параметры": "Input parameters",
   "Выходные переменные": "Output variables",
   "Контрольный адрес": "Control URL",

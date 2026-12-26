@@ -2,7 +2,7 @@
 //! No shell, no global flush, no changes to the host firewall or UDP.
 use super::{valid_interface, veth, Checked, Command, ERROR, PORT};
 
-const DIR: &str = "/usr/local/lib/uvpnc-iptables";
+const DIR: &str = if crate::components::PC { "/usr/sbin" } else { "/usr/local/lib/uvpnc-iptables" };
 const PROTECT: &str = "UVPNC_TCP_IN";
 const PREROUTE: &str = "UVPNC_TCP_NAT";
 
@@ -12,7 +12,7 @@ pub(super) fn selected() -> bool {
 
 fn ipt(table: &str, op: &str, rule: &str) -> Checked<String> {
     let out = Command::new(format!("{DIR}/xtables-legacy-multi"))
-        .env("LD_LIBRARY_PATH", DIR)
+        .env("LD_LIBRARY_PATH", if crate::components::PC { "/usr/lib:/lib" } else { DIR })
         .args(["iptables", "-w", "2", "-t", table, op])
         .args(rule.split_ascii_whitespace())
         .output()

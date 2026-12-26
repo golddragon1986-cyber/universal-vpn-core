@@ -271,7 +271,7 @@
       if(when&&(key!=='uvpnc'||cache.uvpnc))warning.append(note(tr('Сохранённые данные')+' · '+new Date(when*1000).toLocaleString('ru-RU')));
       wrapper.append(warning)
     }
-    if(!github.supported)wrapper.append(note('Установка доступна в образах Linux ARMv7 и ARM64.'));
+    if(!github.supported)wrapper.append(note('Установка доступна в образах Linux ARMv7, ARM64, x86 и x86-64.'));
     wrapper.append(status,transfer);
     host.replaceChildren(wrapper,grid);
     table(grid.id,['Компонент','Текущая версия','Доступные версии','Управление'],rows.map(r=>r.row));
