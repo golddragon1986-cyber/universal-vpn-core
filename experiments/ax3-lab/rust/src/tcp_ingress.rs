@@ -14,6 +14,23 @@ const CONFLICT: &str = "Порт или имя TCP REDIRECT заняты";
 const NFT: &str = "/usr/sbin/nft";
 mod legacy;
 
+fn supported(value: &str, armv7: bool) -> bool {
+    match value {
+        "tun" => true,
+        "redirect" => !armv7,
+        "redirect-legacy" => armv7,
+        _ => false,
+    }
+}
+
+pub fn validate_mode() -> Checked<()> {
+    match std::env::var("UVPNC_TCP_INGRESS") {
+        Err(std::env::VarError::NotPresent) => Ok(()), // stock pre-0.9 image
+        Ok(v) if supported(&v, crate::components::ARMV7) => Ok(()),
+        _ => Err("Неверный режим TCP для архитектуры образа"),
+    }
+}
+
 pub fn enabled() -> bool {
     matches!(
         std::env::var("UVPNC_TCP_INGRESS").as_deref(),
@@ -24,6 +41,7 @@ pub fn enabled() -> bool {
 // Called for every build, including preview, hot apply, rollback and restart.
 // The user's saved profile is never used as storage for the generated listener.
 pub fn configure(config: &mut Value) -> Checked<()> {
+    validate_mode()?;
     if enabled() {
         inject(config, veth::current())?;
     }
@@ -171,6 +189,7 @@ fn verify_table(table: &str, iface: &str, net: &veth::Network) -> Checked<()> {
 // Install before the first core process binds the socket. Never flush
 // third-party chains or touch the router's own netfilter namespace.
 pub fn install() -> Checked<()> {
+    validate_mode()?;
     if !enabled() {
         return Ok(());
     }
@@ -241,6 +260,17 @@ pub fn verify(iface: &str) -> Checked<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_selects_backend_and_rejects_mismatches() {
+        for armv7 in [false, true] {
+            assert!(supported("tun", armv7));
+            assert_eq!(supported("redirect", armv7), !armv7);
+            assert_eq!(supported("redirect-legacy", armv7), armv7);
+            assert!(!supported("", armv7));
+            assert!(!supported("auto", armv7));
+        }
+    }
     #[test]
     fn generated_rules_do_not_change_panel_or_udp() {
         let net = veth::default_network();

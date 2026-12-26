@@ -49,7 +49,9 @@ fn terminate(child: &mut Child) {
 fn preflight(job: &Job) -> Checked<()> {
     let path = job.input();
     let option = if job.component == Kind::Panel {
-        "native-abi"
+        // A pre-REDIRECT panel can report ready while silently omitting the
+        // redir listener on the next apply. Check before creating the journal.
+        if crate::tcp_ingress::enabled() { "native-redirect-abi" } else { "native-abi" }
     } else {
         "-v"
     };

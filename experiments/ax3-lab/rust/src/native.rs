@@ -23,7 +23,7 @@ mod draft;
 mod immediate;
 pub(crate) use immediate::immediate_request;
 
-pub(crate) const PANEL_VERSION: &str = "0.83b";
+pub(crate) const PANEL_VERSION: &str = "0.9b";
 const ROOT: &str = "/etc/mihomo/native";
 const API: &str = "http://127.0.0.1:9090";
 pub(crate) const ACTIVE: &str = "/etc/mihomo/native/active.json";
@@ -688,6 +688,9 @@ pub fn prepare() -> Checked<()> {
     // Rebuilding a view on boot cannot change which routes RouterOS owns.
     candidate.state["published_scenario_routes"] = old["published_scenario_routes"].clone();
     candidate.state["published_scenario_capture"] = old["published_scenario_capture"].clone();
+    if crate::migrate083::pending() {
+        crate::migrate083::check_state(&old, &candidate.state)?;
+    }
     crate::vpn::channels::seed(&candidate.state)?;
     crate::tcp_ingress::install()?;
     save(RUN, &candidate.config)?;
@@ -1870,14 +1873,25 @@ pub fn serve() -> Checked<()> {
         &state["view"]["settings"],
     )?;
     *VIEW.write().map_err(|_| "Ошибка панели")? = published_view(&state);
-    reconcile_ingress(&state);
-    drop(state);
-    crate::meter::start();
-    dashboard::start();
-    pool::start();
-    crate::automation::start();
-    crate::system::start();
-    crate::corelog::start();
+    let start_workers = move || {
+        reconcile_ingress(&state);
+        drop(state);
+        crate::meter::start();
+        dashboard::start();
+        pool::start();
+        crate::automation::start();
+        crate::system::start();
+        crate::corelog::start();
+    };
+    if crate::migrate083::pending() {
+        // A trial can serve health checks, never mutate RouterOS or run scheduled jobs.
+        std::thread::spawn(move || {
+            while crate::migrate083::pending() { std::thread::sleep(Duration::from_millis(250)); }
+            start_workers();
+        });
+    } else {
+        start_workers();
+    }
     panel::serve().map_err(|_| "Ошибка запуска панели")
 }
 

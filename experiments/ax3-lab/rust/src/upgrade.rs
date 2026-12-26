@@ -19,6 +19,7 @@ const IO: &str = "Ошибка файлов обновления";
 const BAD: &str = "Сборка отсутствует или не прошла проверку SHA-256";
 const BUSY: &str = "Дождитесь завершения текущей операции";
 const ABI: &str = "UVPNC-AX3-SUPERVISOR-1";
+pub(crate) const REDIRECT_ABI: &str = "UVPNC-AX3-SUPERVISOR-1+REDIRECT-1";
 pub(crate) mod github;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug)]
@@ -321,7 +322,7 @@ pub(crate) use watch::supervise;
 #[cfg(any(target_os = "linux", test))]
 fn compatible(k: Kind, s: &str) -> bool {
     match k {
-        Kind::Panel => s == ABI,
+        Kind::Panel => s == if crate::tcp_ingress::enabled() { REDIRECT_ABI } else { ABI },
         Kind::Mihomo => {
             s.starts_with("Mihomo Meta ")
                 && s.split_ascii_whitespace().skip_while(|v| *v != "linux").nth(1)

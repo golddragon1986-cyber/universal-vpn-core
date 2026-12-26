@@ -813,6 +813,13 @@ fn handle(client: TcpStream) -> io::Result<()> {
     if crate::native::enabled() {
         NATIVE.fetch_add(1, Ordering::Relaxed);
         let path = request.target.split('?').next().unwrap_or("");
+        if !request.post && path == "/api/native/upgrade-check" {
+            return send_json(&mut w, "200 OK", crate::migrate083::health());
+        }
+        if request.post && crate::migrate083::pending() {
+            return send_json(&mut w, "503 Service Unavailable",
+                serde_json::json!({"ok":false,"message":"Проверяется перенос настроек. Повторите после завершения обновления."}));
+        }
         if !request.post {
             match path {
                 _ if path.starts_with("/assets/vpn-flags/") => {

@@ -642,8 +642,8 @@ fn root_medium(rows: &Value) -> Option<&'static str> {
     }
     let dir = row["root-dir"].as_str()?.trim_matches('/');
     match dir.split('/').collect::<Vec<_>>().as_slice() {
-        ["universal-vpn", "rootfs"] | ["flash", "universal-vpn", "rootfs"] => Some("internal"),
-        [disk, "universal-vpn", "rootfs" | "rootfs-redir83"] if !matches!(*disk, "" | "." | ".." | "flash") => Some("external"),
+        ["universal-vpn", "rootfs" | "rootfs-09"] | ["flash", "universal-vpn", "rootfs" | "rootfs-09"] => Some("internal"),
+        [disk, "universal-vpn", "rootfs" | "rootfs-redir83" | "rootfs-09"] if !matches!(*disk, "" | "." | ".." | "flash") => Some("external"),
         _ => None,
     }
 }

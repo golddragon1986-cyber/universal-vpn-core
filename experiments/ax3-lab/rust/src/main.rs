@@ -8,6 +8,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 mod apply;
+mod migrate083;
 mod automation;
 mod bootstrap;
 mod components;
@@ -242,7 +243,14 @@ fn main() -> io::Result<()> {
             #[cfg(target_os = "linux")]
             "native-supervise" => return upgrade::supervise().map_err(io::Error::other),
             "native-abi" => {println!("{}",upgrade::abi());return Ok(())},
+            "native-redirect-abi" => {
+                tcp_ingress::validate_mode().map_err(io::Error::other)?;
+                println!("{}",upgrade::REDIRECT_ABI);
+                return Ok(());
+            }
             "native-prepare" => return native::prepare().map_err(io::Error::other),
+            "native-copy-083" => return migrate083::copy_volume().map_err(io::Error::other),
+            "native-accept-083" => return migrate083::accept().map_err(io::Error::other),
             "native" => return native::serve().map_err(io::Error::other),
             "merge" => return merge::run().map_err(io::Error::other),
             "rank" => return rank::run().map_err(io::Error::other),
