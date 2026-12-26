@@ -1,0 +1,80 @@
+{
+# Recover an interrupted handoff using only this pair's IDs, paths and journal.
+:local svc "@SERVICE@"
+:local primary "@VETH@"
+:local grp "@GROUP@"
+:local rel "@ROOT@"
+:local tempName "@TEMP@"
+:local oldName "@OLD@"
+:local hold "@HOLD@"
+:local backupMount "@BM@"
+:local trialMount "@TM@"
+:local tag "@TAG@"
+:local rows @ROWS@
+:local prior
+:local fresh
+:foreach c in=[/container find] do={
+ :local n [/container get $c name]
+ :if (($n=$svc) || ($n=$tempName) || ($n=$oldName)) do={
+  :if ([:typeof ($rows->([/container get $c image-id]))]="array") do={
+   :if ([:typeof $prior]="id") do={:error "ambiguous source"}
+   :set prior $c
+  } else={
+   :if ([:typeof $fresh]="id") do={:error "ambiguous candidate"}
+   :set fresh $c
+  }
+ }
+}
+:if (([:typeof $prior]!="id") || ([:typeof $fresh]!="id")) do={:error "Missing source or candidate - check containers"}
+:local prev [/container get $prior image-id]
+:local wanted (($rows->$prev)->"target")
+:local oldRoot [:tostr [/container get $prior root-dir]]
+:if ([:pick $oldRoot 0 1]="/") do={:set oldRoot [:pick $oldRoot 1 [:len $oldRoot]]}
+:local home [:pick $oldRoot 0 ([:len $oldRoot]-7)]
+:if (($oldRoot!=($home."/rootfs")) || ([:pick $home ([:len $home]-[:len $rel]) [:len $home]]!=$rel)) do={:error "Unexpected original folder"}
+:local newRoot [:tostr [/container get $fresh root-dir]]
+:if (([/container get $fresh image-id]!=$wanted) || (($newRoot!=("/".$home."/rootfs-09")) && ($newRoot!=($home."/rootfs-09")))) do={:error "Unexpected target image"}
+:local marker ($home."/upgrade-09.state")
+:local text [/file get [find where name=$marker] contents]
+:local fields [:toarray $text]
+:if (([:len $fields]!=4) || (($fields->0)!=$prev) || (($fields->1)!=$wanted)) do={:error "Invalid journal"}
+:if (!(($fields->3)~"^(copy|trial|commit)\$")) do={:error "No interrupted switch to recover"}
+:local boot (($fields->2)="yes")
+:local bind [/container mounts find where list=$grp and dst="/etc/mihomo"]
+:local srcPath ("/".$home."/data")
+:local dstPath ("/".$home."/data-09")
+:if (([:len $bind]!=1) || ([:len [/container mounts find where list=$backupMount and src=$srcPath and dst="/etc/mihomo"]]!=1) || ([:len [/interface veth find where name=$hold and comment=$tag]]!=1)) do={:error "Missing rollback bindings"}
+:if (([/container mounts get $bind src]!=$srcPath) && ([/container mounts get $bind src]!=$dstPath)) do={:error "Mount changed"}
+:if ([/container get $fresh running]=true) do={/container stop $fresh}
+:local untilTime ([/system resource get uptime]+60s)
+:while ([/container get $fresh stopped]!=true) do={
+ :if ([/system resource get uptime]>$untilTime) do={:error "Candidate still running"}
+ :delay 1s
+}
+ /container set $fresh name=$tempName start-on-boot=no
+:if ([/container get $prior running]=true) do={/container stop $prior}
+:set untilTime ([/system resource get uptime]+60s)
+:while ([/container get $prior stopped]!=true) do={
+ :if ([/system resource get uptime]>$untilTime) do={:error "Source still running"}
+ :delay 1s
+}
+ /container mounts set $bind src=$srcPath
+ /container set $prior name=$svc mountlists=$grp interface=$primary start-on-boot=$boot
+ /container set $fresh interface=$hold mountlists=$trialMount envlists=$trialMount
+ /container start $prior
+:local cidr [:tostr [/interface veth get [find where name=$primary] address]]
+:local endpoint ("http://".[:pick $cidr 0 [:find $cidr "/"]].":9091/api/lab/status")
+:set untilTime ([/system resource get uptime]+2m)
+:local ok false
+:while ((!$ok) && ([/system resource get uptime]<$untilTime)) do={
+ :delay 2s
+ :do {
+  :local result [/tool fetch url=$endpoint output=user as-value idle-timeout=5s]
+  :local health [:deserialize ($result->"data") from=json]
+  :set ok ((($health->"status")="ready") && (($health->"mihomo_count")=1))
+ } on-error={}
+}
+:if (!$ok) do={:error "Source started, check readiness"}
+/file set [find where name=$marker] contents=($prev.",".$wanted.",".($fields->2).",restored")
+:put "RECOVERED 0.83b, original volume retained"
+}

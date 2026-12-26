@@ -6,6 +6,7 @@ import json
 import re
 import tarfile
 from pathlib import Path
+import sys
 from build_ac3_redirect import extra, DIRECTORY, FILES, CORE
 from build_ax3_redirect import METER2
 from build_release_076 import ENTRY, FLAGS, CREATED
@@ -13,10 +14,24 @@ from build_release_077 import NOTICES
 from build_release_08 import compressed, sums
 from build_veth_preview import ASSETS, IMAGES, PANEL, STAMP, check, layer, package, sha, unpack, verified
 from stage_update import check_binary
+from veth import render as installer
 
 HERE = Path(__file__).resolve().parent
 VERSION = "0.9b"
 BASE_SUMS = "86895c7f7478c6b13e54ecf451b3909b77f72d438bad4f457540f6b3755a2cfb"
+sys.path.insert(0,str(HERE.parents[1]/"scripts"))
+from upgrade09 import render as upgrade
+
+
+def finish(output):
+    info = json.loads((output/"BUILD-INFO.json").read_text())
+    for name,payload in installer.render(info,VERSION).items():
+        (output/name).write_bytes(payload)
+    upgrade.emit(output,output)
+    for name in ("README.md", "VALIDATION.md"):
+        (output/name).write_bytes((upgrade.HERE/name).read_bytes().replace(b"\r\n",b"\n"))
+    (output/"SHA256SUMS").write_bytes("".join(
+        f"{sha(p.read_bytes())}  {p.name}\n" for p in sorted(output.iterdir()) if p.is_file() and p.name!="SHA256SUMS").encode())
 
 
 def build(base, panels, legacy, upx, revision, output):
@@ -37,7 +52,8 @@ def build(base, panels, legacy, upx, revision, output):
     packed = compressed(programs, upx)
     output.mkdir(parents=True)
     info.update(version=VERSION, created=CREATED, source_commit=revision, base_version="0.83b",
-                component_updates=False, upgrade_from="0.83b", clean_install_required=False,
+                component_updates=False, component_abi="UVPNC-AX3-SUPERVISOR-1+REDIRECT-1",
+                upgrade_from="0.83b", clean_install_required=False,
                 arm64_extra_patch="mihomo-meter-groups.patch")
     info.pop("panel_upgrade_from", None)
     for name in ASSETS:
@@ -105,8 +121,7 @@ def build(base, panels, legacy, upx, revision, output):
         info["images"][name] = row
         print(name, ident, len(data), flush=True)
     (output/"BUILD-INFO.json").write_text(json.dumps(info,indent=2)+"\n",encoding="utf-8")
-    (output/"SHA256SUMS").write_bytes("".join(
-        f"{sha(p.read_bytes())}  {p.name}\n" for p in sorted(output.iterdir())).encode())
+    finish(output)
 
 
 if __name__=="__main__":

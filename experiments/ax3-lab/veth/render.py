@@ -44,15 +44,16 @@ def swap(script, token, value):
     return script.replace(token, value)
 
 
-def validate_images(info):
-    if info.get("version") != VERSION:
+def validate_images(info, release=VERSION):
+    if info.get("version") != release:
         raise ValueError("Mismatched version")
     images = info.get("images")
     if not isinstance(images, dict) or images.keys() != IMAGES.keys():
         raise ValueError("Incomplete image set")
     for name, (platform, version) in IMAGES.items():
         item = images[name]
-        if item.get("version", version) != version or item.get("platform", platform) != platform:
+        expected = release + version[len(VERSION):]
+        if item.get("version", expected) != expected or item.get("platform", platform) != platform:
             raise ValueError("Mismatched image metadata: " + name)
         for key in ("image_id", "sha256"):
             value = item.get(key)
@@ -72,15 +73,27 @@ def mapping(values):
     return "{" + ";".join(pairs) + "}"
 
 
-def encode(name, script):
+def encode(name, script, release=VERSION):
     payload = (script + "\n").encode("ascii")
-    if "#@" in script or len(payload) >= 65535 or VERSION not in script:
+    if "#@" in script or len(payload) >= 65535 or release not in script:
         raise ValueError("Invalid generated script: " + name)
     return payload
 
 
-def render(info):
-    images = validate_images(info)
+def render(info, release=VERSION):
+    if release not in (VERSION, "0.9b"):
+        raise ValueError("Unknown template version")
+    images = validate_images(info, release)
+    def template(name):
+        body = read(name)
+        if release == "0.9b":
+            body = body.replace("0.83b",release).replace("uvpn083ram","uvpn09ram").replace("uvpnRemove083","uvpnRemove09")
+            if name == "release-ram.rsc":
+                # RouterOS can report an error after removing tmpfs. Keep the pinned 0.83b pair intact.
+                body = swap(body, "/disk remove $owned\n    :return true",
+                            ":do { /disk remove $owned } on-error={ :delay 1s }\n"
+                            "    :delay 1s\n    :return ([:len [/disk find where slot=$slotName]] = 0)")
+        return body
     ram = mapping({name: ram_bytes(PEAK_KIB[name]) for name in images})
     peaks = mapping({name: f"{PEAK_KIB[name] / 1024:.1f}" for name in images})
     image_ids = {name: item["image_id"] for name, item in images.items()}
@@ -94,20 +107,23 @@ def render(info):
     worker = swap(read("worker.rsc.in"), "#@VALIDATOR@", validate)
     check = read("check-owned.rsc")
     rest = read("check-rest.rsc")
-    removal = swap(read("04-uninstall.rsc.in"), "#@VETH_CHECK@", check)
-    remove_bytes = encode("04-uninstall.rsc", removal)
-    setup = swap(read("01-install.rsc.in"), "#@VETH_PROMPT@", prompt)
+    removal = swap(template("04-uninstall.rsc.in"), "#@VETH_CHECK@", check)
+    remove_bytes = encode("04-uninstall.rsc", removal, release)
+    setup = swap(template("01-install.rsc.in"), "#@VETH_PROMPT@", prompt)
     setup = swap(setup, "#@REST_CHECK@", rest)
     setup = swap(setup, "#@REMOVE_HASH@", hashlib.sha512(remove_bytes).hexdigest())
     setup = swap(setup, "#@VETH_WORKER@", worker)
     setup = swap(setup, "#@IMAGE_IDS@", mapping(image_ids))
     setup = swap(setup, "#@TAR_BYTES@", mapping(sizes))
     setup = swap(setup, "#@RAM_BYTES@", ram)
-    setup = swap(setup, "#@RELEASE_RAM@", read("release-ram.rsc"))
-    result = {"01-install.rsc": encode("01-install.rsc", setup)}
+    setup = swap(setup, "#@RELEASE_RAM@", template("release-ram.rsc"))
+    result = {"01-install.rsc": encode("01-install.rsc", setup, release)}
     for name in ("02-enable-routing.rsc", "03-disable-routing.rsc"):
-        result[name] = encode(name, swap(read(name + ".in"), "#@VETH_CHECK@", check))
+        result[name] = encode(name, swap(template(name + ".in"), "#@VETH_CHECK@", check), release)
     result["04-uninstall.rsc"] = remove_bytes
+    if release != VERSION:
+        # A local build has no published GitHub assets or pinned loader URL.
+        return result
 
     # Pin the pair independently of the unmodified 0.83b release.
     step_root = ("https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/"
