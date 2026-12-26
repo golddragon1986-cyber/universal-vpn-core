@@ -28,8 +28,9 @@ def build(base, panels, legacy, upx, revision, output):
     for arch, core_hash in (("armv7", CORE), ("arm64", METER2)):
         panel = (panels / ("uvpnc-lab-" + arch)).read_bytes()
         check_binary("panel", panel, arch)
-        check(all(s in panel for s in (VERSION.encode(), b"native-redirect-abi",
-            b"native-copy-083", b"native-accept-083", b"UVPNC_TCP_INGRESS")), "Incompatible panel")
+        # LLVM can inline short command names as immediate comparison operands.
+        check(all(s in panel for s in (VERSION.encode(), b"UVPNC-AX3-SUPERVISOR-1+REDIRECT-1",
+            b"uvpnc-09-pending", b"UVPNC_COPY_083", b"UVPNC_TCP_INGRESS")), "Incompatible panel")
         programs[arch, "panel"] = panel
         programs[arch, "core"] = verified(panels / ("mihomo-" + arch), core_hash)
     check(not output.exists(), "Use a new output directory")
