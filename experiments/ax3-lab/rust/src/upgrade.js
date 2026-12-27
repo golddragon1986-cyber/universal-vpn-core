@@ -20,6 +20,10 @@
       const same=row?.current===release[key];
       const localPanel=key==='panel'&&data.installed?.panel===release.version&&!same;
       const tag=key==='panel'?release.version:release.core+' · UvpnC '+release.version;
+      if(release.component_updates===false){
+        entries.push({tag,source:tr('Только образ'),id:'uvpnc:'+release.tag,release:release.tag});
+        return entries
+      }
       if(row?.next===release[key]){
         return [{...staged(row.next,tag),release:release.tag}];
       }
@@ -114,6 +118,7 @@
     'Версия компонента изменилась. Проверьте её ещё раз.':'The installed component has changed. Check its version again.',
     'Панель и Mihomo обновляются из выпусков Universal VPN Core. Версии Mihomo из MetaCubeX доступны только для просмотра.':'The panel and Mihomo use Universal VPN Core releases. MetaCubeX versions are listed for reference only.',
     'Проверка выпуска GitHub':'Checking GitHub release','Загрузка выпуска с GitHub':'Downloading GitHub release',
+    'Только образ':'Image only','Для этого выпуска требуется обновление образа контейнера':'This release requires updating the container image',
     'Установить обновление из GitHub?':'Install the update from GitHub?',
     'Ждём подтверждения запуска…':'Waiting for startup confirmation…',
     'Перезапустить установленную версию Mihomo':'Restart the installed version of Mihomo',

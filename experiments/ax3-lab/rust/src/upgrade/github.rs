@@ -14,6 +14,7 @@ const ACCESS: &str = "У панели нет доступа к каталогу 
 const PHASE: &str = "Загрузка выпуска с GitHub";
 const MIB: u64 = 1024 * 1024;
 const MAX_TAR: u64 = 96 * MIB;
+const IMAGE_ONLY: &str = "Для этого выпуска требуется обновление образа контейнера";
 
 #[derive(Clone, Debug)]
 struct Asset {
@@ -28,6 +29,8 @@ struct Release {
     core: String,
     version: String,
     upx: bool,
+    component_updates: bool,
+    min_image: Option<(u32, u32)>,
     panel: Asset,
     mihomo: Asset,
 }
@@ -101,6 +104,35 @@ fn release_tag(meta: &Value) -> Checked<&str> {
 fn parse(meta: &Value, manifest: &[u8], armv7: bool, upx: bool) -> Checked<Release> {
     parse_target(meta, manifest, if armv7 { "arm" } else { "arm64" }, upx)
 }
+// A verified full-image release may be listed without authorizing an install.
+// 0.9b checks the base ABI in the catalog but probes native-redirect-abi at
+// startup. A dual-mode panel advertises both contracts separately.
+fn update_policy(doc: &Value, rev: &str) -> Checked<(bool, Option<(u32, u32)>)> {
+    let release = version(rev).ok_or(INVALID)?;
+    let legacy = release < (0, 900000);
+    let abi = match doc.get("component_abi") {
+        None if rev == "0.8b" => ABI,
+        Some(Value::String(s)) if s == ABI || s == REDIRECT_ABI => s,
+        _ => return Err(INVALID),
+    };
+    let enabled = match doc.get("component_updates") {
+        None if rev == "0.8b" => true,
+        Some(Value::Bool(b)) => *b,
+        _ => return Err(INVALID),
+    };
+    let minimum = doc.get("min_image_version")
+        .map(|s| s.as_str().and_then(version).filter(|v| *v <= release).ok_or(INVALID))
+        .transpose()?;
+    let redirect = doc.get("redirect_abi");
+    if redirect.is_some_and(|s| s != REDIRECT_ABI)
+        || (enabled && !legacy && (minimum < Some((0, 900000))
+            || (abi != REDIRECT_ABI && redirect.is_none())))
+    {
+        return Err(INVALID);
+    }
+    Ok((enabled, minimum))
+}
+
 fn parse_target(meta: &Value, manifest: &[u8], cpu: &str, upx: bool) -> Checked<Release> {
     let tag = release_tag(meta)?;
     let info = asset(meta, tag, "BUILD-INFO.json", 128 * 1024)?;
@@ -131,8 +163,6 @@ fn parse_target(meta: &Value, manifest: &[u8], cpu: &str, upx: bool) -> Checked<
         || row["sha256"] != tar.hash
         || row["bytes"] != tar.size
         || (cpu == "arm64" && doc["arm64_page_kib"] != 4)
-        || doc.get("component_abi").is_some_and(|abi| abi != ABI)
-        || doc["component_updates"] == false
     {
         return Err(INVALID);
     }
@@ -152,12 +182,15 @@ fn parse_target(meta: &Value, manifest: &[u8], cpu: &str, upx: bool) -> Checked<
             hash: hash.into(),
         })
     };
+    let (component_updates, min_image) = update_policy(&doc, rev)?;
     Ok(Release {
         tag: tag.into(),
         tar,
         core: core.into(),
         version: rev.into(),
         upx,
+        component_updates,
+        min_image,
         panel: file("panel", "usr/local/bin/uvpnc-lab")?,
         mihomo: file("core", "mihomo")?,
     })
@@ -171,6 +204,7 @@ impl Release {
     }
     fn public(&self) -> Value {
         json!({"tag":self.tag,"version":self.version,"core":self.core,"upx":self.upx,
+          "component_updates":self.component_updates,
           "size":self.tar.size,"panel":self.panel.hash,"mihomo":self.mihomo.hash})
     }
 }
@@ -206,7 +240,10 @@ fn resolve(base: &str, cpu: &str, upx: bool) -> Checked<Release> {
         .take(build.size + 1)
         .read_to_end(&mut manifest)
         .map_err(|_| INVALID)?;
-    let release = parse_target(&meta, &manifest, cpu, upx)?;
+    let mut release = parse_target(&meta, &manifest, cpu, upx)?;
+    if version(base) < release.min_image {
+        release.component_updates = false;
+    }
     if version(&release.version) < version(base)
         || version(&release.version) < version(native::PANEL_VERSION)
     {
@@ -374,6 +411,9 @@ impl Drop for Temp {
 }
 fn download(sel: &Selection, ticket: &mut Option<system::Ticket>) -> Checked<()> {
     let release = latest()?;
+    if !release.component_updates {
+        return Err(IMAGE_ONLY);
+    }
     let kind = sel.component;
     let file = release.file(kind);
     if sel.tag != release.tag || sel.digest != file.hash {
@@ -488,16 +528,72 @@ mod tests {
     const DOC: &[u8] = include_bytes!("../../../../../version/0.8b/universal-vpn/BUILD-INFO.json");
 
     fn meta() -> Value {
-        let d: Value = serde_json::from_slice(DOC).unwrap();
+        release_meta("v0.8b", DOC)
+    }
+    fn release_meta(tag: &str, body: &[u8]) -> Value {
+        let d: Value = serde_json::from_slice(body).unwrap();
         let mut assets = vec![json!({"state":"uploaded","name":"BUILD-INFO.json",
-            "size":DOC.len(),"digest":format!("sha256:{:x}",Sha256::digest(DOC)),
-            "browser_download_url":asset_url("v0.8b","BUILD-INFO.json")})];
+            "size":body.len(),"digest":format!("sha256:{:x}",Sha256::digest(body)),
+            "browser_download_url":asset_url(tag,"BUILD-INFO.json")})];
         for (name, row) in d["images"].as_object().unwrap() {
             assets.push(json!({"state":"uploaded","name":name,"size":row["bytes"],
               "digest":format!("sha256:{}",row["sha256"].as_str().unwrap()),
-              "browser_download_url":asset_url("v0.8b",name)}))
+              "browser_download_url":asset_url(tag,name)}))
         }
-        json!({"tag_name":"v0.8b","draft":false,"prerelease":false,"assets":assets})
+        json!({"tag_name":tag,"draft":false,"prerelease":false,"assets":assets})
+    }
+
+    #[test]
+    fn stock_redirect_is_verified_but_image_only() {
+        let body = include_bytes!("../../../../../version/0.9b/universal-vpn/BUILD-INFO.json");
+        let meta = release_meta("v0.9b", body);
+        for arm in [true,false] {
+            for upx in [true,false] {
+                let r = parse(&meta, body, arm, upx).unwrap();
+                assert_eq!(r.public()["component_updates"],false);
+            }
+        }
+        let mut bad = meta;
+        bad["assets"][1]["size"] = 1.into();
+        let armv7 = bad["assets"][1]["name"].as_str().unwrap().contains("armv7");
+        let upx = bad["assets"][1]["name"].as_str().unwrap().ends_with("-upx.tar");
+        assert!(parse(&bad, body, armv7, upx).is_err());
+    }
+
+    #[test]
+    fn dual_abi_is_explicit_and_requires_a_compatible_image() {
+        let v = json!({"component_abi":ABI,"component_updates":true,
+            "redirect_abi":REDIRECT_ABI,"min_image_version":"0.9b"});
+        assert!(version("0.91b") > version("0.9b"));
+        assert_eq!(update_policy(&v,"0.91b"), Ok((true, version("0.9b"))));
+        for field in ["component_abi","component_updates","redirect_abi","min_image_version"] {
+            let mut bad = v.clone();
+            bad.as_object_mut().unwrap().remove(field);
+            assert!(update_policy(&bad,"0.91b").is_err());
+            for value in [Value::Null,json!("bad")] {
+                bad[field] = value;
+                assert!(update_policy(&bad,"0.91b").is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn actual_candidate_for_each_platform_and_both_components() {
+        let Some(folder) = std::env::var_os("UVPNC_TEST_091") else { return };
+        let root = Path::new(&folder);
+        let body = fs::read(root.join("BUILD-INFO.json")).unwrap();
+        let meta = release_meta("v0.91b", &body);
+        for cpu in ["arm","arm64","386","amd64"] {
+            for upx in [true,false] {
+                let r = parse_target(&meta,&body,cpu,upx).unwrap();
+                assert_eq!(r.core,"v1.19.36");
+                assert_eq!(r.min_image,version("0.9b"));
+                assert!(r.component_updates);
+                for kind in [Kind::Panel,Kind::Mihomo] {
+                    check_binary(File::open(root.join(&r.tar.name)).unwrap(), &r, kind);
+                }
+            }
+        }
     }
 
     #[test]

@@ -87,6 +87,13 @@ async function main(){
   assert.match(await p.locator('#components .warn').first().innerText(),/Universal VPN Core.*DNS/);
   assert(await op('panel','github').isEnabled());
   catalog.cache.errors={};
+  catalog.cache.uvpnc={...release,component_updates:false};
+  await p.reload();
+  await panel.waitFor();
+  assert.match(await panel.locator('select option:checked').innerText(),/Только образ/);
+  assert.equal(await op('panel','github').count(),0);
+  assert.equal(await op('mihomo','github').count(),0);
+  catalog.cache.uvpnc=release;
   await p.reload();
   await op('panel','github').waitFor();
   assert.doesNotMatch(await panel.locator('select option:checked').innerText(),/Сохранённые данные/);
