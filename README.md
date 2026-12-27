@@ -30,8 +30,10 @@
 **For a new container only.** Check that `uvpn-menu.rsc` is unused in **Files**. Paste this line into **WinBox → New Terminal**.
 
 ```routeros
-{ /tool fetch url="https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/install-latest.rsc" dst-path="uvpn-menu.rsc" check-certificate=yes http-max-redirect-count=5; /import file-name="uvpn-menu.rsc" }
+{ /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/main/scripts/install-latest.rsc" dst-path="uvpn-menu.rsc" check-certificate=yes; /import file-name="uvpn-menu.rsc" }
 ```
+
+If an older command failed with `too big field size` at 0 KiB, use the line above. It downloads the menu directly and keeps certificate verification enabled.
 
 In **Image** and **Disk number**, check the highlighted defaults. Press `Enter` for the first eligible option, enter a different number or press `0` to cancel. Only the selected archive is staged in RAM and removed after verification.
 
@@ -121,8 +123,10 @@ Use **EN** or **RU** in the top right to [change the panel language](https://git
 **Только для нового контейнера.** Убедитесь, что имя `uvpn-menu.rsc` свободно в **Files**. Вставьте строку в **WinBox → New Terminal**.
 
 ```routeros
-{ /tool fetch url="https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/install-latest.rsc" dst-path="uvpn-menu.rsc" check-certificate=yes http-max-redirect-count=5; /import file-name="uvpn-menu.rsc" }
+{ /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/main/scripts/install-latest.rsc" dst-path="uvpn-menu.rsc" check-certificate=yes; /import file-name="uvpn-menu.rsc" }
 ```
+
+Если старая команда выдала `too big field size` при 0 КиБ, используйте строку выше. Она скачивает меню напрямую с проверкой сертификата.
 
 В меню **Image** и **Disk number** сверьте предложенные образ и диск. Клавиша `Enter` выбирает первый подходящий вариант. Для другого варианта введите его номер, для отмены — `0`. Установщик загрузит один архив в ОЗУ и удалит его после проверки.
 
