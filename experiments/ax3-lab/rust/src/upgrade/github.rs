@@ -641,7 +641,8 @@ mod tests {
     }
     fn check_binary(data: impl Read, r: &Release, k: Kind) {
         let dir = std::env::temp_dir().join(format!(
-            "uv08-{}-{}-{}",
+            "uv-{}-{}-{}-{}",
+            r.version,
             std::process::id(),
             r.tar.name,
             k.name()

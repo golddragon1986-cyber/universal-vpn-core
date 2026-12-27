@@ -9,6 +9,7 @@ import re
 
 HERE = Path(__file__).resolve().parent
 VERSION = "0.83b"
+UNIFIED = "0.91b"
 PLATFORMS = {"armv7": "linux/arm/v7", "arm64": "linux/arm64"}
 IMAGES = {
     f"universal-vpn-core-{arch}{suffix}.tar": (platform, VERSION + suffix)
@@ -55,12 +56,16 @@ def validate_images(info, release=VERSION, pc=False):
         raise ValueError("Mismatched version")
     images = info.get("images")
     expected_images = PC_IMAGES if pc else IMAGES
+    if release == UNIFIED:
+        expected_images = IMAGES | PC_IMAGES
     if not isinstance(images, dict) or images.keys() != expected_images.keys():
         raise ValueError("Incomplete image set")
     for name, (platform, version) in expected_images.items():
         item = images[name]
         expected = release + version[len(VERSION):]
-        if item.get("version", expected) != expected or item.get("platform", platform) != platform:
+        if (not isinstance(item, dict)
+            or item.get("version", None if release == UNIFIED else expected) != expected
+            or item.get("platform", None if release == UNIFIED else platform) != platform):
             raise ValueError("Mismatched image metadata: " + name)
         for key in ("image_id", "sha256"):
             value = item.get(key)
@@ -69,7 +74,7 @@ def validate_images(info, release=VERSION, pc=False):
         size = item.get("bytes")
         if type(size) is not int or size < 1:
             raise ValueError("Invalid TAR size: " + name)
-        if size > (64 if pc else 32) * 1024 * 1024:
+        if size > (64 if name in PC_IMAGES else 32) * 1024 * 1024:
             raise ValueError("RAM staging budget exceeded: " + name)
     return images
 
@@ -87,16 +92,51 @@ def encode(name, script, release=VERSION):
     return payload
 
 
+def unified_target(script):
+    start = script.index(':local model "armv7"')
+    end = script.index(':if ([/system device-mode', start)
+    return script[:start] + read("targets.rsc") + "\n" + script[end:]
+
+
+def loader_downloads(loader, unified):
+    # Older pinned bootstraps fetched two routing scripts via the asset API.
+    # Preserve their exact bytes. In 0.91b all four steps come from raw URLs
+    # with a pinned SHA-512 to avoid long HTTP redirect headers in RouterOS.
+    routing = '"02-enable-routing.rsc";"03-disable-routing.rsc";'
+    assets = "" if unified else routing
+    steps = routing if unified else ""
+    loader = swap(loader, "#@GITHUB_ASSETS@", "{" + assets + "$image}")
+    loader = swap(loader, "#@RAW_STEPS@", "{" + steps + '"04-uninstall.rsc";"01-install.rsc"}')
+    add = "/disk add type=tmpfs slot=$ramSlot tmpfs-max-size=48M smb-sharing=no media-sharing=no"
+    if unified:
+        add = (":local tarLimit 33554432\n"
+               "    :if ($pcModel) do={\n"
+               "        :set tarLimit 67108864\n"
+               "        " + add.replace("48M", "64M") + "\n"
+               "    } else={\n"
+               "        " + add + "\n"
+               "    }")
+        loader = swap(loader, "#@LEGACY_ROUTING_STEPS@\n", "")
+    else:
+        check = "    $checkTarget $diskChoice ($diskIds->$diskChoice) $required $target\n    /file add"
+        loader = swap(loader, check, '    :set files {' + routing[:-1] + '}\n' + check)
+        loader = swap(loader, "#@LEGACY_ROUTING_STEPS@", "    " + read("legacy-routing-steps.rsc"))
+    loader = swap(loader, "#@ADD_RAM@", "    " + add)
+    return swap(loader, "#@MAX_TAR@", "$tarLimit" if unified else "33554432")
+
+
 def render(info, release=VERSION, pc=False):
-    if release not in (VERSION, "0.9b"):
+    if release not in (VERSION, "0.9b", UNIFIED):
         raise ValueError("Unknown template version")
     if pc and release != "0.9b":
         raise ValueError("Unexpected PC release")
     images = validate_images(info, release, pc)
+    unified = release == UNIFIED
     def template(name):
         body = read(name)
-        if release == "0.9b":
-            body = body.replace("0.83b",release).replace("uvpn083","uvpn09").replace("uvpnRemove083","uvpnRemove09")
+        if release != VERSION:
+            short = "091" if unified else "09"
+            body = body.replace("0.83b", release).replace("uvpn083", "uvpn" + short).replace("uvpnRemove083", "uvpnRemove" + short)
             if name == "release-ram.rsc":
                 # RouterOS can report an error after removing tmpfs. Keep the pinned 0.83b pair intact.
                 body = swap(body, "/disk remove $owned\n    :return true",
@@ -105,7 +145,7 @@ def render(info, release=VERSION, pc=False):
         return body
     # PC staging reserves are provisional, independent of the ARM measurements.
     ram = mapping({name: ((256 if "-upx" in name else 192) * 1024**2
-                          if pc else ram_bytes(PEAK_KIB[name])) for name in images})
+                          if name in PC_IMAGES else ram_bytes(PEAK_KIB[name])) for name in images})
     image_ids = {name: item["image_id"] for name, item in images.items()}
     sizes = {name: item["bytes"] for name, item in images.items()}
     hashes = {name: "sha256:" + item["sha256"] for name, item in images.items()}
@@ -120,6 +160,12 @@ def render(info, release=VERSION, pc=False):
     removal = swap(template("04-uninstall.rsc.in"), "#@VETH_CHECK@", check)
     remove_bytes = encode("04-uninstall.rsc", removal, release)
     setup = swap(template("01-install.rsc.in"), "#@VETH_PROMPT@", prompt)
+    if unified:
+        setup = unified_target(setup)
+        setup = swap(setup, ":if ($upx) do={ :set minimum 51380224 }",
+                     ":local minimum ($fullBytes - 1048576)\n"
+                     ":if ($upx) do={ :set minimum ($upxBytes - 1048576) }")
+        setup = swap(setup, "ARMv7 or ARM64 TAR", "TAR for this architecture")
     if pc:
         start = setup.index(':local model "armv7"')
         end = setup.index(':if ([/system device-mode', start)
@@ -146,12 +192,12 @@ def render(info, release=VERSION, pc=False):
     result["04-uninstall.rsc"] = remove_bytes
     if pc:
         return result  # Offline kit. The published v0.9b loader only has ARM assets.
-    peaks = mapping({name: f"{PEAK_KIB[name] / 1024:.1f}" for name in images})
+    peaks = mapping({name: f"{PEAK_KIB[name] / 1024:.1f}" for name in images if name in PEAK_KIB})
     # Keep the fixed 0.83b pair pinned. Later tags ship the exact steps in version/.
     pair = ("289823970507646efc2f4381f0cff321fd561779/scripts/" if release == VERSION
             else f"v{release}/version/{release}/universal-vpn/")
     step_root = "https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/" + pair
-    steps = {name: result[name] for name in ("01-install.rsc", "04-uninstall.rsc")}
+    steps = result.copy() if unified else {name: result[name] for name in ("01-install.rsc", "04-uninstall.rsc")}
     if any(len(step) >= 60 * 1024 for step in steps.values()):
         raise ValueError("Paired script exceeds RouterOS file contents limit")
     # Hash the exact LF-terminated asset bytes. The bootstrap does not fetch itself.
@@ -160,7 +206,23 @@ def render(info, release=VERSION, pc=False):
             continue
         sizes[name] = len(payload)
         hashes[name] = "sha256:" + hashlib.sha256(payload).hexdigest()
-    loader = swap(template("install-latest.rsc.in"), "#@INSTALL_MENU@", template("install-menu.rsc"))
+    loader = template("install-latest.rsc.in")
+    menu = template("install-menu.rsc")
+    if unified:
+        loader = unified_target(loader)
+        menu = swap(menu, '        :put "Free RAM = 0.81b peak + 20%, rounded up to 4 MiB steps."\n'
+                          '        :put "In those tests Full staged the TAR on disk, UPX in RAM."',
+                          '        :if ($pcModel) do={\n'
+                          '            :put "Provisional x86 thresholds. The TAR is staged in RAM."\n'
+                          '        } else={\n'
+                          '            :put "Free RAM = 0.81b peak + 20%, rounded up to 4 MiB steps."\n'
+                          '            :put "In those tests Full staged the TAR on disk, UPX in RAM."\n'
+                          '        }')
+        for field in ("fullPeak", "upxPeak"):
+            message = ':put ("   Previous RAM peak: " . $' + field + ' . " MiB")'
+            menu = swap(menu, message, ":if (!$pcModel) do={ " + message + " }")
+    loader = loader_downloads(loader, unified)
+    loader = swap(loader, "#@INSTALL_MENU@", menu)
     loader = swap(loader, "#@RAM_BYTES@", ram)
     loader = swap(loader, "#@RAM_PEAKS@", peaks)
     loader = swap(loader, "#@VETH_PROMPT@", prompt)
@@ -184,7 +246,8 @@ def file_hash(path):
 
 def main(folder, github=False):
     info = json.loads((folder / "BUILD-INFO.json").read_text(encoding="utf-8"))
-    scripts = render(info)
+    release = info.get("version")
+    scripts = render(info, release)
     for name, item in info["images"].items():
         archive = folder / name
         if archive.stat().st_size != item["bytes"] or file_hash(archive) != item["sha256"]:
@@ -194,7 +257,8 @@ def main(folder, github=False):
             continue  # Requires published release assets for this exact tag.
         print(name, len(payload))
         (folder / name).write_bytes(payload)
-    (folder / "README.md").write_bytes((read("README.md") + "\n").encode("utf-8"))
+    if release == VERSION:
+        (folder / "README.md").write_bytes((read("README.md") + "\n").encode("utf-8"))
     checksums = "".join(
         f"{file_hash(path)}  {path.name}\n" for path in sorted(folder.iterdir(), key=lambda p: p.name)
         if path.is_file() and path.name != "SHA256SUMS"

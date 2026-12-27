@@ -75,7 +75,7 @@
     :set metadata [:deserialize ($response->"data") from=json options=json.no-string-conversion]
 } on-error={ :error "Could not read the v0.83b release from GitHub" }
 :if (($metadata->"tag_name") != $tag || ($metadata->"draft") = true) do={ :error "Unexpected release" }
-:local files {"02-enable-routing.rsc";"03-disable-routing.rsc";$image}
+:local files #@GITHUB_ASSETS@
 # Pin the GitHub asset digests to this build. Check sizes on disk separately.
 :local expectedHashes #@ASSET_HASHES@
 :local sizes #@ASSET_BYTES@
@@ -103,31 +103,22 @@
     $checkTarget $diskChoice ($diskIds->$diskChoice) $required $target
     :if ([/system resource get free-memory] < $downloadRam) do={ :error "Free RAM changed. Run setup again." }
     :if ([:len [/disk find where slot=$ramSlot or mount-point=$ramSlot]] > 0 || [:len [/file find where name=$ramSlot]] > 0) do={ :error "RAM disk name already in use" }
-    /disk add type=tmpfs slot=$ramSlot tmpfs-max-size=48M smb-sharing=no media-sharing=no
+#@ADD_RAM@
     :set ramId [:pick [/disk find where slot=$ramSlot and type="tmpfs"] 0]
     :if ([:typeof $ramId] != "id") do={ :error "Cannot identify RAM disk" }
     :local deadline ([/system resource get uptime] + 10s)
     :while ([:len [/file find where name=$ramSlot and type="disk"]] = 0 && [/system resource get uptime] < $deadline) do={ :delay 250ms }
     :if ([/disk get $ramId mount-point] != $ramSlot || [:len [/file find where name=$ramSlot and type="disk"]] != 1) do={ :error "RAM disk not mounted" }
     :local archive ($ramSlot . "/" . $image)
-    :if (($sizes->$image) > 33554432) do={ :error "Unexpected TAR size" }
+    :if (($sizes->$image) > #@MAX_TAR@) do={ :error "Unexpected TAR size" }
     :put ("Downloading " . $image . " to RAM")
     /tool fetch url=($api . "/assets/" . ($ids->$image)) http-header-field="Accept: application/octet-stream" dst-path=$archive check-certificate=yes
     :if ([/file get [find where name=$archive] size] != ($sizes->$image)) do={ :error "Incomplete TAR" }
-    :set files {"02-enable-routing.rsc";"03-disable-routing.rsc"}
     $checkTarget $diskChoice ($diskIds->$diskChoice) $required $target
     /file add name=$target type=directory
-    :foreach key in=$files do={
-        :local destination ($target . "/" . $key)
-        :local fileBytes ($sizes->$key)
-        :do {
-            /tool fetch url=($api . "/assets/" . ($ids->$key)) http-header-field="Accept: application/octet-stream" dst-path=$destination check-certificate=yes
-        } on-error={ :error ("Download failed: " . $key . ". Inspect the incomplete folder " . $target) }
-        :local fileId [/file find where name=$destination]
-        :if ([:len $fileId] != 1 || [/file get $fileId size] != $fileBytes) do={ :error ("Invalid download: " . $key) }
-    }
+#@LEGACY_ROUTING_STEPS@
     :local setupFile ($target . "/01-install.rsc")
-    :foreach key in={"04-uninstall.rsc";"01-install.rsc"} do={
+    :foreach key in=#@RAW_STEPS@ do={
         :local destination ($target . "/" . $key)
         /tool fetch url=($stepRoot . $key) dst-path=$destination check-certificate=yes
         :local stepId [/file find where name=$destination]

@@ -20,6 +20,114 @@ def data():
             }
     return {'version':VERSION,'images':entries}
 
+class UnifiedInstaller(unittest.TestCase):
+    def setUp(self):
+        images = {}
+        self.info = {"version": "0.91b", "images": images}
+        for arch, platform in (("armv7", "linux/arm/v7"), ("arm64", "linux/arm64"),
+                               ("386", "linux/386"), ("amd64", "linux/amd64")):
+            for suffix in ("", "-upx"):
+                name = f"universal-vpn-core-{arch}{suffix}.tar"
+                images[name] = {
+                    "version": "0.91b" + suffix, "platform": platform,
+                    "image_id": hashlib.sha256(("id:" + name).encode()).hexdigest(),
+                    "sha256": hashlib.sha256(name.encode()).hexdigest(), "bytes": len(name),
+                }
+        self.scripts = render(self.info, "0.91b")
+        self.loader = self.scripts["install-latest.rsc"].decode()
+        self.setup = self.scripts["01-install.rsc"].decode()
+
+    def test_select_and_recheck_same_disk_and_ram_budgets(self):
+        targets = (HERE / "targets.rsc").read_text().strip()
+        for script in (self.loader, self.setup):
+            self.assertIn(targets, script)
+            self.assertIn("uvpn091ram", script)
+            for cpu in ("arm", "arm64", "x86", "i386", "i686", "x86_64", "amd64", "x86-64"):
+                self.assertIn(f'($arch="{cpu}")', script)
+            for value in ("100", "50", "129", "65"):
+                self.assertIn(str(int(value)*1024**2), script)
+            for arch, full, upx in (("armv7", 48, 100), ("arm64", 60, 120),
+                                    ("386", 192, 256), ("amd64", 192, 256)):
+                for suffix, need in (("", full), ("-upx", upx)):
+                    key = f'universal-vpn-core-{arch}{suffix}.tar'
+                    row = self.info["images"][key]
+                    self.assertIn(f'"{key}"={need*1024**2}', script)
+                    self.assertIn(f'"{key}"={row["bytes"]}', script)
+                    self.assertIn(f'"{key}"="sha256:{row["sha256"]}"', self.loader)
+                    self.assertIn(f'"{key}"="{row["image_id"]}"', self.setup)
+        self.assertIn('($fullBytes - 1048576)', self.setup)
+        self.assertIn('($upxBytes - 1048576)', self.setup)
+        self.assertIn('($ramBytes->$tarName) - ($tarBytes->$tarName)', self.setup)
+        self.assertIn('Provisional x86 thresholds', self.loader)
+        self.assertEqual(self.loader.count(':if (!$pcModel) do={ :put ("   Previous RAM peak:'), 2)
+        self.assertIn("tmpfs-max-size=48M", self.loader)
+        self.assertIn("tmpfs-max-size=64M", self.loader)
+        self.assertIn("uvpn091Package", self.loader)
+        self.assertIn("uvpn091Disk", self.loader)
+        self.assertIn("uvpnRemove091", self.scripts["04-uninstall.rsc"].decode())
+        self.assertIn('2 $firstImage]', self.loader)
+        self.assertIn('0 cancels]: " $index 1]', self.loader)
+
+    def test_direct_fetch_for_all_four_steps_and_asset_api_only_for_tar(self):
+        self.assertIn(':local tag "v0.91b"', self.loader)
+        self.assertIn('https://raw.githubusercontent.com/golddragon1986-cyber/'
+                      'universal-vpn-core/v0.91b/version/0.91b/universal-vpn/', self.loader)
+        self.assertNotIn("releases/download/", self.loader)
+        self.assertNotIn("releases/latest/download/", self.loader)
+        self.assertIn(':local files {$image}', self.loader)
+        self.assertEqual(self.loader.count('"/assets/"'), 1)
+        self.assertIn('($ids->$image)', self.loader)
+        self.assertIn('dst-path=$archive check-certificate=yes', self.loader)
+        self.assertIn('url=($stepRoot . $key) dst-path=$destination check-certificate=yes', self.loader)
+        self.assertLess(self.loader.index("transform=sha512"), self.loader.index("/import file-name=$setupFile"))
+        for name, payload in self.scripts.items():
+            if name == "install-latest.rsc":
+                continue
+            self.assertLess(len(payload), 60 * 1024)
+            self.assertIn(f'"{name}"={len(payload)}', self.loader)
+            self.assertIn(f'"{name}"="{hashlib.sha512(payload).hexdigest()}"', self.loader)
+        self.assertIn(hashlib.sha512(self.scripts["04-uninstall.rsc"]).hexdigest(), self.setup)
+
+    def test_reject_incomplete_manifest_and_wrong_or_oversized_tar(self):
+        for name, entry in self.info["images"].items():
+            limit = (32 if "arm" in name else 64)*1024**2
+            original = entry["bytes"]
+            entry["bytes"] = limit
+            render(self.info, "0.91b")
+            entry["bytes"] += 1
+            with self.assertRaises(ValueError):
+                render(self.info, "0.91b")
+            entry["bytes"] = original
+            for field in ("version", "platform"):
+                old = entry.pop(field)
+                with self.assertRaises(ValueError):
+                    render(self.info, "0.91b")
+                entry[field] = old
+        self.info["images"].pop(name)
+        with self.assertRaises(ValueError):
+            render(self.info, "0.91b")
+
+    def test_cli_uses_release_version_and_preserves_its_instructions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder/"BUILD-INFO.json").write_text(json.dumps(self.info))
+            (folder/"README.md").write_bytes(b"0.91b")
+            for name in self.info["images"]:
+                (folder/name).write_bytes(name.encode())
+            main(folder, github=True)
+            for name, payload in self.scripts.items():
+                self.assertEqual((folder/name).read_bytes(), payload)
+            self.assertEqual((folder/"README.md").read_bytes(), b"0.91b")
+            self.assertIn(hashlib.sha256(self.scripts["install-latest.rsc"]).hexdigest(),
+                          (folder/"SHA256SUMS").read_text())
+
+    def test_09_installer_still_reproduces_published_scripts(self):
+        folder = HERE.parents[2] / "version/0.9b/universal-vpn"
+        info = json.loads((folder/"BUILD-INFO.json").read_bytes())
+        for name, payload in render(info, "0.9b").items():
+            self.assertEqual(payload, (folder/name).read_bytes(), name)
+
+
 class Installer(unittest.TestCase):
     def test_pc_is_distinct_from_arm_bootstrap(self):
         images = {}

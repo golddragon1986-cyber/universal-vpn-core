@@ -1,0 +1,280 @@
+{
+  "version": "v1.19.36",
+  "project": "UvpnC",
+  "source": "https://github.com/MetaCubeX/mihomo",
+  "commit": "d3dadabf36a8bc9b957f3b023e2b41d47cc17cd0",
+  "archive": {
+    "name": "v1.19.36.tar.gz",
+    "sha256": "b7a7576aae4317ede2e4fb1f211fe785aa79295a3fc4ea81f764a48b62201889",
+    "bytes": 1369977
+  },
+  "go": "go1.27.5",
+  "tags": "with_gvisor,no_naive",
+  "ldflags": "-X github.com/metacubex/mihomo/constant.Version=v1.19.36 -X github.com/metacubex/mihomo/constant.BuildTime=uvpnc-reality-version+uvpnc-bittorrent+uvpnc-half-close-idle+uvpnc-accounting-dns-v1+uvpnc-client-dns-v1+protocol-totals-v1+uvpnc-diagnostics-v1+uvpnc-redir-halfclose30-v1 -w -s",
+  "upx": "5.3.1",
+  "upx_flags": [
+    "--best",
+    "--lzma"
+  ],
+  "common_patches": [
+    {
+      "name": "mihomo-reality-client-version.patch",
+      "sha256": "adb9d43fd2a21e056fbd10fde730cb8d53a21131faad8de3464a4748758cb1ae",
+      "bytes": 3469
+    },
+    {
+      "name": "mihomo-bittorrent.patch",
+      "sha256": "7df3472efb4ed579348a7264f696a421d9918737505e851eb038e05f768edceb",
+      "bytes": 11624
+    },
+    {
+      "name": "mihomo-profile-half-close.patch",
+      "sha256": "6b96c084343f7fe2245ec748c32f1f3e9439dec5e10e3856628068dd4186a8b6",
+      "bytes": 5382
+    },
+    {
+      "name": "mihomo-1.19.34-accounting-dns.patch",
+      "sha256": "e25791e5856929c33205cfcd6c347cede8a355d620536f9b7904c8b4ef5ed552",
+      "bytes": 19431
+    },
+    {
+      "name": "mihomo-client-dns.patch",
+      "sha256": "34613bcc08785761ca182e1f3d800ee8d94dec2d953f04730bc27b84fd12f9e2",
+      "bytes": 35009
+    },
+    {
+      "name": "mihomo-protocol-totals.patch",
+      "sha256": "d736ab0071c50c44bd8aca5b5f85539545a75a93858c726492fe718e1dac8b3e",
+      "bytes": 7271
+    },
+    {
+      "name": "mihomo-diagnostics.patch",
+      "sha256": "c667394cf3ce7d0b797d224da35914bf4f612d1293bef090c93c758edc37ea11",
+      "bytes": 49987
+    },
+    {
+      "name": "mihomo-redirect-halfclose.patch",
+      "sha256": "0febc6d1966ad2e1172482658ffe4f6ed47b520ea9eda41b9461d2aeb883418f",
+      "bytes": 2015
+    }
+  ],
+  "extra_except_armv7": [
+    {
+      "name": "mihomo-meter-groups.patch",
+      "sha256": "ccaa43dc9cf7f4f0c07d4b7bb753cc85401abb9c2e505ffbec190fdc1e63ce68",
+      "bytes": 6772
+    }
+  ],
+  "platforms": {
+    "armv7": {
+      "GOARCH": "arm",
+      "GOARM": "7"
+    },
+    "arm64": {
+      "GOARCH": "arm64",
+      "GOARM64": "v8.0"
+    },
+    "amd64": {
+      "GOARCH": "amd64",
+      "GOAMD64": "v1"
+    },
+    "386": {
+      "GOARCH": "386",
+      "GO386": "sse2"
+    }
+  },
+  "checks": {
+    "test-base": 31,
+    "extra-base": 8,
+    "timed-base": 2,
+    "test-meter2": 33,
+    "extra-meter2": 8,
+    "timed-meter2": 2
+  },
+  "variants": {
+    "armv7": {
+      "bytes": 56688800,
+      "sha256": "8260ef82e7f96169bde999794003de77ac098f4ba5e8a40968d0a2f0cbb12481",
+      "delta_bytes": 786432,
+      "baseline": {
+        "image": "universal-vpn-core-armv7.tar",
+        "image_sha256": "69d054e22f4c41e7006e1ffe3eafab8b9ad59447d0b2eff278e056f6a4a02c0f",
+        "core_sha256": "6a7cc95ec05929fdf48fc3645d70f9b2db6f1a5aac276f9c4d492f78662cbdfa",
+        "panel_sha256": "4496b5a5fe085f00171c7204ff292db66b459580b66d3c1a710645cd116ef3ee"
+      },
+      "qemu": {
+        "install": "ready",
+        "rollback": "ready",
+        "startup_failure": "recovered",
+        "bad_checksum": "rejected",
+        "transfer_bytes": 2097152,
+        "transfer_sha256": "49cae890642a1d99f6848d535978f5f28dd4dafb71d50093e470a5241ce5f726",
+        "node_rx_tx": [
+          2097374,
+          104
+        ]
+      }
+    },
+    "armv7-upx": {
+      "bytes": 12988620,
+      "sha256": "5fd34a12e04833e2c99cee4f1f0bccbc0d191bcd15ea9780448a37fbc6437a2e",
+      "delta_bytes": 226860,
+      "baseline": {
+        "image": "universal-vpn-core-armv7-upx.tar",
+        "image_sha256": "4be044d4981a46dbf656c8ee1788094d379670ed93aa453e5ff475810358e76c",
+        "core_sha256": "99ac2fa37f0413b2214e237899c2ead2f10f15d8fa69e236a07def7abe700eee",
+        "panel_sha256": "3dae1b2ad0a420d5d036b894b6084cec7ea3625936c1b06808fcf867386953c8"
+      },
+      "qemu": {
+        "install": "ready",
+        "rollback": "ready",
+        "startup_failure": "recovered",
+        "bad_checksum": "rejected",
+        "transfer_bytes": 2097152,
+        "transfer_sha256": "5cbbdafa122c26eed470cd534ccf5d613f1d0227e91ab3ddb1e3e492b73478e8",
+        "node_rx_tx": [
+          2097374,
+          104
+        ]
+      }
+    },
+    "arm64": {
+      "bytes": 57213088,
+      "sha256": "0840bba78cd6dfad6de320493338d22bf2fbbeda89648fcc7b93579fa3af92d5",
+      "delta_bytes": 655360,
+      "baseline": {
+        "image": "universal-vpn-core-arm64.tar",
+        "image_sha256": "fa3f4618507d1b7ee2f6901eb971e4cddbcc7e14658bcc816bb0e1bde74d2c98",
+        "core_sha256": "5a566f5299033c25cf3b4d565dd7f080aa38983755fe8be88f909e064f939a24",
+        "panel_sha256": "021534cd6fea7d97e8023a815502bbd23e368ed4fdb43c20371a2fa5dfd283af"
+      },
+      "qemu": {
+        "install": "ready",
+        "rollback": "ready",
+        "startup_failure": "recovered",
+        "bad_checksum": "rejected",
+        "transfer_bytes": 2097152,
+        "transfer_sha256": "97db394d2538324582ca25c810121eeb0305436987a692d705e2f5918bf22685",
+        "node_rx_tx": [
+          2097374,
+          104
+        ]
+      }
+    },
+    "arm64-upx": {
+      "bytes": 13463664,
+      "sha256": "30e0fb8cae59adac89d7ef2f7f356de1459b58c344472f6a9abd9c43049d2c0d",
+      "delta_bytes": 223788,
+      "baseline": {
+        "image": "universal-vpn-core-arm64-upx.tar",
+        "image_sha256": "112b84b587c4587f6c54650bc55571555300111a0d59b33209d61e1fc36238c9",
+        "core_sha256": "cdf77fa8e312336a8e217f2a1168fe38e8054338704428b03ae12bc01ad8a320",
+        "panel_sha256": "d50e54f998e6a5fb8059bc5bce9d2f0b401fca3ab4cf071c803c91d2211df0cc"
+      },
+      "qemu": {
+        "install": "ready",
+        "rollback": "ready",
+        "startup_failure": "recovered",
+        "bad_checksum": "rejected",
+        "transfer_bytes": 2097152,
+        "transfer_sha256": "64c94bb208737642bd92046ff5e610f7b8bb1d50652f3fd0b839043e9130f1e0",
+        "node_rx_tx": [
+          2097374,
+          104
+        ]
+      }
+    },
+    "amd64": {
+      "bytes": 62046368,
+      "sha256": "940ba0e63515ba7ba5823c93a5b44b4f691deee5fc4100343d7006757d535ebd",
+      "delta_bytes": 770048,
+      "baseline": {
+        "image": "universal-vpn-core-amd64.tar",
+        "image_sha256": "e587ca0d073420a24b8e626175c4aebb6a98686340bbca7c03c0dda8259b1ee9",
+        "core_sha256": "f02cf3179234627e2a3a8cfaa0d6a7f158bb9d1f8934bfa2c9dc169ecfd123e5",
+        "panel_sha256": "f0f4a88f95bfb81f23dff6eb06570b59505d3880485a3769d401eb44c62c2732"
+      },
+      "qemu": {
+        "install": "ready",
+        "rollback": "ready",
+        "startup_failure": "recovered",
+        "bad_checksum": "rejected",
+        "transfer_bytes": 2097152,
+        "transfer_sha256": "3901106bac7f08f319187666a2568337345db52af03b98d907ed2c28ee59a907",
+        "node_rx_tx": [
+          2097374,
+          104
+        ]
+      }
+    },
+    "amd64-upx": {
+      "bytes": 16243960,
+      "sha256": "128d393ef4bb39b44d9ac6be7723c868da782fe5d613ae0f9c9a706e5a0c8dc6",
+      "delta_bytes": 285104,
+      "baseline": {
+        "image": "universal-vpn-core-amd64-upx.tar",
+        "image_sha256": "04cf588f0b134435d73af0429b3b8513a5a87568adc89c175293442d943330c5",
+        "core_sha256": "9cc5824503a0c0bed3b54d7b1abed0deca3c7cc7d8f89460cd5087060bd44b34",
+        "panel_sha256": "f65bb83fc60851e4a782eac0993fcffb40a9145d55334e92949d836dbf13335a"
+      },
+      "qemu": {
+        "install": "ready",
+        "rollback": "ready",
+        "startup_failure": "recovered",
+        "bad_checksum": "rejected",
+        "transfer_bytes": 2097152,
+        "transfer_sha256": "e5931e18f2bb4d5daada5515e3a2397ab10238dc89f83e62eda9dffc71e1c601",
+        "node_rx_tx": [
+          2097374,
+          104
+        ]
+      }
+    },
+    "386": {
+      "bytes": 56737952,
+      "sha256": "30139008bf4124d9ea199da9a32057f6f3a5b2f3e6e6bfe2a86742f246581c4c",
+      "delta_bytes": 757760,
+      "baseline": {
+        "image": "universal-vpn-core-386.tar",
+        "image_sha256": "502de8226744954bccc1fa966267dd23fbf4b93ec6d7bf72b9a0adef08913ece",
+        "core_sha256": "5d20bc08f53cbf2bbb5e5314e67191b26905d4a4bcf2c15e17ab322d92cbbeb7",
+        "panel_sha256": "02389de1cf664d627335e68fec70b361a7bc8bf293b9eb4014da599186487080"
+      },
+      "qemu": {
+        "install": "ready",
+        "rollback": "ready",
+        "startup_failure": "recovered",
+        "bad_checksum": "rejected",
+        "transfer_bytes": 2097152,
+        "transfer_sha256": "c929052f00e028f4c8d5c561470b3ea142591c32ebc066193afe835af0ca3fe8",
+        "node_rx_tx": [
+          2097374,
+          104
+        ]
+      }
+    },
+    "386-upx": {
+      "bytes": 14946952,
+      "sha256": "44d58dde47f0a5387b7ae725c4471280c6b2944947f164b6320b4031f5e07fab",
+      "delta_bytes": 257848,
+      "baseline": {
+        "image": "universal-vpn-core-386-upx.tar",
+        "image_sha256": "74f0afaa79554c224b1ddd2b51ad46c8529cc57fdf6cafe9195a133af6736d01",
+        "core_sha256": "ebfb88db41af73fb175cc1bbd1c3591e19e2c765d7010e7303653ea2deca533d",
+        "panel_sha256": "71e171d91afe43d267ed2b23a29718ed5f0cacc555887bee50086894d66935f1"
+      },
+      "qemu": {
+        "install": "ready",
+        "rollback": "ready",
+        "startup_failure": "recovered",
+        "bad_checksum": "rejected",
+        "transfer_bytes": 2097152,
+        "transfer_sha256": "f8f5faa15eb551fa86ac06e3a1c9e2070d7d9a67f4f5f85887e2535e6f03575d",
+        "node_rx_tx": [
+          2097374,
+          104
+        ]
+      }
+    }
+  }
+}

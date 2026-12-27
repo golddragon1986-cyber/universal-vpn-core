@@ -12,6 +12,10 @@
 
 <a name="install"></a>
 
+## Updating from 0.9b
+
+Open **Components**, check versions and update the panel to **0.91b** first, then the UvpnC build of **Mihomo 1.19.36**. Settings and saved traffic totals are retained. The base image stays at 0.9b. [Check available space and rollback steps](version/0.91b/universal-vpn/README.md).
+
 ## Fresh installation on MikroTik
 
 **[Open the illustrated guide](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation)** &nbsp; / &nbsp; [Download files](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest) &nbsp; / &nbsp; [Install manually](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Manual-installation)
@@ -26,6 +30,8 @@
 | ARMv7 (`arm`) · UPX | 50 MiB | 100 MiB |
 | ARM64 (`arm64`) · Full | 100 MiB | 60 MiB |
 | ARM64 (`arm64`) · UPX | 50 MiB | 120 MiB |
+| x86 / x86-64 · Full (experimental) | 129 MiB | 192 MiB |
+| x86 / x86-64 · UPX (experimental) | 65 MiB | 256 MiB |
 
 **For a new container only.** Check that `uvpn-menu.rsc` is unused in **Files**. Paste this line into **WinBox → New Terminal**.
 
@@ -48,8 +54,10 @@ In **Image** and **Disk number**, check the highlighted defaults. Press `Enter` 
 |---|---|---|
 | ARMv7 | [armv7.tar](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7.tar) | [armv7-upx.tar](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7-upx.tar) |
 | ARM64 | [arm64.tar](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64.tar) | [arm64-upx.tar](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64-upx.tar) |
+| x86 (experimental) | [386.tar](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-386.tar) | [386-upx.tar](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-386-upx.tar) |
+| x86-64 (experimental) | [amd64.tar](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-amd64.tar) | [amd64-upx.tar](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-amd64-upx.tar) |
 
-Use one release for the TAR, scripts and checksums. ARM64 images target 4 KiB kernel pages. The ARMv7 tools archive is a build input. Do not upload it as a container.
+Use one release for the TAR, scripts and checksums. ARM64 images target 4 KiB kernel pages.
 
 [SHA-256](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/SHA256SUMS) · [Build info](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/BUILD-INFO.json) · [Mihomo source and patches](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest) · [Validation](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/VALIDATION.md)
 
@@ -105,6 +113,10 @@ Use **EN** or **RU** in the top right to [change the panel language](https://git
 
 <a name="установка"></a>
 
+## Обновление с 0.9b
+
+В разделе **Компоненты** проверьте версии, обновите сначала панель до **0.91b**, затем **Mihomo до 1.19.36**. Настройки и накопленные суммы трафика сохраняются. Версия образа остаётся 0.9b. [Свободное место и порядок отката](version/0.91b/universal-vpn/README.md).
+
 ## Чистая установка на MikroTik
 
 **[Инструкция с иллюстрациями](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Установка)** &nbsp; / &nbsp; [Скачать файлы](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest) &nbsp; / &nbsp; [Установка вручную](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Ручная-установка)
@@ -119,6 +131,8 @@ Use **EN** or **RU** in the top right to [change the panel language](https://git
 | ARMv7 (`arm`) · UPX | 50 МиБ | 100 МиБ |
 | ARM64 (`arm64`) · Full | 100 МиБ | 60 МиБ |
 | ARM64 (`arm64`) · UPX | 50 МиБ | 120 МиБ |
+| x86 / x86-64 · Full (экспериментально) | 129 МиБ | 192 МиБ |
+| x86 / x86-64 · UPX (экспериментально) | 65 МиБ | 256 МиБ |
 
 **Только для нового контейнера.** Убедитесь, что имя `uvpn-menu.rsc` свободно в **Files**. Вставьте строку в **WinBox → New Terminal**.
 
@@ -141,8 +155,10 @@ Use **EN** or **RU** in the top right to [change the panel language](https://git
 |---|---|---|
 | ARMv7 | [armv7.tar](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7.tar) | [armv7-upx.tar](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7-upx.tar) |
 | ARM64 | [arm64.tar](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64.tar) | [arm64-upx.tar](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64-upx.tar) |
+| x86 (экспериментально) | [386.tar](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-386.tar) | [386-upx.tar](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-386-upx.tar) |
+| x86-64 (экспериментально) | [amd64.tar](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-amd64.tar) | [amd64-upx.tar](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-amd64-upx.tar) |
 
-Берите TAR, скрипты и контрольные суммы из одного выпуска. Образы ARM64 рассчитаны на страницы ядра 4 КиБ. Архив утилит ARMv7 нужен для сборки. Не загружайте его вместо контейнера.
+Берите TAR, скрипты и контрольные суммы из одного выпуска. Образы ARM64 рассчитаны на страницы ядра 4 КиБ.
 
 [SHA-256](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/SHA256SUMS) · [Сведения о сборке](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/BUILD-INFO.json) · [Исходники Mihomo и патчи](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest) · [Проверки](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/VALIDATION.md)
 
