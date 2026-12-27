@@ -679,7 +679,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
           metric.min='1';metric.max='254';
           form.append(field('IPv4 или сеть CIDR',network),field('Метрика · от 1 до 254',metric),field('Маршрут',route,true));
           const publish=select([['no','Только внутри Mihomo'],['yes','Mihomo и RouterOS']],data.export?'yes':'no');
-          form.append(field('Применение',publish,true));fields.append(note('Экспорт через шлюз контейнера доступен для публичных IPv4-сетей. Для обратного пути нужна активная таблица uvpn-main-direct.'));
+          form.append(field('Применение',publish,true));fields.append(note('Только трафик клиентов LAN к выбранным публичным IPv4-сетям направляется в контейнер. Выход в интернет выбирает RouterOS.'));
           extra=()=>({network:network.value.trim(),metric:Number(metric.value),target:route.value,export:publish.value==='yes'})
         }else if(kind==='clients'){
           const address=input(data.address,'10.0.0.35 или 10.0.0.10-10.0.0.20'),group=clientContext?listSelector(clientContext,data.list):input(data.list||'');
@@ -1498,7 +1498,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
     }
     for(const row of net.rules)if(row.export&&row.enabled)indexRule(row.condition,row);
     const all=list(routes).map(r=>{
-      const managed=r.comment==='uvpn-main: native route';
+      const managed=r.managed_export||r.comment==='uvpn-main: native route';
       const entry=managed&&manual.get(r.network);
       const item=managed?(entry?.row||lookup.get(r.network)):null;
       const clients=list(r.scope?.clients);
@@ -1583,7 +1583,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
       let dns=false;
       for(const row of choices){
         const separate=!!personalKey(row.route);
-        const destination=row.route==='BYPASS'?'В обход ядра · uvpn-main-direct':
+        const destination=row.route==='BYPASS'?'В обход ядра · маршрутизация RouterOS':
           separate?'Через контейнер':'Через контейнер · '+label(row.route,'clients');
         const choice=checkbox([row.name,row.address,destination].filter(Boolean).join(' · '),
           enabled=>enabled?picked.add(row.id):picked.delete(row.id));
@@ -1606,7 +1606,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
         const file='uvpn-clients-'+output.id;
         const networks=el('details');
         networks.append(el('summary','','Адресов в плане · '+output.addresses+' · подсетей · '+output.networks.length));
-        for(const row of output.networks)networks.append(note(row.source+' · '+(row.bypass?'uvpn-main-direct':ip)));
+        for(const row of output.networks)networks.append(note(row.source+' · '+(row.bypass?'RouterOS':ip)));
         result.replaceChildren(networks,field('Просмотр скрипта',kind),display,
           line(button('Скачать откат',()=>download(file+'-rollback.rsc',output.rollback)),
             button('Скачать подключение',()=>download(file+'.rsc',output.install))),

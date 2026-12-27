@@ -9,7 +9,6 @@ const CHAIN: &str = "uvpn-lab-clients";
 const FORCED: &str = "uvpn-lab-core";
 const SERVERS: &str = "uvpn-lab-servers";
 const BYPASS: &str = "uvpn-lab-wan";
-const WAN: &str = "uvpn-main-direct";
 const SECTIONS: [&str; 5] = [
     "ip firewall address-list",
     "ip firewall nat",
@@ -216,9 +215,6 @@ pub(in crate::network) fn generate_with_servers(net: &Network, args: &Value, vie
             "Container is not responding",
         );
     }
-    if bypass || (core && !servers.is_empty()) {
-        guard(&mut out,&format!("[:len [/ip route find where routing-table=\"{WAN}\" and dst-address=\"0.0.0.0/0\" and active=yes]] = 0"),"Missing active direct WAN default route");
-    }
     if dns {
         reject_existing(
             &mut out,
@@ -272,14 +268,16 @@ pub(in crate::network) fn generate_with_servers(net: &Network, args: &Value, vie
         }
     }
     if bypass {
-        let _=writeln!(out,"{mangle} src-address-list=\"{BYPASS}\" dst-address=198.18.0.0/16 action=return comment=$tag");
+        let _=writeln!(out,"{mangle} src-address-list=\"{BYPASS}\" action=return comment=$tag");
     }
     if core && !servers.is_empty() {
-        let _=writeln!(out,"{mangle} src-address-list=\"{FORCED}\" dst-address-list=\"{SERVERS}\" action=mark-routing new-routing-mark=\"{WAN}\" passthrough=no comment=$tag");
+        let _=writeln!(out,"{mangle} src-address-list=\"{FORCED}\" dst-address-list=\"{SERVERS}\" action=return comment=$tag");
     }
-    for (enabled, name, table) in [(core, FORCED, CHAIN), (bypass, BYPASS, WAN)] {
+    if core {
+        let _=writeln!(out,"{mangle} src-address-list=\"{FORCED}\" action=mark-routing new-routing-mark=\"{CHAIN}\" passthrough=no comment=$tag");
+    }
+    for (enabled, name) in [(core, FORCED), (bypass, BYPASS)] {
         if enabled {
-            let _=writeln!(out,"{mangle} src-address-list=\"{name}\" action=mark-routing new-routing-mark=\"{table}\" passthrough=no comment=$tag");
             let _=writeln!(out,"    /ip firewall mangle add chain=prerouting in-interface-list=LAN src-address-list=\"{name}\" connection-nat-state=\"!dstnat\" action=jump jump-target=\"{CHAIN}\" comment=$tag");
         }
     }
@@ -420,8 +418,9 @@ mod tests {
         let result = export(rows.clone(), json!({"keys":["b"]})).unwrap();
         assert_eq!(result["addresses"], 6);
         let text = result["install"].as_str().unwrap();
-        assert!(text.contains("new-routing-mark=\"uvpn-main-direct\""));
-        assert!(text.contains("dst-address=198.18.0.0/16 action=return"));
+        assert!(!text.contains("new-routing-mark="));
+        assert!(!text.contains("uvpn-main-direct"));
+        assert!(text.contains("src-address-list=\"uvpn-lab-wan\" action=return"));
         assert!(!text.contains("gateway="));
         assert!(export(rows, json!({"keys":["b"],"dns":true})).is_err());
     }

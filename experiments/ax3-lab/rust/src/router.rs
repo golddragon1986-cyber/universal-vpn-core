@@ -683,9 +683,12 @@ pub fn inspect(state: &Value) -> Checked<Value> {
                 if let Some(scope) = capture::route_scope(state, r) {
                     item["scope"] = scope;
                 }
-            } else if r["comment"] == ROUTE_TAG && state["published_scenario_routes"].as_array()
-                .is_some_and(|nets| nets.contains(&r["dst-address"])) {
-                item["scenario_export"] = true.into();
+            } else if r["comment"] == ROUTE_TAG || capture::managed_prefix(r) {
+                item["managed_export"] = true.into();
+                if state["published_scenario_routes"].as_array()
+                    .is_some_and(|nets| nets.contains(&r["dst-address"])) {
+                    item["scenario_export"] = true.into();
+                }
             }
             routes.push(item)
         }
@@ -1061,66 +1064,42 @@ fn verify_owners(data: &Value, leases: &Value, actions: &[Dhcp]) -> Checked<()> 
     }
     Ok(())
 }
+// Exports are part of the LAN generation. An old global route and its
+// per-destination escape rule are removed only as a verified, owned pair,
+// after the replacement is active. The inverse journal restores both.
 fn plan_routes(api: &impl Rest, old: &Value, data: &Value, cfg: &Value) -> Checked<Vec<Change>> {
     let (before, after) = (exports(old)?, exports(data)?);
-    let mut output = vec![];
-    if before != after {
-        let routes = api.get(ROUTE)?;
-        let rules = api.get(RULE)?;
-        let guards = if !after.is_empty() {
-            if !list(&routes)?.iter().any(|r| {
-                r["routing-table"] == BYPASS && r["dst-address"] == "0.0.0.0/0" && yes(&r["active"])
-            }) {
-                return Err("Не найден активный маршрут WAN в таблице uvpn-main-direct");
-            }
-            protected(cfg, &api.get("ip/address")?)?
-        } else {
-            vec![]
-        };
-        for dest in before.keys().chain(after.keys()).collect::<BTreeSet<_>>() {
-            let (from, to) = (before.get(dest).copied(), after.get(dest).copied());
-            if from == to {
-                continue;
-            }
-            if to.is_some() {
-                let prefix = net_parts(dest, true)?;
-                if guards.iter().any(|guard| overlaps(prefix, *guard)) {
-                    return Err("Маршрут затрагивает адрес RouterOS, DNS или VPN-сервера");
-                }
-            }
-            let actual = current_route(&routes, dest)?.map(|(_, m)| m);
-            let returned = current_return(&rules, dest)?.is_some();
-            if actual != from || returned != from.is_some() {
-                return Err("Маршруты RouterOS изменились, проверьте список перед применением");
-            }
-            if from.is_none() {
-                output.push(Change::Return {
-                    network: dest.clone(),
-                    add: true,
-                });
-            }
-            output.push(Change::Route {
-                network: dest.clone(),
-                before: from,
-                after: to,
-            });
-            if to.is_none() {
-                output.push(Change::Return {
-                    network: dest.clone(),
-                    add: false,
-                });
+    let mut retired = Vec::new();
+    if before.is_empty() && after.is_empty() { return Ok(retired); }
+    let routes = api.get(ROUTE)?;
+    let rules = api.get(RULE)?;
+    let guards = if before == after || after.is_empty() { vec![] } else { protected(cfg, &api.get("ip/address")?)? };
+    for dest in before.keys().chain(after.keys()).collect::<BTreeSet<_>>() {
+        let actual = current_route(&routes,dest)?.map(|(_,m)| m);
+        let returned = current_return(&rules,dest)?.is_some();
+        if after.contains_key(dest) {
+            let prefix = net_parts(dest, true)?;
+            if guards.iter().any(|guard| overlaps(prefix,*guard)) {
+                return Err("Маршрут затрагивает адрес RouterOS, DNS или VPN-сервера");
             }
         }
+        if actual.is_none() && !returned { continue; }
+        if actual != before.get(dest).copied() || !returned || actual.is_none() {
+            return Err("Маршруты RouterOS изменились, проверьте список перед применением");
+        }
+        retired.push(Change::Route { network:dest.clone(), before:actual, after:None });
+        retired.push(Change::Return { network:dest.clone(), add:false });
     }
-    Ok(output)
+    Ok(retired)
 }
 
 fn plan(api: &impl Rest, old: &Value, data: &Value, cfg: &Value) -> Checked<Vec<Change>> {
-    let mut output = plan_routes(api, old, data, cfg)?;
-    output.extend(clients::plan(api, data)?.into_iter().map(Change::Captured));
+    let retired = plan_routes(api, old, data, cfg)?;
+    let mut output: Vec<_> = clients::plan(api, data)?.into_iter().map(Change::Captured).collect();
     if let Some(delta) = capture::plan(api, old, data)? {
         output.push(Change::Clients(delta));
     }
+    output.extend(retired);
     let dhcp = requests(data)?;
     if !dhcp.is_empty() || linked(data) {
         let leases = api.get(LEASE)?;
@@ -1245,10 +1224,8 @@ fn check_ingress(api: &impl Rest, before: &Value, data: &mut Value, view: &Value
             conflicts.insert(prefix);
         }
     }
-    // Keep working independent pairs outside our journal. Only create a pair
-    // if both halves are absent, or retain one already owned by this panel.
-    // plan_routes rechecks ownership, disabled rows, local addresses and VPN
-    // endpoints before any write. Never fill just one half of a foreign pair.
+    // Keep independent routes outside the journal. Only create a scoped
+    // prefix when both halves are absent or the panel owns the old pair.
     let mut added = Vec::new();
     if automatic {
         for value in required {
@@ -1265,7 +1242,7 @@ fn check_ingress(api: &impl Rest, before: &Value, data: &mut Value, view: &Value
             next = exports(data)?;
         }
     }
-    let covered = bypass && !required.is_empty() && required.iter().all(|v| {
+    let covered = !required.is_empty() && required.iter().all(|v| {
         let Some(p) = v.as_str() else { return false };
         let Ok((first,last)) = net_parts(p,true) else { return false };
         // A more specific active route wins even when the expected route exists.
@@ -1273,17 +1250,16 @@ fn check_ingress(api: &impl Rest, before: &Value, data: &mut Value, view: &Value
             .any(|(_,key)| net_parts(key,false).is_ok_and(|(_,end)| end<=last)) {
             return false;
         }
-        // A newly exported pair goes through the normal protected route plan
-        // before capture is detached. Conflicting routes abort the transaction.
-        if next.contains_key(p) != previous.contains_key(p) {
-            return next.contains_key(p);
-        }
-        !conflicts.contains(p) && verified.contains(p) && returns.contains(p)
+        // Managed prefixes use the scoped LAN policy. Global paths are
+        // accepted only for pre-existing, independently managed pairs.
+        if next.contains_key(p) { return true; }
+        !previous.contains_key(p) && bypass && !conflicts.contains(p)
+            && verified.contains(p) && returns.contains(p)
     });
     if covered {
         if let Some(fields) = data.as_object_mut() { fields.remove("scenario_capture"); }
     } else if automatic {
-        return Err("Не подтверждены маршруты Telegram и обратный путь. Проверьте конфликты в RouterOS.");
+        return Err("Не подтверждены маршруты Telegram для клиентов LAN. Проверьте конфликты в RouterOS.");
     } else {
         data["scenario_capture"] = true.into();
     }
@@ -1300,14 +1276,17 @@ fn store_scenario_routes(state: &mut Value, mut routes: Value, added: Vec<Value>
     Ok(())
 }
 
-// An intended export is not proof of an active path. Re-read both tables
-// after the final route mutation, before detaching the old LAN policy.
-fn verify_selective_path(api: &impl Rest, view: &Value) -> Checked<()> {
-    let mut proof = json!({});
-    // Verify only live pairs, without assuming that any will be provisioned.
-    check_ingress(api, &Value::Null, &mut proof, view, false)?;
+// Read back the entire policy including ordering, jumps and active routes.
+// On a mixed installation also verify independently managed paths.
+fn verify_selective_path(api: &impl Rest, state: &Value) -> Checked<()> {
+    let data = published(state)?;
+    if !exports(&data)?.is_empty() {
+        capture::verified(api,&data)?;
+    }
+    let mut proof = data.clone();
+    check_ingress(api, &data, &mut proof, &state["view"], false)?;
     if proof["scenario_capture"] == true {
-        return Err("RouterOS не подтвердил маршруты Telegram и обратный путь");
+        return Err("RouterOS не подтвердил маршруты Telegram для клиентов LAN");
     }
     Ok(())
 }
@@ -1638,8 +1617,8 @@ fn ax3_scenario_export_restore() -> Checked<()> {
     let baseline=json!({});
     let export=with_scenario(&baseline,&json!([DEST]))?;
     let changes=plan(&api,&baseline,&export,&cfg)?;
-    // Reject any additional side effect, even if another module requested it.
-    assert!(matches!(changes.as_slice(),[Change::Return{network:a,add:true},Change::Route{network:b,before:None,after:Some(100)}] if a==DEST&&b==DEST));
+    // The test may only publish the LAN generation for this single prefix.
+    assert!(matches!(changes.as_slice(),[Change::Clients(_)]));
     let mut trial=Journal{from:0,to:1,started:0,changes};
     let result=(||->Checked<()>{
         for action in &trial.changes{
@@ -1647,8 +1626,9 @@ fn ax3_scenario_export_restore() -> Checked<()> {
             execute(&api,action,false)?;
         }
         let changes=plan(&api,&export,&baseline,&cfg)?;
-        if changes.len()!=2{return Err("Неверное число записей при снятии маршрута")}
-        println!("RouterOS confirmed route and return rule for lab /32");
+        if !matches!(changes.as_slice(),[Change::Clients(_)]) {return Err("Неверное число записей при снятии маршрута")}
+        capture::verified(&api,&export)?;
+        println!("RouterOS confirmed LAN-only generation for lab /32");
         Ok(())
     })();
     rollback(&api,&trial)?;
@@ -1779,7 +1759,9 @@ where
 }
 
 pub(crate) fn needs_capture_restore(state: &Value) -> bool {
-    ["vpn_endpoints", "published_vpn_endpoints"].into_iter().any(|k|
+    state["published_scenario_routes"].as_array().is_some_and(|r| !r.is_empty())
+        || exports(&state["modules"]["network"]).is_ok_and(|r| !r.is_empty())
+        || ["vpn_endpoints", "published_vpn_endpoints"].into_iter().any(|k|
         state[k].as_array().is_some_and(|servers| !servers.is_empty()))
         || state["view"]["network"]["scenario_capture"] == true
         || state["view"]["network"]["check_ipv4"].is_array()
@@ -1803,15 +1785,11 @@ pub(crate) fn restore_capture(old: &Value, publish: impl FnOnce(&Value) -> Check
     after["vpn_endpoints"] = old["vpn_endpoints"].clone();
     let api = Session::new()?;
     let added = resolve_ingress(&api, &before, &mut after, &old["view"])?;
-    let mut changes = if added.is_empty() {
-        Vec::new()
-    } else {
-        let cfg = crate::native::read("/etc/mihomo/native/run.json")?;
-        plan_routes(&api, &before, &after, &cfg)?
-    };
+    let cfg = crate::native::read("/etc/mihomo/native/run.json")?;
+    let retired = plan_routes(&api, &before, &after, &cfg)?;
     let want = after["scenario_capture"] == true;
     let delta = capture::restore(&api, &before, &after)?;
-    if changes.is_empty() && delta.is_none() && was == want && requested == want {
+    if retired.is_empty() && delta.is_none() && added.is_empty() && was == want && requested == want {
         return Ok(());
     }
     let mut next = old.clone();
@@ -1825,7 +1803,8 @@ pub(crate) fn restore_capture(old: &Value, publish: impl FnOnce(&Value) -> Check
     next["published_vpn_endpoints"] = after["vpn_endpoints"].clone();
     next["view"]["network"]["scenario_capture"] = want.into();
     store_scenario_routes(&mut next, old["published_scenario_routes"].clone(), added)?;
-    changes.extend(delta.map(Change::Clients));
+    let mut changes: Vec<_> = delta.into_iter().map(Change::Clients).collect();
+    changes.extend(retired);
     transact(api, old, &mut next, changes, publish)
 }
 
@@ -1890,7 +1869,7 @@ fn transact(
     let recheck = if next["published_scenario_capture"] != true
         && next["view"]["network"]["check_ipv4"].is_array()
     {
-        journal.changes.iter().rposition(|op| matches!(op, Change::Route {..} | Change::Return {..}))
+        journal.changes.iter().rposition(|op| matches!(op, Change::Clients(_) | Change::Route {..} | Change::Return {..}))
     } else { None };
     let result = (|| -> Checked<()> {
         for i in 0..journal.changes.len() {
@@ -1899,7 +1878,7 @@ fn transact(
                 crate::native::save(JOURNAL, &value)
             })?;
             if recheck == Some(i) {
-                verify_selective_path(&api, &next["view"])?;
+                verify_selective_path(&api, next)?;
             }
         }
         let network = &next["modules"]["network"];
@@ -1930,7 +1909,10 @@ mod tests {
             Self {
                 rows: RefCell::new(
                     json!({(ROUTE):[{"routing-table":BYPASS,"dst-address":"0.0.0.0/0","active":"true"}],
-                (RULE):[], "ip/address":[{"address":"192.168.1.1/24"},{"address":"11.2.3.4/24"}],
+                (RULE):[], "ip/address":[{"address":"192.168.1.1/24"},{"address":"11.2.3.4/24"},
+                    {"address":crate::veth::current().bridge}],
+                "interface/list/member":[{"list":"LAN","interface":"bridge"}], "routing/table":[],
+                (ACL):[], "ip/firewall/filter":[], "ip/firewall/nat":[], "ip/firewall/mangle":[],
                 (LEASE):[{".id":"*CA","status":"bound","dynamic":"true","host-name":"test","address":"10.0.0.35",
                     "active-address":"10.0.0.35","mac-address":"AA:BB:CC:DD:EE:FF","active-server":"server1","server":"server1",
                     "comment":"old","client-id":"lease-secret"}]}),
@@ -1946,8 +1928,13 @@ mod tests {
             }
             if method == "PUT" {
                 let mut row = body.clone();
-                row[".id"] = "*FF".into();
-                rows[path].as_array_mut().unwrap().push(row);
+                let list = rows[path].as_array_mut().unwrap();
+                let next=(0x100..).find(|n| !list.iter().any(|r| r[".id"]==format!("*{n:X}"))).unwrap();
+                row[".id"] = format!("*{next:X}").into();
+                if path == ROUTE { row["active"]=true.into(); }
+                let index=row.as_object_mut().unwrap().remove("place-before").map(|id|
+                    list.iter().position(|v|v[".id"]==id).unwrap()).unwrap_or(list.len());
+                list.insert(index,row);
                 return Ok(Value::Null);
             }
             if method == "POST" {
@@ -2007,8 +1994,7 @@ mod tests {
         let cfg = json!({"proxies":[{"server":"9.9.9.9"}]});
         assert!(plan(&api, &empty, &data, &cfg).is_err());
         let add = plan(&api, &empty, &data, &empty).unwrap();
-        assert_eq!(add.len(), 2);
-        assert!(matches!(add[0], Change::Return { add: true, .. }));
+        assert!(matches!(add.as_slice(),[Change::Clients(_)]));
         for change in &add {
             execute(&api, change, false).unwrap();
         }
@@ -2016,8 +2002,7 @@ mod tests {
         let before = data.clone();
         data["rules"][0]["enabled"] = false.into();
         let cleanup = plan(&api, &before, &data, &empty).unwrap();
-        assert_eq!(cleanup.len(), 2);
-        assert!(matches!(cleanup[1], Change::Return { add: false, .. }));
+        assert!(matches!(cleanup.as_slice(),[Change::Clients(_)]));
         for change in &cleanup {
             execute(&api, change, false).unwrap();
         }
@@ -2048,7 +2033,7 @@ mod tests {
             }));
         }
         assert!(!probe(json!({}),json!({})));
-        assert!(verify_selective_path(&api,&v).is_ok());
+        assert!(verify_selective_path(&api,&json!({"view":v})).is_ok());
         api.rows.borrow_mut()[ROUTE].as_array_mut().unwrap().push(json!({
             "dst-address":"91.108.5.0/24","gateway":"wan","routing-table":"main","active":true
         }));
@@ -2058,7 +2043,7 @@ mod tests {
         assert!(probe(json!({}),json!({})));
         api.rows.borrow_mut()[RULE][0].as_object_mut().unwrap().remove("routing-mark");
         api.rows.borrow_mut()[ROUTE][2]["active"] = false.into();
-        assert!(verify_selective_path(&api,&v).is_err());
+        assert!(verify_selective_path(&api,&json!({"view":v})).is_err());
         assert!(probe(json!({}),json!({})));
         api.rows.borrow_mut()[ROUTE][2]["active"] = true.into();
         api.rows.borrow_mut()[RULE][0]["disabled"] = true.into();
@@ -2090,18 +2075,17 @@ mod tests {
         let added = resolve_ingress(&api, &empty, &mut data, &view).unwrap();
         assert_eq!(json!(added), json!([missing]));
         assert_ne!(data["scenario_capture"], true);
-        let changes = plan_routes(&api, &empty, &data, &empty).unwrap();
-        assert_eq!(changes.len(), 2);
+        let changes = plan(&api, &empty, &data, &empty).unwrap();
+        assert!(matches!(changes.as_slice(),[Change::Clients(_)]));
         assert_eq!(*api.rows.borrow(), original);
-        assert!(matches!(changes[0], Change::Return { add:true, .. }));
-        assert!(verify_selective_path(&api, &view).is_err());
-        for change in &changes { execute(&api, change, false).unwrap(); }
-        assert!(verify_selective_path(&api, &view).is_err());
-        api.rows.borrow_mut()[ROUTE][2]["active"] = true.into();
-        verify_selective_path(&api, &view).unwrap();
-
         let mut state = json!({"modules":{"network":{}},"view":view});
         store_scenario_routes(&mut state, Value::Null, added).unwrap();
+        assert!(verify_selective_path(&api, &state).is_err());
+        for change in &changes { execute(&api, change, false).unwrap(); }
+        api.rows.borrow_mut()[ROUTE][2]["active"] = false.into();
+        assert!(verify_selective_path(&api, &state).is_err());
+        api.rows.borrow_mut()[ROUTE][2]["active"] = true.into();
+        verify_selective_path(&api, &state).unwrap();
         let installed = published(&state).unwrap();
         assert_eq!(installed, data);
         // Fresh compilation retains ownership. Restart must not create duplicates.
@@ -2110,10 +2094,41 @@ mod tests {
         assert_eq!(json!(retained), json!([missing]));
         assert!(plan_routes(&api, &installed, &fresh, &empty).unwrap().is_empty());
         assert!(resolve_ingress(&api, &installed, &mut fresh, &view).unwrap().is_empty());
-        for change in plan_routes(&api, &installed, &empty, &empty).unwrap() {
+        for change in plan(&api, &installed, &empty, &empty).unwrap() {
             execute(&api, &change, false).unwrap();
         }
         assert_eq!(*api.rows.borrow(), original);
+    }
+
+    #[test]
+    fn telegram_without_wan_copy_uses_only_lan_and_survives_failover() {
+        let api = Demo::new();
+        let base = json!({});
+        let v = json!({"active":"b","scenarios":[{"id":"b","kind":"blocked"}],
+            "network":{"scenario_capture":true, "check_ipv4":["91.108.4.0/22","95.161.64.0/20"]}});
+        api.rows.borrow_mut()[ROUTE] = json!([
+            {"dst-address":"0.0.0.0/0","routing-table":"main","gateway":"primary","active":true},
+            {"dst-address":"0.0.0.0/0","routing-table":"main","gateway":"reserve","active":false}
+        ]);
+        let mut data = proposed(&base,&v).unwrap();
+        let added = resolve_ingress(&api,&base,&mut data,&v).unwrap();
+        assert_eq!(added.len(),2);
+        assert_ne!(data["scenario_capture"],true);
+        let mut state = json!({"modules":{"network":{}},"view":v});
+        store_scenario_routes(&mut state,Value::Null,added).unwrap();
+        let edits = plan(&api,&base,&data,&base).unwrap();
+        assert!(matches!(edits.as_slice(),[Change::Clients(_)]));
+        execute(&api,&edits[0],false).unwrap();
+        verify_selective_path(&api,&state).unwrap();
+        assert_eq!(api.rows.borrow()[RULE],json!([]));
+        assert!(list(&api.rows.borrow()[ROUTE]).unwrap()[2..].iter().all(|r|
+            capture::managed_prefix(r) && r["dst-address"]!="0.0.0.0/0"));
+        api.rows.borrow_mut()[ROUTE][0]["active"]=false.into();
+        api.rows.borrow_mut()[ROUTE][1]["active"]=true.into();
+        verify_selective_path(&api,&state).unwrap();
+        assert!(plan(&api,&data,&data,&base).unwrap().is_empty());
+        api.rows.borrow_mut()["ip/firewall/mangle"].as_array_mut().unwrap().pop();
+        assert!(verify_selective_path(&api,&state).is_err());
     }
 
     #[test]
@@ -2166,12 +2181,12 @@ mod tests {
         assert_eq!(applied[ROUTE][1]["distance"], "100");
         let removed = with_scenario(&base, &Value::Null).unwrap();
         let revert = plan(&api, &selected, &removed, &base).unwrap();
-        assert_eq!(revert.len(), 2);
+        assert_eq!(revert.len(), 1);
         for change in &revert {
             execute(&api, change, false).unwrap();
         }
         assert_eq!(*api.rows.borrow(), before);
-        let pending = Journal { from: 1, to: 2, changes: revert, started: 2 };
+        let pending = Journal { from: 1, to: 2, changes: revert, started: 1 };
         rollback(&api, &pending).unwrap();
         assert_eq!(*api.rows.borrow(), applied);
     }
@@ -2207,14 +2222,13 @@ mod tests {
         assert!(plan(&api, &json!({}), &route("9.9.9.9", 10), &Value::Null).is_err());
     }
     #[test]
-    fn return_path_created_first_removed_last_and_recovery_idempotent() {
+    fn scoped_metric_and_recovery_are_idempotent() {
         let api = Demo::new();
         let prev = api.rows.borrow().clone();
         let data = route("9.9.9.9", 10);
         let empty = json!({});
         let changes = plan(&api, &empty, &data, &Value::Null).unwrap();
-        assert_eq!(changes.len(), 2);
-        assert!(matches!(changes[0], Change::Return { add: true, .. }));
+        assert!(matches!(changes.as_slice(),[Change::Clients(_)]));
         for c in &changes {
             execute(&api, c, false).unwrap();
         }
@@ -2225,12 +2239,13 @@ mod tests {
         assert_eq!(api.rows.borrow()[ROUTE][1]["distance"], "20");
         execute(&api, &patch[0], true).unwrap();
         let deletion = plan(&api, &data, &empty, &Value::Null).unwrap();
-        assert!(matches!(deletion[1], Change::Return { add: false, .. }));
+        assert!(matches!(deletion.as_slice(),[Change::Clients(_)]));
+        assert_eq!(api.rows.borrow()[RULE],json!([]));
         let pending = Journal {
             from: 1,
             to: 2,
             changes,
-            started: 2,
+            started: 1,
         };
         rollback(&api, &pending).unwrap();
         rollback(&api, &pending).unwrap();
@@ -2239,7 +2254,11 @@ mod tests {
     #[test]
     fn partial_change_does_not_remove_foreign_routes() {
         let api = Demo::new();
-        let changes = plan(&api, &json!({}), &route("9.9.9.9", 10), &Value::Null).unwrap();
+        // Recovery of a journal created before the LAN-scoped migration.
+        let changes = vec![
+            Change::Return {network:"9.9.9.9/32".into(), add:true},
+            Change::Route {network:"9.9.9.9/32".into(), before:None, after:Some(10)}
+        ];
         execute(&api, &changes[0], false).unwrap();
         api.rows.borrow_mut()[ROUTE]
             .as_array_mut()
@@ -2259,6 +2278,28 @@ mod tests {
         assert_eq!(api.rows.borrow()[ROUTE][1]["gateway"], "11.1.2.3");
         assert_eq!(api.rows.borrow()[RULE], json!([]));
     }
+    #[test]
+    fn migrate_global_pair_and_undo_without_touching_user_defaults() {
+        let api = Demo::new();
+        let data = route("9.9.9.9", 22);
+        let net = "9.9.9.9/32";
+        for old in [Change::Return {network:net.into(),add:true},
+            Change::Route{network:net.into(),before:None,after:Some(22)}] {
+            execute(&api,&old,false).unwrap();
+        }
+        let work = plan(&api,&data,&data,&Value::Null).unwrap();
+        assert!(matches!(work.as_slice(),[Change::Clients(_),Change::Route{after:None,..},Change::Return{add:false,..}]));
+        for op in &work {execute(&api,op,false).unwrap();}
+        assert!(current_route(&api.get(ROUTE).unwrap(),net).unwrap().is_none());
+        assert_eq!(api.rows.borrow()[RULE],json!([]));
+        capture::verified(&api,&data).unwrap();
+        assert!(plan(&api,&data,&data,&Value::Null).unwrap().is_empty());
+        for op in work.iter().rev() {execute(&api,op,true).unwrap();}
+        assert_eq!(current_route(&api.get(ROUTE).unwrap(),net).unwrap().unwrap().1,22);
+        assert!(current_return(&api.get(RULE).unwrap(),net).unwrap().is_some());
+        assert_eq!(api.rows.borrow()[ROUTE][0]["routing-table"],BYPASS);
+    }
+
     #[test]
     fn changed_lease_fails_before_mutation() {
         let api = Demo::new();

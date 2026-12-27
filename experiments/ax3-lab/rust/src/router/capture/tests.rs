@@ -36,12 +36,12 @@ fn capture_requires_the_current_router_gateway_and_prefix() {
     let api = Router::new();
     let snap = Snapshot::read(&api).unwrap();
     let clients = Sources::new();
-    assert!(snap.prerequisites(&api, &clients, true, &Servers::new()).is_ok());
+    assert!(snap.prerequisites(&api, &clients, true, &Servers::new(), &Prefixes::new()).is_ok());
     api.db.borrow_mut()["ip/address"][0]["address"] = crate::veth::current().cidr.clone().into();
-    assert!(snap.prerequisites(&api, &clients, true, &Servers::new()).is_err());
+    assert!(snap.prerequisites(&api, &clients, true, &Servers::new(), &Prefixes::new()).is_err());
     api.db.borrow_mut()["ip/address"][0]["address"] = crate::veth::current().bridge.clone().into();
     api.db.borrow_mut()["ip/address"][0]["disabled"] = true.into();
-    assert!(snap.prerequisites(&api, &clients, true, &Servers::new()).is_err());
+    assert!(snap.prerequisites(&api, &clients, true, &Servers::new(), &Prefixes::new()).is_err());
 }
 
 struct Router {
@@ -182,10 +182,11 @@ fn endpoints_precede_full_and_personal_marks_and_follow_the_generation() {
     assert_eq!(entries.len(),2);
     let rules = list(&db[MANGLE]).unwrap();
     let marks: Vec<_> = rules.iter().filter(|v| owned(v) && v["action"]=="mark-routing").collect();
-    assert_eq!(marks.len(),3);
-    assert_eq!(marks[0]["new-routing-mark"],BYPASS);
-    assert_eq!(marks[0]["dst-address-list"],entries[0]["list"]);
-    assert!(marks[1..].iter().all(|v| v["new-routing-mark"] != BYPASS));
+    assert_eq!(marks.len(),2);
+    let except = rules.iter().position(|v| owned(v) && v["action"]=="return"
+        && v["dst-address-list"] == entries[0]["list"]).unwrap();
+    assert!(except < rules.iter().position(|v| v["action"]=="mark-routing").unwrap());
+    assert!(marks.iter().all(|v| v["new-routing-mark"] != BYPASS));
     assert!(rules.iter().filter(|v| owned(v) && v["action"]=="jump").all(|v|v["connection-nat-state"]=="!dstnat"));
     assert!(plan(&api,&new,&new).unwrap().is_none());
     execute(&api,&change,true).unwrap();
@@ -372,10 +373,9 @@ fn legacy_retained_through_vpn_bypass_and_removal() {
     let bypass = api.snapshot();
     assert_eq!(bypass[TABLE], original[TABLE]);
     assert_eq!(bypass[ROUTE], original[ROUTE]);
-    assert!(list(&bypass[MANGLE])
-        .unwrap()
-        .iter()
-        .any(|r| owned(r) && r["new-routing-mark"] == BYPASS));
+    assert!(list(&bypass[MANGLE]).unwrap().iter().all(|r| !owned(r) || r["new-routing-mark"].is_null()));
+    assert!(list(&bypass[MANGLE]).unwrap().iter().any(|r| owned(r) && r["action"] == "return"
+        && s(r,"src-address-list").ends_with("-wan")));
     assert_eq!(
         list(&bypass[NAT])
             .unwrap()
@@ -486,7 +486,7 @@ fn missing_prerequisites_fail_before_writing() {
     let api = Router::new();
     let empty = json!({});
     api.db.borrow_mut()[ROUTE][0]["active"] = "false".into();
-    assert!(plan(&api, &empty, &config("BYPASS")).is_err());
+    assert!(plan(&api, &empty, &config("BYPASS")).is_ok());
     api.db.borrow_mut()["ip/address"] = json!([]);
     assert!(plan(&api, &empty, &config("SELECTOR")).is_err());
     api.db.borrow_mut()["interface/list/member"][0]["disabled"] = "yes".into();
@@ -611,6 +611,8 @@ fn scenario_changes_keep_explicit_policies_first_and_recover_older_journals() {
         serde_json::from_value(json!({"before":{},"after":checked_sources(&explicit).unwrap()}))
             .unwrap();
     execute(&api, &old, false).unwrap();
+    let migration = restore(&api,&explicit,&explicit).unwrap().unwrap();
+    execute(&api,&migration,false).unwrap();
     assert!(plan(&api, &explicit, &explicit).unwrap().is_none());
     let change = plan(&api, &explicit, &both).unwrap().unwrap();
     assert_eq!(change.display().len(), 1);
@@ -631,15 +633,14 @@ fn scenario_changes_keep_explicit_policies_first_and_recover_older_journals() {
             .find(|r| owned(r) && r["address"] == addr)
             .unwrap();
         let acl = s(row, "list");
-        let mark = index("mark-routing", acl);
+        let mark = index(if wan {"return"} else {"mark-routing"}, acl);
         assert!(mark < index("mark-routing", LAN_LIST));
         assert!(index("jump", acl) < index("jump", LAN_LIST));
-        let target = if wan {
-            BYPASS
+        if wan {
+            assert!(rules[mark]["new-routing-mark"].is_null());
         } else {
-            s(&rules[index("mark-routing", LAN_LIST)], "new-routing-mark")
-        };
-        assert_eq!(rules[mark]["new-routing-mark"], target);
+            assert_eq!(rules[mark]["new-routing-mark"],rules[index("mark-routing",LAN_LIST)]["new-routing-mark"]);
+        }
         for proto in ["tcp", "udp"] {
             let rule = list(&state[NAT])
                 .unwrap()
@@ -676,4 +677,40 @@ fn scenario_first_sync_validates_gateway_and_reverts_interrupted_apply() {
     execute(&api, &change, true).unwrap();
     execute(&api, &change, true).unwrap();
     assert_eq!(api.snapshot(), initial);
+}
+
+#[test]
+fn scoped_exports_need_no_provider_table_and_return_before_catch_all() {
+    let api = Router::new();
+    api.db.borrow_mut()[ROUTE].as_array_mut().unwrap().remove(0);
+    let start = api.snapshot();
+    let data = json!({"routes":[{"network":"91.108.4.0/22","metric":42,"enabled":true,"export":true}],
+        "vpn_endpoints":["91.108.4.12"],"clients":[client("wan","10.0.0.35","BYPASS")]});
+    apply(&api,&json!({}),&data);
+    verified(&api,&data).unwrap();
+    let db=api.snapshot();
+    let routes:Vec<_>=list(&db[ROUTE]).unwrap().iter().filter(|r|owned(r)).collect();
+    assert_eq!(routes.len(),1);
+    let table=&routes[0]["routing-table"];
+    assert_ne!(table,"main");
+    assert_eq!(routes[0]["gateway"],veth_ip());
+    assert_eq!(routes[0]["distance"],"42");
+    let rules=list(&db[MANGLE]).unwrap();
+    let mark=rules.iter().position(|r|owned(r)&&r["new-routing-mark"]==*table).unwrap();
+    assert_eq!(rules[mark]["src-address-list"],LAN_LIST);
+    assert!(s(&rules[mark],"dst-address-list").ends_with("-prefixes"));
+    for field in ["src-address-list","dst-address-list"] {
+        assert!(rules[..mark].iter().any(|r| owned(r)&&r["action"]=="return"&&!s(r,field).is_empty()));
+    }
+    assert!(rules.iter().all(|r|!owned(r)||r["new-routing-mark"]!=BYPASS));
+    assert!(rules.iter().filter(|r|owned(r)&&r["action"]=="jump")
+        .all(|r|r["in-interface-list"]=="LAN" && r["connection-nat-state"]=="!dstnat"));
+    assert!(list(&db[FILTER]).unwrap().iter().filter(|r|owned(r))
+        .all(|r|r["src-address-list"].is_string() && r["dst-address-list"].is_string()));
+    api.db.borrow_mut()[ROUTE].as_array_mut().unwrap().push(json!({
+        "dst-address":"0.0.0.0/0","routing-table":"main","gateway":"backup","active":true}));
+    assert!(plan(&api,&data,&data).unwrap().is_none());
+    api.db.borrow_mut()[ROUTE].as_array_mut().unwrap().pop();
+    apply(&api,&data,&json!({}));
+    assert_eq!(api.snapshot(),start);
 }

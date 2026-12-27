@@ -51,12 +51,18 @@ PC_IMAGES = {
 }
 
 
+def unified_release(release):
+    # The published bundles must still render byte-for-byte, including
+    # their original WAN table. Later versions publish only LAN policies.
+    return isinstance(release, str) and bool(re.fullmatch(r"0\.9[1-9][0-9]*b|[1-9][0-9]{0,3}\.\d{1,6}b",release))
+
+
 def validate_images(info, release=VERSION, pc=False):
     if info.get("version") != release:
         raise ValueError("Mismatched version")
     images = info.get("images")
     expected_images = PC_IMAGES if pc else IMAGES
-    if release == UNIFIED:
+    if unified_release(release):
         expected_images = IMAGES | PC_IMAGES
     if not isinstance(images, dict) or images.keys() != expected_images.keys():
         raise ValueError("Incomplete image set")
@@ -64,8 +70,8 @@ def validate_images(info, release=VERSION, pc=False):
         item = images[name]
         expected = release + version[len(VERSION):]
         if (not isinstance(item, dict)
-            or item.get("version", None if release == UNIFIED else expected) != expected
-            or item.get("platform", None if release == UNIFIED else platform) != platform):
+            or item.get("version", None if unified_release(release) else expected) != expected
+            or item.get("platform", None if unified_release(release) else platform) != platform):
             raise ValueError("Mismatched image metadata: " + name)
         for key in ("image_id", "sha256"):
             value = item.get(key)
@@ -126,16 +132,16 @@ def loader_downloads(loader, unified):
 
 
 def render(info, release=VERSION, pc=False):
-    if release not in (VERSION, "0.9b", UNIFIED):
+    if release not in (VERSION, "0.9b") and not unified_release(release):
         raise ValueError("Unknown template version")
     if pc and release != "0.9b":
         raise ValueError("Unexpected PC release")
     images = validate_images(info, release, pc)
-    unified = release == UNIFIED
+    unified = unified_release(release)
     def template(name):
         body = read(name)
         if release != VERSION:
-            short = "091" if unified else "09"
+            short = release[:-1].replace(".", "")
             body = body.replace("0.83b", release).replace("uvpn083", "uvpn" + short).replace("uvpnRemove083", "uvpnRemove" + short)
             if name == "release-ram.rsc":
                 # RouterOS can report an error after removing tmpfs. Keep the pinned 0.83b pair intact.
@@ -160,6 +166,12 @@ def render(info, release=VERSION, pc=False):
     removal = swap(template("04-uninstall.rsc.in"), "#@VETH_CHECK@", check)
     remove_bytes = encode("04-uninstall.rsc", removal, release)
     setup = swap(template("01-install.rsc.in"), "#@VETH_PROMPT@", prompt)
+    historical = release in (VERSION, "0.9b", UNIFIED)
+    for operation in ("setup", "cleanup"):
+        prior = (HERE / f"legacy-wan-{operation}.rsc").read_text(encoding="utf-8") if historical else ""
+        setup = swap(setup, f"#@LEGACY_WAN_{operation.upper()}@\n", prior)
+    setup = swap(setup, "@WAN_CHECK@", ' || [:len [/routing table find where name="uvpn-main-direct"]] > 0' if historical else "")
+    setup = swap(setup, "@WAN_RESOURCE@", " or WAN bypass" if historical else "")
     if unified:
         setup = unified_target(setup)
         setup = swap(setup, ":if ($upx) do={ :set minimum 51380224 }",

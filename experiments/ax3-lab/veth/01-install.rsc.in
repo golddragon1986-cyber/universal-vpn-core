@@ -157,8 +157,8 @@ $checkVethSlot
         :error "A matching 04-uninstall.rsc is required to restore the www-ssl address list"
     }
 }
-:if ([:len [/user find where name="uvpn-main-panel"]] > 0 || [:len [/user group find where name="uvpn-main-rest"]] > 0 || [:len [/certificate find where name="uvpn-main-ca" or name="uvpn-main-rest"]] > 0 || [:len [/routing table find where name="uvpn-main-direct"]] > 0 || [:len [/file find where name="uvpn-main-ca-export.crt"]] > 0) do={
-    :error "Existing REST or WAN bypass resources; remove the previous version using its own uninstaller"
+:if ([:len [/user find where name="uvpn-main-panel"]] > 0 || [:len [/user group find where name="uvpn-main-rest"]] > 0 || [:len [/certificate find where name="uvpn-main-ca" or name="uvpn-main-rest"]] > 0@WAN_CHECK@ || [:len [/file find where name="uvpn-main-ca-export.crt"]] > 0) do={
+    :error "Existing REST@WAN_RESOURCE@ resources; remove the previous version using its own uninstaller"
 }
 # The VETH prompt may have taken time. Revalidate the archive before changing RouterOS.
 :if ([:len [/disk find where slot=$ramSlot and type="tmpfs" and mount-point=$ramSlot and mounted=yes]] != 1 || [/disk get $ramId mount-point] != $ramSlot || [/file get [find where name=$image] size] != ($tarBytes->$tarName)) do={ :error "RAM disk or TAR changed" }
@@ -217,18 +217,7 @@ $checkVethSlot
     /file remove $caFile
     /user group add name=uvpn-main-rest policy=read,write,api,rest-api
     /user add name=uvpn-main-panel group=uvpn-main-rest address=($vIp . "/32") password=$restPassword
-    /routing table add name=uvpn-main-direct fib comment=$tag
-    # Return path for exported routes and explicit bypass clients only.
-    :local defaults [/ip route find where dst-address="0.0.0.0/0" and routing-table="main" and active=yes]
-    :local nextHop ""
-    :if ([:len $defaults] = 1) do={
-        :set nextHop [:tostr [/ip route get [:pick $defaults 0] immediate-gw]]
-    }
-    :if ([:len $nextHop] > 0 && !($nextHop ~ "[,;]") && !($nextHop ~ "uvpn-main-")) do={
-        /ip route add dst-address=0.0.0.0/0 gateway=$nextHop routing-table=uvpn-main-direct comment="uvpn-main: WAN bypass"
-    } else={
-        :put "No unique main gateway. Configure a default route in uvpn-main-direct before exporting prefixes or using WAN bypass."
-    }
+#@LEGACY_WAN_SETUP@
     /container envs add list=uvpn-main key=MIHOMO_ROUTEROS_REST_PASSWORD value=$restPassword
     /container envs add list=uvpn-main key=MIHOMO_ROUTEROS_REST_CA value=$caPem
     /container envs add list=uvpn-main key=UVPNC_VETH_CIDR value=$vCidr
@@ -274,13 +263,7 @@ $checkVethSlot
         :foreach id in=[/certificate find where name="uvpn-main-rest" and common-name="uvpn-main-router.invalid"] do={ /certificate remove $id }
         :foreach id in=[/certificate find where name="uvpn-main-ca" and common-name="UvpnC-Local-CA"] do={ /certificate remove $id }
         :foreach id in=[/file find where name="uvpn-main-ca-export.crt"] do={ /file remove $id }
-        :local bypassTable [/routing table find where name="uvpn-main-direct"]
-        :if ([:len $bypassTable] = 1) do={
-            :foreach id in=[/ip route find where routing-table="uvpn-main-direct" and comment="uvpn-main: WAN bypass"] do={ /ip route remove $id }
-            :if ([:len [/routing rule find where table="uvpn-main-direct"]] = 0 && [:len [/ip route find where routing-table="uvpn-main-direct"]] = 0) do={
-                /routing table remove $bypassTable
-            }
-        }
+#@LEGACY_WAN_CLEANUP@
         :foreach id in=[/container mounts find where list="uvpn-main"] do={ /container mounts remove $id }
         :foreach id in=[/container envs find where list="uvpn-main"] do={ /container envs remove $id }
         :foreach id in=[/ip firewall address-list find where list=$clients and comment=$tag] do={ /ip firewall address-list remove $id }

@@ -2,6 +2,7 @@
 //! The existing 0.7.3 policy and all access lists remain the fallback.
 use super::*;
 use crate::vpn::endpoints::{self, Servers};
+type Prefixes = BTreeMap<String, u16>;
 type Sources = BTreeMap<String, bool>; // true = bypass the container
 const TABLE: &str = "routing/table";
 const FILTER: &str = "ip/firewall/filter";
@@ -28,6 +29,15 @@ pub(super) struct Delta {
     before_servers: Servers,
     #[serde(default)]
     after_servers: Servers,
+    // Missing flags denote a journal written by a pre-delegation build.
+    #[serde(default)]
+    before_scoped: bool,
+    #[serde(default)]
+    after_scoped: bool,
+    #[serde(default)]
+    before_prefixes: Prefixes,
+    #[serde(default)]
+    after_prefixes: Prefixes,
 }
 impl Delta {
     pub(super) fn summary(&self) -> Value {
@@ -61,12 +71,24 @@ impl Delta {
             rows.push(json!({"what":"VPN-серверы вне перехвата","key":"IPv4 / DNS","action":"Изменить",
                 "from":self.before_servers.len(), "to":self.after_servers.len()}));
         }
+        for net in self.before_prefixes.keys().chain(self.after_prefixes.keys()).collect::<BTreeSet<_>>() {
+            let from = self.before_prefixes.get(net);
+            let to = self.after_prefixes.get(net);
+            if from != to {
+                rows.push(json!({"what":"Маршрут LAN","key":net,
+                    "action":if to.is_none() {"Удалить"} else if from.is_none() {"Добавить"} else {"Изменить"},
+                    "from":from,"to":to}));
+            }
+        }
+        if !self.before_scoped && self.after_scoped {
+            rows.push(json!({"what":"Выбор WAN","key":"RouterOS","action":"Изменить"}));
+        }
         rows
     }
 }
 pub(super) fn needed(a: &Value, b: &Value) -> bool {
     [a, b].iter().any(|v| {
-        v["vpn_endpoints"].as_array().is_some_and(|s| !s.is_empty())
+        exports(v).is_ok_and(|nets| !nets.is_empty()) || v["vpn_endpoints"].as_array().is_some_and(|s| !s.is_empty())
             || v["scenario_capture"] == true || v["clients"].as_array().is_some_and(|r| !r.is_empty())
     })
 }
@@ -92,11 +114,19 @@ fn checked_sources(data: &Value) -> Checked<Sources> {
 }
 
 // Match the installed generation, not an unsaved draft or a user-created default.
+pub(super) fn managed_prefix(row: &Value) -> bool {
+    let Some(tag) = s(row, "comment").strip_prefix(TAG) else {return false};
+    let Some((id,_)) = tag.split_once(':') else {return false};
+    id.len() == 12 && row["routing-table"] == format!("uvpn-rc-{id}")
+        && row["dst-address"] != "0.0.0.0/0"
+}
+
 pub(super) fn route_scope(state: &Value, route: &Value) -> Option<Value> {
     let general = state["published_scenario_capture"] == true;
     let sources = checked_sources(&state["modules"]["network"]).ok()?;
     let servers = endpoints::read(&state["published_vpn_endpoints"]).ok()?;
-    let policy = Policy::new(&sources, general, &servers).ok()?;
+    let prefixes = exports(&published(state).ok()?).ok()?;
+    let policy = Policy::build(&sources, general, &servers, &prefixes, true).ok()?;
     if route["routing-table"] != policy.name || route["comment"] != format!("{}1",policy.tag) {
         return None;
     }
@@ -106,12 +136,28 @@ pub(super) fn route_scope(state: &Value, route: &Value) -> Option<Value> {
 }
 
 impl Policy {
+    #[cfg(test)]
     fn new(sources: &Sources, scenario: bool, servers: &Servers) -> Checked<Self> {
+        Self::build(sources, scenario, servers, &Prefixes::new(), true)
+    }
+
+    fn build(sources: &Sources, scenario: bool, servers: &Servers, prefixes: &Prefixes, scoped: bool) -> Checked<Self> {
+        if !prefixes.is_empty() {
+            if !scoped || prefixes.len() > EXPORT_LIMIT { return Err(CONFLICT); }
+            let routes: Vec<_> = prefixes.iter().map(|(net,metric)| json!({
+                "network":net,"metric":metric,"enabled":true,"export":true
+            })).collect();
+            if exports(&json!({"routes":routes}))? != *prefixes { return Err(CONFLICT); }
+        }
         endpoints::check(servers)?;
         // Check journal data too. No field supplied by a browser selects a REST path,
         // a firewall action, a comment or an interface.
         // Preserve the original digest and exact entry order for existing client rules.
         let mut hash = Sha256::new();
+        if scoped && (!prefixes.is_empty() || !servers.is_empty() || sources.values().any(|b| *b)) {
+            hash.update(b"routeros-wan-v1\0");
+            hash.update(serde_json::to_vec(prefixes).map_err(|_| CONFLICT)?);
+        }
         if scenario {
             hash.update(b"scenario\0");
         }
@@ -130,12 +176,26 @@ impl Policy {
         };
         let modes: BTreeSet<_> = sources.values().copied().collect();
         let group = |b: bool| format!("{name}-{}", if b { "wan" } else { "vpn" });
-        if scenario || modes.contains(&false) {
+        let full = scenario || modes.contains(&false);
+        if full || !prefixes.is_empty() {
             emit(TABLE, json!({"name":name,"fib":"true"}));
+        }
+        if full {
             emit(
                 ROUTE,
                 json!({"dst-address":"0.0.0.0/0","routing-table":name,"gateway":format!("{}@main",veth_ip())}),
             );
+        }
+        // The table contains only destinations routed to the VETH. There is
+        // no provider gateway, and no global route that can capture a reply
+        // or a new connection opened by Mihomo itself.
+        let exported = format!("{name}-prefixes");
+        for (prefix, metric) in prefixes {
+            emit(ROUTE, json!({"dst-address":prefix,"routing-table":name,
+                "gateway":format!("{}@main", veth_ip()),"distance":metric.to_string()}));
+            if !scenario {
+                emit(ACL, json!({"list":exported,"address":prefix}));
+            }
         }
         let service = net_parts(&crate::veth::current().network, true)?;
         for (net, b) in sources {
@@ -161,7 +221,17 @@ impl Policy {
         }
         // Only established/related flows for the selected LAN clients bypass
         // FastTrack. No change to FastTrack itself or to the default forward policy.
+        if !scenario && !prefixes.is_empty() {
+            for (lan, dst, iface) in [
+                ("src-address-list","dst-address-list","in-interface-list"),
+                ("dst-address-list","src-address-list","out-interface-list"),
+            ] {
+                emit(FILTER,json!({"chain":"forward","action":"accept","connection-state":"established,related",
+                    (lan):LAN_LIST,(dst):exported,(iface):"LAN"}));
+            }
+        }
         for (acl, wan) in &scopes {
+            if scoped && *wan { continue; }
             for (addr, iface) in [
                 ("src-address-list", "in-interface-list"),
                 ("dst-address-list", "out-interface-list"),
@@ -195,7 +265,7 @@ impl Policy {
                 emit(NAT, rule)
             }
         }
-        if !scopes.is_empty() || !servers.is_empty() {
+        if !scopes.is_empty() || !servers.is_empty() || !prefixes.is_empty() {
             // Local traffic returns to the pre-existing rules. DNS that is to be
             // translated to a local address must not inherit a WAN routing mark.
             for net in [
@@ -215,9 +285,11 @@ impl Policy {
                 MANGLE,
                 json!({"chain":name,"action":"return","dst-address-type":"local"}),
             );
-            // The WAN table also wins over public prefixes exported into main.
-            // Keep local services, forwarded replies, DNS and FakeIP untouched.
-            if !servers.is_empty() {
+            // Return to prerouting for site-specific PCC, routing marks and
+            // failover. The older layout is used only to undo a migration.
+            if scoped && !servers.is_empty() {
+                emit(MANGLE,json!({"chain":name,"action":"return","dst-address-list":dest}));
+            } else if !servers.is_empty() {
                 emit(MANGLE, json!({"chain":name,"action":"return","dst-address":"198.18.0.0/15","dst-address-list":dest}));
                 for proto in ["tcp", "udp"] {
                     emit(MANGLE, json!({"chain":name,"action":"accept","dst-address-list":dest,
@@ -226,13 +298,17 @@ impl Policy {
                 emit(MANGLE, json!({"chain":name,"action":"mark-routing","dst-address-list":dest,
                     "new-routing-mark":BYPASS,"passthrough":"false"}));
             }
-            if modes.contains(&true) {
+            if !scoped && modes.contains(&true) {
                 emit(
                     MANGLE,
                     json!({"chain":name,"action":"return","src-address-list":group(true),"dst-address":"198.18.0.0/16"}),
                 );
             }
             for (acl, wan) in &scopes {
+                if scoped && *wan {
+                    emit(MANGLE,json!({"chain":name,"action":"return","src-address-list":acl}));
+                    continue;
+                }
                 if !wan {
                     for protocol in ["udp", "tcp"] {
                         emit(
@@ -249,7 +325,16 @@ impl Policy {
             }
             // Replies from LAN servers to forwarded ports belong to the inbound
             // connection. Leave their return path to RouterOS.
-            if !scenario && !servers.is_empty() {
+            if !scenario && !prefixes.is_empty() {
+                for proto in ["udp", "tcp"] {
+                    emit(MANGLE, json!({"chain":name,"action":"accept","src-address-list":LAN_LIST,
+                        "protocol":proto,"dst-port":"53"}));
+                }
+                emit(MANGLE,json!({"chain":name,"action":"mark-routing","src-address-list":LAN_LIST,
+                    "dst-address-list":exported,"new-routing-mark":name,"passthrough":"false"}));
+                emit(MANGLE,json!({"chain":"prerouting","in-interface-list":"LAN","src-address-list":LAN_LIST,
+                    "dst-address-list":exported,"connection-nat-state":"!dstnat","action":"jump","jump-target":name}));
+            } else if !scenario && !servers.is_empty() {
                 // In selective mode match only endpoints, never add a VPN default.
                 emit(MANGLE, json!({"chain":"prerouting","in-interface-list":"LAN","src-address-list":LAN_LIST,
                     "dst-address-list":dest,"connection-nat-state":"!dstnat","action":"jump","jump-target":name}));
@@ -286,6 +371,7 @@ fn matches_entry(expected: &Value, actual: &Value) -> bool {
             "address" | "dst-address" => {
                 s(actual, k).trim_end_matches("/32") == s(expected, k).trim_end_matches("/32")
             }
+            "distance" => got.as_u64().is_some_and(|v| v.to_string() == s(expected,k)),
             "gateway" => s(actual, k) == veth_ip() && s(expected, k).strip_suffix("@main") == Some(veth_ip()),
             "connection-state" => {
                 s(actual, k).split(',').collect::<BTreeSet<_>>()
@@ -383,8 +469,8 @@ impl Snapshot {
                 && r["action"] == "jump" && r["connection-nat-state"] != "!dstnat"
         })
     }
-    fn prerequisites(&self, api: &impl Rest, sources: &Sources, scenario: bool, servers: &Servers) -> Checked<()> {
-        if sources.is_empty() && !scenario && servers.is_empty() {
+    fn prerequisites(&self, api: &impl Rest, sources: &Sources, scenario: bool, servers: &Servers, prefixes: &Prefixes) -> Checked<()> {
+        if sources.is_empty() && !scenario && servers.is_empty() && prefixes.is_empty() {
             return Ok(());
         }
         if !list(&api.get("interface/list/member")?)?
@@ -393,17 +479,7 @@ impl Snapshot {
         {
             return Err("Не найден активный интерфейс в списке LAN");
         }
-        if (!servers.is_empty() || sources.values().any(|b| *b))
-            && !self.rows(ROUTE).iter().any(|r| {
-                r["routing-table"] == BYPASS
-                    && r["dst-address"] == "0.0.0.0/0"
-                    && yes(&r["active"])
-                    && !yes(&r["disabled"])
-            })
-        {
-            return Err("Нет активного выхода WAN в таблице uvpn-main-direct");
-        }
-        if (scenario || sources.values().any(|b| !*b))
+        if (scenario || !prefixes.is_empty() || sources.values().any(|b| !*b))
             && !list(&api.get("ip/address")?)?
                 .iter()
                 .any(|r| r["address"] == crate::veth::current().bridge && !yes(&r["disabled"]))
@@ -501,10 +577,24 @@ pub(super) fn restore(api: &impl Rest, old: &Value, data: &Value) -> Checked<Opt
     }
     // Explicit overrides from older releases may have been local only.
     if old["scenario_capture"] != true && data["scenario_capture"] != true
-        && !delta.as_ref().is_some_and(|d| d.before_servers != d.after_servers) {
+        && !delta.as_ref().is_some_and(|d| !d.before_scoped || d.before_servers != d.after_servers
+            || d.before_prefixes != d.after_prefixes) {
         return Ok(None);
     }
     Ok(delta)
+}
+
+// Only a complete generation can prove that a LAN prefix actually reaches
+// the container. A matching route alone is insufficient without its jump.
+pub(super) fn verified(api: &impl Rest, data: &Value) -> Checked<()> {
+    let policy = Policy::build(&checked_sources(data)?, data["scenario_capture"] == true,
+        &endpoints::read(&data["vpn_endpoints"])?, &exports(data)?, true)?;
+    let live = Snapshot::read(api)?;
+    live.validate(&policy,&policy)?;
+    if !live.ready(&policy) || live.legacy_jumps(&policy).next().is_some() {
+        return Err(NOT_READY);
+    }
+    Ok(())
 }
 
 fn inspect(api: &impl Rest, old: &Value, data: &Value) -> Checked<(Option<Delta>, Vec<String>)> {
@@ -517,24 +607,38 @@ fn inspect(api: &impl Rest, old: &Value, data: &Value) -> Checked<(Option<Delta>
     let after = checked_sources(data)?;
     let mut before_scenario = old["scenario_capture"] == true;
     let after_scenario = data["scenario_capture"] == true;
-    if before.is_empty() && after.is_empty() && !before_scenario && !after_scenario
+    let mut before_prefixes = exports(old)?;
+    let after_prefixes = exports(data)?;
+    if before_prefixes.is_empty() && after_prefixes.is_empty()
+        && before.is_empty() && after.is_empty() && !before_scenario && !after_scenario
         && before_servers.is_empty() && after_servers.is_empty() {
         return Ok((None, vec![]));
     }
-    let prev = Policy::new(&before, before_scenario, &before_servers)?;
-    let next = Policy::new(&after, after_scenario, &after_servers)?;
+    let mut prev = Policy::build(&before, before_scenario, &before_servers, &before_prefixes, true)?;
+    let next = Policy::build(&after, after_scenario, &after_servers, &after_prefixes, true)?;
     let live = Snapshot::read(api)?;
+    let mut before_scoped = true;
+    if live.count(&prev) == 0 {
+        let legacy = Policy::build(&before, before_scenario, &before_servers, &Prefixes::new(), false)?;
+        if live.count(&legacy) != 0 && legacy.name != prev.name {
+            before_scoped = false;
+            before_prefixes.clear();
+            prev = legacy;
+        }
+    }
     live.validate(&prev, &next)?;
-    live.prerequisites(api, &after, after_scenario, &after_servers)?;
+    live.prerequisites(api, &after, after_scenario, &after_servers, &after_prefixes)?;
     // A previous Rust version could persist local client overrides without ROS.
     if live.count(&prev) == 0 {
         before.clear();
+        before_prefixes.clear();
         before_servers.clear();
         before_scenario = false;
     } else if !live.ready(&prev) {
         return Err(CONFLICT);
     }
-    if before == after && before_scenario == after_scenario && before_servers == after_servers {
+    if before_scoped && before == after && before_scenario == after_scenario
+        && before_servers == after_servers && before_prefixes == after_prefixes {
         let ids = live.legacy_jumps(&prev)
             .map(|r| rid(r).map(str::to_owned))
             .collect::<Checked<_>>()?;
@@ -550,13 +654,17 @@ fn inspect(api: &impl Rest, old: &Value, data: &Value) -> Checked<(Option<Delta>
         after_scenario,
         before_servers,
         after_servers,
+        before_scoped,
+        after_scoped: true,
+        before_prefixes,
+        after_prefixes,
     };
     Ok((Some(delta), vec![]))
 }
 
 pub(super) fn execute(api: &impl Rest, d: &Delta, undo: bool) -> Checked<()> {
-    let before = (&d.before, d.before_scenario, &d.before_servers);
-    let after = (&d.after, d.after_scenario, &d.after_servers);
+    let before = (&d.before, d.before_scenario, &d.before_servers, &d.before_prefixes, d.before_scoped);
+    let after = (&d.after, d.after_scenario, &d.after_servers, &d.after_prefixes, d.after_scoped);
     if before == after {
         return Ok(());
     }
@@ -565,15 +673,15 @@ pub(super) fn execute(api: &impl Rest, d: &Delta, undo: bool) -> Checked<()> {
     } else {
         (before, after)
     };
-    let old = Policy::new(a.0, a.1, a.2)?;
-    let target = Policy::new(b.0, b.1, b.2)?;
+    let old = Policy::build(a.0, a.1, a.2, a.3, a.4)?;
+    let target = Policy::build(b.0, b.1, b.2, b.3, b.4)?;
     let mut live = Snapshot::read(api)?;
     live.validate(&old, &target)?;
     if !undo && (!live.ready(&old) || live.count(&target) > 0) {
         return Err(CONFLICT);
     }
     if !live.complete(&target) {
-        live.prerequisites(api, b.0, b.1, b.2)?;
+        live.prerequisites(api, b.0, b.1, b.2, b.3)?;
         if live.count(&target) > 0 {
             // The old generation may have been partly removed before power loss.
             live.remove(api, &target)?;

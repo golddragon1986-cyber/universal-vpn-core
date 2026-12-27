@@ -570,6 +570,35 @@ mod tests {
     }
 
     #[test]
+    fn exported_prefix_only_marks_lan_and_returns_to_existing_router_policy() {
+        let mut api = router();
+        api.0[RULE] = json!([]);
+        api.0[ROUTE].as_array_mut().unwrap().truncate(3);
+        api.0[ROUTE].as_array_mut().unwrap().push(json!({
+            "active":true,"gateway":veth_ip(),"dst-address":"91.108.4.0/22","routing-table":CHAIN
+        }));
+        api.0[ACL].as_array_mut().unwrap().extend([
+            json!({"list":"prefixes","address":"91.108.4.0/22"}),
+            json!({"list":"servers","address":"91.108.4.17"})
+        ]);
+        api.0[MANGLE]=json!([
+            {"chain":"prerouting","action":"jump","in-interface-list":"LAN","connection-nat-state":"!dstnat",
+             "src-address-list":NET,"dst-address-list":"prefixes","jump-target":CHAIN},
+            {"chain":CHAIN,"action":"return","dst-address-list":"servers"},
+            {"chain":CHAIN,"action":"mark-routing","dst-address-list":"prefixes","src-address-list":NET,
+             "new-routing-mark":CHAIN,"passthrough":"false"}
+        ]);
+        assert_eq!(api.trace("91.108.4.50",443,"tcp")["mode"],"");
+        assert_eq!(api.trace("91.108.4.17",443,"tcp")["mode"],"bypass");
+        assert_eq!(api.trace("93.184.216.34",443,"tcp")["mode"],"bypass");
+        api.0[MANGLE].as_array_mut().unwrap().push(json!({
+            "chain":"prerouting","action":"mark-routing","new-routing-mark":"user-wan","passthrough":"no"
+        }));
+        assert_eq!(api.trace("91.108.4.17",443,"tcp")["mode"],"conditional");
+        assert_eq!(api.trace("91.108.4.50",443,"tcp")["mode"],"");
+    }
+
+    #[test]
     fn partial_inputs_and_unmanaged_rules_are_conditional() {
         let mut api = captured();
         assert_eq!(api.trace("", 443, "tcp")["mode"], "conditional");

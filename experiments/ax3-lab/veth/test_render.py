@@ -37,6 +37,24 @@ class UnifiedInstaller(unittest.TestCase):
         self.loader = self.scripts["install-latest.rsc"].decode()
         self.setup = self.scripts["01-install.rsc"].decode()
 
+    def test_routeros_owns_wan_even_with_multiple_gateways(self):
+        info = self.info
+        info["version"] = "0.92b"
+        for row in info["images"].values():
+            row["version"] = row["version"].replace("0.91b",info["version"])
+        setup = render(info, info["version"])["01-install.rsc"].decode()
+        self.assertNotIn("immediate-gw", setup)
+        self.assertNotIn("WAN bypass", setup)
+        self.assertNotIn("/routing table add name=uvpn-main-direct", setup)
+        self.assertIn("out-interface-list=WAN", setup)
+        self.assertIn("gateway=$vGw", setup)
+
+    def test_previous_unified_kit_is_unchanged(self):
+        path = HERE.parents[2] / "version/0.91b/universal-vpn"
+        info = json.loads((path/"BUILD-INFO.json").read_text(encoding="utf-8"))
+        for name, payload in render(info, info["version"]).items():
+            self.assertEqual(payload, (path/name).read_bytes())
+
     def test_select_and_recheck_same_disk_and_ram_budgets(self):
         targets = (HERE / "targets.rsc").read_text().strip()
         for script in (self.loader, self.setup):
