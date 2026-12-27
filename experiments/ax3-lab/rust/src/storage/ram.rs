@@ -83,7 +83,7 @@ pub(crate) fn archive(bytes: u64) -> Checked<File> {
 }
 
 #[cfg(target_os = "linux")]
-fn is_tmpfs(file: &File) -> bool {
+pub(crate) fn is_tmpfs(file: &File) -> bool {
     use std::os::fd::AsRawFd;
     let mut info = std::mem::MaybeUninit::<libc::statfs>::uninit();
     // SAFETY: file stays open and fstatfs initializes info on success.

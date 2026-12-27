@@ -242,6 +242,7 @@ fn main() -> io::Result<()> {
             "native-flush" => return meter::flush().map_err(io::Error::other),
             #[cfg(target_os = "linux")]
             "native-supervise" => return upgrade::supervise().map_err(io::Error::other),
+            "native-ram-abi" => {println!("UVPNC-RAM-1");return Ok(())},
             "native-abi" => {println!("{}",upgrade::abi());return Ok(())},
             "native-redirect-abi" => {
                 tcp_ingress::validate_mode().map_err(io::Error::other)?;

@@ -1,5 +1,6 @@
 //! Offline updates for privately built ARM binaries. Only the container
 //! administrator can stage executables and digests, never the HTTP client.
+use crate::storage::low;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -50,15 +51,26 @@ impl Kind {
 struct Job {
     component: Kind,
     rollback: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    ram: bool,
     current: String,
     digest: String,
 }
 impl Job {
     fn input(&self) -> PathBuf {
+        if self.ram {
+            return ram_slot(self.component, "next");
+        }
         self.component
             .slot(if self.rollback { "previous" } else { "next" })
     }
     fn verify(&self) -> Checked<()> {
+        if self.ram {
+            if self.rollback {
+                return Err(BAD);
+            }
+            low::dir(0)?;
+        }
         if self.current == self.digest
             || !valid(&self.current)
             || !valid(&self.digest)
@@ -71,6 +83,14 @@ impl Job {
         crate::components::check_elf(&self.input())?;
         Ok(())
     }
+}
+const RESTART_RAM: &str =
+    "Для обновления через RAM-диск перезапустите контейнер с новым супервизором";
+fn ram_capable() -> bool {
+    supervised() && std::env::var("UVPNC_WATCH_RAM").as_deref() == Ok("1")
+}
+fn ram_slot(kind: Kind, suffix: &str) -> PathBuf {
+    Path::new(low::DIR).join(format!("{}.{suffix}", kind.name()))
 }
 fn valid(s: &str) -> bool {
     s.len() == 64
@@ -162,7 +182,7 @@ fn journal() -> PathBuf {
 }
 #[cfg(target_os = "linux")]
 fn record(job: &Job, result: &str) -> Checked<()> {
-    let event = json!({"component":job.component,"rollback":job.rollback,"digest":job.digest,"result":result});
+    let event = json!({"component":job.component,"rollback":job.rollback,"digest":job.digest,"result":result,"ram":job.ram});
     write(&Path::new(DIR).join("result"), event.to_string().as_bytes())
 }
 #[cfg(target_os = "linux")]
@@ -226,10 +246,23 @@ fn info(kind: Kind) -> Value {
     })();
     let mut row = json!({"component":kind,"current":current});
     for label in ["next", "previous"] {
-        let path = kind.slot(label);
+        let mut path = kind.slot(label);
+        let mut memory = false;
+        if label == "next"
+            && !path.exists()
+            && ram_capable()
+            && ram_slot(kind, label).exists()
+            && low::dir(0).is_ok()
+        {
+            path = ram_slot(kind, label);
+            memory = true;
+        }
         if let Ok(hash) = manifest(&path) {
             if path.is_file() && current.as_ref() != Some(&hash) {
                 row[label] = hash.into();
+                if memory {
+                    row["next_ram"] = true.into();
+                }
             }
         }
     }
@@ -273,7 +306,7 @@ pub(crate) fn run(
             .ok()
             .and_then(|v| serde_json::from_slice::<Value>(&v).ok());
         return Ok(
-            json!({"ok":true,"supervised":supervised(),"can_restart":can_restart(),"busy":pending(),
+            json!({"ok":true,"supervised":supervised(),"can_restart":can_restart(),"ram_updates":ram_capable(),"disk_budget":crate::storage::Target::Upgrade.check(0).unwrap_or(0),"busy":pending(),
                    "transfer":crate::components::progress_report(),
                    "result":result,"items":[info(Kind::Panel),info(Kind::Mihomo)]}),
         );
@@ -303,12 +336,27 @@ pub(crate) fn run(
         submit(log, &request)?;
         return Ok(json!({"ok":true,"request":request["restart"]}));
     }
-    let job: Job = serde_json::from_value(args.clone()).map_err(|_| BAD)?;
+    if args.get("ram").is_some() {
+        return Err(BAD);
+    }
+    let mut job: Job = serde_json::from_value(args.clone()).map_err(|_| BAD)?;
+    if !job.rollback
+        && !job.input().try_exists().map_err(|_| BAD)?
+        && ram_slot(job.component, "next").is_file()
+    {
+        if !ram_capable() {
+            return Err(RESTART_RAM);
+        }
+        job.ram = true;
+    }
     if job.rollback != (action == "rollback") {
         return Err(BAD);
     }
     job.verify()?;
-    if !job.rollback {
+    if job.ram {
+        let bytes = regular(&job.input(), 160 * crate::storage::MIB)?.len();
+        low::space(crate::storage::Target::Upgrade, job.component.live(), bytes)?;
+    } else if !job.rollback {
         crate::storage::Target::Upgrade.check(0)?;
     }
     submit(log, &serde_json::to_value(&job).map_err(|_| IO)?)?;
@@ -322,10 +370,18 @@ pub(crate) use watch::supervise;
 #[cfg(any(target_os = "linux", test))]
 fn compatible(k: Kind, s: &str) -> bool {
     match k {
-        Kind::Panel => s == if crate::tcp_ingress::enabled() { REDIRECT_ABI } else { ABI },
+        Kind::Panel => {
+            s == if crate::tcp_ingress::enabled() {
+                REDIRECT_ABI
+            } else {
+                ABI
+            }
+        }
         Kind::Mihomo => {
             s.starts_with("Mihomo Meta ")
-                && s.split_ascii_whitespace().skip_while(|v| *v != "linux").nth(1)
+                && s.split_ascii_whitespace()
+                    .skip_while(|v| *v != "linux")
+                    .nth(1)
                     == Some(crate::components::GOARCH)
                 && s.contains("uvpnc-accounting-dns-v1")
         }
@@ -338,6 +394,17 @@ pub(crate) fn abi() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legacy_job_has_no_ram_flag_and_ram_input_cannot_be_a_rollback() {
+        let old = json!({"component":"panel","rollback":false,"current":"old","digest":"new"});
+        let mut job: Job = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&job).unwrap(), old);
+        assert!(job.input().starts_with(DIR));
+        job.ram = true;
+        assert!(job.input().starts_with(low::DIR));
+        job.rollback = true;
+        assert_eq!(job.verify(), Err(BAD));
+    }
     #[test]
     fn restart_targets_only_installed_core() {
         let a = restart_request(&json!({"component":"mihomo"})).unwrap();
@@ -356,7 +423,8 @@ mod tests {
             assert_eq!(compatible(Kind::Mihomo, &patched), arch == expected);
         }
         assert!(!compatible(Kind::Panel, "UVPNC-AX3-SUPERVISOR-0"));
-        assert!(compatible(Kind::Panel, ABI));
+        assert_eq!(compatible(Kind::Panel, ABI), !crate::tcp_ingress::enabled());
+        assert_eq!(compatible(Kind::Panel, REDIRECT_ABI), crate::tcp_ingress::enabled());
     }
     #[test]
     fn browser_cannot_supply_a_path_or_a_url() {

@@ -5,11 +5,11 @@ const assert=require('node:assert/strict');
 const path=require('node:path');
 const src=path.join(__dirname,'rust','src');
 const a='a'.repeat(64),b='b'.repeat(64),c='c'.repeat(64),d='d'.repeat(64);
-const release={version:'0.81b',tag:'v0.81b',panel:c,mihomo:d,core:'v1.19.35',upx:true};
+const release={version:'0.81b',tag:'v0.81b',panel:c,mihomo:d,core:'v1.19.35',upx:true,sizes:{panel:4000000,mihomo:57000000}};
 const state={active:'base',revision:7,version:'0.8b',traffic:{source:'core'},settings:{mode:'fake-ip'},nodes:[],network:{},scenarios:[]};
 const catalog={installed:{panel:'0.8b',mihomo:'v1.19.35'},names:[],cache:{},github:{
   supported:true,platform:'Linux ARM64',job:{running:false},clients:{},mihomo:{tags:['v1.19.36']}}};
-const supervisor={ok:true,supervised:true,can_restart:true,busy:false,items:[{component:'panel',current:a},{component:'mihomo',current:b}]};
+const supervisor={ok:true,supervised:true,can_restart:true,busy:false,disk_budget:5000000,ram_updates:true,items:[{component:'panel',current:a},{component:'mihomo',current:b}]};
 async function main(){
  const browser=await chromium.launch({executablePath:process.env.CHROME_BIN||undefined,headless:true,
    args:['--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND']});
@@ -103,6 +103,7 @@ async function main(){
   fail=true;await op('mihomo','github').click();
   await p.getByText('Invalid checksum',{exact:true}).waitFor();
   assert.equal(await op('mihomo','rollback').count(),0);
+  assert.match(prompts.at(-1),/RAM-диск.*питание/);
   fail=false;await op('mihomo','github').click();
   await op('mihomo','rollback').waitFor();
   assert.deepEqual(calls.at(-1),{action:'github',args:{component:'mihomo',tag:release.tag,current:b,digest:d}});

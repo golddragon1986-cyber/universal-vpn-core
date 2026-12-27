@@ -80,6 +80,7 @@ fn outcome(row: &Value, stamp: &Value, result: &Value) -> (&'static str, &'stati
         "ready" if job["rollback"] == true => ("done", "Прежняя сборка восстановлена и проверена"),
         "ready" => ("done", "Сборка запущена и проверена"),
         "recovered" => ("error", "Ошибка запуска, выполнен автоматический откат"),
+        "restore_failed" => ("error", crate::storage::low::RESTORE),
         "rejected" => ("error", "Проверка сборки не пройдена"),
         _ => missing,
     }

@@ -110,7 +110,10 @@
     const before=reported;
     try{
       if(action==='versions')await api('versions');
-      else if(apk)await api('package',{name:key,operation:op,version:version||''});
+      else if(apk){
+        const result=await api('package',{name:key,operation:op,version:version||''});
+        if(result?.ram_update)toast(tr('Пакет проверен и установлен через RAM-диск'));
+      }
       else{
         const result=await window.moduleRun('components',op,{component:key,...(version?{version}:{})});
         if(before===reported||reported.key!==result.job.key)latest.github.job=result.job;
@@ -276,7 +279,7 @@
     host.replaceChildren(wrapper,grid);
     table(grid.id,['Компонент','Текущая версия','Доступные версии','Управление'],rows.map(r=>r.row));
     const why='Панель и Mihomo обновляются из выпусков Universal VPN Core. Версии Mihomo из MetaCubeX доступны только для просмотра.';
-    noteBox.prepend(note(why),note('Для установки из GitHub нужен архив для этой архитектуры с опубликованной суммой SHA-256.'));
+    noteBox.prepend(note('Если для двух версий не хватает места, обновление выполняется в ОЗУ с автоматическим откатом при ошибке. Не отключайте питание.'),note(why),note('Для установки из GitHub нужен архив для этой архитектуры с опубликованной суммой SHA-256.'));
     $('release-components').replaceChildren(noteBox)
   }
   window.refreshComponents=read;

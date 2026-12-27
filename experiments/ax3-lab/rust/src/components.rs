@@ -2,7 +2,7 @@
 //! URLs, shell commands, archive paths or unverified binaries reach exec.
 mod history;
 pub(crate) mod github;
-use crate::{native, storage::ram, system, vpn};
+use crate::{native, storage::{ram,low,Target}, system, vpn};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -452,7 +452,9 @@ fn download(client: &str, e: &Entry) -> Checked<File> {
     }
     // Reserve disk only for the extracted program. Never create an archive
     // beside it, even when RAM or an anonymous temporary file is unavailable.
-    crate::storage::Target::Client.check(binary_estimate(e.size))?;
+    if !Path::new(BIN).join(client).is_file() {
+        Target::Client.check(binary_estimate(e.size))?;
+    }
     let file = ram::archive(e.size)?;
     let mut response = release_response(&e.url(client), 180)?;
     receive_archive(file, response.body_mut().as_reader(), e)
@@ -580,7 +582,12 @@ fn transfer(
     }
     Ok(format!("{:x}", hasher.finalize()))
 }
+#[cfg(test)]
 fn unpack(client: &str, archive: File, out: &mut File) -> Checked<String> {
+    extract_binary(client,archive,|part,size,phase|transfer(part,Output::Binary(out),size,phase))
+}
+fn extract_binary(client: &str, archive: File,
+    mut extract:impl FnMut(&mut dyn Read,u64,&'static str)->Checked<String>) -> Checked<String> {
     let mut hash = None;
     if client == "xray" {
         let mut zip = zip::ZipArchive::new(BufReader::new(archive)).map_err(|_| FORMAT)?;
@@ -588,7 +595,7 @@ fn unpack(client: &str, archive: File, out: &mut File) -> Checked<String> {
             return Err(FORMAT);
         }
         for i in 0..zip.len() {
-            let part = zip.by_index(i).map_err(|_| FORMAT)?;
+            let mut part = zip.by_index(i).map_err(|_| FORMAT)?;
             let path = part.enclosed_name().ok_or(FORMAT)?;
             if path.file_name().and_then(|s| s.to_str()) != Some(client) {
                 continue;
@@ -597,7 +604,7 @@ fn unpack(client: &str, archive: File, out: &mut File) -> Checked<String> {
                 return Err(FORMAT);
             }
             let size = part.size();
-            hash = Some(transfer(part, Output::Binary(out), size, "Распаковка Xray")?);
+            hash = Some(extract(&mut part, size, "Распаковка Xray")?);
         }
     } else if client == "sing-box" {
         let source =
@@ -607,7 +614,7 @@ fn unpack(client: &str, archive: File, out: &mut File) -> Checked<String> {
             if i >= 512 {
                 return Err(FORMAT);
             }
-            let part = item.map_err(|_| FORMAT)?;
+            let mut part = item.map_err(|_| FORMAT)?;
             let path = part.path().map_err(|_| FORMAT)?;
             if path.components().any(|c| {
                 !matches!(
@@ -624,7 +631,7 @@ fn unpack(client: &str, archive: File, out: &mut File) -> Checked<String> {
                 return Err(FORMAT);
             }
             let size = part.size();
-            hash = Some(transfer(part, Output::Binary(out), size, "Распаковка sing-box")?);
+            hash = Some(extract(&mut part, size, "Распаковка sing-box")?);
         }
     }
     hash.ok_or(FORMAT)
@@ -821,6 +828,20 @@ fn swap(
     }
     Ok(())
 }
+// A read-only descriptor keeps a RAM candidate alive for the version
+// and configuration checks. sing-box can exceed the /dev/shm mount limit.
+#[cfg(target_os = "linux")]
+fn readonly_ram(file:File)->Checked<(File,PathBuf)> {
+    use std::os::fd::AsRawFd;
+    let path=|f:&File|PathBuf::from(format!("/proc/self/fd/{}",f.as_raw_fd()));
+    let ro=File::open(path(&file)).map_err(|_|IO)?;
+    let exe=path(&ro);
+    drop(file);
+    Ok((ro,exe))
+}
+#[cfg(not(target_os = "linux"))]
+fn readonly_ram(_:File)->Checked<(File,PathBuf)> { Err(ARCH) }
+
 fn install(client: &str, choice: Option<Entry>, rollback: bool) -> Checked<()> {
     check_exclusive()?;
     if !supported_target() {
@@ -828,7 +849,6 @@ fn install(client: &str, choice: Option<Entry>, rollback: bool) -> Checked<()> {
     }
     let writer = if choice.is_some() {
         let guard = crate::storage::writer()?;
-        crate::storage::Target::Client.check(0)?;
         Some(guard)
     } else {
         None
@@ -849,8 +869,9 @@ fn install(client: &str, choice: Option<Entry>, rollback: bool) -> Checked<()> {
     if present && current.is_none() {
         return Err("В каталоге уже есть клиент, установленный вне панели");
     }
+    let mut ram_file=None;
     let prepared = if let Some(e) = choice {
-        let path = stage.0.join("binary");
+        let mut path = stage.0.join("binary");
         if rollback && (!present || previous_entry(&old["previous"], client).as_ref() != Some(&e)) {
             return Err("Список доступных версий изменился. Откройте раздел повторно");
         }
@@ -859,26 +880,38 @@ fn install(client: &str, choice: Option<Entry>, rollback: bool) -> Checked<()> {
             prior_hash.to_owned()
         } else {
             let archive = download(client, &e)?;
-            let mut candidate = OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .read(true)
-                .open(&path)
-                .map_err(|_| IO)?;
-            let digest = unpack(client, archive, &mut candidate)?;
-            if rollback && !prior_hash.is_empty() && prior_hash != digest {
+            let digest=extract_binary(client,archive,|part,size,phase|{
+                if size==0 || size>MAX {return Err(FORMAT);}
+                let memory=present && low::needed(Target::Client,size)?;
+                let mut candidate=if memory {
+                    low::space(Target::Client,&dest,size)?;
+                    ram::archive(size)?
+                } else {
+                    Target::Client.check(size)?;
+                    OpenOptions::new().create_new(true).write(true).read(true).open(&path).map_err(|_|IO)?
+                };
+                let hash=if memory {
+                    transfer(part,Output::Archive(&mut candidate),size,"Распаковка клиента на RAM-диск")?
+                } else {
+                    transfer(part,Output::Binary(&mut candidate),size,phase)?
+                };
+                progress("Проверка версии и архитектуры",0,0);
+                elf(&mut candidate)?;
+                #[cfg(unix)] {
+                    use std::os::unix::fs::PermissionsExt;
+                    candidate.set_permissions(fs::Permissions::from_mode(0o755)).map_err(|_|IO)?;
+                }
+                candidate.sync_all().map_err(|_|IO)?;
+                if memory {
+                    let (file,name)=readonly_ram(candidate)?;
+                    path=name;
+                    ram_file=Some(file);
+                }
+                Ok(hash)
+            })?;
+            if rollback && !prior_hash.is_empty() && prior_hash!=digest {
                 return Err("Сумма клиента не совпадает с версией для отката");
             }
-            progress("Проверка версии и архитектуры", 0, 0);
-            elf(&mut candidate)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                candidate
-                    .set_permissions(fs::Permissions::from_mode(0o755))
-                    .map_err(|_| IO)?;
-            }
-            candidate.sync_all().map_err(|_| IO)?;
             digest
         };
         check_version(&path, client, &e.version)?;
@@ -899,6 +932,10 @@ fn install(client: &str, choice: Option<Entry>, rollback: bool) -> Checked<()> {
         installed[client] = Value::Null;
         None
     };
+    if ram_file.is_some(){
+        installed[client]["previous"]=Value::Null;
+        installed[client]["previous_digest"]="".into();
+    }
     drop(writer);
     progress("Проверка действующей конфигурации", 0, 0);
     let _guard = native::CHANGE
@@ -924,6 +961,32 @@ fn install(client: &str, choice: Option<Entry>, rollback: bool) -> Checked<()> {
         }) {
             return Err("Сначала переведите соединения на другой клиент и примените изменения");
         }
+    }
+    if let Some(ref file)=ram_file {
+        let _writer=crate::storage::writer()?;
+        let source=prepared.as_deref().ok_or(BAD)?;
+        let mark=s(&installed[client]["digest"]);
+        let previous=s(&old["digest"]);
+        let size=file.metadata().map_err(|_|IO)?.len();
+        let mut saved=low::Backup::new(Target::Client,&dest,previous,size)?;
+        progress("Обновление клиента через RAM-диск",0,0);
+        let saved=std::cell::RefCell::new(&mut saved);
+        return vpn::replace_client(client,
+            ||{
+                saved.borrow().install(source,mark)?;
+                check_version(&dest,client,s(&installed[client]["entry"]["version"]))
+            },
+            ||history::publish(Path::new(BIN),client,&stage.0.join("old"),
+                s(&old["previous_digest"]),"",||native::save(MANIFEST,&installed)),
+            ||{
+                if saved.borrow_mut().restore(mark).is_err(){
+                    saved.borrow_mut().retain();
+                    return Err(low::RESTORE);
+                }
+                job()["recovered"]=true.into();
+                Ok(())
+            }
+        );
     }
     progress("Обновление клиента", 0, 0);
     swap(

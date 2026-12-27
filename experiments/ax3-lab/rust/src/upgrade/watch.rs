@@ -17,8 +17,44 @@ fn stopping() -> bool {
 fn wait() {
     thread::sleep(Duration::from_millis(250))
 }
-fn process(executable: &Path, args: &[&str]) -> Checked<Child> {
+// Supervision survives an exec of PID 1. Children stay in their own
+// process groups and keep their PIDs (including an untouched Mihomo).
+#[derive(Clone, Copy)]
+struct Service(libc::pid_t);
+impl Service {
+    fn running(&self) -> bool {
+        // SAFETY: wait only for this direct child, without retaining its status.
+        loop {
+            let rc = unsafe { libc::waitpid(self.0, std::ptr::null_mut(), libc::WNOHANG) };
+            if rc >= 0 {
+                return rc == 0;
+            }
+            if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                return false;
+            }
+        }
+    }
+    fn adopt(s: &str) -> Checked<Self> {
+        let id = s.parse::<libc::pid_t>().map_err(|_| BAD)?;
+        // SAFETY: getpgid only reads a kernel identifier.
+        if id <= 1 || unsafe { libc::getpgid(id) } != id {
+            return Err(BAD);
+        }
+        let status = fs::read_to_string(format!("/proc/{id}/status")).map_err(|_| BAD)?;
+        if !status
+            .lines()
+            .any(|l| l.strip_prefix("PPid:").is_some_and(|p| p.trim() == "1"))
+        {
+            return Err(BAD);
+        }
+        Ok(Self(id))
+    }
+}
+const HANDOVER: &str = "UVPNC_WATCH_HANDOVER";
+fn process(executable: &Path, args: &[&str]) -> Checked<Service> {
     Command::new(executable)
+        .env_remove(HANDOVER)
+        .env("UVPNC_WATCH_RAM", "1")
         .env("UVPNC_WATCH_RESTART", "1")
         .args(args)
         .stdin(Stdio::null())
@@ -26,10 +62,26 @@ fn process(executable: &Path, args: &[&str]) -> Checked<Child> {
         .stderr(Stdio::null())
         .process_group(0)
         .spawn()
+        .map(|child| Service(child.id() as libc::pid_t))
         .map_err(|_| "Не удалось запустить компонент")
 }
 fn running(child: &mut Child) -> bool {
     matches!(child.try_wait(), Ok(None))
+}
+fn terminate_service(child: Service) {
+    // A crashed panel may still have clients in its process group.
+    // SAFETY: this is a dedicated group started by process() or adopted from PID 1.
+    unsafe {
+        libc::kill(-child.0, libc::SIGTERM);
+    }
+    let start = Instant::now();
+    while child.running() && start.elapsed() < Duration::from_secs(5) {
+        thread::sleep(Duration::from_millis(50));
+    }
+    unsafe {
+        libc::kill(-child.0, libc::SIGKILL);
+        libc::waitpid(child.0, std::ptr::null_mut(), 0);
+    }
 }
 fn terminate(child: &mut Child) {
     // The panel owns its sidecar clients. Stop the whole isolated process group.
@@ -51,7 +103,11 @@ fn preflight(job: &Job) -> Checked<()> {
     let option = if job.component == Kind::Panel {
         // A pre-REDIRECT panel can report ready while silently omitting the
         // redir listener on the next apply. Check before creating the journal.
-        if crate::tcp_ingress::enabled() { "native-redirect-abi" } else { "native-abi" }
+        if crate::tcp_ingress::enabled() {
+            "native-redirect-abi"
+        } else {
+            "native-abi"
+        }
     } else {
         "-v"
     };
@@ -80,32 +136,40 @@ fn preflight(job: &Job) -> Checked<()> {
 }
 #[derive(Default)]
 struct Services {
-    panel: Option<Child>,
-    core: Option<Child>,
+    panel: Option<Service>,
+    core: Option<Service>,
 }
 impl Services {
     fn start(&mut self) -> Checked<()> {
+        self.start_from(None)
+    }
+    fn start_from(&mut self, trial: Option<(Kind, &Path)>) -> Checked<()> {
+        let binary = |k: Kind| match trial {
+            Some((kind, path)) if kind == k => path,
+            _ => k.live(),
+        };
         if self.core.is_none() {
             self.core = Some(process(
-                Path::new(CORE),
+                binary(Kind::Mihomo),
                 &["-d", "/etc/mihomo", "-f", "/etc/mihomo/native/run.json"],
             )?);
         }
         let _ = fs::remove_file(READY);
-        self.panel = Some(process(Path::new(PANEL), &["native"])?);
+        self.panel = Some(process(binary(Kind::Panel), &["native"])?);
         Ok(())
     }
     fn alive(&mut self) -> bool {
-        self.panel.as_mut().is_some_and(running) && self.core.as_mut().is_some_and(running)
+        self.panel.as_ref().is_some_and(Service::running)
+            && self.core.as_ref().is_some_and(Service::running)
     }
     fn pause(&mut self, core: bool) {
-        if let Some(mut p) = self.panel.take() {
-            terminate(&mut p);
+        if let Some(p) = self.panel.take() {
+            terminate_service(p);
         }
         if core {
-            if let Some(mut p) = self.core.take() {
+            if let Some(p) = self.core.take() {
                 let _ = crate::meter::flush();
-                terminate(&mut p);
+                terminate_service(p);
             }
         }
         while unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) } > 0 {}
@@ -115,7 +179,7 @@ impl Services {
         let Some(panel) = self.panel.as_ref() else {
             return false;
         };
-        let wanted = panel.id().to_string();
+        let wanted = panel.0.to_string();
         let mut checks = 0;
         while !stopping() && start.elapsed() < Duration::from_secs(55) && self.alive() {
             // The child writes its PID only after routes, selected profile, DNS,
@@ -152,6 +216,9 @@ impl Services {
         if stopping() {
             return Err(BUSY);
         }
+        if job.ram {
+            return self.exchange_ram(job);
+        }
         let k = job.component;
         replace(k.live(), &k.slot("rescue"))?;
         write(&journal(), &serde_json::to_vec(job).map_err(|_| IO)?)?;
@@ -169,7 +236,7 @@ impl Services {
             return complete(job, true);
         }
         // A bad panel must not interrupt a still healthy data plane.
-        let stop_core = k == Kind::Mihomo || !self.core.as_mut().is_some_and(running);
+        let stop_core = k == Kind::Mihomo || !self.core.as_ref().is_some_and(Service::running);
         self.pause(stop_core);
         complete(job, false)?;
         if !stopping() {
@@ -178,6 +245,7 @@ impl Services {
         Ok(())
     }
 }
+mod memory;
 impl Drop for Services {
     fn drop(&mut self) {
         self.pause(true);
@@ -195,20 +263,28 @@ pub(crate) fn supervise() -> Checked<()> {
         }
     }
     fs::create_dir_all(DIR).map_err(|_| IO)?;
+    let _ = low::dir(0);
     if journal().exists() {
         complete(&read_job(&journal())?, false)?;
     }
-    let _ = fs::remove_file(REQUEST);
-    fs::write(WATCH, std::process::id().to_string()).map_err(|_| IO)?;
-    if !Command::new(PANEL)
-        .arg("native-prepare")
-        .status()
-        .is_ok_and(|s| s.success())
-    {
-        return Err("Ошибка подготовки конфигурации");
-    }
-    let mut pair = Services::default();
-    pair.start()?;
+    let mut pair = match std::env::var(HANDOVER) {
+        Ok(value) => Services::adopt(&value)?,
+        Err(_) => {
+            let _ = fs::remove_file(REQUEST);
+            fs::write(WATCH, std::process::id().to_string()).map_err(|_| IO)?;
+            if !Command::new(PANEL)
+                .arg("native-prepare")
+                .status()
+                .map_err(|_| IO)?
+                .success()
+            {
+                return Err("Ошибка подготовки конфигурации");
+            }
+            let mut pair = Services::default();
+            pair.start()?;
+            pair
+        }
+    };
     while !stopping() && pair.alive() {
         if Path::new(REQUEST).exists() {
             // Let the response reach the browser before restarting the HTTP server.
@@ -226,7 +302,22 @@ pub(crate) fn supervise() -> Checked<()> {
             {
                 pair.restart(id)?;
             } else if let Ok(job) = read_job(path) {
-                if pair.exchange(&job).is_err() {
+                let outcome = pair.exchange(&job);
+                if job.ram {
+                    if let Err(e) = outcome {
+                        record(
+                            &job,
+                            if e == low::RESTORE {
+                                "restore_failed"
+                            } else {
+                                "rejected"
+                            },
+                        )?;
+                    }
+                    if outcome != Err(low::RESTORE) {
+                        memory::clear_input(&job);
+                    }
+                } else if outcome.is_err() {
                     if journal().exists() {
                         pair.pause(true);
                         complete(&job, false)?;
@@ -237,6 +328,7 @@ pub(crate) fn supervise() -> Checked<()> {
                 }
             }
             fs::remove_file(REQUEST).map_err(|_| IO)?;
+            pair.resume_disk();
         }
         wait();
     }

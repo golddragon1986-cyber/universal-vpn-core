@@ -1,4 +1,6 @@
 //! Local and transferable configuration backups, action history and live diagnostics.
+#[cfg(target_os = "linux")]
+mod apk_ram;
 mod legacy;
 mod portable;
 pub(crate) mod supervised;
@@ -487,8 +489,10 @@ fn apk_command(cmd: &str, names: &[&str], shm: Option<u64>) -> Command {
 }
 
 fn package(cmd: &str, names: &[&str]) -> Checked<String> {
-    let mut child = apk_command(cmd, names, crate::storage::ram::shm())
-        .stdin(Stdio::null())
+    run_apk(apk_command(cmd, names, crate::storage::ram::shm()))
+}
+fn run_apk(mut command:Command)->Checked<String>{
+    let mut child = command.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -693,7 +697,6 @@ fn manage(args: &Value) -> Checked<Value> {
             let spec = format!("{name}={version}");
             let _writer = crate::storage::writer()?;
             let root = crate::storage::Target::Apk;
-            root.check(0)?;
             crate::storage::ram::check(0)?;
             let query = package("query", &["--recursive", "--fields",
                 "name,version,installed-size", "--format", "json", "--no-progress", &spec])
@@ -701,7 +704,15 @@ fn manage(args: &Value) -> Checked<Value> {
             let plan = serde_json::from_str(&query).map_err(|_| APK_SIZE)?;
             let db = std::fs::read_to_string("/lib/apk/db/installed").map_err(|_| APK_SIZE)?;
             let installed = installed_packages(&db);
-            root.check(apk_peak(&plan, &installed, name, version)?)?;
+            let peak=apk_peak(&plan,&installed,name,version)?;
+            #[cfg(target_os = "linux")]
+            if crate::storage::low::needed(root,peak)? {
+                apk_ram::install(name,version,peak,installed[name]==version)?;
+                let mut status=components();
+                status["ram_update"]=true.into();
+                return Ok(status);
+            }
+            root.check(peak)?;
             crate::storage::ram::check(0)?;
             if installed[name] == version {
                 package("fix", &["--no-progress", "--reinstall", name])?;

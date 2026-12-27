@@ -1,6 +1,7 @@
 //! Peak additional space, measured on the destination filesystem. Existing
 //! files (including rollback hard links) are already reflected in f_bavail.
 pub(crate) mod ram;
+pub(crate) mod low;
 use std::cell::Cell;
 use std::sync::{Mutex, MutexGuard};
 
@@ -56,6 +57,8 @@ pub fn shortage(bytes: u64, budget: u64) -> &'static str {
     SHORTAGE.set(Some((bytes.saturating_add(RESERVE), budget.saturating_add(RESERVE))));
     LOW
 }
+
+pub(crate) fn available(target:Target)->Checked<u64>{target.available().ok_or(UNKNOWN)}
 
 impl Target {
     fn available(self) -> Option<u64> {

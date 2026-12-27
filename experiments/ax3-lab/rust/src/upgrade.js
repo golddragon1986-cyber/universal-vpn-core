@@ -15,7 +15,7 @@
     const row=data.updater?.items?.find(r=>r.component===key);
     const release=data.cache?.uvpnc;
     const entries=[];
-    if(valid(row?.next))entries.push(staged(row.next));
+    if(valid(row?.next))entries.push({...staged(row.next),ram:!!row.next_ram});
     if(release&&/^v\d{1,4}\.\d{1,6}b$/.test(release.tag)&&release.tag==='v'+release.version&&valid(release[key])){
       const same=row?.current===release[key];
       const localPanel=key==='panel'&&data.installed?.panel===release.version&&!same;
@@ -25,12 +25,12 @@
         return entries
       }
       if(row?.next===release[key]){
-        return [{...staged(row.next,tag),release:release.tag}];
+        return [{...staged(row.next,tag),release:release.tag,ram:!!row.next_ram}];
       }
       const cached=data.cache?.errors?.uvpnc?' · '+tr('Сохранённые данные'):'';
       entries.push({tag,source:'GitHub'+cached+(release.upx?' · UPX':'')+(same?' · '+tr('Установлено'):''),
         id:'uvpnc:'+release.tag,digest:release[key],op:same||localPanel?null:'github',
-        release:release.tag,localPanel})
+        ram:release.sizes?.[key]>data.updater?.disk_budget,release:release.tag,localPanel})
     }
     return entries
   }
@@ -43,7 +43,7 @@
       if(!current||current.current!==row.current)throw Error(tr('Версия компонента изменилась. Проверьте её ещё раз.'));
       if(valid(current.next)){
         if(current.next!==choice.digest)throw Error(tr(conflict));
-        choice=staged(current.next,choice.tag);
+        choice={...staged(current.next,choice.tag),ram:!!current.next_ram};
       }
     }
     const action=choice.op;
@@ -52,24 +52,25 @@
     const prompt=restart?'Перезапустить установленную версию Mihomo':rollback?'Вернуть предыдущую сборку?':
       action==='github'?'Установить обновление из GitHub?':'Установить подготовленную сборку?';
     const text=[tr(prompt),restart?'':tr(labels[component])+' · '+(choice.tag||choice.digest.slice(0,12)),tr(effect)];
+    if(choice.ram)text.push(tr('Обновление через RAM-диск. При ошибке вернём прежнюю версию. Не выключайте питание. После успеха копия для ручного отката не сохраняется.'));
     if(!confirm(text.filter(Boolean).join('\n')))return;
     notify(tr(action==='github'?'Проверка выпуска GitHub':restart?'Перезапускаем Mihomo…':'Проверяем сборку…'));
     const req=action==='github'?{component,tag:choice.release,current:row.current,digest:choice.digest}:
       restart?{component}:{component,rollback,current:row.current,digest:choice.digest};
     const res=await api(action,req);
     if(restart&&!res.request)throw Error(tr('Не получен номер запроса на перезапуск Mihomo.'));
-    for(let i=0;i<(action==='github'?245:80);i++){
+    for(let i=0;i<(action==='github'?360:200);i++){
       await new Promise(resolve=>setTimeout(resolve,1500));
       const data=await api('status').catch(()=>null);
       if(!data)continue;
       const j=data.transfer;
       if(action==='github'&&j?.action==='github'&&j.key===res.key&&j.digest===choice.digest){
         if(j.running){
-          notify(tr(j.phase)+(j.total?' · '+size(j.bytes)+' / '+size(j.total):''));continue
+          notify((j.ram?'RAM · ':'')+tr(j.phase)+(j.total?' · '+size(j.bytes)+' / '+size(j.total):''));continue
         }
         if(j.success===false)throw Error(tr(j.phase))
       }
-      notify(tr('Ждём подтверждения запуска…'));
+      notify((choice.ram?'RAM · ':'')+tr('Ждём подтверждения запуска…'));
       const r=data.result;
       if(data.busy||r?.component!==component)continue;
       if(restart){
@@ -83,6 +84,7 @@
         return tr(rollback?'Прежняя версия восстановлена':'Сборка запущена')
       }
       if(r.result==='recovered')throw Error(tr('При запуске произошла ошибка, предыдущая сборка восстановлена'));
+      if(r.result==='restore_failed')throw Error(tr('Автоматическое восстановление не подтверждено. Проверьте контейнер.'));
       if(r.result==='rejected')throw Error(tr('Проверка сборки не пройдена'))
     }
     throw Error(tr('Панель ещё не подтвердила запуск. Проверьте состояние повторно.'))

@@ -1890,10 +1890,13 @@ pub fn serve() -> Checked<()> {
         crate::system::start();
         crate::corelog::start();
     };
-    if crate::migrate083::pending() {
-        // A trial can serve health checks, never mutate RouterOS or run scheduled jobs.
+    if crate::migrate083::pending() || crate::upgrade::pending() {
+        // Both the RAM trial and the final candidate must first report healthy.
+        // Do not publish routes or start background jobs from a failed trial.
         std::thread::spawn(move || {
-            while crate::migrate083::pending() { std::thread::sleep(Duration::from_millis(250)); }
+            while crate::migrate083::pending() || crate::upgrade::pending() {
+                std::thread::sleep(Duration::from_millis(250));
+            }
             start_workers();
         });
     } else {

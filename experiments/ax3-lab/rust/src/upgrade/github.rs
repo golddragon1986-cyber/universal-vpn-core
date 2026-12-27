@@ -204,7 +204,7 @@ impl Release {
     }
     fn public(&self) -> Value {
         json!({"tag":self.tag,"version":self.version,"core":self.core,"upx":self.upx,
-          "component_updates":self.component_updates,
+          "component_updates":self.component_updates,"sizes":{"panel":self.panel.size,"mihomo":self.mihomo.size},
           "size":self.tar.size,"panel":self.panel.hash,"mihomo":self.mihomo.hash})
     }
 }
@@ -382,8 +382,10 @@ fn clean() -> Checked<()> {
     Ok(())
 }
 fn vacant(k: Kind) -> Checked<()> {
-    let next = k.slot("next");
-    check_slot([&next, &suffix(&next, "sha256")].map(|p| fs::symlink_metadata(p).map(|_| ())))
+    for next in [k.slot("next"),ram_slot(k,"next")] {
+        check_slot([&next, &suffix(&next, "sha256")].map(|p| fs::symlink_metadata(p).map(|_| ())))?;
+    }
+    Ok(())
 }
 // Only ENOENT proves a path is vacant. Never overwrite an unreadable slot.
 fn check_slot(paths: [std::io::Result<()>; 2]) -> Checked<()> {
@@ -420,13 +422,23 @@ fn download(sel: &Selection, ticket: &mut Option<system::Ticket>) -> Checked<()>
         return Err(CHANGED);
     }
     let writer = crate::storage::writer()?;
-    let path = kind.slot("github-tmp");
+    let target = crate::storage::Target::Upgrade;
+    let ram = low::needed(target,file.size)?;
+    if ram {
+        if !ram_capable(){return Err(RESTART_RAM);}
+        low::space(target,kind.live(),file.size)?;
+        low::dir(file.size)?;
+        crate::storage::ram::check(file.size.saturating_add(regular(kind.live(),160*MIB)?.len()).saturating_add(2*MIB))?;
+    }
+    let slot = |label:&str| if ram {ram_slot(kind,label)} else {kind.slot(label)};
+    let path = slot("github-tmp");
     // A previous interrupted download can only leave this unlinked scratch file.
     if path.exists() {
         fs::remove_file(&path).map_err(|_| IO)?
     }
     // The OCI tar is streamed and the previous binary is hard-linked.
-    crate::storage::Target::Upgrade.check(file.size)?;
+    if !ram { target.check(file.size)?; }
+    if ram {components::job()["ram"]=true.into();}
     let mut dst = File::create_new(&path).map_err(|_| IO)?;
     let tmp = Temp(path);
     let mut response =
@@ -454,7 +466,7 @@ fn download(sel: &Selection, ticket: &mut Option<system::Ticket>) -> Checked<()>
     clean()?;
     sel.check()?;
     vacant(kind)?;
-    let next = kind.slot("next");
+    let next = slot("next");
     let sum = suffix(&next, "sha256");
     fs::hard_link(&tmp.0, &next).map_err(|_| IO)?;
     let result = (|| {
@@ -464,6 +476,7 @@ fn download(sel: &Selection, ticket: &mut Option<system::Ticket>) -> Checked<()>
             current: sel.current.clone(),
             digest: sel.digest.clone(),
             rollback: false,
+            ram,
         };
         job.verify()?;
         submit(ticket, &serde_json::to_value(job).map_err(|_| IO)?)

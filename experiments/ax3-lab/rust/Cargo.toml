@@ -25,6 +25,9 @@ flate2 = "1"
 rusqlite = { version = "0.32.1", default-features = false, features = ["bundled"] }
 zstd = { version = "0.13.3", default-features = false }
 
+[build-dependencies]
+flate2 = "1"
+
 [profile.release]
 opt-level = "s"
 lto = true

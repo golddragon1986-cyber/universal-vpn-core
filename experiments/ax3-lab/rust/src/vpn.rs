@@ -24,6 +24,7 @@ pub(crate) use profiles::{default_geo_id, default_geo_source, geo_id};
 #[path = "vpn/sidecar.rs"]
 mod sidecar;
 pub use sidecar::{check_client, clients, restart, stage};
+pub(crate) use sidecar::replace_client;
 #[path = "vpn/autobalance.rs"]
 mod autobalance;
 #[path = "vpn/provider.rs"]

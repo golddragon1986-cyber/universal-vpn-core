@@ -873,6 +873,39 @@ pub fn restart(engine: &str) -> Checked<()> {
     *p = Runtime::spawn(engine, p.cfg.clone())?;
     Ok(())
 }
+/// Hold LIVE throughout the critical section, including rollback. Otherwise
+/// the background monitor could reopen the old binary just before unlink.
+pub(crate) fn replace_client(
+    engine: &str,
+    install: impl FnOnce() -> Checked<()>,
+    commit: impl FnOnce() -> Checked<()>,
+    restore: impl FnOnce() -> Checked<()>,
+) -> Checked<()> {
+    if !matches!(engine, SB | XR) { return Err(BAD); }
+    let mut live=LIVE.lock().map_err(|_|START)?;
+    let mut runtime=live.get_mut(engine);
+    let stop = |p:&mut Runtime| -> Checked<()> {
+        if p.running() {
+            p.child.kill().map_err(|_|START)?;
+            p.child.wait().map_err(|_|START)?;
+        }
+        Ok(())
+    };
+    if let Some(p)=runtime.as_deref_mut(){stop(p)?;}
+    let changed=(||{
+        install()?;
+        if let Some(p)=runtime.as_deref_mut(){*p=Runtime::spawn(engine,p.cfg.clone())?;}
+        commit()
+    })();
+    if let Err(e)=changed {
+        if let Some(p)=runtime.as_deref_mut(){stop(p)?;}
+        restore()?;
+        if let Some(p)=runtime { *p=Runtime::spawn(engine,p.cfg.clone()).map_err(|_|crate::storage::low::RESTORE)?; }
+        return Err(e);
+    }
+    Ok(())
+}
+
 pub fn start() {
     static STARTED: OnceLock<()> = OnceLock::new();
     STARTED.get_or_init(|| {
