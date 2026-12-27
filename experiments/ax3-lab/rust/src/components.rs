@@ -2,7 +2,7 @@
 //! URLs, shell commands, archive paths or unverified binaries reach exec.
 mod history;
 pub(crate) mod github;
-use crate::{native, system, vpn};
+use crate::{native, storage::ram, system, vpn};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -425,7 +425,7 @@ fn release_url(url: &url::Url) -> bool {
             )
         )
 }
-fn download(client: &str, e: &Entry, path: &Path) -> Checked<File> {
+fn download(client: &str, e: &Entry) -> Checked<File> {
     if !e.valid(client) {
         return Err(BAD);
     }
@@ -443,26 +443,27 @@ fn download(client: &str, e: &Entry, path: &Path) -> Checked<File> {
         if file.metadata().map_err(|_| IO)?.len() != e.size {
             return Err(HASH);
         }
-        if transfer(&mut file, None, e.size, "Проверка локального архива")? != e.sha256
+        if transfer(&mut file, Output::Verify, e.size, "Проверка локального архива")? != e.sha256
         {
             return Err(HASH);
         }
         file.rewind().map_err(|_| IO)?;
         return Ok(file);
     }
-    crate::storage::Target::Client.check(archive_peak(e.size))?;
+    // Reserve disk only for the extracted program. Never create an archive
+    // beside it, even when RAM or an anonymous temporary file is unavailable.
+    crate::storage::Target::Client.check(binary_estimate(e.size))?;
+    let file = ram::archive(e.size)?;
     let mut response = release_response(&e.url(client), 180)?;
-    let mut file = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .read(true)
-        .open(path)
-        .map_err(|_| IO)?;
+    receive_archive(file, response.body_mut().as_reader(), e)
+}
+
+fn receive_archive(mut file: File, source: impl Read, e: &Entry) -> Checked<File> {
     let digest = transfer(
-        response.body_mut().as_reader(),
-        Some(&mut file),
+        source,
+        Output::Archive(&mut file),
         e.size,
-        "Загрузка с GitHub",
+        "Загрузка архива на RAM-диск",
     )?;
     if digest != e.sha256 {
         return Err(HASH);
@@ -498,9 +499,9 @@ pub(crate) fn release_response(
     Err("Слишком много перенаправлений GitHub")
 }
 // GitHub reports the compressed size only. Budget a 3:1 binary until
-// ZIP/TAR supplies the exact size. Both files coexist during extraction.
-fn archive_peak(size: u64) -> u64 {
-    size.saturating_add(size.saturating_mul(3).min(MAX))
+// ZIP/TAR supplies the exact size. The compressed bytes live only in RAM.
+fn binary_estimate(size: u64) -> u64 {
+    size.saturating_mul(3).min(MAX)
 }
 fn release_pages(file: &File) -> Checked<()> {
     file.sync_data().map_err(|_| IO)?;
@@ -515,16 +516,22 @@ fn release_pages(file: &File) -> Checked<()> {
     }
     Ok(())
 }
+enum Output<'a> {
+    Verify,
+    Archive(&'a mut File),
+    Binary(&'a mut File),
+}
+
 fn transfer(
     input: impl Read,
-    mut target: Option<&mut File>,
+    mut target: Output<'_>,
     expected: u64,
     phase: &'static str,
 ) -> Checked<String> {
     if !(1..=MAX).contains(&expected) {
         return Err(FORMAT);
     }
-    if target.is_some() {
+    if matches!(target, Output::Binary(_)) {
         crate::storage::Target::Client.check(expected)?;
     }
     progress(phase, 0, expected);
@@ -544,11 +551,22 @@ fn transfer(
         if sum > expected {
             return Err("Файл больше ожидаемого размера");
         }
-        if let Some(f) = &mut target {
-            f.write_all(&data[..n]).map_err(|_| IO)?;
-            if sum >= next {
-                release_pages(f)?;
-                next += 8 * 1024 * 1024;
+        match &mut target {
+            Output::Verify => (),
+            Output::Archive(f) => {
+                if sum >= next {
+                    // Already written pages are charged to the cgroup.
+                    ram::check(expected - (sum - n as u64))?;
+                    next += 8 * 1024 * 1024;
+                }
+                f.write_all(&data[..n]).map_err(|_| ram::WRITE)?;
+            }
+            Output::Binary(f) => {
+                f.write_all(&data[..n]).map_err(|_| IO)?;
+                if sum >= next {
+                    release_pages(f)?;
+                    next += 8 * 1024 * 1024;
+                }
             }
         }
         hasher.update(&data[..n]);
@@ -557,7 +575,7 @@ fn transfer(
     if sum != expected {
         return Err("Файл загружен не полностью");
     }
-    if let Some(f) = target {
+    if let Output::Binary(f) = target {
         release_pages(f)?;
     }
     Ok(format!("{:x}", hasher.finalize()))
@@ -579,7 +597,7 @@ fn unpack(client: &str, archive: File, out: &mut File) -> Checked<String> {
                 return Err(FORMAT);
             }
             let size = part.size();
-            hash = Some(transfer(part, Some(out), size, "Распаковка Xray")?);
+            hash = Some(transfer(part, Output::Binary(out), size, "Распаковка Xray")?);
         }
     } else if client == "sing-box" {
         let source =
@@ -606,7 +624,7 @@ fn unpack(client: &str, archive: File, out: &mut File) -> Checked<String> {
                 return Err(FORMAT);
             }
             let size = part.size();
-            hash = Some(transfer(part, Some(out), size, "Распаковка sing-box")?);
+            hash = Some(transfer(part, Output::Binary(out), size, "Распаковка sing-box")?);
         }
     }
     hash.ok_or(FORMAT)
@@ -840,8 +858,7 @@ fn install(client: &str, choice: Option<Entry>, rollback: bool) -> Checked<()> {
         let binary_hash = if rollback && history::candidate(Path::new(BIN), client, prior_hash, &path)? {
             prior_hash.to_owned()
         } else {
-            let archive_path = stage.0.join("release");
-            let archive = download(client, &e, &archive_path)?;
+            let archive = download(client, &e)?;
             let mut candidate = OpenOptions::new()
                 .create_new(true)
                 .write(true)
@@ -849,7 +866,6 @@ fn install(client: &str, choice: Option<Entry>, rollback: bool) -> Checked<()> {
                 .open(&path)
                 .map_err(|_| IO)?;
             let digest = unpack(client, archive, &mut candidate)?;
-            let _ = fs::remove_file(archive_path);
             if rollback && !prior_hash.is_empty() && prior_hash != digest {
                 return Err("Сумма клиента не совпадает с версией для отката");
             }
@@ -1070,18 +1086,18 @@ pub fn run(action: &str, args: &Value, log: &mut Option<system::Ticket>) -> Chec
 mod tests {
     use super::*;
     #[test]
-    fn client_archive_and_binary_coexist() {
+    fn client_disk_budget_excludes_archive_and_retains_reserve() {
         use crate::storage::{with_free, Target, MIB};
-        assert_eq!(archive_peak(15 * MIB), 60 * MIB);
-        assert_eq!(archive_peak(MAX), MAX * 2);
-        with_free(67 * MIB, || {
-            assert!(Target::Client.check(15 * MIB).is_ok());
-            assert!(Target::Client.check(archive_peak(15 * MIB)).is_err());
+        assert_eq!(binary_estimate(15 * MIB), 45 * MIB);
+        assert_eq!(binary_estimate(MAX), MAX);
+        with_free(53 * MIB, || {
+            assert!(Target::Client.check(binary_estimate(15 * MIB)).is_ok());
+            assert!(Target::Client.check(binary_estimate(15 * MIB) + 1).is_err());
             let mut j = json!({"component":"xray","action":"install"});
             let (status, msg) = complete(&mut j, Target::Client.check(60*MIB).map(|_| ()));
             assert_eq!(status, "error");
             assert!(msg.contains("68 МиБ"));
-            assert!(s(&j["phase"]).contains("67 МиБ"));
+            assert!(s(&j["phase"]).contains("53 МиБ"));
         });
     }
     pub(super) fn test_directory(name: &str) -> PathBuf {
@@ -1282,9 +1298,9 @@ mod tests {
     }
     #[test]
     fn reject_bad_sizes_and_architecture() {
-        assert!(transfer(&b"bad"[..], None, 2, "test").is_err());
-        assert!(transfer(&b"bad"[..], None, 4, "test").is_err());
-        assert!(transfer(&b""[..], None, MAX + 1, "test").is_err());
+        assert!(transfer(&b"bad"[..], Output::Verify, 2, "test").is_err());
+        assert!(transfer(&b"bad"[..], Output::Verify, 4, "test").is_err());
+        assert!(transfer(&b""[..], Output::Verify, MAX + 1, "test").is_err());
         for armv7 in [true, false] {
             let mut bytes = executable(armv7);
             let validate = |data: &[u8]| elf_for(&mut std::io::Cursor::new(data), if armv7 { "arm" } else { "arm64" });
@@ -1360,6 +1376,32 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
+    fn ram_download_keeps_disk_budget_separate_and_verifies_before_unpack() {
+        let bytes = b"test archive";
+        let mut entry = Entry {
+            version: "v1.0".into(),
+            asset: "sample".into(),
+            size: bytes.len() as u64,
+            sha256: format!("{:x}", Sha256::digest(bytes)),
+        };
+        let receive = |e: &Entry| receive_archive(ram::archive(e.size)?, &bytes[..], e);
+        crate::storage::with_free(0, || {
+            let mut file = receive(&entry).unwrap();
+            assert_eq!(file.stream_position().unwrap(),0);
+            let mut buf = Vec::new();
+            file.read_to_end(&mut buf).unwrap();
+            assert_eq!(buf,bytes);
+            entry.sha256 = "0".repeat(64);
+            assert_eq!(receive(&entry).unwrap_err(),HASH);
+            entry.size += 1;
+            assert_eq!(receive(&entry).unwrap_err(),"Файл загружен не полностью");
+            entry.size -= 2;
+            assert_eq!(receive(&entry).unwrap_err(),"Файл больше ожидаемого размера");
+        });
+    }
+
+    #[test]
     fn official_arm64_archives_when_available() {
         if PC || ARMV7 { return; }
         let Some(dir) = std::env::var_os("UVPNC_TEST_RELEASES") else {
@@ -1368,8 +1410,12 @@ mod tests {
         for client in CLIENTS {
             let e = pinned(client).unwrap();
             let mut file = File::open(Path::new(&dir).join(&e.asset)).unwrap();
-            assert_eq!(transfer(&mut file, None, e.size, "test").unwrap(), e.sha256);
+            assert_eq!(transfer(&mut file, Output::Verify, e.size, "test").unwrap(), e.sha256);
             file.rewind().unwrap();
+            #[cfg(target_os = "linux")]
+            let file = crate::storage::with_free(0, || {
+                receive_archive(ram::archive(e.size).unwrap(), file, &e).unwrap()
+            });
             let temp = test_directory(client);
             let binary = temp.join("test.bin");
             let mut out = OpenOptions::new()

@@ -466,17 +466,28 @@ fn apk_peak(plan: &Value, installed: &Value, name: &str, version: &str) -> Check
         } else if installed[package] == ver {
             continue;
         }
-        let archive = row["file-size"].as_u64().filter(|n| *n > 0).ok_or(APK_SIZE)?;
+        // --no-cache streams each archive. Only extracted files consume disk.
         let files = row["installed-size"].as_u64().ok_or(APK_SIZE)?;
-        total = total.checked_add(archive).and_then(|n| n.checked_add(files)).ok_or(APK_SIZE)?;
+        total = total.checked_add(files).ok_or(APK_SIZE)?;
     }
     found.then_some(total).ok_or(APK_SIZE)
 }
 
+fn apk_command(cmd: &str, names: &[&str], shm: Option<u64>) -> Command {
+    let mut apk = Command::new("/sbin/apk");
+    // Disable both index and package caching, including /etc/apk/cache.
+    // Some RouterOS containers have no /dev/shm. Streaming still works there.
+    apk.arg("--no-cache").arg(cmd).args(names);
+    if shm.is_some_and(|free| free > 0) {
+        apk.env("TMPDIR", "/dev/shm");
+    } else {
+        apk.env_remove("TMPDIR");
+    }
+    apk
+}
+
 fn package(cmd: &str, names: &[&str]) -> Checked<String> {
-    let mut child = Command::new("/sbin/apk")
-        .arg(cmd)
-        .args(names)
+    let mut child = apk_command(cmd, names, crate::storage::ram::shm())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -683,13 +694,15 @@ fn manage(args: &Value) -> Checked<Value> {
             let _writer = crate::storage::writer()?;
             let root = crate::storage::Target::Apk;
             root.check(0)?;
+            crate::storage::ram::check(0)?;
             let query = package("query", &["--recursive", "--fields",
-                "name,version,file-size,installed-size", "--format", "json", "--no-progress", &spec])
+                "name,version,installed-size", "--format", "json", "--no-progress", &spec])
                 .map_err(|_| APK_SIZE)?;
             let plan = serde_json::from_str(&query).map_err(|_| APK_SIZE)?;
             let db = std::fs::read_to_string("/lib/apk/db/installed").map_err(|_| APK_SIZE)?;
             let installed = installed_packages(&db);
             root.check(apk_peak(&plan, &installed, name, version)?)?;
+            crate::storage::ram::check(0)?;
             if installed[name] == version {
                 package("fix", &["--no-progress", "--reinstall", name])?;
             } else {
@@ -739,12 +752,28 @@ mod tests {
         let installed = installed_packages("P:openvpn\nV:2\n\nP:lib\nV:1\n\nP:other\nV:2\n");
         let row = |name,version| json!({"name":name,"version":version,"file-size":5,"installed-size":17});
         let plan = json!([row("openvpn","2"),row("lib","2"),row("other","2"),row("new","1")]);
-        assert_eq!(apk_peak(&plan,&installed,"openvpn","2"), Ok(66));
+        assert_eq!(apk_peak(&plan,&installed,"openvpn","2"), Ok(51));
         assert_eq!(apk_peak(&plan,&installed,"openvpn","1"), Err(APK_SIZE));
         assert_eq!(apk_peak(&json!([]),&installed,"openvpn","2"), Err(APK_SIZE));
         let mut broken = plan;
         broken[1]["file-size"] = Value::Null;
+        assert_eq!(apk_peak(&broken,&installed,"openvpn","2"), Ok(51));
+        broken[1]["installed-size"] = Value::Null;
         assert_eq!(apk_peak(&broken,&installed,"openvpn","2"), Err(APK_SIZE));
+        broken[1]["installed-size"] = u64::MAX.into();
+        assert_eq!(apk_peak(&broken,&installed,"openvpn","2"), Err(APK_SIZE));
+    }
+    #[test]
+    fn apk_disables_disk_cache_with_or_without_tmpfs() {
+        use std::ffi::OsStr;
+        for action in ["list", "query", "fix", "add", "del"] {
+            for shm in [None, Some(0), Some(4096)] {
+                let cmd = apk_command(action, &["--no-progress", "openvpn"], shm);
+                assert!(cmd.get_args().eq(["--no-cache", action, "--no-progress", "openvpn"]));
+                let tmp = cmd.get_envs().find(|(k, _)| *k == "TMPDIR").unwrap().1;
+                assert_eq!(tmp, (shm == Some(4096)).then(|| OsStr::new("/dev/shm")));
+            }
+        }
     }
     #[test]
     fn native_catalog_preserves_release_and_original_timestamp_during_outage() {

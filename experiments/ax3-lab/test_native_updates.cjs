@@ -145,6 +145,10 @@ async function main(){
   assert.equal(await p.locator('#queue tbody tr').count(),1);
   await p.locator('#queue tbody details summary').click();
   await p.getByText('Не удалось проверить Universal VPN Core',{exact:true}).waitFor();
+  await p.locator('#language-toggle').click();
+  const memoryError='Xray · Недостаточно ОЗУ для установки компонента. Нужно 27 МиБ с резервом 12 МиБ, доступно 23 МиБ. Операция остановлена.';
+  assert.match(await p.evaluate(w=>window.uiText(w),memoryError),/Xray · Not enough memory.*27 MiB.*12 MiB.*23 MiB/);
+  assert.equal(await p.evaluate(()=>window.uiText('Загрузка архива на RAM-диск')),'Downloading archive to RAM disk');
   assert.deepEqual(errors,[]);
   console.log('PASS native GitHub, hidden local block, separate installs and rollback, restart, bad transfer, local staging and mobile')
  }finally{await browser.close()}

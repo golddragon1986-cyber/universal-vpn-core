@@ -25,7 +25,7 @@ pub(super) fn regular(path: &Path) -> Checked<File> {
 pub(super) fn verify(path: &Path, digest: &str, phase: &'static str) -> Checked<()> {
     let file = regular(path)?;
     let size = file.metadata().map_err(|_| IO)?.len();
-    if transfer(file, None, size, phase)? != digest {
+    if transfer(file, Output::Verify, size, phase)? != digest {
         return Err("SHA-256 клиента не совпадает с сохранённой суммой");
     }
     Ok(())

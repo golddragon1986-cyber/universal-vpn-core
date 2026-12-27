@@ -1,5 +1,6 @@
 //! Peak additional space, measured on the destination filesystem. Existing
 //! files (including rollback hard links) are already reflected in f_bavail.
+pub(crate) mod ram;
 use std::cell::Cell;
 use std::sync::{Mutex, MutexGuard};
 
@@ -38,6 +39,9 @@ pub fn fatal(e: &str) -> bool {
 }
 
 pub fn message(e: &str) -> std::borrow::Cow<'_, str> {
+    if let Some(detail) = ram::message(e) {
+        return detail.into();
+    }
     if e == LOW {
         if let Some((need, free)) = SHORTAGE.get() {
             let up = need.div_ceil(MIB);

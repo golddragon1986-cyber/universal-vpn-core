@@ -24,6 +24,8 @@
     if (!ru.test(text)) return text;
     const disk=/^Недостаточно места на носителе\. Нужно (\d+) МиБ с резервом 8 МиБ, свободно (\d+) МиБ\. Операция остановлена\.$/u.exec(text);
     if(disk)return 'Not enough disk space. Required '+disk[1]+' MiB including an 8 MiB reserve, available '+disk[2]+' MiB. Operation stopped.';
+    const ram=/^Недостаточно ОЗУ для установки компонента\. Нужно (\d+) МиБ с резервом 12 МиБ, доступно (\d+) МиБ\. Операция остановлена\.$/u.exec(text);
+    if(ram)return 'Not enough memory to install the component. Required '+ram[1]+' MiB including a 12 MiB reserve, available '+ram[2]+' MiB. Operation stopped.';
     const memory=/^(ОЗУ контейнера \(cgroup\)|ОЗУ процессов \(PSS\)|ОЗУ Linux|ОЗУ роутера)(\s+[\d—].*)$/u.exec(text);
     if(memory)return lookup(memory[1])+fragment(memory[2]);
     if (/^Очередь [!\d]+$/.test(text)) return 'Queue '+text.slice(8);
@@ -213,6 +215,11 @@ window.panelI18n.add({
   "Категория или домен": "Category or domain",
   "Найдено категорий": "Categories found",
   "Недостаточно места на носителе": "Not enough disk space",
+  "Загрузка архива на RAM-диск": "Downloading archive to RAM disk",
+  "Недостаточно ОЗУ для установки компонента": "Not enough memory to install the component",
+  "Не удалось проверить доступную ОЗУ для установки компонента": "Could not check available memory for component installation",
+  "RAM-диск для архива недоступен. Установка остановлена": "RAM disk unavailable for the archive. Installation stopped.",
+  "Не удалось записать архив на RAM-диск. Проверьте доступную ОЗУ": "Could not write the archive to the RAM disk. Check available memory.",
   "Не удалось проверить свободное место на носителе": "Could not check free disk space",
   "Дождитесь завершения записи пакетов или GeoDAT": "Wait for the package or GeoDAT write to finish",
   "Не удалось определить размер пакета и зависимостей. Обновите список версий": "Could not determine package and dependency sizes. Refresh the version list.",

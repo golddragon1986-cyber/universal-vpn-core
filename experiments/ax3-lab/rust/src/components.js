@@ -241,7 +241,7 @@
     status.hidden=!job.phase||job.action==='github'&&sending==='native';
     status.className=job.running?'hint':job.success===false?'negative':'positive';
     const progress=job.total&&job.running?' · '+size(job.bytes)+' / '+size(job.total):'';
-    status.textContent=(job.component?labels[job.component]+' · ':'')+(job.phase||'')+progress+
+    status.textContent=(job.component?labels[job.component]+' · ':'')+tr(job.phase||'')+progress+
       (job.recovered?' · '+tr('Автоматический откат выполнен'):'');
     const changed=stamp(host.id,[{...data,github:{...github,job:!!job.running}},sending,patched,localVersion,readError]);
     if(!changed)return;

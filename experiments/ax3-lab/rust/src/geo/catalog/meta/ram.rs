@@ -11,9 +11,7 @@ const MAX_ARCHIVE: u64 = 12 * MIB;
 static CACHE: Mutex<Option<(Connection, Instant)>> = Mutex::new(None);
 
 fn fits(tmp: u64, memory: u64, group: &serde_json::Value, bytes: u64, archive: u64) -> Checked<()> {
-    let headroom = ["high", "limit"].iter()
-        .filter_map(|k| group[*k].as_u64())
-        .fold(memory, |left, limit| left.min(limit.saturating_sub(group["total"].as_u64().unwrap_or(limit))));
+    let headroom = crate::storage::ram::headroom(memory, group);
     if tmp < bytes.saturating_add(MIB)
         || headroom < bytes.saturating_add(archive).saturating_add(12 * MIB)
     {
@@ -24,17 +22,9 @@ fn fits(tmp: u64, memory: u64, group: &serde_json::Value, bytes: u64, archive: u
 
 #[cfg(target_os = "linux")]
 pub(super) fn check(bytes: u64, archive: u64) -> Checked<()> {
-    let path = c"/dev/shm";
-    let mut info = std::mem::MaybeUninit::<libc::statfs>::uninit();
-    // SAFETY: NUL-terminated constant. Only inspect the initialized result on success.
-    if unsafe { libc::statfs(path.as_ptr(), info.as_mut_ptr()) } != 0
-        || unsafe { info.assume_init() }.f_type as u64 != libc::TMPFS_MAGIC as u64
-    {
-        return Err(UNAVAILABLE);
-    }
     let mem = std::fs::read_to_string("/proc/meminfo").map_err(|_| UNAVAILABLE)?;
     fits(
-        crate::dashboard::available_on(path).ok_or(UNAVAILABLE)?,
+        crate::storage::ram::shm().ok_or(UNAVAILABLE)?,
         crate::dashboard::bytes(&mem, "MemAvailable:").ok_or(UNAVAILABLE)?,
         &crate::panel::container_memory(), bytes, archive,
     )
