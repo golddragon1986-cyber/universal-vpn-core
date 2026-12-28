@@ -8,13 +8,9 @@
 
 **Choose which sites and devices use your VPN.** UvpnC runs Mihomo in a RouterOS container. Add a subscription or server in the local web panel. Your devices don’t need separate VPN apps.
 
-<p align="center"><a href="#install"><img src="docs/images/install-en.svg" alt="Fresh installation" width="196" height="44" align="middle"></a> &nbsp; <a href="https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Upgrade">Update</a></p>
+<p align="center"><a href="#install"><img src="docs/images/install-en.svg" alt="Fresh installation" width="178" height="44" align="middle"></a> &nbsp;<a href="https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Upgrade"><img src="docs/images/update-en.svg" alt="Update" width="140" height="44" align="middle"></a></p>
 
 <a name="install"></a>
-
-## Updating from 0.9b or 0.91b
-
-Back up your settings. In **Components**, check versions and install **Panel 0.92b**. Restart the container in RouterOS once to enable low-storage updates. Check versions again and install **Mihomo v1.19.36 · UvpnC 0.92b**, even if the core version number already matches. VPN sessions reconnect. Settings, saved traffic totals and the base image version are retained. [Check free space and rollback options](version/0.92b/universal-vpn/README.md).
 
 ## Fresh installation on MikroTik
 
@@ -35,7 +31,7 @@ Back up your settings. In **Components**, check versions and install **Panel 0.9
 | x86-64 · Full (experimental) | 95 MiB | 192 MiB |
 | x86-64 · UPX (experimental) | 50 MiB | 256 MiB |
 
-The table lists free space before download with the current installer. Allow extra space for subscriptions, GeoDAT and logs. On internal storage, UPX also requires 16 MiB free after extraction. The installer bundled with 0.91b retains its original limits.
+The table lists free space before download with the current installer. Allow extra space for subscriptions, GeoDAT and logs. On internal storage, UPX also requires 16 MiB free after extraction.
 
 **For a new container only.** Check that `uvpn-menu.rsc` is unused in **Files**. Paste this line into **WinBox → New Terminal**.
 
@@ -113,13 +109,9 @@ Use **EN** or **RU** in the top right to [change the panel language](https://git
 
 **Выберите, каким устройствам и сайтам нужен VPN.** UvpnC запускает Mihomo в контейнере RouterOS. Добавьте подписку или сервер в веб-панели роутера. Устанавливать приложение на каждый телефон, ноутбук и телевизор не нужно.
 
-<p align="center"><a href="#установка"><img src="docs/images/install-ru.svg" alt="Чистая установка" width="196" height="44" align="middle"></a> &nbsp; <a href="https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Обновление">Обновление</a></p>
+<p align="center"><a href="#установка"><img src="docs/images/install-ru.svg" alt="Чистая установка" width="178" height="44" align="middle"></a> &nbsp;<a href="https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Обновление"><img src="docs/images/update-ru.svg" alt="Обновление" width="140" height="44" align="middle"></a></p>
 
 <a name="установка"></a>
-
-## Обновление с 0.9b или 0.91b
-
-Сохраните резервную копию. В разделе **Компоненты** проверьте версии и установите **Панель 0.92b**. Один раз перезапустите контейнер в RouterOS, чтобы включить обновления при нехватке места. Снова проверьте версии и установите **Mihomo v1.19.36 · UvpnC 0.92b**, даже если номер ядра уже совпадает. VPN-соединения переподключатся. Настройки, накопленные суммы трафика и версия базового образа сохранятся. [Свободное место и варианты отката](version/0.92b/universal-vpn/README.md).
 
 ## Чистая установка на MikroTik
 
@@ -140,7 +132,7 @@ Use **EN** or **RU** in the top right to [change the panel language](https://git
 | x86-64 · Full (экспериментально) | 95 МиБ | 192 МиБ |
 | x86-64 · UPX (экспериментально) | 50 МиБ | 256 МиБ |
 
-В таблице указано свободное место перед загрузкой в текущем установщике. Оставьте дополнительное место для подписок, GeoDAT и журналов. После распаковки UPX на внутреннем накопителе должно остаться не менее 16 МиБ. В установщике из выпуска 0.91b сохранены прежние пороги.
+В таблице указано свободное место перед загрузкой в текущем установщике. Оставьте дополнительное место для подписок, GeoDAT и журналов. После распаковки UPX на внутреннем накопителе должно остаться не менее 16 МиБ.
 
 **Только для нового контейнера.** Убедитесь, что имя `uvpn-menu.rsc` свободно в **Files**. Вставьте строку в **WinBox → New Terminal**.
 

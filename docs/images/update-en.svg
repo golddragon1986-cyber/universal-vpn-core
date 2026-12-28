@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="140" height="44" viewBox="0 -2.5 175 55" role="img" aria-labelledby="label">
+  <title id="label">Update</title>
+  <rect x=".75" y=".75" width="173.5" height="48.5" rx="9.25" fill="#152e4c" stroke="#5985b5" stroke-width="1.5"/>
+  <g transform="translate(35 13)" fill="none" stroke="#66e5cf" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M3 11a9 9 0 0 1 15-5.7L21 8m0-5v5h-5"/>
+    <path d="M21 13a9 9 0 0 1-15 5.7L3 16m0 5v-5h5"/>
+  </g>
+  <text x="71" y="32" fill="#eaf3ff" font-family="Segoe UI, Arial, sans-serif" font-size="18" font-weight="650">Update</text>
+</svg>
