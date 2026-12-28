@@ -1314,7 +1314,15 @@ fn operation(edit: bool, req: Value, log: &mut Option<crate::system::Ticket>) ->
         return crate::network::run(&base["modules"]["network"], action, args, &base["view"]);
     }
     if !edit && module=="image" {
-        if action=="check" {return crate::router::image_update::check(args);}
+        if action=="check" {
+            ensure_clean(&base)?;
+            if base["restore"].is_object() || base["planned"].is_string() {return Err("UPD_DRAFT")}
+            if std::path::Path::new("/etc/mihomo/native/router-pending.json").exists() {return Err("UPD_VETH")}
+            if crate::queue::busy() || crate::components::component_busy() || crate::system::packages_busy() {
+                return Err("UPD_BUSY");
+            }
+            return crate::router::image_update::check(args);
+        }
         if action!="install" {return Err("Нет такой операции с образом");}
         let _guard=CHANGE.try_lock().map_err(|_| "Панель занята")?;
         let latest=read(ACTIVE)?;
@@ -1741,10 +1749,18 @@ pub(crate) fn status() -> Value {
     v
 }
 
+fn update_read(path:&str, req:&Value) -> bool {
+    path=="/api/native/run" && matches!((req["module"].as_str(),req["action"].as_str()),
+        (Some("upgrade"),Some("status")) | (Some("system"),Some("components")) |
+        (Some("image"),Some("diagnose")))
+}
+
+fn update_denied(code:&str)->(&'static str, Value){
+    let issue=crate::router::image_update::error_issue(code);
+    ("409 Conflict", json!({"ok":false,"message":issue["message"],"issue":issue}))
+}
+
 pub fn dispatch(path: &str, post: bool, body: &[u8]) -> (&'static str, Value) {
-    if post && crate::router::image_update::busy() {
-        return ("409 Conflict",json!({"ok":false,"message":"Идёт обновление образа контейнера"}));
-    }
     const BAD: &str = "400 Bad Request";
     let args = if post {
         match serde_json::from_slice::<Value>(body) {
@@ -1754,10 +1770,17 @@ pub fn dispatch(path: &str, post: bool, body: &[u8]) -> (&'static str, Value) {
     } else {
         Value::Null
     };
-    if post && crate::upgrade::pending() && !(path=="/api/native/run" && args["module"]=="upgrade" && args["action"]=="status") {
-        return ("503 Service Unavailable",json!({"ok":false,"message":"Идёт обновление компонентов"}));
+    let read_only=post && update_read(path,&args);
+    if read_only && args["module"]=="image" {
+        return ("200 OK",crate::router::image_update::diagnose());
     }
-    if post && crate::veth::moving()
+    if post && !read_only && crate::router::image_update::busy() {
+        return update_denied("IMG_ACTIVE");
+    }
+    if post && !read_only && crate::upgrade::pending() {
+        return update_denied("UPD_PENDING");
+    }
+    if post && !read_only && crate::veth::moving()
         && !(path=="/api/native/run" && args["module"]=="system" && args["action"]=="veth-cancel")
         && !(path=="/api/native/run" && args["module"]=="queue"
              && matches!(args["action"].as_str(),Some("events"|"result"|"ack"))) {
@@ -1778,6 +1801,8 @@ pub fn dispatch(path: &str, post: bool, body: &[u8]) -> (&'static str, Value) {
             Err(e) => (BAD, json!({"ok":false,"message":e,"error":e})),
         };
     }
+    let update_request=post && path=="/api/native/run" && (args["module"]=="image" ||
+        (args["module"]=="upgrade" && matches!(args["action"].as_str(),Some("versions"|"preview"))));
     let mut log = crate::system::track(post, path, &args);
     let result = match (post, path) {
         (true, "/api/native/run") if args["module"] == "diagnostics" => {
@@ -1827,7 +1852,13 @@ pub fn dispatch(path: &str, post: bool, body: &[u8]) -> (&'static str, Value) {
         Ok(v) => ("200 OK", v),
         Err(e) => {
             let message = crate::storage::message(e);
-            (BAD, json!({"ok":false,"message":message,"error":message}))
+            let mut response=json!({"ok":false,"message":message,"error":message});
+            if update_request {
+                let issue=crate::router::image_update::error_issue(e);
+                if issue["code"]==e {response["message"]=issue["message"].clone();}
+                response["issue"]=issue;
+            }
+            (BAD, response)
         }
     }
 }

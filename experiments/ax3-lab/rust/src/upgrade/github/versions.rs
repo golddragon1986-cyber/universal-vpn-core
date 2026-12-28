@@ -125,8 +125,9 @@ pub(super) fn github_only(rev: &str) -> Checked<bool> {
 impl Selection {
     pub(super) fn intent(&self, panel: &str, base: &str) -> Checked<()> {
         let target = self.tag.strip_prefix('v').and_then(version).ok_or(BAD)?;
-        if self.component == Kind::Panel && Some(target) == version(panel) {
-            return Err("Эта версия панели уже установлена");
+        let same = self.component == Kind::Panel && Some(target) == version(panel);
+        if same != self.reinstall || same && (self.tag != format!("v{panel}") || self.manifest.is_none()) {
+            return Err("Повторно выберите официальный выпуск и подтвердите замену локальной сборки");
         }
         let lower = Some(target) < version(panel) || Some(target) < version(base);
         if lower != self.downgrade || (lower && self.manifest.is_none()) {

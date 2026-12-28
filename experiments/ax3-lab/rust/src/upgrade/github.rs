@@ -297,7 +297,10 @@ pub(crate) fn catalog() -> Checked<Value> {
 
 pub(crate) fn ram_image_offer(selected: Option<&ReleaseRef>) -> Checked<Option<Value>> {
     let (base, upx) = installed()?;
-    let r = fetch_release(&base, components::GOARCH, upx, selected)?;
+    let r = match selected {
+        Some(key) => fetch_release(&base, components::GOARCH, upx, Some(key))?,
+        None => resolve(&base, components::GOARCH, upx)?,
+    };
     image_plan(r, &base, selected.is_some())
 }
 
@@ -421,6 +424,8 @@ struct Selection {
     manifest: Option<String>,
     #[serde(default)]
     downgrade: bool,
+    #[serde(default)]
+    reinstall: bool,
 }
 impl Selection {
     fn check(&self) -> Checked<()> {
@@ -710,6 +715,13 @@ mod tests {
         assert!(sel.intent("0.93b","0.9b").is_ok());
         assert!(sel.intent("0.92b","0.9b").is_err());
         assert!(sel.intent("0.91b","0.9b").is_err());
+        sel.downgrade=false;
+        assert!(sel.intent("0.92b","0.9b").is_err());
+        sel.reinstall=true;
+        assert!(sel.intent("0.92b","0.9b").is_ok());
+        assert!(sel.intent("0.91b","0.9b").is_err());
+        sel.manifest=None;
+        assert!(sel.intent("0.92b","0.9b").is_err());
     }
 
     #[test]

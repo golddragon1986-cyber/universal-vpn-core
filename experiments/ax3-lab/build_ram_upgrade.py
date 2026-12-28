@@ -57,9 +57,6 @@ def rows(usb=False, target=VERSION, sources=OLD, archive=False):
             check_image(target, variant, new)
             if old["image_id"] == new["image_id"]:
                 raise ValueError("Identical image IDs")
-            growth = max(0, new["sizes"]["blocks_4k"] - old["sizes"]["blocks_4k"])
-            if not usb and growth > 256 * 1024:
-                raise ValueError("Unexpected permanent growth for " + variant)
             cpu = variant.removesuffix("-upx").replace("armv7","arm")
             need = (launch(variant)+40 if variant.endswith("-upx") else 160) * 1048576
             if usb:
@@ -77,7 +74,6 @@ def rows(usb=False, target=VERSION, sources=OLD, archive=False):
                            f'    :set uxPayload {new["sizes"]["files"]}\n'
                            f'    :set uxTargetBlocks {new["sizes"]["blocks_4k"]}\n'
                            f'{asset}'
-                           f'    :set uxGrowth {growth}\n'
                            f'    :set uxNeed {need}\n'
                            f'    :set uxLaunch {launch(variant)*1048576}\n'
                            f'    :set uxFrom "{source}"\n}}')
@@ -195,7 +191,6 @@ def render(stream=None, usb=False, *, target=VERSION, source=None, internal=Fals
 :local uxLaunch 0
 :local uxPayload 0
 :local uxTargetBlocks 0
-:local uxGrowth 0
 :local uxPinned false
 ''' + asset_vars + table + '''
 :if ([:len $uxNew]!=64) do={:error "Unsupported image ID or architecture"}
@@ -242,14 +237,8 @@ def render(stream=None, usb=False, *, target=VERSION, source=None, internal=Fals
     for item in ("$uxOriginal", "$uxCurrent"):
         worker = worker.replace(f'$uxReady item={item} receipt=$uxReceipt expected=($uxPrefix . "restoring")',
                                 f'$uxHealth item={item} url=$uxUrl version=$uxFrom digest={recovery}')
-    # Keep the terminal result visible to receipt-aware panels. On older
-    # panels the worker's bounded wait expires and cleanup proceeds normally.
-    if stream is None and not usb:
-        # Only the known permanent size delta may consume extra disk. Never
-        # reserve a second on-disk root or count a transient RAM allocation.
-        worker = worker.replace('($uxRemaining + 65536)', '($uxRemaining + $uxGrowth + 65536)')
-        worker = worker.replace('$uxFreeStart<1048576', '$uxFreeStart<(1048576 + $uxGrowth)')
-        worker = worker.replace('$uxTargetBlocks>$uxBlocks)', '$uxTargetBlocks>$uxBlocks+$uxGrowth)')
+    # image_ram.rsc budgets growth from the verified snapshot for both the
+    # terminal and panel. The historical TAR size may no longer be accurate.
     # A one-shot operator confirmation is consumed before any asynchronous work.
     preflight, transition = worker.split(':onerror uxWhy in={')
     prompt = ''':put ("UvpnC " . $uxFrom . " -> " . $uxImage . " | RAM after stop: " . ($uxNeed / 1048576) . " MiB")

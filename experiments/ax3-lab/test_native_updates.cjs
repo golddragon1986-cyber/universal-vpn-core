@@ -21,7 +21,7 @@ async function main(){
   p.on('pageerror',err=>errors.push(err.message));
   const prompts=[];
   const history={tag:'v0.92b',manifest:'9'.repeat(64)};
-  let changed=false;
+  let changed=false,checks=0;
   p.on('dialog',dlg=>{prompts.push(dlg.message());return dlg.accept()});
   await p.addInitScript(()=>{window.EventSource=class{close(){}}});
   await p.route('**/*',r=>{
@@ -40,6 +40,14 @@ async function main(){
     if(u==='/api/dashboard')return reply({system:{},now:1});
     if(u==='/api/native/run'){
       const {action,module,args}=r.request().postDataJSON();
+      if(module==='image'&&action==='diagnose'){
+        checks++;
+        const blocked=checks===1;
+        const issue={code:'ROS_REGISTRY',message:'Реестр занят',action:'Выберите GitHub TAR',blocking:true,token:'secret'};
+        return reply({ok:true,schema:1,panel:'0.93b',base:'0.92b',platform:'arm64',image_ready:!blocked,
+          issues:blocked?[issue]:[],components:[],token:'secret',job:{id:'e'.repeat(32),stage:'trial',password:'secret'},
+          capacity:{ram:128*1048576,disk:100*1048576,data:10*1048576}});
+      }
       if(module==='upgrade'&&action==='versions')return reply({ok:true,platform:'arm64',base:'0.93b',panel:'0.93b',
         items:[{release:history,lower:true},{release:{tag:'v0.91b',manifest:'1'.repeat(64)},lower:true}]});
       if(module==='upgrade'&&action==='preview')return reply({ok:true,item:{...release,...args,
@@ -67,6 +75,11 @@ async function main(){
       if(module==='upgrade'&&action==='status')return reply(supervisor);
       if(module==='upgrade'){
         calls.push({action,args});
+        if(action==='isolate'){
+          supervisor.items.find(i=>i.component===args.component).stages=[];
+          supervisor.issues=[];
+          return reply({ok:true,held:'/tmp/held-panel-123'});
+        }
         if(action==='restart'){
           supervisor.result={component:'mihomo',result:'restarted',request:'55'};
           return reply({ok:true,request:'55'})
@@ -90,6 +103,15 @@ async function main(){
   const panel=row('panel'),core=row('mihomo');
   await p.goto('https://panel.test/?tab=components');
   await panel.waitFor();await core.waitFor();
+  await p.locator('#update-diagnose').click();
+  await p.locator('[data-update-code="ROS_REGISTRY"]').waitFor();
+  const report=decodeURIComponent((await p.locator('#update-report').getAttribute('href')).split(',')[1]);
+  assert.doesNotMatch(report,/secret|password|token/);
+  assert.equal(JSON.parse(report).issues[0].code,'ROS_REGISTRY');
+  await p.locator('#update-diagnose').click();
+  await p.locator('#update-issues').filter({hasText:'Локальные проверки пройдены'}).waitFor();
+  assert.equal(checks,2);assert.equal(calls.length,0);assert.equal(prompts.length,0);
+  assert.equal(await p.locator('[data-update-code="ROS_REGISTRY"]').count(),0);
   await p.locator('#image-check').click();
   await p.locator('#image-info').filter({hasText:'Новых образов нет'}).waitFor();
   await p.locator('#release-list').click();
@@ -197,6 +219,45 @@ async function main(){
   assert.match(await panel.locator('select option:checked').innerText(),/Подготовленная сборка · 0\.81b/);
   await p.getByText(/Можно установить подготовленную сборку панели без обновления пакетов Alpine/).first().waitFor();
   assert.equal(await op('panel','github').count(),0);
+  // A partial .next pair must not silently block later GitHub downloads.
+  delete supervisor.items[0].next;
+  supervisor.items[0].stages=[{scope:'disk',token:d,digest:b}];
+  supervisor.issues=[{code:'CMP_INCOMPLETE',scope:'disk',component:'panel',blocking:true,
+    message:'Нет контрольной суммы.',action:'Завершите копирование.',message_en:'Checksum missing.',action_en:'Finish copying.'}];
+  await p.reload();
+  await op('panel','isolate').waitFor();
+  assert(await op('panel','github').isDisabled());
+  assert.match(await panel.innerText(),/CMP_INCOMPLETE.*Нет контрольной суммы/);
+  const repairs=calls.length;
+  await op('panel','recheck').click();
+  await p.locator('#packages .negative').filter({hasText:'CMP_INCOMPLETE'}).waitFor();
+  assert.equal(calls.length,repairs);
+  supervisor.items[0].stages[0].token=c;
+  await op('panel','isolate').click();
+  await p.locator('#packages .negative').filter({hasText:'CMP_CHANGED'}).waitFor();
+  assert.equal(calls.length,repairs);
+  await op('panel','isolate').click();
+  await p.getByText(/Файлы отложены.*held-panel-123/).waitFor();
+  assert.match(prompts.at(-1),/Место не освободится/);
+  assert.deepEqual(calls.at(-1),{action:'isolate',args:{component:'panel',scope:'disk',token:c,current:a,confirm:true}});
+  assert.equal(calls.length,repairs+1);
+  // Return a locally modified panel to the exact official build, only after
+  // verification of the manifest and explicit confirmation of both hashes.
+  catalog.installed.panel=release.version;
+  catalog.cache.uvpnc={...release,manifest:d};
+  await p.reload();
+  await op('panel','github').waitFor();
+  assert.match(await panel.innerText(),/Локальная сборка.*SHA-256 отличается/);
+  assert.match(await op('panel','github').innerText(),/Вернуть официальную/);
+  fail=true;
+  await op('panel','github').click();
+  await p.getByText('Invalid checksum',{exact:true}).waitFor();
+  assert.equal(calls.at(-1).args.reinstall,true);
+  assert.equal(calls.at(-1).args.manifest,d);
+  assert(prompts.at(-1).includes(a)&&prompts.at(-1).includes(c));
+  fail=false;catalog.installed.panel='0.8b';catalog.cache.uvpnc=release;
+  assert(await op('panel','github').isEnabled());
+  assert.equal(await op('panel','isolate').count(),0);
   await p.goto('https://panel.test/?tab=queue');
   await p.locator('#queue tbody tr').filter({hasText:'Частично'}).waitFor();
   await p.locator('#queue select[aria-label="Состояние операций"]').selectOption('partial');

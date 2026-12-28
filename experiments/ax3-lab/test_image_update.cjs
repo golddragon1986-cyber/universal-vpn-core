@@ -146,7 +146,12 @@ test('only a failure for the requested operation may terminate polling',async()=
 test('a lost operation eventually leaves the waiting dialog without replay',()=>{
  const w=setup(async()=>{throw Error('offline')});
  w.advance(2400001);
- assert.deepEqual(w.finished,['failed']);
+ assert.deepEqual(w.finished,['unknown']);
+});
+test('a live idle panel with no matching job reports an unknown outcome',async()=>{
+ const w=setup(async()=>({state:'idle',busy:false}));
+ w.advance(92000);await new Promise(r=>setImmediate(r));
+ assert.deepEqual(w.finished,['unknown']);
 });
 test('a saved root can have a new image ID only for the confirmed recovery of this job',async()=>{
  const restored='d'.repeat(64);

@@ -64,7 +64,7 @@
         :if ($uxWhy~"space|disk usage|old space") do={:set uxReason "disk"}
         :if ($uxWhy~"digest|untrusted|wrong seed") do={:set uxReason "integrity"}
     }
-    :if ($uxFaultFree=0) do={:set uxFaultFree [/system resource get free-memory]}
+    :if ($uxFaultFree=0 && $uxStep!="snapshot growth") do={:set uxFaultFree [/system resource get free-memory]}
     :log warning ("UvpnC RAM: " . $uxStep . " failed: " . $uxWhy)
     :do { $uxRestoreConfig reg=$uxRegistryTouched tmp=$uxTmpTouched prior=$uxBeforeTmp } on-error={:log error "UvpnC RAM: check registry and tmpdir"}
     @PROBE_STOP@

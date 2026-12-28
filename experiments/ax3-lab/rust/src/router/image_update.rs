@@ -3,6 +3,7 @@
 use super::*;
 #[path="image_ram.rs"]
 mod ram;
+pub(crate) use ram::diagnostics::{diagnose, error_issue};
 #[path="image_probe.rs"]
 pub(crate) mod probe;
 use std::fs::{self, File};

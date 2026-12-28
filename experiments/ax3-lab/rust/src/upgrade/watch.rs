@@ -98,6 +98,16 @@ fn terminate(child: &mut Child) {
     }
     let _ = child.wait();
 }
+const ABI_REJECTED: &str = "Несовместимая сборка";
+const PROBE_TIMEOUT: &str = "Истекло время проверки совместимости";
+fn rejection(error: &str) -> &'static str {
+    match error {
+        ABI_REJECTED => "CMP_ABI",
+        PROBE_TIMEOUT => "CMP_PROBE_TIMEOUT",
+        IO => "CMP_WRITE",
+        _ => "CMP_REJECTED",
+    }
+}
 fn preflight(job: &Job) -> Checked<()> {
     let path = job.input();
     let option = if job.component == Kind::Panel {
@@ -123,14 +133,14 @@ fn preflight(job: &Job) -> Checked<()> {
     while running(&mut child) {
         if stopping() || start.elapsed() > Duration::from_secs(8) {
             terminate(&mut child);
-            return Err(BAD);
+            return Err(if stopping() { BUSY } else { PROBE_TIMEOUT });
         }
         thread::sleep(Duration::from_millis(50));
     }
     let out = child.wait_with_output().map_err(|_| BAD)?;
     let version = String::from_utf8_lossy(&out.stdout);
     if !out.status.success() || !compatible(job.component, version.trim()) {
-        return Err("Несовместимая сборка");
+        return Err(ABI_REJECTED);
     }
     Ok(())
 }
@@ -305,25 +315,26 @@ pub(crate) fn supervise() -> Checked<()> {
                 let outcome = pair.exchange(&job);
                 if job.ram {
                     if let Err(e) = outcome {
-                        record(
+                        record_detail(
                             &job,
                             if e == low::RESTORE {
                                 "restore_failed"
                             } else {
                                 "rejected"
                             },
+                            Some(rejection(e)),
                         )?;
                     }
                     if outcome != Err(low::RESTORE) {
                         memory::clear_input(&job);
                     }
-                } else if outcome.is_err() {
+                } else if let Err(e) = outcome {
                     if journal().exists() {
                         pair.pause(true);
                         complete(&job, false)?;
                         pair.start()?;
                     } else {
-                        record(&job, "rejected")?;
+                        record_detail(&job, "rejected", Some(rejection(e)))?;
                     }
                 }
             }

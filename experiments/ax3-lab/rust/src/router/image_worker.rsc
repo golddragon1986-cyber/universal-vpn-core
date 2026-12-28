@@ -142,6 +142,7 @@
 :local uxVolume [:tostr [/container mounts get $uxData src]]
 :local uxBase [:pick $uxRoot 0 [:find $uxRoot "/rootfs"]]
 :local uxLogFile ([:pick $uxBase 1 [:len $uxBase]] . "/image-update.txt")
+:local uxProofFile ([:pick $uxBase 1 [:len $uxBase]] . "/image-proof.txt")
 :local uxDataLeaf [:pick $uxVolume ([:len $uxBase]+1) [:len $uxVolume]]
 :if ($uxVolume!=($uxBase . "/" . $uxDataLeaf) || !($uxDataLeaf~"^data(-[0-9][0-9][0-9]?[0-9]?[0-9]?[0-9]?)?\$")) do={:error "unexpected data location"}
 :foreach m in=[/container mounts find] do={
@@ -161,7 +162,8 @@ $uxBindings item=$uxOriginal volume=$uxVolume
 :local uxNote [:tostr [/container get $uxOriginal comment]]
 :local uxFreeStart [$uxFree path=$uxRoot]
 :if ([:typeof $uxSize]!="num" || $uxSize<1048576 || (!$uxSideBySide && $uxSize>100663296) || $uxPayload<1048576 || $uxPayload>$uxTargetBlocks || $uxTargetBlocks>109051904 || $uxFreeStart<1048576) do={:error "invalid image size or insufficient disk"}
-:if ([:len $uxDns]=0 || [/system resource get free-memory]<$uxStartMin) do={:error "missing DNS or insufficient memory"}
+:if ([:len $uxDns]=0) do={:error "missing DNS"}
+:if ([/system resource get free-memory]<$uxStartMin) do={:error "insufficient memory"}
 :local uxKeep false
 :local uxPrefix ($uxJob . "/" . $uxOld . "/" . $uxNew . "/")
 :local uxResult "failed"
@@ -197,10 +199,15 @@ $uxBindings item=$uxOriginal volume=$uxVolume
     :delay 4s
 @TRANSITION@
 # Persist only bounded fields, never RouterOS error text, URLs or credentials.
+# Early errors have no backup ID. Always emit the same five-field receipt.
+:if ([:len $uxPrefix]=163) do={:set uxPrefix ($uxPrefix . "-/")}
 :do {
     :if ($uxKeep && $uxDown) do={:set uxReason "recovery"}
     :local uxLine ("UVPN1|" . $uxJob . "|" . $uxResult . "|" . $uxReason . "|" . $uxStep . "|" . $uxAttempts . "|" . $uxFaultFree . "|" . $uxRequired . "|" . [:tostr [/system clock get date]] . " " . [:tostr [/system clock get time]])
-    :if ([$uxFree path=$uxRoot]>=65536) do={$uxJournal fileName=$uxLogFile line=$uxLine}
+    :if ([$uxFree path=$uxRoot]>=65536) do={
+        $uxJournal fileName=$uxLogFile line=$uxLine
+        $uxJournal fileName=$uxProofFile line=("UVPN1|" . $uxPrefix . $uxResult)
+    }
 } on-error={:log warning "UvpnC: cannot save image-update.txt"}
 :if ([:typeof $uxReceipt]="id") do={
     :do {

@@ -3,6 +3,7 @@
 
 Use a new output directory. Add release documentation, then run veth/render.py
 with --github on the completed kit to generate scripts and SHA256SUMS.
+Before publishing run verify_update_kit.py on the finalized directory.
 """
 import argparse
 import io
@@ -14,7 +15,8 @@ import tempfile
 import zipfile
 
 from build_nand_preview import GCFLAGS, SUMS
-from update_contract import CONTRACT, check_image, version_key
+from update_contract import CONTRACT, ContractError, check_image, version_key
+from verify_update_kit import verify_kit
 from build_release_091 import (
     ABI, CORE_INFO, CREATED, FLAGS, IMAGES, MIHOMO, PLATFORMS, REDIRECT_ABI,
     SOURCE, SOURCE_HASH, check, image, programs, regular, sha, sums, verified,
@@ -106,6 +108,9 @@ def build(base, inputs, output, revision, upx, release=VERSION):
         (kit / "BUILD-INFO.json").write_bytes(encode(doc))
         (kit / "SHA256SUMS").write_bytes("".join(
             f"{sha(regular(p))}  {p.name}\n" for p in sorted(kit.iterdir())).encode())
+        # Re-read the on-disk bytes as an updater would. No scripts have
+        # been written yet, but the installer must be renderable already.
+        verify_kit(kit, release, installers=False)
         kit.rename(output)
 
 
@@ -115,4 +120,7 @@ if __name__ == "__main__":
         cli.add_argument("--" + key, type=Path, required=True)
     cli.add_argument("--revision", required=True)
     cli.add_argument("--release", default=VERSION)
-    build(**vars(cli.parse_args()))
+    try:
+        build(**vars(cli.parse_args()))
+    except ContractError as error:
+        cli.exit(1, f"{error}\n")

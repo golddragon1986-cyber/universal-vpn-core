@@ -3,13 +3,15 @@
 use super::*;
 use crate::upgrade::github::ReleaseRef;
 use std::time::Instant;
+#[path="image_diagnostics.rs"]
+pub(crate) mod diagnostics;
 
 const MIB: u64 = 1024 * 1024;
 const STREAM_MIN: u64 = 80 * MIB;
 const INVALID: &str = "Невозможно подтвердить параметры образа для этой платформы";
 const MEMORY: &str = "Недостаточно свободной ОЗУ для резерва и его проверки";
 const HOST_ERROR: &str = "Нужна штатная установка UvpnC с доступом к RouterOS";
-const RECEIPT: &str = r#":local f [/file find where name="uvpn-upgrade/state.txt"]; :local d [/disk find where slot="uvpn-upgrade" and type="tmpfs" and mounted=yes and mount-point="uvpn-upgrade"]; :if ([:len $f]=1 && [:len $d]=1) do={:put [/file get $f contents]} else={:put "none"}"#;
+const RECEIPT: &str = r#":local f [/file find where name="uvpn-upgrade/state.txt"]; :local d [/disk find where slot="uvpn-upgrade" and type="tmpfs" and mounted=yes and mount-point="uvpn-upgrade"]; :if ([:len $f]=1 && [:len $d]=1) do={:if ([/file get $f size]<=512) do={:put [/file get $f contents]} else={:put "invalid"}} else={:put "none"}"#;
 const SNAPSHOT: &str = r#":local c [/container find where name="universal-vpn-core" and interface="uvpn-main-veth"]; :if ([:len $c]=1) do={:put ([:tostr [/container get $c image-id]] . "|" . [:tostr [/container get $c container-size]] . "|" . [:tostr [/system resource get free-memory]])}"#;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -407,7 +409,7 @@ fn candidate(cpu: &str, id: &str, selected: Option<&ReleaseRef>) -> Checked<Opti
         .map_err(|_| INVALID)
 }
 
-fn offer(args: &Value) -> Checked<(String, String, Option<Candidate>, Resources)> {
+fn offer(args: &Value) -> Checked<(String, String, Option<Candidate>, Resources, u64)> {
     if !supported() {
         return Err(HOST_ERROR);
     }
@@ -421,19 +423,39 @@ fn offer(args: &Value) -> Checked<(String, String, Option<Candidate>, Resources)
         im.archive |= args["archive"] == true;
         im.choose(resources.staging.clone(), &id);
     }
-    if let Some(target) = &next {
-        validate(target, &cpu, &id, bytes)?;
-    }
-    Ok((id, cpu, next, resources))
+    Ok((id, cpu, next, resources, bytes))
 }
 
 pub(super) fn check(args: &Value) -> Checked<Value> {
     if busy() || execute(&Session::new()?, RECEIPT, true)? != "none" {
         return Err("Есть незавершённое задание. Не перезагружайте роутер. Проверьте uvpn-upgrade и журнал RouterOS");
     }
-    let (id, cpu, next, limits) = offer(args)?;
+    let (id, cpu, next, limits, bytes) = offer(args)?;
     let free = limits.free;
-    let resources = next.as_ref().map(|n| limits.describe(n));
+    let mut resources = next.as_ref().map(|n| limits.describe(n));
+    let mut terminal_only=false;
+    if let Some(target)=&next {
+        let shortage = target.staging.is_none() && (bytes>96*MIB || target.archive);
+        if shortage {
+            let mut issue=diagnostics::issue(if limits.staging.is_none() {"ROS_STORAGE"} else {"IMG_SPACE"});
+            issue["required"]=target.disk_need().into();
+            issue["free"]=limits.disk.into();
+            return Ok(json!({"ok":true,"current":build(),"previous":id,"candidate":target,
+                "resources":resources,"blocked":true,"issue":issue}));
+        }
+        validate(target,&cpu,&id,bytes)?;
+        if let Some(msg) = limits.blocked(target) {
+            if let Some(r)=resources.as_mut() {r["issue"]=diagnostics::error_issue(msg);}
+        } else {
+            let api=Session::new()?;
+            if crate::migrate083::health()["ready"]!=true {return Err("UPD_HEALTH")}
+            let probe = worker(&"0".repeat(32),&id,target)?;
+            terminal_only=(target.legacy_health || target.archive) && !fetch_available(&api);
+            if !terminal_only {
+                diagnostics::verify(&api,&probe)?;
+            }
+        }
+    }
     let source = if next.as_ref().is_some_and(|im| im.archive) {
         "GitHub Releases"
     } else if next.as_ref().is_some_and(|im| im.pinned) {
@@ -444,7 +466,7 @@ pub(super) fn check(args: &Value) -> Checked<Value> {
     if let Some((target, disk)) = next.as_ref().and_then(|v| v.staging.as_ref().map(|d| (v, d))) {
         return Ok(
             json!({"ok":true,"current":build(),"previous":id,"candidate":target,"source":source,
-            "mode":disk.mode(),"stream":false,"platform":cpu,"available_mib":free/MIB,"resources":resources,
+            "mode":disk.mode(),"stream":false,"platform":cpu,"available_mib":free/MIB,"resources":resources,"terminal_only":terminal_only,
             "location":disk.location,"volume":disk.volume,"disk_mib":target.disk_need().div_ceil(MIB),
             "free_disk_mib":disk.free/MIB}),
         );
@@ -453,7 +475,7 @@ pub(super) fn check(args: &Value) -> Checked<Value> {
     let required = next.as_ref().map(Candidate::after_stop).unwrap_or_default();
     Ok(
         json!({"ok":true,"current":build(),"previous":id,"candidate":next,"source":source,
-        "mode":"ram","stream":streaming,"platform":cpu,"ram_mib":required/MIB,"available_mib":free/MIB,"resources":resources}),
+        "mode":"ram","stream":streaming,"platform":cpu,"ram_mib":required/MIB,"available_mib":free/MIB,"resources":resources,"terminal_only":terminal_only}),
     )
 }
 
@@ -560,6 +582,10 @@ fn fetch_preflight() -> String {
         include_str!("image_health.rsc"), include_str!("image_health_preflight.rsc"),
         crate::native::PANEL_VERSION)
 }
+fn fetch_available(api:&Session)->bool {
+    let probe = format!("{{\n{}\n:put \"validated\"\n}}",fetch_preflight());
+    execute(api,&probe,true).as_deref()==Ok("validated")
+}
 
 // An administrator can run the exact same pinned job when the panel's REST
 // account cannot use Fetch. A plain import only runs the read-only checks.
@@ -585,8 +611,9 @@ pub(super) fn install(args: &Value) -> Checked<Value> {
     if busy() || args["confirm"] != true {
         return Err(STALE);
     }
-    let (old, cpu, next, limits) = offer(args)?;
+    let (old, cpu, next, limits, source_bytes) = offer(args)?;
     let target = next.ok_or(STALE)?;
+    validate(&target,&cpu,&old,source_bytes)?;
     if let Some(message) = limits.blocked(&target) {
         return Err(message);
     }
@@ -618,23 +645,12 @@ pub(super) fn install(args: &Value) -> Checked<Value> {
     if crate::migrate083::health()["ready"] != true {
         return Err("Проверьте состояние ядра перед обновлением");
     }
-    if target.legacy_health || target.archive {
-        let probe = format!("{{\n{}\n:put \"validated\"\n}}", fetch_preflight());
-        if execute(&api, &probe, true).as_deref() != Ok("validated") {
-            return terminal_job(&script, id);
-        }
+    if (target.legacy_health || target.archive) && (args["terminal_only"]==true || !fetch_available(&api)) {
+        return terminal_job(&script, id);
     }
     // Run the same preflight synchronously. No change is made above the
     // boundary, and the worker repeats these tests just before stopping.
-    let pre = script
-        .split_once(":onerror uxWhy in={")
-        .ok_or(STATE)?
-        .0
-        .to_owned()
-        + "\n:put \"validated\"\n}";
-    if execute(&api, &pre, true)? != "validated" {
-        return Err("Проверьте VETH, том данных, реестр, размер образа и свободную ОЗУ");
-    }
+    diagnostics::verify(&api,&script)?;
     ACTIVE
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .map_err(|_| STALE)?;
@@ -690,7 +706,11 @@ fn parse(raw: &str) -> Checked<Receipt<'_>> {
     {
         return Err(STATE);
     }
-    if matches!(r.phase, "rollback" | "restoring") && !hex(r.backup, 64) {
+    if matches!(r.phase, "rollback" | "restoring") && !hex(r.backup, 64)
+        || r.flag == "ok" && !matches!(r.phase, "trial" | "restoring")
+        || r.flag == "seen" && !matches!(r.phase, "ready" | "rollback" | "failed")
+        || r.flag.is_empty() && raw.ends_with('/')
+    {
         return Err(STATE);
     }
     Ok(r)
@@ -721,17 +741,25 @@ fn installed_digest(physical: &str, expected: &str, phase: &str, marker: &str) -
     Err(STATE)
 }
 
-const HISTORY: &str = r#"{
+const HISTORY: &str = r##"{
 :local c [/container find where name="universal-vpn-core" and interface="uvpn-main-veth"]
 :if ([:len $c]=1) do={
     :local p [:tostr [/container get $c root-dir]]
     :if ($p~"^/([a-zA-Z0-9._-]+/)?universal-vpn/rootfs(-[0-9][0-9][0-9]?[0-9]?[0-9]?[0-9]?|-usb-a|-usb-b)?\$" && !($p~"/[.][.]?/")) do={
-        :local f [/file find where name=([:pick $p 1 [:find $p "/rootfs"]] . "/image-update.txt")]
-        :if ([:len $f]=1 && [/file get $f size]<=512) do={:put [/file get $f contents]}
+        :local basePath [:pick $p 1 [:find $p "/rootfs"]]
+        :local f [/file find where name=($basePath . "/image-update.txt")]
+        :local proof [/file find where name=($basePath . "/image-proof.txt")]
+        :if ([:len $f]=1) do={
+            :if ([/file get $f size]>512) do={:error "invalid journal"}
+            :local record [:tostr [/file get $f contents]]
+            :if ([:len $proof]=1) do={:if ([/file get $proof size]<=512) do={:set record ($record . "#" . [/file get $proof contents])}}
+            :put $record
+        }
     }
 }
-}"#;
+}"##;
 fn history(raw: &str, wanted: Option<&str>) -> Option<Value> {
+    let raw = raw.split('#').next()?;
     let fields = raw.split('|').collect::<Vec<_>>();
     let ["UVPN1", job, result, reason, step, attempts, free, need, date] = fields.as_slice() else {
         return None;
@@ -773,96 +801,125 @@ fn history(raw: &str, wanted: Option<&str>) -> Option<Value> {
         "free":free,"need":need,"date":date}),
     )
 }
+// The journal survives the temporary disk. It is read-only evidence: it
+// must never acknowledge a trial, start a worker or authorize a deletion.
+fn recover_log(raw: &str, wanted: Option<&str>, live: impl FnOnce(&Receipt) -> Checked<String>) -> Option<Value> {
+    let log = history(raw, wanted)?;
+    let id = log["job"].as_str()?;
+    let result = log["result"].as_str()?;
+    if result == "failed" && log["reason"] != "unfinished" {
+        return Some(json!({"id":id,"state":"failed","healthy":false,"log":log}));
+    }
+    let proof = raw.split_once('#').and_then(|(_,p)| p.strip_prefix("UVPN1|"))
+        .and_then(|p| parse(p).ok())
+        .filter(|r| r.id==id && r.phase==result && r.flag.is_empty()
+            && matches!(r.phase,"ready"|"rollback"));
+    if let Some(r) = proof {
+        let expected = if result == "ready" { r.target } else { r.backup };
+        if let Ok(digest) = live(&r) {
+            if digest == expected {
+                return Some(json!({"id":id,"state":result,"healthy":true,"digest":digest,
+                    "target":r.target,"previous":r.old,"restored_digest":r.backup,"log":log}));
+            }
+        }
+    }
+    // A pre-proof log still provides useful context on a normal boot.
+    let state = if wanted.is_some() || log["reason"]=="unfinished" { "unknown" } else { "idle" };
+    Some(json!({"id":id,"state":state,"healthy":false,"log":log}))
+}
+
+fn verified_live(api: &Session, r: &Receipt) -> Checked<(String,String)> {
+    let expected = if matches!(r.phase,"trial"|"ready") { r.target } else { r.backup };
+    let physical = snapshot(api)?.0;
+    let marker = if physical == expected {
+        String::new()
+    } else {
+        fs::read_to_string("/.uvstream-installed").map_err(|_| STATE)?
+    };
+    let digest = installed_digest(&physical,expected,r.phase,&marker)?;
+    if crate::migrate083::health()["ready"] != true { return Err(STATE); }
+    Ok((physical,digest))
+}
+
+fn read_log(api: &Session, wanted: Option<&str>) -> Option<Value> {
+    let raw = execute(api,HISTORY,true).ok()?;
+    recover_log(&raw,wanted,|r| verified_live(api,r).map(|(_,digest)|digest))
+}
+
 fn observe_ram(wanted: Option<&str>) -> Checked<Option<bool>> {
     let api = Session::new()?;
     let raw = execute(&api, RECEIPT, true)?;
-    if raw == "none" {
-        if wanted.is_none() {
-            if let Some(log) = execute(&api, HISTORY, true)
-                .ok()
-                .and_then(|v| history(&v, None))
-            {
-                let mut last = LAST.lock().unwrap();
-                if last.is_none() {
-                    *last = Some(json!({"state":"idle","log":log}));
-                }
-            }
-        }
-        return Ok(None);
-    }
-    let r = parse(&raw)?;
-    if wanted.is_some_and(|id| id != r.id) {
-        return Err(STALE);
-    }
+    if raw == "none" { return Ok(None); }
+    // 0.93b could omit the backup placeholder on an early failure.
+    // Read that legacy error, without ever writing a synthetic receipt.
+    let repaired;
+    let legacy_error = raw.ends_with("/failed") && raw.matches('/').count()==3;
+    let raw = if legacy_error {
+        repaired = format!("{}/-/failed",raw.strip_suffix("/failed").ok_or(STATE)?);
+        repaired.as_str()
+    } else { raw.as_str() };
+    let r = parse(raw)?;
+    if wanted.is_some_and(|id| id != r.id) { return Err(STALE); }
     let terminal = matches!(r.phase, "ready" | "rollback" | "failed");
-    let mut physical = String::new();
-    let mut digest = String::new();
-    let mut healthy = false;
+    let mut current = json!({"id":r.id,"state":r.phase,"previous":r.old,"target":r.target,
+        "restored_digest":r.backup,"healthy":false});
     if matches!(r.phase, "trial" | "restoring" | "ready" | "rollback") {
-        let expected = if matches!(r.phase, "trial" | "ready") {
-            r.target
-        } else {
-            r.backup
-        };
-        physical = snapshot(&api)?.0;
-        let marker = if physical == expected {
-            String::new()
-        } else {
-            fs::read_to_string("/.uvstream-installed").map_err(|_| STATE)?
-        };
-        digest = installed_digest(&physical, expected, r.phase, &marker)?;
-        healthy = digest == expected && crate::migrate083::health()["ready"] == true;
-        if !healthy {
-            return Err(STATE);
-        }
+        let (physical,digest) = verified_live(&api,&r)?;
+        current["digest"]=digest.into();
+        current["router_image_id"]=physical.into();
+        current["healthy"]=true.into();
         if !terminal && r.flag.is_empty() {
-            acknowledge(&api, &raw, "ok")?
+            acknowledge(&api,raw,"ok")?;
         }
     }
-    let log = if terminal {
-        execute(&api, HISTORY, true)
-            .ok()
-            .and_then(|v| history(&v, Some(r.id)))
-    } else {
-        None
-    };
-    *LAST.lock().unwrap() = Some(
-        json!({"id":r.id,"state":r.phase,"previous":r.old,"target":r.target,
-      "restored_digest":r.backup,"digest":digest,"router_image_id":physical,"healthy":healthy,"log":log}),
-    );
-    if terminal && r.flag.is_empty() {
-        let _ = acknowledge(&api, &raw, "seen");
+    if terminal {
+        if let Some(log) = execute(&api,HISTORY,true).ok()
+            .and_then(|v|history(&v,Some(r.id))).filter(|v|v["result"]==r.phase) {
+            current["log"]=log;
+        }
     }
+    *LAST.lock().unwrap() = Some(current);
+    if terminal && !legacy_error && r.flag.is_empty() { let _ = acknowledge(&api,raw,"seen"); }
     Ok(Some(terminal))
 }
+
 fn follow(wanted: Option<String>) {
     thread::spawn(move || {
         let start = Instant::now();
         let startup = wanted.is_none();
+        let mut job = wanted;
         let mut observed = false;
         loop {
             let seconds = start.elapsed().as_secs();
-            match observe_ram(wanted.as_deref()) {
+            match observe_ram(job.as_deref()) {
                 Ok(Some(true)) => break,
-                Ok(Some(false)) => observed = true,
-                Ok(None) if startup || seconds >= 15 => break,
+                Ok(Some(false)) => {
+                    observed=true;
+                    if job.is_none() {
+                        job = LAST.lock().unwrap().as_ref().and_then(|v|v["id"].as_str().map(str::to_owned));
+                    }
+                }
+                Ok(None) if startup || seconds >= 15 => {
+                    let recovered = Session::new().ok().and_then(|api| read_log(&api,job.as_deref()));
+                    if let Some(value) = recovered {
+                        *LAST.lock().unwrap()=Some(value);
+                    }
+                    break;
+                }
                 Err(_) if !observed && startup && seconds >= 65 => break,
                 _ => {}
             }
-            if seconds >= 2100 {
-                break;
-            }
+            if seconds >= 2100 { break; }
             thread::sleep(Duration::from_secs(2));
         }
-        let mut last = LAST.lock().unwrap();
-        if let Some(ref mut v) = *last {
-            if !matches!(s(v, "state"), "ready" | "rollback" | "failed") {
-                v["state"] = "failed".into();
+        let mut last=LAST.lock().unwrap();
+        if let Some(id) = job {
+            if !last.as_ref().is_some_and(|v| v["id"]==id &&
+                matches!(s(v,"state"),"ready"|"rollback"|"failed"|"unknown")) {
+                *last=Some(json!({"id":id,"state":"unknown","healthy":false}));
             }
-        } else if let Some(id) = wanted {
-            *last = Some(json!({"id":id,"state":"failed"}));
         }
-        ACTIVE.store(false, Ordering::Release);
+        ACTIVE.store(false,Ordering::Release);
     });
 }
 pub(super) fn resume() {
@@ -878,6 +935,8 @@ pub(super) fn status() -> Value {
         .clone()
         .unwrap_or_else(|| json!({"state":"idle"}));
     v["enabled"] = supported().into();
+    v["busy"] = busy().into();
+    v["last_issue"] = diagnostics::reason(&v["log"]);
     v["mode"] = "auto".into();
     v["build"] = build().into();
     v["platform"] = platform().unwrap_or_default().into();
@@ -906,6 +965,60 @@ mod tests {
             remote: format!("golddragon86/universal-vpn-core:0.93b-{cpu}"),
         }
     }
+    #[test]
+    fn image_update_journal_fallback_requires_job_result_digest_and_health() {
+        let job="e".repeat(32);
+        let old="b".repeat(64);
+        let next="c".repeat(64);
+        let backup="d".repeat(64);
+        let log=format!("UVPN1|{job}|ready|ok|trial|1|0|0|2026-12-28 19:25:06");
+        let proof=format!("{log}#UVPN1|{job}/{old}/{next}/{backup}/ready");
+        let read=|raw:&str, live:&str|recover_log(raw,Some(&job),|_|Ok(live.to_owned())).unwrap();
+        assert_eq!(read(&proof,&next)["state"],"ready");
+        assert_eq!(read(&proof,&old)["state"],"unknown");
+        assert_eq!(read(&log,&next)["state"],"unknown");
+        assert_eq!(recover_log(&log,None,|_|panic!()).unwrap()["state"],"idle");
+        assert!(recover_log(&proof,Some(&"1".repeat(32)),|_|panic!()).is_none());
+        assert_eq!(recover_log(&proof,Some(&job),|_|Err(STATE)).unwrap()["state"],"unknown");
+        assert_eq!(read(&proof.replace("/ready","/rollback"),&next)["state"],"unknown");
+        assert_eq!(read(&proof.replace("ready","rollback"),&backup)["state"],"rollback");
+        assert_eq!(read(&proof.replace("ready","rollback"),&next)["state"],"unknown");
+        assert_eq!(read(&log.replace("ready|ok","failed|unfinished"),&next)["state"],"unknown");
+        assert_eq!(read(&log.replace("ready|ok","failed|disk"),&old)["state"],"failed");
+    }
+
+    #[test]
+    fn image_update_preflight_has_no_switch_or_write() {
+        let next=candidate_for("arm64");
+        let plan=worker(&"a".repeat(32),&"b".repeat(64),&next).unwrap();
+        let pre=diagnostics::preflight(&plan).unwrap();
+        assert!(pre.contains("denied|") && pre.contains("validated"));
+        for forbidden in ["/disk add","/container save","/container start","/container add","/container stop $uxOriginal","$uxJournal fileName="] {
+            assert!(!pre.contains(forbidden),"{forbidden}");
+        }
+        assert!(plan.contains("[:len $uxPrefix]=163"));
+        assert!(plan.contains("image-proof.txt"));
+        assert_eq!(diagnostics::denial("different registry"),"ROS_REGISTRY");
+        assert_eq!(diagnostics::denial("not a dedicated VETH (:error; line 139)"),"ROS_BINDINGS");
+        assert_eq!(diagnostics::denial("different registry (:error; line 125)"),"ROS_REGISTRY");
+        assert_eq!(diagnostics::denial("unexpected root"),"ROS_LAYOUT");
+        assert_eq!(diagnostics::denial("password=secret"),"IMG_PREFLIGHT");
+        let err=diagnostics::error_issue("secret token GitHub");
+        assert!(!err.to_string().contains("secret"));
+        assert_eq!(err["code"],"NET_GITHUB");
+        for code in ["IMG_RECEIPT","IMG_ACTIVE","IMG_UNKNOWN","ROS_AUTH","IMG_SPACE"] {
+            let i=diagnostics::error_issue(code);
+            assert_eq!(i["code"],code);
+            assert!(i["message_en"].is_string() && i["action"].is_string() && i["blocking"]==true);
+        }
+        if let Some(dir) = std::env::var_os("UVPNC_TEST_PLANS") {
+            let dir=Path::new(&dir);
+            for (file,body) in [("preflight.rsc",pre.as_str()),("proof.rsc",HISTORY),("receipt.rsc",RECEIPT)] {
+                std::fs::write(dir.join(file),body).unwrap();
+            }
+        }
+    }
+
     #[test]
     fn image_update_rollback_to_pre_receipt_release() {
         let job = "e".repeat(32);

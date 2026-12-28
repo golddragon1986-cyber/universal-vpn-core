@@ -1,11 +1,98 @@
-"""Static safety assertions for the RouterOS terminal adapter."""
+"""Safety checks for the RouterOS adapter and an isolated CHR budget fixture."""
 import unittest
+from unittest.mock import patch
 import build_ram_upgrade as bridge
+
+
+def snapshot_growth_fixture():
+    """Render only the RAM worker's disk arithmetic with synthetic free-space readings."""
+    worker = bridge.render()
+    def part(start, end):
+        begin = worker.index(start)
+        return worker[begin:worker.index(end, begin)]
+
+    estimate = part(':local uxGrowth 0', '$uxRemove item=$uxProbe')
+    guard = part(':set uxStep "snapshot growth"', ':set uxTmpTouched true')
+    final = part(':set uxRequired ($uxFreeStart - $uxGrowth', ':set uxStep "switch"')
+    # Each row contains source allocation, target allocation, free bytes
+    # before deletion and after installation, and the expected stopping point.
+    cases = [
+        (70713344, 70852608, 1187840, 1048576, "ok"),  # armv7 Full 0.92b -> 0.93b
+        (70713344, 70852608, 1187839, 1048576, "before"),
+        (70713344, 70852608, 1187840, 1048575, "after"),
+        (70852608, 70713344, 1048575, 1048576, "before"),
+        (70852608, 70713344, 1048576, 1048576, "ok"),
+        (70852608, 70852608, 1048576, 1048576, "ok"),
+        (33554432, 34603008, 4194304, 3080192, "ok"),
+        (33554432, 34603008, 4194304, 3080191, "after"),
+        (33554432, 34603008, 4194304, 2097152, "after"),
+        (33554432, 34603008, '"unknown"', 1048576, "before"),
+        (33554432, 34603008, 4194304, '"unknown"', "after"),
+    ]
+    rows = ";\n".join(f'{{{a};{b};{c};{d};"{e}"}}' for a, b, c, d, e in cases)
+    return '''{
+:local uxCases 0
+:foreach uxCase in={
+''' + rows + '''
+} do={
+    :local uxBlocks ($uxCase->0)
+    :local uxTargetBlocks ($uxCase->1)
+    :local uxStep ""
+    :local uxReason ""
+    :local uxNeed 0
+    :local uxFreeStart 0
+    :local uxFaultFree 0
+    :local uxRequired 0
+    :local uxStage "before"
+    :onerror uxFailure in={
+''' + estimate + guard.replace("[$uxFree path=$uxRoot]", "($uxCase->2)") + '''
+        :set uxStage "after"
+''' + final.replace("[$uxFree path=$uxRoot]", "($uxCase->3)").replace(":delay 1s", "") + '''
+        :set uxStage "ok"
+    } do={
+        :if ($uxStage="before" && ($uxReason!="disk" || $uxStep!="snapshot growth")) do={:error "bad disk reason"}
+    }
+    :if ($uxStage!=($uxCase->4)) do={:error ("wrong budget case " . $uxCases)}
+    :set uxCases ($uxCases+1)
+}
+:put ("GROWTH-OK=" . $uxCases)
+}
+'''
 
 
 class TerminalUpgrade(unittest.TestCase):
     def setUp(self):
         self.body = bridge.render()
+
+    def test_snapshot_growth_boundaries(self):
+        fixture = snapshot_growth_fixture()
+        self.assertNotIn("/container", fixture)
+        self.assertNotIn("$uxFree path", fixture)
+        self.assertNotIn("/disk", fixture)
+        self.assertIn("($uxTargetBlocks - $uxBlocks)", fixture)
+        self.assertEqual(self.body.count(":local uxGrowth 0"), 1)
+        self.assertEqual(self.body.count(":set uxGrowth "), 1)
+        self.assertNotIn("uxGrowth", bridge.render(usb=True))
+        order = ["unknown snapshot capacity", "unknown snapshot usage", "$uxMatches<2",
+                 "snapshot verification failed", ":local uxGrowth 0",
+                 ":set uxRequired (1048576 + $uxGrowth)", 'uxReason "disk"',
+                 "unknown source disk space", "insufficient disk space for image growth",
+                 "$uxRemove item=$uxOriginal", "image digest mismatch",
+                 "($uxFreeStart - $uxGrowth - 65536)", "($uxRequired<1048576)",
+                 "unknown remaining disk space", "unexpected disk usage", "/container start $uxCurrent"]
+        pos = [self.body.index(s) for s in order]
+        self.assertEqual(pos, sorted(pos))
+
+    def test_growth_is_measured_not_capped_by_the_terminal_builder(self):
+        original = bridge.manifest
+        target = original(bridge.VERSION)
+        image = target["images"]["universal-vpn-core-armv7.tar"]
+        image["sizes"]["blocks_4k"] += 1048576
+        with patch.object(bridge, "manifest", side_effect=lambda v:
+                          target if v == bridge.VERSION else original(v)):
+            body = bridge.render(source="0.92b")
+        self.assertIn(f':set uxTargetBlocks {image["sizes"]["blocks_4k"]}', body)
+        self.assertIn(':set uxGrowth ($uxTargetBlocks - $uxBlocks)', body)
 
     def test_explicit_transition_matrix(self):
         versions = (*bridge.OLD, bridge.VERSION)
@@ -105,6 +192,7 @@ class TerminalUpgrade(unittest.TestCase):
         stream = dict(source=previous["image_id"], target=current["image_id"], build="0.93b",
                       old_layer=previous["layer_sha256"], helper="a"*64, seed="b"*64)
         body = bridge.render(stream)
+        self.assertNotIn("uxGrowth", body)
         steps = ["Check only.", "/container save $uxOriginal", "untrusted verifier",
                  "invalid verification receipt", "$uxRemove item=$uxOriginal",
                  "layer still referenced", "/file remove $uxOrphan", "old space not released",

@@ -918,6 +918,12 @@ main{padding-top:10px}
    </div>
   </div>
   <div id="release-info" class="hint" role="status"></div>
+  <div class="flex wrap">
+   <button id="update-diagnose" type="button">Проверить готовность</button>
+   <button id="update-archive" type="button" hidden>Выбрать GitHub TAR</button>
+   <a class="button" id="update-report" download="uvpnc-update.json" hidden>Скачать отчёт</a>
+  </div>
+  <div id="update-issues" class="stack" role="status" hidden style="overflow-wrap:anywhere;min-width:0"></div>
  </section>
  <section id="image-update" class="box spread" hidden style="flex-wrap:wrap">
   <div><h3>Образ контейнера</h3><div id="image-info" style="color:var(--muted)" role="status"></div></div>
@@ -1094,6 +1100,7 @@ async function request(path,data){
     if(!response.ok||result===null||result.ok===false||data&&path!=='native/run'&&result.ok!==true){
       const error=new Error(typeof result?.message==='string'?result.message:'Запрос не выполнен (HTTP '+response.status+')');
       error.unconfirmed=result===null||response.status>=500&&!result.message;
+      if(result?.issue?.code)error.issue=result.issue;
       throw error
     }
     return result
