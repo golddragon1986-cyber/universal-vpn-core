@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import re
 import sys
 import tarfile
 
@@ -25,13 +26,15 @@ def put(tar, name, data):
     tar.addfile(item, io.BytesIO(data))
 
 
-def pack(base, binary, dest, revision):
+def pack(base, binary, dest, revision, remote_repo=None):
     if digest(base) != PIN or binary[:6] != b'\x7fELF\x02\x01' or binary[18:20] != b'\xb7\0':
         raise ValueError("Expected 0.92b Full and an ARM64 ELF")
     for marker in (b'/api/native/image-state', b'uvpn-main-image-request'):
         if marker not in binary:
             raise ValueError("Image updater missing")
     label = "0.92b-ax3." + str(revision)
+    if remote_repo and not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,63}/[a-z0-9][a-z0-9_.-]{0,63}", remote_repo):
+        raise ValueError("Expected owner/image for the configured registry")
     with tarfile.open(fileobj=io.BytesIO(base)) as src:
         def read(d):
             return src.extractfile("blobs/sha256/" + d["digest"][7:]).read()
@@ -57,7 +60,7 @@ def pack(base, binary, dest, revision):
     labels.pop('org.opencontainers.image.revision', None)
     labels['org.opencontainers.image.version'] = label
     labels['io.uvpnc.panel.sha256'] = digest(binary)
-    cfg['history'][0]['created_by'] = label + " local USB test"
+    cfg['history'][0]['created_by'] = label + (" registry test" if remote_repo else " local USB test")
     blobs = {}
 
     def set_blob(desc, content):
@@ -81,6 +84,8 @@ def pack(base, binary, dest, revision):
             if digest(t.extractfile("blobs/sha256/"+h).read()) != h:
                 raise ValueError("OCI digest mismatch")
     entry = dict(build=label, id=key, size=file.stat().st_size, sha=digest(file.read_bytes()))
+    if remote_repo:
+        entry['remote'] = f"{remote_repo}:{label}"
     file.with_suffix('.json').write_bytes(encode(entry))
     print(label, key, entry['sha'])
     return key
@@ -88,6 +93,12 @@ def pack(base, binary, dest, revision):
 
 if __name__ == '__main__':
     tar, exe, folder = map(Path, sys.argv[1:4])
-    for n in sys.argv[4:] or ['3', '4']:
-        last = pack(tar.read_bytes(), exe.read_bytes(), folder, int(n))
+    args = sys.argv[4:]
+    registry = None
+    if args[:1] == ['--registry']:
+        if len(args) != 3:
+            raise SystemExit("use --registry owner/image revision")
+        registry, args = args[1], args[2:]
+    for n in args or ['3', '4']:
+        last = pack(tar.read_bytes(), exe.read_bytes(), folder, int(n), registry)
     (folder/'catalog.json').write_bytes(encode(dict(target=last)))
