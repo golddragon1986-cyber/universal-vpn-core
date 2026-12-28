@@ -188,7 +188,7 @@ def render(stream=None, usb=False):
     if usb:
         text = text.replace("uvpnRamConfirm","uvpnUsbConfirm")
     assert '@' not in text and 'expected=(' not in text and len(text) < 60000
-    return text
+    return re.sub(r"(?m)^[ \t]+$", "", text)
 
 
 if __name__ == "__main__":
