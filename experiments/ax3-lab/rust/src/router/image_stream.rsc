@@ -6,7 +6,7 @@ cache/old.tar
 :local uxHelper "@HELPER@"
 :local uxSeed "@SEED@"
 :local uxOldLayer "@OLD_LAYER@"
-:local uxRegistryImage "golddragon86/universal-vpn-core:@BUILD@-stream-armv7"
+:local uxRegistryImage "golddragon86/universal-vpn-core:@BUILD@-stream-@PLATFORM@"
 :local uxStaged @STAGED@
 :local uxMountA
 :local uxMountB
@@ -34,7 +34,11 @@ cache/old.tar
         :if (!($fn~"^uvpn-upgrade/(state[.]txt|cache|tools|helper-layers|verify_work)(/|\$)")) do={:error "unknown RAM file"}
     }
 #%LAYERS
-:if ($uxBeforeTmp~"^/?uvpn-upgrade" || $uxTargetBlocks+65536>$uxLimit || [/system resource get architecture-name]!="arm") do={:error "unsupported stream image"}
+:local uxPlatform [:tostr [/system resource get architecture-name]]
+:if ($uxPlatform="arm") do={:set uxPlatform "armv7"}
+:if ($uxPlatform="x86" || $uxPlatform="i386" || $uxPlatform="i686") do={:set uxPlatform "386"}
+:if ($uxPlatform="x86_64" || $uxPlatform="x86-64") do={:set uxPlatform "amd64"}
+:if ($uxBeforeTmp~"^/?uvpn-upgrade" || $uxTargetBlocks+65536>$uxLimit || $uxPlatform!="@ARCH@") do={:error "unsupported stream image"}
 :if ([:len [/container mounts find where list="uvpn-stream-verify" or list="uvpn-stream-write"]]>0) do={:error "runner mounts already exist"}
 :if ($uxStaged) do={
     :if ([:len [/disk find where slot="uvpn-stream-kit" and mount-point="uvpn-stream-kit" and type="tmpfs" and mounted=yes]]!=1 || [:len [/file find where name="uvpn-stream-kit/helper.tar"]]!=1) do={:error "stage the pinned helper on tmpfs"}
@@ -74,7 +78,18 @@ cache/old.tar
             :set uxRegistryTouched true
             /container config set registry-url=https://registry-1.docker.io
         }
-        /container add name=$uxTrial remote-image=$uxRegistryImage check-certificate=yes root-dir=uvpn-upgrade/verify layer-dir=uvpn-upgrade/helper-layers interface=$uxIface mountlists=uvpn-stream-verify dns=$uxDns start-on-boot=no logging=yes cmd=("prepare-" . $uxJob) memory-high=20971520 memory-max=29360128
+        :for uxTry from=1 to=3 do={
+            :if ([:tostr [/container config get tmpdir]]!="/uvpn-upgrade" || [/system resource get free-memory]<33554432) do={:error "retry not safe"}
+            :set uxAttempts $uxTry
+            /container add name=$uxTrial remote-image=$uxRegistryImage check-certificate=yes root-dir=uvpn-upgrade/verify layer-dir=uvpn-upgrade/helper-layers interface=$uxIface mountlists=uvpn-stream-verify dns=$uxDns start-on-boot=no logging=yes cmd=("prepare-" . $uxJob) memory-high=20971520 memory-max=29360128
+            :set uxProbe [$uxOne service=$uxTrial path="/uvpn-upgrade/verify"]
+            :if ([$uxExtract item=$uxProbe]) do={:break}
+            :if ($uxTry=3 || [/container get $uxProbe "download/extract failed"]!=true) do={:error "loader download failed"}
+            $uxRemove item=$uxProbe service=$uxTrial path="/uvpn-upgrade/verify"
+            :set uxProbe
+            :log warning "UvpnC stream: retrying helper download"
+            :if ($uxTry=1) do={:delay 3s} else={:delay 8s}
+        }
     }
     :set uxProbe [$uxOne service=$uxTrial path="/uvpn-upgrade/verify"]
     :if (![$uxExtract item=$uxProbe] || [/container get $uxProbe image-id]!=$uxHelper) do={:error "untrusted verifier"}
@@ -117,7 +132,7 @@ cache/old.tar
     :if ($uxInstalled!=($uxJob . "/" . $uxNew) || [/container get $uxCurrent image-id]!=$uxSeed) do={:error "incomplete stream"}
     :delay 3s
     :if ([$uxFree path=$uxRoot]<$uxFreeStart) do={:error "unexpected disk usage"}
-    /container set $uxCurrent entrypoint=/bin/sh cmd=/usr/local/bin/native-entrypoint.sh mountlists=$uxGroup envlists=$uxGroup logging=$uxLog memory-high=$uxHigh memory-max=$uxHard
+    /container set $uxCurrent entrypoint=/bin/sh cmd=/usr/local/bin/@ENTRY@ mountlists=$uxGroup envlists=$uxGroup logging=$uxLog memory-high=$uxHigh memory-max=$uxHard
 #%RESTORE
                 /container add name=$uxService file=$uxFile root-dir=$uxRoot layer-dir=$uxLayerDir interface=$uxIface mountlists=$uxGroup envlists=$uxGroup dns=$uxDns logging=$uxLog memory-high=$uxHigh memory-max=$uxHard start-on-boot=no comment=$uxNote
 #%PROBE_STOP

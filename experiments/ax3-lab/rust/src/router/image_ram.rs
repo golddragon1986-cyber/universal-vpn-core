@@ -13,6 +13,8 @@ const SNAPSHOT: &str = r#":local c [/container find where name="universal-vpn-co
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 struct Stream {
+    #[serde(default)]
+    platform: String,
     helper: String,
     seed: String,
     source: String,
@@ -49,8 +51,42 @@ struct Usb {
     free: u64,
 }
 
+struct Resources {
+    usb: Option<Usb>,
+    volume: String,
+    disk: u64,
+    flash: u64,
+    data: u64,
+    total: u64,
+    free: u64,
+}
+impl Resources {
+    fn describe(&self, image: &Candidate) -> Value {
+        let need_ram = image.after_stop();
+        let lack = |needed: u64, available: u64| needed.saturating_sub(available).div_ceil(MIB);
+        json!({"free_ram":self.free,"total_ram":self.total,"volume":self.volume,
+          "disk":self.disk,"flash":self.flash,"data":self.data,"usb":self.usb.is_some(),
+          "usb_need":image.disk_need(),"usb_lack":lack(image.disk_need(),self.disk),
+          "start_lack":lack(32*MIB,self.free),"disk_lack":lack(MIB,self.disk.min(self.data)),
+          "stop_lack":lack(need_ram,self.free),"capacity_lack":lack(need_ram,self.total),
+          "launch_mib":launch_min(&image.platform)/MIB,"blocked":self.blocked(image).is_some()})
+    }
+    fn blocked(&self, image: &Candidate) -> Option<&'static str> {
+        if self.disk.min(self.data) < MIB {
+            return Some("Нужен 1 МиБ на диске контейнера и томе данных");
+        }
+        if self.free < 32 * MIB {
+            return Some("Для запуска обновления нужно 32 МиБ свободной ОЗУ");
+        }
+        if self.total < image.after_stop() {
+            return Some(MEMORY);
+        }
+        None
+    }
+}
+
 impl Usb {
-    fn probe(api: &Session) -> Checked<Option<Self>> {
+    fn probe(api: &Session, free: u64) -> Checked<Resources> {
         let query = concat!(
             "{\n",
             include_str!("image_usb_disk.rsc"),
@@ -59,12 +95,45 @@ impl Usb {
 :if ([:len $c]!=1) do={:error "service unavailable"}
 :local rootPath [:tostr [/container get $c root-dir]]
 :local diskId [$uxUsbDisk path=$rootPath]
+:local internal [/system resource get free-hdd-space]
+:local volName "internal"
+:local volFree $internal
+:if ([:pick $rootPath 0 15]!="/universal-vpn/" && [:pick $rootPath 0 7]!="/flash/") do={
+    :set volName [:pick $rootPath 1 [:find $rootPath "/" 1]]
+    :local mountedDisk [/disk find where mount-point=$volName and mounted=yes and mount-filesystem=yes]
+    :if ([:len $mountedDisk]!=1 || [/disk get $mountedDisk mount-read-only]!=false || [/disk get $mountedDisk type]="tmpfs") do={:error "invalid volume"}
+    :set volFree [/disk get $mountedDisk free]
+}
+:local storage ($volName . "|" . $volFree . "|" . $internal . "|" . [/system resource get total-memory] . "|")
 :if ([:typeof $diskId]="id") do={
-    :put ([:tostr $diskId] . "|" . $rootPath . "|" . [/disk get $diskId free])
-} else={:put "none"}
+    :put ($storage . [:tostr $diskId] . "|" . $rootPath . "|" . [/disk get $diskId free])
+} else={:put ($storage . "none")}
 }"#
         );
-        Self::parse(&execute(api, query, true)?)
+        let raw = execute(api, query, true)?;
+        let mut fields = raw.splitn(5, '|');
+        let volume = fields
+            .next()
+            .filter(|s| name(s))
+            .ok_or(HOST_ERROR)?
+            .to_owned();
+        let mut number = || {
+            fields
+                .next()
+                .and_then(|v| v.parse::<u64>().ok())
+                .ok_or(HOST_ERROR)
+        };
+        let (disk, flash, total) = (number()?, number()?, number()?);
+        let usb = Self::parse(fields.next().ok_or(HOST_ERROR)?)?;
+        Ok(Resources {
+            usb,
+            volume,
+            disk,
+            flash,
+            total,
+            free,
+            data: crate::storage::available(crate::storage::Target::Data)?,
+        })
     }
 
     fn parse(reply: &str) -> Checked<Option<Self>> {
@@ -104,6 +173,17 @@ impl Usb {
 }
 
 impl Candidate {
+    fn after_stop(&self) -> u64 {
+        if self.usb.is_some() {
+            return launch_min(&self.platform);
+        }
+        let base = if self.stream.is_some() {
+            STREAM_MIN
+        } else {
+            need(&self.platform)
+        };
+        base.max(launch_min(&self.platform) + 40 * MIB)
+    }
     fn disk_need(&self) -> u64 {
         self.size
             .saturating_add(self.blocks)
@@ -115,7 +195,7 @@ impl Candidate {
             || self
                 .stream
                 .as_ref()
-                .is_some_and(|v| self.platform != "armv7" || v.source != old || !v.panel_ack)
+                .is_some_and(|v| v.platform != self.platform || v.source != old || !v.panel_ack)
         {
             self.stream = None;
         }
@@ -174,6 +254,16 @@ fn supported() -> bool {
         && super::super::env_ready()
 }
 
+// Packed binaries inflate on startup. Reuse the installer's conservative
+// UPX headroom and measure it again after staging the rollback payload.
+fn launch_min(cpu: &str) -> u64 {
+    match cpu {
+        "armv7-upx" => 100 * MIB,
+        "arm64-upx" => 120 * MIB,
+        "386-upx" | "amd64-upx" => 256 * MIB,
+        _ => 0,
+    }
+}
 fn need(cpu: &str) -> u64 {
     match cpu {
         "armv7-upx" => 128 * MIB,
@@ -215,7 +305,7 @@ fn validate(next: &Candidate, cpu: &str, previous: &str, bytes: u64) -> Checked<
         return Err(INVALID);
     }
     if let Some(stream) = &next.stream {
-        if cpu != "armv7"
+        if stream.platform != cpu
             || !stream.panel_ack
             || stream.source != previous
             || stream.build != next.build
@@ -264,7 +354,7 @@ fn candidate(cpu: &str, id: &str) -> Checked<Option<Candidate>> {
         .map_err(|_| INVALID)
 }
 
-fn offer() -> Checked<(String, String, Option<Candidate>, u64)> {
+fn offer() -> Checked<(String, String, Option<Candidate>, Resources)> {
     if !supported() {
         return Err(HOST_ERROR);
     }
@@ -272,24 +362,23 @@ fn offer() -> Checked<(String, String, Option<Candidate>, u64)> {
     let api = Session::new()?;
     let (id, bytes, available) = snapshot(&api)?;
     let mut next = candidate(&cpu, &id)?;
+    let resources = Usb::probe(&api, available)?;
     if let Some(im) = next.as_mut() {
-        im.choose(Usb::probe(&api)?, &id);
+        im.choose(resources.usb.clone(), &id);
     }
     if let Some(target) = &next {
         validate(target, &cpu, &id, bytes)?;
-        if available < 32 * MIB {
-            return Err(MEMORY);
-        }
-        // No inactive filesystem or archive on /etc/mihomo.
-        if crate::storage::available(crate::storage::Target::Data)? < MIB {
-            return Err("Освободите хотя бы 1 МиБ для служебных данных");
-        }
     }
-    Ok((id, cpu, next, available))
+    Ok((id, cpu, next, resources))
 }
 
 pub(super) fn check() -> Checked<Value> {
-    let (id, cpu, next, free) = offer()?;
+    if busy() || execute(&Session::new()?, RECEIPT, true)? != "none" {
+        return Err("Есть незавершённое задание. Не перезагружайте роутер. Проверьте uvpn-upgrade и журнал RouterOS");
+    }
+    let (id, cpu, next, limits) = offer()?;
+    let free = limits.free;
+    let resources = next.as_ref().map(|n| limits.describe(n));
     let source = if next.as_ref().is_some_and(|im| im.pinned) {
         "Registry"
     } else {
@@ -298,16 +387,16 @@ pub(super) fn check() -> Checked<Value> {
     if let Some((target, disk)) = next.as_ref().and_then(|v| v.usb.as_ref().map(|d| (v, d))) {
         return Ok(
             json!({"ok":true,"current":build(),"previous":id,"candidate":target,"source":source,
-            "mode":"usb","stream":false,"platform":cpu,"available_mib":free/MIB,
+            "mode":"usb","stream":false,"platform":cpu,"available_mib":free/MIB,"resources":resources,
             "location":disk.location,"volume":disk.volume,"disk_mib":target.disk_need().div_ceil(MIB),
             "free_disk_mib":disk.free/MIB}),
         );
     }
     let streaming = next.as_ref().is_some_and(|v| v.stream.is_some());
-    let required = if streaming { STREAM_MIN } else { need(&cpu) };
+    let required = next.as_ref().map(Candidate::after_stop).unwrap_or_default();
     Ok(
         json!({"ok":true,"current":build(),"previous":id,"candidate":next,"source":source,
-        "mode":"ram","stream":streaming,"platform":cpu,"ram_mib":required/MIB,"available_mib":free/MIB}),
+        "mode":"ram","stream":streaming,"platform":cpu,"ram_mib":required/MIB,"available_mib":free/MIB,"resources":resources}),
     )
 }
 
@@ -331,7 +420,7 @@ fn worker(id: &str, old: &str, next: &Candidate) -> Checked<String> {
         let (key, body) = section.split_once('\n').ok_or(STATE)?;
         script = script.replace(&format!("@{}@", key.trim()), body.trim_end());
     }
-    let mut required = need(&next.platform);
+    let mut required = next.after_stop();
     if let Some(disk) = &next.usb {
         if next.stream.is_some() || disk.free < next.disk_need() {
             return Err(STALE);
@@ -341,16 +430,28 @@ fn worker(id: &str, old: &str, next: &Candidate) -> Checked<String> {
             .replace("@USB_DISK@", include_str!("image_usb_disk.rsc"))
             .replace("@USB_LOCATION@", &disk.location);
     } else if let Some(v) = &next.stream {
-        required = STREAM_MIN;
         script = script
             .replace("@HELPER@", &v.helper)
             .replace("@SEED@", &v.seed)
             .replace("@OLD_LAYER@", &v.old_layer)
             .replace("@BUILD@", &next.build)
+            .replace("@PLATFORM@", &next.platform)
+            .replace("@ARCH@", next.platform.trim_end_matches("-upx"))
+            .replace(
+                "@ENTRY@",
+                if matches!(next.platform.trim_end_matches("-upx"), "386" | "amd64") {
+                    "pc-ingress.sh"
+                } else {
+                    "native-entrypoint.sh"
+                },
+            )
             .replace("@STAGED@", "false")
             .replace("@SOURCE_BLOCKS@", &v.old_blocks.to_string());
     }
     let script = script
+        .replace("@LAUNCH@", &launch_min(&next.platform).to_string())
+        .replace("@DIRECT_CHECK@", include_str!("image_direct.rsc"))
+        .replace("@TAG@", &format!("{}-{}", next.build, next.platform))
         .replace("@JOB@", id)
         .replace("@OLD@", old)
         .replace("@NEW@", &next.id)
@@ -369,11 +470,24 @@ pub(super) fn install(args: &Value) -> Checked<Value> {
     if busy() || args["confirm"] != true {
         return Err(STALE);
     }
-    let (old, cpu, next, _) = offer()?;
+    let (old, cpu, next, limits) = offer()?;
     let target = next.ok_or(STALE)?;
+    if let Some(message) = limits.blocked(&target) {
+        return Err(message);
+    }
     let id = s(args, "id");
     if args["previous"] != old || args["target"] != target.id || !target.confirmed(args) {
         return Err(STALE);
+    }
+    if !target.pinned {
+        let tag = format!("{}-{}", target.build, target.platform);
+        super::probe::check(&tag, &target.id)?;
+        if let Some(ref loader) = target.stream {
+            super::probe::check(
+                &format!("{}-stream-{}", target.build, target.platform),
+                &loader.helper,
+            )?;
+        }
     }
     let script = worker(id, &old, &target)?;
     let _writer = crate::storage::writer()?;
@@ -486,10 +600,73 @@ fn installed_digest(physical: &str, expected: &str, phase: &str, marker: &str) -
     Err(STATE)
 }
 
+const HISTORY: &str = r#"{
+:local c [/container find where name="universal-vpn-core" and interface="uvpn-main-veth"]
+:if ([:len $c]=1) do={
+    :local p [:tostr [/container get $c root-dir]]
+    :if ($p~"^/([a-zA-Z0-9._-]+/)?universal-vpn/rootfs(-09|-092|-usb-a|-usb-b)?\$" && !($p~"/[.][.]?/")) do={
+        :local f [/file find where name=([:pick $p 1 [:find $p "/rootfs"]] . "/image-update.txt")]
+        :if ([:len $f]=1 && [/file get $f size]<=512) do={:put [/file get $f contents]}
+    }
+}
+}"#;
+fn history(raw: &str, wanted: Option<&str>) -> Option<Value> {
+    let fields = raw.split('|').collect::<Vec<_>>();
+    let ["UVPN1", job, result, reason, step, attempts, free, need, date] = fields.as_slice() else {
+        return None;
+    };
+    if !hex(job, 32)
+        || wanted.is_some_and(|s| s != *job)
+        || !matches!(*result, "ready" | "rollback" | "failed")
+        || !matches!(
+            *reason,
+            "ok" | "unfinished"
+                | "ram"
+                | "disk"
+                | "integrity"
+                | "direct"
+                | "startup"
+                | "download"
+                | "backup"
+                | "verifier"
+                | "switch"
+                | "recovery"
+        )
+        || !step.bytes().all(|c| c.is_ascii_alphanumeric() || c == b' ')
+        || step.len() > 64
+        || date.len() > 32
+        || !date
+            .bytes()
+            .all(|c| c.is_ascii_digit() || b"-: ".contains(&c))
+    {
+        return None;
+    }
+    let free = free.parse::<u64>().ok()?;
+    let need = need.parse::<u64>().ok()?;
+    let attempts = attempts.parse::<u8>().ok()?;
+    if attempts > 3 {
+        return None;
+    }
+    Some(
+        json!({"job":job,"result":result,"reason":reason,"step":step,"attempts":attempts,
+        "free":free,"need":need,"date":date}),
+    )
+}
 fn observe_ram(wanted: Option<&str>) -> Checked<Option<bool>> {
     let api = Session::new()?;
     let raw = execute(&api, RECEIPT, true)?;
     if raw == "none" {
+        if wanted.is_none() {
+            if let Some(log) = execute(&api, HISTORY, true)
+                .ok()
+                .and_then(|v| history(&v, None))
+            {
+                let mut last = LAST.lock().unwrap();
+                if last.is_none() {
+                    *last = Some(json!({"state":"idle","log":log}));
+                }
+            }
+        }
         return Ok(None);
     }
     let r = parse(&raw)?;
@@ -521,9 +698,16 @@ fn observe_ram(wanted: Option<&str>) -> Checked<Option<bool>> {
             acknowledge(&api, &raw, "ok")?
         }
     }
+    let log = if terminal {
+        execute(&api, HISTORY, true)
+            .ok()
+            .and_then(|v| history(&v, Some(r.id)))
+    } else {
+        None
+    };
     *LAST.lock().unwrap() = Some(
         json!({"id":r.id,"state":r.phase,"previous":r.old,"target":r.target,
-      "restored_digest":r.backup,"digest":digest,"router_image_id":physical,"healthy":healthy}),
+      "restored_digest":r.backup,"digest":digest,"router_image_id":physical,"healthy":healthy,"log":log}),
     );
     if terminal && r.flag.is_empty() {
         let _ = acknowledge(&api, &raw, "seen");
@@ -544,7 +728,7 @@ fn follow(wanted: Option<String>) {
                 Err(_) if !observed && startup && seconds >= 65 => break,
                 _ => {}
             }
-            if seconds >= 1100 {
+            if seconds >= 2100 {
                 break;
             }
             thread::sleep(Duration::from_secs(2));
@@ -595,6 +779,44 @@ mod tests {
             pinned: false,
             remote: format!("golddragon86/universal-vpn-core:0.93b-{cpu}"),
         }
+    }
+    #[test]
+    fn image_update_limits_and_journal() {
+        let job = "a".repeat(32);
+        let entry =
+            format!("UVPN1|{job}|rollback|ram|stop|0|78979072|83886080|2026-12-28 19:25:06");
+        assert_eq!(history(&entry, Some(&job)).unwrap()["reason"], "ram");
+        assert!(history(&entry, Some(&"b".repeat(32))).is_none());
+        assert!(history(&(entry + "|secret"), None).is_none());
+        let mut v = candidate_for("amd64");
+        let mut r = Resources {
+            usb: Usb::parse("*2|/disk/universal-vpn/rootfs|200000000").unwrap(),
+            volume: "disk".into(),
+            disk: 200000000,
+            flash: 384 * 1024,
+            data: 200000000,
+            total: 256 * MIB,
+            free: 63 * MIB,
+        };
+        v.choose(r.usb.clone(), &job);
+        assert!(r.blocked(&v).is_none());
+        assert_eq!(r.describe(&v)["stop_lack"], 0);
+        r.free = 28 * MIB;
+        assert_eq!(r.describe(&v)["start_lack"], 4);
+        assert!(r.blocked(&v).is_some());
+        r.free = 63 * MIB;
+        r.disk = 20 * MIB;
+        r.usb.as_mut().unwrap().free = r.disk;
+        v.choose(r.usb.clone(), &job);
+        assert_eq!(r.describe(&v)["stop_lack"], 97);
+        assert_eq!(r.describe(&v)["usb_lack"], 91);
+        assert!(r.blocked(&v).is_none());
+        r.total = 128 * MIB;
+        assert!(r.blocked(&v).is_some());
+        r.total = 256 * MIB;
+        r.disk = 500000;
+        assert_eq!(r.describe(&v)["disk_lack"], 1);
+        assert!(r.blocked(&v).is_some());
     }
     #[test]
     fn image_update_usb_precedes_ram_for_every_release_platform() {
@@ -662,6 +884,7 @@ mod tests {
         let old = "b".repeat(64);
         let mut v = candidate_for("armv7");
         v.stream = Some(Stream {
+            platform: v.platform.clone(),
             source: old.clone(),
             target: v.id.clone(),
             build: v.build.clone(),
@@ -680,6 +903,23 @@ mod tests {
         );
         assert!(both.stream.is_none() && both.usb.is_some());
         assert!(run(&both).unwrap().contains("remote-image=$uxImage"));
+        for arch in ["armv7", "arm64", "386", "amd64"] {
+            for suffix in ["", "-upx"] {
+                let part = format!("{arch}{suffix}");
+                let mut other = candidate_for(&part);
+                other.stream = v.stream.clone();
+                other.stream.as_mut().unwrap().platform = part.clone();
+                other.choose(None, &old);
+                let body = run(&other).unwrap();
+                assert!(body.contains(&format!("0.93b-stream-{part}")));
+                assert_eq!(
+                    body.contains("cmd=/usr/local/bin/pc-ingress.sh"),
+                    matches!(arch, "386" | "amd64")
+                );
+                other.stream.as_mut().unwrap().platform = "unknown".into();
+                assert!(run(&other).is_err());
+            }
+        }
         let script = run(&v).unwrap();
         assert!(script.contains(":local uxNeed 83886080"));
         assert!(script.contains("0.93b-stream-armv7"));

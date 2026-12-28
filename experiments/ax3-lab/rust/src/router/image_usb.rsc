@@ -38,7 +38,7 @@ unused
 :foreach k in={"user";"workdir";"cpu-list";"hostname";"healthcheck-cmd"} do={:if ([:len [:tostr [/container get $uxOriginal $k]]]>0) do={:error "unsupported override"}}
 :local uxEntry [:tostr [/container get $uxOriginal entrypoint]]
 :local uxCommand [:tostr [/container get $uxOriginal cmd]]
-:if (([:len $uxEntry]>0 || [:len $uxCommand]>0) && ($uxEntry!="/bin/sh" || $uxCommand!="/usr/local/bin/native-entrypoint.sh")) do={:error "unexpected boot command"}
+:if (([:len $uxEntry]>0 || [:len $uxCommand]>0) && ($uxEntry!="/bin/sh" || ($uxCommand!="/usr/local/bin/native-entrypoint.sh" && $uxCommand!="/usr/local/bin/pc-ingress.sh"))) do={:error "unexpected boot command"}
 :local uxUndoConfig do={
     :if ($tmp && [:tostr [/container config get tmpdir]]=$folder) do={/container config set tmpdir=$prior}
     :if ($reg && [/container config get registry-url]="https://registry-1.docker.io") do={/container config set registry-url=""}
@@ -63,9 +63,18 @@ unused
     :set uxStep "download to USB"
     $uxWrite receipt=$uxReceipt value=($uxPrefix . "pulling")
     :log info ("UvpnC USB: pulling with original running, free disk " . [/disk get $uxDisk free])
-    /container add name=$uxNext remote-image=$uxImage check-certificate=yes root-dir=$uxNextRoot layer-dir=$uxLayerDir interface=$uxIface mountlists=$uxGroup envlists=$uxGroup dns=$uxDns logging=$uxLog memory-high=$uxHigh memory-max=$uxHard start-on-boot=no comment=$uxNote
-    :set uxCurrent [$uxOne service=$uxNext path=$uxNextRoot]
-    :if (![$uxExtract item=$uxCurrent]) do={:error "USB download failed"}
+    :for uxTry from=1 to=3 do={
+        :if ([$uxUsbDisk path=$uxRoot]!=$uxDisk || [/disk get $uxDisk free]<$uxNeed || [/container get $uxOriginal running]!=true || [:tostr [/container config get tmpdir]]!=$uxScratch) do={:error "USB changed before retry"}
+        :set uxAttempts $uxTry
+        /container add name=$uxNext remote-image=$uxImage check-certificate=yes root-dir=$uxNextRoot layer-dir=$uxLayerDir interface=$uxIface mountlists=$uxGroup envlists=$uxGroup dns=$uxDns logging=$uxLog memory-high=$uxHigh memory-max=$uxHard start-on-boot=no comment=$uxNote
+        :set uxCurrent [$uxOne service=$uxNext path=$uxNextRoot]
+        :if ([$uxExtract item=$uxCurrent]) do={:break}
+        :if ($uxTry=3 || [/container get $uxCurrent "download/extract failed"]!=true) do={:error "USB download failed"}
+        $uxRemove item=$uxCurrent service=$uxNext path=$uxNextRoot
+        :set uxCurrent
+        :log warning "UvpnC USB: retrying download"
+        :if ($uxTry=1) do={:delay 3s} else={:delay 8s}
+    }
     $uxUndoConfig tmp=$uxTmpTouched reg=$uxRegistryTouched folder=$uxScratch prior=$uxBeforeTmp
     :if ([:tostr [/container config get tmpdir]]!=$uxBeforeTmp || [:tostr [/container config get registry-url]]!=$uxBeforeReg) do={:error "check registry settings"}
     :set uxRegistryTouched false
@@ -82,6 +91,10 @@ unused
     :log info "UvpnC USB: candidate verified, stopping previous container"
     :set uxDown true
     :if (![$uxStop item=$uxOriginal]) do={:error "cannot stop original"}
+    :if ($uxLaunch>0) do={
+        :for tick from=1 to=15 do={:delay 1s; :if ([/system resource get free-memory]>=$uxLaunch) do={:break}}
+        :if ([/system resource get free-memory]<$uxLaunch) do={:set uxRequired $uxLaunch; :error "UPX launch reserve insufficient"}
+    }
     /container set $uxOriginal name=$uxPrior
     /container set $uxCurrent name=$uxService
     :if ([$uxOne service=$uxService path=$uxNextRoot]!=$uxCurrent) do={:error "USB switch failed"}
@@ -100,6 +113,13 @@ unused
         $uxRemove item=$uxOriginal service=$uxPrior path=$uxRoot
     } on-error={:log warning "UvpnC USB: check stopped previous container"}
 } do={
+    :set uxReason "switch"
+    :set uxFaultFree [/system resource get free-memory]
+    :if ($uxStep="download to USB") do={:set uxReason "download"}
+    :if ($uxStep="verify new USB image") do={:set uxReason "integrity"}
+    :if ($uxStep="trial") do={:set uxReason "startup"}
+    :if ($uxWhy~"USB changed|disk|space|tmpdir") do={:set uxReason "disk"}
+    :if ($uxWhy~"UPX launch reserve") do={:set uxReason "ram"}
     :log warning ("UvpnC USB: " . $uxStep . " failed: " . $uxWhy)
     :do { $uxUndoConfig tmp=$uxTmpTouched reg=$uxRegistryTouched folder=$uxScratch prior=$uxBeforeTmp } on-error={:log error "UvpnC USB: check tmpdir and registry"}
     :onerror uxRecovery in={

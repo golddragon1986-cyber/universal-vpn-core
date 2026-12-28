@@ -236,6 +236,7 @@ fn main() -> io::Result<()> {
     let args: Vec<_> = std::env::args().collect();
     if args.len() == 2 {
         match args[1].as_str() {
+            cmd if cmd.starts_with("native-image-probe:") => return router::image_update::probe::run(&cmd["native-image-probe:".len()..]).map_err(io::Error::other),
             "apply" => return apply::run(true).map_err(io::Error::other),
             "apply-standard" => return apply::run(false).map_err(io::Error::other),
             "panel" => return panel::serve(),

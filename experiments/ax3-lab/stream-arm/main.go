@@ -12,12 +12,12 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path"
+	"runtime"
 	"runtime/debug"
 	"strings"
 	"syscall"
@@ -31,11 +31,12 @@ var refs []byte
 var roots []byte
 
 type Entry struct {
+	GID              int
 	Name, Link, SHA  string
 	Kind, Mode, Size int64
 }
 type Plan struct {
-	Tag, Seed                             string
+	Tag, Seed, Arch                       string
 	Manifest, Config, Layer, Uncompressed string
 	Bytes                                 int64
 	Old                                   map[string]string
@@ -68,6 +69,7 @@ func load() {
 	must(json.NewDecoder(zr).Decode(&plan))
 	must(zr.Close())
 	check(len(plan.Files) > 1000 && len(plan.Old) >= 4, "incomplete pins")
+	check(plan.Arch == runtime.GOARCH, "helper platform mismatch")
 }
 func next(t *tar.Reader) *tar.Header {
 	h, e := t.Next()
@@ -184,7 +186,7 @@ func verify() string {
 	check(valid(manifest.Config) && len(manifest.Layers) == 1 && valid(manifest.Layers[0]), "manifest mismatch")
 	check(compressed[manifest.Layers[0].Digest] && compressed["sha256:"+ros.RootLayer] && "sha256:"+ros.RootLayer != manifest.Layers[0].Digest, "layer mismatch")
 	must(json.Unmarshal(docs[manifest.Config.Digest], &config))
-	check(config.Architecture == "arm" && config.OS == "linux" && config.Variant == "v7", "wrong platform")
+	check(config.Architecture == plan.Arch && config.OS == "linux" && validVariant(plan.Arch, config.Variant), "wrong platform")
 	fmt.Println("UVS VERIFIED", st.Size(), layers, cnt, diffs, len(seen), hex.EncodeToString(full.Sum(nil)))
 	return strings.TrimPrefix(manifest.Config.Digest, "sha256:")
 }
@@ -219,11 +221,12 @@ func client() *http.Client {
 	check(pool.AppendCertsFromPEM(roots), "CA")
 	return &http.Client{Timeout: 180 * time.Second, Transport: &http.Transport{
 		Proxy: nil, DisableCompression: true, MaxIdleConnsPerHost: 1,
+		DialContext: directDial, TLSHandshakeTimeout: 12 * time.Second, ResponseHeaderTimeout: 15 * time.Second,
 		TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			host := req.URL.Hostname()
 			if len(via) > 4 || req.URL.Scheme != "https" || !(host == "production.cloudflare.docker.com" || host == "production.cloudfront.docker.com" || strings.HasSuffix(host, ".r2.cloudflarestorage.com")) {
-				return errors.New("redirect refused")
+				return fmt.Errorf("redirect refused")
 			}
 			req.Header.Del("Authorization")
 			return nil
@@ -233,29 +236,6 @@ func client() *http.Client {
 const repo = "golddragon86/universal-vpn-core"
 const api = "https://registry-1.docker.io/v2/" + repo + "/"
 
-func get(c *http.Client, url, token string) *http.Response {
-	req, e := http.NewRequest("GET", url, nil)
-	must(e)
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	req.Header.Set("Accept", "application/vnd.oci.image.manifest.v1+json, application/octet-stream, application/json")
-	req.Header.Set("User-Agent", "UvpnC-ARM-stream")
-	res, e := c.Do(req)
-	if e != nil {
-		panic(fmt.Sprintf("GET %s %T: %v", req.URL.Host, e, errors.Unwrap(e)))
-	}
-	check(res.StatusCode == 200, fmt.Sprintf("GET %s HTTP %d", req.URL.Host, res.StatusCode))
-	return res
-}
-func small(c *http.Client, url, tok string) []byte {
-	r := get(c, url, tok)
-	defer r.Body.Close()
-	b, e := io.ReadAll(io.LimitReader(r.Body, 128*1024))
-	must(e)
-	check(len(b) < 128*1024, "metadata too large")
-	return b
-}
 func resolve(c *http.Client) string {
 	var auth struct{ Token string }
 	must(json.Unmarshal(small(c, "https://auth.docker.io/token?service=registry.docker.io&scope=repository:"+repo+":pull", ""), &auth))
@@ -267,8 +247,18 @@ func resolve(c *http.Client) string {
 }
 func flush(f *os.File) {
 	must(f.Sync())
-	// Linux ARM EABI fadvise64_64. Advisory only; memory is measured independently.
-	syscall.Syscall6(syscall.SYS_ARM_FADVISE64_64, f.Fd(), 4, 0, 0, 0, 0)
+	// Linux POSIX_FADV_DONTNEED. The all-zero offset and length refer to
+	// the entire file. The ARM EABI places advice before the two off64_t's.
+	switch runtime.GOARCH {
+	case "arm":
+		syscall.Syscall6(270, f.Fd(), 4, 0, 0, 0, 0)
+	case "386":
+		syscall.Syscall6(272, f.Fd(), 0, 0, 0, 0, 4)
+	case "arm64":
+		syscall.Syscall6(223, f.Fd(), 0, 0, 4, 0, 0)
+	case "amd64":
+		syscall.Syscall6(221, f.Fd(), 0, 0, 4, 0, 0)
+	}
 }
 
 type counter struct {
@@ -287,12 +277,11 @@ func stream() {
 	}
 	c := client()
 	tok := resolve(c)
-	res := get(c, api+"blobs/sha256:"+plan.Layer, tok)
-	defer res.Body.Close()
-	check(res.ContentLength == -1 || res.ContentLength == plan.Bytes, "layer size")
+	res := newLayer(c, api+"blobs/sha256:"+plan.Layer, tok, plan.Bytes)
+	defer res.Close()
 	ch := sha256.New()
 	dh := sha256.New()
-	source := &counter{r: io.LimitReader(res.Body, plan.Bytes+1)}
+	source := &counter{r: io.LimitReader(res, plan.Bytes+1)}
 	gz, e := gzip.NewReader(io.TeeReader(source, ch))
 	must(e)
 	u := &io.LimitedReader{R: io.TeeReader(gz, dh), N: 95 * 1024 * 1024}
@@ -305,7 +294,7 @@ func stream() {
 	for _, p := range plan.Files {
 		h := next(t)
 		check(h != nil && strings.TrimSuffix(h.Name, "/") == p.Name && h.Size == p.Size && int64(h.Typeflag) == p.Kind && h.Mode == p.Mode && h.Linkname == p.Link, "untrusted path or type")
-		check(h.Uid == 0 && h.Gid == 0 && path.Clean(p.Name) == p.Name && !strings.HasPrefix(p.Name, "/") && !strings.HasPrefix(p.Name, ".."), "invalid entry")
+		check(h.Uid == 0 && h.Gid == p.GID && path.Clean(p.Name) == p.Name && !strings.HasPrefix(p.Name, "/") && !strings.HasPrefix(p.Name, ".."), "invalid entry")
 		if p.Name == "etc/mihomo" || p.Name == "dev" || p.Name == "proc" || p.Name == "sys" || p.Name == "tools" || strings.HasPrefix(p.Name, "dev/") {
 			check(h.Typeflag == tar.TypeDir, "runtime mount")
 			continue
@@ -353,6 +342,9 @@ func stream() {
 				}
 			}
 			check(hex.EncodeToString(fhash.Sum(nil)) == p.SHA, "content mismatch "+p.Name)
+			if p.GID != 0 {
+				must(f.Chown(-1, p.GID))
+			}
 			must(f.Chmod(mode))
 			if p.Size >= 131072 {
 				flush(f)
@@ -387,7 +379,9 @@ func main() {
 	switch action {
 	case "prepare":
 		id := verify()
-		resolve(client())
+		c := client()
+		tok := resolve(c)
+		must(probeLayer(c, api+"blobs/sha256:"+plan.Layer, tok, plan.Bytes))
 		makeTool()
 		must(os.WriteFile("/tools/seed.tar", seed, 0600))
 		publish("/tools/verified.txt", job+"/"+plan.Config+"/"+id)

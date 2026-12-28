@@ -19,7 +19,8 @@ def template(variant):
         key = f"@{name}@"
         assert worker.count(key) == 1
         worker = worker.replace(key, body.rstrip())
-    return worker.replace("@USB_DISK@", TEMPLATE.with_name("image_usb_disk.rsc").read_text(encoding="ascii"))
+    # The standalone old panels lack the native registry probe command.
+    return worker.replace("@USB_DISK@", TEMPLATE.with_name("image_usb_disk.rsc").read_text(encoding="ascii")).replace("@DIRECT_CHECK@", "")
 
 
 def release(version):
@@ -27,6 +28,10 @@ def release(version):
     d = json.loads(path.read_text(encoding="utf-8-sig"))
     assert d["version"] == version
     return d["images"]
+
+
+def launch(variant):
+    return {"armv7-upx":100,"arm64-upx":120,"386-upx":256,"amd64-upx":256}.get(variant,0)
 
 
 def rows(usb=False):
@@ -46,7 +51,7 @@ def rows(usb=False):
             assert 0 < new["sizes"]["files"] and (usb or new["sizes"]["files"] <= old["sizes"]["files"])
             assert all(re.fullmatch("[0-9a-f]{64}", x["image_id"]) for x in (old, new))
             cpu = variant.removesuffix("-upx").replace("armv7","arm")
-            need = ((144 if cpu == "arm64" else 128) if variant.endswith("-upx") else 160) * 1048576
+            need = (launch(variant)+40 if variant.endswith("-upx") else 160) * 1048576
             if usb:
                 need = new["bytes"] + new["sizes"]["blocks_4k"] + 16 * 1048576
             results.append(f':if ($uxOld="{old["image_id"]}" && $uxArch="{cpu}") do={{\n'
@@ -55,6 +60,7 @@ def rows(usb=False):
                            f'    :set uxPayload {new["sizes"]["files"]}\n'
                            f'    :set uxTargetBlocks {new["sizes"]["blocks_4k"]}\n'
                            f'    :set uxNeed {need}\n'
+                           f'    :set uxLaunch {launch(variant)*1048576}\n'
                            f'    :set uxFrom "{source}"\n}}')
     return "\n".join(results)
 
@@ -78,6 +84,7 @@ def render(stream=None, usb=False):
 :local uxFrom ""
 :local uxImage ""
 :local uxNeed 0
+:local uxLaunch 0
 :local uxPayload 0
 :local uxTargetBlocks 0
 :local uxPinned false
@@ -92,15 +99,21 @@ def render(stream=None, usb=False):
     if stream is None:
         worker = header + worker[worker.index(':local uxRoot '):].replace("@USB_LOCATION@", "")
     else:
-        name = "universal-vpn-core-armv7.tar"
+        variant=stream.get("platform","armv7")
+        cpu=variant.removesuffix("-upx")
+        if cpu not in ("armv7","arm64","386","amd64"):
+            raise ValueError("Unsupported stream platform")
+        name = f"universal-vpn-core-{variant}.tar"
         prev, nxt = (release(v)[name] for v in ("0.91b", VERSION))
         if not (stream["source"] == prev["image_id"] and stream["target"] == nxt["image_id"]
                 and stream["old_layer"] == prev["layer_sha256"] and stream["build"] == VERSION
                 and all(re.fullmatch("[0-9a-f]{64}", stream[k]) for k in ("seed","helper"))):
             raise ValueError("This terminal adapter requires pinned 0.91b and 0.92b")
         for key, value in dict(OLD=prev["image_id"], NEW=nxt["image_id"],
-                               IMAGE="golddragon86/universal-vpn-core:0.92b-armv7",
-                               NEED=80*1048576, PAYLOAD=nxt["sizes"]["files"],
+                               IMAGE=f"golddragon86/universal-vpn-core:{VERSION}-{variant}",
+                               ARCH=cpu, PLATFORM=variant,
+                               ENTRY="pc-ingress.sh" if cpu in ("386","amd64") else "native-entrypoint.sh",
+                               NEED=max(80,launch(variant)+40)*1048576, LAUNCH=launch(variant)*1048576, PAYLOAD=nxt["sizes"]["files"],
                                BLOCKS=nxt["sizes"]["blocks_4k"], SOURCE_BLOCKS=prev["sizes"]["blocks_4k"],
                                SEED=stream["seed"], HELPER=stream["helper"], BUILD=VERSION,
                                OLD_LAYER=prev["layer_sha256"], STAGED="true", PINNED="false").items():
@@ -137,6 +150,8 @@ def render(stream=None, usb=False):
     # A one-shot operator confirmation is consumed before any asynchronous work.
     preflight, transition = worker.split(':onerror uxWhy in={')
     prompt = ''':put ("UvpnC " . $uxFrom . " -> " . $uxImage . " | RAM after stop: " . ($uxNeed / 1048576) . " MiB")
+:put "Keep power on and do not reboot for at least 5 minutes AND until completion. Loss of RAM backup can require reinstallation."
+:if ($uxLaunch>0) do={:put ("Free RAM required for UPX startup: " . ($uxLaunch / 1048576) . " MiB")}
 :foreach uxHost in={"registry-1.docker.io";"auth.docker.io";"production.cloudfront.docker.com"} do={
     :local resolved [:resolve domain-name=$uxHost type=ipv4]
     :if ($resolved in 198.18.0.0/16 && [:len [/ip route find where dst-address="198.18.0.0/16" and comment="uvpn-main: routing" and disabled=no]]>0) do={
@@ -166,7 +181,7 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument('output', type=Path)
     method=cli.add_mutually_exclusive_group()
-    method.add_argument('--stream',type=Path,help="ARMv7 stream helper ids.json")
+    method.add_argument('--stream',type=Path,help="Matching stream helper ids.json")
     method.add_argument('--usb',action='store_true',help="Keep the running installation on USB during download")
     args=cli.parse_args()
     target=args.output

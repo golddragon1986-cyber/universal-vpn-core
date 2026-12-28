@@ -3,6 +3,8 @@
 use super::*;
 #[path="image_ram.rs"]
 mod ram;
+#[path="image_probe.rs"]
+pub(crate) mod probe;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::sync::{Mutex, atomic::{AtomicBool, Ordering}};

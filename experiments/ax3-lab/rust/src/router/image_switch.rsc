@@ -6,7 +6,9 @@
         :delay 1s
         :if ([/system resource get free-memory]>=$uxNeed) do={:break}
     }
-    :if ([/system resource get free-memory]<$uxNeed) do={:error "not enough RAM after stop"}
+    :set uxFaultFree [/system resource get free-memory]
+    :if ($uxFaultFree<$uxNeed) do={:set uxReason "ram"; :error "not enough RAM after stop"}
+    :set uxFaultFree 0
     :set uxSize [/container get $uxOriginal container-size]
     :if ([:typeof $uxSize]!="num" || $uxSize<1048576 || $uxSize>100663296) do={:error "unknown source size"}
     @BEFORE_SAVE@
@@ -29,9 +31,21 @@
     $uxWrite receipt=$uxReceipt value=($uxPrefix . "switching")
     :if ([$uxOne service=$uxService path=$uxRoot]!=$uxOriginal || [/container get $uxOriginal image-id]!=$uxOld || [:len [/container find where interface=$uxIface]]!=1) do={:error "source changed during backup"}
     $uxBindings item=$uxOriginal volume=$uxVolume
+    :if ([/system resource get free-memory]<$uxLaunch) do={
+        :set uxFaultFree [/system resource get free-memory]
+        :set uxRequired $uxLaunch
+        :set uxReason "ram"
+        :error "UPX launch reserve insufficient before switch"
+    }
 @SWAP@
     $uxBindings item=$uxCurrent volume=$uxVolume
     :set uxStep "trial"
+    :if ([/system resource get free-memory]<$uxLaunch) do={
+        :set uxFaultFree [/system resource get free-memory]
+        :set uxRequired $uxLaunch
+        :set uxReason "ram"
+        :error "UPX launch reserve insufficient"
+    }
     $uxWrite receipt=$uxReceipt value=($uxPrefix . "trial")
     /container start $uxCurrent
     :if (![$uxReady item=$uxCurrent receipt=$uxReceipt expected=($uxPrefix . "trial")]) do={:error "startup not confirmed"}
@@ -40,6 +54,17 @@
     :set uxKeep false
     :log info "UvpnC RAM: image confirmed"
 } do={
+    :if ($uxReason="ok") do={
+        :set uxReason "switch"
+        :if ($uxStep="snapshot" || $uxStep="verify snapshot") do={:set uxReason "backup"}
+        :if ($uxStep="prepare verifier" || $uxStep="verify backup and Docker manifest") do={:set uxReason "verifier"}
+        :if ($uxStep="download" || $uxStep="stream image") do={:set uxReason "download"}
+        :if ($uxStep="direct probe") do={:set uxReason "direct"}
+        :if ($uxStep="trial") do={:set uxReason "startup"}
+        :if ($uxWhy~"space|disk usage|old space") do={:set uxReason "disk"}
+        :if ($uxWhy~"digest|untrusted|wrong seed") do={:set uxReason "integrity"}
+    }
+    :if ($uxFaultFree=0) do={:set uxFaultFree [/system resource get free-memory]}
     :log warning ("UvpnC RAM: " . $uxStep . " failed: " . $uxWhy)
     :do { $uxRestoreConfig reg=$uxRegistryTouched tmp=$uxTmpTouched prior=$uxBeforeTmp } on-error={:log error "UvpnC RAM: check registry and tmpdir"}
     @PROBE_STOP@

@@ -7,6 +7,7 @@
 @EXTRA@
 :local uxPinned @PINNED@
 :local uxNeed @NEED@
+:local uxLaunch @LAUNCH@
 :local uxPayload @PAYLOAD@
 :local uxTargetBlocks @BLOCKS@
 :local uxRoot ""
@@ -22,6 +23,7 @@
 :local uxBackup ""
 :local uxCurrent
 :local uxProbe
+:local uxCheckMount
 :local uxDown false
 :local uxDeleted false
 :local uxTmpTouched false
@@ -29,6 +31,19 @@
 :local uxBeforeTmp [:tostr [/container config get tmpdir]]
 :local uxBeforeReg [:tostr [/container config get registry-url]]
 :local uxStep "preflight"
+:local uxAttempts 0
+:local uxReason "ok"
+:local uxFaultFree 0
+:local uxRequired $uxNeed
+:local uxJournal do={
+    :local f [/file find where name=$fileName]
+    :if ([:len $f]=0) do={
+        /file add name=$fileName type=file contents=$line
+    } else={
+        :if ([:len $f]!=1 || [/file get $f size]>512 || [:pick [/file get $f contents] 0 6]!="UVPN1|") do={:error "foreign log"}
+        /file set $f contents=$line
+    }
+}
 :local uxWrite do={
     :if ([/file get $receipt name]!="uvpn-upgrade/state.txt") do={:error "receipt changed"}
     /file set $receipt contents=$value
@@ -77,7 +92,7 @@
 }
 :local uxFree do={
     :local target $path
-    :if ($target="/universal-vpn/rootfs" || $target="/flash/universal-vpn/rootfs") do={:return [/system resource get free-hdd-space]}
+    :if ([:pick $target 0 15]="/universal-vpn/" || [:pick $target 0 7]="/flash/") do={:return [/system resource get free-hdd-space]}
     :local diskName [:pick $target 1 [:find $target "/" 1]]
     :local diskId [/disk find where mount-point=$diskName and mounted=yes and mount-filesystem=yes]
     :if ([:len $diskId]!=1 || [/disk get $diskId type]="tmpfs" || [/disk get $diskId mount-read-only]=true) do={:error "persistent disk missing"}
@@ -126,6 +141,7 @@
 :if ([:len $uxData]!=1) do={:error "missing data volume"}
 :local uxVolume [:tostr [/container mounts get $uxData src]]
 :local uxBase [:pick $uxRoot 0 [:find $uxRoot "/rootfs"]]
+:local uxLogFile ([:pick $uxBase 1 [:len $uxBase]] . "/image-update.txt")
 :if ($uxVolume!=($uxBase . "/data") && $uxVolume!=($uxBase . "/data-09") && $uxVolume!=($uxBase . "/data-092")) do={:error "unexpected data location"}
 :foreach m in=[/container mounts find] do={
     :local src [:tostr [/container mounts get $m src]]
@@ -167,9 +183,21 @@ $uxBindings item=$uxOriginal volume=$uxVolume
     :set uxReceipt [:pick [/file find where name="uvpn-upgrade/state.txt"] 0]
     :if ([:typeof $uxReceipt]!="id") do={:error "RAM receipt missing"}
     $uxWrite receipt=$uxReceipt value=($uxPrefix . "-/starting")
+    # Leave an identifiable unfinished job if the process dies before the
+    # terminal write. This is diagnostic only and never authorizes recovery.
+    :do {
+        :local uxStartLine ("UVPN1|" . $uxJob . "|failed|unfinished|starting|0|0|" . $uxNeed . "|" . [:tostr [/system clock get date]] . " " . [:tostr [/system clock get time]])
+        $uxJournal fileName=$uxLogFile line=$uxStartLine
+    } on-error={:log warning "UvpnC: initial image log unavailable"}
     :log info "UvpnC: image update accepted"
     :delay 4s
 @TRANSITION@
+# Persist only bounded fields, never RouterOS error text, URLs or credentials.
+:do {
+    :if ($uxKeep && $uxDown) do={:set uxReason "recovery"}
+    :local uxLine ("UVPN1|" . $uxJob . "|" . $uxResult . "|" . $uxReason . "|" . $uxStep . "|" . $uxAttempts . "|" . $uxFaultFree . "|" . $uxRequired . "|" . [:tostr [/system clock get date]] . " " . [:tostr [/system clock get time]])
+    :if ([$uxFree path=$uxRoot]>=65536) do={$uxJournal fileName=$uxLogFile line=$uxLine}
+} on-error={:log warning "UvpnC: cannot save image-update.txt"}
 :if ([:typeof $uxReceipt]="id") do={
     :do {
         $uxWrite receipt=$uxReceipt value=($uxPrefix . $uxResult)

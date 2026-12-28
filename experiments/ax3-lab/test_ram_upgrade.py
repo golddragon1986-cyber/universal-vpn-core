@@ -34,7 +34,12 @@ class TerminalUpgrade(unittest.TestCase):
                  "image confirmed","$uxRemove item=$uxOriginal",
                  "/container start $uxOriginal","previous system confirmed",
                  "$uxRemove item=$uxCurrent"]
-        positions=[body.index(step) for step in order]
+        # A failed, inactive download may also be removed between attempts.
+        positions=[body.index(step) for step in order[:-1]]+[body.rindex(order[-1])]
+        self.assertIn('[/container get $uxCurrent "download/extract failed"]!=true',body)
+        self.assertIn(':for uxTry from=1 to=3',body)
+        self.assertIn('image-update.txt',body)
+        self.assertIn('at least 5 minutes',body)
         self.assertEqual(positions,sorted(positions))
 
     def test_stream_guards_and_recovery(self):
@@ -60,6 +65,27 @@ class TerminalUpgrade(unittest.TestCase):
         with self.assertRaises(ValueError):
             bridge.render(dict(stream,helper='";/system reboot'))
 
+    def test_stream_platform_locks_and_upx_startup(self):
+        for arch in ("armv7","arm64","386","amd64"):
+            for suffix in ("","-upx"):
+                variant = arch+suffix
+                name = f"universal-vpn-core-{variant}.tar"
+                old, new = (bridge.release(v)[name] for v in ("0.91b", "0.92b"))
+                desc = dict(source=old["image_id"], target=new["image_id"], build="0.92b",
+                            old_layer=old["layer_sha256"], helper="a"*64, seed="b"*64,platform=variant)
+                body=bridge.render(desc)
+                launch = {"armv7":100,"arm64":120,"386":256,"amd64":256}[arch] if suffix else 0
+                self.assertIn(f":local uxLaunch {launch*1048576}",body)
+                self.assertIn(f":local uxNeed {max(80,launch+40)*1048576}",body)
+                self.assertIn(f'uxPlatform!="{arch}"',body)
+                self.assertIn(f'0.92b-stream-{variant}',body)
+                self.assertIn('cmd=/usr/local/bin/'+("pc-ingress.sh" if arch in ("386","amd64") else "native-entrypoint.sh"),body)
+                self.assertLess(body.index('UPX launch reserve insufficient before switch'),
+                                body.index('$uxRemove item=$uxOriginal'))
+                self.assertNotIn('@',body)
+                with self.assertRaises(ValueError):
+                    bridge.render(dict(desc,platform='amd64' if arch!='amd64' else 'arm64'))
+
     def test_pinned_input_images(self):
         self.assertEqual(self.body.count(':set uxNew "'), 8)
         self.assertNotIn("rootfs-redir83", self.body)
@@ -78,7 +104,7 @@ class TerminalUpgrade(unittest.TestCase):
                     self.assertIn(new["image_id"], row)
                     self.assertIn(f":set uxTargetBlocks {new['sizes']['blocks_4k']}", row)
                     self.assertIn(f"0.92b-{arch}{suffix}", row)
-                    minimum = 160 if not suffix else (144 if arch=="arm64" else 128)
+                    minimum = 160 if not suffix else (160 if arch=="arm64" else 140)
                     self.assertIn(f":set uxNeed {minimum * 1048576}", row)
 
     def test_order_and_rollback(self):
