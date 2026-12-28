@@ -77,13 +77,13 @@ The laptop sends every external site through Helsinki. The TV uses the VPN only 
 
 ### How it works
 
-RouterOS sends selected clients and destinations over VETH. Inside the container, **REDIRECT handles new IPv4 TCP connections** except DNS and service addresses. **UDP uses TUN with GSO.** Mihomo applies the client policy and scenario. The main route can be a VPN server or a [load balancer](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Load-balancing). [Follow the traffic path →](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Traffic-flow)
+You choose a scenario for the whole network or for one device. The router uses its rules to decide which sites to reach **through the VPN** and which to reach **directly**. If your VPN server stops responding, the router can [switch to a backup server](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Load-balancing#balance). [Follow a request from your device to a site](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Traffic-flow).
 
 ### In the web panel
 
 | Goal | Use the panel |
 |---|---|
-| Connect a provider | [Import a subscription, URI or file](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Subscriptions-and-connections). Supported profiles include WireGuard, AmneziaWG and OpenVPN. [WARP exports](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/WARP-import) create inactive scenarios for review. |
+| Connect your VPN | UvpnC supports modern protocols such as VLESS, as well as subscriptions with their own scenarios.<br>[Add a subscription](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Subscriptions-and-connections#subscription) · [Activate a scenario](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Built-in-scenarios#activate) |
 | Select sites | [Choose a built-in scenario](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Built-in-scenarios), [search MetaCubeX](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/GeoDAT) or [exclude one domain](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Rules-and-logs#example). |
 | Set a policy per device | [Find the client by DHCP](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Clients-and-DNS#dhcp), assign a [personal scenario](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Personal-scenarios) and [check DNS](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Clients-and-DNS#dns). |
 | Compare servers | [Test one channel or all enabled channels](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Channel-speed). Check the estimated traffic before starting. |
@@ -180,13 +180,13 @@ Use **EN** or **RU** in the top right to [change the panel language](https://git
 
 ### Как это работает
 
-RouterOS передаёт выбранный трафик по VETH. В контейнере **REDIRECT обрабатывает новые TCP-соединения IPv4**, кроме DNS и служебных адресов. **UDP проходит через TUN с GSO.** Mihomo учитывает политику клиента и сценарий. Основным маршрутом может быть сервер или [балансировщик](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Балансировка). [Проследить путь трафика →](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Как-идёт-трафик)
+Вы выбираете сценарий для всей сети или отдельного устройства. По его правилам роутер определяет, какие сайты открывать **через VPN**, а какие — **напрямую**. Если VPN-сервер перестанет отвечать, роутер может [переключиться на запасной](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Балансировка#balance). [Как запрос проходит от устройства до сайта](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Как-идёт-трафик).
 
 ### В веб-панели
 
 | Задача | Что открыть в панели |
 |---|---|
-| Подключить свой VPN | [Добавьте подписку, ссылку или файл](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Подписки-и-соединения). Поддерживаются профили WireGuard, AmneziaWG и OpenVPN. При [импорте WARP](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Импорт-WARP) создаётся отдельный неактивный сценарий. |
+| Подключить свой VPN | UvpnC поддерживает современные протоколы, включая VLESS, а также подписки и их сценарии.<br>[Добавить подписку](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Подписки-и-соединения#subscription) · [Включить сценарий](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Сценарии#activate) |
 | Выбрать сайты | [Сравните встроенные сценарии](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Сценарии), [найдите категорию MetaCubeX](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Наборы-GeoDAT) или [добавьте исключение для домена](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Проверка-маршрута#example). |
 | Настроить одно устройство | [Найдите клиента в DHCP](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Клиенты-и-DNS#dhcp), назначьте [персональный сценарий](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Персональные-сценарии) и [проверьте DNS](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Клиенты-и-DNS#dns). |
 | Сравнить серверы | [Измерьте скорость одного канала или всех включённых каналов](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Скорость-каналов). Перед запуском оцените расход трафика. |
