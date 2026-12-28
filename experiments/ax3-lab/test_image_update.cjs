@@ -8,6 +8,28 @@ const source=fs.readFileSync(path.join(__dirname,'rust/src/image_update.js'),'ut
 const code=source.slice(source.indexOf('function waitForContainer'),source.indexOf('const button=document.'));
 const op={started:1000,id:'123',previous:'old',target:'new'};
 const ready={id:op.id,state:'ready',healthy:true,digest:op.target};
+test('USB plan shows space for a second root and confirms the same location',async()=>{
+ const snippet=source.slice(source.indexOf('button.onclick=async()=>'),source.indexOf('const saved=read(key)'));
+ for(const lang of ['ru','en']){
+  const button={disabled:false}, note={}, calls=[], waited=[];
+  const location='*A|/Media/universal-vpn/rootfs';
+  let prompt='';
+  const window={moduleRun:async(name,action,args)=>{
+   if(action==='install'){calls.push(args);return {ok:true}}
+   return {mode:'usb',location,volume:'Media',disk_mib:111,free_disk_mib:600,
+    previous:'old',current:'old',source:'Docker Hub',candidate:{id:'next',build:'new',size:26000000}};
+  }};
+  vm.runInNewContext(snippet,{window,button,note,watcher:null,tr:(a,b)=>lang==='en'?b:a,key:'image',crypto:require('node:crypto').webcrypto,
+    confirm:msg=>{prompt=msg;return true},store:()=>{},wait:x=>waited.push(x)});
+  await button.onclick();
+  assert.match(prompt,/USB Media/);
+  assert.match(prompt,/111/);assert.match(prompt,/600/);
+  assert.doesNotMatch(prompt,/RAM|ОЗУ/);
+  assert.equal(calls.length,1);assert.equal(calls[0].mode,'usb');
+  assert.equal(calls[0].location,location);assert.equal(calls[0].stream,false);
+  assert.equal(waited[0].usb,true);assert.equal(waited[0].ram,false);
+ }
+});
 test('stream confirmation reports the RAM threshold and binds the selected strategy',async()=>{
  const snippet=source.slice(source.indexOf('button.onclick=async()=>'),source.indexOf('const saved=read(key)'));
  const button={disabled:false},calls=[],waited=[];

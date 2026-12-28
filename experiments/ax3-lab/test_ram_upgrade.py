@@ -7,6 +7,36 @@ class TerminalUpgrade(unittest.TestCase):
     def setUp(self):
         self.body = bridge.render()
 
+    def test_usb_all_architectures_and_variants(self):
+        body = bridge.render(usb=True)
+        self.assertNotIn("@",body)
+        self.assertNotIn("/container save",body)
+        self.assertNotIn("/system scheduler",body)
+        self.assertNotIn("/file remove",body)
+        self.assertIn("uvpnUsbConfirm",body)
+        self.assertIn('[/disk get $vol parent]',body)
+        self.assertIn('[/disk get $hw interface]]~"^USB"',body)
+        self.assertIn('[/disk get $vol mount-read-only]!=false',body)
+        self.assertEqual(body.count(':set uxNew "'),12)
+        for arch in ("armv7","arm64","386","amd64"):
+            for suffix in ("","-upx"):
+                key = f"universal-vpn-core-{arch}{suffix}.tar"
+                old = bridge.release("0.91b")[key]
+                new = bridge.release("0.92b")[key]
+                block = body.split(old["image_id"],1)[1].split("\n}",1)[0]
+                self.assertIn(new["image_id"],block)
+                self.assertIn(f"0.92b-{arch}{suffix}",block)
+                size = new["bytes"] + new["sizes"]["blocks_4k"] + 16 * 1048576
+                self.assertIn(f":set uxNeed {size}",block)
+        order = ["USB changed before download", "tmpdir=$uxScratch",
+                 "remote-image=$uxImage","verify new USB image","$uxStop item=$uxOriginal",
+                 "name=$uxPrior","/container start $uxCurrent","startup not confirmed",
+                 "image confirmed","$uxRemove item=$uxOriginal",
+                 "/container start $uxOriginal","previous system confirmed",
+                 "$uxRemove item=$uxCurrent"]
+        positions=[body.index(step) for step in order]
+        self.assertEqual(positions,sorted(positions))
+
     def test_stream_guards_and_recovery(self):
         name = "universal-vpn-core-armv7.tar"
         previous, current = [bridge.release(version)[name] for version in ("0.91b", "0.92b")]

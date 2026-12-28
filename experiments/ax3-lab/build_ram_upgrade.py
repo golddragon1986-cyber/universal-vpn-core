@@ -12,12 +12,14 @@ TEMPLATE = HERE / "rust/src/router/image_ram.rsc"
 
 def template(variant):
     worker = TEMPLATE.with_name("image_worker.rsc").read_text(encoding="ascii")
+    if variant.name != "image_usb.rsc":
+        worker = worker.replace("@TRANSITION@", TEMPLATE.with_name("image_switch.rsc").read_text(encoding="ascii"))
     for section in variant.read_text(encoding="ascii").split("#%")[1:]:
         name, _, body = section.partition("\n")
         key = f"@{name}@"
         assert worker.count(key) == 1
         worker = worker.replace(key, body.rstrip())
-    return worker
+    return worker.replace("@USB_DISK@", TEMPLATE.with_name("image_usb_disk.rsc").read_text(encoding="ascii"))
 
 
 def release(version):
@@ -27,31 +29,41 @@ def release(version):
     return d["images"]
 
 
-def rows():
+def rows(usb=False):
     current = release(VERSION)
     results = []
     for source in OLD:
         previous = release(source)
-        for variant in ["arm64", "arm64-upx", "armv7", "armv7-upx"]:
+        variants = ["arm64", "arm64-upx", "armv7", "armv7-upx"]
+        if usb:
+            variants.extend(["386","386-upx","amd64","amd64-upx"])
+        for variant in variants:
             key = "universal-vpn-core-" + variant + ".tar"
+            if key not in previous and usb:
+                continue
             old, new = previous[key], current[key]
             assert new["platform"] == old["platform"]
-            assert 0 < new["sizes"]["files"] <= old["sizes"]["files"]
+            assert 0 < new["sizes"]["files"] and (usb or new["sizes"]["files"] <= old["sizes"]["files"])
             assert all(re.fullmatch("[0-9a-f]{64}", x["image_id"]) for x in (old, new))
-            cpu = "arm64" if variant.startswith("arm64") else "arm"
-            need = (144 if cpu == "arm64" else 128) if variant.endswith("-upx") else 160
+            cpu = variant.removesuffix("-upx").replace("armv7","arm")
+            need = ((144 if cpu == "arm64" else 128) if variant.endswith("-upx") else 160) * 1048576
+            if usb:
+                need = new["bytes"] + new["sizes"]["blocks_4k"] + 16 * 1048576
             results.append(f':if ($uxOld="{old["image_id"]}" && $uxArch="{cpu}") do={{\n'
                            f'    :set uxNew "{new["image_id"]}"\n'
                            f'    :set uxImage "golddragon86/universal-vpn-core:{VERSION}-{variant}"\n'
                            f'    :set uxPayload {new["sizes"]["files"]}\n'
                            f'    :set uxTargetBlocks {new["sizes"]["blocks_4k"]}\n'
-                           f'    :set uxNeed {need * 1048576}\n'
+                           f'    :set uxNeed {need}\n'
                            f'    :set uxFrom "{source}"\n}}')
     return "\n".join(results)
 
 
-def render(stream=None):
-    worker = template(TEMPLATE if stream is None else TEMPLATE.with_name("image_stream.rsc"))
+def render(stream=None, usb=False):
+    if usb and stream is not None:
+        raise ValueError("Select one update method")
+    variant = "image_usb.rsc" if usb else ("image_stream.rsc" if stream else "image_ram.rsc")
+    worker = template(TEMPLATE.with_name(variant))
     # Existing public releases do not yet acknowledge jobs via REST. In the
     # terminal variant only, verify three replies from their existing API.
     header = '''{
@@ -60,6 +72,8 @@ def render(stream=None):
 :if ([:len $uxOriginalSet]!=1) do={:error "Expected a running UvpnC installation"}
 :local uxOld [/container get $uxOriginalSet image-id]
 :local uxArch [/system resource get architecture-name]
+:if ($uxArch="x86" || $uxArch="i386" || $uxArch="i686") do={:set uxArch "386"}
+:if ($uxArch="x86_64" || $uxArch="x86-64") do={:set uxArch "amd64"}
 :local uxNew ""
 :local uxFrom ""
 :local uxImage ""
@@ -67,8 +81,8 @@ def render(stream=None):
 :local uxPayload 0
 :local uxTargetBlocks 0
 :local uxPinned false
-''' + rows() + '''
-:if ([:len $uxNew]!=64) do={:error "Expected an official 0.9b or 0.91b ARM image"}
+''' + rows(usb) + '''
+:if ([:len $uxNew]!=64) do={:error "Unsupported image ID or architecture"}
 :if (![/system device-mode get fetch]) do={:error "Terminal bridge needs fetch for a local health check"}
 :local uxAddr [:tostr [/interface veth get [find where name="uvpn-main-veth"] address]]
 :local uxIp [:toip [:pick $uxAddr 0 [:find $uxAddr "/"]]]
@@ -76,7 +90,7 @@ def render(stream=None):
 :local uxUrl ("http://" . $uxIp . ":9091/api/native/upgrade-check")
 '''
     if stream is None:
-        worker = header + worker[worker.index(':local uxRoot '):]
+        worker = header + worker[worker.index(':local uxRoot '):].replace("@USB_LOCATION@", "")
     else:
         name = "universal-vpn-core-armv7.tar"
         prev, nxt = (release(v)[name] for v in ("0.91b", VERSION))
@@ -132,6 +146,8 @@ def render(stream=None):
 }
 :if (!$uxAllowed) do={:error "Check only. Back up your data, finish pending jobs and drafts, keep power on. Set uvpnRamConfirm to UPDATE-0.92b for this operation."}
 '''
+    if usb:
+        prompt = prompt.replace('RAM after stop: ', 'USB space required: ').replace('($uxNeed / 1048576)', '(($uxNeed + 1048575) / 1048576)')
     preflight = preflight.replace(':local uxJob', '''
 :global uvpnRamConfirm
 :local uxAllowed ($uvpnRamConfirm="UPDATE-0.92b")
@@ -140,6 +156,8 @@ def render(stream=None):
     # Execute in the caller's session. Launch the import with :execute from
     # RouterOS for an independent job, as documented alongside this file.
     text = preflight + prompt + ':onerror uxWhy in={' + transition
+    if usb:
+        text = text.replace("uvpnRamConfirm","uvpnUsbConfirm")
     assert '@' not in text and 'expected=(' not in text and len(text) < 60000
     return text
 
@@ -147,8 +165,10 @@ def render(stream=None):
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument('output', type=Path)
-    cli.add_argument('--stream',type=Path,help="ARMv7 stream helper ids.json")
+    method=cli.add_mutually_exclusive_group()
+    method.add_argument('--stream',type=Path,help="ARMv7 stream helper ids.json")
+    method.add_argument('--usb',action='store_true',help="Keep the running installation on USB during download")
     args=cli.parse_args()
     target=args.output
     target.parent.mkdir(parents=True,exist_ok=True)
-    target.write_bytes(render(json.loads(args.stream.read_bytes()) if args.stream else None).encode("ascii"))
+    target.write_bytes(render(json.loads(args.stream.read_bytes()) if args.stream else None, args.usb).encode("ascii"))
