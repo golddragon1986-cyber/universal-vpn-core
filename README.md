@@ -12,9 +12,9 @@
 
 <a name="install"></a>
 
-## Updating from 0.9b
+## Updating from 0.9b or 0.91b
 
-Open **Components**, check versions and update the panel to **0.91b** first, then the UvpnC build of **Mihomo 1.19.36**. Settings and saved traffic totals are retained. The base image stays at 0.9b. [Check available space and rollback steps](version/0.91b/universal-vpn/README.md).
+Back up your settings. In **Components**, check versions and install **Panel 0.92b**. Restart the container in RouterOS once to enable low-storage updates. Check versions again and install **Mihomo v1.19.36 · UvpnC 0.92b**, even if the core version number already matches. VPN sessions reconnect. Settings, saved traffic totals and the base image version are retained. [Check free space and rollback options](version/0.92b/universal-vpn/README.md).
 
 ## Fresh installation on MikroTik
 
@@ -117,9 +117,9 @@ Use **EN** or **RU** in the top right to [change the panel language](https://git
 
 <a name="установка"></a>
 
-## Обновление с 0.9b
+## Обновление с 0.9b или 0.91b
 
-В разделе **Компоненты** проверьте версии, обновите сначала панель до **0.91b**, затем **Mihomo до 1.19.36**. Настройки и накопленные суммы трафика сохраняются. Версия образа остаётся 0.9b. [Свободное место и порядок отката](version/0.91b/universal-vpn/README.md).
+Сохраните резервную копию. В разделе **Компоненты** проверьте версии и установите **Панель 0.92b**. Один раз перезапустите контейнер в RouterOS, чтобы включить обновления при нехватке места. Снова проверьте версии и установите **Mihomo v1.19.36 · UvpnC 0.92b**, даже если номер ядра уже совпадает. VPN-соединения переподключатся. Настройки, накопленные суммы трафика и версия базового образа сохранятся. [Свободное место и варианты отката](version/0.92b/universal-vpn/README.md).
 
 ## Чистая установка на MikroTik
 

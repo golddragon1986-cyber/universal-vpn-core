@@ -132,7 +132,7 @@ def loader_downloads(loader, unified):
     return swap(loader, "#@MAX_TAR@", "$tarLimit" if unified else "33554432")
 
 
-def render(info, release=VERSION, pc=False, *, current_menu=False):
+def render(info, release=VERSION, pc=False):
     if release not in (VERSION, "0.9b") and not unified_release(release):
         raise ValueError("Unknown template version")
     if pc and release != "0.9b":
@@ -168,17 +168,13 @@ def render(info, release=VERSION, pc=False, *, current_menu=False):
     remove_bytes = encode("04-uninstall.rsc", removal, release)
     setup = swap(template("01-install.rsc.in"), "#@VETH_PROMPT@", prompt)
     historical = release in (VERSION, "0.9b", UNIFIED)
-    # The current menu can install the published 0.91b images with the
-    # revised disk check. The original, tagged scripts still render exactly.
-    if current_menu and not unified:
-        raise ValueError("Current menu requires a unified release")
     for operation in ("setup", "cleanup"):
         prior = (HERE / f"legacy-wan-{operation}.rsc").read_text(encoding="utf-8") if historical else ""
         setup = swap(setup, f"#@LEGACY_WAN_{operation.upper()}@\n", prior)
     setup = swap(setup, "@WAN_CHECK@", ' || [:len [/routing table find where name="uvpn-main-direct"]] > 0' if historical else "")
     setup = swap(setup, "@WAN_RESOURCE@", " or WAN bypass" if historical else "")
     if unified:
-        disk_limits = read("legacy-disk-091.rsc" if historical and not current_menu else "disk-limits.rsc")
+        disk_limits = read("legacy-disk-091.rsc" if historical else "disk-limits.rsc")
         setup = unified_target(setup, disk_limits)
         setup = swap(setup, ":if ($upx) do={ :set minimum 51380224 }",
                      ":local minimum ($fullBytes - 1048576)\n"
@@ -228,15 +224,7 @@ def render(info, release=VERSION, pc=False, *, current_menu=False):
     menu = template("install-menu.rsc")
     if unified:
         loader = unified_target(loader, disk_limits)
-        if current_menu and release == UNIFIED:
-            # Only the disk recheck changed. Keep all other steps tag-pinned.
-            # The menu verifies the exact length and SHA-512 before import.
-            loader = swap(loader, '/tool fetch url=($stepRoot . $key)',
-                          ':local stepUrl ($stepRoot . $key)\n'
-                          '        :if ($key = "01-install.rsc") do={ :set stepUrl '
-                          '"https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/main/scripts/01-install.rsc" }\n'
-                          '        /tool fetch url=$stepUrl')
-        if not historical or current_menu:
+        if not historical:
             menu = swap(menu, "Disk minimum includes 15 MiB for subscriptions and logs.",
                         "Disk minimum is for installation. Leave extra space for subscriptions, GeoDAT and logs.")
         menu = swap(menu, '        :put "Free RAM = 0.81b peak + 20%, rounded up to 4 MiB steps."\n'

@@ -57,20 +57,19 @@ class UnifiedInstaller(unittest.TestCase):
 
     def test_current_disk_budgets_apply_to_both_steps(self):
         repo = HERE.parents[2]
-        kit = repo / "version/0.91b/universal-vpn"
+        kit = repo / "version/0.92b/universal-vpn"
         info = json.loads((kit / "BUILD-INFO.json").read_bytes())
-        menu = render(info, info["version"], current_menu=True)
-        for name in ("install-latest.rsc", "01-install.rsc"):
-            self.assertEqual(menu[name], (repo / "scripts" / name).read_bytes())
-        self.assertIn(b'/main/scripts/01-install.rsc"', menu["install-latest.rsc"])
-        for name in ("02-enable-routing.rsc", "03-disable-routing.rsc", "04-uninstall.rsc"):
-            self.assertEqual(menu[name], (kit / name).read_bytes())
-        info["version"] = "0.92b"
+        menu = render(info, info["version"])
+        for name, data in menu.items():
+            self.assertEqual(data, (kit / name).read_bytes())
+            if name in ("install-latest.rsc", "01-install.rsc", "04-uninstall.rsc"):
+                self.assertEqual(data, (repo / "scripts" / name).read_bytes())
+        self.assertIn(b"/v0.92b/version/0.92b/universal-vpn/", menu["install-latest.rsc"])
+        self.assertNotIn(b"/main/scripts/", menu["install-latest.rsc"])
+        info["version"] = "0.93b"
         for row in info["images"].values():
-            row["version"] = row["version"].replace("0.91b", info["version"])
-        future = render(info, info["version"])
-        self.assertNotIn(b"/main/scripts/", future["install-latest.rsc"])
-        for scripts in (menu, future):
+            row["version"] = row["version"].replace("0.92b", info["version"])
+        for scripts in (menu, render(info, info["version"])):
             loader = scripts["install-latest.rsc"].decode()
             setup = scripts["01-install.rsc"].decode()
             self.assertNotIn("includes 15 MiB", loader)

@@ -1,0 +1,147 @@
+{
+  "version": "v1.19.36",
+  "project": "UvpnC",
+  "source": "https://github.com/MetaCubeX/mihomo",
+  "commit": "d3dadabf36a8bc9b957f3b023e2b41d47cc17cd0",
+  "archive": {
+    "name": "v1.19.36.tar.gz",
+    "sha256": "b7a7576aae4317ede2e4fb1f211fe785aa79295a3fc4ea81f764a48b62201889",
+    "bytes": 1369977
+  },
+  "go": "go1.27.5",
+  "tags": "with_gvisor,no_naive",
+  "ldflags": "-X github.com/metacubex/mihomo/constant.Version=v1.19.36 -X github.com/metacubex/mihomo/constant.BuildTime=uvpnc-reality-version+uvpnc-bittorrent+uvpnc-half-close-idle+uvpnc-accounting-dns-v1+uvpnc-client-dns-v1+protocol-totals-v1+uvpnc-diagnostics-v1+uvpnc-redir-halfclose30-v1 -w -s",
+  "upx": "5.3.1",
+  "upx_flags": [
+    "--best",
+    "--lzma"
+  ],
+  "common_patches": [
+    {
+      "name": "mihomo-reality-client-version.patch",
+      "sha256": "adb9d43fd2a21e056fbd10fde730cb8d53a21131faad8de3464a4748758cb1ae",
+      "bytes": 3469
+    },
+    {
+      "name": "mihomo-bittorrent.patch",
+      "sha256": "7df3472efb4ed579348a7264f696a421d9918737505e851eb038e05f768edceb",
+      "bytes": 11624
+    },
+    {
+      "name": "mihomo-profile-half-close.patch",
+      "sha256": "6b96c084343f7fe2245ec748c32f1f3e9439dec5e10e3856628068dd4186a8b6",
+      "bytes": 5382
+    },
+    {
+      "name": "mihomo-1.19.34-accounting-dns.patch",
+      "sha256": "e25791e5856929c33205cfcd6c347cede8a355d620536f9b7904c8b4ef5ed552",
+      "bytes": 19431
+    },
+    {
+      "name": "mihomo-client-dns.patch",
+      "sha256": "34613bcc08785761ca182e1f3d800ee8d94dec2d953f04730bc27b84fd12f9e2",
+      "bytes": 35009
+    },
+    {
+      "name": "mihomo-protocol-totals.patch",
+      "sha256": "d736ab0071c50c44bd8aca5b5f85539545a75a93858c726492fe718e1dac8b3e",
+      "bytes": 7271
+    },
+    {
+      "name": "mihomo-diagnostics.patch",
+      "sha256": "c667394cf3ce7d0b797d224da35914bf4f612d1293bef090c93c758edc37ea11",
+      "bytes": 49987
+    },
+    {
+      "name": "mihomo-redirect-halfclose.patch",
+      "sha256": "0febc6d1966ad2e1172482658ffe4f6ed47b520ea9eda41b9461d2aeb883418f",
+      "bytes": 2015
+    }
+  ],
+  "extra_except_armv7": [
+    {
+      "name": "mihomo-meter-groups.patch",
+      "sha256": "ccaa43dc9cf7f4f0c07d4b7bb753cc85401abb9c2e505ffbec190fdc1e63ce68",
+      "bytes": 6772
+    }
+  ],
+  "platforms": {
+    "armv7": {
+      "GOARCH": "arm",
+      "GOARM": "7"
+    },
+    "arm64": {
+      "GOARCH": "arm64",
+      "GOARM64": "v8.0"
+    },
+    "amd64": {
+      "GOARCH": "amd64",
+      "GOAMD64": "v1"
+    },
+    "386": {
+      "GOARCH": "386",
+      "GO386": "sse2"
+    }
+  },
+  "variants": {
+    "armv7": {
+      "bytes": 51970208,
+      "sha256": "30fa44127ded5f13fc86926822f270e2b8e554a627778a2364e3c8d57f49582e"
+    },
+    "armv7-upx": {
+      "bytes": 11158264,
+      "sha256": "e35b4d3745c33d907133e8ff17d0510ee3e5dba68011ba89e87592542c948b61"
+    },
+    "arm64": {
+      "bytes": 52101280,
+      "sha256": "7e03db0693e0dd2a600657dbfe88f290ca3ecc230bfc027f17b93a9928346300"
+    },
+    "arm64-upx": {
+      "bytes": 11505760,
+      "sha256": "b12209fe452c6b4ba11266a555c70e8eca238fa4c55e931eead2d7aa7a05897a"
+    },
+    "386": {
+      "bytes": 52199584,
+      "sha256": "36dae19c9a1dc5f85fa10b155e4f8f8e4fc3cdb51127d35c020e08508c69ec97"
+    },
+    "386-upx": {
+      "bytes": 12918584,
+      "sha256": "d80b53bf0a723507e0705dac7e1c138ae8d045a9d75bb51564c5d6b48efba579"
+    },
+    "amd64": {
+      "bytes": 57315488,
+      "sha256": "2e6e25cb1f548825ba8901837ce5601738243193f35df1a3aa1a69d02ef2914a"
+    },
+    "amd64-upx": {
+      "bytes": 13881028,
+      "sha256": "ac74ebe8536bebecf278aad38bf94040c4c3665613973fc94c00a68c1134610e"
+    }
+  },
+  "gcflags": [
+    "-gcflags=all=-l",
+    "-gcflags=github.com/metacubex/mihomo/common/net=",
+    "-gcflags=github.com/metacubex/mihomo/common/pool=",
+    "-gcflags=github.com/metacubex/mihomo/tunnel/statistic=",
+    "-gcflags=github.com/metacubex/mihomo/tunnel=",
+    "-gcflags=github.com/metacubex/mihomo/transport/vless=",
+    "-gcflags=github.com/metacubex/mihomo/adapter/inbound=",
+    "-gcflags=github.com/metacubex/sing/common/buf=",
+    "-gcflags=github.com/metacubex/sing/common/bufio=",
+    "-gcflags=github.com/metacubex/sing/common/network=",
+    "-gcflags=crypto/aes=",
+    "-gcflags=crypto/cipher=",
+    "-gcflags=crypto/internal/fips140/aes=",
+    "-gcflags=crypto/internal/fips140/aes/gcm=",
+    "-gcflags=internal/poll=",
+    "-gcflags=net/netip=",
+    "-gcflags=io=",
+    "-gcflags=sync/atomic=",
+    "-gcflags=runtime=",
+    "-gcflags=net=",
+    "-gcflags=syscall=",
+    "-gcflags=crypto/tls=",
+    "-gcflags=sync=",
+    "-gcflags=golang.org/x/sys/unix=",
+    "-gcflags=golang.org/x/crypto/chacha20poly1305="
+  ]
+}
