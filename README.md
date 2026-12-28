@@ -33,6 +33,10 @@
 
 **ARM64 with 128 MiB.** RouterOS uses about 38 MiB on the reference routers, leaving **90–91 MiB free**. With 15 MiB reserved for data, Full leaves about **3–4 MiB** and UPX about **45–46 MiB**. [Check your free space](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation#arm64-storage).
 
+**ARM image 0.9b with panel 0.92b.** [Two steps in Components](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Full-image-update#two-steps) — install panel 0.93b, reload and check for updates under **Container image**. Confirm the 0.93b image from Docker Hub. It includes Mihomo.
+
+**Already running UvpnC?** [Update the panel or core](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Upgrade#components) to keep your base image. To replace the entire image, [check USB space and available RAM first](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Full-image-update#resources).
+
 ### Quick install from Docker Hub
 
 **For a new container only.** Choose one installation method. Check that `uvpn-hub.rsc` is unused in **Files**, then paste this line into **WinBox → New Terminal**.
@@ -68,12 +72,12 @@ In **Image** and **Disk number**, check the highlighted defaults. Press `Enter` 
 
 | Architecture | Full · TAR archive | Full · on disk | UPX · TAR archive | UPX · on disk |
 |---|---:|---:|---:|---:|
-| ARMv7 | [25.54 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7.tar) | 67.44 MiB | [17.77 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7-upx.tar) | 24.87 MiB |
-| ARM64 | [26.24 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64.tar) | 71.97 MiB | [19.22 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64-upx.tar) | 29.88 MiB |
-| x86 | [26.33 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-386.tar) | 70.92 MiB | [20.22 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-386-upx.tar) | 29.79 MiB |
-| x86-64 | [27.80 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-amd64.tar) | 77.97 MiB | [21.46 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-amd64-upx.tar) | 32.22 MiB |
+| ARMv7 | [25.60 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7.tar) | 67.57 MiB | [17.82 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7-upx.tar) | 24.91 MiB |
+| ARM64 | [26.30 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64.tar) | 72.11 MiB | [19.27 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64-upx.tar) | 29.93 MiB |
+| x86 | [26.39 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-386.tar) | 71.05 MiB | [20.27 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-386-upx.tar) | 29.84 MiB |
+| x86-64 | [27.86 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-amd64.tar) | 78.12 MiB | [21.50 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-amd64-upx.tar) | 32.27 MiB |
 
-Use one release for the TAR, scripts and checksums. ARM64 images target 4 KiB kernel pages.
+Use the TAR, scripts and checksums from the same release.
 
 [SHA-256](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/SHA256SUMS) · [Build info](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/BUILD-INFO.json) · [Mihomo source and patches](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest) · [Verify setup](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation#check)
 
@@ -100,6 +104,7 @@ You choose a scenario for the whole network or for one device. The router uses i
 | Connect your VPN | UvpnC supports modern protocols such as VLESS, as well as subscriptions with their own scenarios.<br>[Add a subscription](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Subscriptions-and-connections#subscription) · [Activate a scenario](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Built-in-scenarios#activate) |
 | Select sites | [Choose a built-in scenario](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Built-in-scenarios), [search MetaCubeX](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/GeoDAT) or [exclude one domain](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Rules-and-logs#example). |
 | Set a policy per device | [Find the client by DHCP](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Clients-and-DNS#dhcp), assign a [personal scenario](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Personal-scenarios) and [check DNS](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Clients-and-DNS#dns). |
+| Check traffic by device | [Open client statistics](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Clients-and-DNS#statistics), select an IP and view its active connections. Usage stays with the IP if another device receives it. |
 | Compare servers | [Test one channel or all enabled channels](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Channel-speed). Check the estimated traffic before starting. |
 | Diagnose a route | [Trace a request](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Route-diagnostics#trace) without contacting the site, then [inspect a live connection](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Route-diagnostics#monitor) to see the actual rule and exit. |
 | Plan resources | [Check peak RAM](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Core-status), [estimate disk space for Xray and sing-box](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation#extra-clients) and [back up the panel](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Backup-and-restore). |
@@ -150,6 +155,10 @@ Use **EN** or **RU** in the top right to [change the panel language](https://git
 
 **ARM64 с накопителем 128 МиБ.** На проверенных роутерах RouterOS занимает около 38 МиБ. По умолчанию свободно **90–91 МиБ**. Если оставить 15 МиБ на данные, с Full останется примерно **3–4 МиБ**, с UPX — **45–46 МиБ**. [Проверить свободное место](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Установка#arm64-storage).
 
+**Образ 0.9b с панелью 0.92b на ARM.** [Два шага в «Компонентах»](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Обновление-образа#two-steps) — установите панель 0.93b, обновите страницу и нажмите **Образ контейнера → Проверить / обновить образ**. Подтвердите переход на 0.93b с Docker Hub. Mihomo входит в образ.
+
+**UvpnC уже установлен?** Чтобы сохранить базовый образ, [обновите панель или ядро](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Обновление#components). Для замены всего образа [проверьте место на USB и запас ОЗУ](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Обновление-образа#resources).
+
 ### Быстрая установка из Docker Hub
 
 **Только для нового контейнера.** Выберите один способ установки. Убедитесь, что имя `uvpn-hub.rsc` свободно в **Files**, и вставьте строку в **WinBox → New Terminal**.
@@ -185,12 +194,12 @@ Use **EN** or **RU** in the top right to [change the panel language](https://git
 
 | Архитектура | Full · архив TAR | Full · на диске | UPX · архив TAR | UPX · на диске |
 |---|---:|---:|---:|---:|
-| ARMv7 | [25,54 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7.tar) | 67,44 МиБ | [17,77 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7-upx.tar) | 24,87 МиБ |
-| ARM64 | [26,24 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64.tar) | 71,97 МиБ | [19,22 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64-upx.tar) | 29,88 МиБ |
-| x86 | [26,33 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-386.tar) | 70,92 МиБ | [20,22 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-386-upx.tar) | 29,79 МиБ |
-| x86-64 | [27,80 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-amd64.tar) | 77,97 МиБ | [21,46 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-amd64-upx.tar) | 32,22 МиБ |
+| ARMv7 | [25,60 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7.tar) | 67,57 МиБ | [17,82 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7-upx.tar) | 24,91 МиБ |
+| ARM64 | [26,30 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64.tar) | 72,11 МиБ | [19,27 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64-upx.tar) | 29,93 МиБ |
+| x86 | [26,39 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-386.tar) | 71,05 МиБ | [20,27 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-386-upx.tar) | 29,84 МиБ |
+| x86-64 | [27,86 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-amd64.tar) | 78,12 МиБ | [21,50 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-amd64-upx.tar) | 32,27 МиБ |
 
-Берите TAR, скрипты и контрольные суммы из одного выпуска. Образы ARM64 рассчитаны на страницы ядра 4 КиБ.
+Берите TAR, скрипты и контрольные суммы из одного выпуска.
 
 [SHA-256](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/SHA256SUMS) · [Сведения о сборке](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/BUILD-INFO.json) · [Исходники Mihomo и патчи](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest) · [Проверить установку](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Установка#check)
 
@@ -217,6 +226,7 @@ Use **EN** or **RU** in the top right to [change the panel language](https://git
 | Подключить свой VPN | UvpnC поддерживает современные протоколы, включая VLESS, а также подписки и их сценарии.<br>[Добавить подписку](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Подписки-и-соединения#subscription) · [Включить сценарий](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Сценарии#activate) |
 | Выбрать сайты | [Сравните встроенные сценарии](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Сценарии), [найдите категорию MetaCubeX](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Наборы-GeoDAT) или [добавьте исключение для домена](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Проверка-маршрута#example). |
 | Настроить одно устройство | [Найдите клиента в DHCP](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Клиенты-и-DNS#dhcp), назначьте [персональный сценарий](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Персональные-сценарии) и [проверьте DNS](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Клиенты-и-DNS#dns). |
+| Узнать расход трафика | [Откройте статистику клиентов](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Клиенты-и-DNS#statistics), выберите IP и посмотрите активные соединения. Если адрес получит другое устройство, счётчик останется у IP. |
 | Сравнить серверы | [Измерьте скорость одного канала или всех включённых каналов](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Скорость-каналов). Перед запуском оцените расход трафика. |
 | Проверить маршрут | [Рассчитайте путь запроса](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Диагностика-маршрутов#trace) без обращения к сайту. В [активном соединении](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Диагностика-маршрутов#monitor) посмотрите правило и фактический выход. |
 | Оценить ресурсы | Проверьте [пиковый расход ОЗУ](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Состояние-ядра), [место для Xray и sing-box](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Установка#extra-clients) и [сохраните копию настроек](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Резервная-копия). |

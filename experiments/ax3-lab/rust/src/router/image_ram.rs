@@ -819,6 +819,52 @@ mod tests {
         assert!(r.blocked(&v).is_some());
     }
     #[test]
+    fn image_update_093_after_panel_only_upgrade_on_09() {
+        let manifest = |raw: &str| serde_json::from_str::<Value>(raw).unwrap();
+        let base = manifest(include_str!("../../../../../version/0.9b/universal-vpn/BUILD-INFO.json"));
+        let panel = manifest(include_str!("../../../../../version/0.92b/universal-vpn/BUILD-INFO.json"));
+        let release = manifest(include_str!("../../../../../version/0.93b/universal-vpn/BUILD-INFO.json"));
+        assert_eq!(release["min_image_version"], base["version"]);
+        assert_eq!(release["component_updates"], true);
+        for platform in ["armv7", "armv7-upx", "arm64", "arm64-upx"] {
+            let file = format!("universal-vpn-core-{platform}.tar");
+            let old = &base["images"][&file];
+            let mid = &panel["images"][&file];
+            let row = &release["images"][&file];
+            let source = old["image_id"].as_str().unwrap();
+            let packed = platform.ends_with("-upx");
+            let key = if packed { "packed_panel_sha256" } else { "panel_sha256" };
+            assert_ne!(mid[key].as_str().unwrap(), row[key].as_str().unwrap());
+            assert_ne!(source, mid["image_id"]);
+            let mut next: Candidate = serde_json::from_value(json!({
+                "build":release["version"], "id":row["image_id"], "size":row["bytes"],
+                "files":row["sizes"]["files"], "blocks":row["sizes"]["blocks_4k"],
+                "platform":platform, "remote":format!("golddragon86/universal-vpn-core:0.93b-{platform}"),
+                "stream":row["stream"]
+            })).unwrap();
+            // A component upgrade leaves the original RouterOS image ID intact.
+            for usb in [false, true] {
+                let disk = if usb {
+                    Usb::parse("*A|/usb1/universal-vpn/rootfs|268435456").unwrap()
+                } else {
+                    None
+                };
+                next.choose(disk, source);
+                assert!(next.stream.is_none());
+                assert_eq!(next.usb.is_some(), usb);
+                let plan = worker(&"1".repeat(32), source, &next).unwrap();
+                for expected in [source, &next.id, &next.remote] {
+                    assert!(plan.contains(expected));
+                }
+                assert!(!plan.contains(mid["image_id"].as_str().unwrap()));
+                assert_eq!(plan.contains("/container save"), !usb);
+                assert!(plan.contains("restoring"));
+                assert!(worker(&"1".repeat(32), &next.id, &next).is_err());
+            }
+        }
+    }
+
+    #[test]
     fn image_update_usb_precedes_ram_for_every_release_platform() {
         let old = "b".repeat(64);
         for arch in ["armv7", "arm64", "386", "amd64"] {
