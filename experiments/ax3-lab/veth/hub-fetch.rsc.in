@@ -1,0 +1,78 @@
+# Only the three small, pinned RouterOS scripts come from GitHub.
+:local stepRoot "#@ROOT@"
+:local stepBytes #@BYTES@
+:local stepHashes #@HASHES@
+:local stepData [:toarray ""]
+:local steps {"04-uninstall.rsc";"03-disable-routing.rsc";"02-enable-routing.rsc"}
+:put ("Docker Hub | " . $image . " | " . $base)
+:foreach fileName in=$steps do={
+    :local content
+    :do {
+        :local reply [/tool fetch url=($stepRoot . $fileName) check-certificate=yes output=user as-value]
+        :set content ($reply->"data")
+    } on-error={ :error ("Cannot fetch installation step from GitHub: " . $fileName) }
+    :if ([:len $content] != ($stepBytes->$fileName) || [:convert $content from=raw to=hex transform=sha512] != ($stepHashes->$fileName)) do={ :error ("Invalid installation step: " . $fileName) }
+    :set ($stepData->$fileName) $content
+}
+$checkTarget $diskChoice ($diskIds->$diskChoice) $required $target
+:if ([/system resource get free-memory] < $downloadRam) do={ :error "Insufficient free RAM for Docker Hub" }
+$hubCheck
+$checkVethSlot
+:if ([:len [/interface find where name="uvpn-main-veth" or name="uvpn-main-br"]] > 0 || [:len [/container find where name="universal-vpn-core" or interface="uvpn-main-veth"]] > 0) do={ :error "Container or VETH appeared during setup" }
+:local hubVeth
+:local instance
+:local hubDir
+:local hubTemporary false
+:local hubRestore do={
+    :if ($changed && [/container config get registry-url] = "https://registry-1.docker.io") do={ /container config set registry-url="" }
+}
+:onerror pullProblem in={
+    /file add name=$base type=directory
+    :set hubDir [:pick [/file find where name=$base and type="directory"] 0]
+    :if ([:typeof $hubDir] != "id") do={ :error "Cannot verify installation folder" }
+    /interface veth add name=uvpn-main-veth comment=$tag address=$vCidr gateway=$vGw
+    :set hubVeth [:pick [/interface veth find where name="uvpn-main-veth" and comment=$tag] 0]
+    :if ([:typeof $hubVeth] != "id") do={ :error "VETH unavailable" }
+    :put ("Pulling " . $image . " from Docker Hub. Check the container log for progress.")
+    $hubCheck
+    :if ([:len [/container config get registry-url]] = 0) do={
+        :set hubTemporary true
+        /container config set registry-url="https://registry-1.docker.io"
+    }
+    /container add name=universal-vpn-core remote-image=$image check-certificate=yes interface=uvpn-main-veth root-dir=$root dns=$routerDnsPrimary memory-high=unlimited memory-max=unlimited logging=yes start-on-boot=no
+    :set instance [:pick [/container find where name="universal-vpn-core" and interface="uvpn-main-veth"] 0]
+    :if ([:typeof $instance] != "id") do={ :error "Missing Docker Hub container" }
+    :local deadline ([/system resource get uptime] + 15m)
+    :while ([/container get $instance stopped] != true) do={
+        :if ([/container get $instance "download/extract failed"] = true) do={ :error "Download failed. Check Docker Hub connectivity and rate limits in the container log." }
+        :if ([/system resource get uptime] >= $deadline) do={ :error "Docker Hub timeout. Check /container print and the container log." }
+        :delay 2s
+    }
+    $hubRestore changed=$hubTemporary
+    :set hubTemporary false
+    :if ([/container get $instance image-id] != $digest) do={ :error "Unexpected OCI image ID. Do not start." }
+    :if ($upx && $base = $internal && [/system resource get free-hdd-space] < 16777216) do={ :error "Less than 16 MiB free after extraction. Use an external disk." }
+    :if ($diskChoice != "internal" && [:pick [/disk find where mount-point=$diskChoice and mounted=yes] 0] != ($diskIds->$diskChoice)) do={ :error "Installation disk changed" }
+    :foreach fileName in=$steps do={
+        :local destination ($base . "/" . $fileName)
+        /file add name=$destination type=file
+        :local stepId [/file find where name=$destination]
+        /file set $stepId contents=($stepData->$fileName)
+        :if ([:convert [/file get $stepId contents] from=raw to=hex transform=sha512] != ($stepHashes->$fileName)) do={ :error ("Cannot verify saved script: " . $fileName) }
+    }
+    :set stepData
+} do={
+    :do { $hubRestore changed=$hubTemporary } on-error={ :put "Check registry-url in /container config." }
+    :do { $hubDiscard cid=$instance vid=$hubVeth path=$root } on-error={ :put "Container left inactive. Check the installation folder." }
+    :if ([:typeof $hubDir] = "id" && [:len [/container find where name="universal-vpn-core"]] = 0) do={
+        :do {
+            :local emptyFolder true
+            :foreach entry in=[/file find] do={
+                :if ([:pick [/file get $entry name] 0 ([:len $base] + 1)] = ($base . "/")) do={ :set emptyFolder false }
+            }
+            :if ($emptyFolder && [/file get $hubDir name] = $base && [/file get $hubDir type] = "directory") do={ /file remove $hubDir }
+        } on-error={}
+    }
+    :error ("Docker Hub: " . $pullProblem)
+}
+:put "Image ID verified. Configuring the LAN panel."

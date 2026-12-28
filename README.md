@@ -20,20 +20,34 @@
 2. **Check the network.** Review [HTTPS access](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Prepare-MikroTik#access). If `172.31.41.0/24` is in use, [choose a VETH subnet](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/VETH-network#install). Setup changes client routing and DNS.
 3. **Choose the image.** Full uses less RAM. UPX uses less disk space. Check the installation requirements below, then [estimate RAM under load](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation#ram-chart).
 
-**Minimum requirements before download.** The installer checks both free space on the selected drive and free RAM on the router. For example, ARM64 Full needs at least **85 MiB of free disk space** and **60 MiB of free RAM**.
+**Free space before download.** Disk columns show **Docker Hub / GitHub Releases** in MiB. RouterOS may temporarily store the compressed layer on disk during a Docker Hub pull. On ARM64, Full needs **112 MiB** via Docker Hub or **85 MiB** via GitHub, with **60 MiB of free RAM** in either case.
 
 | Architecture | Full · disk | Full · RAM | UPX · disk | UPX · RAM |
 |---|---:|---:|---:|---:|
-| ARMv7 (`arm`) | 85 MiB | 48 MiB | 50 MiB | 100 MiB |
-| ARM64 (`arm64`) | 85 MiB | 60 MiB | 50 MiB | 120 MiB |
-| x86¹ | 90 MiB | 192 MiB | 50 MiB | 256 MiB |
-| x86-64¹ | 95 MiB | 192 MiB | 50 MiB | 256 MiB |
+| ARMv7 (`arm`) | 111 / 85 | 48 MiB | 68 / 50 | 100 MiB |
+| ARM64 (`arm64`) | 112 / 85 | 60 MiB | 70 / 50 | 120 MiB |
+| x86¹ | 117 / 90 | 192 MiB | 71 / 50 | 256 MiB |
+| x86-64¹ | 123 / 95 | 192 MiB | 72 / 50 | 256 MiB |
 
 ¹ Experimental x86 and x86-64 builds. Leave extra room for subscriptions, GeoDAT and logs. Internal UPX installs need **16 MiB free immediately after extraction**. [Compare archive and installed sizes](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation#sizes) or [check space for an update](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Upgrade#space).
 
-**ARM64 with 128 MiB.** RouterOS uses about 38 MiB on the reference routers, leaving **90–91 MiB free**. With 15 MiB reserved for data, Full leaves about **3–4 MiB** and UPX about **45–46 MiB**. [Check your free space](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation#arm64-storage).
+**ARM64 with 128 MiB.** RouterOS uses about 38 MiB on the reference routers, leaving **90–91 MiB free**. Choose UPX for Docker Hub, or use GitHub Releases or an external disk for Full. With 15 MiB reserved for data, Full leaves about **3–4 MiB** and UPX about **45–46 MiB**. [Check your free space](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation#arm64-storage).
 
-**For a new container only.** Check that `uvpn-menu.rsc` is unused in **Files**. Paste this line into **WinBox → New Terminal**.
+### Quick install from Docker Hub
+
+**For a new container only.** Choose one installation method. Check that `uvpn-hub.rsc` is unused in **Files**, then paste this line into **WinBox → New Terminal**.
+
+```routeros
+{ /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/main/scripts/install-dockerhub.rsc" dst-path="uvpn-hub.rsc" check-certificate=yes; /import file-name="uvpn-hub.rsc" }
+```
+
+Choose **Full** or **UPX**, then the installation disk. Press `Enter` to accept a suggested option or `0` to cancel. RouterOS detects the architecture and pulls the matching [public image from Docker Hub](https://hub.docker.com/r/golddragon86/universal-vpn-core/tags) without a login. The installer checks the image ID before starting it. Open the address shown after **Panel from LAN**.
+
+The router needs `container=yes`, `fetch=yes` and HTTPS access to Docker Hub and `raw.githubusercontent.com` for the setup scripts. If another registry is configured, use the GitHub option below.
+
+### Alternative installation from GitHub Releases
+
+Check that `uvpn-menu.rsc` is unused in **Files**. Run this command in **WinBox → New Terminal** for a fresh installation.
 
 ```routeros
 { /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/main/scripts/install-latest.rsc" dst-path="uvpn-menu.rsc" check-certificate=yes; /import file-name="uvpn-menu.rsc" }
@@ -123,20 +137,34 @@ Use **EN** or **RU** in the top right to [change the panel language](https://git
 2. **Проверьте сеть.** Сверьте [настройки HTTPS](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Подготовка-MikroTik#access). Если сеть `172.31.41.0/24` занята, [выберите подсеть VETH](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Сеть-VETH#install). Установка меняет маршрутизацию и DNS клиентов.
 3. **Выберите образ.** Full экономит ОЗУ, UPX занимает меньше места на диске. Проверьте требования к установке по таблице и [оцените расход ОЗУ под нагрузкой](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Установка#ram-chart).
 
-**Минимальные требования перед загрузкой образа.** Установщик проверяет свободное место на выбранном диске и свободную оперативную память роутера. Например, для ARM64 Full нужно не менее **85 МиБ на диске** и **60 МиБ ОЗУ**.
+**Свободное место перед загрузкой.** В столбцах диска указаны значения для **Docker Hub / GitHub Releases** в МиБ. При установке из Docker Hub RouterOS может временно хранить сжатый слой на диске. Например, для ARM64 Full нужно **112 МиБ** через Docker Hub или **85 МиБ** через GitHub. В обоих случаях понадобится **60 МиБ свободной ОЗУ**.
 
 | Архитектура | Full · диск | Full · ОЗУ | UPX · диск | UPX · ОЗУ |
 |---|---:|---:|---:|---:|
-| ARMv7 (`arm`) | 85 МиБ | 48 МиБ | 50 МиБ | 100 МиБ |
-| ARM64 (`arm64`) | 85 МиБ | 60 МиБ | 50 МиБ | 120 МиБ |
-| x86¹ | 90 МиБ | 192 МиБ | 50 МиБ | 256 МиБ |
-| x86-64¹ | 95 МиБ | 192 МиБ | 50 МиБ | 256 МиБ |
+| ARMv7 (`arm`) | 111 / 85 | 48 МиБ | 68 / 50 | 100 МиБ |
+| ARM64 (`arm64`) | 112 / 85 | 60 МиБ | 70 / 50 | 120 МиБ |
+| x86¹ | 117 / 90 | 192 МиБ | 71 / 50 | 256 МиБ |
+| x86-64¹ | 123 / 95 | 192 МиБ | 72 / 50 | 256 МиБ |
 
 ¹ Сборки x86 и x86-64 экспериментальные. Оставьте дополнительное место для подписок, GeoDAT и логов. Для UPX на внутреннем накопителе сразу после распаковки должно оставаться **не менее 16 МиБ**. [Размеры архива и файлов образа](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Установка#sizes)  /  [Место для обновления](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Обновление#space).
 
-**ARM64 с накопителем 128 МиБ.** На проверенных роутерах RouterOS занимает около 38 МиБ. По умолчанию свободно **90–91 МиБ**. Если оставить 15 МиБ на данные, с Full останется примерно **3–4 МиБ**, с UPX — **45–46 МиБ**. [Проверить свободное место](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Установка#arm64-storage).
+**ARM64 с накопителем 128 МиБ.** На проверенных роутерах RouterOS занимает около 38 МиБ. По умолчанию свободно **90–91 МиБ**. Для Docker Hub выберите UPX. Для Full используйте GitHub Releases или внешний диск. Если оставить 15 МиБ на данные, с Full останется примерно **3–4 МиБ**, с UPX — **45–46 МиБ**. [Проверить свободное место](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Установка#arm64-storage).
 
-**Только для нового контейнера.** Убедитесь, что имя `uvpn-menu.rsc` свободно в **Files**. Вставьте строку в **WinBox → New Terminal**.
+### Быстрая установка из Docker Hub
+
+**Только для нового контейнера.** Выберите один способ установки. Убедитесь, что имя `uvpn-hub.rsc` свободно в **Files**, и вставьте строку в **WinBox → New Terminal**.
+
+```routeros
+{ /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/main/scripts/install-dockerhub.rsc" dst-path="uvpn-hub.rsc" check-certificate=yes; /import file-name="uvpn-hub.rsc" }
+```
+
+Выберите **Full** или **UPX**, затем диск. Нажмите `Enter`, чтобы принять предложенный вариант, или `0` для отмены. RouterOS определит архитектуру и скачает подходящий [публичный образ из Docker Hub](https://hub.docker.com/r/golddragon86/universal-vpn-core/tags) без авторизации. Установщик сверит идентификатор образа перед запуском. Откройте адрес из строки **Panel from LAN**.
+
+Понадобятся `container=yes`, `fetch=yes` и доступ по HTTPS к Docker Hub и `raw.githubusercontent.com` для загрузки скриптов. Если на роутере уже настроен другой реестр, используйте вариант с GitHub ниже.
+
+### Альтернативная установка из GitHub Releases
+
+Убедитесь, что имя `uvpn-menu.rsc` свободно в **Files**. Для чистой установки выполните команду в **WinBox → New Terminal**.
 
 ```routeros
 { /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/main/scripts/install-latest.rsc" dst-path="uvpn-menu.rsc" check-certificate=yes; /import file-name="uvpn-menu.rsc" }
