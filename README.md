@@ -30,10 +30,12 @@ Open **Components**, check versions and update the panel to **0.91b** first, the
 | ARMv7 (`arm`) · UPX | 50 MiB | 100 MiB |
 | ARM64 (`arm64`) · Full | 85 MiB | 60 MiB |
 | ARM64 (`arm64`) · UPX | 50 MiB | 120 MiB |
-| x86 / x86-64 · Full (experimental) | 129 MiB | 192 MiB |
-| x86 / x86-64 · UPX (experimental) | 65 MiB | 256 MiB |
+| x86 · Full (experimental) | 90 MiB | 192 MiB |
+| x86 · UPX (experimental) | 50 MiB | 256 MiB |
+| x86-64 · Full (experimental) | 95 MiB | 192 MiB |
+| x86-64 · UPX (experimental) | 50 MiB | 256 MiB |
 
-The 85 MiB minimum applies to the current ARM installer. Allow extra space for subscriptions, GeoDAT and logs. The original 0.91b installer still checks for 100 MiB.
+The table lists free space before download with the current installer. Allow extra space for subscriptions, GeoDAT and logs. On internal storage, UPX also requires 16 MiB free after extraction. The installer bundled with 0.91b retains its original limits.
 
 **For a new container only.** Check that `uvpn-menu.rsc` is unused in **Files**. Paste this line into **WinBox → New Terminal**.
 
@@ -133,10 +135,12 @@ Use **EN** or **RU** in the top right to [change the panel language](https://git
 | ARMv7 (`arm`) · UPX | 50 МиБ | 100 МиБ |
 | ARM64 (`arm64`) · Full | 85 МиБ | 60 МиБ |
 | ARM64 (`arm64`) · UPX | 50 МиБ | 120 МиБ |
-| x86 / x86-64 · Full (экспериментально) | 129 МиБ | 192 МиБ |
-| x86 / x86-64 · UPX (экспериментально) | 65 МиБ | 256 МиБ |
+| x86 · Full (экспериментально) | 90 МиБ | 192 МиБ |
+| x86 · UPX (экспериментально) | 50 МиБ | 256 МиБ |
+| x86-64 · Full (экспериментально) | 95 МиБ | 192 МиБ |
+| x86-64 · UPX (экспериментально) | 50 МиБ | 256 МиБ |
 
-Текущий установщик проверяет 85 МиБ для полного образа ARM. Оставьте дополнительное место для подписок, GeoDAT и журналов. Установщик из исходного выпуска 0.91b по-прежнему проверяет 100 МиБ.
+В таблице указано свободное место перед загрузкой в текущем установщике. Оставьте дополнительное место для подписок, GeoDAT и журналов. После распаковки UPX на внутреннем накопителе должно остаться не менее 16 МиБ. В установщике из выпуска 0.91b сохранены прежние пороги.
 
 **Только для нового контейнера.** Убедитесь, что имя `uvpn-menu.rsc` свободно в **Files**. Вставьте строку в **WinBox → New Terminal**.
 

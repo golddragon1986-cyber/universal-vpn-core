@@ -20,12 +20,9 @@
 :if ([:len $model] = 0) do={ :error "RouterOS ARM, ARM64, x86 or x86_64 required" }
 :local pcModel (($model="386") || ($model="amd64"))
 :local fullBytes 89128960
+:if ($model="386") do={ :set fullBytes 94371840 }
+:if ($model="amd64") do={ :set fullBytes 99614720 }
 :local upxBytes 52428800
-:if ($pcModel) do={
-    # Keep 128/64 MiB free after the one MiB allowance for setup scripts.
-    :set fullBytes 135266304
-    :set upxBytes 68157440
-}
 :if ([/system device-mode get container] != true || [/system device-mode get fetch] != true) do={ :error "Enable container and fetch in device mode first" }
 :if ([:len [/container find where name="universal-vpn-core" or interface="uvpn-main-veth"]] > 0 || [:len [/interface find where name="uvpn-main-veth" or name="uvpn-main-br"]] > 0 || [:len [/container mounts find where list="uvpn-main"]] > 0 || [:len [/container envs find where list="uvpn-main"]] > 0) do={
     :error "Clean installation only. Back up the current version and use its own uninstaller first."
@@ -375,8 +372,8 @@ $checkTarget $diskChoice ($diskIds->$diskChoice) $required $target
 }
 # Use a matching installer and uninstaller so the original HTTPS ACL survives.
 :local stepRoot "https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/v0.91b/version/0.91b/universal-vpn/"
-:local stepBytes {"01-install.rsc"=54778;"02-enable-routing.rsc"=11648;"03-disable-routing.rsc"=9272;"04-uninstall.rsc"=23008}
-:local stepHashes {"01-install.rsc"="0444fd511d59869afcc28df604dc3807028e163c95c68823cbcb8f67631613be23a562bf06f0d0328dd677958c9a8a7f80bc42d5643a64e0d63ed11982dc6d45";"02-enable-routing.rsc"="110c7a6306bd7042ad3e9b0b876e4ecf583cb16a64e41b118ba71d883c233b2e585f6fc255faf1227f55ed1d43d67bbd6256ee51b206e0d5c152517534089f5b";"03-disable-routing.rsc"="a3f850b368d6195ac13832d45025429397d75ab839bf371aca16bad748c0668cf5cce144f52d78e5b42f39daf599bce4cdd8448b1124b0f66ee4c7828a3e26d1";"04-uninstall.rsc"="7ce260602fbdaabdb81bdf280191305dc23e185a286f94ab55f052aabb6a76cb971d5a685ac62d26dbab9890d8d53d1a87d210086ab3537620ec3f42f00f2152"}
+:local stepBytes {"01-install.rsc"=54728;"02-enable-routing.rsc"=11648;"03-disable-routing.rsc"=9272;"04-uninstall.rsc"=23008}
+:local stepHashes {"01-install.rsc"="846f819dafad7f2c785cfbe22559ec09bfc436d648ce289ba8a7757c458f8396ba6ad1eb27bf4d7f5838435afc85bf72f7b990a3b95d6f39561467665ac39630";"02-enable-routing.rsc"="110c7a6306bd7042ad3e9b0b876e4ecf583cb16a64e41b118ba71d883c233b2e585f6fc255faf1227f55ed1d43d67bbd6256ee51b206e0d5c152517534089f5b";"03-disable-routing.rsc"="a3f850b368d6195ac13832d45025429397d75ab839bf371aca16bad748c0668cf5cce144f52d78e5b42f39daf599bce4cdd8448b1124b0f66ee4c7828a3e26d1";"04-uninstall.rsc"="7ce260602fbdaabdb81bdf280191305dc23e185a286f94ab55f052aabb6a76cb971d5a685ac62d26dbab9890d8d53d1a87d210086ab3537620ec3f42f00f2152"}
 :local ramId
 :local releaseRam do={
     :if ([:typeof $owned] != "id") do={ :return false }

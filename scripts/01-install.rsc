@@ -13,12 +13,9 @@
 :if ([:len $model] = 0) do={ :error "RouterOS ARM, ARM64, x86 or x86_64 required" }
 :local pcModel (($model="386") || ($model="amd64"))
 :local fullBytes 89128960
+:if ($model="386") do={ :set fullBytes 94371840 }
+:if ($model="amd64") do={ :set fullBytes 99614720 }
 :local upxBytes 52428800
-:if ($pcModel) do={
-    # Keep 128/64 MiB free after the one MiB allowance for setup scripts.
-    :set fullBytes 135266304
-    :set upxBytes 68157440
-}
 :if ([/system device-mode get container] != true || [/system device-mode get fetch] != true) do={ :error "Enable container and fetch in device mode first" }
 :local plain ("universal-vpn-core-" . $model . ".tar")
 :local packed ("universal-vpn-core-" . $model . "-upx.tar")

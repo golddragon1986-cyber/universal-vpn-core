@@ -146,11 +146,16 @@ async function main(){
       assert.match(await root.locator('.cap-details').textContent(),/85 МиБ для обычного образа или от 50 МиБ для UPX/);
     }
   }
-  for(const architecture of ['x86','x86_64']){
+  for(const [architecture,full] of [['x86',90],['i386',90],['i686',90],['x86_64',95],['x86-64',95],['amd64',95]]){
     info={...fixture(false,false),architecture,model:'CHR'};
     await go();await root.getByText(/Для x86 и CHR пока нет замеров/).waitFor();
     assert.match(await root.innerText(),/Свободно ОЗУ/);
     assert.doesNotMatch(await root.innerText(),/архитектура ARM|140 Мбит/);
+    assert.ok((await root.innerText()).includes(full+' МиБ для обычного образа или от 50 МиБ для UPX'));
+    await p.locator('#language-toggle').click();
+    await root.getByText(/Scenario capacity measurements for x86/).waitFor();
+    assert.ok((await root.innerText()).includes(full+' MiB of free disk space for standard or 50 MiB for UPX'));
+    await p.locator('#language-toggle').click();
   }
   info=fixture(false,false);info.free_memory=310*M;info.installation.memory.total=70*M;
   initial.published_scenario_capture=true;

@@ -55,7 +55,7 @@ class UnifiedInstaller(unittest.TestCase):
         for name, payload in render(info, info["version"]).items():
             self.assertEqual(payload, (path/name).read_bytes())
 
-    def test_current_arm_disk_budget_applies_to_both_steps(self):
+    def test_current_disk_budgets_apply_to_both_steps(self):
         repo = HERE.parents[2]
         kit = repo / "version/0.91b/universal-vpn"
         info = json.loads((kit / "BUILD-INFO.json").read_bytes())
@@ -79,16 +79,23 @@ class UnifiedInstaller(unittest.TestCase):
             self.assertIn("get free-hdd-space] >= $minimum", setup)
             self.assertIn("get $disk free] >= $minimum", setup)
             for script in (loader, setup):
-                for command, name, mib in (("local", "fullBytes", 85), ("local", "upxBytes", 50),
-                                           ("set", "fullBytes", 129), ("set", "upxBytes", 65)):
-                    self.assertIn(f":{command} {name} {mib * 1024**2}\n", script)
+                self.assertIn(f":local fullBytes {85 * 1024**2}\n", script)
+                self.assertIn(f":local upxBytes {50 * 1024**2}\n", script)
+                self.assertNotIn(":set upxBytes", script)
+                self.assertEqual(script.count(":set fullBytes"), 2)
+                for model, mib in (("386", 90), ("amd64", 95)):
+                    self.assertIn(f':if ($model="{model}") do={{ :set fullBytes {mib * 1024**2} }}', script)
+                for model in ("386", "amd64"):
+                    self.assertIn(f'"universal-vpn-core-{model}.tar"={192 * 1024**2}', script)
+                    self.assertIn(f'"universal-vpn-core-{model}-upx.tar"={256 * 1024**2}', script)
                 self.assertIn('"universal-vpn-core-armv7-upx.tar"=104857600', script)
             payload = scripts["01-install.rsc"]
             self.assertIn(f'"01-install.rsc"={len(payload)}', loader)
             self.assertIn(f'"01-install.rsc"="{hashlib.sha512(payload).hexdigest()}"', loader)
 
     def test_select_and_recheck_same_disk_and_ram_budgets(self):
-        targets = (HERE / "targets.rsc").read_text().strip().replace("#@ARM_FULL_BYTES@", str(100 * 1024**2))
+        limits = (HERE / "legacy-disk-091.rsc").read_text().strip()
+        targets = (HERE / "targets.rsc").read_text().strip().replace("#@DISK_LIMITS@", limits)
         for script in (self.loader, self.setup):
             self.assertIn(targets, script)
             self.assertIn("uvpn091ram", script)

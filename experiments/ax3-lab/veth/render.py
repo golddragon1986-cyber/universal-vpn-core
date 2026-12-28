@@ -98,10 +98,10 @@ def encode(name, script, release=VERSION):
     return payload
 
 
-def unified_target(script, arm_full_mib):
+def unified_target(script, disk_limits):
     start = script.index(':local model "armv7"')
     end = script.index(':if ([/system device-mode', start)
-    targets = swap(read("targets.rsc"), "#@ARM_FULL_BYTES@", str(arm_full_mib * 1024**2))
+    targets = swap(read("targets.rsc"), "#@DISK_LIMITS@", disk_limits)
     return script[:start] + targets + "\n" + script[end:]
 
 
@@ -172,14 +172,14 @@ def render(info, release=VERSION, pc=False, *, current_menu=False):
     # revised disk check. The original, tagged scripts still render exactly.
     if current_menu and not unified:
         raise ValueError("Current menu requires a unified release")
-    arm_full_mib = 100 if historical and not current_menu else 85
     for operation in ("setup", "cleanup"):
         prior = (HERE / f"legacy-wan-{operation}.rsc").read_text(encoding="utf-8") if historical else ""
         setup = swap(setup, f"#@LEGACY_WAN_{operation.upper()}@\n", prior)
     setup = swap(setup, "@WAN_CHECK@", ' || [:len [/routing table find where name="uvpn-main-direct"]] > 0' if historical else "")
     setup = swap(setup, "@WAN_RESOURCE@", " or WAN bypass" if historical else "")
     if unified:
-        setup = unified_target(setup, arm_full_mib)
+        disk_limits = read("legacy-disk-091.rsc" if historical and not current_menu else "disk-limits.rsc")
+        setup = unified_target(setup, disk_limits)
         setup = swap(setup, ":if ($upx) do={ :set minimum 51380224 }",
                      ":local minimum ($fullBytes - 1048576)\n"
                      ":if ($upx) do={ :set minimum ($upxBytes - 1048576) }")
@@ -227,7 +227,7 @@ def render(info, release=VERSION, pc=False, *, current_menu=False):
     loader = template("install-latest.rsc.in")
     menu = template("install-menu.rsc")
     if unified:
-        loader = unified_target(loader, arm_full_mib)
+        loader = unified_target(loader, disk_limits)
         if current_menu and release == UNIFIED:
             # Only the disk recheck changed. Keep all other steps tag-pinned.
             # The menu verifies the exact length and SHA-512 before import.

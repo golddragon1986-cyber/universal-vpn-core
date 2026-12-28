@@ -7,7 +7,8 @@ const value=v=>typeof v==='number'&&Number.isFinite(v)&&v>=0?v:
 const mb=v=>value(v)===null?null:Math.floor(+v/MiB);
 const arch=v=>/^(arm|arm32|armv7l?)$/i.test(v)?'arm':/^(arm64|aarch64)$/i.test(v)?'arm64':null;
 // Free space before download, in MiB. Matches fullBytes/upxBytes in install-latest.rsc.
-const armStorage = {disk: 85, smallDisk: 50};
+const upxDisk=50;
+const armStorage = {disk: 85, smallDisk: upxDisk};
 const platforms={
   arm:{name:'ARMv7',plain:40,upx:85,stage:96,...armStorage},
   arm64:{name:'ARM64',plain:50,upx:100,stage:192,...armStorage}
@@ -103,6 +104,10 @@ function storageTip(q){
   return tr('Для новой установки проверьте свободное место до загрузки. На внешнем ext4 предпочтителен обычный образ.',
     'For a fresh installation, check free space before downloading. Prefer the standard image on external ext4.');
 }
+function diskRequirements(full){
+  return tr('Для чистой установки нужно свободно на диске от '+full+' МиБ для обычного образа или от '+upxDisk+' МиБ для UPX.',
+    'A fresh installation requires '+full+' MiB of free disk space for standard or '+upxDisk+' MiB for UPX.');
+}
 function report(host,info,state){
   const q=estimate(info,Number(count)),sys=info.installation||{};
   const box=el('div','cap');
@@ -127,6 +132,8 @@ function report(host,info,state){
       tr('С Vision скорость может быть значительно выше. Проверьте её на своём сервере на последнем шаге.',
       'Vision can be substantially faster. Test your own server in the final step.')));
   if(/^(x86([-_]64)?|amd64|i[3-6]86)$/i.test(info.architecture)){
+    const full=/^(x86[-_]64|amd64)$/i.test(info.architecture)?95:90;
+    box.append(sub(diskRequirements(full)));
     box.append(sub(tr('Для x86 и CHR пока нет замеров нагрузки по сценариям. Ориентируйтесь на свободную память и тест скорости.',
       'Scenario capacity measurements for x86 and CHR are not available yet. Check free memory and run the speed test.')));
     host.replaceChildren(box);return
@@ -190,9 +197,9 @@ function report(host,info,state){
     if(tip)output.append(block('cap-advice '+(plan.disk!==null&&plan.disk<16?'warn':'hint'),tip));
     const extra=tr('Базовый расход образа ','Base image ')+mbText(plan.hw[plan.installed])+
       tr(' · сверх базы сейчас ',' · current overhead ')+mbText(plan.extra)+'.';
-    const thresholds=tr('Для чистой установки нужно свободно на диске от '+plan.hw.disk+' МиБ для обычного образа или от '+plan.hw.smallDisk+
-      ' МиБ для UPX. Для загрузки UPX нужно от '+plan.hw.stage+' МиБ свободной ОЗУ.',
-      'A fresh installation requires '+plan.hw.disk+' MiB of free disk space for standard or '+plan.hw.smallDisk+' MiB for UPX. Downloading UPX requires '+plan.hw.stage+' MiB of free RAM.');
+    const thresholds=diskRequirements(plan.hw.disk)+tr(
+      ' Для загрузки UPX нужно от '+plan.hw.stage+' МиБ свободной ОЗУ.',
+      ' Downloading UPX requires '+plan.hw.stage+' MiB of free RAM.');
     details.replaceChildren(details.firstElementChild,sub(extra),
       sub(tr('Для RouterOS берём фактический расход вне контейнера, минимум 100 МиБ. Клиентов добавляем к текущей нагрузке. Учитываем лимиты контейнера и оставляем 10% ОЗУ для пиков.',
         'We use current memory outside the container, at least 100 MiB. Clients add to current load. We account for container limits and reserve 10% of router RAM for spikes.')),
