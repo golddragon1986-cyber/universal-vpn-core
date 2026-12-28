@@ -8,13 +8,9 @@
 
 **Choose which sites and devices use your VPN.** UvpnC runs Mihomo in a RouterOS container. Add a subscription or server in the local web panel. Your devices don’t need separate VPN apps.
 
-<p align="center"><a href="#install"><img src="docs/images/install-en.svg" alt="Fresh installation" width="196" height="44" align="middle"></a> &nbsp; <a href="https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Upgrade">Update</a></p>
+<p align="center"><a href="#install"><img src="docs/images/install-en.svg" alt="Fresh installation" width="178" height="44" align="middle"></a> &nbsp;<a href="https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Upgrade"><img src="docs/images/update-en.svg" alt="Update" width="140" height="44" align="middle"></a></p>
 
 <a name="install"></a>
-
-## Updating from 0.9b
-
-Open **Components**, check versions and update the panel to **0.91b** first, then the UvpnC build of **Mihomo 1.19.36**. Settings and saved traffic totals are retained. The base image stays at 0.9b. [Check available space and rollback steps](version/0.91b/universal-vpn/README.md).
 
 ## Fresh installation on MikroTik
 
@@ -109,13 +105,9 @@ Use **EN** or **RU** in the top right to [change the panel language](https://git
 
 **Выберите, каким устройствам и сайтам нужен VPN.** UvpnC запускает Mihomo в контейнере RouterOS. Добавьте подписку или сервер в веб-панели роутера. Устанавливать приложение на каждый телефон, ноутбук и телевизор не нужно.
 
-<p align="center"><a href="#установка"><img src="docs/images/install-ru.svg" alt="Чистая установка" width="196" height="44" align="middle"></a> &nbsp; <a href="https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Обновление">Обновление</a></p>
+<p align="center"><a href="#установка"><img src="docs/images/install-ru.svg" alt="Чистая установка" width="178" height="44" align="middle"></a> &nbsp;<a href="https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Обновление"><img src="docs/images/update-ru.svg" alt="Обновление" width="140" height="44" align="middle"></a></p>
 
 <a name="установка"></a>
-
-## Обновление с 0.9b
-
-В разделе **Компоненты** проверьте версии, обновите сначала панель до **0.91b**, затем **Mihomo до 1.19.36**. Настройки и накопленные суммы трафика сохраняются. Версия образа остаётся 0.9b. [Свободное место и порядок отката](version/0.91b/universal-vpn/README.md).
 
 ## Чистая установка на MikroTik
 
