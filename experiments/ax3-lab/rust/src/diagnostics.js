@@ -750,11 +750,22 @@ function mount(root){
       selected=null;selectedKey='';snapshot=null;notice.hidden=true;paused=false;pageNo=0;returnTo=null;
       body.replaceChildren();updateDetail();clearTrace()
     }
+    if(active&&requestedClient){
+      setValues({client:requestedClient});requestedClient='';
+      extras.open=false;paused=false;returnTo=null;
+      switchMode(true);return
+    }
     if(active&&monitor&&!snapshot)draw();
     subscribe()
   }
 }
-let instance;
+let instance,requestedClient='';
+window.showClientConnections=address=>{
+  if(!ipBytes(address))return;
+  // Do not put a device address or any existing monitor filters in history.
+  requestedClient=address;
+  history.pushState(null,'','?tab=diagnostics');route()
+};
 window.renderDiagnostics=(state,page)=>{
   catalog=state;
   if(!instance&&page==='diagnostics'){

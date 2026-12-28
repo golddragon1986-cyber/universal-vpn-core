@@ -93,6 +93,9 @@ a.editor-link,button.editor-link{display:inline;padding:0;margin:0;border:0;back
 .subrow{display:grid;gap:6px;padding:12px 0;border-top:1px solid var(--line)}
 .subrow:first-child{padding-top:0;border-top:0}
 .subrow:last-child{padding-bottom:0}
+#usage-clients{color:var(--blue);text-decoration:underline;text-underline-offset:3px}
+#usage-table .usage-ip{min-height:0;padding:0;border:0;background:none;color:var(--blue);text-align:left;overflow-wrap:anywhere}
+#usage-table .usage-ip:hover{text-decoration:underline}
 #subscriptions-summary,#usage-card{gap:12px}
 #brief-subs{font-size:14px;line-height:1.4}
 #brief-subs .subrow{grid-template-columns:minmax(0,1fr);gap:2px}
@@ -811,7 +814,7 @@ main{padding-top:10px}
       </div>
     </aside>
     <div class="box stack" id="usage-card">
-      <div class="spread"><h2>Учёт трафика</h2>
+      <div class="spread"><h2><span id="usage-title">Учёт трафика</span><a hidden id="usage-clients" data-page="clients" href="?tab=clients&amp;view=stats" title="Статистика клиентов">Учёт трафика</a></h2>
         <select id="usage-kind" aria-label="Разбивка трафика"><option value="nodes">Соединения VPN</option><option value="clients">Клиенты</option><option value="routes">Маршруты</option><option value="rules">Типы правил</option></select>
       </div>
       <div id="usage-table"></div><p class="hint" id="usage-status"></p>
@@ -1403,9 +1406,15 @@ function overviewSystem(){
 $('usage-kind').onchange=()=>renderTotals(state.traffic||{});
 function renderTotals(m){
  const kind=$('usage-kind').value;
+ $('usage-title').hidden=kind==='clients';
+ $('usage-clients').hidden=kind!=='clients';
+ const clientCell=ip=>{
+   const b=button(ip,()=>window.showClientStats(ip));
+   b.className='usage-ip';b.translate=false;return b
+ };
  const names=new Map(list(state.nodes).map(r=>[r.name,[r.subscription,r.label].filter(Boolean).join(' · ')]));
  const rows=Object.entries(m[kind]||{}).sort((a,b)=>b[1].download+b[1].upload-a[1].download-a[1].upload);
- table('usage-table',[$('usage-kind').selectedOptions[0].label,'Принято','Отправлено','Суммарно'],rows.map(([k,r])=>[(k==='__other__'?'Прочие':names.get(k)||k),size(r.download),size(r.upload),size(r.download+r.upload)]),'Нет замеров для этого раздела');
+ table('usage-table',[$('usage-kind').selectedOptions[0].label,'Принято','Отправлено','Суммарно'],rows.map(([k,r])=>[(k==='__other__'?'Прочие':kind==='clients'?clientCell(k):names.get(k)||k),size(r.download),size(r.upload),size(r.download+r.upload)]),'Нет замеров для этого раздела');
  text('usage-status',(m.online?'Последний опрос в '+timestamp(m.sampled):'Нет свежих данных')+'. Суммы сохраняются на диске.'+(m.source==='core'?' Ядро учитывает и завершённые соединения.':' Доступны только замеры открытых соединений.')+(m.capped?(m.source==='core'?' Достигнут лимит записей, новые ключи объединены в «Прочие».':' Достигнут лимит в 4096 соединений.'):'')+(m.live_capped?' Отображаются первые 4096 открытых соединений.':'')+(m.save_error?' Ошибка сохранения счётчиков.':''))
 }
 function latestResources(){
@@ -2032,6 +2041,7 @@ window.moduleRun=(...args)=>moduleRequest(false,...args);
 <script src="/assets/network.js"></script>
 <script src="/assets/rule_form.js"></script>
 <script src="/assets/client_leases.js"></script>
+<script src="/assets/client_stats.js"></script>
 <script src="/assets/clients.js"></script>
 <script src="/assets/speed.js"></script>
 <script src="/assets/corelog.js"></script>

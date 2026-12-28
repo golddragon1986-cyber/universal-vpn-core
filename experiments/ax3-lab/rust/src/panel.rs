@@ -66,6 +66,7 @@ fn send_asset(w: &mut impl Write, status:&str, media:&str, headers:&str, packed:
 #[test]
 fn embedded_assets_match_source(){
     for (name,encoded,raw) in [
+        ("client_stats",include_bytes!(concat!(env!("OUT_DIR"),"/client_stats.js.gz")).as_slice(),include_bytes!("client_stats.js").as_slice()),
         ("native",include_bytes!(concat!(env!("OUT_DIR"),"/native.html.gz")).as_slice(),include_bytes!("native.html").as_slice()),
         ("upgrade",include_bytes!(concat!(env!("OUT_DIR"),"/upgrade.js.gz")).as_slice(),include_bytes!("upgrade.js").as_slice()),
     ] {
@@ -857,6 +858,7 @@ fn handle(client: TcpStream) -> io::Result<()> {
                 "/assets/rule_form.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/rule_form.js.gz"))),
                 "/assets/network.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/network.js.gz"))),
                 "/assets/clients.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/clients.js.gz"))),
+                "/assets/client_stats.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/client_stats.js.gz"))),
                 "/assets/diagnostics.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/diagnostics.js.gz"))),
                 "/assets/client_leases.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/client_leases.js.gz"))),
                 "/assets/speed.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/speed.js.gz"))),

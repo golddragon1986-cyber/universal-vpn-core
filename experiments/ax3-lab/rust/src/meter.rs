@@ -313,7 +313,8 @@ pub fn complete(agent: &ureq::Agent, ok: bool, now: u64) {
                 }
             }
             out["live_capped"] = (flows.len() >= 4096).into();
-            out["live"] = live;
+            // The ledger may still be reachable after a failed connection poll.
+            out["live"] = if ok { live } else { Value::Null };
             out["online"] = true.into();
             merge_ledger(&mut out, &mut last, core)
         }

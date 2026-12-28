@@ -1757,7 +1757,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
     if(page==='rules'&&!prefix){root.replaceChildren();return}
     if(page==='routes')return routePanels(root);
     if(page==='clients')return window.renderClientPage(root,{
-      s,embedded:!!prefix,choices:clientOptions,personal,edit,run,editor,bulk,meters:clientsInRange(s.traffic),
+      s,embedded:!!prefix,choices:clientOptions,personal,policyCell,edit,run,editor,bulk,meters:clientsInRange(s.traffic),
       find:()=>find(true),changes:()=>changes(true),policyExport
     });
     if(page==='dns'){

@@ -218,7 +218,20 @@ function make(root,embedded){
  for(const label of columns)head.append(el('th','',label));
  const pages=el('div','flex cp-pages'),count=el('small'),pagination=dom('div','spread cp-pagination',count,pages);
  container.append(dom('div','spread',title,tools),meta,report,search,message,table,pagination);
- root.replaceChildren(container,leasesHost,footer);
+ const stats=embedded?null:window.createClientStats({ipRange,raw,dom,input,menu});
+ let manage,statistics;
+ let showingStats=false;
+ function switchView(show){
+   if(show===showingStats)return;
+   const dest=new URL(location.href);
+   if(show)dest.searchParams.set('view','stats');else dest.searchParams.delete('view');
+   history.pushState(null,'',dest);route()
+ }
+ if(stats){
+   manage=button('Список клиентов',()=>switchView(false));
+   statistics=button('Статистика',()=>switchView(true));
+   root.replaceChildren(dom('div','segments',manage,statistics),container,leasesHost,footer,stats.host)
+ }else root.replaceChildren(container,leasesHost,footer);
  function filter(){
    index=1;source=origin.value;stamp='';
    if(!embedded){
@@ -407,6 +420,10 @@ function make(root,embedded){
     }
  }
  function draw(){
+   if(showingStats){
+     stats.update(context,leases,snapshot,liveDHCP);
+     return
+   }
    const applied=view.pending&&Array.isArray(view.applied_clients)?view.applied_clients:list(net.clients);
    const {rows,stale}=combine(net,applied,snapshot);
    const groups=[...new Set([...Object.keys(snapshot.lists||{}),...rows.map(i=>i.row.list).filter(Boolean),source].filter(Boolean))].sort();
@@ -465,6 +482,14 @@ function make(root,embedded){
  }
  function update(ctx){
    context=ctx;view=ctx.s;net=view.network;
+   if(stats){
+     showingStats=new URL(location.href).searchParams.get('view')==='stats';
+     manage.setAttribute('aria-pressed',String(!showingStats));
+     statistics.setAttribute('aria-pressed',String(showingStats));
+     container.hidden=footer.hidden=showingStats;
+     if(showingStats)leasesHost.hidden=true;
+     stats.host.hidden=!showingStats;
+   }
    if(connected!==!!view.router_configured){
      connected=!!view.router_configured;updated=0;snapshot={clients:[],lists:{},live:false};
      leases=[];leaseError=routerError='';liveDHCP=false;

@@ -1309,6 +1309,10 @@ fn operation(edit: bool, req: Value, log: &mut Option<crate::system::Ticket>) ->
     let module = req["module"].as_str().ok_or("Нет раздела")?;
     let action = req["action"].as_str().ok_or("Нет действия")?;
     let args = &req["args"];
+    // Traffic belongs to the applied policy even while the user edits a draft.
+    if !edit && module == "network" && action == "lookup" && args["applied"] == true {
+        return crate::network::run(&base["modules"]["network"], action, args, &base["view"]);
+    }
     if !edit && module == "speed" {
         return crate::speed::run(action, args, &base);
     }
