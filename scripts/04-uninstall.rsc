@@ -1,9 +1,9 @@
 {
-# Universal VPN Core 0.92b only. This permanently deletes the mounted data.
+# Universal VPN Core 0.93b only. This permanently deletes the mounted data.
 # Set the one-use confirmation in the same terminal before importing.
-:global uvpnRemove092
-:if ($uvpnRemove092 != "DELETE-0.92b") do={ :error "Back up first. Set :global uvpnRemove092 \"DELETE-0.92b\" before importing this file" }
-:set uvpnRemove092
+:global uvpnRemove093
+:if ($uvpnRemove093 != "DELETE-0.93b") do={ :error "Back up first. Set :global uvpnRemove093 \"DELETE-0.93b\" before importing this file" }
+:set uvpnRemove093
 :local folders {"universal-vpn"=true;"flash/universal-vpn"=true}
 :foreach disk in=[/disk find where mount-filesystem=yes] do={
     :local mount [/disk get $disk mount-point]
@@ -16,12 +16,12 @@
 :foreach folder,present in=$folders do={
     :local fileId [/file find where name=($folder . "/universal-vpn.install-marker")]
     :if ([:len $fileId] = 1) do={
-        :if ([/file get $fileId contents] != "uvpnc-0.92b") do={ :error "A different release owns this folder. Use its own scripts." }
+        :if ([/file get $fileId contents] != "uvpnc-0.93b") do={ :error "A different release owns this folder. Use its own scripts." }
         :if ([:len $base] > 0) do={ :error "More than one installation marker" }
         :set base $folder
     }
 }
-:if ([:len $base] = 0) do={ :error "Missing 0.92b marker. Check the disk before proceeding." }
+:if ([:len $base] = 0) do={ :error "Missing 0.93b marker. Check the disk before proceeding." }
 :local root ($base . "/rootfs")
 :local data ($base . "/data")
 :local instance [/container find where name="universal-vpn-core" and interface="uvpn-main-veth"]
@@ -286,9 +286,9 @@
 :foreach id in=[/interface veth find where name="uvpn-main-veth" and comment=$tagBase] do={ /interface veth remove $id }
 # Only this marker authorizes deletion, never a similarly named directory.
 :local marker ($base . "/universal-vpn.install-marker")
-:if ([/file get [find where name=$marker] contents] != "uvpnc-0.92b") do={ :error "Installation marker changed" }
+:if ([/file get [find where name=$marker] contents] != "uvpnc-0.93b") do={ :error "Installation marker changed" }
 :foreach id in=[/file find where (name=$root or name=$data) and (type="directory" or type="container store")] do={ /file remove $id }
 :if ([:len [/file find where name=$root or name=$data]] > 0) do={ :error ("Working files remain in " . $base) }
 /file remove [find where name=$marker]
-:put ("Universal VPN Core 0.92b removed, including user data. Release files retained in " . $base)
+:put ("Universal VPN Core 0.93b removed, including user data. Release files retained in " . $base)
 }

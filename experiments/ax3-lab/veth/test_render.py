@@ -57,18 +57,18 @@ class UnifiedInstaller(unittest.TestCase):
 
     def test_current_disk_budgets_apply_to_both_steps(self):
         repo = HERE.parents[2]
-        kit = repo / "version/0.92b/universal-vpn"
+        kit = repo / "version/0.93b/universal-vpn"
         info = json.loads((kit / "BUILD-INFO.json").read_bytes())
         menu = render(info, info["version"])
         for name, data in menu.items():
             self.assertEqual(data, (kit / name).read_bytes())
             if name in ("install-latest.rsc", "01-install.rsc", "04-uninstall.rsc"):
                 self.assertEqual(data, (repo / "scripts" / name).read_bytes())
-        self.assertIn(b"/v0.92b/version/0.92b/universal-vpn/", menu["install-latest.rsc"])
+        self.assertIn(b"/v0.93b/version/0.93b/universal-vpn/", menu["install-latest.rsc"])
         self.assertNotIn(b"/main/scripts/", menu["install-latest.rsc"])
-        info["version"] = "0.93b"
+        info["version"] = "0.94b"
         for row in info["images"].values():
-            row["version"] = row["version"].replace("0.92b", info["version"])
+            row["version"] = row["version"].replace("0.93b", info["version"])
         for scripts in (menu, render(info, info["version"])):
             loader = scripts["install-latest.rsc"].decode()
             setup = scripts["01-install.rsc"].decode()
