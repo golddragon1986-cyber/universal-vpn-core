@@ -1035,6 +1035,14 @@ fn presented(state: &Value) -> Value {
     v["selective_dns"] = crate::network::selective_dns(&v).into();
     if v["pending"] == true {
         v["changes"] = draft::summary(state);
+        // The dashboard describes the active scenario. Keep the editable
+        // preview intact and expose only the applied modes, not DNS servers.
+        let applied = &state["view"];
+        v["applied_dns"] = json!({
+            "scenario": applied["settings"]["mode"],
+            "effective": applied["dns"]["mode"],
+            "fake_default": applied["network"]["summary"]["fake_default"],
+        });
         v["applied_clients"] = state["view"]["network"]["clients"].clone();
         let routes = &state["view"]["network"]["routes"];
         if v["network"]["routes"] != *routes {
@@ -1972,6 +1980,24 @@ mod tests {
         ]}));
         assert_eq!(v["active"],b);
         assert_eq!(v["network"],draft);
+    }
+
+    #[test]
+    fn overview_dns_keeps_applied_modes_separate_from_preview() {
+        let state = json!({
+            "view":{"settings":{"mode":"redir-host","upstreams":["private"]},
+                "dns":{"mode":"fake-ip"},"network":{"summary":{"fake_default":false}}},
+            "preview":{"settings":{"mode":"fake-ip"},"dns":{"mode":"fake-ip"},
+                "network":{"summary":{"fake_default":true}}},
+            "staged":{}
+        });
+        let v = presented(&state);
+        assert_eq!(v["applied_dns"], json!({
+            "scenario":"redir-host","effective":"fake-ip","fake_default":false
+        }));
+        assert_eq!(v["settings"]["mode"], "fake-ip");
+        assert_eq!(v["network"]["summary"]["fake_default"], true);
+        assert!(!v.to_string().contains("private"));
     }
 
     #[test]

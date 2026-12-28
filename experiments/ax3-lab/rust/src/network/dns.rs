@@ -575,8 +575,9 @@ pub(super) fn compile(
     cfg: &mut Value,
     available: &[Value],
     shown: &mut Value,
+    manual_auto_fake: Option<bool>,
 ) -> Checked<()> {
-    let answers = policy::rule_answers(net, cfg)?;
+    let answers = policy::rule_answers(net, cfg, manual_auto_fake)?;
     if net.groups.is_empty() && net.hosts.is_empty() && net.zones.is_empty() && answers.is_empty() {
         return Ok(());
     }
@@ -912,7 +913,7 @@ mod tests {
             json!(["+.office.org", "host.office.org"])
         );
         assert_eq!(net.zones.len(), 2);
-        compile(&net, &mut cfg, &[], &mut shown).unwrap();
+        compile(&net, &mut cfg, &[], &mut shown, None).unwrap();
         let policy = &cfg["dns"]["nameserver-policy"];
         assert_eq!(policy["host.office.org"], json!([tcp]));
         assert_eq!(policy["+.office.org"], json!([udp]));
@@ -928,7 +929,7 @@ mod tests {
         let mut cfg = base;
         let mut net = read(&json!({"zones":[{"id":"b","name":"host.office.org","subdomains":false,"enabled":false}]})).unwrap();
         local_zones(&mut net, &mut cfg, &mut shown).unwrap();
-        compile(&net, &mut cfg, &[], &mut shown).unwrap();
+        compile(&net, &mut cfg, &[], &mut shown, None).unwrap();
         assert!(cfg["dns"]["nameserver-policy"]
             .get("host.office.org")
             .is_none());
@@ -948,7 +949,7 @@ mod tests {
         let cfg = json!({"dns":{"nameserver":["9.9.9.9"]},"rule-providers":{"VPN-A":{"behavior":"domain"},"VPN-B":{"behavior":"classical"}}});
         let routes = [json!({"value":"DIRECT"})];
         let mut out = cfg.clone();
-        compile(&net, &mut out, &routes, &mut json!({})).unwrap();
+        compile(&net, &mut out, &routes, &mut json!({}), None).unwrap();
         let dns = &out["dns"];
         for (policy, kind) in [
             ("geosite:video", "GEOSITE,video"),
@@ -969,7 +970,7 @@ mod tests {
         for invalid in [json!({"behavior":"ipcidr"}), Value::Null] {
             let mut out = cfg.clone();
             out["rule-providers"]["VPN-A"] = invalid;
-            assert!(compile(&net, &mut out, &routes, &mut json!({})).is_err())
+            assert!(compile(&net, &mut out, &routes, &mut json!({}), None).is_err())
         }
         for invalid in [
             "geosite:one,",

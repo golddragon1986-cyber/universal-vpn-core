@@ -431,18 +431,27 @@ pub(super) fn has_domain_destination(value: &Value, domain_providers: &Value) ->
     })
 }
 
-pub(super) fn rule_answers(net: &Network, cfg: &Value) -> Checked<Vec<Value>> {
+pub(super) fn rule_answers(
+    net: &Network,
+    cfg: &Value,
+    manual_auto_fake: Option<bool>,
+) -> Checked<Vec<Value>> {
     let mut answers = vec![];
     for rule in net.rules.iter().filter(|r| r.enabled) {
         if rule.target == "PASS" {
             continue;
         }
+        // Inherit leaves the scenario's ordered filters and fallback intact.
         let Some(mode) = rule.dns_answer else {
             continue;
         };
-        let answer = match (rule.target.as_str(), mode) {
-            ("TRANSIT", _) => "fake-ip",
-            ("REJECT", _) | ("DIRECT", DnsAnswer::Auto) | (_, DnsAnswer::RealIp) => "real-ip",
+        // Resolve shared manual rules on every build. Scenario-internal rules
+        // are compiled separately, before the shared DNS layer.
+        let answer = match (mode, manual_auto_fake, rule.target.as_str()) {
+            (DnsAnswer::Auto, Some(true), _) => "fake-ip",
+            (DnsAnswer::Auto, Some(false), _) => "real-ip",
+            (_, _, "TRANSIT") => "fake-ip",
+            (_, _, "REJECT") | (DnsAnswer::Auto, _, "DIRECT") | (DnsAnswer::RealIp, _, _) => "real-ip",
             _ => "fake-ip",
         };
         let start = answers.len();
@@ -818,7 +827,7 @@ mod service_tests {
         r["dns_answer"] = "auto".into();
         let data = json!({"rules":[r]});
         let mut cfg = config();
-        let mut shown = json!({});
+        let mut shown = json!({"settings":{"mode":"fake-ip"}});
         apply(&data, &mut cfg, &mut shown).unwrap();
         assert_eq!(
             exports(&data).unwrap(),
@@ -842,6 +851,63 @@ mod service_tests {
     }
 
     #[test]
+    fn manual_auto_follows_the_dns_tab_while_inherit_keeps_scenario_exceptions() {
+        let mut automatic = rule("DOMAIN", "auto.example");
+        automatic["dns_answer"] = "auto".into();
+        let mut inherited = rule("DOMAIN", "inherit.example");
+        inherited["id"] = "second".into();
+        let mut fixed = rule("RULE-SET", "news");
+        fixed["id"] = "third".into();
+        fixed["dns_answer"] = "fake-ip".into();
+        let mut data = json!({"rules":[automatic,inherited,fixed]});
+        for target in ["SELECTOR", "DIRECT", "TRANSIT", "REJECT"] {
+            data["rules"][0]["target"] = target.into();
+            for (tab, answer, exception) in [
+                ("redir-host", "real-ip", "fake-ip"),
+                ("fake-ip", "fake-ip", "real-ip"),
+            ] {
+                let mut cfg = config();
+                // Both scenarios use the FakeIP engine. Their mode and
+                // per-domain policies differ, as in a selective preset.
+                cfg["dns"]["fake-ip-filter"] = json!([
+                    format!("DOMAIN,auto.example,{exception}"),
+                    format!("DOMAIN,inherit.example,{exception}"),
+                    "MATCH,real-ip"
+                ]);
+                let mut view = json!({"settings":{"mode":tab}});
+                apply(&data, &mut cfg, &mut view).unwrap();
+                let filters = cfg["dns"]["fake-ip-filter"].as_array().unwrap();
+                let first = |host: &str| filters.iter().filter_map(Value::as_str)
+                    .find(|f| f.starts_with(host)).unwrap().rsplit(',').next().unwrap();
+                assert_eq!(first("DOMAIN,auto.example,"), answer, "{target} {tab}");
+                assert_eq!(first("DOMAIN,inherit.example,"), exception);
+                assert_eq!(first("RULE-SET,news,"), "fake-ip");
+                assert_eq!(view["network"]["rules"][0]["dns_answer"], "auto");
+                assert!(view["network"]["rules"][1].get("dns_answer").is_none());
+                assert!(!view["network"]["summary"]["fake_default"].as_bool().unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn manual_auto_does_not_enable_fake_ip_on_a_real_ip_scenario() {
+        let mut r = rule("DOMAIN", "sample.example");
+        r["condition"] = json!({"kind":"OR","children":[
+            {"kind":"DOMAIN-SUFFIX","value":"one.example"},
+            {"kind":"DOMAIN-SUFFIX","value":"two.example"},
+            {"kind":"DOMAIN-SUFFIX","value":"three.example"}
+        ]});
+        r["dns_answer"] = "auto".into();
+        let mut cfg = config();
+        cfg["dns"] = json!({"enhanced-mode":"redir-host"});
+        let mut view = json!({"settings":{"mode":"redir-host"}});
+        apply(&json!({"rules":[r]}), &mut cfg, &mut view).unwrap();
+        assert_eq!(cfg["dns"]["enhanced-mode"], "redir-host");
+        assert!(cfg["dns"]["fake-ip-filter"].is_null());
+        assert_eq!(view["network"]["summary"]["fake_names"], 0);
+    }
+
+    #[test]
     fn answers_respect_target_and_do_not_change_unrelated_names() {
         for (target, mode, expected) in [
             ("TRANSIT", "real-ip", "fake-ip"),
@@ -854,7 +920,7 @@ mod service_tests {
             r["target"] = target.into();
             r["dns_answer"] = mode.into();
             let mut cfg = config();
-            apply(&json!({"rules":[r]}), &mut cfg, &mut json!({})).unwrap();
+            apply(&json!({"rules":[r]}), &mut cfg, &mut json!({"settings":{"mode":"redir-host"}})).unwrap();
             assert_eq!(
                 cfg["dns"]["fake-ip-filter"][3],
                 format!("DOMAIN,test.example,{expected}")

@@ -658,7 +658,6 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
   function editor(kind,existing,clientContext,duplicate=false){
     const row=existing?copy(existing):baseRow(kind);
     const newRule=kind==='rules'&&!list(net.rules).some(r=>r.id===row.id);
-    let inheritDNS=()=>false;
     const scoped=kind==='groups'&&clientContext?.scenario;
     if(scoped&&!existing)row.route='INHERIT';
     if(kind==='clients'&&clientContext&&!existing)row.list=clientContext.group;
@@ -666,7 +665,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
     const fields=stack(),source=area('',18),tabs=el('div','segments');
     source.style.minHeight='min(66dvh, 480px)';source.setAttribute('aria-label','Полный JSON записи');source.hidden=true;
     let readFields;
-    function build(data){
+    function build(data,fromJson=false){
       const name=input(data.name),enabled=select([['1','Включено'],['0','Отключено']],data.enabled?'1':'0');
       const form=kind==='clients'?grid():grid(field(kind==='hosts'?'Домен':kind==='zones'?'Домен или суффикс':'Название',name),field('Состояние',enabled));
       if(kind==='rules'){name.maxLength=100;name.placeholder='Например, видеосервисы';form.querySelector('span').textContent='Название правила'}
@@ -689,9 +688,10 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
           fields.append(clientHint(route),clientRange());
           extra=()=>({address:address.value.trim(),list:group.value.trim(),route:readRoute()})
         }else if(kind==='rules'){
-          const defaults=newRule&&s.selective_dns&&!inheritDNS()?{preferred:s.preferred,domains:net.domain_providers}:null;
-          const ui=window.ruleForm.attach(data,list(net.providers).map(k=>[k,s.rule_labels?.[k]||k]),route,false,defaults);
-          if(defaults)inheritDNS=ui.inherit;
+          // A clone or JSON record without dns_answer deliberately inherits.
+          const defaults=newRule&&!duplicate&&!fromJson&&s.selective_dns?{preferred:s.preferred,domains:net.domain_providers}:null;
+          const ui=window.ruleForm.attach({...data,scenarioMode:(s.draft||s.settings)?.mode},
+            list(net.providers).map(k=>[k,s.rule_labels?.[k]||k]),route,false,defaults);
           fields.append(ui.root);
           extra=ui.read
         }else{
@@ -722,7 +722,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
     }
     function toggle(raw){
       if(raw===!source.hidden)return;
-      if(raw)source.value=JSON.stringify(readFields(),null,2);else build(parse());
+      if(raw)source.value=JSON.stringify(readFields(),null,2);else build(parse(),true);
       fields.hidden=raw;source.hidden=!raw;
       parameters.setAttribute('aria-pressed',String(!raw));json.setAttribute('aria-pressed',String(raw))
     }
@@ -734,7 +734,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
       const record=source.hidden?readFields():parse();
       if(kind==='groups')validateSerialGroup(record);
       if(clientContext)await clientContext.save(record);
-      else await edit(kind,'upsert',{row:record,...(newRule&&inheritDNS()?{inherit_dns:true}:{})});
+      else await edit(kind,'upsert',{row:record,...(newRule&&record.dns_answer==null?{inherit_dns:true}:{})});
     });
     if(kind==='groups'&&!scoped&&existing&&!duplicate){
       const clone=button('Копия',dialog.guard(()=>{

@@ -260,7 +260,7 @@ function attach(data,providers,route,profile=false,defaults=null){
    dns.value=eligible?'fake-ip':'';
  }
  publish.setAttribute('aria-label','Передача сетей в RouterOS');
- const info=el('small','hint'),ruleHint=el('small','hint');
+ const info=el('small','hint'),ruleHint=el('small','hint'),dnsHint=el('small','hint');
  let simple=null;
  function current(switching=false){return simple?simple.read(switching):tree}
  function policies(){
@@ -271,6 +271,13 @@ function attach(data,providers,route,profile=false,defaults=null){
    if(data.blockedPreset)publish.options[0].textContent=telegram?'Автоматически':'Только в контейнере';
    publish.disabled=!f.export&&publish.value!=='yes';
    dns.disabled=route.value==='PASS'||!f.dns&&!dns.value;
+   dnsHint.hidden=profile||dns.disabled||!f.dns||!['','auto'].includes(dns.value);
+   if(!dnsHint.hidden){
+     const selected={'fake-ip':'FakeIP','redir-host':'RealIP'}[data.scenarioMode];
+     dnsHint.textContent=dns.value==='auto'?
+       'Общий режим на вкладке DNS'+(selected?' · '+selected:''):
+       'Действуют правила DNS и исключения основного сценария.';
+   }
    for(const option of dns.options)option.disabled=route.value==='TRANSIT'&&option.value==='real-ip'||route.value==='REJECT'&&option.value==='fake-ip';
    if(route.value==='PASS'){info.textContent='PASS продолжает проверку по списку правил. DNS и маршруты RouterOS не меняются.';return}
    info.textContent=f.export?'При применении IPv4-сети будут доступны для экспорта с метрикой 100.':'Передать в RouterOS можно простые сети IPv4 с маршрутом VPN или блокировкой.';
@@ -280,7 +287,7 @@ function attach(data,providers,route,profile=false,defaults=null){
      return;
    }
    if(!f.dns)info.textContent+=' Для портов и составных условий действует DNS сценария.';
-   else if(['REJECT','TRANSIT'].includes(route.value))info.textContent+=route.value==='TRANSIT'?' Для транзита нужен FakeIP.':' Для блокировки используется реальный IP.';
+   else if(profile&&['REJECT','TRANSIT'].includes(route.value))info.textContent+=route.value==='TRANSIT'?' Для транзита нужен FakeIP.':' Для блокировки используется реальный IP.';
  }
  function display(){
    simple=mode.value==='simple'?simpleForm(tree,providers,route,profile):null;
@@ -298,7 +305,7 @@ function attach(data,providers,route,profile=false,defaults=null){
  };
  error.hidden=true;
  root.append(field('Условия правила',mode),field('Маршрутизация',route),error,ruleHint,form);
- if(!profile)root.append(box('rule-pair',field('RouterOS',publish),field('DNS-ответ для доменов',dns)),info);
+ if(!profile)root.append(box('rule-pair',field('RouterOS',publish),field('DNS-ответ для доменов',dns)),dnsHint,info);
  else if(data.scenarioExport){
    const fields=box('rule-pair',field('RouterOS',publish));
    if(data.scenarioDNS){
@@ -310,7 +317,7 @@ function attach(data,providers,route,profile=false,defaults=null){
  }
  for(const event of ['change','input','click'])root.addEventListener(event,()=>queueMicrotask(policies));
  display();
- return {root,inherit:()=>manual&&dns.value==='',read(){
+ return {root,read(){
    const condition=current(),f=flags(condition,route.value,new Map(providers),data.ipSets);
    suggest(condition,f);
    if(publish.value==='yes'&&!f.export)throw Error('Снимите передачу в RouterOS для этого набора условий или маршрута.');
