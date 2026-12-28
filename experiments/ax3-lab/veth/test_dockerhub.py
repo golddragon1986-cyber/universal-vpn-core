@@ -35,8 +35,7 @@ class DockerHubTest(unittest.TestCase):
         self.assertNotIn(":latest", self.script)
 
     def test_no_archive_staging(self):
-        for forbidden in ("releases/assets", "api.github.com", ".tar", "/disk add",
-                          "/disk remove", "file=$image", "check-certificate=no"):
+        for forbidden in ("releases/assets", "api.github.com", ".tar", "file=$image", "check-certificate=no"):
             self.assertNotIn(forbidden, self.script)
         self.assertIn("remote-image=$image check-certificate=yes", self.script)
         self.assertIn("start-on-boot=no", self.script)
@@ -44,18 +43,19 @@ class DockerHubTest(unittest.TestCase):
             raw = (hub.KIT / name).read_bytes()
             self.assertIn(hashlib.sha512(raw).hexdigest(), self.script)
 
-    def test_registry_disk_reserve(self):
-        baseline = {"armv7": 85, "arm64": 85, "386": 90, "amd64": 95}
-        expected = {"armv7": (111, 68), "arm64": (112, 70), "386": (117, 71), "amd64": (123, 72)}
-        for arch, pair in expected.items():
-            for upx, suffix in enumerate(("", "-upx")):
-                slug = arch + suffix
-                size = self.info["images"][f"universal-vpn-core-{slug}.tar"]["bytes"]
-                reserve = (size + 1048575) // 1048576
-                self.assertIn(f'"{slug}"={reserve}', self.script)
-                self.assertEqual((50 if upx else baseline[arch]) + reserve, pair[upx])
-        self.assertIn("($hubLayerMiB->$plain)", self.script)
-        self.assertIn("($hubLayerMiB->$packed)", self.script)
+    def test_ram_disk_is_temporary_and_owned(self):
+        for line in hub.render.read("disk-limits.rsc").splitlines():
+            self.assertIn(line, self.script)
+        self.assertIn("tmpfs-max-size=67108864 smb-sharing=no media-sharing=no", self.script)
+        self.assertIn("[:pick $found 0] != $owned", self.script)
+        self.assertIn("Existing tmpdir points to uvpn092hub", self.script)
+        self.assertIn("/container config set tmpdir=$prior", self.script)
+        self.assertIn("/disk remove $owned", self.script)
+        self.assertNotIn("$hubLayerMiB", self.script)
+        self.assertLess(self.script.index("/container config set tmpdir=uvpn092hub"),
+                        self.script.index("/container add name=universal-vpn-core"))
+        self.assertLess(self.script.index("$hubRestore changed=$hubTemporary"),
+                        self.script.index("/container start $instance"))
 
     def test_order_and_guards(self):
         seq = ["Clean installation only.", "Image [1-2", "Disk number [", "Invalid installation step",

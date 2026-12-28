@@ -60,15 +60,6 @@ def build(repo):
     header = between(header, ":local plain ", ":local ramBytes ",
                      ':local plain $model\n:local packed ($model . "-upx")\n')
     header = re.sub(r'"universal-vpn-core-([a-z0-9-]+)\.tar"', r'"\1"', header)
-    # Registry extraction can keep the compressed layer on the destination
-    # while unpacking it. Use the slightly larger OCI archive as an upper bound.
-    mib = 1024**2
-    reserve = {tag.removeprefix(VERSION + "-"): (item["bytes"] + mib - 1) // mib
-               for tag, item in images(info).items()}
-    header = render.swap(header, ":local internal ", f''':local hubLayerMiB {render.mapping(reserve)}
-:set fullBytes ($fullBytes + (($hubLayerMiB->$plain) * 1048576))
-:set upxBytes ($upxBytes + (($hubLayerMiB->$packed) * 1048576))
-:local internal ''')
     header = header.replace(';"universal-vpn.install-marker";$plain;$packed', ';"universal-vpn.install-marker"')
     header = header.replace("This installer must use its matching release and scripts.",
                             "Docker Hub. Fresh installation only. No local image archive.")
@@ -77,7 +68,7 @@ def build(repo):
     menu = menu_start + split(loader, menu_start)[1].split(":local validateVeth do={")[0]
     menu = between(menu, ":local fullPeak ", ":local target ", "")
     menu = between(menu, "        :if ($pcModel) do={", '        :put ("1. Full',
-                   '        :put "Docker Hub: disk includes space for the compressed layer. RAM is estimated."\n')
+                   '        :put "Docker Hub: temporary layer in RAM. The panel and data stay on disk."\n')
     menu = "\n".join(line for line in menu.splitlines() if "Previous RAM peak" not in line) + "\n"
     menu = between(menu, ":local image $plain", "# A drive may have been unplugged", "")
     menu = menu.replace("$tag", "$hubRelease")
@@ -120,7 +111,9 @@ def build(repo):
             raise ValueError("Unexpected archive reference " + stale)
     # Keep the whole file within RouterOS's 60 KiB file-contents limit, including
     # its embedded VETH worker. The source templates retain maintenance comments.
-    bootstrap = "\n".join(line for line in bootstrap.splitlines()
+    # Halve indentation in the generated file only. Keep the templates readable.
+    bootstrap = "\n".join(re.sub(r"^(?:  )+", lambda m: " " * (len(m[0]) // 2), line)
+                          for line in bootstrap.splitlines()
                           if line.strip() and (not line.lstrip().startswith("#")
                                                or line.startswith("# Universal VPN Core.")))
     output = render.encode("install-dockerhub.rsc", bootstrap, VERSION)

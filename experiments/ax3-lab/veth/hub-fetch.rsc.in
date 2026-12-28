@@ -23,8 +23,26 @@ $checkVethSlot
 :local instance
 :local hubDir
 :local hubTemporary false
+:local hubDisk
+:local hubPriorTmp [:tostr [/container config get tmpdir]]
+:if ($hubPriorTmp = "/uvpn092hub" || $hubPriorTmp = "uvpn092hub") do={ :error "Existing tmpdir points to uvpn092hub" }
 :local hubRestore do={
     :if ($changed && [/container config get registry-url] = "https://registry-1.docker.io") do={ /container config set registry-url="" }
+    :if ([:typeof $owned] != "id") do={ :return true }
+    :local tmp [:tostr [/container config get tmpdir]]
+    :if ($tmp = "/uvpn092hub" || $tmp = "uvpn092hub") do={
+        /container config set tmpdir=$prior
+        :if ([:tostr [/container config get tmpdir]] != $prior) do={ :error "Check restored tmpdir" }
+    }
+    :local found [/disk find where slot="uvpn092hub" and type="tmpfs" and mount-point="uvpn092hub"]
+    :if ([:len $found] != 1 || [:pick $found 0] != $owned) do={ :error "RAM disk identity changed" }
+    :foreach job in=[/container find] do={
+        :if ([/container get $job "downloading/extracting"] = true) do={ :error "Download in progress. Retained uvpn092hub." }
+    }
+    :if ([:len [/file find where name~"^uvpn092hub/"]] > 0) do={ :error "Unexpected files. Retained uvpn092hub." }
+    :do { /disk remove $owned } on-error={ :delay 1s }
+    :delay 1s
+    :if ([:len [/disk find where slot="uvpn092hub"]] > 0) do={ :error "RAM disk not released. Check uvpn092hub." }
 }
 :onerror pullProblem in={
     /file add name=$base type=directory
@@ -35,6 +53,16 @@ $checkVethSlot
     :if ([:typeof $hubVeth] != "id") do={ :error "VETH unavailable" }
     :put ("Pulling " . $image . " from Docker Hub. Check the container log for progress.")
     $hubCheck
+    :if ([:tostr [/container config get tmpdir]] != $hubPriorTmp) do={ :error "Temporary directory changed" }
+    /disk add type=tmpfs slot=uvpn092hub tmpfs-max-size=67108864 smb-sharing=no media-sharing=no
+    :set hubDisk [:pick [/disk find where slot="uvpn092hub" and type="tmpfs"] 0]
+    :if ([:typeof $hubDisk] != "id") do={ :error "Cannot identify RAM disk" }
+    :local mountEnd ([/system resource get uptime] + 10s)
+    :while ([:len [/file find where name="uvpn092hub" and type="disk"]] = 0 && [/system resource get uptime] < $mountEnd) do={ :delay 250ms }
+    :if ([/disk get $hubDisk mount-point] != "uvpn092hub" || [/disk get $hubDisk mounted] != true) do={ :error "RAM disk not mounted" }
+    /container config set tmpdir=uvpn092hub
+    :local currentTmp [:tostr [/container config get tmpdir]]
+    :if ($currentTmp != "/uvpn092hub" && $currentTmp != "uvpn092hub") do={ :error "Cannot redirect Docker Hub layer to RAM" }
     :if ([:len [/container config get registry-url]] = 0) do={
         :set hubTemporary true
         /container config set registry-url="https://registry-1.docker.io"
@@ -48,7 +76,8 @@ $checkVethSlot
         :if ([/system resource get uptime] >= $deadline) do={ :error "Docker Hub timeout. Check /container print and the container log." }
         :delay 2s
     }
-    $hubRestore changed=$hubTemporary
+    $hubRestore changed=$hubTemporary owned=$hubDisk prior=$hubPriorTmp
+    :set hubDisk
     :set hubTemporary false
     :if ([/container get $instance image-id] != $digest) do={ :error "Unexpected OCI image ID. Do not start." }
     :if ($upx && $base = $internal && [/system resource get free-hdd-space] < 16777216) do={ :error "Less than 16 MiB free after extraction. Use an external disk." }
@@ -62,7 +91,7 @@ $checkVethSlot
     }
     :set stepData
 } do={
-    :do { $hubRestore changed=$hubTemporary } on-error={ :put "Check registry-url in /container config." }
+    :do { $hubRestore changed=$hubTemporary owned=$hubDisk prior=$hubPriorTmp } on-error={ :put "Check uvpn092hub, tmpdir and registry-url before retrying." }
     :do { $hubDiscard cid=$instance vid=$hubVeth path=$root } on-error={ :put "Container left inactive. Check the installation folder." }
     :if ([:typeof $hubDir] = "id" && [:len [/container find where name="universal-vpn-core"]] = 0) do={
         :do {

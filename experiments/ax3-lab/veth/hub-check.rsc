@@ -6,5 +6,9 @@
     }
     :if ([:len $registry] = 0 && ([:len [/container config get username]] > 0 || [:len [/container config get password]] > 0)) do={ :error "Empty registry URL with saved credentials. Check /container config first." }
     :if ([:len [/container find where extracting=yes]] > 0) do={ :error "Another container is extracting" }
+    :foreach job in=[/container find] do={
+        :if ([/container get $job "downloading/extracting"] = true) do={ :error "Another image download is active" }
+    }
+    :if ([:len [/disk find where slot="uvpn092hub" or mount-point="uvpn092hub"]] > 0 || [:len [/file find where name="uvpn092hub"]] > 0) do={ :error "uvpn092hub already exists. Do not remove an unrelated disk." }
 }
 $hubCheck
