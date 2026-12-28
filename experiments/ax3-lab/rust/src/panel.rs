@@ -837,6 +837,9 @@ fn handle(client: TcpStream) -> io::Result<()> {
     if crate::native::enabled() {
         NATIVE.fetch_add(1, Ordering::Relaxed);
         let path = request.target.split('?').next().unwrap_or("");
+        if !request.post && path == "/api/native/image-state" {
+            return send_json(&mut w, "200 OK", crate::router::image_update::status());
+        }
         if !request.post && path == "/api/native/upgrade-check" {
             return send_json(&mut w, "200 OK", crate::migrate083::health());
         }
@@ -869,6 +872,7 @@ fn handle(client: TcpStream) -> io::Result<()> {
                 "/assets/wizard.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/wizard.js.gz"))),
                 "/assets/memory.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/memory.js.gz"))),
                 "/assets/upgrade.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/upgrade.js.gz"))),
+                "/assets/image_update.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/image_update.js.gz"))),
                 "/assets/components.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/components.js.gz"))),
                 "/assets/corelog.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/corelog.js.gz"))),
                 "/assets/queue.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/queue.js.gz"))),
@@ -950,6 +954,7 @@ impl Drop for Connection {
 pub fn serve() -> io::Result<()> {
     let listener = TcpListener::bind(("0.0.0.0", 9091))?;
     crate::upgrade::ready();
+    crate::router::image_update::resume();
     cpu();
     for stream in listener.incoming() {
         let Ok(mut client) = stream else {

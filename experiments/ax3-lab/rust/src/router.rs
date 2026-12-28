@@ -16,6 +16,7 @@ use ureq::unversioned::{
 };
 
 mod capture;
+pub(crate) mod image_update;
 mod clients;
 mod diagnose;
 pub(crate) use diagnose::diagnose;
@@ -236,7 +237,7 @@ impl Rest for Session {
         if limits_patch {
             return Ok(Value::Null);
         }
-        if method != "GET" {
+        if method != "GET" && path != "execute" {
             // Drain the reply to reuse the TLS session across a policy batch.
             let _ = response
                 .body_mut()

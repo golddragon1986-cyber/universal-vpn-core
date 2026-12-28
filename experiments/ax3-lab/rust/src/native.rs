@@ -23,7 +23,7 @@ mod draft;
 mod immediate;
 pub(crate) use immediate::immediate_request;
 
-pub(crate) const PANEL_VERSION: &str = "0.92b";
+pub(crate) const PANEL_VERSION: &str = "0.93b";
 const ROOT: &str = "/etc/mihomo/native";
 const API: &str = "http://127.0.0.1:9090";
 pub(crate) const ACTIVE: &str = "/etc/mihomo/native/active.json";
@@ -1313,6 +1313,21 @@ fn operation(edit: bool, req: Value, log: &mut Option<crate::system::Ticket>) ->
     if !edit && module == "network" && action == "lookup" && args["applied"] == true {
         return crate::network::run(&base["modules"]["network"], action, args, &base["view"]);
     }
+    if !edit && module=="image" {
+        if action=="check" {return crate::router::image_update::check();}
+        if action!="install" {return Err("Нет такой операции с образом");}
+        let _guard=CHANGE.try_lock().map_err(|_| "Панель занята")?;
+        let latest=read(ACTIVE)?;
+        current_revision(&latest,&req)?;
+        ensure_clean(&latest)?;
+        if latest["restore"].is_object() || latest["planned"].is_string()
+            || crate::queue::busy() || crate::upgrade::pending() || crate::veth::moving()
+            || crate::components::component_busy() || crate::system::packages_busy()
+            || std::path::Path::new("/etc/mihomo/native/router-pending.json").exists() {
+            return Err("Дождитесь завершения активных задач");
+        }
+        return crate::router::image_update::install(args);
+    }
     if !edit && module == "speed" {
         return crate::speed::run(action, args, &base);
     }
@@ -1727,6 +1742,9 @@ pub(crate) fn status() -> Value {
 }
 
 pub fn dispatch(path: &str, post: bool, body: &[u8]) -> (&'static str, Value) {
+    if post && crate::router::image_update::busy() {
+        return ("409 Conflict",json!({"ok":false,"message":"Идёт обновление образа контейнера"}));
+    }
     const BAD: &str = "400 Bad Request";
     let args = if post {
         match serde_json::from_slice::<Value>(body) {

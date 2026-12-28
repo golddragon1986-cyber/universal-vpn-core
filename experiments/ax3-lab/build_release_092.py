@@ -60,7 +60,8 @@ def core_assets(base, pins, inputs):
     return meta, data.getvalue()
 
 
-def build(base, inputs, output, revision, upx):
+def build(base, inputs, output, revision, upx, release=VERSION):
+    check(release in (VERSION, "0.93b"), "Unsupported image version")
     check(re.fullmatch(r"[a-f0-9]{40}", revision), "Expected full source revision")
     check(not output.exists() and not output.is_symlink(), "Choose a new output directory")
     pins = sums(verified(base / "SHA256SUMS", SUMS))
@@ -74,20 +75,20 @@ def build(base, inputs, output, revision, upx):
     check(subprocess.check_output([upx, "--version"], text=True).splitlines()[0] == "upx 5.3.1",
           "Expected UPX 5.3.1")
     core, sources = core_assets(base, pins, inputs)
-    doc = dict(prior, version=VERSION, created=CREATED, source_commit=revision,
+    doc = dict(prior, version=release, created=CREATED, source_commit=revision,
                base_version=prior["version"], upgrade_from="0.9b",
-               tested_upgrade_from=["0.9b", "0.91b"], mihomo_source_sha256=sha(sources),
+               tested_upgrade_from=["0.9b", "0.91b"] + (["0.92b"] if release == "0.93b" else []), mihomo_source_sha256=sha(sources),
                rust_release_opt_level="z", images={})
     output.parent.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
-        kit = Path(tmp) / VERSION
+        kit = Path(tmp) / release
         kit.mkdir()
         (kit / CORE_INFO).write_bytes(encode(core))
         (kit / SOURCE).write_bytes(sources)
         for license_name in ("LICENSE.mihomo", "LICENSE.zstd"):
             (kit / license_name).write_bytes(verified(base / license_name, pins[license_name]))
         for cpu in PLATFORMS:
-            files = programs(inputs, cpu, core, upx, panel_version=VERSION)
+            files = programs(inputs, cpu, core, upx, panel_version=release)
             check(b"UVPNC-RAM-1" in files["panel"], "RAM update ABI missing")
             for name, (arch, _) in IMAGES.items():
                 if arch != cpu:
@@ -95,7 +96,7 @@ def build(base, inputs, output, revision, upx):
                 old = prior["images"][name]
                 check(old["sha256"] == pins[name], "Image hash mismatch")
                 doc["images"][name] = image(base / name, old, kit / name, files,
-                                            revision, release=VERSION)
+                                            revision, release=release)
         (kit / "BUILD-INFO.json").write_bytes(encode(doc))
         (kit / "SHA256SUMS").write_bytes("".join(
             f"{sha(regular(p))}  {p.name}\n" for p in sorted(kit.iterdir())).encode())
@@ -107,4 +108,5 @@ if __name__ == "__main__":
     for key in ("base", "inputs", "output", "upx"):
         cli.add_argument("--" + key, type=Path, required=True)
     cli.add_argument("--revision", required=True)
+    cli.add_argument("--release", choices=(VERSION, "0.93b"), default=VERSION)
     build(**vars(cli.parse_args()))

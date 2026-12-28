@@ -29,6 +29,7 @@ async function main(){
       return r.fulfill({path:path.join(src,u==='/'?'native.html':path.basename(u))});
     const reply=json=>r.fulfill({json});
     if(u==='/api/native/status')return reply(state);
+    if(u==='/api/native/image-state')return reply({enabled:true,state:'idle',mode:'ram',build:'0.93b',platform:'arm64'});
     if(u==='/api/native/events')return reply({entries:[
       {key:2,at:1,action:'versions',module:'system',state:'partial',message:'Не удалось проверить Universal VPN Core'},
       {key:1,at:1,action:'versions',module:'system',state:'done'}
@@ -37,6 +38,7 @@ async function main(){
     if(u==='/api/dashboard')return reply({system:{},now:1});
     if(u==='/api/native/run'){
       const {action,module,args}=r.request().postDataJSON();
+      if(module==='image'&&action==='check')return reply({ok:true,current:'0.93b',candidate:null,mode:'ram'});
       if(module==='system'&&action==='components')return reply(catalog);
       if(module==='queue'){
         if(action==='submit'&&args.body.module==='system'&&args.body.action==='versions'){
@@ -71,6 +73,8 @@ async function main(){
   const panel=row('panel'),core=row('mihomo');
   await p.goto('https://panel.test/?tab=components');
   await panel.waitFor();await core.waitFor();
+  await p.locator('#image-check').click();
+  await p.locator('#image-info').filter({hasText:'Новых образов нет'}).waitFor();
   assert.equal(await p.locator('#pkg-upgrades').count(),0);
   assert(!/Локальные обновления|Других сборок нет|uvpnc-updates/.test(await p.locator('#components').innerText()));
   assert(await op('mihomo','restart').isEnabled());

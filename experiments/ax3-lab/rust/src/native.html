@@ -907,7 +907,13 @@ main{padding-top:10px}
 <section hidden class="stack" id="clients"></section>
 <section hidden class="stack" id="scheduler"></section>
 <section hidden class="stack" id="templates"></section>
-<section hidden class="stack" id="components"><div id="packages" class="stack"></div><div class="stack" id="release-components"></div></section>
+<section hidden class="stack" id="components">
+ <section id="image-update" class="box spread" hidden style="flex-wrap:wrap">
+  <div><h3>Образ контейнера</h3><div id="image-info" style="color:var(--muted)" role="status"></div></div>
+  <button type="button" class="primary" id="image-check">Проверить / обновить образ</button>
+ </section>
+ <div id="packages" class="stack"></div><div class="stack" id="release-components"></div>
+</section>
 <section hidden class="stack" id="logs"><details class="box" id="action-log-fold"><summary>Журнал действий</summary><div id="action-log" class="stack"></div></details><div class="stack" id="core-log"></div></section>
 <section hidden class="stack" id="backup"></section>
 <section hidden class="stack" id="quick-setup"><div class="stack" id="wizard"></div><div class="stack" id="quick-speed"></div></section>
@@ -2015,6 +2021,7 @@ function render(){
   if(['scheduler','templates','balancers'].includes(page))window.renderAutomation?.(state,page);
   if(['routes','clients','dns','rules'].includes(page))window.renderNetwork?.(state,page);
   window.renderSystem?.(state,page);
+  if(page==='components')window.renderImageUpdate?.();
   window.renderDiagnostics?.(state,page);
   if(page==='logs')window.renderCorelog?.(state);
   window.editorLinks.restore();
@@ -2060,6 +2067,7 @@ window.moduleRun=(...args)=>moduleRequest(false,...args);
 <script src="/assets/queue.js"></script>
 <script src="/assets/toolbar.js"></script>
 <script src="/assets/i18n.js"></script>
+<script src="/assets/image_update.js"></script>
 <script>route();refresh();</script>
 </body>
 </html>
