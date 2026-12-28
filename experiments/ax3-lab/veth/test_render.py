@@ -55,8 +55,40 @@ class UnifiedInstaller(unittest.TestCase):
         for name, payload in render(info, info["version"]).items():
             self.assertEqual(payload, (path/name).read_bytes())
 
+    def test_current_arm_disk_budget_applies_to_both_steps(self):
+        repo = HERE.parents[2]
+        kit = repo / "version/0.91b/universal-vpn"
+        info = json.loads((kit / "BUILD-INFO.json").read_bytes())
+        menu = render(info, info["version"], current_menu=True)
+        for name in ("install-latest.rsc", "01-install.rsc"):
+            self.assertEqual(menu[name], (repo / "scripts" / name).read_bytes())
+        self.assertIn(b'/main/scripts/01-install.rsc"', menu["install-latest.rsc"])
+        for name in ("02-enable-routing.rsc", "03-disable-routing.rsc", "04-uninstall.rsc"):
+            self.assertEqual(menu[name], (kit / name).read_bytes())
+        info["version"] = "0.92b"
+        for row in info["images"].values():
+            row["version"] = row["version"].replace("0.91b", info["version"])
+        future = render(info, info["version"])
+        self.assertNotIn(b"/main/scripts/", future["install-latest.rsc"])
+        for scripts in (menu, future):
+            loader = scripts["install-latest.rsc"].decode()
+            setup = scripts["01-install.rsc"].decode()
+            self.assertNotIn("includes 15 MiB", loader)
+            self.assertIn("$freeBytes >= $fullBytes", loader)
+            self.assertIn(":local minimum ($fullBytes - 1048576)", setup)
+            self.assertIn("get free-hdd-space] >= $minimum", setup)
+            self.assertIn("get $disk free] >= $minimum", setup)
+            for script in (loader, setup):
+                for command, name, mib in (("local", "fullBytes", 85), ("local", "upxBytes", 50),
+                                           ("set", "fullBytes", 129), ("set", "upxBytes", 65)):
+                    self.assertIn(f":{command} {name} {mib * 1024**2}\n", script)
+                self.assertIn('"universal-vpn-core-armv7-upx.tar"=104857600', script)
+            payload = scripts["01-install.rsc"]
+            self.assertIn(f'"01-install.rsc"={len(payload)}', loader)
+            self.assertIn(f'"01-install.rsc"="{hashlib.sha512(payload).hexdigest()}"', loader)
+
     def test_select_and_recheck_same_disk_and_ram_budgets(self):
-        targets = (HERE / "targets.rsc").read_text().strip()
+        targets = (HERE / "targets.rsc").read_text().strip().replace("#@ARM_FULL_BYTES@", str(100 * 1024**2))
         for script in (self.loader, self.setup):
             self.assertIn(targets, script)
             self.assertIn("uvpn091ram", script)

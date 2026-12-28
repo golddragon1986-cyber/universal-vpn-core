@@ -19,7 +19,7 @@
 :if (($arch="x86_64") || ($arch="amd64") || ($arch="x86-64")) do={ :set model "amd64" }
 :if ([:len $model] = 0) do={ :error "RouterOS ARM, ARM64, x86 or x86_64 required" }
 :local pcModel (($model="386") || ($model="amd64"))
-:local fullBytes 104857600
+:local fullBytes 89128960
 :local upxBytes 52428800
 :if ($pcModel) do={
     # Keep 128/64 MiB free after the one MiB allowance for setup scripts.
@@ -129,7 +129,7 @@
     }
     :if ($promptImage) do={
         :put ("Universal VPN Core " . $tag . " | " . $model)
-        :put "Disk minimum includes 15 MiB for subscriptions and logs."
+        :put "Disk minimum is for installation. Leave extra space for subscriptions, GeoDAT and logs."
         :if ($pcModel) do={
             :put "Provisional x86 thresholds. The TAR is staged in RAM."
         } else={
@@ -375,8 +375,8 @@ $checkTarget $diskChoice ($diskIds->$diskChoice) $required $target
 }
 # Use a matching installer and uninstaller so the original HTTPS ACL survives.
 :local stepRoot "https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/v0.91b/version/0.91b/universal-vpn/"
-:local stepBytes {"01-install.rsc"=54779;"02-enable-routing.rsc"=11648;"03-disable-routing.rsc"=9272;"04-uninstall.rsc"=23008}
-:local stepHashes {"01-install.rsc"="95f58466b640eca09f292d3a45ae2df8a3b1d4ebee58724bcbceb1ef15d989e05845b6d93380491345930d133da4030df6e36e4a9dd1dea32a29119b25b1258d";"02-enable-routing.rsc"="110c7a6306bd7042ad3e9b0b876e4ecf583cb16a64e41b118ba71d883c233b2e585f6fc255faf1227f55ed1d43d67bbd6256ee51b206e0d5c152517534089f5b";"03-disable-routing.rsc"="a3f850b368d6195ac13832d45025429397d75ab839bf371aca16bad748c0668cf5cce144f52d78e5b42f39daf599bce4cdd8448b1124b0f66ee4c7828a3e26d1";"04-uninstall.rsc"="7ce260602fbdaabdb81bdf280191305dc23e185a286f94ab55f052aabb6a76cb971d5a685ac62d26dbab9890d8d53d1a87d210086ab3537620ec3f42f00f2152"}
+:local stepBytes {"01-install.rsc"=54778;"02-enable-routing.rsc"=11648;"03-disable-routing.rsc"=9272;"04-uninstall.rsc"=23008}
+:local stepHashes {"01-install.rsc"="0444fd511d59869afcc28df604dc3807028e163c95c68823cbcb8f67631613be23a562bf06f0d0328dd677958c9a8a7f80bc42d5643a64e0d63ed11982dc6d45";"02-enable-routing.rsc"="110c7a6306bd7042ad3e9b0b876e4ecf583cb16a64e41b118ba71d883c233b2e585f6fc255faf1227f55ed1d43d67bbd6256ee51b206e0d5c152517534089f5b";"03-disable-routing.rsc"="a3f850b368d6195ac13832d45025429397d75ab839bf371aca16bad748c0668cf5cce144f52d78e5b42f39daf599bce4cdd8448b1124b0f66ee4c7828a3e26d1";"04-uninstall.rsc"="7ce260602fbdaabdb81bdf280191305dc23e185a286f94ab55f052aabb6a76cb971d5a685ac62d26dbab9890d8d53d1a87d210086ab3537620ec3f42f00f2152"}
 :local ramId
 :local releaseRam do={
     :if ([:typeof $owned] != "id") do={ :return false }
@@ -422,7 +422,9 @@ $checkTarget $diskChoice ($diskIds->$diskChoice) $required $target
     :local setupFile ($target . "/01-install.rsc")
     :foreach key in={"02-enable-routing.rsc";"03-disable-routing.rsc";"04-uninstall.rsc";"01-install.rsc"} do={
         :local destination ($target . "/" . $key)
-        /tool fetch url=($stepRoot . $key) dst-path=$destination check-certificate=yes
+        :local stepUrl ($stepRoot . $key)
+        :if ($key = "01-install.rsc") do={ :set stepUrl "https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/main/scripts/01-install.rsc" }
+        /tool fetch url=$stepUrl dst-path=$destination check-certificate=yes
         :local stepId [/file find where name=$destination]
         :if ([:len $stepId] != 1 || [/file get $stepId size] != ($stepBytes->$key)) do={ :error ("Incomplete setup script: " . $key) }
         :if ([:convert [/file get $stepId contents] from=raw to=hex transform=sha512] != ($stepHashes->$key)) do={ :error ("Setup script SHA-512 mismatch: " . $key) }

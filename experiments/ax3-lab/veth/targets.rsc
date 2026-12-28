@@ -6,7 +6,7 @@
 :if (($arch="x86_64") || ($arch="amd64") || ($arch="x86-64")) do={ :set model "amd64" }
 :if ([:len $model] = 0) do={ :error "RouterOS ARM, ARM64, x86 or x86_64 required" }
 :local pcModel (($model="386") || ($model="amd64"))
-:local fullBytes 104857600
+:local fullBytes #@ARM_FULL_BYTES@
 :local upxBytes 52428800
 :if ($pcModel) do={
     # Keep 128/64 MiB free after the one MiB allowance for setup scripts.

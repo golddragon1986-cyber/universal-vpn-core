@@ -26,12 +26,14 @@ Open **Components**, check versions and update the panel to **0.91b** first, the
 
 | Image | Free disk | Free RAM |
 |---|---:|---:|
-| ARMv7 (`arm`) · Full | 100 MiB | 48 MiB |
+| ARMv7 (`arm`) · Full | 85 MiB | 48 MiB |
 | ARMv7 (`arm`) · UPX | 50 MiB | 100 MiB |
-| ARM64 (`arm64`) · Full | 100 MiB | 60 MiB |
+| ARM64 (`arm64`) · Full | 85 MiB | 60 MiB |
 | ARM64 (`arm64`) · UPX | 50 MiB | 120 MiB |
 | x86 / x86-64 · Full (experimental) | 129 MiB | 192 MiB |
 | x86 / x86-64 · UPX (experimental) | 65 MiB | 256 MiB |
+
+The 85 MiB minimum applies to the current ARM installer. Allow extra space for subscriptions, GeoDAT and logs. The original 0.91b installer still checks for 100 MiB.
 
 **For a new container only.** Check that `uvpn-menu.rsc` is unused in **Files**. Paste this line into **WinBox → New Terminal**.
 
@@ -127,12 +129,14 @@ Use **EN** or **RU** in the top right to [change the panel language](https://git
 
 | Образ | Свободно на диске | Свободно ОЗУ |
 |---|---:|---:|
-| ARMv7 (`arm`) · Full | 100 МиБ | 48 МиБ |
+| ARMv7 (`arm`) · Full | 85 МиБ | 48 МиБ |
 | ARMv7 (`arm`) · UPX | 50 МиБ | 100 МиБ |
-| ARM64 (`arm64`) · Full | 100 МиБ | 60 МиБ |
+| ARM64 (`arm64`) · Full | 85 МиБ | 60 МиБ |
 | ARM64 (`arm64`) · UPX | 50 МиБ | 120 МиБ |
 | x86 / x86-64 · Full (экспериментально) | 129 МиБ | 192 МиБ |
 | x86 / x86-64 · UPX (экспериментально) | 65 МиБ | 256 МиБ |
+
+Текущий установщик проверяет 85 МиБ для полного образа ARM. Оставьте дополнительное место для подписок, GeoDAT и журналов. Установщик из исходного выпуска 0.91b по-прежнему проверяет 100 МиБ.
 
 **Только для нового контейнера.** Убедитесь, что имя `uvpn-menu.rsc` свободно в **Files**. Вставьте строку в **WinBox → New Terminal**.
 

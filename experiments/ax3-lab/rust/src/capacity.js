@@ -7,7 +7,7 @@ const value=v=>typeof v==='number'&&Number.isFinite(v)&&v>=0?v:
 const mb=v=>value(v)===null?null:Math.floor(+v/MiB);
 const arch=v=>/^(arm|arm32|armv7l?)$/i.test(v)?'arm':/^(arm64|aarch64)$/i.test(v)?'arm64':null;
 // Free space before download, in MiB. Matches fullBytes/upxBytes in install-latest.rsc.
-const armStorage = {disk: 100, smallDisk: 50};
+const armStorage = {disk: 85, smallDisk: 50};
 const platforms={
   arm:{name:'ARMv7',plain:40,upx:85,stage:96,...armStorage},
   arm64:{name:'ARM64',plain:50,upx:100,stage:192,...armStorage}

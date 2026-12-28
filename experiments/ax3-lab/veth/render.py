@@ -98,10 +98,11 @@ def encode(name, script, release=VERSION):
     return payload
 
 
-def unified_target(script):
+def unified_target(script, arm_full_mib):
     start = script.index(':local model "armv7"')
     end = script.index(':if ([/system device-mode', start)
-    return script[:start] + read("targets.rsc") + "\n" + script[end:]
+    targets = swap(read("targets.rsc"), "#@ARM_FULL_BYTES@", str(arm_full_mib * 1024**2))
+    return script[:start] + targets + "\n" + script[end:]
 
 
 def loader_downloads(loader, unified):
@@ -131,7 +132,7 @@ def loader_downloads(loader, unified):
     return swap(loader, "#@MAX_TAR@", "$tarLimit" if unified else "33554432")
 
 
-def render(info, release=VERSION, pc=False):
+def render(info, release=VERSION, pc=False, *, current_menu=False):
     if release not in (VERSION, "0.9b") and not unified_release(release):
         raise ValueError("Unknown template version")
     if pc and release != "0.9b":
@@ -167,13 +168,18 @@ def render(info, release=VERSION, pc=False):
     remove_bytes = encode("04-uninstall.rsc", removal, release)
     setup = swap(template("01-install.rsc.in"), "#@VETH_PROMPT@", prompt)
     historical = release in (VERSION, "0.9b", UNIFIED)
+    # The current menu can install the published 0.91b images with the
+    # revised disk check. The original, tagged scripts still render exactly.
+    if current_menu and not unified:
+        raise ValueError("Current menu requires a unified release")
+    arm_full_mib = 100 if historical and not current_menu else 85
     for operation in ("setup", "cleanup"):
         prior = (HERE / f"legacy-wan-{operation}.rsc").read_text(encoding="utf-8") if historical else ""
         setup = swap(setup, f"#@LEGACY_WAN_{operation.upper()}@\n", prior)
     setup = swap(setup, "@WAN_CHECK@", ' || [:len [/routing table find where name="uvpn-main-direct"]] > 0' if historical else "")
     setup = swap(setup, "@WAN_RESOURCE@", " or WAN bypass" if historical else "")
     if unified:
-        setup = unified_target(setup)
+        setup = unified_target(setup, arm_full_mib)
         setup = swap(setup, ":if ($upx) do={ :set minimum 51380224 }",
                      ":local minimum ($fullBytes - 1048576)\n"
                      ":if ($upx) do={ :set minimum ($upxBytes - 1048576) }")
@@ -221,7 +227,18 @@ def render(info, release=VERSION, pc=False):
     loader = template("install-latest.rsc.in")
     menu = template("install-menu.rsc")
     if unified:
-        loader = unified_target(loader)
+        loader = unified_target(loader, arm_full_mib)
+        if current_menu and release == UNIFIED:
+            # Only the disk recheck changed. Keep all other steps tag-pinned.
+            # The menu verifies the exact length and SHA-512 before import.
+            loader = swap(loader, '/tool fetch url=($stepRoot . $key)',
+                          ':local stepUrl ($stepRoot . $key)\n'
+                          '        :if ($key = "01-install.rsc") do={ :set stepUrl '
+                          '"https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/main/scripts/01-install.rsc" }\n'
+                          '        /tool fetch url=$stepUrl')
+        if not historical or current_menu:
+            menu = swap(menu, "Disk minimum includes 15 MiB for subscriptions and logs.",
+                        "Disk minimum is for installation. Leave extra space for subscriptions, GeoDAT and logs.")
         menu = swap(menu, '        :put "Free RAM = 0.81b peak + 20%, rounded up to 4 MiB steps."\n'
                           '        :put "In those tests Full staged the TAR on disk, UPX in RAM."',
                           '        :if ($pcModel) do={\n'
