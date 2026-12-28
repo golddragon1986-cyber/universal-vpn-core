@@ -1,0 +1,233 @@
+//! Direct Docker Hub GETs with public address resolution, no SOCKS or
+//! environment proxy, no redirect of credentials and no writes to rootfs.
+use super::{hex, name, Checked};
+use serde_json::Value;
+use std::io::{Read, Write};
+use std::time::{Duration, Instant};
+use ureq::unversioned::transport::DefaultConnector;
+
+const REG: &str = "https://registry-1.docker.io/v2/golddragon86/universal-vpn-core";
+const AUTH:&str="https://auth.docker.io/token?service=registry.docker.io&scope=repository:golddragon86/universal-vpn-core:pull";
+const OFFLINE: &str =
+    "Нет прямого доступа к образу Docker Hub. Проверьте DNS и выход в интернет без VPN";
+const UNTRUSTED: &str =
+    "Docker Hub вернул другой образ, неподходящую ссылку или неожиданный формат";
+type ResultOf<T> = Result<T, (&'static str, bool)>;
+type Reply = ureq::http::Response<ureq::Body>;
+
+fn cdn(s: &str) -> bool {
+    let Ok(url) = url::Url::parse(s) else {
+        return false;
+    };
+    let h = url.host_str().unwrap_or("");
+    url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+        && (matches!(
+            h,
+            "production.cloudflare.docker.com" | "production.cloudfront.docker.com"
+        ) || h.ends_with(".r2.cloudflarestorage.com"))
+}
+struct Direct {
+    agent: ureq::Agent,
+    end: Instant,
+}
+impl Direct {
+    fn get(&self, url: &str, token: &str, partial: bool) -> ResultOf<Reply> {
+        let left = self
+            .end
+            .checked_duration_since(Instant::now())
+            .ok_or((OFFLINE, false))?;
+        let mut req=self.agent.get(url).header("User-Agent","UvpnC-stream").header("Accept-Encoding","identity")
+    .header("Accept","application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/octet-stream, application/json");
+        if !token.is_empty() {
+            req = req.header("Authorization", format!("Bearer {token}"));
+        }
+        if partial {
+            req = req.header("Range", "bytes=0-1");
+        }
+        let response = req
+            .config()
+            .timeout_global(Some(left.min(Duration::from_secs(8))))
+            .build()
+            .call()
+            .map_err(|e| {
+                #[cfg(test)]
+                eprintln!(
+                    "probe request error {}",
+                    match &e {
+                        ureq::Error::Io(err) => format!("IO {:?}", err.kind()),
+                        ureq::Error::Timeout(t) => format!("timeout {t:?}"),
+                        ureq::Error::HostNotFound => "DNS".into(),
+                        ureq::Error::Rustls(err) => format!("TLS {err}"),
+                        other => format!("{:?}", std::mem::discriminant(other)),
+                    }
+                );
+                let retry = matches!(
+                    e,
+                    ureq::Error::Io(_)
+                        | ureq::Error::Timeout(_)
+                        | ureq::Error::HostNotFound
+                        | ureq::Error::ConnectionFailed
+                );
+                let message=match &e {
+                    ureq::Error::HostNotFound if !url.starts_with(REG) && url!=AUTH =>
+                        "DNS не вернул публичный адрес CDN Docker Hub. Проверьте Fake IP и DNS без VPN",
+                    ureq::Error::HostNotFound=>"Проверьте DNS без VPN для auth.docker.io и registry-1.docker.io",
+                    ureq::Error::Rustls(_)|ureq::Error::Tls(_)=>"Не удалось подтвердить сертификат Docker Hub",
+                    _=>OFFLINE,
+                };
+                (message, retry)
+            })?;
+        #[cfg(test)]
+        eprintln!(
+            "probe {} {}",
+            if url == AUTH {
+                "token"
+            } else if url.starts_with(REG) {
+                "registry"
+            } else {
+                "cdn"
+            },
+            response.status()
+        );
+        match response.status().as_u16() {
+            200 => Ok(response),
+            206 | 301 | 302 | 303 | 307 | 308 if partial => Ok(response),
+            408 | 500..=599 => Err((OFFLINE, true)),
+            429 => Err(("Исчерпан лимит Docker Hub. Повторите позже", false)),
+            401 | 403 | 404 => Err(("Нет доступа к образу Docker Hub или тег отсутствует", false)),
+            _ => Err((UNTRUSTED, false)),
+        }
+    }
+    fn json(&self, url: &str, token: &str) -> ResultOf<Value> {
+        let mut r = self.get(url, token, false)?;
+        serde_json::from_reader(r.body_mut().with_config().limit(131072).reader())
+            .map_err(|e| (UNTRUSTED, e.is_eof() || e.is_io()))
+    }
+    fn once(&self, tag: &str, id: &str) -> ResultOf<()> {
+        let auth = self.json(AUTH, "")?;
+        let token = auth["token"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or((OFFLINE, false))?;
+        let manifest = self.json(&format!("{REG}/manifests/{tag}"), token)?;
+        let layer = &manifest["layers"][0];
+        let hash = layer["digest"]
+            .as_str()
+            .and_then(|s| s.strip_prefix("sha256:"))
+            .filter(|v| hex(v, 64))
+            .ok_or((UNTRUSTED, false))?;
+        let size = layer["size"]
+            .as_u64()
+            .filter(|n| (2..=48 * 1024 * 1024).contains(n))
+            .ok_or((UNTRUSTED, false))?;
+        if manifest["config"]["digest"] != format!("sha256:{id}")
+            || manifest["layers"].as_array().map(Vec::len) != Some(1)
+        {
+            return Err((UNTRUSTED, false));
+        }
+        let mut response = self.get(&format!("{REG}/blobs/sha256:{hash}"), token, true)?;
+        for _ in 0..4 {
+            if !response.status().is_redirection() {
+                break;
+            }
+            let to = response
+                .headers()
+                .get("location")
+                .and_then(|h| h.to_str().ok())
+                .filter(|s| cdn(s))
+                .ok_or((UNTRUSTED, false))?;
+            response = self.get(to, "", true)?;
+        }
+        if response.status().as_u16() == 206 {
+            if response
+                .headers()
+                .get("content-range")
+                .and_then(|x| x.to_str().ok())
+                != Some(format!("bytes 0-1/{size}").as_str())
+            {
+                return Err((UNTRUSTED, false));
+            }
+        } else if response.status().as_u16() != 200 {
+            return Err((UNTRUSTED, false));
+        }
+        let mut magic = [0u8; 2];
+        response
+            .body_mut()
+            .as_reader()
+            .read_exact(&mut magic)
+            .map_err(|_| (OFFLINE, true))?;
+        if magic != [31, 139] {
+            return Err((UNTRUSTED, false));
+        }
+        Ok(())
+    }
+}
+pub(super) fn check(tag: &str, id: &str) -> Checked<()> {
+    if !name(tag) || !hex(id, 64) {
+        return Err(UNTRUSTED);
+    }
+    let cfg = ureq::Agent::config_builder()
+        .proxy(None)
+        .https_only(true)
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .timeout_connect(Some(Duration::from_secs(4)))
+        .build();
+    let probe = Direct {
+        agent: ureq::Agent::with_parts(cfg, DefaultConnector::default(), crate::fetch::External),
+        end: Instant::now() + Duration::from_secs(25),
+    };
+    for attempt in 0..3 {
+        match probe.once(tag, id) {
+            Ok(()) => return Ok(()),
+            Err((msg, retry)) if !retry || attempt == 2 => return Err(msg),
+            _ => std::thread::sleep(Duration::from_millis(400 * (attempt + 1))),
+        }
+    }
+    Err(OFFLINE)
+}
+
+// One-shot entrypoint inside the verified RAM copy. The VPN is already
+// stopped. Only a separate, job-owned scratch directory is mounted.
+pub(crate) fn run(args: &str) -> Checked<()> {
+    let fields = args.split(':').collect::<Vec<_>>();
+    let [tag, id, job] = fields.as_slice() else {
+        return Err(UNTRUSTED);
+    };
+    if !hex(job, 32) {
+        return Err(UNTRUSTED);
+    }
+    check(tag, id)?;
+    let mut f = std::fs::File::create_new("/tmp/direct.txt").map_err(|_| OFFLINE)?;
+    f.write_all(job.as_bytes())
+        .and_then(|_| f.sync_all())
+        .map_err(|_| OFFLINE)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn image_update_direct_probe_guards() {
+        assert!(cdn("https://production.cloudflare.docker.com/blob"));
+        assert!(!cdn(
+            "https://production.cloudflare.docker.com.evil.example/blob"
+        ));
+        assert!(!cdn("https://user@production.cloudflare.docker.com/blob"));
+        assert!(!cdn("http://production.cloudflare.docker.com/blob"));
+        assert!(check("../tag", &"f".repeat(64)).is_err());
+        assert!(run("not:a:job").is_err());
+    }
+    #[test]
+    #[ignore = "Live read-only Docker Hub check"]
+    fn image_update_registry_live() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        check(
+            "0.92b-armv7",
+            "f0e11e68a0c28ec3e2b49b04cdeb24b9c721e6cb430773be099f71626699575b",
+        )
+        .unwrap();
+    }
+}

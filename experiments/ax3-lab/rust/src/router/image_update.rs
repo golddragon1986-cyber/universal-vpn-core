@@ -1,8 +1,10 @@
-//! RAM staging by default. Keep the older USB pilot only for administrators
+//! Select USB or RAM on the router. Keep the older USB pilot only for administrators
 //! explicitly selecting it in the mounted catalog, never from browser input.
 use super::*;
 #[path="image_ram.rs"]
 mod ram;
+#[path="image_probe.rs"]
+pub(crate) mod probe;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::sync::{Mutex, atomic::{AtomicBool, Ordering}};

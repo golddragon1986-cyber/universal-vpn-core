@@ -1,0 +1,130 @@
+"""Static safety assertions for the RouterOS terminal adapter."""
+import unittest
+import build_ram_upgrade as bridge
+
+
+class TerminalUpgrade(unittest.TestCase):
+    def setUp(self):
+        self.body = bridge.render()
+
+    def test_usb_all_architectures_and_variants(self):
+        body = bridge.render(usb=True)
+        self.assertNotIn("@",body)
+        self.assertNotIn("/container save",body)
+        self.assertNotIn("/system scheduler",body)
+        self.assertNotIn("/file remove",body)
+        self.assertIn("uvpnUsbConfirm",body)
+        self.assertIn('[/disk get $vol parent]',body)
+        self.assertIn('[/disk get $hw interface]]~"^USB"',body)
+        self.assertIn('[/disk get $vol mount-read-only]!=false',body)
+        self.assertEqual(body.count(':set uxNew "'),20)
+        for arch in ("armv7","arm64","386","amd64"):
+            for suffix in ("","-upx"):
+                key = f"universal-vpn-core-{arch}{suffix}.tar"
+                old = bridge.release("0.91b")[key]
+                new = bridge.release("0.93b")[key]
+                block = body.split(old["image_id"],1)[1].split("\n}",1)[0]
+                self.assertIn(new["image_id"],block)
+                self.assertIn(f"0.93b-{arch}{suffix}",block)
+                size = new["bytes"] + new["sizes"]["blocks_4k"] + 16 * 1048576
+                self.assertIn(f":set uxNeed {size}",block)
+        order = ["USB changed before download", "tmpdir=$uxScratch",
+                 "remote-image=$uxImage","verify new USB image","$uxStop item=$uxOriginal",
+                 "name=$uxPrior","/container start $uxCurrent","startup not confirmed",
+                 "image confirmed","$uxRemove item=$uxOriginal",
+                 "/container start $uxOriginal","previous system confirmed",
+                 "$uxRemove item=$uxCurrent"]
+        # A failed, inactive download may also be removed between attempts.
+        positions=[body.index(step) for step in order[:-1]]+[body.rindex(order[-1])]
+        self.assertIn('[/container get $uxCurrent "download/extract failed"]!=true',body)
+        self.assertIn(':for uxTry from=1 to=3',body)
+        self.assertIn('image-update.txt',body)
+        self.assertIn('at least 5 minutes',body)
+        self.assertEqual(positions,sorted(positions))
+
+    def test_stream_guards_and_recovery(self):
+        name = "universal-vpn-core-armv7.tar"
+        previous, current = [bridge.release(version)[name] for version in ("0.91b", "0.93b")]
+        stream = dict(source=previous["image_id"], target=current["image_id"], build="0.93b",
+                      old_layer=previous["layer_sha256"], helper="a"*64, seed="b"*64)
+        body = bridge.render(stream)
+        steps = ["Check only.", "/container save $uxOriginal", "untrusted verifier",
+                 "invalid verification receipt", "$uxRemove item=$uxOriginal",
+                 "layer still referenced", "/file remove $uxOrphan", "old space not released",
+                 "wrong seed", "incomplete stream", "unexpected disk usage", "startup not confirmed",
+                 "bad restored image", "old panel not confirmed", "previous system confirmed",
+                 "/container mounts remove $m", "$uxCleanup diskId="]
+        where = [body.index(step) for step in steps]
+        self.assertEqual(where,sorted(where))
+        self.assertEqual(body.count("/file remove"),1)
+        for s in ("@", "remote-image=$uxImage", "repull", "/system scheduler", "/system device-mode update"):
+            self.assertNotIn(s,body)
+        for s in (":local uxNeed 83886080", "tmpfs-max-size=67108864", "dst=/cache mode=ro",
+                  'type="container store"', "mountlists=uvpn-stream-write", ":local uxAllowed"):
+            self.assertIn(s,body)
+        with self.assertRaises(ValueError):
+            bridge.render(dict(stream,helper='";/system reboot'))
+
+    def test_stream_platform_locks_and_upx_startup(self):
+        for arch in ("armv7","arm64","386","amd64"):
+            for suffix in ("","-upx"):
+                variant = arch+suffix
+                name = f"universal-vpn-core-{variant}.tar"
+                old, new = (bridge.release(v)[name] for v in ("0.91b", "0.93b"))
+                desc = dict(source=old["image_id"], target=new["image_id"], build="0.93b",
+                            old_layer=old["layer_sha256"], helper="a"*64, seed="b"*64,platform=variant)
+                body=bridge.render(desc)
+                launch = {"armv7":100,"arm64":120,"386":256,"amd64":256}[arch] if suffix else 0
+                self.assertIn(f":local uxLaunch {launch*1048576}",body)
+                self.assertIn(f":local uxNeed {max(80,launch+40)*1048576}",body)
+                self.assertIn(f'uxPlatform!="{arch}"',body)
+                self.assertIn(f'0.93b-stream-{variant}',body)
+                self.assertIn('cmd=/usr/local/bin/'+("pc-ingress.sh" if arch in ("386","amd64") else "native-entrypoint.sh"),body)
+                self.assertLess(body.index('UPX launch reserve insufficient before switch'),
+                                body.index('$uxRemove item=$uxOriginal'))
+                self.assertNotIn('@',body)
+                with self.assertRaises(ValueError):
+                    bridge.render(dict(desc,platform='amd64' if arch!='amd64' else 'arm64'))
+
+    def test_pinned_input_images(self):
+        self.assertEqual(self.body.count(':set uxNew "'), 12)
+        self.assertNotIn("rootfs-redir83", self.body)
+        self.assertNotIn("@", self.body)
+        self.assertNotIn("repull", self.body)
+        self.assertNotIn("/system scheduler", self.body)
+        self.assertNotIn("/system device-mode update", self.body)
+        for previous in bridge.OLD:
+            for arch in ("arm64", "armv7"):
+                for suffix in ("", "-upx"):
+                    filename = f"universal-vpn-core-{arch}{suffix}.tar"
+                    old = bridge.release(previous)[filename]
+                    new = bridge.release(bridge.VERSION)[filename]
+                    start = self.body.index(f'($uxOld="{old["image_id"]}"')
+                    row = self.body[start:self.body.index("\n}", start)]
+                    self.assertIn(new["image_id"], row)
+                    self.assertIn(f":set uxTargetBlocks {new['sizes']['blocks_4k']}", row)
+                    self.assertIn(f"0.93b-{arch}{suffix}", row)
+                    minimum = 160 if not suffix else (160 if arch=="arm64" else 140)
+                    self.assertIn(f":set uxNeed {minimum * 1048576}", row)
+
+    def test_order_and_rollback(self):
+        sequence = [
+            "Check only.", "/disk add type=tmpfs", "$uxStop item=$uxOriginal",
+            "not enough RAM after stop", "/container save $uxOriginal",
+            "root-dir=uvpn-upgrade/verify", "snapshot verification failed",
+            "$uxTargetBlocks>$uxBlocks", "$uxRemove item=$uxProbe",
+            "tmpdir=uvpn-upgrade", "$uxRemove item=$uxOriginal",
+            "remote-image=$uxImage", "image digest mismatch", "unexpected disk usage",
+            "/container start $uxCurrent", "startup not confirmed",
+            "image confirmed", "restore blocked", "bad restored image",
+            "old panel not confirmed", "previous system confirmed", "$uxCleanup diskId=",
+        ]
+        where = [self.body.index(x) for x in sequence]
+        self.assertEqual(where,sorted(where))
+        self.assertNotIn("/file remove",self.body)
+        self.assertIn('if ([:typeof $uxRam]="id" && !$uxKeep)',self.body)
+        self.assertIn('[:pick $ids 0]!=$diskId',self.body)
+        self.assertIn("fetch for a local health check",self.body)
+
+if __name__ == "__main__":
+    unittest.main()

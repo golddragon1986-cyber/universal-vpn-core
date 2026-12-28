@@ -8,6 +8,67 @@ const source=fs.readFileSync(path.join(__dirname,'rust/src/image_update.js'),'ut
 const code=source.slice(source.indexOf('function waitForContainer'),source.indexOf('const button=document.'));
 const op={started:1000,id:'123',previous:'old',target:'new'};
 const ready={id:op.id,state:'ready',healthy:true,digest:op.target};
+test('block impossible plans and keep NAND separate from the USB volume',async()=>{
+ const snippet=source.slice(source.indexOf('function power()'),source.indexOf('const saved=read(key)'));
+ const button={disabled:false},note={style:{}},actions=[];
+ const resources={free_ram:29*1048576,disk:120*1048576,flash:384*1024,usb:true,volume:'usb1',
+  start_lack:3,capacity_lack:0,blocked:true};
+ const window={moduleRun:async(name,action)=>{actions.push(action);return {resources,mode:'usb',candidate:{build:'target'}}}};
+ vm.runInNewContext(snippet,{window,button,note,watcher:null,tr:x=>x,key:'image',store:()=>{},confirm:()=>{throw Error('must not confirm')}});
+ await button.onclick();
+ assert.match(note.textContent,/120\.00 МиБ/);assert.match(note.textContent,/0\.38 МиБ/);
+ assert.match(note.textContent,/Не хватает 3 МиБ/);assert.match(note.textContent,/перезагрузить/);
+ assert.deepEqual(actions,['check']);assert.equal(button.disabled,false);
+ resources.capacity_lack=32;
+ await button.onclick();assert.doesNotMatch(note.textContent,/перезагрузить/);
+});
+test('USB plan shows space for a second root and confirms the same location',async()=>{
+ const snippet=source.slice(source.indexOf('function power()'),source.indexOf('const saved=read(key)'));
+ for(const lang of ['ru','en']){
+  const button={disabled:false}, note={}, calls=[], waited=[];
+  const location='*A|/Media/universal-vpn/rootfs';
+  let prompt='';
+  const window={moduleRun:async(name,action,args)=>{
+   if(action==='install'){calls.push(args);return {ok:true}}
+   return {mode:'usb',location,volume:'Media',disk_mib:111,free_disk_mib:600,
+    previous:'old',current:'old',source:'Docker Hub',candidate:{id:'next',build:'new',size:26000000}};
+  }};
+  vm.runInNewContext(snippet,{window,button,note,watcher:null,tr:(a,b)=>lang==='en'?b:a,key:'image',crypto:require('node:crypto').webcrypto,
+    confirm:msg=>{prompt=msg;return true},store:()=>{},wait:x=>waited.push(x)});
+  await button.onclick();
+  assert.match(prompt,/USB Media/);
+  assert.match(prompt,/111/);assert.match(prompt,/600/);
+  assert.match(prompt,/5 мин|5 min/);
+  assert.doesNotMatch(prompt,/RAM|ОЗУ/);
+  assert.equal(calls.length,1);assert.equal(calls[0].mode,'usb');
+  assert.equal(calls[0].location,location);assert.equal(calls[0].stream,false);
+  assert.equal(waited[0].usb,true);assert.equal(waited[0].ram,false);
+ }
+});
+test('stream confirmation reports the RAM threshold and binds the selected strategy',async()=>{
+ const snippet=source.slice(source.indexOf('function power()'),source.indexOf('const saved=read(key)'));
+ const button={disabled:false},calls=[],waited=[];
+ let message='',accept=false;
+ const window={moduleRun:async(name,action,args)=>{
+   calls.push({name,action,args});
+   return {mode:'ram',stream:true,ram_mib:80,current:'old',source:'Docker Hub',previous:'prev',
+    candidate:{build:'new',size:26000000,id:'target'}};
+ }};
+ vm.runInNewContext(snippet,{window,button,note:{},watcher:null,tr:x=>x,key:'image',crypto:require('node:crypto').webcrypto,
+   confirm:msg=>{message=msg;return accept},store:()=>{},wait:x=>waited.push(x)});
+ await button.onclick();
+ assert.match(message,/Потоковая запись/);
+ assert.match(message,/80 МиБ/);
+ assert.match(message,/минимум 5 минут/);
+ assert.doesNotMatch(message,/пробная распаковка/);
+ assert.equal(calls.length,1);
+ accept=true;
+ await button.onclick();
+ assert.equal(calls[2].action,'install');
+ assert.equal(calls[2].args.stream,true);
+ assert.equal(calls[2].args.id,waited[0].id);
+ assert.equal(waited[0].target,'target');
+});
 function setup(probe){
  let now=op.started;
  let last;
