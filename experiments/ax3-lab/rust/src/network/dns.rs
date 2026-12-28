@@ -613,27 +613,17 @@ pub(super) fn compile(
         filters.push(format!("DOMAIN,{host},real-ip").into());
         hosts[host] = json!(h.addresses);
     }
-    let mut policy = serde_json::Map::new();
+    let mut local_keys = BTreeSet::new();
     for z in &net.zones {
         if !domain(&z.name) {
             return Err("Неверное имя локальной зоны");
         }
-        if !z.enabled {
-            continue;
-        }
-        let key = z.key();
-        if policy.contains_key(&key) {
+        if z.enabled && !local_keys.insert(z.key()) {
             return Err("Локальная зона уже добавлена");
         }
-        policy.insert(
-            key,
-            z.resolver
-                .clone()
-                .unwrap_or_else(|| json!([format!("udp://{}:53", crate::veth::current().gateway)])),
-        );
-        filters.push(z.filter().into());
     }
-    let local_keys: BTreeSet<_> = policy.keys().cloned().collect();
+    let mut policy = serde_json::Map::new();
+    let host_filters = filters.len();
     let scenario = available.iter().any(|o| o["value"] == "INHERIT");
     let base = if scenario {
         SCENARIO_PORT
@@ -645,8 +635,7 @@ pub(super) fn compile(
     } else {
         forwarders(net)?
     };
-    // An explicit scenario resolver takes precedence over a shared group
-    // for the same scope. A local RouterOS zone still takes priority.
+    // Keep an explicit serial scenario resolver ahead of shared groups.
     let scenario_default = scenario_resolver(net, &dns["nameserver"]);
     let mut defaults: Vec<String> = Vec::new();
     let mut override_default = None;
@@ -735,7 +724,9 @@ pub(super) fn compile(
                 {
                     return Err("Для зоны DNS выберите существующий доменный набор правил");
                 }
-                if local_keys.contains(&key)
+                // Only an explicit match above RouterOS can take its zone.
+                // Never race the router against a lower-priority resolver.
+                if (index >= net.router_dns_position && local_keys.contains(&key))
                     || scenario_resolver(net, &dns["nameserver-policy"][&key])
                 {
                     continue;
@@ -766,6 +757,25 @@ pub(super) fn compile(
                 }
             }
         }
+    }
+    if !local_keys.is_empty() {
+        // Keep the RealIP guard together with its resolver. A catch-all group
+        // never takes private zones, even when placed above the router.
+        let mut local = serde_json::Map::new();
+        let mut guards = Vec::new();
+        for z in net.zones.iter().filter(|z| z.enabled) {
+            let key = z.key();
+            if policy.contains_key(&key) {
+                continue;
+            }
+            local.insert(key, z.resolver.clone().unwrap_or_else(|| {
+                json!([format!("udp://{}:53", crate::veth::current().gateway)])
+            }));
+            guards.push(Value::from(z.filter()));
+        }
+        filters.splice(host_filters..host_filters, guards);
+        local.append(&mut policy);
+        policy = local;
     }
     if !enabled && policy.is_empty() && filters.is_empty() {
         return Ok(());

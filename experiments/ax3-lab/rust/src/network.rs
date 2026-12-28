@@ -27,6 +27,9 @@ struct Network {
     routes: Vec<policy::Route>,
     rules: Vec<policy::Rule>,
     groups: Vec<dns::Group>,
+    // Number of local groups above the read-only RouterOS row. Its addresses
+    // are live data, never part of a draft, backup or serial listener index.
+    router_dns_position: usize,
     // Derived only from the selected scenario. Never accept these from the
     // shared network editor or serialize them into a shared network draft.
     #[serde(skip)]
@@ -45,6 +48,9 @@ fn read(data: &Value) -> Checked<Network> {
     }
     let network = Network::deserialize(data)
         .map_err(|_| "Проверьте поля и типы значений сетевых настроек")?;
+    if network.router_dns_position > network.groups.len() {
+        return Err("Проверьте порядок DNS-групп");
+    }
     for (kind, max) in [
         ("clients", 512),
         ("routes", 4096),
@@ -152,6 +158,7 @@ pub fn edit(data: &mut Value, action: &str, args: &Value, view: &Value) -> Check
     if next[kind].is_null() {
         next[kind] = json!([]);
     }
+    let mut router_pos = next["router_dns_position"].as_u64().unwrap_or(0) as usize;
     let rows = next[kind].as_array_mut().ok_or("Неверная таблица сети")?;
     let key = if action == "upsert" {
         &args["row"]["id"]
@@ -168,7 +175,15 @@ pub fn edit(data: &mut Value, action: &str, args: &Value, view: &Value) -> Check
             *rows = args["rows"]
                 .as_array()
                 .ok_or("Требуется список записей")?
-                .clone()
+                .clone();
+            if kind == "groups" && router_pos != 0 {
+                // A new group must never acquire priority from a deleted row.
+                let above: BTreeSet<_> = data["groups"].as_array().into_iter().flatten()
+                    .take(router_pos).filter_map(|r| r["id"].as_str()).collect();
+                router_pos = rows.iter().take_while(|r| {
+                    r["id"].as_str().is_some_and(|id| above.contains(id))
+                }).count();
+            }
         }
         "reset" if kind == "routes" => routes::restore(rows, key, view)?,
         "remove" | "toggle" | "up" | "down" => {
@@ -176,10 +191,15 @@ pub fn edit(data: &mut Value, action: &str, args: &Value, view: &Value) -> Check
             match action {
                 "remove" => {
                     rows.remove(i);
+                    if kind == "groups" && i < router_pos {
+                        router_pos -= 1;
+                    }
                 }
                 "toggle" => {
                     rows[i]["enabled"] = (!rows[i]["enabled"].as_bool().unwrap_or(false)).into()
                 }
+                "up" if kind == "groups" && i == router_pos => router_pos += 1,
+                "down" if kind == "groups" && i + 1 == router_pos => router_pos -= 1,
                 "up" if i > 0 => rows.swap(i, i - 1),
                 "down" if i + 1 < rows.len() => rows.swap(i, i + 1),
                 _ => return Err("Нет соседней записи"),
@@ -194,6 +214,13 @@ pub fn edit(data: &mut Value, action: &str, args: &Value, view: &Value) -> Check
             if row["id"].as_str().is_some_and(|id| !prior.contains(id)) {
                 default_rule_dns(row, view);
             }
+        }
+    }
+    if kind == "groups" {
+        if router_pos == 0 {
+            next.as_object_mut().unwrap().remove("router_dns_position");
+        } else {
+            next["router_dns_position"] = router_pos.into();
         }
     }
     read(&next)?;
@@ -722,6 +749,79 @@ mod tests {
             .is_err());
         }
     }
+    #[test]
+    fn dns_group_arrows_cross_routeros_and_preserve_the_boundary() {
+        let mut b = group();
+        b["id"] = "b".into();
+        let initial = json!({"groups":[group(),b]});
+        let mut data = initial.clone();
+        let step = |data: &mut Value, action: &str, id: &str| {
+            edit(data, action, &json!({"kind":"groups","key":id}), &view())
+        };
+        step(&mut data, "up", "a").unwrap();
+        assert_eq!(data["router_dns_position"], 1);
+        assert_eq!(data["groups"], initial["groups"]);
+        assert!(!same_settings(&data, &initial));
+        assert!(step(&mut data, "up", "a").is_err());
+        step(&mut data, "down", "a").unwrap();
+        assert_eq!(data, initial);
+        assert!(same_settings(&data, &initial));
+        step(&mut data, "up", "b").unwrap();
+        assert_eq!(data["groups"][0]["id"], "b");
+        step(&mut data, "up", "b").unwrap();
+        step(&mut data, "up", "a").unwrap();
+        assert_eq!(data["router_dns_position"], 2);
+        step(&mut data, "down", "b").unwrap();
+        assert_eq!(data["groups"][0]["id"], "a");
+        step(&mut data, "remove", "a").unwrap();
+        assert_eq!(data["router_dns_position"], 1);
+        assert_eq!(data["groups"], json!([b]));
+        edit(&mut data, "replace", &json!({"kind":"groups","rows":[group()]}), &view()).unwrap();
+        assert!(data.get("router_dns_position").is_none());
+        assert!(read(&json!({"groups":[b],"router_dns_position":2})).is_err());
+    }
+
+    #[test]
+    fn router_zone_priority_only_changes_for_explicit_matching_groups() {
+        let router = json!([format!("udp://{}:53", crate::veth::current().gateway)]);
+        let mut base = config();
+        base["dns"]["nameserver-policy"]["+.example.org"] = router.clone();
+        base["dns"]["nameserver-policy"]["+.office.org"] = router.clone();
+        let build = |data: &Value| {
+            let mut cfg = base.clone();
+            let mut shown = view();
+            apply(data, &mut cfg, &mut shown).unwrap();
+            assert_eq!(cfg["dns"]["nameserver-policy"]["+.office.org"], router);
+            assert_eq!(shown["network"]["groups"], data["groups"]);
+            cfg["dns"].take()
+        };
+        let mut selected = group();
+        selected["fake_ip"] = true.into();
+        let lower = serial("b",json!(["example.org"]),json!(["8.8.8.8"]));
+        let mut data = json!({"groups":[selected,lower],
+            "zones":[{"id":"x","name":"x.com","enabled":true,"subdomains":false}]});
+        let before = build(&data);
+        assert_eq!(before["nameserver-policy"]["+.example.org"], router);
+        assert_eq!(before["nameserver-policy"]["x.com"], router);
+        let args = json!({"kind":"groups","key":"a"});
+        edit(&mut data,"up",&args,&view()).unwrap();
+        let after = build(&data);
+        let servers = json!(["udp://1.1.1.1:53#CHANNEL-vpn","https://dns.google/dns-query#CHANNEL-vpn"]);
+        assert_eq!(after["nameserver-policy"]["+.example.org"], servers);
+        assert_eq!(after["nameserver-policy"]["x.com"], servers);
+        let filters = after["fake-ip-filter"].as_array().unwrap();
+        assert!(filters.contains(&json!("DOMAIN-SUFFIX,example.org,fake-ip")));
+        assert!(!filters.contains(&json!("DOMAIN-SUFFIX,example.org,real-ip")));
+        let mut disabled = data.clone();
+        edit(&mut disabled,"toggle",&args,&view()).unwrap();
+        assert_eq!(build(&disabled)["nameserver-policy"]["+.example.org"], router);
+        let mut general = data.clone();
+        general["groups"][0]["zones"] = json!([]);
+        assert_eq!(build(&general)["nameserver-policy"]["+.example.org"], router);
+        edit(&mut data,"down",&args,&view()).unwrap();
+        assert_eq!(build(&data), before);
+    }
+
     #[test]
     fn scoped_dns_with_hosts_and_routeros() {
         let mut cfg = config();
