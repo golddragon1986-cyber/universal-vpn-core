@@ -1,6 +1,8 @@
-//! hAP ax3 pilot. Only an administrator can mount the image store and stage
-//! a private image. A browser can confirm pinned image IDs, never send CLI.
+//! RAM staging by default. Keep the older USB pilot only for administrators
+//! explicitly selecting it in the mounted catalog, never from browser input.
 use super::*;
+#[path="image_ram.rs"]
+mod ram;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::sync::{Mutex, atomic::{AtomicBool, Ordering}};
@@ -20,6 +22,9 @@ fn hex(v:&str,n:usize)->bool{v.len()==n && v.bytes().all(|b|b.is_ascii_digit()||
 fn name(v:&str)->bool{(1..=64).contains(&v.len())&&v.bytes().all(|b|b.is_ascii_alphanumeric()||b".-_".contains(&b))}
 fn enabled()->bool{
     cfg!(target_arch="aarch64") && Path::new(STORE).join("catalog.json").is_file()
+}
+fn legacy()->bool{
+    enabled() && load::<Value>("catalog.json").is_ok_and(|v| v["method"]=="legacy-usb")
 }
 #[derive(Clone,Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -119,6 +124,7 @@ fn offer()->Checked<(Image,Option<Image>)>{
     Ok((current,candidate))
 }
 pub(crate) fn check()->Checked<Value>{
+    if !legacy(){return ram::check()}
     let (cur,next)=offer()?;
     let origin=next.as_ref().map(|n|if n.remote.is_some(){"Registry"}else if n.url.is_some(){"GitHub Releases"}else{"USB"});
     Ok(json!({"ok":true,"current":cur.build,"previous":cur.id,"source":origin,"candidate":next}))
@@ -133,6 +139,7 @@ fn worker(op:&Operation,next:&Image)->Checked<String>{
        .replace("@NEW@",&op.target).replace("@SOURCE@",&source))
 }
 pub(crate) fn install(args:&Value)->Checked<Value>{
+    if !legacy(){return ram::install(args)}
     if busy()||args["confirm"]!=true{return Err(STALE)}
     let (current,next)=offer()?;
     let next=next.ok_or(STALE)?;
@@ -157,12 +164,14 @@ pub(crate) fn install(args:&Value)->Checked<Value>{
     }
 }
 pub(crate) fn status()->Value{
+    if !legacy(){return ram::status()}
     let mut value=LAST.lock().unwrap().clone().unwrap_or_else(||json!({"state":"idle"}));
     value["enabled"]=enabled().into();
     value["build"]=fs::read_to_string("/usr/local/lib/mihomo-panel/IMAGE_BUILD").unwrap_or_default().trim().into();
     value
 }
 pub(crate) fn resume(){
+    if !legacy(){return ram::resume()}
     if enabled(){
         if let Ok(op)=load::<Operation>("operation.json"){
             if hex(&op.id,32)&&hex(&op.previous,64)&&hex(&op.target,64){

@@ -25,6 +25,8 @@ struct Asset {
 #[derive(Debug)]
 struct Release {
     image_id: Option<String>,
+    image_files: Option<u64>,
+    image_blocks: Option<u64>,
     tag: String,
     tar: Asset,
     core: String,
@@ -186,6 +188,8 @@ fn parse_target(meta: &Value, manifest: &[u8], cpu: &str, upx: bool) -> Checked<
     let (component_updates, min_image) = update_policy(&doc, rev)?;
     Ok(Release {
         image_id:row["image_id"].as_str().filter(|v|valid(v)).map(str::to_owned),
+        image_files:row["sizes"]["files"].as_u64(),
+        image_blocks:row["sizes"]["blocks_4k"].as_u64(),
         tag: tag.into(),
         tar,
         core: core.into(),
@@ -255,6 +259,25 @@ fn resolve(base: &str, cpu: &str, upx: bool) -> Checked<Release> {
 }
 pub(crate) fn catalog() -> Checked<Value> {
     Ok(latest()?.public())
+}
+
+pub(crate) fn ram_image_offer() -> Checked<Option<Value>> {
+    let r = latest()?;
+    let image = fs::read_to_string("/usr/local/lib/mihomo-panel/VERSION").map_err(|_| INVALID)?;
+    let base = image.trim().trim_end_matches("-upx");
+    if version(&r.version) <= version(base) {
+        return Ok(None);
+    }
+    if version(base) < r.min_image {
+        return Err("Для этой версии нужен отдельный переход с переносом данных");
+    }
+    let files = r.image_files.ok_or(INVALID)?;
+    let blocks = r.image_blocks.ok_or(INVALID)?;
+    let id = r.image_id.ok_or(INVALID)?;
+    let platform = r.tar.name.strip_prefix("universal-vpn-core-")
+        .and_then(|v| v.strip_suffix(".tar")).ok_or(INVALID)?;
+    Ok(Some(json!({"build":r.version,"id":id,"size":r.tar.size,"files":files,"blocks":blocks,
+         "platform":platform,"remote":format!("golddragon86/universal-vpn-core:{}-{platform}",r.version)})))
 }
 
 // Keep full-image downloads on the same origin and validation path as

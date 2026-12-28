@@ -45,3 +45,13 @@ test('only a failure for the requested operation may terminate polling',async()=
  await w.check();assert.equal(w.finished.length,0);
  await w.check();assert.deepEqual(w.finished,['failed']);
 });
+test('a saved root can have a new image ID only for the confirmed recovery of this job',async()=>{
+ const restored='d'.repeat(64);
+ const ack={...ready,state:'rollback',previous:op.previous,target:op.target,
+   restored_digest:restored,digest:restored};
+ const pending=[{...ack,target:'stale'},{...ack,previous:'other'},{...ack,digest:'wrong'},
+    {...ack,healthy:false},{...ack,id:'other'},ack];
+ const w=setup(async()=>pending.shift());
+ for(let i=0;i<5;i++){await w.check();assert.equal(w.finished.length,0)}
+ await w.check();assert.deepEqual(w.finished,['rollback']);
+});
