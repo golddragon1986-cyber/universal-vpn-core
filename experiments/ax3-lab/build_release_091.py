@@ -81,7 +81,7 @@ def source_files(folder):
     return info, {SOURCE: source, CORE_INFO: data, **licenses}
 
 
-def programs(folder, arch, core, upx):
+def programs(folder, arch, core, upx, *, panel_version=VERSION):
     files = {}
     for kind, prefix in (("panel", "uvpnc-lab"), ("core", "mihomo")):
         path = folder / f"{prefix}-{arch}"
@@ -100,7 +100,7 @@ def programs(folder, arch, core, upx):
                 check(sha(payload) == ref["sha256"] and len(payload) == ref["bytes"],
                       "Wrong Mihomo executable: " + arch + suffix)
         else:
-            check(all(mark in plain for mark in (VERSION.encode(), REDIRECT_ABI.encode(),
+            check(all(mark in plain for mark in (panel_version.encode(), REDIRECT_ABI.encode(),
                       b"uvpnc-archive", b"published_vpn_endpoints")), "Wrong panel version or ABI: " + arch)
         with tempfile.TemporaryDirectory() as work:
             tmp = Path(work)
@@ -123,7 +123,7 @@ def notices(old, arch):
     return head.rstrip() + b"\n\nMihomo source and UvpnC patches: " + SOURCE.encode() + b"\n"
 
 
-def image(src, old, target, files, revision):
+def image(src, old, target, files, revision, *, release=VERSION):
     arch, suffix = IMAGES[src.name]
     check(old["version"] in (BASE_VERSION + suffix, VERSION + suffix) and old["platform"] == PLATFORMS[arch],
           "Wrong image version or platform")
@@ -131,13 +131,13 @@ def image(src, old, target, files, revision):
     with tarfile.open(fileobj=io.BytesIO(raw)) as archive:
         previous = archive.extractfile(NOTICES).read()
         check(archive.getmember("usr/local/bin/mihomo").linkname == "/mihomo", "Core alias")
-    version = VERSION + suffix
+    version = release + suffix
     prefix = "packed_" if suffix else ""
     updates = {
         PANEL: (old[prefix + "panel_sha256"], files[prefix + "panel"]),
         "mihomo": (old[prefix + "core_sha256"], files[prefix + "core"]),
         STAMP: (sha((old["version"] + "\n").encode()), (version + "\n").encode()),
-        NOTICES: (sha(previous), notices(previous, arch)),
+        NOTICES: (sha(previous), notices(previous, arch).replace(VERSION.encode(), release.encode())),
     }
     payload, fingerprint, sizes = layer(raw, updates)
     del raw
