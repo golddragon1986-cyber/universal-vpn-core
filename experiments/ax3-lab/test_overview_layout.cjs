@@ -5,9 +5,9 @@ const path=require('node:path');
 const {chromium}=require('playwright');
 const source=path.join(__dirname,'rust','src');
 const id='0000000000000001';
-const initial={active:id,revision:1,version:'0.8b',settings:{},channel:'DIRECT',preferred:'DIRECT',
+const initial={active:id,revision:1,version:'0.8b',settings:{mode:'redir-host'},dns:{mode:'fake-ip'},channel:'DIRECT',preferred:'DIRECT',
   scenarios:[{id,name:'Всё кроме России через VPN',subscription:'Провайдер'}],
-  subs:[],nodes:[],network:{},traffic:{},pool:{servers:['a','b','c'],selected:['a','b']}};
+  subs:[],nodes:[],network:{summary:{fake_default:false}},traffic:{},pool:{servers:['a','b','c'],selected:['a','b']}};
 const system={model:'hAP ax³',architecture:'arm64',firmware:'7.25.1',core:'v1.19.35',
   image:'0.77b-upx',container_size:104857600,storage_total:2**35,storage_free:2**34};
 const subscriptions=Array.from({length:5},(_,i)=>({id:String(i),name:'Тариф '+(i+1),
@@ -56,6 +56,11 @@ async function main(){
     await p.goto('https://panel.test/?tab=overview');
     await ui('system').waitFor();
     await p.waitForFunction(()=>window.stream?.onmessage!==undefined);
+    const dnsRows=()=>p.locator('#active-info>div').evaluateAll(rows=>rows
+      .filter(row=>/DNS|FakeIP/.test(row.firstElementChild.textContent))
+      .map(row=>[row.firstElementChild.textContent,row.lastElementChild.textContent]));
+    const mixed=[['DNS сценария','RealIP'],['Ответы FakeIP','По правилам']];
+    assert.deepEqual(await dnsRows(),mixed);
     const project='https://github.com/golddragon1986-cyber/universal-vpn-core';
     const wiki=ui('wiki-link');
     const panelLink=p.locator('#system>div').filter({hasText:'Панель'}).locator('a');
@@ -69,6 +74,7 @@ async function main(){
     assert.equal(await wiki.innerText(),'Вики');
     await ui('language-toggle').click();
     await p.getByRole('link',{name:'Wiki',exact:true}).waitFor();
+    assert.deepEqual(await dnsRows(),[['Scenario DNS','RealIP'],['FakeIP answers','By rule']]);
     for(const width of [1388,621,420,360,320]){
       await p.setViewportSize({width,height:900});
       const [queue,help,lang]=await Promise.all([ui('queue-count'),wiki,ui('language-toggle')].map(a=>a.boundingBox()));
@@ -125,6 +131,22 @@ async function main(){
       assert.deepEqual(await names.allTextContents(),['Тариф 1']);
       assert(await ui('subs-pages').isHidden())
     }
+    initial.scenarios=[{id,name:'Всё через VPN',kind:'all',builtin:true}];
+    initial.pool={};
+    async function checkDns(settings,mode,defaultFake,expected,extra={}){
+      Object.assign(initial,{settings:{mode:settings},dns:{mode},network:{summary:{fake_default:defaultFake}},
+        pending:false,applied_dns:null,...extra});
+      await p.reload();
+      await p.locator('#active-info dd').first().waitFor();
+      assert.deepEqual(await dnsRows(),expected)
+    }
+    await checkDns('redir-host','fake-ip',false,mixed);
+    await checkDns('redir-host','redir-host',false,[mixed[0]]);
+    await checkDns('fake-ip','fake-ip',true,[['DNS сценария','FakeIP']]);
+    await checkDns('fake-ip','fake-ip',false,[['DNS сценария','FakeIP'],mixed[1]]);
+    await checkDns('redir-host','fake-ip',true,[mixed[0],['Ответы FakeIP','По умолчанию']]);
+    await checkDns('fake-ip','fake-ip',true,mixed,{pending:true,
+      applied_dns:{scenario:'redir-host',effective:'fake-ip',fake_default:false}});
     assert.deepEqual(errors,[]);
     console.log('PASS overview, 0/1/2/3/5 subscriptions, two per page, live shrink, scrolling, 1366/1024/640/360px')
   }finally{await browser.close()}

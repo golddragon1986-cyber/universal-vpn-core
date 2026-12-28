@@ -1043,7 +1043,19 @@ const pages=Array.from(document.querySelectorAll('nav a'));
 const current=()=>list(state.scenarios).find(s=>s.id===state.active);
 const label=s=>txt(s?.name||s?.label||s?.id);
 const modes=new Map([['fake-ip','FakeIP'],['redir-host','RealIP'],['real-ip','RealIP']]);
-const dnsMode=()=>modes.get(state.dns?.mode)||txt(state.dns?.mode);
+function activeDnsRows(){
+  const {scenario,effective,fake_default}=state.pending?(state.applied_dns||{}):{
+    scenario:state.settings?.mode,effective:state.dns?.mode,fake_default:state.network?.summary?.fake_default
+  };
+  const mode=scenario||effective;
+  const rows=[['DNS сценария',modes.get(mode)||txt(mode)]];
+  // A single DNS rule can enable the FakeIP engine while the scenario stays on RealIP.
+  if(effective==='fake-ip'&&(fake_default===false||mode!=='fake-ip')){
+    const scope=fake_default===true?'По умолчанию':fake_default===false?'По правилам':'Включены';
+    rows.push(['Ответы FakeIP',el('span','',scope)]);
+  }
+  return rows
+}
 function toast(message,error=false){
   clearTimeout(toastTimer); $('toast').className=error?'negative':'positive';text('toast',message);$('toast').hidden=false;
   toastTimer=setTimeout(()=>{$('toast').hidden=true},error?9000:4400)
@@ -1364,7 +1376,7 @@ function overviewProfile(){
   if(stamp('active',[active?.id,active?.name,state.active]))$('active').replaceChildren(
     window.editorLinks.scenario(active?.id,active?label(active):state.active)
   );
-  info('active-info',[active?.subscription&&['Подписка',active.subscription],['Режим DNS',dnsMode()],list(pool.servers).length&&['В пуле',list(pool.selected).length+' из '+list(pool.servers).length]]);
+  info('active-info',[active?.subscription&&['Подписка',active.subscription],...activeDnsRows(),list(pool.servers).length&&['В пуле',list(pool.selected).length+' из '+list(pool.servers).length]]);
 }
 function overviewSystem(){
   const sys=dash.system||{};

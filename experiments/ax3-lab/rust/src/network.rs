@@ -268,7 +268,10 @@ pub fn apply(data: &Value, cfg: &mut Value, view: &mut Value) -> Checked<()> {
         serde_json::to_value(&net).map_err(|_| "Не удалось отобразить сетевые настройки")?;
     net.scenario_serial = serial(cfg, &view["settings"])?;
     dns::local_zones(&mut net, cfg, &mut shown)?;
-    dns::compile(&net, cfg, &available, &mut shown)?;
+    // The DNS tab edits settings.mode. The engine can already be in FakeIP
+    // mode just to serve a few scenario exceptions, even under RealIP.
+    let auto_fake = view["settings"]["mode"] == "fake-ip";
+    dns::compile(&net, cfg, &available, &mut shown, Some(auto_fake))?;
     if shown["serial"].is_null() {
         shown["serial"] = net.scenario_serial.len().into();
     }
@@ -1048,7 +1051,7 @@ pub(crate) fn scenario_groups(groups: &Value, cfg: &mut Value, options: &Value) 
         // policy. Otherwise the shared pass can no longer identify it.
         dns::local_zones(&mut net, cfg, &mut scratch)?;
     }
-    dns::compile(&net, cfg, &available, &mut scratch)
+    dns::compile(&net, cfg, &available, &mut scratch, None)
 }
 
 /// Apply only scenario answers. No shared tables or listener definitions are
@@ -1062,5 +1065,5 @@ pub(crate) fn scenario_answers(rules: Vec<Value>, cfg: &mut Value) -> Checked<()
             .map_err(|_| "Проверьте условия и DNS-ответ правила сценария")?,
         ..Network::default()
     };
-    dns::compile(&net, cfg, &[], &mut json!({}))
+    dns::compile(&net, cfg, &[], &mut json!({}), None)
 }
