@@ -1,0 +1,380 @@
+// Isolated ARMv7 experiment. No production service or host path is accepted.
+package main
+
+import (
+	"archive/tar"
+	"bufio"
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	_ "embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path"
+	"runtime/debug"
+	"strings"
+	"syscall"
+	"time"
+)
+
+//go:embed trusted.json.gz
+var refs []byte
+
+//go:embed roots.pem
+var roots []byte
+
+type Entry struct {
+	Name, Link, SHA  string
+	Kind, Mode, Size int64
+}
+type Plan struct {
+	Manifest, Config, Layer, Uncompressed string
+	Bytes                                 int64
+	Old                                   map[string]string
+	Files                                 []Entry
+}
+
+var plan Plan
+var block = make([]byte, 64*1024)
+
+func check(ok bool, reason string) {
+	if !ok {
+		panic(reason)
+	}
+}
+func must(e error) {
+	if e != nil {
+		panic(e)
+	}
+}
+func hash(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
+func digest(r io.Reader) (string, int64) {
+	h := sha256.New()
+	n, e := io.CopyBuffer(h, r, block)
+	must(e)
+	return hex.EncodeToString(h.Sum(nil)), n
+}
+func load() {
+	zr, e := gzip.NewReader(bytes.NewReader(refs))
+	must(e)
+	must(json.NewDecoder(zr).Decode(&plan))
+	must(zr.Close())
+	check(len(plan.Files) > 1000 && len(plan.Old) >= 4, "incomplete pins")
+}
+func next(t *tar.Reader) *tar.Header {
+	h, e := t.Next()
+	if e == io.EOF {
+		return nil
+	}
+	must(e)
+	return h
+}
+func verify() {
+	f, e := os.Open("/cache/old.tar")
+	must(e)
+	defer f.Close()
+	st, e := f.Stat()
+	must(e)
+	check(st.Mode().IsRegular() && st.Size() > 1024*1024 && st.Size() < 55*1024*1024 && st.Size()%512 == 0, "bad archive size")
+	// RouterOS 7.25.1 stops at the block boundary after ros-container.json.
+	// Check the final record and all referenced blobs, not optional zero blocks.
+	type desc struct {
+		Digest string
+		Size   int64
+	}
+	var index struct{ Manifests []desc }
+	var manifest struct {
+		Config desc
+		Layers []desc
+	}
+	var config struct{ Architecture, OS, Variant string }
+	var ros struct{ RootLayer string }
+	blobs := map[string]int64{}
+	docs := map[string][]byte{}
+	compressed := map[string]bool{}
+	full := sha256.New()
+	r := io.TeeReader(f, full)
+	t := tar.NewReader(r)
+	seen := map[string]bool{}
+	layers := 0
+	cnt := 0
+	regs := 0
+	diffs := 0
+	meta := false
+	for h := next(t); h != nil; h = next(t) {
+		if h.Typeflag == tar.TypeDir {
+			continue
+		}
+		check(h.Typeflag == tar.TypeReg && h.Size <= 55*1024*1024, "unknown archive item")
+		name := strings.TrimPrefix(h.Name, "./")
+		check(!meta, "member after RouterOS trailer")
+		if name == "ros-container.json" {
+			meta = true
+		}
+		ref := strings.TrimPrefix(name, "blobs/sha256/")
+		bh := sha256.New()
+		in := bufio.NewReaderSize(io.TeeReader(t, bh), 32*1024)
+		magic, _ := in.Peek(2)
+		if len(magic) == 2 && magic[0] == 0x1f && magic[1] == 0x8b {
+			compressed["sha256:"+ref] = true
+			layers++
+			gz, e := gzip.NewReader(in)
+			must(e)
+			limit := &io.LimitedReader{R: gz, N: 115 * 1024 * 1024}
+			inner := tar.NewReader(limit)
+			for a := next(inner); a != nil; a = next(inner) {
+				cnt++
+				check(cnt < 10000, "too many members")
+				key := strings.TrimPrefix(a.Name, "./")
+				if a.Typeflag == tar.TypeReg {
+					regs++
+					if pin, ok := plan.Old[key]; ok {
+						got, _ := digest(inner)
+						check(got == pin, "old binary mismatch "+key)
+						seen[key] = true
+					}
+				}
+			}
+			_, e = io.CopyBuffer(io.Discard, limit, block)
+			must(e)
+			check(limit.N > 0, "overflow")
+			must(gz.Close())
+			fmt.Println("UVS layer", layers, "members", cnt, "expanded", 115*1024*1024-limit.N)
+		} else if h.Size > 1024*1024 {
+			panic("unexpected non-gzip member")
+		} else {
+			data, err := io.ReadAll(in)
+			must(err)
+			switch name {
+			case "index.json":
+				must(json.Unmarshal(data, &index))
+			case "ros-container.json":
+				must(json.Unmarshal(data, &ros))
+			default:
+				if ref != name {
+					docs["sha256:"+ref] = data
+				}
+			}
+		}
+		_, e = io.CopyBuffer(io.Discard, in, block)
+		must(e)
+		if len(ref) == 64 && ref != name {
+			check(hex.EncodeToString(bh.Sum(nil)) == ref, "blob hash mismatch")
+			_, found := blobs["sha256:"+ref]
+			check(!found, "duplicate blob")
+			blobs["sha256:"+ref] = h.Size
+			diffs++
+		}
+		fmt.Println("UVS outer", path.Base(name)[:min(14, len(path.Base(name)))], h.Size)
+	}
+	_, e = io.CopyBuffer(io.Discard, r, block)
+	must(e)
+	check(meta && layers == 2 && regs > 900 && len(seen) == len(plan.Old), "rollback incomplete")
+	valid := func(d desc) bool { return d.Size > 0 && blobs[d.Digest] == d.Size }
+	check(len(index.Manifests) == 1 && valid(index.Manifests[0]), "index mismatch")
+	must(json.Unmarshal(docs[index.Manifests[0].Digest], &manifest))
+	check(valid(manifest.Config) && len(manifest.Layers) == 1 && valid(manifest.Layers[0]), "manifest mismatch")
+	check(compressed[manifest.Layers[0].Digest] && compressed["sha256:"+ros.RootLayer] && "sha256:"+ros.RootLayer != manifest.Layers[0].Digest, "layer mismatch")
+	must(json.Unmarshal(docs[manifest.Config.Digest], &config))
+	check(config.Architecture == "arm" && config.OS == "linux" && config.Variant == "v7", "wrong platform")
+	fmt.Println("UVS VERIFIED", st.Size(), layers, cnt, diffs, len(seen), hex.EncodeToString(full.Sum(nil)))
+}
+func makeTool() {
+	src, e := os.Open("/proc/self/exe")
+	must(e)
+	defer src.Close()
+	dst, e := os.OpenFile("/tools/uv-install", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0755)
+	must(e)
+	_, e = io.CopyBuffer(dst, src, block)
+	must(e)
+	must(dst.Sync())
+	must(dst.Chmod(0755))
+	must(dst.Close())
+	fmt.Println("UVS runner ready")
+}
+func client() *http.Client {
+	pool := x509.NewCertPool()
+	check(pool.AppendCertsFromPEM(roots), "CA")
+	return &http.Client{Timeout: 180 * time.Second, Transport: &http.Transport{
+		Proxy: nil, DisableCompression: true, MaxIdleConnsPerHost: 1,
+		TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}},
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			host := req.URL.Hostname()
+			if len(via) > 4 || req.URL.Scheme != "https" || !(host == "production.cloudflare.docker.com" || host == "production.cloudfront.docker.com" || strings.HasSuffix(host, ".r2.cloudflarestorage.com")) {
+				return errors.New("redirect refused")
+			}
+			req.Header.Del("Authorization")
+			return nil
+		}}
+}
+
+const repo = "golddragon86/universal-vpn-core"
+const api = "https://registry-1.docker.io/v2/" + repo + "/"
+
+func get(c *http.Client, url, token string) *http.Response {
+	req, e := http.NewRequest("GET", url, nil)
+	must(e)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	req.Header.Set("Accept", "application/vnd.oci.image.manifest.v1+json, application/octet-stream, application/json")
+	req.Header.Set("User-Agent", "UvpnC-ARM-stream-test")
+	res, e := c.Do(req)
+	if e != nil {
+		panic(fmt.Sprintf("GET %s %T: %v", req.URL.Host, e, errors.Unwrap(e)))
+	}
+	check(res.StatusCode == 200, fmt.Sprintf("GET %s HTTP %d", req.URL.Host, res.StatusCode))
+	return res
+}
+func small(c *http.Client, url, tok string) []byte {
+	r := get(c, url, tok)
+	defer r.Body.Close()
+	b, e := io.ReadAll(io.LimitReader(r.Body, 128*1024))
+	must(e)
+	check(len(b) < 128*1024, "metadata too large")
+	return b
+}
+func resolve(c *http.Client) string {
+	var auth struct{ Token string }
+	must(json.Unmarshal(small(c, "https://auth.docker.io/token?service=registry.docker.io&scope=repository:"+repo+":pull", ""), &auth))
+	check(len(auth.Token) > 0, "no Docker token")
+	check(hash(small(c, api+"manifests/0.92b-armv7", auth.Token)) == plan.Manifest, "manifest changed")
+	check(hash(small(c, api+"blobs/sha256:"+plan.Config, auth.Token)) == plan.Config, "config changed")
+	fmt.Println("UVS manifest and config pinned")
+	return auth.Token
+}
+func flush(f *os.File) {
+	must(f.Sync())
+	// Linux ARM EABI fadvise64_64. Advisory only; memory is measured independently.
+	syscall.Syscall6(syscall.SYS_ARM_FADVISE64_64, f.Fd(), 4, 0, 0, 0, 0)
+}
+
+type counter struct {
+	r io.Reader
+	n int64
+}
+
+func (c *counter) Read(p []byte) (int, error) { n, e := c.r.Read(p); c.n += int64(n); return n, e }
+func stream() {
+	b, e := os.ReadFile("/etc/mihomo/uvs-test.txt")
+	must(e)
+	check(string(b) == "isolated-2812", "refusing non-lab root")
+	for _, file := range []string{"/mihomo", "/bin/sh", "/usr/local/bin/uvpnc-lab"} {
+		_, e := os.Lstat(file)
+		check(os.IsNotExist(e), "refusing populated root")
+	}
+	c := client()
+	tok := resolve(c)
+	res := get(c, api+"blobs/sha256:"+plan.Layer, tok)
+	defer res.Body.Close()
+	check(res.ContentLength == -1 || res.ContentLength == plan.Bytes, "layer size")
+	ch := sha256.New()
+	dh := sha256.New()
+	source := &counter{r: io.LimitReader(res.Body, plan.Bytes+1)}
+	gz, e := gzip.NewReader(io.TeeReader(source, ch))
+	must(e)
+	u := &io.LimitedReader{R: io.TeeReader(gz, dh), N: 95 * 1024 * 1024}
+	t := tar.NewReader(u)
+	root, e := os.OpenRoot("/")
+	must(e)
+	defer root.Close()
+	var written int64
+	progress := int64(0)
+	for _, p := range plan.Files {
+		h := next(t)
+		check(h != nil && strings.TrimSuffix(h.Name, "/") == p.Name && h.Size == p.Size && int64(h.Typeflag) == p.Kind && h.Mode == p.Mode && h.Linkname == p.Link, "untrusted path or type")
+		check(h.Uid == 0 && h.Gid == 0 && path.Clean(p.Name) == p.Name && !strings.HasPrefix(p.Name, "/") && !strings.HasPrefix(p.Name, ".."), "invalid entry")
+		if p.Name == "etc/mihomo" || p.Name == "dev" || p.Name == "proc" || p.Name == "sys" || p.Name == "tools" || strings.HasPrefix(p.Name, "dev/") {
+			check(h.Typeflag == tar.TypeDir, "runtime mount")
+			continue
+		}
+		check(!strings.HasPrefix(p.Name, "etc/mihomo/") && !strings.HasPrefix(p.Name, "proc/") && !strings.HasPrefix(p.Name, "sys/") && !strings.HasPrefix(p.Name, "tools/"), "mount conflict")
+		mode := os.FileMode(p.Mode & 0777)
+		if p.Mode&01000 != 0 {
+			mode |= os.ModeSticky
+		}
+		switch h.Typeflag {
+		case tar.TypeDir:
+			must(root.MkdirAll(p.Name, mode.Perm()))
+			must(root.Chmod(p.Name, mode))
+		case tar.TypeSymlink:
+			must(root.Symlink(p.Link, p.Name))
+		case tar.TypeReg:
+			if p.Name == "etc/hosts" || p.Name == "etc/resolv.conf" || p.Name == "etc/hostname" {
+				sum, _ := digest(t)
+				check(sum == p.SHA, "bad runtime file")
+				continue
+			}
+			f, err := root.OpenFile(p.Name, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
+			must(err)
+			fhash := sha256.New()
+			var n int64
+			for n < p.Size {
+				k, err := t.Read(block)
+				if k > 0 {
+					_, e = f.Write(block[:k])
+					must(e)
+					fhash.Write(block[:k])
+					n += int64(k)
+					written += int64(k)
+				}
+				if err != nil && err != io.EOF {
+					must(err)
+				}
+				check(k > 0 || n == p.Size, "short member")
+				if written-progress >= 1024*1024 {
+					flush(f)
+					progress = written
+					if written%(8*1024*1024) < 128*1024 {
+						fmt.Println("UVS progress received", source.n, "written", written)
+					}
+				}
+			}
+			check(hex.EncodeToString(fhash.Sum(nil)) == p.SHA, "content mismatch "+p.Name)
+			must(f.Chmod(mode))
+			if p.Size >= 131072 {
+				flush(f)
+			}
+			must(f.Close())
+		default:
+			panic("unsupported file type")
+		}
+	}
+	check(next(t) == nil, "trailing entries")
+	_, e = io.CopyBuffer(io.Discard, u, block)
+	must(e)
+	must(gz.Close())
+	check(u.N > 0 && source.n == plan.Bytes && hex.EncodeToString(ch.Sum(nil)) == plan.Layer && hex.EncodeToString(dh.Sum(nil)) == plan.Uncompressed, "layer mismatch")
+	syscall.Sync()
+	fmt.Println("UVS INSTALLED received", source.n, "written", written, "files", len(plan.Files), "layer", plan.Layer)
+}
+func main() {
+	debug.SetMemoryLimit(12 * 1024 * 1024)
+	defer func() {
+		if e := recover(); e != nil {
+			fmt.Println("UVS FAIL", e)
+			os.Exit(1)
+		}
+	}()
+	load()
+	check(len(os.Args) == 2, "expected action")
+	switch os.Args[1] {
+	case "verify":
+		verify()
+	case "tool":
+		makeTool()
+	case "network":
+		resolve(client())
+	case "stream":
+		stream()
+	default:
+		panic("unknown action")
+	}
+}
