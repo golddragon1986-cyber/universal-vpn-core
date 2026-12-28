@@ -123,8 +123,9 @@ function wait(op){
   if(stage!==state){
    stage=state;
    pane.style.setProperty('--state',slow?'var(--orange)':'var(--blue)');
-   q('h2').textContent=op.usb?tr('Обновляем образ на USB','Updating the image on USB'):slow?tr('Панель пока недоступна','Waiting for the panel'):tr('Обновляем контейнер','Updating the container');
-   q('p').textContent=op.usb?tr('Во время загрузки VPN продолжает работать. При переключении связь ненадолго прервётся. Не извлекайте USB и не выключайте роутер. Вкладка подключится автоматически.','The VPN stays online during download and pauses briefly during the switch. Keep USB connected and the router powered on. This tab will reconnect automatically.'):
+   q('h2').textContent=op.internal?tr('Обновляем образ во внутренней памяти','Updating the image on internal storage'):op.usb?tr('Обновляем образ на USB','Updating the image on USB'):slow?tr('Панель пока недоступна','Waiting for the panel'):tr('Обновляем контейнер','Updating the container');
+   q('p').textContent=op.internal?tr('Прежний контейнер сохранится до проверки запуска. При переключении VPN ненадолго отключится. Не выключайте и не перезагружайте роутер.','The previous container stays in place until startup is confirmed. VPN will pause briefly. Do not reboot or switch off the router.'):
+    op.usb?tr('Во время загрузки VPN продолжает работать. При переключении связь ненадолго прервётся. Не извлекайте USB и не выключайте роутер. Вкладка подключится автоматически.','The VPN stays online during download and pauses briefly during the switch. Keep USB connected and the router powered on. This tab will reconnect automatically.'):
     op.ram?tr('Резервная копия находится в ОЗУ. Не выключайте и не перезагружайте роутер. Вкладка подключится автоматически.','The rollback copy is in RAM. Keep the router powered on and do not reboot. This tab will reconnect automatically.'):
     slow?tr('Продолжаем проверку. Если связь не вернётся, проверьте контейнер в WinBox.','Still checking. If the panel stays offline, check the container in WinBox.'):
     tr('VPN и панель временно недоступны. Вкладка подключится автоматически. Не выключайте роутер.','VPN and panel access will pause. This tab will reconnect automatically. Keep the router powered on.');
@@ -188,7 +189,7 @@ function limitsText(c){
  if(r.usb&&r.usb_lack)lines.push(tr('Для обновления на USB освободите ещё '+r.usb_lack+' МиБ.','Free another '+r.usb_lack+' MiB to update on USB.'));
  if(r.launch_mib)lines.push(tr('Для запуска UPX после подготовки потребуется '+r.launch_mib+' МиБ свободной ОЗУ.','UPX startup needs '+r.launch_mib+' MiB free RAM after staging.'));
  if(r.disk_lack)lines.push(tr('Нужно не менее 1 МиБ на диске контейнера и томе данных. Освободите ещё '+r.disk_lack+' МиБ.','Container and data volumes need 1 MiB free each. Free another '+r.disk_lack+' MiB.'));
- if(r.start_lack)lines.push(tr('До запуска нужно 32 МиБ свободной ОЗУ. Не хватает '+r.start_lack+' МиБ.','Startup needs 32 MiB free RAM. Free another '+r.start_lack+' MiB.'));
+ if(r.start_lack)lines.push(tr('До запуска нужно '+(r.start_mib||32)+' МиБ свободной ОЗУ. Не хватает '+r.start_lack+' МиБ.','Startup needs '+(r.start_mib||32)+' MiB free RAM. Free another '+r.start_lack+' MiB.'));
  if(r.capacity_lack)lines.push(tr('Общей ОЗУ меньше порога на '+r.capacity_lack+' МиБ. Освободите место на USB.','Total RAM falls short by '+r.capacity_lack+' MiB. Free space on USB.'));
  else if(r.stop_lack)lines.push(tr('После остановки должно освободиться ещё '+r.stop_lack+' МиБ. При нехватке памяти роутер попробует запустить прежний контейнер.','Stopping the VPN must free another '+r.stop_lack+' MiB. If it does not, the router will try to restart the old container.'));
  if(r.start_lack&&!r.capacity_lack)lines.push(rebootHint());
@@ -203,7 +204,7 @@ button.onclick=async()=>{
   const c=await window.moduleRun('image','check',{});
   const next=c.candidate;
   if(!next){note.textContent=c.current+tr(' · Новых образов нет',' · No newer image');return}
-  const ram=c.mode==='ram',usb=c.mode==='usb';
+  const ram=c.mode==='ram',usb=c.mode==='usb',internal=c.mode==='internal';
   const limits=limitsText(c);
   if(c.resources?.blocked){
    note.style.whiteSpace='pre-line';
@@ -212,20 +213,23 @@ button.onclick=async()=>{
   }
   note.textContent=c.current+' → '+next.build+' · '+c.source+' · '+(next.size/1048576).toFixed(1)+' MiB'+(ram?' · RAM':'');
   const stream=ram&&c.stream===true;
+  if(internal)note.textContent+=tr(' · Внутренняя память',' · Internal storage');
   if(usb)note.textContent+=' · USB '+c.volume;
   if(stream)note.textContent+=tr(' · Потоковая запись',' · Streaming');
   const warning=stream?tr('После остановки нужно '+c.ram_mib+' МиБ свободной ОЗУ. Роутер проверит резервную копию в ОЗУ, удалит старый контейнер и запишет новый прямо на диск. Том настроек сохранится. Не перезагружайте роутер и не отключайте питание. Резерв исчезнет.',
    'Needs '+c.ram_mib+' MiB free RAM after stop. The router checks the backup in RAM, removes the old container and streams the new one to disk. The settings volume is kept. Rebooting or losing power destroys the backup.')+'\n\n':ram?tr('После остановки нужно '+c.ram_mib+' МиБ свободной ОЗУ. Архив и пробная распаковка останутся в RAM. После проверки резерва старый контейнер будет удалён. Том настроек сохранится. Не отключайте питание. При перезагрузке резерв пропадёт.',
    'Needs '+c.ram_mib+' MiB free RAM after stop. The backup and test extraction stay in RAM. After verification the old container is removed. The data volume is kept. Do not reboot or power off, or the backup will be lost.')+'\n\n':'';
-  const description=usb?tr('На USB свободно '+c.free_disk_mib+' МиБ. Для загрузки и распаковки нужно '+c.disk_mib+' МиБ. VPN продолжит работать до проверки образа. При переключении связь прервётся. Если запуск не подтвердится, роутер попробует вернуть прежний контейнер. Не извлекайте USB и не выключайте питание.',
+  const description=internal?tr('Для установки рядом с текущим контейнером нужно '+c.disk_mib+' МиБ на внутреннем диске. Архив загрузится в ОЗУ. При переключении VPN прервётся. Если новый контейнер не запустится, роутер попробует вернуть прежний.',
+   'Installing alongside the current container requires '+c.disk_mib+' MiB on internal storage. The download uses RAM. VPN pauses at switchover. If startup fails, the router will try to restore the previous container.'):
+   usb?tr('На USB свободно '+c.free_disk_mib+' МиБ. Для загрузки и распаковки нужно '+c.disk_mib+' МиБ. VPN продолжит работать до проверки образа. При переключении связь прервётся. Если запуск не подтвердится, роутер попробует вернуть прежний контейнер. Не извлекайте USB и не выключайте питание.',
    'USB has '+c.free_disk_mib+' MiB free. Download and extraction require '+c.disk_mib+' MiB. The VPN stays online until image verification, then pauses during the switch. If startup fails, the router will try to restart the previous container. Keep USB and power connected.'):
     warning+tr('На время замены VPN и панель отключатся. При ошибке запуска роутер попробует вернуть прежний образ.','VPN and panel access will pause. The router will try to restore the previous image if startup fails.');
   if(!confirm([tr('Обновить образ контейнера?','Update container image?')+'\n'+note.textContent,limits,description,power()].filter(Boolean).join('\n\n')))return;
   const id=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
-  op={id,previous:c.previous,target:next.id,started:Date.now(),from:c.current,to:next.build,ram,usb};
+  op={id,previous:c.previous,target:next.id,started:Date.now(),from:c.current,to:next.build,ram,usb,internal};
   store(key,op);
   note.textContent=tr('Готовим образ. Не выключайте роутер.','Preparing the image. Keep the router powered on.');
-  await window.moduleRun('image','install',{confirm:true,id,previous:op.previous,target:op.target,mode:usb?'usb':ram?'ram':'legacy-usb',stream,...(usb?{location:c.location}:{})});
+  await window.moduleRun('image','install',{confirm:true,id,previous:op.previous,target:op.target,mode:internal?'internal':usb?'usb':ram?'ram':'legacy-usb',stream,...(usb||internal?{location:c.location}:{})});
   wait(op);
  }catch(e){
   if(op&&e.unconfirmed){wait(op);return}
@@ -248,7 +252,7 @@ window.renderImageUpdate=()=>{
   const recent=last&&Date.now()-last.at<300000;
   const reason=recent&&last.reason?last.reason:logText(v.log);
   note.style.whiteSpace='pre-line';
-  note.textContent=[[v.build,variant,v.mode==='auto'?tr('Автовыбор USB или ОЗУ','Auto-select USB or RAM'):v.mode==='ram'?tr('Обновление через RAM','Update via RAM'):'',recent?last.title:''].filter(Boolean).join(' · '),
+  note.textContent=[[v.build,variant,v.mode==='auto'?tr('Автовыбор диска или ОЗУ','Auto-select disk or RAM'):v.mode==='ram'?tr('Обновление через RAM','Update via RAM'):'',recent?last.title:''].filter(Boolean).join(' · '),
    reason&&v.log?.date?v.log.date+' · '+reason:reason,
    recent&&Date.now()-last.started<300000?power():'',
    !recent&&v.log?.reason==='ram'&&v.log.result==='rollback'?rebootHint():''].filter(Boolean).join('\n');

@@ -1,5 +1,6 @@
 # The mount name is user configurable. Resolve its hardware, including a partition's parent.
 :local uxUsbDisk do={
+    :if ($localRoot=true && $path~"^/(flash/)?universal-vpn/rootfs(-09|-092|-usb-a|-usb-b)?\$") do={:return "internal"}
     :if (!($path~"^/[a-zA-Z0-9._-]+/universal-vpn/rootfs(-09|-092|-usb-a|-usb-b)?\$") || $path~"/[.][.]?/") do={:return ""}
     :local loc [:pick $path 1 [:find $path "/" 1]]
     :if ($loc="flash") do={:return ""}

@@ -1,5 +1,5 @@
-//! The job receipt lives on tmpfs for every strategy. USB stages a second
-//! root on the same volume. Other strategies use a snapshot in RAM.
+//! The job receipt lives on tmpfs for every strategy. A second root can be
+//! staged on USB or internal storage. Smaller volumes use a snapshot in RAM.
 use super::*;
 use std::time::Instant;
 
@@ -41,18 +41,19 @@ struct Candidate {
     #[serde(skip)]
     pinned: bool,
     #[serde(skip)]
-    usb: Option<Usb>,
+    staging: Option<StagingDisk>,
 }
 
 #[derive(Debug, Clone)]
-struct Usb {
+struct StagingDisk {
+    internal: bool,
     location: String,
     volume: String,
     free: u64,
 }
 
 struct Resources {
-    usb: Option<Usb>,
+    staging: Option<StagingDisk>,
     volume: String,
     disk: u64,
     flash: u64,
@@ -65,9 +66,9 @@ impl Resources {
         let need_ram = image.after_stop();
         let lack = |needed: u64, available: u64| needed.saturating_sub(available).div_ceil(MIB);
         json!({"free_ram":self.free,"total_ram":self.total,"volume":self.volume,
-          "disk":self.disk,"flash":self.flash,"data":self.data,"usb":self.usb.is_some(),
+          "disk":self.disk,"flash":self.flash,"data":self.data,"usb":self.staging.as_ref().is_some_and(|d| !d.internal),
           "usb_need":image.disk_need(),"usb_lack":lack(image.disk_need(),self.disk),
-          "start_lack":lack(32*MIB,self.free),"disk_lack":lack(MIB,self.disk.min(self.data)),
+          "start_lack":lack(image.start_min(),self.free),"start_mib":image.start_min()/MIB,"disk_lack":lack(MIB,self.disk.min(self.data)),
           "stop_lack":lack(need_ram,self.free),"capacity_lack":lack(need_ram,self.total),
           "launch_mib":launch_min(&image.platform)/MIB,"blocked":self.blocked(image).is_some()})
     }
@@ -75,7 +76,10 @@ impl Resources {
         if self.disk.min(self.data) < MIB {
             return Some("Нужен 1 МиБ на диске контейнера и томе данных");
         }
-        if self.free < 32 * MIB {
+        if self.free < image.start_min() {
+            if image.internal() {
+                return Some("Для загрузки через RAM-диск нужно 96 МиБ свободной ОЗУ");
+            }
             return Some("Для запуска обновления нужно 32 МиБ свободной ОЗУ");
         }
         if self.total < image.after_stop() {
@@ -85,7 +89,11 @@ impl Resources {
     }
 }
 
-impl Usb {
+impl StagingDisk {
+    fn mode(&self) -> &'static str {
+        if self.internal { "internal" } else { "usb" }
+    }
+
     fn probe(api: &Session, free: u64) -> Checked<Resources> {
         let query = concat!(
             "{\n",
@@ -94,7 +102,7 @@ impl Usb {
 :local c [/container find where name="universal-vpn-core" and interface="uvpn-main-veth" and running=yes]
 :if ([:len $c]!=1) do={:error "service unavailable"}
 :local rootPath [:tostr [/container get $c root-dir]]
-:local diskId [$uxUsbDisk path=$rootPath]
+:local diskId [$uxUsbDisk path=$rootPath localRoot=false]
 :local internal [/system resource get free-hdd-space]
 :local volName "internal"
 :local volFree $internal
@@ -107,7 +115,11 @@ impl Usb {
 :local storage ($volName . "|" . $volFree . "|" . $internal . "|" . [/system resource get total-memory] . "|")
 :if ([:typeof $diskId]="id") do={
     :put ($storage . [:tostr $diskId] . "|" . $rootPath . "|" . [/disk get $diskId free])
-} else={:put ($storage . "none")}
+} else={
+    :if ($rootPath~"^/(flash/)?universal-vpn/rootfs(-09|-092|-usb-a|-usb-b)?\$") do={
+        :put ($storage . "internal|" . $rootPath . "|" . $internal)
+    } else={:put ($storage . "none")}
+}
 }"#
         );
         let raw = execute(api, query, true)?;
@@ -124,9 +136,9 @@ impl Usb {
                 .ok_or(HOST_ERROR)
         };
         let (disk, flash, total) = (number()?, number()?, number()?);
-        let usb = Self::parse(fields.next().ok_or(HOST_ERROR)?)?;
+        let staging = Self::parse(fields.next().ok_or(HOST_ERROR)?)?;
         Ok(Resources {
-            usb,
+            staging,
             volume,
             disk,
             flash,
@@ -147,12 +159,19 @@ impl Usb {
             .next()
             .and_then(|n| n.parse::<u64>().ok())
             .ok_or(HOST_ERROR)?;
-        let (volume, leaf) = root
-            .strip_prefix('/')
-            .and_then(|p| p.split_once("/universal-vpn/"))
-            .ok_or(HOST_ERROR)?;
+        let internal = disk == "internal";
+        let (volume, leaf) = if internal {
+            let leaf = root.strip_prefix("/universal-vpn/")
+                .or_else(|| root.strip_prefix("/flash/universal-vpn/"))
+                .ok_or(HOST_ERROR)?;
+            ("internal", leaf)
+        } else {
+            root.strip_prefix('/')
+                .and_then(|p| p.split_once("/universal-vpn/"))
+                .ok_or(HOST_ERROR)?
+        };
         if fields.next().is_some()
-            || !disk.strip_prefix('*').is_some_and(|s| {
+            || !internal && !disk.strip_prefix('*').is_some_and(|s| {
                 !s.is_empty() && s.len() <= 16 && s.bytes().all(|c| c.is_ascii_hexdigit())
             })
             || !name(volume)
@@ -165,6 +184,7 @@ impl Usb {
             return Err(HOST_ERROR);
         }
         Ok(Some(Self {
+            internal,
             location: format!("{disk}|{root}"),
             volume: volume.to_owned(),
             free,
@@ -173,8 +193,15 @@ impl Usb {
 }
 
 impl Candidate {
+    fn internal(&self) -> bool {
+        self.staging.as_ref().is_some_and(|d| d.internal)
+    }
+    fn start_min(&self) -> u64 {
+        // Allow a 64 MiB pull directory in tmpfs plus the normal startup margin.
+        if self.internal() { 96 * MIB } else { 32 * MIB }
+    }
     fn after_stop(&self) -> u64 {
-        if self.usb.is_some() {
+        if self.staging.is_some() {
             return launch_min(&self.platform);
         }
         let base = if self.stream.is_some() {
@@ -189,9 +216,9 @@ impl Candidate {
             .saturating_add(self.blocks)
             .saturating_add(16 * MIB)
     }
-    fn choose(&mut self, disk: Option<Usb>, old: &str) {
-        self.usb = disk.filter(|d| d.free >= self.disk_need());
-        if self.usb.is_some()
+    fn choose(&mut self, disk: Option<StagingDisk>, old: &str) {
+        self.staging = disk.filter(|d| d.free >= self.disk_need());
+        if self.staging.is_some()
             || self
                 .stream
                 .as_ref()
@@ -201,8 +228,8 @@ impl Candidate {
         }
     }
     fn confirmed(&self, args: &Value) -> bool {
-        let matching_disk = match &self.usb {
-            Some(d) => args["mode"] == "usb" && args["location"] == d.location,
+        let matching_disk = match &self.staging {
+            Some(d) => args["mode"] == d.mode() && args["location"] == d.location,
             None => args["mode"] == "ram",
         };
         matching_disk && args["stream"].as_bool().unwrap_or(false) == self.stream.is_some()
@@ -300,7 +327,7 @@ fn validate(next: &Candidate, cpu: &str, previous: &str, bytes: u64) -> Checked<
         || !(MIB..=96 * MIB).contains(&next.files)
         || !(next.files..=104 * MIB).contains(&next.blocks)
         || next.blocks % 4096 != 0
-        || !(MIB..=96 * MIB).contains(&bytes)
+        || bytes < MIB
     {
         return Err(INVALID);
     }
@@ -323,8 +350,11 @@ fn validate(next: &Candidate, cpu: &str, previous: &str, bytes: u64) -> Checked<
             return Err(INVALID);
         }
     }
-    // RouterOS can report only a partial logical size, even while running.
-    // The verified snapshot's allocated blocks are the hard limit for the swap.
+    // Only the snapshot path saves and imports the current container into RAM.
+    // The side-by-side path keeps it intact and budgets the new image instead.
+    if next.staging.is_none() && bytes > 96 * MIB {
+        return Err("Контейнер больше 96 МиБ. Для обновления освободите место для второго образа на диске контейнера");
+    }
     Ok(())
 }
 
@@ -362,9 +392,9 @@ fn offer() -> Checked<(String, String, Option<Candidate>, Resources)> {
     let api = Session::new()?;
     let (id, bytes, available) = snapshot(&api)?;
     let mut next = candidate(&cpu, &id)?;
-    let resources = Usb::probe(&api, available)?;
+    let resources = StagingDisk::probe(&api, available)?;
     if let Some(im) = next.as_mut() {
-        im.choose(resources.usb.clone(), &id);
+        im.choose(resources.staging.clone(), &id);
     }
     if let Some(target) = &next {
         validate(target, &cpu, &id, bytes)?;
@@ -384,10 +414,10 @@ pub(super) fn check() -> Checked<Value> {
     } else {
         "Docker Hub"
     };
-    if let Some((target, disk)) = next.as_ref().and_then(|v| v.usb.as_ref().map(|d| (v, d))) {
+    if let Some((target, disk)) = next.as_ref().and_then(|v| v.staging.as_ref().map(|d| (v, d))) {
         return Ok(
             json!({"ok":true,"current":build(),"previous":id,"candidate":target,"source":source,
-            "mode":"usb","stream":false,"platform":cpu,"available_mib":free/MIB,"resources":resources,
+            "mode":disk.mode(),"stream":false,"platform":cpu,"available_mib":free/MIB,"resources":resources,
             "location":disk.location,"volume":disk.volume,"disk_mib":target.disk_need().div_ceil(MIB),
             "free_disk_mib":disk.free/MIB}),
         );
@@ -406,10 +436,10 @@ fn worker(id: &str, old: &str, next: &Candidate) -> Checked<String> {
     }
     validate(next, &next.platform, old, 96 * MIB)?;
     let mut script = include_str!("image_worker.rsc").to_owned();
-    if next.usb.is_none() {
+    if next.staging.is_none() {
         script = script.replace("@TRANSITION@", include_str!("image_switch.rsc"));
     }
-    let sections = if next.usb.is_some() {
+    let sections = if next.staging.is_some() {
         include_str!("image_usb.rsc")
     } else if next.stream.is_some() {
         include_str!("image_stream.rsc")
@@ -421,7 +451,7 @@ fn worker(id: &str, old: &str, next: &Candidate) -> Checked<String> {
         script = script.replace(&format!("@{}@", key.trim()), body.trim_end());
     }
     let mut required = next.after_stop();
-    if let Some(disk) = &next.usb {
+    if let Some(disk) = &next.staging {
         if next.stream.is_some() || disk.free < next.disk_need() {
             return Err(STALE);
         }
@@ -496,7 +526,7 @@ pub(super) fn install(args: &Value) -> Checked<Value> {
         return Err("Проверьте незавершённое обновление на RAM-диске uvpn-upgrade");
     }
     let (actual, bytes, free) = snapshot(&api)?;
-    if actual != old || free < 32 * MIB {
+    if actual != old || free < target.start_min() {
         return Err(STALE);
     }
     validate(&target, &cpu, &old, bytes)?;
@@ -775,7 +805,7 @@ mod tests {
             blocks: 69 * MIB,
             platform: cpu.into(),
             stream: None,
-            usb: None,
+            staging: None,
             pinned: false,
             remote: format!("golddragon86/universal-vpn-core:0.93b-{cpu}"),
         }
@@ -790,7 +820,7 @@ mod tests {
         assert!(history(&(entry + "|secret"), None).is_none());
         let mut v = candidate_for("amd64");
         let mut r = Resources {
-            usb: Usb::parse("*2|/disk/universal-vpn/rootfs|200000000").unwrap(),
+            staging: StagingDisk::parse("*2|/disk/universal-vpn/rootfs|200000000").unwrap(),
             volume: "disk".into(),
             disk: 200000000,
             flash: 384 * 1024,
@@ -798,7 +828,7 @@ mod tests {
             total: 256 * MIB,
             free: 63 * MIB,
         };
-        v.choose(r.usb.clone(), &job);
+        v.choose(r.staging.clone(), &job);
         assert!(r.blocked(&v).is_none());
         assert_eq!(r.describe(&v)["stop_lack"], 0);
         r.free = 28 * MIB;
@@ -806,8 +836,8 @@ mod tests {
         assert!(r.blocked(&v).is_some());
         r.free = 63 * MIB;
         r.disk = 20 * MIB;
-        r.usb.as_mut().unwrap().free = r.disk;
-        v.choose(r.usb.clone(), &job);
+        r.staging.as_mut().unwrap().free = r.disk;
+        v.choose(r.staging.clone(), &job);
         assert_eq!(r.describe(&v)["stop_lack"], 97);
         assert_eq!(r.describe(&v)["usb_lack"], 91);
         assert!(r.blocked(&v).is_none());
@@ -845,13 +875,13 @@ mod tests {
             // A component upgrade leaves the original RouterOS image ID intact.
             for usb in [false, true] {
                 let disk = if usb {
-                    Usb::parse("*A|/usb1/universal-vpn/rootfs|268435456").unwrap()
+                    StagingDisk::parse("*A|/usb1/universal-vpn/rootfs|268435456").unwrap()
                 } else {
                     None
                 };
                 next.choose(disk, source);
                 assert!(next.stream.is_none());
-                assert_eq!(next.usb.is_some(), usb);
+                assert_eq!(next.staging.is_some(), usb);
                 let plan = worker(&"1".repeat(32), source, &next).unwrap();
                 for expected in [source, &next.id, &next.remote] {
                     assert!(plan.contains(expected));
@@ -865,17 +895,57 @@ mod tests {
     }
 
     #[test]
+    fn image_update_internal_after_component_upgrades() {
+        let old = "19425c74246e333bd5ca78d54066827195fcbc3f9d8ec4a64f4f68829bbf482c";
+        let mut next = candidate_for("armv7");
+        next.id = "29032a19b652a349ed7f4c4007e6c0678c9c43fd48afbc3ab8809c737bfef192".into();
+        next.size = 26839040;
+        next.files = 67990999;
+        next.blocks = 70852608;
+        let bytes = 197899923;
+        let location = "internal|/universal-vpn/rootfs-09";
+        let disk = |free: u64| StagingDisk::parse(&format!("{location}|{free}")).unwrap();
+        let confirmation = json!({"mode":"internal","location":location,"stream":false});
+        next.choose(disk(next.disk_need() - 1), old);
+        assert!(validate(&next, "armv7", old, bytes).unwrap_err().contains("96 МиБ"));
+        assert!(!next.confirmed(&confirmation));
+        next.choose(disk(next.disk_need()), old);
+        assert!(validate(&next, "armv7", old, bytes).is_ok());
+        assert!(next.confirmed(&confirmation));
+        assert_eq!(next.start_min(), 96 * MIB);
+        assert!(validate(&next, "arm64", old, bytes).is_err());
+        assert!(validate(&next, "armv7", &next.id, bytes).is_err());
+        assert!(!next.confirmed(&json!({"mode":"usb","location":location})));
+        assert!(!next.confirmed(&json!({"mode":"internal","location":"internal|/universal-vpn/rootfs"})));
+        for unknown in ["internal|/usb1/universal-vpn/rootfs|200000000",
+                        "internal|/universal-vpn/../rootfs|200000000",
+                        "internal|/universal-vpn/rootfs-evil|200000000"] {
+            assert!(StagingDisk::parse(unknown).is_err());
+        }
+        let script = worker(&"c".repeat(32), old, &next).unwrap();
+        assert!(script.contains(location) && script.contains("uxTmpSize 67108864"));
+        assert!(!script.contains("/container save") && !script.contains('@'));
+        let pos = |key: &str| script.find(key).unwrap();
+        assert!(pos("verify new USB image") < pos("$uxStop item=$uxOriginal"));
+        assert!(pos("startup not confirmed") < pos("$uxRemove item=$uxOriginal"));
+        assert!(script.contains("/container start $uxOriginal"));
+        if let Some(path) = std::env::var_os("UVPNC_TEST_INTERNAL_PLAN") {
+            std::fs::write(path, script).unwrap();
+        }
+    }
+
+    #[test]
     fn image_update_usb_precedes_ram_for_every_release_platform() {
         let old = "b".repeat(64);
         for arch in ["armv7", "arm64", "386", "amd64"] {
             for suffix in ["", "-upx"] {
                 let mut v = candidate_for(&format!("{arch}{suffix}"));
                 let location = "*A|/Media/universal-vpn/rootfs";
-                let disk = |n| Usb::parse(&format!("{location}|{n}")).unwrap();
+                let disk = |n| StagingDisk::parse(&format!("{location}|{n}")).unwrap();
                 let needed = 111 * MIB;
                 let confirmation = json!({"mode":"usb","location":location,"stream":false});
                 v.choose(disk(needed - 1), &old);
-                assert!(v.usb.is_none() && !v.confirmed(&confirmation));
+                assert!(v.staging.is_none() && !v.confirmed(&confirmation));
                 v.choose(disk(needed), &old);
                 assert!(v.confirmed(&confirmation));
                 assert!(!v
@@ -894,7 +964,7 @@ mod tests {
                 assert!(pos("startup not confirmed") < pos("$uxRemove item=$uxOriginal"));
                 assert!(text.contains("/container start $uxOriginal"));
                 v.choose(None, &old);
-                assert!(v.usb.is_none() && !v.confirmed(&confirmation));
+                assert!(v.staging.is_none() && !v.confirmed(&confirmation));
             }
         }
         for input in [
@@ -904,9 +974,9 @@ mod tests {
             "*2|/u\"sb/universal-vpn/rootfs|42",
             "*1|/a/universal-vpn/rootfs|42|bad",
         ] {
-            assert!(Usb::parse(input).is_err());
+            assert!(StagingDisk::parse(input).is_err());
         }
-        assert!(Usb::parse("none").unwrap().is_none());
+        assert!(StagingDisk::parse("none").unwrap().is_none());
     }
 
     #[test]
@@ -944,10 +1014,10 @@ mod tests {
         let run = |target: &Candidate| worker(&"c".repeat(32), &old, target);
         let mut both = v.clone();
         both.choose(
-            Usb::parse("*A|/storage/universal-vpn/rootfs-usb-a|200000000").unwrap(),
+            StagingDisk::parse("*A|/storage/universal-vpn/rootfs-usb-a|200000000").unwrap(),
             &old,
         );
-        assert!(both.stream.is_none() && both.usb.is_some());
+        assert!(both.stream.is_none() && both.staging.is_some());
         assert!(run(&both).unwrap().contains("remote-image=$uxImage"));
         for arch in ["armv7", "arm64", "386", "amd64"] {
             for suffix in ["", "-upx"] {

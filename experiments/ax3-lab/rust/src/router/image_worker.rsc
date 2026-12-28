@@ -148,6 +148,8 @@
     :if ($src=$uxRoot || [:pick $src 0 ([:len $uxRoot]+1)]=($uxRoot . "/") || $src~"^/?uvpn-upgrade") do={:error "shared storage"}
 }
 $uxBindings item=$uxOriginal volume=$uxVolume
+:local uxSideBySide false
+:local uxStartMin 33554432
 @OPTIONS@
 :local uxSize [/container get $uxOriginal container-size]
 :local uxDns [:tostr [/container get $uxOriginal dns]]
@@ -157,8 +159,8 @@ $uxBindings item=$uxOriginal volume=$uxVolume
 :local uxHard [/container get $uxOriginal memory-max]
 :local uxNote [:tostr [/container get $uxOriginal comment]]
 :local uxFreeStart [$uxFree path=$uxRoot]
-:if ([:typeof $uxSize]!="num" || $uxSize<1048576 || $uxSize>100663296 || $uxPayload<1048576 || $uxPayload>$uxTargetBlocks || $uxTargetBlocks>109051904 || $uxFreeStart<1048576) do={:error "invalid image size or insufficient disk"}
-:if ([:len $uxDns]=0 || [/system resource get free-memory]<33554432) do={:error "missing DNS or insufficient memory"}
+:if ([:typeof $uxSize]!="num" || $uxSize<1048576 || (!$uxSideBySide && $uxSize>100663296) || $uxPayload<1048576 || $uxPayload>$uxTargetBlocks || $uxTargetBlocks>109051904 || $uxFreeStart<1048576) do={:error "invalid image size or insufficient disk"}
+:if ([:len $uxDns]=0 || [/system resource get free-memory]<$uxStartMin) do={:error "missing DNS or insufficient memory"}
 :local uxKeep false
 :local uxPrefix ($uxJob . "/" . $uxOld . "/" . $uxNew . "/")
 :local uxResult "failed"

@@ -45,6 +45,35 @@ test('USB plan shows space for a second root and confirms the same location',asy
   assert.equal(waited[0].usb,true);assert.equal(waited[0].ram,false);
  }
 });
+test('RB4011 keeps the previous root on internal storage and pulls into RAM',async()=>{
+ const snippet=source.slice(source.indexOf('function power()'),source.indexOf('const saved=read(key)'));
+ const button={disabled:false},note={style:{}},calls=[],waited=[];
+ const location='internal|/universal-vpn/rootfs-09';
+ const resources={volume:'internal',disk:207*1048576,free_ram:499*1048576,start_mib:96,blocked:false};
+ let message='',accept=false;
+ const window={moduleRun:async(name,action,args)=>{
+   if(action==='install'){calls.push(args);return {ok:true}}
+   return {mode:'internal',location,volume:'internal',disk_mib:110,free_disk_mib:207,resources,
+    previous:'old',current:'0.9b',source:'Docker Hub',candidate:{id:'next',build:'0.93b',size:26839040}};
+ }};
+ vm.runInNewContext(snippet,{window,button,note,watcher:null,tr:x=>x,key:'image',crypto:require('node:crypto').webcrypto,
+    confirm:msg=>{message=msg;return accept},store:()=>{},wait:x=>waited.push(x)});
+ await button.onclick();
+ assert.match(message,/0\.9b → 0\.93b/);
+ assert.match(message,/110 МиБ на внутреннем диске/);
+ assert.match(message,/Архив загрузится в ОЗУ/);
+ assert.doesNotMatch(message,/USB/);
+ assert.equal(calls.length,0);
+ resources.blocked=true;resources.start_lack=8;accept=true;
+ await button.onclick();
+ assert.match(note.textContent,/96 МиБ/);
+ assert.equal(calls.length,0);
+ resources.blocked=false;resources.start_lack=0;
+ await button.onclick();
+ assert.equal(calls.length,1);assert.equal(calls[0].mode,'internal');
+ assert.equal(calls[0].location,location);assert.equal(calls[0].stream,false);
+ assert.equal(waited[0].internal,true);assert.equal(waited[0].ram,false);
+});
 test('stream confirmation reports the RAM threshold and binds the selected strategy',async()=>{
  const snippet=source.slice(source.indexOf('function power()'),source.indexOf('const saved=read(key)'));
  const button={disabled:false},calls=[],waited=[];
