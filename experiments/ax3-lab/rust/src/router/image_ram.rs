@@ -6,7 +6,6 @@ use std::time::Instant;
 const MIB: u64 = 1024 * 1024;
 const INVALID: &str = "Невозможно подтвердить параметры образа ARM или ARM64";
 const MEMORY: &str = "Недостаточно свободной ОЗУ для резерва и его проверки";
-const GROWTH: &str = "Новый образ больше текущего. Режим без увеличения диска недоступен";
 const HOST_ERROR: &str = "Нужна штатная установка UvpnC с доступом к RouterOS";
 const RECEIPT: &str = r#":local f [/file find where name="uvpn-upgrade/state.txt"]; :local d [/disk find where slot="uvpn-upgrade" and type="tmpfs" and mounted=yes and mount-point="uvpn-upgrade"]; :if ([:len $f]=1 && [:len $d]=1) do={:put [/file get $f contents]} else={:put "none"}"#;
 const SNAPSHOT: &str = r#":local c [/container find where name="universal-vpn-core" and interface="uvpn-main-veth"]; :if ([:len $c]=1) do={:put ([:tostr [/container get $c image-id]] . "|" . [:tostr [/container get $c container-size]] . "|" . [:tostr [/system resource get free-memory]])}"#;
@@ -98,11 +97,8 @@ fn validate(next: &Candidate, cpu: &str, previous: &str, bytes: u64) -> Checked<
     {
         return Err(INVALID);
     }
-    // CHR can under-report live size by 1.5 MiB. Check the real block footprint
-    // in the RAM snapshot before committing to a switch.
-    if next.files > bytes + 2 * MIB {
-        return Err(GROWTH);
-    }
+    // A cached source size can describe a partial extraction. The verified
+    // tmpfs allocation, checked before removal, is the authoritative limit.
     Ok(())
 }
 
@@ -426,7 +422,8 @@ mod tests {
         let old = "b".repeat(64);
         for cpu in ["armv7", "arm64", "armv7-upx", "arm64-upx"] {
             let mut v = candidate_for(cpu);
-            assert!(validate(&v, cpu, &old, 64 * MIB).is_err());
+            assert!(validate(&v, cpu, &old, 0).is_err());
+            assert!(validate(&v, cpu, &old, 51 * MIB).is_ok());
             assert!(validate(&v, cpu, &old, 68 * MIB).is_ok());
             let script = worker(&"c".repeat(32), &old, &v).unwrap();
             assert!(
@@ -441,6 +438,9 @@ mod tests {
                 script.find("snapshot verification failed").unwrap()
                     < script.find("$uxRemove item=$uxOriginal").unwrap()
             );
+            assert!(script.find("$uxTargetBlocks>$uxBlocks").unwrap()
+                < script.find("$uxRemove item=$uxOriginal").unwrap());
+            assert!(script.contains("$uxLen + 4095") && script.contains("unexpected disk usage"));
             v.remote.push_str("\"; /system reboot");
             assert!(worker(&"c".repeat(32), &old, &v).is_err());
         }

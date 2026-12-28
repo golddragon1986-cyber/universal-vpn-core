@@ -8,6 +8,7 @@
 :local uxNeed @NEED@
 :local uxPayload @PAYLOAD@
 :local uxTargetBlocks @BLOCKS@
+:if ($uxPayload<1048576 || $uxPayload>$uxTargetBlocks || $uxTargetBlocks>109051904) do={:error "invalid image size"}
 :local uxRoot ""
 :local uxFile "uvpn-upgrade/previous.tar"
 :local uxTrial "uvpn-check-ram"
@@ -142,7 +143,7 @@ $uxBindings item=$uxOriginal volume=$uxVolume
 :local uxHard [/container get $uxOriginal memory-max]
 :local uxNote [:tostr [/container get $uxOriginal comment]]
 :local uxFreeStart [$uxFree path=$uxRoot]
-:if ([:typeof $uxSize]!="num" || $uxSize<1048576 || $uxSize>100663296 || $uxPayload>($uxSize + 2097152) || $uxFreeStart<1048576) do={:error "image growth or insufficient disk"}
+:if ([:typeof $uxSize]!="num" || $uxSize<1048576 || $uxSize>100663296 || $uxFreeStart<1048576) do={:error "image growth or insufficient disk"}
 :if ([:len $uxDns]=0 || [/system resource get free-memory]<33554432) do={:error "missing DNS or insufficient memory"}
 :if (!$uxPinned) do={
 :foreach uxHost in={"registry-1.docker.io";"auth.docker.io";"production.cloudfront.docker.com"} do={
@@ -181,7 +182,11 @@ $uxBindings item=$uxOriginal volume=$uxVolume
     :delay 1s
     :if ([/system resource get free-memory]<$uxNeed) do={:error "not enough RAM after stop"}
     :set uxSize [/container get $uxOriginal container-size]
-    :if ([:typeof $uxSize]!="num" || $uxPayload>($uxSize + 2097152)) do={:error "image would grow"}
+    :if ([:typeof $uxSize]!="num" || $uxSize<1048576 || $uxSize>100663296) do={:error "invalid source size"}
+    # RouterOS can retain a partial container-size from extraction.
+    # Reserve for at least the candidate, then measure the imported backup.
+    :local uxReserve $uxSize
+    :if ($uxTargetBlocks>$uxReserve) do={:set uxReserve $uxTargetBlocks}
     :set uxStep "snapshot"
     $uxWrite receipt=$uxReceipt value=($uxPrefix . "-/saving")
     /container save $uxOriginal file=$uxFile
@@ -195,8 +200,10 @@ $uxBindings item=$uxOriginal volume=$uxVolume
             :if ($uxStable>=4) do={:break}
         }
     }
-    :if ($uxStable<4 || [/disk get $uxRam free]<($uxSize+8388608) || [/system resource get free-memory]<($uxSize+33554432)) do={:error "incomplete snapshot or insufficient RAM"}
-    :local uxBeforeProbe [/disk get $uxRam free]
+    :if ($uxStable<4 || [/disk get $uxRam free]<($uxReserve+8388608) || [/system resource get free-memory]<($uxReserve+33554432)) do={:error "incomplete snapshot or insufficient RAM"}
+    # Disk counters in RouterOS lag file sizes. Count the archive itself,
+    # rounded to a tmpfs block, instead of subtracting a stale free reading.
+    :local uxBeforeProbe ([/disk get $uxRam size] - ((($uxLen + 4095) / 4096) * 4096) - 4096)
     :set uxStep "verify snapshot"
     $uxWrite receipt=$uxReceipt value=($uxPrefix . "-/verifying")
     /container add name=$uxTrial file=$uxFile root-dir=uvpn-upgrade/verify interface=$uxIface mountlists=$uxGroup envlists=$uxGroup dns=$uxDns start-on-boot=no logging=no
@@ -205,17 +212,16 @@ $uxBindings item=$uxOriginal volume=$uxVolume
     :set uxBackup [:tostr [/container get $uxProbe image-id]]
     :local uxCheckSize
     :local uxBlocks 0
-    :for tick from=1 to=12 do={
+    :for tick from=1 to=18 do={
         :delay 1s
         :set uxCheckSize [/container get $uxProbe container-size]
         :set uxBlocks ($uxBeforeProbe - [/disk get $uxRam free])
-        :if ($uxBlocks>=($uxSize - 4096) && ([:typeof $uxCheckSize]!="num" || $uxCheckSize>1048576)) do={:break}
+        :if ($uxBlocks>=$uxTargetBlocks && $uxBlocks>=($uxSize - 4096) && ([:typeof $uxCheckSize]!="num" || $uxCheckSize>1048576)) do={:break}
     }
-    # container-size can be absent on a stopped probe. Verify actual allocation
-    # after successful import and compare logical sizes when both are available.
+    # Either reported logical size may lag. Both must fit in the measured allocation.
     :log info ("UvpnC RAM: original " . $uxSize . " unpacked " . $uxBlocks . " compressed " . $uxLen)
-    :if ([:len $uxBackup]!=64 || $uxBlocks<($uxSize - 4096) || $uxBlocks>($uxSize + 16777216) || [/file get [find where name=$uxFile] size]!=$uxLen) do={:error "snapshot verification failed"}
-    :if ([:typeof $uxCheckSize]="num" && $uxCheckSize>1048576 && ($uxCheckSize<($uxSize - 2097152) || $uxCheckSize>($uxSize + 2097152))) do={:error "snapshot size differs"}
+    :if ([:len $uxBackup]!=64 || $uxBlocks<($uxSize - 4096) || $uxBlocks>117440512 || [/file get [find where name=$uxFile] size]!=$uxLen) do={:error "snapshot verification failed"}
+    :if ([:typeof $uxCheckSize]="num" && $uxCheckSize>1048576 && $uxCheckSize>($uxBlocks + 4096)) do={:error "snapshot size differs"}
     :if ($uxTargetBlocks>$uxBlocks) do={:error "new image requires more space than verified backup"}
     $uxRemove item=$uxProbe service=$uxTrial path="/uvpn-upgrade/verify"
     :set uxProbe
@@ -245,7 +251,14 @@ $uxBindings item=$uxOriginal volume=$uxVolume
     :set uxRegistryTouched false
     :set uxTmpTouched false
     :if ([/container get $uxCurrent image-id]!=$uxNew) do={:error "image digest mismatch"}
-    :if (([$uxFree path=$uxRoot] + 65536)<$uxFreeStart) do={:error "unexpected disk usage"}
+    # Check the final allocation after RouterOS has refreshed its counters.
+    :local uxRemaining 0
+    :for tick from=1 to=10 do={
+        :delay 1s
+        :set uxRemaining [$uxFree path=$uxRoot]
+        :if (($uxRemaining + 65536)>=$uxFreeStart) do={:break}
+    }
+    :if (($uxRemaining + 65536)<$uxFreeStart) do={:error "unexpected disk usage"}
     $uxBindings item=$uxCurrent volume=$uxVolume
     :set uxStep "trial"
     $uxWrite receipt=$uxReceipt value=($uxPrefix . "trial")

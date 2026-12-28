@@ -28,6 +28,10 @@ def rows():
             assert new["platform"] == old["platform"]
             assert 0 < new["sizes"]["files"] <= old["sizes"]["files"] + 2 * 1048576
             assert all(re.fullmatch("[0-9a-f]{64}", x["image_id"]) for x in (old, new))
+            # The 0.93b panel adds a small number of blocks to 0.92b.
+            # Budget only the pinned difference, never a second on-disk copy.
+            growth = max(0, new["sizes"]["blocks_4k"] - old["sizes"]["blocks_4k"])
+            assert growth <= 256 * 1024
             cpu = "arm64" if variant.startswith("arm64") else "arm"
             need = (144 if cpu == "arm64" else 128) if variant.endswith("-upx") else 160
             results.append(f':if ($uxOld="{old["image_id"]}" && $uxArch="{cpu}") do={{\n'
@@ -35,6 +39,7 @@ def rows():
                            f'    :set uxImage "golddragon86/universal-vpn-core:{VERSION}-{variant}"\n'
                            f'    :set uxPayload {new["sizes"]["files"]}\n'
                            f'    :set uxTargetBlocks {new["sizes"]["blocks_4k"]}\n'
+                           f'    :set uxGrowth {growth}\n'
                            f'    :set uxNeed {need * 1048576}\n'
                            f'    :set uxFrom "{source}"\n}}')
     return "\n".join(results)
@@ -56,6 +61,7 @@ def render():
 :local uxNeed 0
 :local uxPayload 0
 :local uxTargetBlocks 0
+:local uxGrowth 0
 :local uxPinned false
 ''' + rows() + '''
 :if ([:len $uxNew]!=64) do={:error "Expected an official 0.9b, 0.91b or 0.92b ARM image"}
@@ -64,6 +70,9 @@ def render():
 :local uxIp [:toip [:pick $uxAddr 0 [:find $uxAddr "/"]]]
 :if ([:typeof $uxIp]!="ip") do={:error "Invalid VETH address"}
 :local uxUrl ("http://" . $uxIp . ":9091/api/native/upgrade-check")
+:local uxStatus [:deserialize ([/tool fetch url=$uxUrl output=user as-value idle-timeout=5s]->"data") from=json options=json.no-string-conversion]
+:if (($uxStatus->"ready")!=true || ($uxStatus->"trial")!=false || [:len ($uxStatus->"version")]=0) do={:error "Original panel is not ready"}
+:set uxFrom ($uxStatus->"version")
 '''
     worker = header + worker[worker.index(':local uxRoot '):]
     verify = ''':local uxReady do={
@@ -88,6 +97,8 @@ def render():
     worker = worker.replace('receipt=$uxReceipt expected=($uxPrefix . "trial")',f'url=$uxUrl version="{VERSION}"')
     worker = worker.replace('receipt=$uxReceipt expected=($uxPrefix . "restoring")','url=$uxUrl version=$uxFrom')
     worker = worker[:worker.index(':if ([:typeof $uxReceipt]="id")')] + worker[worker.index(':if ([:typeof $uxRam]="id" && !$uxKeep)'):]
+    worker = worker.replace('($uxRemaining + 65536)', '($uxRemaining + $uxGrowth + 65536)')
+    worker = worker.replace('$uxFreeStart<1048576', '$uxFreeStart<(1048576 + $uxGrowth)')
     # A one-shot operator confirmation is consumed before any asynchronous work.
     preflight, transition = worker.split(':onerror uxWhy in={')
     prompt = ''':put ("UvpnC " . $uxFrom . " -> " . $uxImage . " | RAM after stop: " . ($uxNeed / 1048576) . " MiB")
