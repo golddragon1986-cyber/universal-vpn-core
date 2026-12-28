@@ -6,6 +6,15 @@ const {chromium}=require('playwright');
 const source=path.join(__dirname,'rust','src');
 const {estimate,speed}=require('./rust/src/capacity.js');
 const M=1024**2;
+// Cross-check the advice with the live installer rather than an older release.
+const installer=require('node:fs').readFileSync(path.join(__dirname,'../../scripts/install-latest.rsc'),'utf8');
+const ramLine=installer.match(/^:local ramBytes .+$/m)[0];
+function ramFor(arch,upx=false){
+  const asset='universal-vpn-core-'+arch+(upx?'-upx':'')+'.tar';
+  const bytes=Number(ramLine.split('"'+asset+'"=')[1].split(/[;}]/)[0]);
+  assert.ok(bytes>0 && bytes%M===0,asset);
+  return bytes/M;
+}
 function fixture(arm,upx,total=arm?256:1024){
   const base=arm?(upx?85:40):(upx?100:50);
   return {model:arm?'hAP ac^3':'hAP ax^3',architecture:arm?'arm':'arm64',version:'7.25.1',
@@ -120,6 +129,7 @@ async function main(){
   await root.getByText('Active clients',{exact:true}).waitFor();
   assert.match(await root.innerText(),/up to 40 Mbps/);
   assert.match(await root.locator('.cap-details').textContent(),/85 MiB of free disk space for standard or 50 MiB for UPX/);
+  assert.ok((await root.locator('.cap-details').textContent()).includes(ramFor('armv7')+' MiB of free RAM for Full or '+ramFor('armv7',true)+' MiB for UPX'));
   assert.doesNotMatch(await root.innerText(),/per core/);
   assert.match(await note.innerText(),/rebooting.*installation cache.*Check RouterOS/i);
   assert(!/[а-яё]/i.test(await root.innerText()));
@@ -144,6 +154,8 @@ async function main(){
       await go();
       assert.match(await root.locator('.cap-advice').innerText(),advice);
       assert.match(await root.locator('.cap-details').textContent(),/85 МиБ для обычного образа или от 50 МиБ для UPX/);
+      const arch=arm?'armv7':'arm64';
+      assert.ok((await root.locator('.cap-details').textContent()).includes(ramFor(arch)+' МиБ ОЗУ для Full или '+ramFor(arch,true)+' МиБ для UPX'));
     }
   }
   for(const [architecture,full] of [['x86',90],['i386',90],['i686',90],['x86_64',95],['x86-64',95],['amd64',95]]){
@@ -155,6 +167,8 @@ async function main(){
     await p.locator('#language-toggle').click();
     await root.getByText(/Scenario capacity measurements for x86/).waitFor();
     assert.ok((await root.innerText()).includes(full+' MiB of free disk space for standard or 50 MiB for UPX'));
+    const arch=full===90?'386':'amd64';
+    assert.ok((await root.innerText()).includes(ramFor(arch)+' MiB of free RAM for Full or '+ramFor(arch,true)+' MiB for UPX'));
     await p.locator('#language-toggle').click();
   }
   info=fixture(false,false);info.free_memory=310*M;info.installation.memory.total=70*M;
