@@ -815,7 +815,7 @@ main{padding-top:10px}
     </aside>
     <div class="box stack" id="usage-card">
       <div class="spread"><h2><span id="usage-title">Учёт трафика</span><a hidden id="usage-clients" data-page="clients" href="?tab=clients&amp;view=stats" title="Статистика клиентов">Учёт трафика</a></h2>
-        <select id="usage-kind" aria-label="Разбивка трафика"><option value="nodes">Соединения VPN</option><option value="clients">Клиенты</option><option value="routes">Маршруты</option><option value="rules">Типы правил</option></select>
+        <select id="usage-kind" aria-label="Разбивка трафика"><option value="nodes">Соединения VPN</option><option value="clients">Клиенты</option><option value="routes">Маршруты</option><option value="rule_ids">По правилам</option><option value="rules">Типы правил</option></select>
       </div>
       <div id="usage-table"></div><p class="hint" id="usage-status"></p>
     </div>
@@ -1420,7 +1420,7 @@ function renderTotals(m){
  };
  const names=new Map(list(state.nodes).map(r=>[r.name,[r.subscription,r.label].filter(Boolean).join(' · ')]));
  const rows=Object.entries(m[kind]||{}).sort((a,b)=>b[1].download+b[1].upload-a[1].download-a[1].upload);
- table('usage-table',[$('usage-kind').selectedOptions[0].label,'Принято','Отправлено','Суммарно'],rows.map(([k,r])=>[(k==='__other__'?'Прочие':kind==='clients'?clientCell(k):names.get(k)||k),size(r.download),size(r.upload),size(r.download+r.upload)]),'Нет замеров для этого раздела');
+ table('usage-table',[$('usage-kind').selectedOptions[0].label,'Принято','Отправлено','Суммарно'],rows.map(([k,r])=>[(k==='__other__'?'Прочие':kind==='clients'?clientCell(k):kind==='rule_ids'?window.ruleIdentity.totalCell(k):names.get(k)||k),size(r.download),size(r.upload),size(r.download+r.upload)]),'Нет замеров для этого раздела');
  text('usage-status',(m.online?'Последний опрос в '+timestamp(m.sampled):'Нет свежих данных')+'. Суммы сохраняются на диске.'+(m.source==='core'?' Ядро учитывает и завершённые соединения.':' Доступны только замеры открытых соединений.')+(m.capped?(m.source==='core'?' Достигнут лимит записей, новые ключи объединены в «Прочие».':' Достигнут лимит в 4096 соединений.'):'')+(m.live_capped?' Отображаются первые 4096 открытых соединений.':'')+(m.save_error?' Ошибка сохранения счётчиков.':''))
 }
 function latestResources(){
@@ -1767,7 +1767,12 @@ function fillSettings(data){
   draftEdit.hasIPv6=Object.hasOwn(data,'ipv6');
   $('dns-mode').value=data.mode;$('upstreams').value=data.upstreams.join('\n');
   targetChoices($('fallback'),data.fallback,true);
-  $('extra-rules').replaceChildren();data.rules.forEach(addRule);
+  $('extra-rules').replaceChildren();
+  data.rules.forEach((rule,i)=>{
+    addRule(rule);
+    const key=(data.rule_keys||draftEdit.context.rule_keys)?.extra?.[i];
+    if(key)$('extra-rules').lastElementChild.dataset.localKey=key;
+  });
   $('extra-block').open=data.rules.length>0;
   $('extra-block').hidden=!data.rules.length&&!$('sr-panel').hidden;
   window.scenarioDNS?.fill(draftEdit.context,data,draftEdit);
@@ -1785,6 +1790,10 @@ function readSettings(){
     if(draftEdit.hasIPv6||$('scenario-ipv6').checked)settings.ipv6=$('scenario-ipv6').checked;
     return window.scenarioDNS?.read(settings)??settings;
   };
+  if(profile&&(draftEdit.context.rule_keys||draftEdit.ruleSettings?.rule_keys)){
+    profile.rule_keys={rows:scenarioRules.keys(),extra:Array.from($('extra-rules').children,
+      row=>row.dataset.localKey??=window.ruleIdentity.newKey())};
+  }
   if(profile)return withDNS({mode:$('dns-mode').value,upstreams,rules,...profile});
   const routing=$('scenario-routing').value.split('\n').map(s=>s.trim()).filter(Boolean);
   return withDNS({mode:$('dns-mode').value,upstreams,rules,fallback:$('fallback').value,routing,...(draftEdit.legacy?{legacy:draftEdit.legacy}:{})});
@@ -1797,7 +1806,7 @@ function checkedSettings(data,saving){
   const known=value=>draftEdit.targets.some(t=>t.value===value);
   if(data&&Object.hasOwn(data,'routing')&&(!Array.isArray(data.routing)||data.routing.length>2048||!data.routing.length||data.routing.some(r=>typeof r!=='string'||/[\n\r]/.test(r))))throw new Error('В routing укажите список строк с правилами.');
   if(draftEdit.legacy&&!data?.legacy)throw new Error('Сохраните раздел legacy с настройками 0.7.3.');
-  const keys=(data&&Object.hasOwn(data,'routing')?'fallback|mode|routing|rules|upstreams':'fallback|mode|rules|upstreams')+(data&&Object.hasOwn(data,'legacy')?'|legacy':'')+
+  const keys=(data&&Object.hasOwn(data,'routing')?'fallback|mode|routing|rules|upstreams':'fallback|mode|rules|upstreams')+(data&&Object.hasOwn(data,'legacy')?'|legacy':'')+(data?.rule_keys?'|rule_keys':'')+
     (typeof data?.ipv6==='boolean'?'|ipv6':'')+(data&&Array.isArray(data.dns_groups)?'|dns_groups':'')+(data?.geo_refs&&typeof data.geo_refs==='object'?'|geo_refs':'');
   if(!exact(data,keys)||!Array.isArray(data.upstreams)||!Array.isArray(data.rules))
     throw new Error('В JSON нужны mode, fallback и два списка upstreams и rules.');
@@ -1909,7 +1918,7 @@ async function openSettings(item){
   }
   if($('scenario-editor').open)return;
   if(!state.settings||busy)return;
-  const context={scenario_geo:data.scenario_geo,geodata:data.geodata||state.geodata,dns_scope:data.dns_scope,panel_rules:data.panel_rules,rule_labels:data.rule_labels,providers:data.providers||data.network?.providers,targets:data.targets};
+  const context={rule_keys:data.rule_keys,rule_book:data.rule_book,scenario_geo:data.scenario_geo,geodata:data.geodata||state.geodata,dns_scope:data.dns_scope,panel_rules:data.panel_rules,rule_labels:data.rule_labels,providers:data.providers||data.network?.providers,targets:data.targets};
   const immediate=subscriptionScenario(state,key);
   draftEdit={id:state.active,key,external,revision,context,saveLabel:immediate?'Сохранить и применить':'Сохранить в черновик',originalLegacy:!!(data.draft||data.settings).legacy,legacy:(data.draft||data.settings).legacy,source:list(data.source_rules),targets:list(data.targets),privateDNS:list(data.settings.upstreams).length===0};
   draftEdit.selectiveDNS=data.selective_dns;
@@ -1935,7 +1944,12 @@ $('draft-save').onclick=async()=>{
   try{
     if(!$('json-pane').hidden&&!await window.scenarioJSON.toForm())return;
     const settings=checkedSettings(readSettings(),true);
-    if(!settings.legacy&&JSON.stringify(settings.routing)===JSON.stringify(draftEdit.source))delete settings.routing;
+    if(!settings.legacy&&JSON.stringify(settings.routing)===JSON.stringify(draftEdit.source)&&
+       (!settings.rule_keys||JSON.stringify(settings.rule_keys.rows)===JSON.stringify(draftEdit.context.rule_keys?.rows))){
+      delete settings.routing;
+      if(settings.rule_keys?.extra.length)settings.rule_keys.rows=[];
+      else delete settings.rule_keys;
+    }
     busy='draft';editorError();$('scenario-editor').inert=true;text('draft-save','Сохраняем…');
     const out=draftEdit.external?
       await request('native/edit',{module:'scenario',action:'settings',args:{key:draftEdit.key,settings},id:draftEdit.id,revision:draftEdit.revision}):

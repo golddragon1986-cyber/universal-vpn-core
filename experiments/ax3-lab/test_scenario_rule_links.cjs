@@ -159,6 +159,46 @@ async function main(){
     await fresh.click();
     await detail.waitFor();
     assert.match(await detail.locator('h2,h3').first().textContent(),/2/);
+    await close();
+    // Both rows were compiled from the same type. The original decision now
+    // points at a different index and its old text no longer matches either.
+    const first='a'.repeat(32), second='b'.repeat(32), removed='f'.repeat(32);
+    current.rule_keys={rows:[first,second],extra:[]};
+    current.rule_book={
+      [first]:{origin:'rows',scenario:A,index:0,name:'First set'},
+      [second]:{origin:'rows',scenario:A,index:1,name:'Renamed second set'}
+    };
+    current.traffic={rules:{AND:{download:80000,upload:0}},rule_ids:{
+      [first]:{download:111,upload:0},[second]:{download:222,upload:0},
+      [removed]:{download:333,upload:0}
+    }};
+    flows.rows[0].path=[{...step(sets[0],9),rule_uid:second}];
+    flows.rows[1].path=[{...step(sets[1],10,false),rule_uid:removed}];
+    await page.reload();
+    await page.locator('#diag-monitor').click();
+    const pinned=page.locator('tr[data-flow="c0"] td:nth-child(3) button.editor-link');
+    await pinned.waitFor();
+    assert.match(await pinned.innerText(),/Renamed second set/);
+    assert.equal(await fresh.count(),0,'deleted ID must not fall back to current index');
+    await pinned.click();
+    await detail.waitFor();
+    assert.match(await detail.locator('h2,h3').first().textContent(),/2/);
+    await detail.evaluate(e=>e.close());
+    await page.getByRole('button',{name:'Выше · правило 2',exact:true}).click();
+    await page.waitForFunction(()=>readSettings().rule_keys.rows[0]==='b'.repeat(32));
+    assert.deepEqual(await page.evaluate(()=>checkedSettings(readSettings(),true).rule_keys.rows),[second,first]);
+    await close();
+    await page.goto('https://panel.test/?tab=overview');
+    await page.locator('#usage-kind').selectOption('rule_ids');
+    await page.locator('#usage-table .editor-link').first().waitFor();
+    assert.equal(await page.locator('#usage-table .editor-link').count(),2);
+    const totals=await page.locator('#usage-table').innerText();
+    assert.match(totals,/111/);assert.match(totals,/222/);assert.match(totals,/333/);
+    assert.doesNotMatch(totals,/AND/);
+    await page.locator('#usage-table .editor-link').filter({hasText:'Renamed second set'}).click();
+    await detail.waitFor();
+    assert.match(await detail.locator('h2,h3').first().textContent(),/2/);
+    await close();
     assert.deepEqual(errors,[]);
     console.log('PASS scenario rule links, disabled + expanded rows, services, personal paths, fallback, stale and unsaved guards');
   }finally{await browser.close()}

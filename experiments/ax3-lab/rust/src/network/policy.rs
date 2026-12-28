@@ -539,6 +539,7 @@ pub(super) fn compile(
     cfg: &Value,
     choices: &[Value],
     sources: &mut Vec<i32>,
+    source_clients: &mut Vec<String>,
 ) -> Checked<Vec<Value>> {
     let mut result = Vec::new();
     for (network, row) in clients(net, Some(choices))? {
@@ -554,6 +555,8 @@ pub(super) fn compile(
                     return Err("Не удалось подготовить правила персонального сценария клиента");
                 }
                 let src = network.text();
+                source_clients.push(row.id.clone());
+                source_clients.push(row.id.clone());
                 result.push(format!("SUB-RULE,(SRC-IP-CIDR,{src}),{key}").into());
                 // A missing adapter or unsupported transport can make Mihomo
                 // continue at the next root rule. Never fall into shared policy.
@@ -562,6 +565,7 @@ pub(super) fn compile(
             }
             other => other,
         };
+        source_clients.push(row.id.clone());
         result.push(format!("SRC-IP-CIDR,{},{route}", network.text()).into());
     }
     // Keep ownership parallel to the emitted rules, including deduplication
@@ -668,11 +672,11 @@ mod personal_tests {
         let key = crate::personal::branch(A);
         for invalid in [Value::Null, json!([]), json!("MATCH,DIRECT")] {
             cfg["sub-rules"][key.as_str()] = invalid;
-            assert!(compile(&net, &cfg, &choices, &mut vec![]).is_err());
+            assert!(compile(&net, &cfg, &choices, &mut vec![], &mut vec![]).is_err());
         }
         cfg["sub-rules"][key.as_str()] = json!(["MATCH,REJECT"]);
         let mut owners = vec![];
-        let rules = compile(&net, &cfg, &choices, &mut owners).unwrap();
+        let rules = compile(&net, &cfg, &choices, &mut owners, &mut vec![]).unwrap();
         assert_eq!(rules, vec![
             json!(format!("SUB-RULE,(SRC-IP-CIDR,10.0.0.8/29),{key}")),
             json!("SRC-IP-CIDR,10.0.0.8/29,REJECT"),
@@ -704,7 +708,7 @@ mod personal_tests {
         }
         let choices = super::super::choices(&cfg, &Value::Null);
         let mut owners = vec![];
-        let rules = compile(&net, &cfg, &choices, &mut owners).unwrap();
+        let rules = compile(&net, &cfg, &choices, &mut owners, &mut vec![]).unwrap();
         assert_eq!(owners, vec![0; rules.len()]);
         for octet in 0..32 {
             let address = format!("10.0.0.{octet}");

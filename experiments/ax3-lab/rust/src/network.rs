@@ -282,17 +282,19 @@ pub fn apply(data: &Value, cfg: &mut Value, view: &mut Value) -> Checked<()> {
         .flatten()
         .any(|s| s["id"] == view["active"] && s["kind"] == "blocked");
     if let Some(domains) = &net.domains {
-        domain::apply(domains, cfg, blocked)?;
+        domain::apply(domains, cfg, blocked, view)?;
         use sha2::{Digest, Sha256};
         shown["domains"] = format!("{:x}", Sha256::digest(data["domains"].to_string())).into();
     }
     let mut owners = Vec::new();
-    let additional = policy::compile(&net, cfg, &available, &mut owners)?;
+    let mut client_owners = Vec::new();
+    let additional = policy::compile(&net, cfg, &available, &mut owners, &mut client_owners)?;
     shown["route_owners"] = owners.into();
     shown["route_start"] = cfg["rules"]
         .as_array()
         .map_or(0, |r| crate::settings::protected_prefix(r))
         .into();
+    crate::rule_ids::policy(cfg, view, &shown, &client_owners)?;
     shown["route_sets"] = routes::providers(cfg);
     let exported = routes::scenario_exports(cfg, &view["settings"])?;
     if exported.as_array().is_some_and(|nets| !nets.is_empty()) {

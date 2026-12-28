@@ -53,16 +53,30 @@ fn ledger(agent: &ureq::Agent) -> Result<Option<Ledger>, ()> {
         Err(ureq::Error::StatusCode(404)) => return Ok(None),
         _ => return Err(()),
     };
-    let snapshot: Ledger =
+    #[derive(serde::Deserialize)]
+    struct Wire {
+        #[serde(flatten)]
+        ledger: Ledger,
+        #[serde(default)]
+        rule_ids: BTreeMap<String, [u64; 2]>,
+    }
+    let Wire { ledger: mut snapshot, rule_ids }: Wire =
         serde_json::from_reader(res.body_mut().with_config().limit(3 * 1024 * 1024).reader())
             .map_err(|_| ())?;
-    if snapshot.session.len() != 36
+    if rule_ids.len() > 1025
+        || rule_ids.keys().any(|id| id != "__other__" && !crate::rule_ids::valid(id))
+        || snapshot.session.len() != 36
         || snapshot.totals.len() != 4
         || AXES
             .iter()
             .any(|axis| !snapshot.totals.get(*axis).is_some_and(|t| t.len() <= 1025))
     {
         return Err(());
+    }
+    // Older cores only provide the four type-level axes. Never distribute
+    // historical totals across unrelated rules of the same type.
+    if !rule_ids.is_empty() {
+        snapshot.totals.insert("rule_ids".into(), rule_ids);
     }
     Ok(Some(snapshot))
 }
@@ -71,7 +85,7 @@ fn merge_ledger(out: &mut Value, last: &mut Option<Ledger>, current: Ledger) -> 
     let mut changed = prev.is_none() || out["capped"] != current.capped;
     out["capped"] = current.capped.into();
     out["source"] = "core".into();
-    for axis in AXES {
+    for axis in AXES.into_iter().chain(["rule_ids"]) {
         let Some(entries) = current.totals.get(axis) else {
             continue;
         };
@@ -393,6 +407,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn identity_ledger_is_independent_of_type_totals_and_cursor_restarts() {
+        let id = "abcd".repeat(8);
+        let mut totals = json!({"rules":{"SRC-IP-CIDR":{"download":500}}});
+        let mut cursor = None;
+        let mut snap = meter("session", 30);
+        assert!(merge_ledger(&mut totals, &mut cursor, snap));
+        assert!(totals["rule_ids"].is_null());
+        snap = meter("session", 50);
+        snap.totals.insert("rule_ids".into(), BTreeMap::from([(id.clone(), [20, 2])]));
+        assert!(merge_ledger(&mut totals, &mut cursor, snap));
+        assert_eq!(totals["rules"]["SRC-IP-CIDR"]["download"], 550);
+        assert_eq!(totals["rule_ids"][&id]["download"], 20);
+        totals["_cursor"] = json!(cursor);
+        let mut cursor = take_cursor(&mut totals);
+        let mut next = meter("session", 55);
+        next.totals.insert("rule_ids".into(), BTreeMap::from([(id.clone(), [25, 2])]));
+        merge_ledger(&mut totals, &mut cursor, next);
+        let mut restarted = meter("next", 5);
+        restarted.totals.insert("rule_ids".into(), BTreeMap::from([(id.clone(), [5, 1])]));
+        merge_ledger(&mut totals, &mut cursor, restarted);
+        assert_eq!(totals["rule_ids"][&id], json!({"download":30,"upload":3}));
+    }
     #[test]
     fn short_lived_bytes_survive_polls_and_restarts() {
         let mut totals = json!({"clients":{"10.0.0.35":{"download":721,"upload":0}}});

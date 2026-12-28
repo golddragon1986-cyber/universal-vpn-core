@@ -185,9 +185,14 @@ function scenarioLink(row,cls='',tag='span'){
 // Live flows keep their original decision. Index alone cannot identify
 // a shared rule after a reload; verify the applied condition and destination.
 function reference(step){
+  if(step?.kind==='SubRules'&&step.scenario_id)return {kind:'scenario',id:step.scenario_id};
+  if(step?.rule_uid){
+    const ref=window.ruleIdentity?.ruleRef(catalog,step.rule_uid);
+    if(ref?.kind==='scenarioRule'&&ref.id!==step.scenario_id)return;
+    return ref;
+  }
   if(!step?.scenario_id||!step.index||!step.kind)return;
   const id=step.scenario_id;
-  if(step.kind==='SubRules')return {kind:'scenario',id};
   if(step.rule_id)return {kind:'rule',id:step.rule_id};
   if(step.route_id)return {kind:'route',id:step.route_id};
   if(step.table)return {kind:'scenarioRule',id};
@@ -208,7 +213,7 @@ function reference(step){
 }
 function ruleLink(step,name,node,target=reference(step)){
   const links=window.editorLinks;
-  if(!links||!target)return node;
+  if(!links||!target?.kind)return node;
   return target.kind==='scenarioRule'?links.scenarioRule(target.id,step,name,node):
     links[target.kind](target.id,name,node)
 }
@@ -279,6 +284,7 @@ function condition(step){
   const detail=box('');detail.append(title);
   if(label)detail.append(ruleLink(step,label,ref?.preset?el('b','',label):raw(label,'','b'),ref));
   if(ref?.excluded)detail.append(hint('С исключениями'));
+  if(step.rule_uid)detail.append(raw('ID · '+step.rule_uid,'dg-expr','small'));
   if(step.payload)detail.append(raw(step.payload,'dg-expr','div'));
   else if(String(step.kind).toUpperCase()==='MATCH')detail.append(hint('Все остальные назначения'));
   if(step.table&&!step.scenario)detail.append(raw(step.table,'dim','small'));
@@ -610,6 +616,7 @@ function mount(root){
     const caption=[hit?.index?'№ '+hit.index:'',hit?.kind||row.rule].filter(Boolean).join(' ');
     const ref=reference(hit),name=ref?.name||hit?.rule_name;
     const kind=raw(caption,'dg-kind');
+    if(hit?.rule_uid)kind.title='ID · '+hit.rule_uid;
     rule.append(name?kind:ruleLink(hit,caption,kind));
     // Long expressions remain available in the connection path. When the
     // current catalogue cannot prove ownership, offer no guessed editor link.

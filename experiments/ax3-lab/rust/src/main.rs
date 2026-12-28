@@ -33,6 +33,7 @@ mod queue;
 mod rank;
 mod router;
 mod rule_catalog;
+mod rule_ids;
 mod rule_lookup;
 mod scenario_capture;
 mod scenario_geo;

@@ -1,0 +1,72 @@
+diff --git a/tunnel/statistic/uvpnc_meter.go b/tunnel/statistic/uvpnc_meter.go
+--- a/tunnel/statistic/uvpnc_meter.go
++++ b/tunnel/statistic/uvpnc_meter.go
+@@ -18,7 +18,7 @@
+ 	overflow bytePair
+ 	sum      [2]uint64 // scratch space used only under the snapshot lock
+ }
+-type meterAxes [4]*meterAxis
++type meterAxes [5]*meterAxis
+ type trafficBuckets struct {
+ 	pair     *bytePair
+ 	separate *meterAxes
+@@ -53,7 +53,7 @@
+ 	mu      sync.Mutex
+ 	session string
+ 	capped  bool
+-	slots   [4]map[string]*meterAxis
++	slots   [5]map[string]*meterAxis
+ 	groups  map[meterAxes]*bytePair
+ }
+ 
+@@ -83,7 +83,7 @@
+ }
+ 
+ // Each tracker holds stable counters for its full lifetime, even if a final
+-// read races with Close. Only the uncommon overflow path needs four adds.
++// read races with Close. Only the uncommon overflow path needs five adds.
+ func (l *trafficLedger) counters(key meterAxes) trafficBuckets {
+ 	if p := l.groups[key]; p != nil {
+ 		return trafficBuckets{pair: p}
+@@ -101,7 +101,11 @@
+ }
+ 
+ func (l *trafficLedger) attach(info *TrackerInfo) trafficBuckets {
+-	var src, node, route string
++	var src, node, route, id string
++	// Attribute bytes once, at the final decision, not to dispatch or rematches.
++	if path := info.UVPNCPath; len(path) > 0 {
++		id = path[len(path)-1].RuleID
++	}
+ 	if m := info.Metadata; m != nil && m.SrcIP.IsValid() {
+ 		src = m.SrcIP.Unmap().String()
+ 	}
+@@ -122,13 +126,14 @@
+ 	}
+ 	l.mu.Lock()
+ 	defer l.mu.Unlock()
+-	b := l.counters(meterAxes{l.bucket(0, src), l.bucket(1, info.Rule), l.bucket(2, node), l.bucket(3, route)})
++	b := l.counters(meterAxes{l.bucket(0, src), l.bucket(1, info.Rule), l.bucket(2, node), l.bucket(3, route), l.bucket(4, id)})
+ 	b.credit(info.DownloadTotal.Load(), true)
+ 	b.credit(info.UploadTotal.Load(), false)
+ 	return b
+ }
+ 
+ type TrafficSnapshot struct {
++	RuleIDs map[string][2]uint64            `json:"rule_ids"`
+ 	Session string                          `json:"session"`
+ 	Capped  bool                            `json:"capped"`
+ 	Totals  map[string]map[string][2]uint64 `json:"totals"`
+@@ -158,7 +163,11 @@
+ 			rows[k] = [2]uint64{v.sum[0] + v.overflow.down.Load(), v.sum[1] + v.overflow.up.Load()}
+ 			v.sum = [2]uint64{}
+ 		}
+-		s.Totals[dimensions[i]] = rows
++		if i == len(dimensions) {
++			s.RuleIDs = rows
++		} else {
++			s.Totals[dimensions[i]] = rows
++		}
+ 	}
+ 	return s
+ }

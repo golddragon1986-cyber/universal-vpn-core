@@ -567,6 +567,7 @@ fn assemble(id: &str, old: &Value, preview_only: bool, primary: bool) -> Checked
     }
     catalog["rule_labels"] = crate::rule_catalog::labels(&config, &catalog);
     customize(id, old, &mut catalog, &mut config)?;
+    crate::rule_ids::scenario(id, &mut config, &mut catalog)?;
     catalog["scenario_geo"] =
         crate::scenario_geo::sources(&config, &catalog, &vpn, &modules["geo"]);
     catalog
@@ -621,13 +622,18 @@ fn build_view(id: &str, old: &Value, preview_only: bool) -> Checked<Candidate> {
     crate::speed::configure(&mut config, &catalog)?;
     crate::corelog::configure(&mut config)?;
     crate::tcp_ingress::configure(&mut config)?;
+    crate::rule_ids::verify(&config)?;
     catalog["router_configured"] = crate::router::configured().into();
     let rules: Vec<_> = config["rules"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(Value::as_str)
-        .filter_map(public_rule)
+        .enumerate()
+        .filter_map(|(i, line)| {
+            let mut shown = public_rule(line.as_str()?)?;
+            shown["rule_uid"] = config["uvpnc-rule-ids"][""][i].clone();
+            Some(shown)
+        })
         .collect();
     catalog
         .as_object_mut()
@@ -1256,6 +1262,7 @@ fn inspect_scenario(base: &Value, key: &str, settings: Option<&Value>) -> Checke
     let selective = crate::network::selective_dns(&preview);
     Ok(
         json!({"selective_dns":selective,"preferred":preview["preferred"],"domain_providers":preview["network"]["domain_providers"],
+        "rule_keys":preview["rule_keys"].take(),"rule_book":preview["rule_book"].take(),
         "source_rules":preview["source_rules"].take(),"settings":preview["settings"].take(),"targets":preview["targets"].take(),
         "rules":preview["rules"].take(),"dns":preview["dns"].take(),"dns_scope":preview["dns_scope"].take(),
         "scenario_geo":preview["scenario_geo"].take(),"panel_rules":preview["panel_rules"].take(),"rule_labels":preview["rule_labels"].take(),"providers":preview["network"]["providers"].take()}),
@@ -1836,7 +1843,8 @@ pub fn dispatch(path: &str, post: bool, body: &[u8]) -> (&'static str, Value) {
 // inherit an old view and a live core without protocol recognition.
 fn migrate_live_view(state: &mut Value) -> Checked<()> {
     let previous = &state["view"]["network"]["scenario_capture"];
-    if previous.is_boolean() && state["view"]["network"]["ingress_version"] == 3 {
+    let needs_rule_ids = !state["view"]["rule_book"].is_object();
+    if !needs_rule_ids && previous.is_boolean() && state["view"]["network"]["ingress_version"] == 3 {
         return Ok(());
     }
     let id = state["id"].as_str().ok_or("Нет активного сценария")?;
@@ -1844,7 +1852,7 @@ fn migrate_live_view(state: &mut Value) -> Checked<()> {
     let candidate = build(&id, state)?;
     // On a hot upgrade a previously selective policy may need sniffing
     // and a different ingress. Do not disturb an unchanged running core.
-    if !previous.is_boolean() || candidate.view["network"]["scenario_capture"] == true
+    if needs_rule_ids || !previous.is_boolean() || candidate.view["network"]["scenario_capture"] == true
         || candidate.state["vpn_endpoints"] != state["vpn_endpoints"] {
         reload(&candidate)?;
         save(RUN, &candidate.config)?;

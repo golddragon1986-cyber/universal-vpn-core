@@ -563,7 +563,7 @@ fn provider(cfg: &mut Value, key: &str, path: &str) -> Checked<()> {
 fn references(text: &str, name: &str) -> bool {
     text.split([',', '(', ')']).any(|token| token == name)
 }
-fn wire_rules(cfg: &mut Value, d: &Domains, blocked: bool) -> Checked<()> {
+fn wire_rules(cfg: &mut Value, d: &Domains, blocked: bool, view: &mut Value) -> Checked<()> {
     let source = cfg["rule-providers"].get(BASE).is_some() && !d.cleared;
     let local = !d.local.is_empty();
     let excluded = !d.excluded.is_empty();
@@ -611,8 +611,8 @@ fn wire_rules(cfg: &mut Value, d: &Domains, blocked: bool) -> Checked<()> {
             extra.push(Value::from(format!("{expression},SELECTOR")));
         }
     }
-    rules.splice(at..at, extra);
-    Ok(())
+    rules.splice(at..at, extra.iter().cloned());
+    crate::rule_ids::generated(cfg, view, at, &extra)
 }
 fn wire_dns(cfg: &mut Value, d: &Domains, integrate: bool, blocked: bool) -> Checked<()> {
     let dns = &mut cfg["dns"];
@@ -687,7 +687,7 @@ fn wire_dns(cfg: &mut Value, d: &Domains, integrate: bool, blocked: bool) -> Che
     Ok(())
 }
 
-pub(super) fn apply(d: &Domains, cfg: &mut Value, blocked: bool) -> Checked<()> {
+pub(super) fn apply(d: &Domains, cfg: &mut Value, blocked: bool, view: &mut Value) -> Checked<()> {
     d.validate()?;
     // A user may update the dataset while a subscription scenario is active.
     // Preparation alone must not change the routing of unrelated profiles.
@@ -707,7 +707,7 @@ pub(super) fn apply(d: &Domains, cfg: &mut Value, blocked: bool) -> Checked<()> 
     if d.override_excluded {
         provider(cfg, EXCLUDED, &d.excluded)?;
     }
-    wire_rules(cfg, d, blocked)?;
+    wire_rules(cfg, d, blocked, view)?;
     wire_dns(cfg, d, integrate, blocked)
 }
 
@@ -774,7 +774,7 @@ mod tests {
         let mut d = Domains::default();
         d.answers.insert("missing.org".into(), "NODOMAIN".into());
         d.answers.insert("fake.org".into(), "FakeIP".into());
-        apply(&d, &mut cfg, false).unwrap();
+        apply(&d, &mut cfg, false, &mut Value::Null).unwrap();
         assert_eq!(
             cfg["dns"]["nameserver-policy"]["+.missing.org"][0],
             "rcode://name_error"
@@ -810,6 +810,22 @@ mod tests {
         assert_eq!(other["dns"]["fake-ip-filter"][1],"RULE-SET,RU-BLOCKED-EXCLUDED,real-ip");
     }
     #[test]
+    fn exclusion_changes_the_predicate_but_not_its_identity() {
+        let rules = json!(["RULE-SET,blocked-from-ru,SELECTOR","MATCH,DIRECT"]);
+        let mut cfg = json!({"rules": rules});
+        let mut view = json!({"source_rules":rules,"settings":{}});
+        crate::rule_ids::scenario("s", &mut cfg, &mut view).unwrap();
+        let ids = cfg["uvpnc-rule-ids"][""].clone();
+        let domains = Domains {excluded:"test".into(),local:"local".into(),..Domains::default()};
+        wire_rules(&mut cfg, &domains, true, &mut view).unwrap();
+        assert!(cfg["rules"][0].as_str().unwrap().starts_with("AND,"));
+        let result = &cfg["uvpnc-rule-ids"][""];
+        assert_eq!(ids[0],result[0]);
+        assert_eq!(ids[1],result[2]);
+        assert_ne!(ids[0],result[1]);
+        crate::rule_ids::verify(&cfg).unwrap();
+    }
+    #[test]
     fn local_rule_without_base_and_avoid_duplicate_exclusion() {
         let mut cfg = json!({"rules":["RULE-SET,other,DIRECT","MATCH,DIRECT"]});
         let d = Domains {
@@ -817,9 +833,9 @@ mod tests {
             excluded: "packed".into(),
             ..Domains::default()
         };
-        wire_rules(&mut cfg, &d, false).unwrap();
+        wire_rules(&mut cfg, &d, false, &mut Value::Null).unwrap();
         let once = cfg.clone();
-        wire_rules(&mut cfg, &d, false).unwrap();
+        wire_rules(&mut cfg, &d, false, &mut Value::Null).unwrap();
         assert_eq!(cfg, once);
         assert_eq!(cfg["rules"][0], "RULE-SET,other,DIRECT");
         assert_eq!(

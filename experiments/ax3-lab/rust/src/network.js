@@ -1057,7 +1057,10 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
         catch(e){target.value=row.target;toast(e.message,true)}
         finally{target.disabled=false}
       };
-      const meter=note('');meter.dataset.traffic='rules';meter.dataset.key=row.condition.kind;
+      const meter=note('');
+      const uid=window.ruleIdentity?.uidFor(s,'rule',null,i);
+      if(uid)window.ruleIdentity.bindMeter(meter,uid);
+      else{meter.dataset.traffic='rules';meter.dataset.key=row.condition.kind}
       const capable=window.ruleForm.flags(row.condition,row.target,new Map(Object.entries(s.rule_labels||{}))).export;
       const router=capable||row.export?action(row.export?'Да':'Нет',()=>{
         check();return edit('rules','upsert',{row:{...row,export:!row.export}})
@@ -1347,6 +1350,8 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
         if(['clients','routes','rules'].includes(kind)){
           const meter=el('div','hint');
           meter.dataset.traffic=kind;meter.dataset.key=kind==='clients'?row.address:kind==='rules'?row.condition.kind:row.target;
+          if(kind==='rules'||kind==='routes')window.ruleIdentity?.bindMeter(meter,
+            window.ruleIdentity.uidFor(s,kind==='rules'?'rule':'route',null,i));
           fields[0]=define('div','',fields[0],meter)
         }
         return [order,...fields,status,actions]

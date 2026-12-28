@@ -416,6 +416,19 @@ struct Compiled {
     answers: Vec<Value>,
     disabled_answers: Vec<Value>,
 }
+// One editable service can emit several terminal rules, all with the same ID.
+pub(crate) fn identity_terms(doc: &Value, rule: &Value) -> Checked<(String, usize)> {
+    let expressions = if doc.get("profile").is_some() {
+        manual(rule, 2047)?
+    } else if rule.get("conditions").is_some() {
+        vec![expression(&rule["conditions"])?]
+    } else {
+        vec![text(&rule["match"], 32768)?.to_owned()]
+    };
+    let width = if rule["enabled"] == false { 0 } else { expressions.len() };
+    Ok((expressions.join("|"), width))
+}
+
 fn compile(doc: &Value, inherit: &str) -> Checked<Compiled> {
     let ordinary = doc.get("profile").is_some();
     let fallback;
@@ -942,6 +955,9 @@ pub fn convert(args: &Value, preview: &Value, item: &Value) -> Checked<Value> {
         None => settings["mode"].clone(),
     };
     let mut out = json!({"mode":mode,"upstreams":settings["upstreams"],"rules":[],"routing":parsed.active,"fallback":"inherit"});
+    if let Some(keys) = crate::rule_ids::remap_document(settings, &original, &doc)? {
+        out["rule_keys"] = keys;
+    }
     if ipv6 || settings.get("ipv6").is_some() {
         out["ipv6"] = ipv6.into();
     }
@@ -989,6 +1005,8 @@ pub fn apply(cfg: &mut Value, settings: &Value, choices: &Value) -> Checked<()> 
     }
     let choices = &supplied;
     let mut value = settings.clone();
+    // Metadata belongs to the source editor, not to the Mihomo grammar.
+    value.as_object_mut().ok_or(INVALID)?.remove("rule_keys");
     if let Some(refs) = value.as_object_mut().ok_or(INVALID)?.remove("geo_refs") {
         geo_metadata(&refs)?;
         for key in refs.as_object().ok_or(INVALID)?.keys() {

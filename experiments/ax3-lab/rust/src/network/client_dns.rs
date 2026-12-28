@@ -1022,7 +1022,7 @@ mod tests {
             "geosite:stop":["rcode://name_error#DIRECT","9.9.9.9"],
             "+.bad.example.org":["unsupported://invalid"]
         });
-        super::super::domain::apply(net.domains.as_ref().unwrap(), &mut cfg, false).unwrap();
+        super::super::domain::apply(net.domains.as_ref().unwrap(), &mut cfg, false, &mut Value::Null).unwrap();
         compile(&net, &mut cfg).unwrap();
         let plan = Plan::new(ranges(&net).unwrap(), &net, &cfg).unwrap();
         let peer = "10.0.0.35:50222".parse().unwrap();

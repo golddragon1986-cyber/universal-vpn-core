@@ -1,0 +1,315 @@
+diff --git a/constant/uvpnc_flow.go b/constant/uvpnc_flow.go
+--- a/constant/uvpnc_flow.go
++++ b/constant/uvpnc_flow.go
+@@ -8,6 +8,7 @@
+ // Keep a bounded, immutable description rather than retaining live rule
+ // objects, their providers or request metadata over a configuration reload.
+ type RuleStep struct {
++	RuleID     string `json:"ruleId,omitempty"`
+ 	Table      string `json:"table"`
+ 	Index      int    `json:"index"`
+ 	Kind       string `json:"kind"`
+diff --git a/config/config.go b/config/config.go
+--- a/config/config.go
++++ b/config/config.go
+@@ -206,6 +206,7 @@
+ 	Rules          []C.Rule
+ 	SubRules       map[string][]C.Rule
+ 	UVPNCScenarios map[string]string
++	UVPNCRuleIDs   map[string][]string
+ 	Users          []auth.AuthUser
+ 	Proxies        map[string]C.Proxy
+ 	Listeners      map[string]C.InboundListener
+@@ -460,6 +461,7 @@
+ 	Proxy          []map[string]any          `yaml:"proxies" json:"proxies"`
+ 	ProxyGroup     []map[string]any          `yaml:"proxy-groups" json:"proxy-groups"`
+ 	Rule           []string                  `yaml:"rules" json:"rule"`
++	UVPNCRuleIDs   map[string][]string       `yaml:"uvpnc-rule-ids" json:"uvpnc-rule-ids"`
+ 	UVPNCScenarios map[string]string         `yaml:"uvpnc-scenarios" json:"uvpnc-scenarios"`
+ 	SubRules       map[string][]string       `yaml:"sub-rules" json:"sub-rules"`
+ 	Listeners      []map[string]any          `yaml:"listeners" json:"listeners"`
+@@ -715,6 +717,10 @@
+ 		return nil, err
+ 	}
+ 	config.Rules = rules
++	if err := checkRuleIDs(rawCfg.UVPNCRuleIDs, rules, subRules); err != nil {
++		return nil, err
++	}
++	config.UVPNCRuleIDs = rawCfg.UVPNCRuleIDs
+ 
+ 	hosts, err := parseHosts(rawCfg)
+ 	if err != nil {
+diff --git a/config/uvpnc_rule_ids.go b/config/uvpnc_rule_ids.go
+new file mode 100644
+--- /dev/null
++++ b/config/uvpnc_rule_ids.go
+@@ -0,0 +1,34 @@
++package config
++
++import (
++	"fmt"
++	C "github.com/metacubex/mihomo/constant"
++)
++
++// IDs are optional for older panels. Empty slots are internal rules. One
++// logical rule may expand to several entries or appear in several tables.
++func checkRuleIDs(ids map[string][]string, root []C.Rule, children map[string][]C.Rule) error {
++	for table, values := range ids {
++		rows, ok := children[table]
++		if table == "" {
++			rows, ok = root, true
++		}
++		if !ok || len(rows) != len(values) {
++			return fmt.Errorf("uvpnc-rule-ids: unknown table or rule count mismatch")
++		}
++		for _, id := range values {
++			if id == "" {
++				continue
++			}
++			if len(id) != 32 {
++				return fmt.Errorf("uvpnc-rule-ids: invalid length")
++			}
++			for _, c := range id {
++				if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
++					return fmt.Errorf("uvpnc-rule-ids: invalid ID")
++				}
++			}
++		}
++	}
++	return nil
++}
+diff --git a/config/uvpnc_rule_ids_test.go b/config/uvpnc_rule_ids_test.go
+new file mode 100644
+--- /dev/null
++++ b/config/uvpnc_rule_ids_test.go
+@@ -0,0 +1,22 @@
++package config
++
++import (
++	C "github.com/metacubex/mihomo/constant"
++	"testing"
++)
++
++func TestUvpncRuleIDs(t *testing.T) {
++	const id = "11111111111111111111111111111111"
++	root := make([]C.Rule, 2)
++	children := map[string][]C.Rule{"personal": root}
++	for _, ids := range []map[string][]string{nil, {"": {"", id}, "personal": {id, id}}} {
++		if checkRuleIDs(ids, root, children) != nil {
++			t.Fatal(ids)
++		}
++	}
++	for _, ids := range []map[string][]string{{"bad": {id, id}}, {"": {id}}, {"personal": {"bad", id}}, {"": {"x" + id[1:], id}}} {
++		if checkRuleIDs(ids, root, children) == nil {
++			t.Fatal(ids)
++		}
++	}
++}
+diff --git a/hub/executor/executor.go b/hub/executor/executor.go
+--- a/hub/executor/executor.go
++++ b/hub/executor/executor.go
+@@ -109,7 +109,7 @@
+ 	updateExperimental(cfg.Experimental)
+ 	updateUsers(cfg.Users)
+ 	updateProxies(cfg.Proxies, cfg.Providers)
+-	updateRules(cfg.Rules, cfg.SubRules, cfg.RuleProviders, cfg.UVPNCScenarios)
++	updateRules(cfg.Rules, cfg.SubRules, cfg.RuleProviders, cfg.UVPNCScenarios, cfg.UVPNCRuleIDs)
+ 	updateSniffer(cfg.Sniffer)
+ 	updateHosts(cfg.Hosts)
+ 	updateGeneral(cfg.General, true)
+@@ -335,8 +335,8 @@
+ 	tunnel.UpdateProxies(proxies, providers)
+ }
+ 
+-func updateRules(rules []C.Rule, subRules map[string][]C.Rule, ruleProviders map[string]P.RuleProvider, scenarios map[string]string) {
+-	tunnel.UpdateRules(rules, subRules, ruleProviders, scenarios)
++func updateRules(rules []C.Rule, subRules map[string][]C.Rule, ruleProviders map[string]P.RuleProvider, scenarios map[string]string, ids map[string][]string) {
++	tunnel.UpdateRulesWithIDs(rules, subRules, ruleProviders, scenarios, ids)
+ }
+ 
+ func loadProvider[T P.Provider](providers map[string]T) {
+diff --git a/tunnel/tunnel.go b/tunnel/tunnel.go
+--- a/tunnel/tunnel.go
++++ b/tunnel/tunnel.go
+@@ -44,6 +44,7 @@
+ 	natTable       = nat.New()
+ 	rules          []C.Rule
+ 	uvpncScenarios map[string]string
++	uvpncRuleIDs   map[string][]string
+ 	listeners      = make(map[string]C.InboundListener)
+ 	subRules       map[string][]C.Rule
+ 	proxies        = make(map[string]C.Proxy)
+@@ -205,6 +206,23 @@
+ 
+ // UpdateRules handle update rules
+ func UpdateRules(newRules []C.Rule, newSubRule map[string][]C.Rule, newRuleProviders map[string]P.RuleProvider, scenarios ...map[string]string) (oldRules []C.Rule, oldSubRule map[string][]C.Rule, oldRuleProviders map[string]P.RuleProvider) {
++	var names map[string]string
++	if len(scenarios) > 0 {
++		names = scenarios[0]
++	}
++	return UpdateRulesWithIDs(newRules, newSubRule, newRuleProviders, names, nil)
++}
++
++func selectedRuleID(table string, index int) string {
++	ids := uvpncRuleIDs[table]
++	if index < 1 || index > len(ids) {
++		return ""
++	}
++	return ids[index-1]
++}
++
++// Publish rules, scenario names and their IDs under the same generation lock.
++func UpdateRulesWithIDs(newRules []C.Rule, newSubRule map[string][]C.Rule, newRuleProviders map[string]P.RuleProvider, scenarios map[string]string, ids map[string][]string) (oldRules []C.Rule, oldSubRule map[string][]C.Rule, oldRuleProviders map[string]P.RuleProvider) {
+ 	configMux.Lock()
+ 	oldRules = rules
+ 	oldSubRule = subRules
+@@ -212,10 +230,8 @@
+ 	rules = newRules
+ 	ruleProviders = newRuleProviders
+ 	subRules = newSubRule
+-	uvpncScenarios = nil
+-	if len(scenarios) > 0 {
+-		uvpncScenarios = scenarios[0]
+-	}
++	uvpncScenarios = scenarios
++	uvpncRuleIDs = ids
+ 	configMux.Unlock()
+ 	return
+ }
+@@ -695,6 +711,7 @@
+ 				table = step.Target
+ 			}
+ 			step.ScenarioID = uvpncScenarios[table]
++			step.RuleID = selectedRuleID(step.Table, step.Index)
+ 		}
+ 		metadata.UVPNCPath = &path
+ 	}()
+diff --git a/tunnel/uvpnc_trace.go b/tunnel/uvpnc_trace.go
+--- a/tunnel/uvpnc_trace.go
++++ b/tunnel/uvpnc_trace.go
+@@ -27,6 +27,7 @@
+ }
+ 
+ type traceStep struct {
++	RuleID  string   `json:"ruleId,omitempty"`
+ 	Table   string   `json:"table"`
+ 	Index   int      `json:"index"`
+ 	Kind    string   `json:"kind"`
+@@ -152,7 +153,11 @@
+ }
+ 
+ func (t *dryTrace) add(table string, index, depth int, kind, payload, target, state string, missing traceTruth) {
+-	n := len(table) + len(kind) + len(payload) + len(target)
++	id := ""
++	if kind != "Default" {
++		id = selectedRuleID(table, index)
++	}
++	n := len(table) + len(kind) + len(payload) + len(target) + len(id)
+ 	// Keep room for useful outcomes even if the opening rules all miss.
+ 	if state == "miss" || state == "skipped" {
+ 		if len(t.result.Steps) >= traceMaxSteps/2 || t.bytes+n > traceTextLimit/2 {
+@@ -166,7 +171,7 @@
+ 	}
+ 	t.bytes += n
+ 	t.result.Steps = append(t.result.Steps, traceStep{
+-		Table: table, Index: index, Kind: kind, Payload: payload, Target: target, State: state,
++		RuleID: id, Table: table, Index: index, Kind: kind, Payload: payload, Target: target, State: state,
+ 		Missing: missing.fields(), Depth: depth,
+ 	})
+ }
+diff --git a/tunnel/uvpnc_flow_test.go b/tunnel/uvpnc_flow_test.go
+--- a/tunnel/uvpnc_flow_test.go
++++ b/tunnel/uvpnc_flow_test.go
+@@ -167,3 +167,30 @@
+ 	}
+ 	wg.Wait()
+ }
++
++func TestUVPNCFlowRuleIDSurvivesReload(t *testing.T) {
++	tables := map[string][]C.Rule{"personal": {RC.NewMatch("via")}}
++	root := []C.Rule{flowBranch(t, "personal", tables), RC.NewMatch("DIRECT")}
++	flowFixture(t, root, tables)
++	defer UpdateRules(nil, nil, nil)
++	const a = "11111111111111111111111111111111"
++	const b = "22222222222222222222222222222222"
++	update := func(id string) {
++		UpdateRulesWithIDs(root, tables, nil, nil, map[string][]string{"": {a, ""}, "personal": {id}})
++	}
++	update(b)
++	old := &C.Metadata{SrcIP: netip.MustParseAddr("192.168.10.13")}
++	match(old, C.RuleMatchHelper{})
++	tr := dryTrace{}
++	tr.add("personal", 1, 1, "Match", "", "via", "match", 0)
++	update(a)
++	cur := &C.Metadata{SrcIP: old.SrcIP}
++	match(cur, C.RuleMatchHelper{})
++	if tr.result.Steps[0].RuleID != b || old.UVPNCPath.Steps[0].RuleID != a || old.UVPNCPath.Steps[1].RuleID != b || cur.UVPNCPath.Steps[1].RuleID != a {
++		t.Fatal("wrong rule generation", old.UVPNCPath, cur.UVPNCPath)
++	}
++	UpdateRules(root, tables, nil)
++	if selectedRuleID("personal", 1) != "" {
++		t.Fatal("stale IDs")
++	}
++}
+diff --git a/tunnel/statistic/uvpnc_rule_ids_test.go b/tunnel/statistic/uvpnc_rule_ids_test.go
+new file mode 100644
+--- /dev/null
++++ b/tunnel/statistic/uvpnc_rule_ids_test.go
+@@ -0,0 +1,30 @@
++package statistic
++
++import (
++	C "github.com/metacubex/mihomo/constant"
++	"testing"
++)
++
++func TestUvpncStableRuleTotals(t *testing.T) {
++	var l trafficLedger
++	const a = "11111111111111111111111111111111"
++	const b = "22222222222222222222222222222222"
++	info := &TrackerInfo{Rule: "AND", UVPNCPath: []C.RuleStep{{RuleID: "dispatch"}, {RuleID: a}}}
++	old := l.attach(info)
++	old.credit(20, true)
++	info.UVPNCPath[1].RuleID = b
++	current := l.attach(info)
++	current.credit(7, false)
++	old.credit(3, true)
++	info.UVPNCPath[1].RuleID = ""
++	legacy := l.attach(info)
++	legacy.credit(2, false)
++	s := l.snapshot()
++	rows := s.Totals
++	if len(rows) != 4 {
++		t.Fatal("old ABI")
++	}
++	if rows["rules"]["AND"] != [2]uint64{23, 9} || s.RuleIDs[a] != [2]uint64{23, 0} || s.RuleIDs[b] != [2]uint64{0, 7} || len(s.RuleIDs) != 2 {
++		t.Fatal(rows)
++	}
++}
+diff --git a/tunnel/statistic/uvpnc_meter_test.go b/tunnel/statistic/uvpnc_meter_test.go
+--- a/tunnel/statistic/uvpnc_meter_test.go
++++ b/tunnel/statistic/uvpnc_meter_test.go
+@@ -78,8 +78,10 @@
+ func TestUvpncClosedBeforePoll(t *testing.T) {
+ 	m := new(Manager)
+ 	before := MeterSnapshot()
+-	u := NewUDPTracker(packetFixture{}, m, &C.Metadata{}, nil, 7, 5, true)
+-	c := NewTCPTracker(streamFixture{}, m, &C.Metadata{}, nil, 7, 5, true)
++	const id = "abcdabcdabcdabcdabcdabcdabcdabcd"
++	meta := func() *C.Metadata { return &C.Metadata{UVPNCPath: &C.RulePath{Steps: []C.RuleStep{{RuleID: id}}}} }
++	u := NewUDPTracker(packetFixture{}, m, meta(), nil, 7, 5, true)
++	c := NewTCPTracker(streamFixture{}, m, meta(), nil, 7, 5, true)
+ 	b := make([]byte, 101)
+ 	u.ReadFrom(b)
+ 	u.WriteTo(b, nil)
+@@ -93,6 +95,10 @@
+ 		t.Fatal("flow still active")
+ 	}
+ 	after := MeterSnapshot()
++	got, prev := after.RuleIDs[id], before.RuleIDs[id]
++	if got[0]-prev[0] != 212 || got[1]-prev[1] != 216 {
++		t.Fatal("combined TCP and UDP", got, prev)
++	}
+ 	for _, node := range []string{"udp-test", "tcp-test"} {
+ 		for _, axis := range []string{"nodes", "routes"} {
+ 			got, prev := after.Totals[axis][node], before.Totals[axis][node]

@@ -582,6 +582,7 @@ pub fn route(cfg: &mut Value, v: &mut Value) -> Checked<()> {
     let offset = crate::settings::protected_prefix(list);
     if let Some(rows) = v["geo_rules"].take().as_array() {
         list.splice(offset..offset, rows.iter().cloned());
+        crate::rule_ids::generated(cfg, v, offset, rows)?;
     }
     Ok(())
 }

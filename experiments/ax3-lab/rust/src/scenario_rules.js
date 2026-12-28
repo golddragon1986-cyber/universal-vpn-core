@@ -79,6 +79,52 @@ function manualRow(r){
 }
 const rowName=(r,tree,ctx,i)=>r.name&&!/^Правило \d+$/.test(r.name)?r.name:ruleTitle(tree,ctx,i);
 const activeLines=rows=>rows.filter(r=>r.enabled).flatMap(r=>r.terms?r.terms.map(match=>encode({...r,match})):encode(r));
+// IDs in the running configuration are scoped by the panel. Local editor keys
+// travel with the row, including when its expression changes or it is disabled.
+const newKey=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+const byBook=new WeakMap();
+function uidFor(data,origin,scenario,index){
+ const book=data?.rule_book;
+ if(!book)return;
+ let ids=byBook.get(book);
+ if(!ids){
+   ids=new Map();
+   for(const [id,r] of Object.entries(book)){
+     ids.set([r.origin,r.scenario||'',r.index??''].join(':'),id);
+   }
+   byBook.set(book,ids);
+ }
+ return ids.get([origin,scenario||'',index??''].join(':'));
+}
+function ruleRef(data,uid){
+ if(!/^[a-f0-9]{32}$/.test(uid||''))return;
+ const rec=data?.rule_book?.[uid];
+ if(!rec)return;
+ if(rec.origin==='rule'||rec.origin==='route')return {kind:rec.origin,id:rec.editor,name:rec.name};
+ if(['rows','extra','default'].includes(rec.origin))return {kind:'scenarioRule',id:rec.scenario,name:rec.name};
+ return {name:rec.name};
+}
+function totalCell(uid){
+ const ref=ruleRef(state,uid),rec=state.rule_book?.[uid];
+ const title=ref?.name||window.uiText?.('Правило вне текущей конфигурации')||'Правило вне текущей конфигурации';
+ const node=el('span','',title);
+ const host=el('div','');
+ const owner=list(state.scenarios).find(s=>s.id===rec?.scenario);
+ const text=[owner?.name,uid.slice(0,8)].filter(Boolean).join(' · ');
+ const code=el('small','dim',text);code.title=uid;code.translate=false;
+ const links=window.editorLinks;
+ const link=!ref?.kind||!links||state.pending?node:ref.kind==='scenarioRule'?
+    links.scenarioRule(ref.id,{rule_uid:uid,scenario_id:ref.id},title,node):links[ref.kind](ref.id,title,node);
+ host.append(link,code);
+ return host;
+}
+function bindMeter(node,uid){
+ if(!uid)return;
+ node.dataset.traffic='rule_ids';
+ node.dataset.key=uid;
+ node.title='ID · '+uid;
+}
+window.ruleIdentity={newKey,uidFor,ruleRef,totalCell,bindMeter};
 const providerDoc=legacy=>legacy?.document||null;
 const exportsToRouter=r=>(r.original||r.metadata)?.routeros_export===true;
 const treeSize=c=>c.children?c.children.reduce((sum,k)=>sum+treeSize(k),0):1;
@@ -233,6 +279,8 @@ function ruleModel(data,settings,version){
  // A plain routing row has no document yet. Keep its identity through moves
  // and toggles so that lazy conversion does not recreate names and metadata.
  const initialRows=new WeakSet(complete());
+ const keys=settings.rule_keys?.rows?.length?settings.rule_keys:data.rule_keys;
+ complete().forEach((row,i)=>{row.localKey=keys?.rows?.[i]});
  function restoreMetadata(document){
    if(!ordinary)return;
    const originals=new Map();
@@ -439,6 +487,7 @@ function makeEditor(data,settings,version){
        if(ordinary)record.routeros_export=null;
        else delete record.routeros_export;
      }
+     entry.localKey=add?newKey():r.localKey;
      entry[key]=record;
      return entry;
    }
@@ -528,7 +577,7 @@ function makeEditor(data,settings,version){
  };
  $('sr-panel-rules').replaceChildren(appendix(parts,ctx));
  render();
- return {version,parts,read:()=>({...model.read(restored.value,defaultEdited,changed),...geo.read()}),open(index){
+ return {version,parts,keys:()=>complete().map(r=>r.localKey??=newKey()),read:()=>({...model.read(restored.value,defaultEdited,changed),...geo.read()}),open(index){
    if(index==='add')edit(rows.length);
    else if(rows[index]){render(index);edit(index)}
    else restored.focus()
@@ -595,6 +644,14 @@ function scenarioSet(data,ref){
 function locateRule(item,ref){
  const settings=draftEdit.ruleSettings,lines=settings.routing||draftEdit.source;
  const parts=editor?.parts||{rows:lines.slice(0,-1).map(split),before:[],after:[]};
+ if(ref.rule_uid){
+   const rec=draftEdit.context.rule_book?.[ref.rule_uid];
+   if(!rec||rec.scenario!==item.id||ref.scenario_id&&ref.scenario_id!==item.id)return null;
+   if(rec.origin==='default')return {index:'default'};
+   if(rec.origin==='extra')return list(settings.rules)[rec.index]?{index:rec.index,extra:true}:null;
+   const index=rec.index-parts.before.length;
+   return rec.origin==='rows'&&parts.rows[index]?{index}:null;
+ }
  if(ref.id){
    const hits=parts.rows.flatMap((r,i)=>(r.original||r.metadata)?.id===ref.id?[i]:[]);
    return hits.length===1?{index:hits[0]}:null;
@@ -818,7 +875,10 @@ function renderRules(q,offset,limit){
      label.dataset.origin=origin;
      const inherited=view&&view.selected==='inherit';
      const dest=el('span','sr-route',inherited?inheritedRoute(!!item.kind,route):route);
-     content.append(join('div','sr-default',join('div','sr-preview',label),dest));
+     const preview=join('div','sr-preview',label);
+     const uid=uidFor(data,'default',key);
+     if(uid){const meter=hint('');bindMeter(meter,uid);preview.append(meter)}
+     content.append(join('div','sr-default',preview,dest));
      continue;
    }
    if(section!==origin){
@@ -841,6 +901,8 @@ function renderRules(q,offset,limit){
      if(fields.router.tagName==='BUTTON')card.append(fields.router);
      card.append(fields.meter);
    }else{
+     const uid=uidFor(data,origin==='extra'?'extra':'rows',key,origin==='extra'?index:index+parts.before.length);
+     if(uid){const meter=hint('');bindMeter(meter,uid);card.append(meter)}
      const status=badge(rule.enabled?'Включено':'Отключено',rule.enabled?'positive':'dim');
      status.classList.add('sr-status');
      fields={order:el('span','sr-index',index+1),target:el('span','sr-route',route),status};
@@ -877,5 +939,5 @@ window.addEventListener('DOMContentLoaded',()=>window.panelI18n?.add({
  'Открыть в сценарии':'Open in scenario','Любое из условий':'Any condition','Все условия':'All conditions',
  'Формат условия не поддерживает визуальную правку. Исходная строка сохранится без изменений.':'Visual editing is unavailable for this expression. Its source will be preserved.'
 }));
-window.scenarioRules={matchesApplied,scenarioSet,fill,read:()=>editor?.read(),renderRules,openRule};
+window.scenarioRules={keys:()=>editor?.keys(),matchesApplied,scenarioSet,fill,read:()=>editor?.read(),renderRules,openRule};
 })();

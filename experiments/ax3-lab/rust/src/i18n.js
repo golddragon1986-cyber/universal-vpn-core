@@ -335,6 +335,7 @@ window.panelI18n.add({
   "Сохранить": "Save",
   "Параметры": "Parameters",
   "Маршрут по умолчанию": "Default route",
+  "Правило вне текущей конфигурации": "Rule outside the current configuration",
   "Правила сценария": "Scenario rules",
   "Добавить правило": "Add rule",
   "Назад": "Back",

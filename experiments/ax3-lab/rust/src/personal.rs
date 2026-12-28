@@ -264,8 +264,8 @@ pub(crate) fn compile(old: &Value, core: &mut Value, view: &mut Value) -> Checke
     }
     let mut dns = Vec::new();
     for (id, targets) in by_scenario {
-        let row = scenario(view, id)?;
-        let profile = source_profile(row);
+        let row = scenario(view, id)?.clone();
+        let profile = source_profile(&row);
         let mut group = json!({"name":row["name"],"profile":profile});
         let (child, local) = crate::native::personal_config(id, old)?;
         group["mode"] = child["dns"]["enhanced-mode"].clone();
@@ -293,6 +293,7 @@ pub(crate) fn compile(old: &Value, core: &mut Value, view: &mut Value) -> Checke
             let name = branch(route);
             core["uvpnc-scenarios"][&name] = id.into();
             install_rules(core, &child, &name, profile, channel)?;
+            crate::rule_ids::personal(core, view, &child, &local, &name)?;
             let mut cfg = child["dns"].clone();
             bind_dns(&mut cfg, profile, channel);
             crate::network::personal_serial(core, &mut cfg, &local["settings"])?;

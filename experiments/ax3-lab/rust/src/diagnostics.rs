@@ -234,6 +234,9 @@ fn flow(v: &Value, labels: &Labels) -> Value {
         let mut step=json!({"table":safe(text(&p["table"])),"index":p["index"].as_u64().unwrap_or_default(),
           "kind":safe(text(&p["kind"])),"payload":safe(text(&p["payload"])),"target":safe(text(&p["target"])),
           "scenario":labels.scenario(id),"scenario_id":id});
+        if let Some(uid)=p["ruleId"].as_str().filter(|k| crate::rule_ids::valid(k)) {
+            step["rule_uid"]=uid.into();
+        }
         step["target_label"]=labels.target(&step).into();
         step
     }).collect();
@@ -398,9 +401,21 @@ fn decorate(result: &mut Value, state: &Value, proxies: &Value, labels: &Labels)
         };
         let id = tables.get(table).copied().unwrap_or_default();
         step["scenario_id"] = id.into();
+        if let Some(uid) = step["ruleId"].as_str().filter(|k| crate::rule_ids::valid(k)) {
+            step["rule_uid"] = uid.into();
+        }
+        step.as_object_mut().ok_or(UNSUPPORTED)?.remove("ruleId");
         step["scenario"] = labels.scenario(id).into();
         let mut name = "";
-        if let Some((field, row)) = rule_owner(step, view) {
+        if let Some(uid) = step["rule_uid"].as_str() {
+            let entry = &view["rule_book"][uid];
+            name = text(&entry["name"]);
+            match text(&entry["origin"]) {
+                "rule" => step["rule_id"] = entry["editor"].clone(),
+                "route" => step["route_id"] = entry["editor"].clone(),
+                _ => {}
+            }
+        } else if let Some((field, row)) = rule_owner(step, view) {
             step[field] = row["id"].clone();
             name = text(&row["name"]);
         }
@@ -673,6 +688,29 @@ mod tests {
         assert_eq!(v["truncated"], false);
         assert_eq!(v["rows"][414]["id"], "one");
     }
+    #[test]
+    fn identity_beats_the_current_position_and_unknown_ids_do_not_bind() {
+        let uid = "a".repeat(32);
+        let removed = "b".repeat(32);
+        let state = json!({"id":"main","view":{
+          "network":{"route_start":0,"route_owners":[1],"rules":[{"id":"wrong"}]},
+          "rule_book":{(uid.clone()):{"origin":"rule","editor":"right","name":"Edited"}}
+        }});
+        let mut data = json!({"steps":[
+          {"ruleId":uid,"index":1,"kind":"AND","state":"miss"},
+          {"ruleId":removed,"index":1,"kind":"AND","state":"miss"}
+        ]});
+        decorate(&mut data,&state,&json!({}),&Labels::default()).unwrap();
+        let rows=&data["steps"];
+        assert_eq!(rows[0]["rule_uid"],uid);
+        assert_eq!(rows[0]["rule_id"],"right");
+        assert_eq!(rows[0]["rule_name"],"Edited");
+        assert_eq!(rows[1]["rule_uid"],removed);
+        assert!(rows[1]["rule_id"].is_null());
+        let record=flow(&json!({"uvpncPath":[{"ruleId":uid,"payload":"…","kind":"OR","index":1}]}),&Labels::default());
+        assert_eq!(record["path"][0]["rule_uid"],uid);
+    }
+
     #[test]
     fn applied_branch_and_dynamic_selector() {
         let route = "SCENARIO:1111111111111111:CHANNEL-red";

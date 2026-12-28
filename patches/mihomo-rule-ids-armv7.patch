@@ -1,0 +1,69 @@
+diff --git a/tunnel/statistic/uvpnc_meter.go b/tunnel/statistic/uvpnc_meter.go
+--- a/tunnel/statistic/uvpnc_meter.go
++++ b/tunnel/statistic/uvpnc_meter.go
+@@ -8,12 +8,12 @@
+ 	"github.com/metacubex/mihomo/common/utils"
+ )
+ 
+-// Register the four buckets once, before publishing a tracker. The hot path
++// Register the five buckets once, before publishing a tracker. The hot path
+ // only touches counters, including any last reads racing with Close.
+ const meterLimit = 1024
+ 
+ type bytePair struct{ down, up atomic.Uint64 }
+-type trafficBuckets [4]*bytePair
++type trafficBuckets [5]*bytePair
+ 
+ func (b *trafficBuckets) credit(n int64, down bool) {
+ 	if n <= 0 {
+@@ -35,7 +35,7 @@
+ 	mu      sync.Mutex
+ 	session string
+ 	capped  bool
+-	slots   [4]map[string]*bytePair
++	slots   [5]map[string]*bytePair
+ }
+ 
+ var ledger trafficLedger
+@@ -63,7 +63,11 @@
+ 	return v
+ }
+ func (l *trafficLedger) attach(info *TrackerInfo) trafficBuckets {
+-	var src, node, route string
++	var src, node, route, id string
++	// Attribute bytes once, at the final decision, not to dispatch or rematches.
++	if path := info.UVPNCPath; len(path) > 0 {
++		id = path[len(path)-1].RuleID
++	}
+ 	if m := info.Metadata; m != nil && m.SrcIP.IsValid() {
+ 		src = m.SrcIP.Unmap().String()
+ 	}
+@@ -84,13 +88,14 @@
+ 	}
+ 	l.mu.Lock()
+ 	defer l.mu.Unlock()
+-	b := trafficBuckets{l.bucket(0, src), l.bucket(1, info.Rule), l.bucket(2, node), l.bucket(3, route)}
++	b := trafficBuckets{l.bucket(0, src), l.bucket(1, info.Rule), l.bucket(2, node), l.bucket(3, route), l.bucket(4, id)}
+ 	b.credit(info.DownloadTotal.Load(), true)
+ 	b.credit(info.UploadTotal.Load(), false)
+ 	return b
+ }
+ 
+ type TrafficSnapshot struct {
++	RuleIDs map[string][2]uint64            `json:"rule_ids"`
+ 	Session string                          `json:"session"`
+ 	Capped  bool                            `json:"capped"`
+ 	Totals  map[string]map[string][2]uint64 `json:"totals"`
+@@ -108,7 +113,11 @@
+ 		for k, v := range axis {
+ 			rows[k] = [2]uint64{v.down.Load(), v.up.Load()}
+ 		}
+-		s.Totals[dimensions[i]] = rows
++		if i == len(dimensions) {
++			s.RuleIDs = rows
++		} else {
++			s.Totals[dimensions[i]] = rows
++		}
+ 	}
+ 	return s
+ }
