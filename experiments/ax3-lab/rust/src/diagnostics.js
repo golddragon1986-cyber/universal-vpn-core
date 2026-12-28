@@ -2,6 +2,11 @@
 (()=>{
 'use strict';
 const words={
+  'Все условия':'All conditions','Любое из условий':'Any condition','Исключение':'Exclusion',
+  'С исключениями':'With exclusions',
+  'Сайты, заблокированные в России':'Sites blocked in Russia',
+  'Сайты, ограничивающие доступ из России':'Sites restricting access from Russia',
+  'Сети Telegram':'Telegram networks',
   'RouterOS перенаправляет подключение в панель контейнера.':'RouterOS forwards this connection to the container panel.',
   'Клиент не входит в активные списки RouterOS.':'Client is outside active RouterOS lists.',
   'Для проверки маршрута укажите IP назначения, порт и транспорт.':'Enter a destination IP, port and transport to check the route.',
@@ -190,19 +195,31 @@ function reference(step){
   const net=catalog.network||{},offset=step.index-1-(net.route_start||0);
   if(offset<0)return;
   const owners=list(net.route_owners);
-  if(offset>=owners.length)return {kind:'scenarioRule',id};
-  const owner=owners[offset],rule=list(catalog.rules)[step.index-1];
-  const kind=s=>String(s||'').replaceAll('-','').toUpperCase();
-  if(!owner||!rule||kind(rule.type)!==kind(step.kind)||rule.target!==step.target||
-      String(rule.payload??'')!==step.payload)return;
+  const rule=list(catalog.rules)[step.index-1];
+  if(!window.scenarioRules?.matchesApplied(rule,step))return;
+  if(offset>=owners.length){
+    const set=window.scenarioRules?.scenarioSet(catalog,step);
+    return {kind:'scenarioRule',id,name:set?.name,excluded:set?.excluded,preset:set?.preset}
+  }
+  const owner=owners[offset];
+  if(!owner)return;
   const row=owner>0?net.rules?.[owner-1]:net.routes?.[-owner-1];
   if(row?.id)return {kind:owner>0?'rule':'route',id:row.id,name:row.name}
 }
-function ruleLink(step,name,node){
-  const target=reference(step),links=window.editorLinks;
+function ruleLink(step,name,node,target=reference(step)){
+  const links=window.editorLinks;
   if(!links||!target)return node;
   return target.kind==='scenarioRule'?links.scenarioRule(target.id,step,name,node):
     links[target.kind](target.id,name,node)
+}
+function compactCondition(hit){
+  if(!hit)return '';
+  // An old flow can outlive its rule. Summarise only the recorded condition.
+  const guarded=/^\(\(NOT,\(!\(RuleSet,RU-BLOCKED-EXCLUDED\)\)\) && \(RuleSet,(blocked-from-ru|blocked-for-ru)\)\)$/.exec(hit.payload);
+  if(hit.kind==='AND'&&guarded)return guarded[1]+' · '+(window.uiText?.('С исключениями')||'С исключениями');
+  const first=/^\(\((?:DomainSuffix|Domain|RuleSet|IPCIDR),([^(),\s]{1,64})\) \|\| /.exec(hit.payload);
+  if(hit.kind==='OR'&&first)return first[1]+' · …';
+  return {AND:'Все условия',OR:'Любое из условий',NOT:'Исключение'}[hit.kind]||'';
 }
 function sourceLine(v,ref){
   if(!ref?.scenario_id)return raw(v,'','li');
@@ -255,12 +272,13 @@ function destination(row){
 function condition(step){
   const title=box('dg-rule-line');
   if(step.index)title.append(raw('№ '+step.index,'dim'));
-  const label=step.rule_name||reference(step)?.name;
+  const ref=reference(step),label=ref?.name||step.rule_name;
   const kind=raw(step.kind,'dg-kind');
   title.append(label||step.kind==='SubRules'?kind:ruleLink(step,step.kind,kind));
   if(step.scenario)title.append(scenarioLink(step,'dim'));
   const detail=box('');detail.append(title);
-  if(label)detail.append(ruleLink(step,label,raw(label,'','b')));
+  if(label)detail.append(ruleLink(step,label,ref?.preset?el('b','',label):raw(label,'','b'),ref));
+  if(ref?.excluded)detail.append(hint('С исключениями'));
   if(step.payload)detail.append(raw(step.payload,'dg-expr','div'));
   else if(String(step.kind).toUpperCase()==='MATCH')detail.append(hint('Все остальные назначения'));
   if(step.table&&!step.scenario)detail.append(raw(step.table,'dim','small'));
@@ -590,11 +608,15 @@ function mount(root){
     target.append(destination(row));
     const hit=list(row.path).at(-1);
     const caption=[hit?.index?'№ '+hit.index:'',hit?.kind||row.rule].filter(Boolean).join(' ');
-    const name=hit?.rule_name||reference(hit)?.name;
+    const ref=reference(hit),name=ref?.name||hit?.rule_name;
     const kind=raw(caption,'dg-kind');
     rule.append(name?kind:ruleLink(hit,caption,kind));
-    const term=name||hit?.payload||(!hit?row.payload:'');
-    if(term)rule.append(name?ruleLink(hit,name,raw(name,'','small')):raw(term,'','small'));
+    // Long expressions remain available in the connection path. When the
+    // current catalogue cannot prove ownership, offer no guessed editor link.
+    const logic=compactCondition(hit);
+    const term=name||logic||hit?.payload||(!hit?row.payload:'');
+    if(name)rule.append(ruleLink(hit,name,ref?.preset?el('small','',name):raw(name,'','small'),ref));
+    else if(term)rule.append(logic?el('small','',logic):raw(term,'','small'));
     const hops=list(row.chain);
     exit.append(routeNode(hops.at(-1)||row.route));
     if(row.scenario)exit.append(scenarioLink(row,'','small'));
@@ -610,7 +632,7 @@ function mount(root){
     const lines=rows.map(row=>{
       const id=eId(row);
       const {download,upload,...fixed}=row;
-      const signature=JSON.stringify(fixed);
+      const signature=JSON.stringify([catalog.active,catalog.revision,catalog.pending,fixed]);
       let tr=reuse.get(id);
       if(!tr||tr._signature!==signature){
         tr=entry(row,id);tr._signature=signature

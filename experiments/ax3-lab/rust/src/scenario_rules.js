@@ -542,6 +542,53 @@ function fill(data,settings,version){
  $('dns-mode').parentElement.classList.toggle('sr-wide',!!editor);
 }
 
+// Mihomo reports compound rules as Logic.Payload(), while the applied view
+// stores the original comma-separated expression. Compare the entire tree.
+function matchesCondition(match,ref){
+ if(!ref?.kind||typeof ref.payload!=='string')return false;
+ const kind=strip(match).split(',')[0],payload=strip(match).slice(kind.length+1);
+ const normalize=k=>k.replaceAll('-','').toUpperCase().replace(/^IPCIDR6$/,'IPCIDR');
+ if(normalize(kind)!==normalize(ref.kind))return false;
+ function display(c){
+   if(!c.children)return c.kind==='NETWORK'?c.value.toLowerCase():c.value;
+   const children=c.children.map(n=>'('+normalize(n.kind)+','+display(n)+')');
+   return '('+(c.kind==='NOT'?'!':'')+children.join(c.kind==='AND'?' && ':' || ')+')';
+ }
+ if(payload!==ref.payload){
+   const tree=isGroup(kind)&&parse(match);
+   if(tree){
+     const canonical=val=>val.replace(/\(([A-Za-z0-9-]+),/g,(_,k)=>'('+normalize(k)+',');
+     if(canonical(ref.payload)!==display(tree))return false;
+   }else if(!['NETWORK','DOMAIN','DOMAIN-SUFFIX','DOMAIN-KEYWORD'].includes(kind)||payload.toLowerCase()!==ref.payload.toLowerCase())return false;
+ }
+ return true;
+}
+function matchesApplied(rule,ref){
+ return !!rule&&rule.target===ref.target&&matchesCondition(rule.type+','+(rule.payload??''),ref);
+}
+
+// Only undo the exact wrapper added by network/domain.rs. A historical
+// decision, personal table or different target must not open another rule.
+function scenarioSet(data,ref){
+ if(!ref||ref.table||data.pending||ref.scenario_id!==data.active||!Number.isSafeInteger(ref.index))return;
+ const net=data.network||{},settings=data.settings||{};
+ const pos=ref.index-1-(net.route_start||0)-list(net.route_owners).length-list(settings.rules).length;
+ const line=list(settings.routing||data.source_rules)[pos];
+ if(typeof line!=='string'||!/^RULE-SET,[^,]+,[^,]+(?:,no-resolve)?$/.test(line))return;
+ const {match,target}=split(line);
+ if(target!==ref.target)return;
+ const applied=list(data.rules)[ref.index-1];
+ if(!matchesApplied(applied,ref))return;
+ const excluded=applied.type==='AND';
+ if(excluded){
+   if(applied.payload!=='((NOT,((RULE-SET,RU-BLOCKED-EXCLUDED))),('+match+'))')return;
+ }else if(!matchesCondition(match,ref))return;
+ const tree=parse(match);
+ if(!tree)return;
+ const preset=list(data.scenario_geo).some(s=>s.preset&&s.key===tree.value)&&!settings.geo_refs?.[tree.value];
+ return {match,excluded,preset,name:ruleTitle(tree,context(data,data.active),pos)};
+}
+
 // A Mihomo row number is not an editor index. Protected and client rules
 // precede the main body, disabled rows take no slot, and a legacy service can
 // emit several conditions. The personal table already starts at the body.
@@ -572,21 +619,11 @@ function locateRule(item,ref){
  const pos=ref.index-1-(personal?0:(net.route_start||0)+list(net.route_owners).length);
  if(!mapping[pos])return null;
  const {match,target}=split(raw[pos]);
- const kind=strip(match).split(',')[0],payload=strip(match).slice(kind.length+1);
- const normalize=k=>k.replaceAll('-','').toUpperCase().replace(/^IPCIDR6$/,'IPCIDR');
- if(normalize(kind)!==normalize(ref.kind))return null;
- // Compound conditions are formatted differently by Logic.Payload().
- function display(c){
-   if(!c.children)return c.kind==='NETWORK'?c.value.toLowerCase():c.value;
-   const children=c.children.map(n=>'('+normalize(n.kind)+','+display(n)+')');
-   return '('+(c.kind==='NOT'?'!':'')+children.join(c.kind==='AND'?' && ':' || ')+')';
- }
- if(payload!==ref.payload){
-   const tree=isGroup(kind)&&parse(match);
-   if(tree){
-     const canonical=val=>val.replace(/\(([A-Za-z0-9-]+),/g,(_,k)=>'('+normalize(k)+',');
-     if(canonical(ref.payload)!==display(tree))return null;
-   }else if(!['NETWORK','DOMAIN','DOMAIN-SUFFIX','DOMAIN-KEYWORD'].includes(kind)||payload.toLowerCase()!==ref.payload.toLowerCase())return null;
+ const kind=strip(match).split(',')[0];
+ if(!matchesCondition(match,ref)){
+   // A global domain exclusion wraps one source rule, without adding a row.
+   const origin=scenarioSet(state,ref);
+   if(personal||!origin?.excluded||origin.match!==match)return null;
  }
  const expected=kind==='MATCH'&&settings.fallback&&settings.fallback!=='inherit'?settings.fallback:target;
  const group=state.personal?.[item.id];
@@ -840,5 +877,5 @@ window.addEventListener('DOMContentLoaded',()=>window.panelI18n?.add({
  'Открыть в сценарии':'Open in scenario','Любое из условий':'Any condition','Все условия':'All conditions',
  'Формат условия не поддерживает визуальную правку. Исходная строка сохранится без изменений.':'Visual editing is unavailable for this expression. Its source will be preserved.'
 }));
-window.scenarioRules={fill,read:()=>editor?.read(),renderRules,openRule};
+window.scenarioRules={matchesApplied,scenarioSet,fill,read:()=>editor?.read(),renderRules,openRule};
 })();

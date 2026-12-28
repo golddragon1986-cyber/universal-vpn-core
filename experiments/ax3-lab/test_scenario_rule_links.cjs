@@ -25,6 +25,21 @@ const initial={
 const preview={targets,panel_rules:{before:true,after:true},settings,
   source_rules:['DOMAIN,first.test,DIRECT',...Array.from({length:44},(_,i)=>'DOMAIN,news'+i+'.test,SELECTOR'),
     'AND,((NETWORK,tcp),(DST-PORT,443)),SELECTOR','DOMAIN,last.test,DIRECT','MATCH,SELECTOR']};
+const sets=['blocked-from-ru','blocked-for-ru'];
+function blocked(withExclusions){
+  const rules=sets.map(name=>withExclusions
+    ?{type:'AND',payload:'((NOT,((RULE-SET,RU-BLOCKED-EXCLUDED))),(RULE-SET,'+name+'))',target:'SELECTOR'}
+    :{type:'RULE-SET',payload:name,target:'SELECTOR'});
+  return {...initial,settings:{...settings,fallback:'DIRECT'},scenarios:[{id:A,builtin:true,kind:'blocked',name:'Blocked'}],
+    scenario_geo:sets.map(key=>({key,preset:true,kind:'domain'})),
+    network:{...initial.network,route_start:3,route_owners:[2,3,4,5,6],providers:sets},
+    source_rules:sets.map(k=>'RULE-SET,'+k+',SELECTOR').concat('MATCH,DIRECT'),
+    rules:[...Array(8).fill({type:'MATCH',payload:'',target:'DIRECT'}),...rules,{type:'MATCH',payload:'',target:'DIRECT'}]};
+}
+const step=(key,index,guard=true)=>({index,table:'',scenario_id:A,target:'SELECTOR',
+  kind:guard?'AND':'RuleSet',payload:guard?'((NOT,(!(RuleSet,RU-BLOCKED-EXCLUDED))) && (RuleSet,'+key+'))':key});
+const flows={total:2,rows:sets.map((key,i)=>({id:'c'+i,network:'tcp',source:'192.0.2.1',source_port:4000+i,
+  host:'site'+i+'.test',port:443,download:42,upload:14,chain:['SELECTOR'],path:[step(key,i+9)]}))};
 
 async function main(){
   const browser=await chromium.launch({executablePath:process.env.CHROME_BIN||undefined,headless:true,
@@ -33,6 +48,7 @@ async function main(){
     const page=await browser.newPage({offline:true,serviceWorkers:'block',viewport:{width:1366,height:840}});
     page.setDefaultTimeout(5000);
     const errors=[];
+    let current=initial;
     page.on('pageerror',err=>errors.push(err.message));
     await page.addInitScript(()=>{window.EventSource=class{close(){}}});
     await page.route('**/*',async r=>{
@@ -41,11 +57,12 @@ async function main(){
       if(p==='/'||/^\/assets\/[\w-]+\.(js|css)$/.test(p))
         return r.fulfill({path:path.join(source,p==='/'?'native.html':path.basename(p))});
       const reply=json=>r.fulfill({json});
-      if(p==='/api/native/status')return reply(initial);
+      if(p==='/api/native/status')return reply(current);
       if(p==='/api/lab/status')return reply({status:'ready',mihomo_count:1});
       if(p==='/api/dashboard')return reply({system:{},now:1});
       if(p==='/api/native/run'){
         const {action,module,args}=r.request().postDataJSON();
+        if(module==='diagnostics'&&action==='connections')return reply(flows);
         if(module==='scenario'&&action==='inspect'&&args.key===B)return reply(preview);
       }
       errors.push(p);return r.abort()
@@ -100,6 +117,48 @@ async function main(){
     await detail.waitFor();
     assert.equal(await page.evaluate(()=>draftEdit.key),B);
     assert.equal(await page.evaluate(()=>state.revision),7);
+    await close();
+    current=blocked(true);
+    await page.goto('https://panel.test/?tab=diagnostics');
+    await page.locator('#diag-monitor').click();
+    for(let i=0;i<sets.length;i++){
+      const row=page.locator('tr[data-flow="c'+i+'"]');
+      const rule=row.locator('td').nth(2);
+      const title=i?'Сайты, ограничивающие доступ из России':'Сайты, заблокированные в России';
+      await rule.locator('button.editor-link').waitFor();
+      assert.match(await rule.innerText(),new RegExp(title));
+      assert.doesNotMatch(await rule.innerText(),/RU-BLOCKED-EXCLUDED/);
+      await row.getByRole('button',{name:'Путь'}).click();
+      assert.match(await page.locator('#diag-detail').innerText(),/RU-BLOCKED-EXCLUDED/);
+      await rule.locator('button.editor-link').click();
+      await detail.waitFor();
+      assert.match(await detail.locator('h2,h3').first().textContent(),new RegExp(String(i+1)));
+      assert(!await page.locator('#editor-error').isVisible());
+      await close();
+    }
+    for(const bad of [step(sets[1],9),step(sets[0],10),{...step(sets[0],9),target:'DIRECT'},
+      {...step(sets[0],9),payload:step(sets[0],9).payload.replace('EXCLUDED','OTHER')}]){
+      assert.equal(await open(A,bad),false);
+      await close();
+    }
+    current=blocked(false);
+    flows.rows[1].path=[step(sets[1],10,false)];
+    flows.rows.push({...flows.rows[1],id:'short-or',path:[{scenario_id:A,table:'',index:5,kind:'OR',
+      payload:'((DomainSuffix,service.test) || (DomainSuffix,another.test) || …',target:'SELECTOR'}]});
+    flows.total=flows.rows.length;
+    await page.reload();
+    await page.locator('#diag-monitor').click();
+    const stale=page.locator('tr[data-flow="c0"] td:nth-child(3)');
+    await stale.waitFor();
+    assert.equal(await stale.locator('.editor-link').count(),0);
+    assert.match(await stale.innerText(),/blocked-from-ru · С исключениями/);
+    const partial=page.locator('tr[data-flow="short-or"] td:nth-child(3)');
+    assert.match(await partial.innerText(),/service\.test · …/);
+    assert.equal(await partial.locator('.editor-link').count(),0);
+    const fresh=page.locator('tr[data-flow="c1"] td:nth-child(3) button.editor-link');
+    await fresh.click();
+    await detail.waitFor();
+    assert.match(await detail.locator('h2,h3').first().textContent(),/2/);
     assert.deepEqual(errors,[]);
     console.log('PASS scenario rule links, disabled + expanded rows, services, personal paths, fallback, stale and unsaved guards');
   }finally{await browser.close()}
