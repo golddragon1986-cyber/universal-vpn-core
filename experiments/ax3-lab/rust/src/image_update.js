@@ -4,7 +4,7 @@
 'use strict';
 // The caller supplies one read-only probe and an operation already accepted by RouterOS.
 function waitForContainer({op,probe,render,done,now=Date.now}) {
- let next=op.started+10000, tries=0, pending=null, stopped=false, timer;
+ let next=op.started+10000, tries=0, pending=null, stopped=false, timer, oldSince=null, oldHits=0;
  const due=()=>now()-op.started;
  function dispose(){
   stopped=true;clearTimeout(timer);pending?.abort();
@@ -18,6 +18,7 @@ function waitForContainer({op,probe,render,done,now=Date.now}) {
  function tick(){
   clearTimeout(timer);
   if(stopped||pending)return;
+  if(due()>=2400000){finish('failed');return}
   const left=next-now();
   if(left<=0){check();return}
   render({state:due()>=120000?'slow':'waiting',tries,left:Math.ceil(left/1000)});
@@ -33,6 +34,12 @@ function waitForContainer({op,probe,render,done,now=Date.now}) {
   try{ r=await probe(request.signal) }catch{}finally{clearTimeout(limit)}
   if(stopped)return;
   pending=null;
+  // Pre-receipt panels can only report their own health. Never claim a
+  // verified RouterOS commit based on a browser HTTP response.
+  if(!request.signal.aborted&&op.legacy&&r?.legacy&&r.version===op.to&&r.ready===true&&r.trial===false){
+   oldSince??=now();oldHits++;
+   if(oldHits>=3&&now()-oldSince>=15000)return finish('legacy');
+  }else{oldSince=null;oldHits=0}
   if(!request.signal.aborted&&r?.id===op.id){
    if(r.state==='ready'&&r.healthy===true&&r.digest===op.target)return finish('ready');
    const restored=r.previous===op.previous&&r.target===op.target&&
@@ -53,8 +60,15 @@ const key='uvpnc.ax3.image.v1',receipt=key+'.result';
 const read=k=>{try{return JSON.parse(sessionStorage.getItem(k))}catch{return null}};
 const store=(k,v)=>{try{if(v)sessionStorage.setItem(k,JSON.stringify(v));else sessionStorage.removeItem(k)}catch{}};
 const tr=(ru,en)=>document.documentElement.lang==='en'?en:ru;
-const details=async signal=>{
+const details=async (signal,op)=>{
  const response=await fetch('/api/native/image-state',{cache:'no-store',credentials:'same-origin',redirect:'error',signal});
+ if(op?.legacy){
+  const body=response.ok?await response.json().catch(()=>null):null;
+  if(body?.state)return body;
+  const health=await fetch('/api/native/upgrade-check',{cache:'no-store',credentials:'same-origin',redirect:'error',signal});
+  if(health.ok)return {...await health.json(),legacy:true};
+  return null;
+ }
  if(!response.ok)throw Error('HTTP '+response.status);
  return response.json();
 };
@@ -64,6 +78,7 @@ let watcher;
 function wait(op){
  if(watcher)return;
  button.disabled=true;
+ window.lockVersions?.(true);
  const modal=document.createElement('dialog');
  modal.setAttribute('aria-label',tr('Обновление контейнера','Container update'));
  modal.addEventListener('cancel',e=>e.preventDefault());
@@ -138,6 +153,14 @@ function wait(op){
  }
  function done(state,log){
   store(key,null);
+  if(state==='legacy'){
+   q('div').className='terminal';
+   q('h2').textContent=tr('Панель и ядро отвечают','Panel and core are responding');
+   q('p').textContent=tr('Старая панель не передаёт итог задания. Проверьте запись ready в image-update.txt на роутере.','The older panel cannot report the job result. Check image-update.txt on the router for ready.')+' '+power();
+   q('b').textContent=op.to;
+   btn.disabled=false;btn.textContent=tr('Открыть панель','Open panel');btn.onclick=()=>location.replace('/?tab=components');
+   return;
+  }
   const ok=state==='ready',bad=state==='failed';
   q('div').className='terminal'+(bad?' failed':'');
   pane.style.setProperty('--state',ok?'var(--green)':'var(--orange)');
@@ -148,11 +171,85 @@ function wait(op){
   if(reason)q('p').textContent+=' '+reason;
   q('b').textContent=bad?'':ok?op.to:op.from;
   if(!bad){btn.hidden=true;store(receipt,{title,reason,at:Date.now(),started:op.started});setTimeout(()=>location.replace('/?tab=components'),2100)}
-  else{btn.disabled=false;btn.textContent=tr('Закрыть','Close');btn.onclick=()=>{modal.close();modal.remove();watcher=null;button.disabled=false}}
+  else{btn.disabled=false;btn.textContent=tr('Закрыть','Close');btn.onclick=()=>{modal.close();modal.remove();watcher=null;button.disabled=false;window.lockVersions?.(false)}}
  }
- watcher=waitForContainer({op,probe:details,render,done});
+ watcher=waitForContainer({op,probe:signal=>details(signal,op),render,done});
  btn.onclick=()=>watcher.check();
 }
+const picker=document.getElementById('release-target'),listButton=document.getElementById('release-list');
+const more=document.getElementById('release-more'),summary=document.getElementById('release-info');
+const archive=document.getElementById('image-archive');
+const options=new Map();
+let page=0,blocked=false;
+const quick=()=>tr('Последний выпуск','Latest release');
+const normal=()=>tr('Проверить / обновить образ','Check / update image');
+button.textContent=normal();
+document.querySelector('#image-update h3').textContent=tr('Образ контейнера','Container image');
+listButton.textContent=tr('Выбрать версию','Choose version');
+picker.setAttribute('aria-label',tr('Целевая версия UvpnC','Target UvpnC version'));
+more.textContent=tr('Ещё','Load more');
+summary.textContent=tr('Выберите выпуск для всего образа или отдельных компонентов.','Select a release for the full image or individual components.');
+window.lockVersions=lock=>{
+ picker.disabled=listButton.disabled=more.disabled=lock;
+ archive.disabled=lock||blocked||!!archive.dataset.required;
+ button.disabled=lock||blocked;
+};
+async function loadVersions(n){
+ if(watcher||listButton.disabled)return;
+ window.lockVersions(true);
+ summary.textContent=tr('Получаем список выпусков…','Loading releases…');
+ try{
+  const data=await window.moduleRun('upgrade','versions',{page:n});
+  if(n===1){
+   options.clear();picker.replaceChildren(new Option(quick(),''));
+   archive.checked=false;delete archive.dataset.required;
+   window.releaseSelection=undefined;window.useRelease(undefined);blocked=false;
+   button.textContent=normal();note.textContent=data.base+' · '+data.platform;
+  }
+  for(const item of data.items){
+   const tag=item.release.tag;
+   if(options.has(tag))continue;
+   options.set(tag,item);
+   const hint=item.current?tr('текущий образ','current image'):item.migration?tr('нужен перенос','migration required'):item.lower?tr('откат','downgrade'):'';
+   picker.add(new Option([tag.slice(1),hint].filter(Boolean).join(' · '),tag));
+  }
+  page=n;more.hidden=!data.more;picker.hidden=false;
+  listButton.textContent=tr('Обновить список','Refresh list');
+  summary.textContent=[data.platform,tr('Образ ','Image ')+data.base,tr('Панель ','Panel ')+data.panel,
+    options.size?tr('Выберите нужный выпуск.','Select a release.'):tr('Нет выпусков для этой сборки.','No releases for this build.')].join(' · ');
+ }catch(e){summary.textContent=e.message}
+ finally{window.lockVersions(false)}
+}
+listButton.onclick=()=>loadVersions(1);
+more.onclick=()=>loadVersions(page+1);
+picker.onchange=async()=>{
+ if(watcher||picker.disabled)return;
+ const item=options.get(picker.value);
+ window.releaseSelection=undefined;window.useRelease(item?null:undefined);
+ blocked=!!item;
+ archive.checked=false;delete archive.dataset.required;
+ button.textContent=normal();note.textContent='';
+ if(!item){summary.textContent=quick();window.lockVersions(false);return}
+ window.lockVersions(true);
+ summary.textContent=tr('Проверяем выпуск…','Verifying release…');
+ try{
+  const r=await window.moduleRun('upgrade','preview',item.release);
+  if(r.item.tag!==item.release.tag||r.item.manifest!==item.release.manifest)
+   throw Error(tr('Выпуск изменился. Обновите список.','Release changed. Refresh the list.'));
+  window.releaseSelection=item.release;window.useRelease({...r.item,selected:true});
+  blocked=!!r.image_error||r.same;
+  if(r.github_only){archive.checked=true;archive.dataset.required='1'}
+  const version=r.item.version;
+  button.textContent=r.same?tr('Образ установлен','Image installed'):r.image_error?tr('Образ несовместим','Incompatible image'):r.lower?tr('Откатить образ до ','Downgrade image to ')+version:tr('Установить образ ','Install image ')+version;
+  summary.textContent=[r.base+' → '+version,'Mihomo '+r.item.core,
+   r.item.component_updates?tr('Панель и ядро можно выбрать отдельно ниже.','The panel and core can also be installed separately below.'):
+    tr('Замена отдельных компонентов недоступна.','Individual component updates unavailable.'),
+   r.image_error?tr(r.image_error,'Image incompatible. A separate data migration may be required.'):''].filter(Boolean).join(' · ');
+  note.textContent=r.same?tr('Уже установлен','Already installed'):r.image_error?'':r.lower?tr('Откат заменит панель и ядро.','Downgrading replaces the panel and core.'):tr('Включает панель и ядро.','Includes panel and core.');
+  if(r.github_only)note.textContent+=' '+tr('Для этого выпуска нужен GitHub TAR и место под второй образ.','This release needs a GitHub TAR and space for a second image.');
+ }catch(e){summary.textContent=e.message}
+ finally{window.lockVersions(false)}
+};
 function power(){
  return tr('Не выключайте и не перезагружайте роутер минимум 5 минут с начала обновления и до его завершения.','Do not power off or reboot the router for at least 5 minutes from the start and until the update finishes.');
 }
@@ -198,11 +295,15 @@ function limitsText(c){
 button.onclick=async()=>{
  if(button.disabled||watcher)return;
  button.disabled=true;
+ window.lockVersions?.(true);
  note.textContent=tr('Проверяем версию образа и резервную копию…','Checking the image and backup…');
  let op;
  try{
-  const c=await window.moduleRun('image','check',{});
+  const selected=window.releaseSelection;
+  const c=await window.moduleRun('image','check',{...(selected?{release:selected}:{}),...(window.document?.getElementById('image-archive')?.checked?{archive:true}:{})});
   const next=c.candidate;
+  if(selected&&(next?.release?.tag!==selected.tag||next.release.manifest!==selected.manifest))
+    throw Error(tr('Выбранный выпуск изменился. Обновите список.','The selected release changed. Refresh the list.'));
   if(!next){note.textContent=c.current+tr(' · Новых образов нет',' · No newer image');return}
   const ram=c.mode==='ram',usb=c.mode==='usb',internal=c.mode==='internal';
   const limits=limitsText(c);
@@ -224,17 +325,39 @@ button.onclick=async()=>{
    usb?tr('На USB свободно '+c.free_disk_mib+' МиБ. Для загрузки и распаковки нужно '+c.disk_mib+' МиБ. VPN продолжит работать до проверки образа. При переключении связь прервётся. Если запуск не подтвердится, роутер попробует вернуть прежний контейнер. Не извлекайте USB и не выключайте питание.',
    'USB has '+c.free_disk_mib+' MiB free. Download and extraction require '+c.disk_mib+' MiB. The VPN stays online until image verification, then pauses during the switch. If startup fails, the router will try to restart the previous container. Keep USB and power connected.'):
     warning+tr('На время замены VPN и панель отключатся. При ошибке запуска роутер попробует вернуть прежний образ.','VPN and panel access will pause. The router will try to restore the previous image if startup fails.');
-  if(!confirm([tr('Обновить образ контейнера?','Update container image?')+'\n'+note.textContent,limits,description,power()].filter(Boolean).join('\n\n')))return;
+  const question=next.downgrade?tr('Откатить образ контейнера?','Downgrade the container image?'):tr('Обновить образ контейнера?','Update container image?');
+  const backup=tr('Сохраните копию настроек вне роутера. Том данных останется текущим. Изменения внутри образа будут потеряны.','Back up settings off the router. The current data volume will be reused. Changes inside the image will be lost.');
+  const legacy=next.legacy_health?tr('Старая панель не поддерживает выбор версий. RouterOS проверит её запуск через Fetch.','The older panel has no version picker. RouterOS will check startup using Fetch.'):'';
+  if(!confirm([question+'\n'+note.textContent,limits,description,backup,legacy,power()].filter(Boolean).join('\n\n')))return;
   const id=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
-  op={id,previous:c.previous,target:next.id,started:Date.now(),from:c.current,to:next.build,ram,usb,internal};
+  op={id,previous:c.previous,target:next.id,started:Date.now(),from:c.current,to:next.build,ram,usb,internal,legacy:next.legacy_health===true};
   store(key,op);
   note.textContent=tr('Готовим образ. Не выключайте роутер.','Preparing the image. Keep the router powered on.');
-  await window.moduleRun('image','install',{confirm:true,id,previous:op.previous,target:op.target,mode:internal?'internal':usb?'usb':ram?'ram':'legacy-usb',stream,...(usb||internal?{location:c.location}:{})});
+  const result=await window.moduleRun('image','install',{confirm:true,id,previous:op.previous,target:op.target,mode:internal?'internal':usb?'usb':ram?'ram':'legacy-usb',stream,
+   ...(next.archive?{archive:true}:{}),
+   ...(next.release?{release:next.release,downgrade:next.downgrade===true}:{}),...(usb||internal?{location:c.location}:{})});
+  if(result?.terminal){
+   store(key,null);
+   const task=result.terminal;
+   note.style.whiteSpace='pre-line';note.style.overflowWrap='anywhere';note.parentElement.style.minWidth='0';
+   note.textContent=tr('Установка не запущена. Не удалось проверить Fetch из панели. Скопируйте файл в Files на роутере, проверьте его командой /import и запустите после проверки.','Installation has not started. The panel could not verify Fetch. Upload the file to Files, run /import to check it, then confirm.')+'\n';
+   const link=document.createElement('a');
+   link.textContent=tr('Скачать задание RouterOS','Download RouterOS job');
+   link.download=task.name;
+   link.href='data:text/plain;charset=utf-8,'+encodeURIComponent(task.script);
+   const instructions=document.createElement('pre');
+   instructions.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere;user-select:all';
+   instructions.textContent='/import file-name="'+task.name+'"';
+   const command=instructions.cloneNode();
+   command.textContent=task.command;
+   note.append(link,instructions,tr('Запуск для ','Start ')+op.from+' → '+op.to,command,power());
+   return;
+  }
   wait(op);
  }catch(e){
   if(op&&e.unconfirmed){wait(op);return}
   store(key,null);note.textContent=e.message;
- }finally{if(!watcher)button.disabled=false}
+ }finally{if(!watcher){button.disabled=false;window.lockVersions?.(false)}}
 };
 const saved=read(key);
 if(valid(saved))wait(saved);else store(key,null);
@@ -245,6 +368,7 @@ window.renderImageUpdate=()=>{
  details().then(v=>{
  if(!v.enabled)return;
  document.getElementById('image-update').hidden=false;
+ document.getElementById('archive-option').hidden=v.mode!=='auto';
  const last=read(receipt);store(receipt,null);
  const arch=v.platform||'arm64';
  const variant=arch.replace('-upx','').toUpperCase()+' · '+(arch.endsWith('-upx')?'UPX':'Full');

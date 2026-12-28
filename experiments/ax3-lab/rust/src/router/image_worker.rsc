@@ -127,22 +127,23 @@
 }
 :if ([:len [/disk find where slot="uvpn-upgrade" or mount-point="uvpn-upgrade"]]>0 || [:len [/file find where name="uvpn-upgrade"]]>0 || [:len [/container find where name=$uxTrial]]>0) do={:error "RAM update already active or recovery pending"}
 @LAYERS@
-:if ([:len $uxBeforeReg]>0 && $uxBeforeReg!="https://registry-1.docker.io" && $uxBeforeReg!="https://registry-1.docker.io/") do={
+:if (@USE_REGISTRY@ && [:len $uxBeforeReg]>0 && $uxBeforeReg!="https://registry-1.docker.io" && $uxBeforeReg!="https://registry-1.docker.io/") do={
     :if (!$uxPinned || [:pick $uxBeforeReg 0 8]!="https://") do={:error "different registry"}
 }
-:if ([:len $uxBeforeReg]=0 && ([:len [/container config get username]]>0 || [:len [/container config get password]]>0)) do={:error "registry credentials without URL"}
+:if (@USE_REGISTRY@ && [:len $uxBeforeReg]=0 && ([:len [/container config get username]]>0 || [:len [/container config get password]]>0)) do={:error "registry credentials without URL"}
 :if ([:len [/container find where interface=$uxIface]]!=1 || [:len [/container find where name=$uxService]]!=1) do={:error "not a dedicated VETH"}
 :foreach c in=[/container find] do={:if ([/container get $c "downloading/extracting"]=true) do={:error "other image download"}}
 :set uxOriginal [:pick [/container find where name=$uxService and interface=$uxIface and running=yes] 0]
 :if ([:typeof $uxOriginal]!="id" || [/container get $uxOriginal image-id]!=$uxOld || $uxOld=$uxNew) do={:error "source changed"}
 :set uxRoot [:tostr [/container get $uxOriginal root-dir]]
-:if (!($uxRoot~"^/([a-zA-Z0-9._-]+/)?universal-vpn/rootfs(-09|-092|-usb-a|-usb-b)?\$") || $uxRoot~"/[.][.]?/") do={:error "unexpected root"}
+:if (!($uxRoot~"^/([a-zA-Z0-9._-]+/)?universal-vpn/rootfs(-[0-9][0-9][0-9]?[0-9]?[0-9]?[0-9]?|-usb-a|-usb-b)?\$") || $uxRoot~"/[.][.]?/") do={:error "unexpected root"}
 :local uxData [/container mounts find where list=$uxGroup and dst="/etc/mihomo" and mode=rw]
 :if ([:len $uxData]!=1) do={:error "missing data volume"}
 :local uxVolume [:tostr [/container mounts get $uxData src]]
 :local uxBase [:pick $uxRoot 0 [:find $uxRoot "/rootfs"]]
 :local uxLogFile ([:pick $uxBase 1 [:len $uxBase]] . "/image-update.txt")
-:if ($uxVolume!=($uxBase . "/data") && $uxVolume!=($uxBase . "/data-09") && $uxVolume!=($uxBase . "/data-092")) do={:error "unexpected data location"}
+:local uxDataLeaf [:pick $uxVolume ([:len $uxBase]+1) [:len $uxVolume]]
+:if ($uxVolume!=($uxBase . "/" . $uxDataLeaf) || !($uxDataLeaf~"^data(-[0-9][0-9][0-9]?[0-9]?[0-9]?[0-9]?)?\$")) do={:error "unexpected data location"}
 :foreach m in=[/container mounts find] do={
     :local src [:tostr [/container mounts get $m src]]
     :if ($src=$uxRoot || [:pick $src 0 ([:len $uxRoot]+1)]=($uxRoot . "/") || $src~"^/?uvpn-upgrade") do={:error "shared storage"}
@@ -166,6 +167,7 @@ $uxBindings item=$uxOriginal volume=$uxVolume
 :local uxResult "failed"
 :local uxStable 0
 :local uxLen 0
+@LEGACY_PREFLIGHT@
 :onerror uxWhy in={
     :set uxStep "mount RAM disk"
     /disk add type=tmpfs slot=uvpn-upgrade tmpfs-max-size=@TMP_SIZE@ smb-sharing=no media-sharing=no

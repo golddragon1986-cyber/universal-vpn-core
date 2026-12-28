@@ -8,7 +8,7 @@ unused
 #%CLEAN_MOUNTS
 #%CLEAN_FILES
     :foreach f in=[/file find where name~"^uvpn-upgrade/"] do={
-        :if ([/file get $f name]!="uvpn-upgrade/state.txt") do={:error "unexpected receipt disk contents"}
+        :if ([/file get $f name]!="uvpn-upgrade/state.txt"@CLEAN_ARCHIVE@) do={:error "unexpected receipt disk contents"}
     }
 #%LAYERS
 :if ([:len [/container find where name="uvpn-usb-next" or name="uvpn-usb-previous"]]>0) do={:error "unfinished USB update"}
@@ -21,11 +21,10 @@ unused
 :local uxDisk [$uxUsbDisk path=$uxRoot localRoot=$uxInternal]
 :if ($uxInternal) do={
     :if ($uxDisk!="internal") do={:error "internal root changed"}
-    :set uxStartMin 100663296
-    :set uxTmpSize 67108864
 } else={
     :if ([:typeof $uxDisk]!="id") do={:error "an active writable USB ext4 volume is required"}
 }
+@DISK_SETUP@
 :set uxSideBySide true
 :if ([:len $uxLocation]>0 && $uxLocation!=([:tostr $uxDisk] . "|" . $uxRoot)) do={:error "USB installation changed"}
 :if ([$uxFree path=$uxRoot]<$uxNeed) do={:error "USB space changed"}
@@ -63,40 +62,7 @@ unused
 #%TRANSITION
     :set uxStep "prepare USB download"
     :if ([$uxUsbDisk path=$uxRoot localRoot=$uxInternal]!=$uxDisk || [$uxFree path=$uxRoot]<$uxNeed) do={:error "USB changed before download"}
-    :if ($uxInternal) do={
-        :if ([/disk get $uxRam mount-point]!="uvpn-upgrade" || [/disk get $uxRam mounted]!=true || [/system resource get free-memory]<$uxStartMin) do={:error "RAM staging unavailable"}
-    } else={
-        :if ([:len [/file find where name=$uxScratchFile]]=0) do={/file add name=$uxScratchFile type=directory}
-        :if ([:len [/file find where name=$uxScratchFile and type="directory"]]!=1) do={:error "invalid USB tmpdir"}
-    }
-    :if ([:tostr [/container config get tmpdir]]!=$uxBeforeTmp || [:tostr [/container config get registry-url]]!=$uxBeforeReg) do={:error "registry settings changed"}
-    :set uxTmpTouched true
-    /container config set tmpdir=$uxScratch
-    :if ([:tostr [/container config get tmpdir]]!=$uxScratch) do={:error "USB tmpdir unavailable"}
-    :if ([:len $uxBeforeReg]=0) do={
-        :set uxRegistryTouched true
-        /container config set registry-url=https://registry-1.docker.io
-    }
-    :set uxPrefix ($uxPrefix . $uxOld . "/")
-    :set uxStep "download to USB"
-    $uxWrite receipt=$uxReceipt value=($uxPrefix . "pulling")
-    :log info ("UvpnC USB: pulling with original running, free disk " . [$uxFree path=$uxRoot])
-    :for uxTry from=1 to=3 do={
-        :if ([$uxUsbDisk path=$uxRoot localRoot=$uxInternal]!=$uxDisk || [$uxFree path=$uxRoot]<$uxNeed || [/container get $uxOriginal running]!=true || [:tostr [/container config get tmpdir]]!=$uxScratch) do={:error "USB changed before retry"}
-        :set uxAttempts $uxTry
-        /container add name=$uxNext remote-image=$uxImage check-certificate=yes root-dir=$uxNextRoot layer-dir=$uxLayerDir interface=$uxIface mountlists=$uxGroup envlists=$uxGroup dns=$uxDns logging=$uxLog memory-high=$uxHigh memory-max=$uxHard start-on-boot=no comment=$uxNote
-        :set uxCurrent [$uxOne service=$uxNext path=$uxNextRoot]
-        :if ([$uxExtract item=$uxCurrent]) do={:break}
-        :if ($uxTry=3 || [/container get $uxCurrent "download/extract failed"]!=true) do={:error "USB download failed"}
-        $uxRemove item=$uxCurrent service=$uxNext path=$uxNextRoot
-        :set uxCurrent
-        :log warning "UvpnC USB: retrying download"
-        :if ($uxTry=1) do={:delay 3s} else={:delay 8s}
-    }
-    $uxUndoConfig tmp=$uxTmpTouched reg=$uxRegistryTouched folder=$uxScratch prior=$uxBeforeTmp
-    :if ([:tostr [/container config get tmpdir]]!=$uxBeforeTmp || [:tostr [/container config get registry-url]]!=$uxBeforeReg) do={:error "check registry settings"}
-    :set uxRegistryTouched false
-    :set uxTmpTouched false
+@DISK_LOAD@
     :set uxStep "verify new USB image"
     $uxOwn item=$uxCurrent path=$uxNextRoot digest=$uxNew
     $uxOwn item=$uxOriginal path=$uxRoot digest=$uxOld
@@ -119,7 +85,7 @@ unused
     :set uxStep "trial"
     $uxWrite receipt=$uxReceipt value=($uxPrefix . "trial")
     /container start $uxCurrent
-    :if (![$uxReady item=$uxCurrent receipt=$uxReceipt expected=($uxPrefix . "trial")]) do={:error "startup not confirmed"}
+    :if (![@TRIAL_READY@]) do={:error "startup not confirmed"}
     $uxOwn item=$uxCurrent path=$uxNextRoot digest=$uxNew
     $uxOwn item=$uxOriginal path=$uxRoot digest=$uxOld
     :if ([$uxUsbDisk path=$uxRoot localRoot=$uxInternal]!=$uxDisk || [/container get $uxCurrent running]!=true || [/container get $uxOriginal stopped]!=true) do={:error "USB pair changed after trial"}

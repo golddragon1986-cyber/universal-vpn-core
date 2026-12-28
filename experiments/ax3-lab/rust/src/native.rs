@@ -1314,7 +1314,7 @@ fn operation(edit: bool, req: Value, log: &mut Option<crate::system::Ticket>) ->
         return crate::network::run(&base["modules"]["network"], action, args, &base["view"]);
     }
     if !edit && module=="image" {
-        if action=="check" {return crate::router::image_update::check();}
+        if action=="check" {return crate::router::image_update::check(args);}
         if action!="install" {return Err("Нет такой операции с образом");}
         let _guard=CHANGE.try_lock().map_err(|_| "Панель занята")?;
         let latest=read(ACTIVE)?;

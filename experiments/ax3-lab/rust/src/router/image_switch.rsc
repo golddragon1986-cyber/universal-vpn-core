@@ -48,7 +48,7 @@
     }
     $uxWrite receipt=$uxReceipt value=($uxPrefix . "trial")
     /container start $uxCurrent
-    :if (![$uxReady item=$uxCurrent receipt=$uxReceipt expected=($uxPrefix . "trial")]) do={:error "startup not confirmed"}
+    :if (![@TRIAL_READY@]) do={:error "startup not confirmed"}
     /container set $uxCurrent start-on-boot=$uxBoot
     :set uxResult "ready"
     :set uxKeep false

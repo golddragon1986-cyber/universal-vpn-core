@@ -25,12 +25,13 @@
         return entries
       }
       if(row?.next===release[key]){
-        return [{...staged(row.next,tag),release:release.tag,ram:!!row.next_ram}];
+        return [{...staged(row.next,tag),release:release.tag,ram:!!row.next_ram,downgrade:release.downgrade===true}];
       }
-      const cached=data.cache?.errors?.uvpnc?' · '+tr('Сохранённые данные'):'';
+      const cached=data.cache?.errors?.uvpnc&&!release.selected?' · '+tr('Сохранённые данные'):'';
       entries.push({tag,source:'GitHub'+cached+(release.upx?' · UPX':'')+(same?' · '+tr('Установлено'):''),
         id:'uvpnc:'+release.tag,digest:release[key],op:same||localPanel?null:'github',
-        ram:release.sizes?.[key]>data.updater?.disk_budget,release:release.tag,localPanel})
+        ram:release.sizes?.[key]>data.updater?.disk_budget,release:release.tag,localPanel,
+        manifest:release.manifest,downgrade:release.downgrade===true})
     }
     return entries
   }
@@ -43,7 +44,7 @@
       if(!current||current.current!==row.current)throw Error(tr('Версия компонента изменилась. Проверьте её ещё раз.'));
       if(valid(current.next)){
         if(current.next!==choice.digest)throw Error(tr(conflict));
-        choice={...staged(current.next,choice.tag),ram:!!current.next_ram};
+        choice={...staged(current.next,choice.tag),ram:!!current.next_ram,downgrade:choice.downgrade};
       }
     }
     const action=choice.op;
@@ -51,11 +52,13 @@
     const effect=component==='panel'?'Панель перезапустится.':'Ядро и панель перезапустятся. Соединения VPN прервутся.';
     const prompt=restart?'Перезапустить установленную версию Mihomo':rollback?'Вернуть предыдущую сборку?':
       action==='github'?'Установить обновление из GitHub?':'Установить подготовленную сборку?';
-    const text=[tr(prompt),restart?'':tr(labels[component])+' · '+(choice.tag||choice.digest.slice(0,12)),tr(effect)];
+    const text=[tr(choice.downgrade?'Установить компонент из более раннего выпуска?':prompt),restart?'':tr(labels[component])+' · '+(choice.tag||choice.digest.slice(0,12)),tr(effect)];
+    if(choice.downgrade)text.push(tr('Сохраните резервную копию настроек. Старая панель может не поддерживать выбор версий.'));
     if(choice.ram)text.push(tr('Обновление через RAM-диск. При ошибке вернём прежнюю версию. Не выключайте питание. После успеха копия для ручного отката не сохраняется.'));
     if(!confirm(text.filter(Boolean).join('\n')))return;
     notify(tr(action==='github'?'Проверка выпуска GitHub':restart?'Перезапускаем Mihomo…':'Проверяем сборку…'));
-    const req=action==='github'?{component,tag:choice.release,current:row.current,digest:choice.digest}:
+    const req=action==='github'?{component,tag:choice.release,current:row.current,digest:choice.digest,
+      ...(choice.manifest?{manifest:choice.manifest}:{}),...(choice.downgrade?{downgrade:true}:{})}:
       restart?{component}:{component,rollback,current:row.current,digest:choice.digest};
     const res=await api(action,req);
     if(restart&&!res.request)throw Error(tr('Не получен номер запроса на перезапуск Mihomo.'));
@@ -107,7 +110,7 @@
     }
     if(choice?.op==='install')add('Установить',choice);
     if(choice?.op==='github'){
-      add('Обновить',choice,!!row.next);
+      add(choice.downgrade?'Понизить версию':'Обновить',choice,!!row.next);
       if(row.next)host.append(el('small','warn',tr(conflict)));
     }
     if(valid(row.previous))add('Вернуть',{op:'rollback',digest:row.previous});
@@ -116,6 +119,9 @@
   window.nativeComponents={options,actions,change};
   window.addEventListener('DOMContentLoaded',()=>window.panelI18n?.add({
     'Панель':'Panel','Подготовленная сборка':'Prepared build','Локальная сборка':'Local build',
+    'Понизить версию':'Downgrade',
+    'Установить компонент из более раннего выпуска?':'Install the component from an earlier release?',
+    'Сохраните резервную копию настроек. Старая панель может не поддерживать выбор версий.':'Back up settings first. The older panel may lack the version picker.',
     [conflict]:'A different build is staged. Verify its SHA-256 before installing.',
     'Версия компонента изменилась. Проверьте её ещё раз.':'The installed component has changed. Check its version again.',
     'Панель и Mihomo обновляются из выпусков Universal VPN Core. Версии Mihomo из MetaCubeX доступны только для просмотра.':'The panel and Mihomo use Universal VPN Core releases. MetaCubeX versions are listed for reference only.',

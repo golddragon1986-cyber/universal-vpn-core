@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build 0.92b from a verified 0.91b kit and locally compiled components.
+"""Build a compatible REDIRECT release from a verified 0.91b base.
 
 Use a new output directory. Add release documentation, then run veth/render.py
 with --github on the completed kit to generate scripts and SHA256SUMS.
@@ -14,6 +14,7 @@ import tempfile
 import zipfile
 
 from build_nand_preview import GCFLAGS, SUMS
+from update_contract import CONTRACT, check_image, version_key
 from build_release_091 import (
     ABI, CORE_INFO, CREATED, FLAGS, IMAGES, MIHOMO, PLATFORMS, REDIRECT_ABI,
     SOURCE, SOURCE_HASH, check, image, programs, regular, sha, sums, verified,
@@ -61,7 +62,8 @@ def core_assets(base, pins, inputs):
 
 
 def build(base, inputs, output, revision, upx, release=VERSION):
-    check(release in (VERSION, "0.93b"), "Unsupported image version")
+    check(release in (VERSION, "0.93b") or version_key(release) > version_key("0.93b"),
+          "Unsupported image version")
     check(re.fullmatch(r"[a-f0-9]{40}", revision), "Expected full source revision")
     check(not output.exists() and not output.is_symlink(), "Choose a new output directory")
     pins = sums(verified(base / "SHA256SUMS", SUMS))
@@ -79,6 +81,9 @@ def build(base, inputs, output, revision, upx, release=VERSION):
                base_version=prior["version"], upgrade_from="0.9b",
                tested_upgrade_from=["0.9b", "0.91b"] + (["0.92b"] if release == "0.93b" else []), mihomo_source_sha256=sha(sources),
                rust_release_opt_level="z", images={})
+    if release not in CONTRACT["historical"]:
+        doc["update"] = CONTRACT["template"].copy()
+        doc["tested_upgrade_from"] = []
     output.parent.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         kit = Path(tmp) / release
@@ -97,6 +102,7 @@ def build(base, inputs, output, revision, upx, release=VERSION):
                 check(old["sha256"] == pins[name], "Image hash mismatch")
                 doc["images"][name] = image(base / name, old, kit / name, files,
                                             revision, release=release)
+                check_image(release, name.removeprefix("universal-vpn-core-").removesuffix(".tar"), doc["images"][name])
         (kit / "BUILD-INFO.json").write_bytes(encode(doc))
         (kit / "SHA256SUMS").write_bytes("".join(
             f"{sha(regular(p))}  {p.name}\n" for p in sorted(kit.iterdir())).encode())
@@ -108,5 +114,5 @@ if __name__ == "__main__":
     for key in ("base", "inputs", "output", "upx"):
         cli.add_argument("--" + key, type=Path, required=True)
     cli.add_argument("--revision", required=True)
-    cli.add_argument("--release", choices=(VERSION, "0.93b"), default=VERSION)
+    cli.add_argument("--release", default=VERSION)
     build(**vars(cli.parse_args()))

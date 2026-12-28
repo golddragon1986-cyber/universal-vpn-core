@@ -125,8 +125,9 @@ fn offer()->Checked<(Image,Option<Image>)>{
     }
     Ok((current,candidate))
 }
-pub(crate) fn check()->Checked<Value>{
-    if !legacy(){return ram::check()}
+pub(crate) fn check(args:&Value)->Checked<Value>{
+    if !legacy(){return ram::check(args)}
+    if args.get("release").is_some(){return Err("На USB закреплён локальный образ")}
     let (cur,next)=offer()?;
     let origin=next.as_ref().map(|n|if n.remote.is_some(){"Registry"}else if n.url.is_some(){"GitHub Releases"}else{"USB"});
     Ok(json!({"ok":true,"current":cur.build,"previous":cur.id,"source":origin,"candidate":next}))
@@ -142,7 +143,7 @@ fn worker(op:&Operation,next:&Image)->Checked<String>{
 }
 pub(crate) fn install(args:&Value)->Checked<Value>{
     if !legacy(){return ram::install(args)}
-    if busy()||args["confirm"]!=true{return Err(STALE)}
+    if busy()||args["confirm"]!=true||args.get("release").is_some(){return Err(STALE)}
     let (current,next)=offer()?;
     let next=next.ok_or(STALE)?;
     if args["previous"]!=current.id||args["target"]!=next.id{return Err(STALE)}

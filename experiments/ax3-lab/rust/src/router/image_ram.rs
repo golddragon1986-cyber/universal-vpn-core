@@ -1,6 +1,7 @@
 //! The job receipt lives on tmpfs for every strategy. A second root can be
 //! staged on USB or internal storage. Smaller volumes use a snapshot in RAM.
 use super::*;
+use crate::upgrade::github::ReleaseRef;
 use std::time::Instant;
 
 const MIB: u64 = 1024 * 1024;
@@ -29,6 +30,16 @@ struct Stream {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 struct Candidate {
+    #[serde(default)]
+    archive: bool,
+    #[serde(default)]
+    asset: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    release: Option<ReleaseRef>,
+    #[serde(default)]
+    downgrade: bool,
+    #[serde(default)]
+    legacy_health: bool,
     build: String,
     id: String,
     size: u64,
@@ -77,7 +88,7 @@ impl Resources {
             return Some("Нужен 1 МиБ на диске контейнера и томе данных");
         }
         if self.free < image.start_min() {
-            if image.internal() {
+            if image.internal() || image.archive {
                 return Some("Для загрузки через RAM-диск нужно 96 МиБ свободной ОЗУ");
             }
             return Some("Для запуска обновления нужно 32 МиБ свободной ОЗУ");
@@ -116,7 +127,7 @@ impl StagingDisk {
 :if ([:typeof $diskId]="id") do={
     :put ($storage . [:tostr $diskId] . "|" . $rootPath . "|" . [/disk get $diskId free])
 } else={
-    :if ($rootPath~"^/(flash/)?universal-vpn/rootfs(-09|-092|-usb-a|-usb-b)?\$") do={
+    :if ($rootPath~"^/(flash/)?universal-vpn/rootfs(-[0-9][0-9][0-9]?[0-9]?[0-9]?[0-9]?|-usb-a|-usb-b)?\$") do={
         :put ($storage . "internal|" . $rootPath . "|" . $internal)
     } else={:put ($storage . "none")}
 }
@@ -176,10 +187,9 @@ impl StagingDisk {
             })
             || !name(volume)
             || matches!(volume, "." | ".." | "flash")
-            || !matches!(
-                leaf,
-                "rootfs" | "rootfs-09" | "rootfs-092" | "rootfs-usb-a" | "rootfs-usb-b"
-            )
+            || !(matches!(leaf, "rootfs" | "rootfs-usb-a" | "rootfs-usb-b")
+                || leaf.strip_prefix("rootfs-").is_some_and(|v|
+                    (2..=6).contains(&v.len()) && v.bytes().all(|c| c.is_ascii_digit())))
         {
             return Err(HOST_ERROR);
         }
@@ -198,7 +208,7 @@ impl Candidate {
     }
     fn start_min(&self) -> u64 {
         // Allow a 64 MiB pull directory in tmpfs plus the normal startup margin.
-        if self.internal() { 96 * MIB } else { 32 * MIB }
+        if self.internal() || self.archive { 96 * MIB } else { 32 * MIB }
     }
     fn after_stop(&self) -> u64 {
         if self.staging.is_some() {
@@ -233,6 +243,8 @@ impl Candidate {
             None => args["mode"] == "ram",
         };
         matching_disk && args["stream"].as_bool().unwrap_or(false) == self.stream.is_some()
+            && args["downgrade"].as_bool().unwrap_or(false) == self.downgrade
+            && args["archive"].as_bool().unwrap_or(false) == self.archive
     }
 }
 
@@ -313,6 +325,14 @@ fn snapshot(api: &Session) -> Checked<(String, u64, u64)> {
 }
 
 fn validate(next: &Candidate, cpu: &str, previous: &str, bytes: u64) -> Checked<()> {
+    if next.archive {
+        if next.pinned || next.release.is_none() || next.asset.is_none_or(|v| v==0 || v>i64::MAX as u64) {
+            return Err(INVALID);
+        }
+        if next.staging.is_none() {
+            return Err("Для установки с GitHub освободите место для второго образа на диске контейнера");
+        }
+    }
     let expected = format!("golddragon86/universal-vpn-core:{}-{}", next.build, cpu);
     if !matches!(
         cpu.strip_suffix("-upx").unwrap_or(cpu),
@@ -358,7 +378,7 @@ fn validate(next: &Candidate, cpu: &str, previous: &str, bytes: u64) -> Checked<
     Ok(())
 }
 
-fn candidate(cpu: &str, id: &str) -> Checked<Option<Candidate>> {
+fn candidate(cpu: &str, id: &str, selected: Option<&ReleaseRef>) -> Checked<Option<Candidate>> {
     // Private test images can be pinned by the administrator. The HTTP client
     // can never select a registry, repo, path, platform, size or arbitrary tag.
     if Path::new(STORE).join("catalog.json").is_file() {
@@ -369,6 +389,9 @@ fn candidate(cpu: &str, id: &str) -> Checked<Option<Candidate>> {
                 .filter(|v| hex(v, 64))
                 .ok_or(INVALID)?;
             if pin != id {
+                if selected.is_some() {
+                    return Err("Администратор закрепил локальную сборку. Выбор выпуска недоступен");
+                }
                 let mut desc: Candidate = load(&format!("{pin}.json"))?;
                 if desc.id != pin || desc.platform != cpu {
                     return Err(INVALID);
@@ -378,22 +401,24 @@ fn candidate(cpu: &str, id: &str) -> Checked<Option<Candidate>> {
             }
         }
     }
-    crate::upgrade::github::ram_image_offer()?
+    crate::upgrade::github::ram_image_offer(selected)?
         .map(Candidate::deserialize)
         .transpose()
         .map_err(|_| INVALID)
 }
 
-fn offer() -> Checked<(String, String, Option<Candidate>, Resources)> {
+fn offer(args: &Value) -> Checked<(String, String, Option<Candidate>, Resources)> {
     if !supported() {
         return Err(HOST_ERROR);
     }
     let cpu = platform()?;
     let api = Session::new()?;
     let (id, bytes, available) = snapshot(&api)?;
-    let mut next = candidate(&cpu, &id)?;
+    let selected = args.get("release").map(ReleaseRef::deserialize).transpose().map_err(|_| STALE)?;
+    let mut next = candidate(&cpu, &id, selected.as_ref())?;
     let resources = StagingDisk::probe(&api, available)?;
     if let Some(im) = next.as_mut() {
+        im.archive |= args["archive"] == true;
         im.choose(resources.staging.clone(), &id);
     }
     if let Some(target) = &next {
@@ -402,14 +427,16 @@ fn offer() -> Checked<(String, String, Option<Candidate>, Resources)> {
     Ok((id, cpu, next, resources))
 }
 
-pub(super) fn check() -> Checked<Value> {
+pub(super) fn check(args: &Value) -> Checked<Value> {
     if busy() || execute(&Session::new()?, RECEIPT, true)? != "none" {
         return Err("Есть незавершённое задание. Не перезагружайте роутер. Проверьте uvpn-upgrade и журнал RouterOS");
     }
-    let (id, cpu, next, limits) = offer()?;
+    let (id, cpu, next, limits) = offer(args)?;
     let free = limits.free;
     let resources = next.as_ref().map(|n| limits.describe(n));
-    let source = if next.as_ref().is_some_and(|im| im.pinned) {
+    let source = if next.as_ref().is_some_and(|im| im.archive) {
+        "GitHub Releases"
+    } else if next.as_ref().is_some_and(|im| im.pinned) {
         "Registry"
     } else {
         "Docker Hub"
@@ -450,13 +477,44 @@ fn worker(id: &str, old: &str, next: &Candidate) -> Checked<String> {
         let (key, body) = section.split_once('\n').ok_or(STATE)?;
         script = script.replace(&format!("@{}@", key.trim()), body.trim_end());
     }
+    // Older targets cannot acknowledge a receipt. Use their existing
+    // local VETH probe only for the trial. Recovery always uses the
+    // original panel's receipt and job ID.
+    let preflight = if next.legacy_health || next.archive {
+        fetch_preflight()
+    } else {
+        String::new()
+    };
+    let trial = if next.legacy_health {
+        if next.stream.is_some() || next.pinned || next.release.is_none() {
+            return Err(INVALID);
+        }
+        format!(r#"$uxHealth item=$uxCurrent url=$uxUrl version="{}" digest=$uxNew"#, next.build)
+    } else {
+        r#"$uxReady item=$uxCurrent receipt=$uxReceipt expected=($uxPrefix . "trial")"#.to_owned()
+    };
+    script = script.replace("@LEGACY_PREFLIGHT@", &preflight).replace("@TRIAL_READY@", &trial);
     let mut required = next.after_stop();
     if let Some(disk) = &next.staging {
         if next.stream.is_some() || disk.free < next.disk_need() {
             return Err(STALE);
         }
         required = next.disk_need();
+        let load = if next.archive {
+            include_str!("image_github.rsc").replace("@RESOLVE_ASSET@",
+                &format!(":set uxAsset {}", next.asset.ok_or(INVALID)?))
+        } else {
+            include_str!("image_registry.rsc").to_owned()
+        };
+        let setup = if next.archive {
+            format!(":local uxTarSize {}\n:set uxStartMin 100663296\n:set uxTmpSize 67108864", next.size)
+        } else {
+            ":if ($uxInternal) do={:set uxStartMin 100663296; :set uxTmpSize 67108864}".to_owned()
+        };
         script = script
+            .replace("@DISK_SETUP@", &setup)
+            .replace("@DISK_LOAD@", &load)
+            .replace("@CLEAN_ARCHIVE@", if next.archive { r#" && [/file get $f name]!="uvpn-upgrade/target.tar""# } else { "" })
             .replace("@USB_DISK@", include_str!("image_usb_disk.rsc"))
             .replace("@USB_LOCATION@", &disk.location);
     } else if let Some(v) = &next.stream {
@@ -480,6 +538,7 @@ fn worker(id: &str, old: &str, next: &Candidate) -> Checked<String> {
     }
     let script = script
         .replace("@LAUNCH@", &launch_min(&next.platform).to_string())
+        .replace("@USE_REGISTRY@", if next.archive { "false" } else { "true" })
         .replace("@DIRECT_CHECK@", include_str!("image_direct.rsc"))
         .replace("@TAG@", &format!("{}-{}", next.build, next.platform))
         .replace("@JOB@", id)
@@ -496,11 +555,37 @@ fn worker(id: &str, old: &str, next: &Candidate) -> Checked<String> {
     Ok(script)
 }
 
+fn fetch_preflight() -> String {
+    format!("{}\n{}\n:if (($uxStatus->\"version\")!=\"{}\") do={{:error \"panel changed\"}}",
+        include_str!("image_health.rsc"), include_str!("image_health_preflight.rsc"),
+        crate::native::PANEL_VERSION)
+}
+
+// An administrator can run the exact same pinned job when the panel's REST
+// account cannot use Fetch. A plain import only runs the read-only checks.
+fn terminal_job(script: &str, id: &str) -> Checked<Value> {
+    let (checks, changes) = script.split_once(":onerror uxWhy in={").ok_or(STATE)?;
+    if !hex(id, 32) { return Err(STALE); }
+    let name = format!("uvpn-{id}.rsc");
+    let key = "uvpnVersionConfirm";
+    let code = format!(r#"{{
+:global {key}
+:local uxConfirmed (${key}="{id}")
+:set {key}
+{pre}
+:if (!$uxConfirmed) do={{:error "Check only. Confirm this exact job before switching."}}
+:onerror uxWhy in={{{changes}"#,
+        pre=checks.strip_prefix('{').ok_or(STATE)?);
+    if code.len() >= 60000 { return Err(STATE); }
+    let command = format!(r#":put [:execute {{ :global {key} "{id}"; /import file-name="{name}" }}]"#);
+    Ok(json!({"ok":true,"terminal":{"name":name,"script":code,"command":command}}))
+}
+
 pub(super) fn install(args: &Value) -> Checked<Value> {
     if busy() || args["confirm"] != true {
         return Err(STALE);
     }
-    let (old, cpu, next, limits) = offer()?;
+    let (old, cpu, next, limits) = offer(args)?;
     let target = next.ok_or(STALE)?;
     if let Some(message) = limits.blocked(&target) {
         return Err(message);
@@ -509,7 +594,7 @@ pub(super) fn install(args: &Value) -> Checked<Value> {
     if args["previous"] != old || args["target"] != target.id || !target.confirmed(args) {
         return Err(STALE);
     }
-    if !target.pinned {
+    if !target.pinned && !target.archive {
         let tag = format!("{}-{}", target.build, target.platform);
         super::probe::check(&tag, &target.id)?;
         if let Some(ref loader) = target.stream {
@@ -532,6 +617,12 @@ pub(super) fn install(args: &Value) -> Checked<Value> {
     validate(&target, &cpu, &old, bytes)?;
     if crate::migrate083::health()["ready"] != true {
         return Err("Проверьте состояние ядра перед обновлением");
+    }
+    if target.legacy_health || target.archive {
+        let probe = format!("{{\n{}\n:put \"validated\"\n}}", fetch_preflight());
+        if execute(&api, &probe, true).as_deref() != Ok("validated") {
+            return terminal_job(&script, id);
+        }
     }
     // Run the same preflight synchronously. No change is made above the
     // boundary, and the worker repeats these tests just before stopping.
@@ -634,7 +725,7 @@ const HISTORY: &str = r#"{
 :local c [/container find where name="universal-vpn-core" and interface="uvpn-main-veth"]
 :if ([:len $c]=1) do={
     :local p [:tostr [/container get $c root-dir]]
-    :if ($p~"^/([a-zA-Z0-9._-]+/)?universal-vpn/rootfs(-09|-092|-usb-a|-usb-b)?\$" && !($p~"/[.][.]?/")) do={
+    :if ($p~"^/([a-zA-Z0-9._-]+/)?universal-vpn/rootfs(-[0-9][0-9][0-9]?[0-9]?[0-9]?[0-9]?|-usb-a|-usb-b)?\$" && !($p~"/[.][.]?/")) do={
         :local f [/file find where name=([:pick $p 1 [:find $p "/rootfs"]] . "/image-update.txt")]
         :if ([:len $f]=1 && [/file get $f size]<=512) do={:put [/file get $f contents]}
     }
@@ -798,6 +889,11 @@ mod tests {
     use super::*;
     fn candidate_for(cpu: &str) -> Candidate {
         Candidate {
+            asset: None,
+            archive: false,
+            release: None,
+            downgrade: false,
+            legacy_health: false,
             build: "0.93b".into(),
             id: "a".repeat(64),
             size: 26 * MIB,
@@ -810,6 +906,53 @@ mod tests {
             remote: format!("golddragon86/universal-vpn-core:0.93b-{cpu}"),
         }
     }
+    #[test]
+    fn image_update_rollback_to_pre_receipt_release() {
+        let job = "e".repeat(32);
+        let old = "c".repeat(64);
+        let mut next = candidate_for("arm64");
+        next.build = "0.92b".into();
+        next.remote = "golddragon86/universal-vpn-core:0.92b-arm64".into();
+        next.release = Some(serde_json::from_value(json!({"tag":"v0.92b","manifest":"b".repeat(64)})).unwrap());
+        next.legacy_health = true;
+        next.downgrade = true;
+        next.asset = Some(12345);
+        let test = |target: &Candidate| {
+            let script = worker(&job, &old, target).unwrap();
+            assert!(!script.contains('@'));
+            assert!(script.contains(r#"url=$uxUrl version="0.92b" digest=$uxNew"#));
+            assert!(script.contains(r#"expected=($uxPrefix . "restoring")"#));
+            assert!(script.contains("$hits=3"));
+            assert!(script.find("/api/native/upgrade-check").unwrap() < script.find(":onerror uxWhy").unwrap());
+            let fallback = terminal_job(&script,&job).unwrap();
+            let code = fallback["terminal"]["script"].as_str().unwrap();
+            if let Some(dir) = std::env::var_os("UVPNC_TEST_PLANS") {
+                let mode = target.staging.as_ref().map(StagingDisk::mode).unwrap_or("ram");
+                std::fs::write(Path::new(&dir).join(format!("panel-{mode}.rsc")),code).unwrap();
+            }
+            assert!(code.find("Check only").unwrap()<code.find("/disk add").unwrap());
+            assert!(code.contains(&format!(r#"$uvpnVersionConfirm="{job}""#)));
+            assert!(code.contains(&target.id) && code.contains(&old));
+            assert!(fallback["terminal"]["command"].as_str().unwrap().contains(&job));
+            script
+        };
+        assert!(test(&next).contains("/container save"));
+        assert!(!next.confirmed(&json!({"mode":"ram"})));
+        assert!(next.confirmed(&json!({"mode":"ram","downgrade":true})));
+        next.archive=true;
+        assert!(worker(&job,&old,&next).is_err());
+        for loc in ["*2|/disk/universal-vpn/rootfs","internal|/universal-vpn/rootfs-09"] {
+            next.choose(StagingDisk::parse(&format!("{loc}|240000000")).unwrap(),&old);
+            assert!(!next.confirmed(&json!({"mode":next.staging.as_ref().unwrap().mode(),"location":loc,"downgrade":true})));
+            assert_eq!(next.start_min(),96*MIB);
+            let script=test(&next);
+            assert!(script.contains(":set uxAsset 12345") && script.contains("file=$uxTar"));
+            assert!(!script.contains("remote-image="));
+            assert!(script.find("digest=$uxNew").unwrap()<script.find("$uxStop item=$uxOriginal").unwrap());
+            assert!(script.find("startup not confirmed").unwrap()<script.find("$uxRemove item=$uxOriginal").unwrap());
+        }
+    }
+
     #[test]
     fn image_update_limits_and_journal() {
         let job = "a".repeat(32);
@@ -977,6 +1120,12 @@ mod tests {
             assert!(StagingDisk::parse(input).is_err());
         }
         assert!(StagingDisk::parse("none").unwrap().is_none());
+        for suffix in ["09","092","093","1000","123456"] {
+            assert!(StagingDisk::parse(&format!("internal|/flash/universal-vpn/rootfs-{suffix}|100")).is_ok());
+        }
+        for suffix in ["","9","0000000","09/..","abc","093-test"] {
+            assert!(StagingDisk::parse(&format!("internal|/universal-vpn/rootfs-{suffix}|100")).is_err());
+        }
     }
 
     #[test]

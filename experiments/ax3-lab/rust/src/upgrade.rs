@@ -301,6 +301,8 @@ pub(crate) fn run(
     args: &Value,
     log: &mut Option<crate::system::Ticket>,
 ) -> Checked<Value> {
+    if action == "versions" { return github::list(args); }
+    if action == "preview" { return github::preview(args); }
     if action == "status" {
         let result = fs::read(result_path())
             .ok()

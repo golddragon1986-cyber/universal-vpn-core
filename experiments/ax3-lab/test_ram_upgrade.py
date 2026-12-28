@@ -7,6 +7,63 @@ class TerminalUpgrade(unittest.TestCase):
     def setUp(self):
         self.body = bridge.render()
 
+    def test_explicit_transition_matrix(self):
+        versions = (*bridge.OLD, bridge.VERSION)
+        total = 0
+        for source in versions:
+            for target in versions:
+                if source == target:
+                    with self.assertRaises(ValueError):
+                        bridge.render(source=source, target=target, usb=True)
+                    continue
+                for internal in (True, False):
+                    body = bridge.render(source=source, target=target, internal=internal, usb=not internal)
+                    self.assertNotIn("@", body)
+                    self.assertNotIn("expected=(", body)
+                    self.assertIn(f'version="{target}" digest=$uxNew', body)
+                    self.assertIn("version=$uxFrom digest=$uxOld", body)
+                    self.assertIn("uvpnInternalConfirm" if internal else "uvpnUsbConfirm", body)
+                    direction = "DOWNGRADE" if bridge.version_key(source) > bridge.version_key(target) else "UPDATE"
+                    self.assertIn(f'{direction}-{target}', body)
+                    if target in ("0.9b", "0.91b"):
+                        self.assertIn(f'"/tags/v{target}"', body)
+                        self.assertIn("file=$uxTar", body)
+                        self.assertNotIn("remote-image=", body)
+                        self.assertNotIn("[:resolve domain-name=", body)
+                    for key in bridge.release(source).keys() & bridge.release(target).keys():
+                        old = bridge.release(source)[key]["image_id"]
+                        new = bridge.release(target)[key]["image_id"]
+                        self.assertIn(new, body.split(old, 1)[1].split("\n}", 1)[0])
+                        total += 1
+        self.assertEqual(total, 144)
+
+    def test_manual_github_and_invalid_transitions(self):
+        body = bridge.render(usb=True, archive=True, target="0.93b", source="0.92b")
+        self.assertIn("Accept: application/octet-stream",body)
+        self.assertLess(body.index("size]!=$uxTarSize"),body.index("$uxStop item=$uxOriginal"))
+        for target in ["../0.93b", "0.83b", "v0.92b", '0.92b";/system reboot']:
+            with self.assertRaises(ValueError):
+                bridge.render(usb=True, target=target)
+        with self.assertRaises(ValueError):
+            bridge.render(source="0.93b",target="0.91b")
+
+    def test_one_menu_validates_target_and_consumes_consent(self):
+        body = bridge.render(menu=tuple(bridge.CONTRACT["historical"]))
+        self.assertLess(len(body), 60000)
+        self.assertEqual(body.count('&& $uxArch="'), 28)
+        self.assertEqual(body.count(':if ($uxWant="'), 28)
+        self.assertEqual(body.count("/container add"), 1)
+        self.assertIn('($uxConsent=$uxToken)', body)
+        self.assertIn('($uxFrom . "-to-" . $uxTarget)', body)
+        self.assertIn('version=$uxTarget digest=$uxNew',body)
+        self.assertIn('"/tags/v" . $uxTarget', body)
+        self.assertNotIn('"/tags/v" . $uxWant', body)
+        positions=[body.index(step) for step in (":set uvpnMenuConfirm","List only.","Check only.",
+                   "/disk add","file=$uxTar","digest=$uxNew","$uxStop item=$uxOriginal")]
+        self.assertEqual(positions,sorted(positions))
+        with self.assertRaises(ValueError):
+            bridge.render(menu=["0.93b","0.93b"])
+
     def test_usb_all_architectures_and_variants(self):
         body = bridge.render(usb=True)
         self.assertNotIn("@",body)

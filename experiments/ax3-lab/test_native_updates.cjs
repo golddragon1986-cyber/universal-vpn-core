@@ -20,6 +20,8 @@ async function main(){
   let fail=false;
   p.on('pageerror',err=>errors.push(err.message));
   const prompts=[];
+  const history={tag:'v0.92b',manifest:'9'.repeat(64)};
+  let changed=false;
   p.on('dialog',dlg=>{prompts.push(dlg.message());return dlg.accept()});
   await p.addInitScript(()=>{window.EventSource=class{close(){}}});
   await p.route('**/*',r=>{
@@ -38,7 +40,22 @@ async function main(){
     if(u==='/api/dashboard')return reply({system:{},now:1});
     if(u==='/api/native/run'){
       const {action,module,args}=r.request().postDataJSON();
-      if(module==='image'&&action==='check')return reply({ok:true,current:'0.93b',candidate:null,mode:'ram'});
+      if(module==='upgrade'&&action==='versions')return reply({ok:true,platform:'arm64',base:'0.93b',panel:'0.93b',
+        items:[{release:history,lower:true},{release:{tag:'v0.91b',manifest:'1'.repeat(64)},lower:true}]});
+      if(module==='upgrade'&&action==='preview')return reply({ok:true,item:{...release,...args,
+        version:args.tag.slice(1),downgrade:true,manifest:changed?b:args.manifest},
+        base:'0.93b',lower:true,github_only:args.tag==='v0.91b'});
+      if(module==='image'&&action==='check'){
+        if(!args.release)return reply({ok:true,current:'0.93b',candidate:null,mode:'ram'});
+        calls.push({action,args});
+        return reply({ok:true,current:'0.93b',previous:a,source:'Docker Hub',mode:'internal',
+          location:'internal|/universal-vpn/rootfs-093',disk_mib:110,
+          candidate:{id:b,build:'0.92b',size:26000000,downgrade:true,legacy_health:true,release:history}});
+      }
+      if(module==='image'&&action==='install'){
+        calls.push({action,args});
+        return reply({ok:true,terminal:{name:'uvpn-test.rsc',script:'{ :put "check" }',command:':put "test"'}});
+      }
       if(module==='system'&&action==='components')return reply(catalog);
       if(module==='queue'){
         if(action==='submit'&&args.body.module==='system'&&args.body.action==='versions'){
@@ -75,6 +92,35 @@ async function main(){
   await panel.waitFor();await core.waitFor();
   await p.locator('#image-check').click();
   await p.locator('#image-info').filter({hasText:'Новых образов нет'}).waitFor();
+  await p.locator('#release-list').click();
+  const choose=p.locator('#release-target');
+  await choose.selectOption('v0.91b');
+  await p.locator('#image-check').filter({hasText:'Откатить образ до 0.91b'}).waitFor();
+  assert(await p.locator('#image-archive').isChecked());
+  assert(await p.locator('#image-archive').isDisabled());
+  changed=true;
+  await choose.selectOption('v0.92b');
+  await p.locator('#release-info').filter({hasText:'Выпуск изменился'}).waitFor();
+  assert(await p.locator('#image-check').isDisabled());
+  assert.equal(await op('panel','github').count(),0);
+  changed=false;
+  await choose.selectOption('');
+  await choose.selectOption('v0.92b');
+  await p.locator('#image-check').filter({hasText:'Откатить образ до 0.92b'}).waitFor();
+  assert.match(await op('panel','github').innerText(),/Понизить версию/);
+  await p.locator('#image-check').click();
+  await p.locator('a[download="uvpn-test.rsc"]').waitFor();
+  assert.match(prompts.at(-1),/Откатить образ контейнера.*\n0\.93b → 0\.92b/);
+  assert.deepEqual(calls.at(-2),{action:'check',args:{release:history}});
+  const accepted=calls.at(-1).args;
+  assert.equal(accepted.downgrade,true);assert.equal(accepted.previous,a);assert.equal(accepted.target,b);
+  assert.deepEqual(accepted.release,history);
+  assert.equal(await p.evaluate(()=>sessionStorage.getItem('uvpnc.ax3.image.v1')),null);
+  await p.setViewportSize({width:360,height:800});
+  assert(await p.locator('#components').evaluate(root=>root.scrollWidth<=root.clientWidth+1));
+  await p.setViewportSize({width:1165,height:940});
+  await choose.selectOption('');
+  calls.length=0;
   assert.equal(await p.locator('#pkg-upgrades').count(),0);
   assert(!/Локальные обновления|Других сборок нет|uvpnc-updates/.test(await p.locator('#components').innerText()));
   assert(await op('mihomo','restart').isEnabled());

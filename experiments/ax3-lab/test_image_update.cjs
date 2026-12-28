@@ -98,15 +98,23 @@ test('stream confirmation reports the RAM threshold and binds the selected strat
  assert.equal(calls[2].args.id,waited[0].id);
  assert.equal(waited[0].target,'target');
 });
-function setup(probe){
+function setup(probe,operation=op){
  let now=op.started;
  let last;
  const finished=[];
  const document=new EventTarget(),window=new EventTarget();
  const wait=vm.runInNewContext(code+'\nwaitForContainer',{document,window,AbortController,setTimeout,clearTimeout});
- const w=wait({op,probe,render:v=>last=v,done:v=>finished.push(v),now:()=>now});
+ const w=wait({op:operation,probe,render:v=>last=v,done:v=>finished.push(v),now:()=>now});
  return {...w,finished,view:()=>last,advance:ms=>{now+=ms;window.dispatchEvent(new Event('online'))}};
 }
+test('older target reports sustained health without inventing a job receipt',async()=>{
+ const good={legacy:true,version:'0.92b',ready:true,trial:false};
+ const pending=[good,{...good,trial:true},{...good,version:'0.91b'},good,good,good];
+ const w=setup(async()=>pending.shift(),{...op,legacy:true,to:'0.92b'});
+ for(let i=0;i<5;i++){await w.check();assert.equal(w.finished.length,0)}
+ w.advance(16000);await new Promise(r=>setImmediate(r));
+ assert.deepEqual(w.finished,['legacy']);
+});
 test('ignore stale receipts, wrong image and unconfirmed core',async()=>{
  const pending=[{...ready,id:'other'},{...ready,digest:'old'},{...ready,healthy:false},ready];
  const w=setup(async()=>pending.shift());
@@ -134,6 +142,11 @@ test('only a failure for the requested operation may terminate polling',async()=
  const w=setup(async()=>pending.shift());
  await w.check();assert.equal(w.finished.length,0);
  await w.check();assert.deepEqual(w.finished,['failed']);
+});
+test('a lost operation eventually leaves the waiting dialog without replay',()=>{
+ const w=setup(async()=>{throw Error('offline')});
+ w.advance(2400001);
+ assert.deepEqual(w.finished,['failed']);
 });
 test('a saved root can have a new image ID only for the confirmed recovery of this job',async()=>{
  const restored='d'.repeat(64);
