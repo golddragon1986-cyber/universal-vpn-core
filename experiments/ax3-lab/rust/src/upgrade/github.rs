@@ -24,6 +24,7 @@ struct Asset {
 }
 #[derive(Debug)]
 struct Release {
+    image_id: Option<String>,
     tag: String,
     tar: Asset,
     core: String,
@@ -184,6 +185,7 @@ fn parse_target(meta: &Value, manifest: &[u8], cpu: &str, upx: bool) -> Checked<
     };
     let (component_updates, min_image) = update_policy(&doc, rev)?;
     Ok(Release {
+        image_id:row["image_id"].as_str().filter(|v|valid(v)).map(str::to_owned),
         tag: tag.into(),
         tar,
         core: core.into(),
@@ -253,6 +255,15 @@ fn resolve(base: &str, cpu: &str, upx: bool) -> Checked<Release> {
 }
 pub(crate) fn catalog() -> Checked<Value> {
     Ok(latest()?.public())
+}
+
+// Keep full-image downloads on the same origin and validation path as
+// component updates. The browser never supplies a URL or archive name.
+pub(crate) fn image_offer() -> Checked<Option<(String,String,String,u64,String)>> {
+    let r=latest()?;
+    if r.upx || components::GOARCH!="arm64" {return Err(INVALID)}
+    if version(&r.version)<=version(native::PANEL_VERSION) {return Ok(None)}
+    Ok(Some((r.version,r.image_id.ok_or(INVALID)?,r.tar.hash,r.tar.size,asset_url(&r.tag,&r.tar.name))))
 }
 
 struct Stream<R> {

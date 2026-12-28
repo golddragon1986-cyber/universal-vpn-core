@@ -1309,6 +1309,21 @@ fn operation(edit: bool, req: Value, log: &mut Option<crate::system::Ticket>) ->
     let module = req["module"].as_str().ok_or("Нет раздела")?;
     let action = req["action"].as_str().ok_or("Нет действия")?;
     let args = &req["args"];
+    if !edit && module=="image" {
+        if action=="check" {return crate::router::image_update::check();}
+        if action!="install" {return Err("Нет такой операции с образом");}
+        let _guard=CHANGE.try_lock().map_err(|_| "Панель занята")?;
+        let latest=read(ACTIVE)?;
+        current_revision(&latest,&req)?;
+        ensure_clean(&latest)?;
+        if latest["restore"].is_object() || latest["planned"].is_string()
+            || crate::queue::busy() || crate::upgrade::pending() || crate::veth::moving()
+            || crate::components::component_busy() || crate::system::packages_busy()
+            || std::path::Path::new("/etc/mihomo/native/router-pending.json").exists() {
+            return Err("Дождитесь завершения активных задач");
+        }
+        return crate::router::image_update::install(args);
+    }
     if !edit && module == "speed" {
         return crate::speed::run(action, args, &base);
     }
@@ -1723,6 +1738,9 @@ pub(crate) fn status() -> Value {
 }
 
 pub fn dispatch(path: &str, post: bool, body: &[u8]) -> (&'static str, Value) {
+    if post && crate::router::image_update::busy() {
+        return ("409 Conflict",json!({"ok":false,"message":"Идёт обновление образа контейнера"}));
+    }
     const BAD: &str = "400 Bad Request";
     let args = if post {
         match serde_json::from_slice::<Value>(body) {

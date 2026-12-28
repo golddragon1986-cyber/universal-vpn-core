@@ -1,0 +1,177 @@
+// Full-image updates run on RouterOS. Keep the waiting view in this document
+// until the operation and the live image ID have both been confirmed.
+(()=>{
+'use strict';
+// The caller supplies one read-only probe and an operation already accepted by RouterOS.
+function waitForContainer({op,probe,render,done,now=Date.now}) {
+ let next=op.started+10000, tries=0, pending=null, stopped=false, timer;
+ const due=()=>now()-op.started;
+ function dispose(){
+  stopped=true;clearTimeout(timer);pending?.abort();
+  document.removeEventListener('visibilitychange',wake);
+  window.removeEventListener('online',wake);
+ }
+ function finish(state){
+  dispose();render({state,tries});done(state);
+ }
+ function wake(){if(!document.hidden&&!stopped&&!pending)tick()}
+ function tick(){
+  clearTimeout(timer);
+  if(stopped||pending)return;
+  const left=next-now();
+  if(left<=0){check();return}
+  render({state:due()>=120000?'slow':'waiting',tries,left:Math.ceil(left/1000)});
+  timer=setTimeout(tick,Math.min(250,left));
+ }
+ async function check(){
+  if(stopped||pending)return;
+  clearTimeout(timer);tries++;
+  const request=pending=new AbortController();
+  const limit=setTimeout(()=>request.abort(),4000);
+  render({state:due()>=120000?'slow':'waiting',tries,checking:true});
+  let r;
+  try{ r=await probe(request.signal) }catch{}finally{clearTimeout(limit)}
+  if(stopped)return;
+  pending=null;
+  if(!request.signal.aborted&&r?.id===op.id){
+   if(r.state==='ready'&&r.healthy===true&&r.digest===op.target)return finish('ready');
+   if(r.state==='rollback'&&r.healthy===true&&r.digest===op.previous)return finish('rollback');
+   if(r.state==='failed')return finish('failed');
+  }
+  next=now()+(due()>=120000?15000:due()>=30000?5000:3000);tick();
+ }
+ document.addEventListener('visibilitychange',wake);
+ window.addEventListener('online',wake);
+ tick();
+ return {check,dispose};
+}
+
+const button=document.getElementById('image-check'),note=document.getElementById('image-info');
+const key='uvpnc.ax3.image.v1',receipt=key+'.result';
+const read=k=>{try{return JSON.parse(sessionStorage.getItem(k))}catch{return null}};
+const store=(k,v)=>{try{if(v)sessionStorage.setItem(k,JSON.stringify(v));else sessionStorage.removeItem(k)}catch{}};
+const tr=(ru,en)=>document.documentElement.lang==='en'?en:ru;
+const details=async signal=>{
+ const response=await fetch('/api/native/image-state',{cache:'no-store',credentials:'same-origin',redirect:'error',signal});
+ if(!response.ok)throw Error('HTTP '+response.status);
+ return response.json();
+};
+const valid=op=>op&&/^[a-f0-9]{32}$/.test(op.id)&&[op.previous,op.target].every(v=>/^[a-f0-9]{64}$/.test(v))
+ &&op.previous!==op.target&&Number.isFinite(op.started)&&Date.now()-op.started<1200000;
+let watcher;
+function wait(op){
+ if(watcher)return;
+ button.disabled=true;
+ const modal=document.createElement('dialog');
+ modal.setAttribute('aria-label',tr('Обновление контейнера','Container update'));
+ modal.addEventListener('cancel',e=>e.preventDefault());
+ const pane=document.createElement('div');
+ pane.className='box';pane.style.cssText='max-width:510px;width:100%;margin:auto;text-align:center;padding:clamp(16px,4vw,30px)';
+ modal.appendChild(pane);
+ const ui=pane.attachShadow({mode:'open'});
+ ui.innerHTML=`<style>
+ :host{--state:var(--blue)}svg{display:block;width:100%;max-height:135px;color:#8ca9d0}
+ .route{stroke:var(--state);stroke-dasharray:3 10;animation:travel 2s linear infinite}
+ @keyframes travel{to{stroke-dashoffset:-52}}
+ .orbit{stroke:var(--state);stroke-dasharray:27 101;transform-origin:250px 72px;animation:spin 2.8s linear infinite}
+ @keyframes spin{to{transform:rotate(360deg)}}
+ .finish,.exclamation,.terminal .active,.failed .check{display:none}
+ .terminal .finish,.failed .exclamation{display:block}.terminal .route{animation:none}
+ h2{margin:8px 0;font-size:clamp(22px,4vw,26px);line-height:1.2}
+ p,small{color:var(--muted);font-size:14px;line-height:1.5}p{margin:0 auto 15px;max-width:400px}
+ b{display:block;color:var(--state);font-size:16px;margin:17px auto 12px;font-variant-numeric:tabular-nums}
+ button{background:var(--raised);border:1px solid var(--line);border-radius:8px;color:inherit;cursor:pointer;padding:9px 16px;font:inherit}
+ button:focus-visible,button:hover{outline:2px solid var(--blue)}button:disabled{opacity:.6}
+ @media(prefers-reduced-motion:reduce){.route,.orbit{animation:none}}
+ </style><div aria-hidden="true">
+   <svg viewBox="0 0 500 144" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M124 72H376" stroke="#304564"/>
+    <path class="route" d="M124 72H207M293 72H376"/>
+    <g stroke="currentColor">
+     <rect x="57" y="46" width="65" height="45" rx="5" fill="#141f30"/>
+     <path d="M57 91h65l7 7H50z" fill="#29405f"/>
+     <path d="M66 56h47M66 65h10v16H66zM83 65h22M83 73h18M83 81h12" stroke="#729fff" stroke-width="2.5"/>
+     <path d="M375 64l12-15h49l12 15" fill="#263954"/>
+     <rect x="375" y="64" width="73" height="27" rx="4" fill="#141f30"/>
+     <path d="M380 94h6M437 94h6M392 56h14M412 56h5"/>
+     <path d="M382 77h9v7h-9zM396 77h9v7h-9zM410 77h9v7h-9zM424 77h9v7h-9z" stroke-width="1.5"/>
+     <path d="M384 71h2m12 0h2m12 0h2m12 0h2" stroke="#57dfaf"/>
+     <circle cx="441" cy="77" r="2" fill="var(--state)" stroke="none"/>
+    </g>
+    <circle cx="250" cy="72" r="41" fill="#152235" stroke="#385375"/>
+    <g class="active">
+     <circle class="orbit" cx="250" cy="72" r="41" stroke-width="3"/>
+     <path fill="#ff702f" d="M250 48l21 12v24l-21 12-21-12V60z"/><path fill="#ffae49" d="M229 60l21 12v24l-21-12z"/><path fill="#ffe5ab" d="M229 60l21-12 21 12-21 12z"/>
+    </g>
+    <g class="finish" stroke="var(--state)" stroke-width="4">
+     <circle cx="250" cy="72" r="40" stroke-width="2.5"/>
+     <path class="check" d="M232 72l12 12 24-25"/><path class="exclamation" d="M250 54v22m0 11v1"/>
+    </g>
+   </svg>
+  </div>
+ <small></small><div role="status"><h2></h2><p></p></div><b role="timer"></b><button type="button"></button>`;
+ const q=sel=>ui.querySelector(sel);
+ q('small').textContent=op.from+' → '+op.to;
+ document.body.appendChild(modal);modal.showModal();
+ const btn=q('button');
+ btn.textContent=tr('Проверить сейчас','Check now');
+ let stage;
+ function render({state,checking,tries,left}){
+  const slow=state==='slow';
+  if(stage!==state){
+   stage=state;
+   pane.style.setProperty('--state',slow?'var(--orange)':'var(--blue)');
+   q('h2').textContent=slow?tr('Панель пока недоступна','Waiting for the panel'):tr('Обновляем контейнер','Updating the container');
+   q('p').textContent=slow?tr('Продолжаем проверку. Если связь не вернётся, проверьте контейнер в WinBox.','Still checking. If the panel stays offline, check the container in WinBox.'):
+    tr('VPN и панель временно недоступны. Вкладка подключится автоматически. Не выключайте роутер.','VPN and panel access will pause. This tab will reconnect automatically. Keep the router powered on.');
+  }
+  btn.disabled=!!checking;
+  q('b').textContent=checking?tr('Проверяем связь…','Checking…'):tr('Проверка через '+left+' с','Checking in '+left+' s');
+ }
+ function done(state){
+  store(key,null);
+  const ok=state==='ready',bad=state==='failed';
+  q('div').className='terminal'+(bad?' failed':'');
+  pane.style.setProperty('--state',ok?'var(--green)':'var(--orange)');
+  const title=ok?tr('Образ обновлён','Image updated'):bad?tr('Запуск не подтверждён','Startup unconfirmed'):tr('Восстановлен прежний образ','Previous image restored');
+  q('h2').textContent=title;
+  q('p').textContent=bad?tr('Проверьте контейнер и журнал в WinBox.','Check the container and log in WinBox.'):tr('Панель и ядро готовы. Возвращаемся в «Компоненты».','Panel and core are ready. Returning to Components.');
+  q('b').textContent=bad?'':ok?op.to:op.from;
+  if(!bad){btn.hidden=true;store(receipt,{title,at:Date.now()});setTimeout(()=>location.replace('/?tab=components'),2100)}
+  else{btn.disabled=false;btn.textContent=tr('Закрыть','Close');btn.onclick=()=>{modal.close();modal.remove();watcher=null;button.disabled=false}}
+ }
+ watcher=waitForContainer({op,probe:details,render,done});
+ btn.onclick=()=>watcher.check();
+}
+button.onclick=async()=>{
+ if(button.disabled||watcher)return;
+ button.disabled=true;
+ note.textContent=tr('Проверяем версию образа и резервную копию…','Checking the image and backup…');
+ let op;
+ try{
+  const c=await window.moduleRun('image','check',{});
+  const next=c.candidate;
+  if(!next){note.textContent=c.current+tr(' · Новых образов нет',' · No newer image');return}
+  note.textContent=c.current+' → '+next.build+' · '+c.source+' · '+(next.size/1048576).toFixed(1)+' MiB';
+  if(!confirm(tr('Обновить образ контейнера?','Update container image?')+'\n'+note.textContent+'\n\n'+
+    tr('На время замены VPN и панель отключатся. При ошибке запуска роутер попробует вернуть прежний образ.','VPN and panel access will pause. The router will try to restore the previous image if startup fails.')))return;
+  const id=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+  op={id,previous:c.previous,target:next.id,started:Date.now(),from:c.current,to:next.build};
+  store(key,op);
+  note.textContent=tr('Готовим образ. Не выключайте роутер.','Preparing the image. Keep the router powered on.');
+  await window.moduleRun('image','install',{confirm:true,id,previous:op.previous,target:op.target});
+  wait(op);
+ }catch(e){
+  if(op&&e.unconfirmed){wait(op);return}
+  store(key,null);note.textContent=e.message;
+ }finally{if(!watcher)button.disabled=false}
+};
+const saved=read(key);
+if(valid(saved))wait(saved);else store(key,null);
+details().then(v=>{
+ if(!v.enabled)return;
+ document.getElementById('image-update').hidden=false;
+ const last=read(receipt);store(receipt,null);
+ if(!watcher)note.textContent=[v.build,'ARM64 · Full',last&&Date.now()-last.at<60000?last.title:''].filter(Boolean).join(' · ');
+}).catch(()=>{});
+})();
