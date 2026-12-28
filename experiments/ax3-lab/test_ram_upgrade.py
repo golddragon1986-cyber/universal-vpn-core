@@ -7,6 +7,29 @@ class TerminalUpgrade(unittest.TestCase):
     def setUp(self):
         self.body = bridge.render()
 
+    def test_stream_guards_and_recovery(self):
+        name = "universal-vpn-core-armv7.tar"
+        previous, current = [bridge.release(version)[name] for version in ("0.91b", "0.92b")]
+        stream = dict(source=previous["image_id"], target=current["image_id"], build="0.92b",
+                      old_layer=previous["layer_sha256"], helper="a"*64, seed="b"*64)
+        body = bridge.render(stream)
+        steps = ["Check only.", "/container save $uxOriginal", "untrusted verifier",
+                 "invalid verification receipt", "$uxRemove item=$uxOriginal",
+                 "layer still referenced", "/file remove $uxOrphan", "old space not released",
+                 "wrong seed", "incomplete stream", "unexpected disk usage", "startup not confirmed",
+                 "bad restored image", "old panel not confirmed", "previous system confirmed",
+                 "/container mounts remove $m", "$uxCleanup diskId="]
+        where = [body.index(step) for step in steps]
+        self.assertEqual(where,sorted(where))
+        self.assertEqual(body.count("/file remove"),1)
+        for s in ("@", "remote-image=$uxImage", "repull", "/system scheduler", "/system device-mode update"):
+            self.assertNotIn(s,body)
+        for s in (":local uxNeed 83886080", "tmpfs-max-size=67108864", "dst=/cache mode=ro",
+                  'type="container store"', "mountlists=uvpn-stream-write", ":local uxAllowed"):
+            self.assertIn(s,body)
+        with self.assertRaises(ValueError):
+            bridge.render(dict(stream,helper='";/system reboot'))
+
     def test_pinned_input_images(self):
         self.assertEqual(self.body.count(':set uxNew "'), 8)
         self.assertNotIn("rootfs-redir83", self.body)

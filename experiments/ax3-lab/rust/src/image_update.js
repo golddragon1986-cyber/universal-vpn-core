@@ -157,7 +157,10 @@ button.onclick=async()=>{
   if(!next){note.textContent=c.current+tr(' · Новых образов нет',' · No newer image');return}
   const ram=c.mode==='ram';
   note.textContent=c.current+' → '+next.build+' · '+c.source+' · '+(next.size/1048576).toFixed(1)+' MiB'+(ram?' · RAM':'');
-  const warning=ram?tr('После остановки нужно '+c.ram_mib+' МиБ свободной ОЗУ. Архив и пробная распаковка останутся в RAM. После проверки резерва старый контейнер будет удалён. Том настроек сохранится. Не отключайте питание. При перезагрузке резерв пропадёт.',
+  const stream=ram&&c.stream===true;
+  if(stream)note.textContent+=tr(' · Потоковая запись',' · Streaming');
+  const warning=stream?tr('После остановки нужно '+c.ram_mib+' МиБ свободной ОЗУ. Роутер проверит резервную копию в ОЗУ, удалит старый контейнер и запишет новый прямо на диск. Том настроек сохранится. Не перезагружайте роутер и не отключайте питание. Резерв исчезнет.',
+   'Needs '+c.ram_mib+' MiB free RAM after stop. The router checks the backup in RAM, removes the old container and streams the new one to disk. The settings volume is kept. Rebooting or losing power destroys the backup.')+'\n\n':ram?tr('После остановки нужно '+c.ram_mib+' МиБ свободной ОЗУ. Архив и пробная распаковка останутся в RAM. После проверки резерва старый контейнер будет удалён. Том настроек сохранится. Не отключайте питание. При перезагрузке резерв пропадёт.',
    'Needs '+c.ram_mib+' MiB free RAM after stop. The backup and test extraction stay in RAM. After verification the old container is removed. The data volume is kept. Do not reboot or power off, or the backup will be lost.')+'\n\n':'';
   if(!confirm(tr('Обновить образ контейнера?','Update container image?')+'\n'+note.textContent+'\n\n'+
     warning+tr('На время замены VPN и панель отключатся. При ошибке запуска роутер попробует вернуть прежний образ.','VPN and panel access will pause. The router will try to restore the previous image if startup fails.')))return;
@@ -165,7 +168,7 @@ button.onclick=async()=>{
   op={id,previous:c.previous,target:next.id,started:Date.now(),from:c.current,to:next.build,ram};
   store(key,op);
   note.textContent=tr('Готовим образ. Не выключайте роутер.','Preparing the image. Keep the router powered on.');
-  await window.moduleRun('image','install',{confirm:true,id,previous:op.previous,target:op.target,mode:ram?'ram':'legacy-usb'});
+  await window.moduleRun('image','install',{confirm:true,id,previous:op.previous,target:op.target,mode:ram?'ram':'legacy-usb',stream});
   wait(op);
  }catch(e){
   if(op&&e.unconfirmed){wait(op);return}

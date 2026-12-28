@@ -10,6 +10,16 @@ OLD = ("0.9b", "0.91b")
 TEMPLATE = HERE / "rust/src/router/image_ram.rsc"
 
 
+def template(variant):
+    worker = TEMPLATE.with_name("image_worker.rsc").read_text(encoding="ascii")
+    for section in variant.read_text(encoding="ascii").split("#%")[1:]:
+        name, _, body = section.partition("\n")
+        key = f"@{name}@"
+        assert worker.count(key) == 1
+        worker = worker.replace(key, body.rstrip())
+    return worker
+
+
 def release(version):
     path = HERE.parents[1] / "version" / version / "universal-vpn/BUILD-INFO.json"
     d = json.loads(path.read_text(encoding="utf-8-sig"))
@@ -40,8 +50,8 @@ def rows():
     return "\n".join(results)
 
 
-def render():
-    worker = TEMPLATE.read_text(encoding="ascii")
+def render(stream=None):
+    worker = template(TEMPLATE if stream is None else TEMPLATE.with_name("image_stream.rsc"))
     # Existing public releases do not yet acknowledge jobs via REST. In the
     # terminal variant only, verify three replies from their existing API.
     header = '''{
@@ -65,7 +75,25 @@ def render():
 :if ([:typeof $uxIp]!="ip") do={:error "Invalid VETH address"}
 :local uxUrl ("http://" . $uxIp . ":9091/api/native/upgrade-check")
 '''
-    worker = header + worker[worker.index(':local uxRoot '):]
+    if stream is None:
+        worker = header + worker[worker.index(':local uxRoot '):]
+    else:
+        name = "universal-vpn-core-armv7.tar"
+        prev, nxt = (release(v)[name] for v in ("0.91b", VERSION))
+        if not (stream["source"] == prev["image_id"] and stream["target"] == nxt["image_id"]
+                and stream["old_layer"] == prev["layer_sha256"] and stream["build"] == VERSION
+                and all(re.fullmatch("[0-9a-f]{64}", stream[k]) for k in ("seed","helper"))):
+            raise ValueError("This terminal adapter requires pinned 0.91b and 0.92b")
+        for key, value in dict(OLD=prev["image_id"], NEW=nxt["image_id"],
+                               IMAGE="golddragon86/universal-vpn-core:0.92b-armv7",
+                               NEED=80*1048576, PAYLOAD=nxt["sizes"]["files"],
+                               BLOCKS=nxt["sizes"]["blocks_4k"], SOURCE_BLOCKS=prev["sizes"]["blocks_4k"],
+                               SEED=stream["seed"], HELPER=stream["helper"], BUILD=VERSION,
+                               OLD_LAYER=prev["layer_sha256"], STAGED="true", PINNED="false").items():
+            worker = worker.replace(f"@{key}@",str(value))
+        worker = worker.replace('"@JOB@"','[:rndstr length=32 from="0123456789abcdef"]')
+        worker = worker.replace(':local uxRoot ""',':local uxFrom "0.91b"\n'+
+                                header[header.index(':if (![/system device-mode get fetch]'):] + ':local uxRoot ""')
     verify = ''':local uxReady do={
     :local hits 0
     :for tick from=1 to=50 do={
@@ -87,7 +115,11 @@ def render():
     worker = worker[:worker.index(':local uxReady do=')] + verify + worker[worker.index(':local uxRestoreConfig do='):]
     worker = worker.replace('receipt=$uxReceipt expected=($uxPrefix . "trial")',f'url=$uxUrl version="{VERSION}"')
     worker = worker.replace('receipt=$uxReceipt expected=($uxPrefix . "restoring")','url=$uxUrl version=$uxFrom')
-    worker = worker[:worker.index(':if ([:typeof $uxReceipt]="id")')] + worker[worker.index(':if ([:typeof $uxRam]="id" && !$uxKeep)'):]
+    # Older panels cannot acknowledge a receipt. Keep the independent cleanup
+    # of the stream mounts, including when a run ends before snapshot creation.
+    start = worker.index(':if ([:typeof $uxReceipt]="id")')
+    end = worker.index('} on-error={:log warning "UvpnC RAM: cannot record final status"}\n}', start)
+    worker = worker[:start] + worker[worker.index('\n}',end)+2:]
     # A one-shot operator confirmation is consumed before any asynchronous work.
     preflight, transition = worker.split(':onerror uxWhy in={')
     prompt = ''':put ("UvpnC " . $uxFrom . " -> " . $uxImage . " | RAM after stop: " . ($uxNeed / 1048576) . " MiB")
@@ -100,7 +132,7 @@ def render():
 }
 :if (!$uxAllowed) do={:error "Check only. Back up your data, finish pending jobs and drafts, keep power on. Set uvpnRamConfirm to UPDATE-0.92b for this operation."}
 '''
-    preflight = preflight.replace('{\n:local uxJob', '''{
+    preflight = preflight.replace(':local uxJob', '''
 :global uvpnRamConfirm
 :local uxAllowed ($uvpnRamConfirm="UPDATE-0.92b")
 :set uvpnRamConfirm
@@ -115,6 +147,8 @@ def render():
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument('output', type=Path)
-    target=cli.parse_args().output
+    cli.add_argument('--stream',type=Path,help="ARMv7 stream helper ids.json")
+    args=cli.parse_args()
+    target=args.output
     target.parent.mkdir(parents=True,exist_ok=True)
-    target.write_bytes(render().encode("ascii"))
+    target.write_bytes(render(json.loads(args.stream.read_bytes()) if args.stream else None).encode("ascii"))

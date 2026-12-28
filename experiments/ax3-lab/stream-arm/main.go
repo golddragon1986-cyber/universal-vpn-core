@@ -1,4 +1,4 @@
-// Isolated ARMv7 experiment. No production service or host path is accepted.
+// The job receives only a nonce. Paths, releases and digests come from the build.
 package main
 
 import (
@@ -35,6 +35,7 @@ type Entry struct {
 	Kind, Mode, Size int64
 }
 type Plan struct {
+	Tag, Seed                             string
 	Manifest, Config, Layer, Uncompressed string
 	Bytes                                 int64
 	Old                                   map[string]string
@@ -76,7 +77,7 @@ func next(t *tar.Reader) *tar.Header {
 	must(e)
 	return h
 }
-func verify() {
+func verify() string {
 	f, e := os.Open("/cache/old.tar")
 	must(e)
 	defer f.Close()
@@ -185,6 +186,20 @@ func verify() {
 	must(json.Unmarshal(docs[manifest.Config.Digest], &config))
 	check(config.Architecture == "arm" && config.OS == "linux" && config.Variant == "v7", "wrong platform")
 	fmt.Println("UVS VERIFIED", st.Size(), layers, cnt, diffs, len(seen), hex.EncodeToString(full.Sum(nil)))
+	return strings.TrimPrefix(manifest.Config.Digest, "sha256:")
+}
+
+//go:embed seed.tar
+var seed []byte
+
+func publish(name, result string) {
+	f, e := os.OpenFile(name+".part", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	must(e)
+	_, e = f.WriteString(result)
+	must(e)
+	must(f.Sync())
+	must(f.Close())
+	must(os.Rename(name+".part", name))
 }
 func makeTool() {
 	src, e := os.Open("/proc/self/exe")
@@ -225,7 +240,7 @@ func get(c *http.Client, url, token string) *http.Response {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	req.Header.Set("Accept", "application/vnd.oci.image.manifest.v1+json, application/octet-stream, application/json")
-	req.Header.Set("User-Agent", "UvpnC-ARM-stream-test")
+	req.Header.Set("User-Agent", "UvpnC-ARM-stream")
 	res, e := c.Do(req)
 	if e != nil {
 		panic(fmt.Sprintf("GET %s %T: %v", req.URL.Host, e, errors.Unwrap(e)))
@@ -245,7 +260,7 @@ func resolve(c *http.Client) string {
 	var auth struct{ Token string }
 	must(json.Unmarshal(small(c, "https://auth.docker.io/token?service=registry.docker.io&scope=repository:"+repo+":pull", ""), &auth))
 	check(len(auth.Token) > 0, "no Docker token")
-	check(hash(small(c, api+"manifests/0.92b-armv7", auth.Token)) == plan.Manifest, "manifest changed")
+	check(hash(small(c, api+"manifests/"+plan.Tag, auth.Token)) == plan.Manifest, "manifest changed")
 	check(hash(small(c, api+"blobs/sha256:"+plan.Config, auth.Token)) == plan.Config, "config changed")
 	fmt.Println("UVS manifest and config pinned")
 	return auth.Token
@@ -263,9 +278,9 @@ type counter struct {
 
 func (c *counter) Read(p []byte) (int, error) { n, e := c.r.Read(p); c.n += int64(n); return n, e }
 func stream() {
-	b, e := os.ReadFile("/etc/mihomo/uvs-test.txt")
+	b, e := os.ReadFile("/.uvstream-seed")
 	must(e)
-	check(string(b) == "isolated-2812", "refusing non-lab root")
+	check(string(b) == plan.Config, "wrong seed")
 	for _, file := range []string{"/mihomo", "/bin/sh", "/usr/local/bin/uvpnc-lab"} {
 		_, e := os.Lstat(file)
 		check(os.IsNotExist(e), "refusing populated root")
@@ -352,6 +367,7 @@ func stream() {
 	must(e)
 	must(gz.Close())
 	check(u.N > 0 && source.n == plan.Bytes && hex.EncodeToString(ch.Sum(nil)) == plan.Layer && hex.EncodeToString(dh.Sum(nil)) == plan.Uncompressed, "layer mismatch")
+	publish("/.uvstream-installed", plan.Seed+"/"+plan.Config)
 	syscall.Sync()
 	fmt.Println("UVS INSTALLED received", source.n, "written", written, "files", len(plan.Files), "layer", plan.Layer)
 }
@@ -365,15 +381,19 @@ func main() {
 	}()
 	load()
 	check(len(os.Args) == 2, "expected action")
-	switch os.Args[1] {
-	case "verify":
-		verify()
-	case "tool":
-		makeTool()
-	case "network":
+	action, job, ok := strings.Cut(os.Args[1], "-")
+	nonce, err := hex.DecodeString(job)
+	check(ok && err == nil && len(nonce) == 16, "missing job")
+	switch action {
+	case "prepare":
+		id := verify()
 		resolve(client())
+		makeTool()
+		must(os.WriteFile("/tools/seed.tar", seed, 0600))
+		publish("/tools/verified.txt", job+"/"+plan.Config+"/"+id)
 	case "stream":
 		stream()
+		publish("/tools/installed.txt", job+"/"+plan.Config)
 	default:
 		panic("unknown action")
 	}

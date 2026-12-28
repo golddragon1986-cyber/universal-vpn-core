@@ -27,6 +27,7 @@ struct Release {
     image_id: Option<String>,
     image_files: Option<u64>,
     image_blocks: Option<u64>,
+    image_stream: Value,
     tag: String,
     tar: Asset,
     core: String,
@@ -190,6 +191,7 @@ fn parse_target(meta: &Value, manifest: &[u8], cpu: &str, upx: bool) -> Checked<
         image_id:row["image_id"].as_str().filter(|v|valid(v)).map(str::to_owned),
         image_files:row["sizes"]["files"].as_u64(),
         image_blocks:row["sizes"]["blocks_4k"].as_u64(),
+        image_stream:row["stream"].clone(),
         tag: tag.into(),
         tar,
         core: core.into(),
@@ -277,6 +279,7 @@ pub(crate) fn ram_image_offer() -> Checked<Option<Value>> {
     let platform = r.tar.name.strip_prefix("universal-vpn-core-")
         .and_then(|v| v.strip_suffix(".tar")).ok_or(INVALID)?;
     Ok(Some(json!({"build":r.version,"id":id,"size":r.tar.size,"files":files,"blocks":blocks,
+         "stream":r.image_stream,
          "platform":platform,"remote":format!("golddragon86/universal-vpn-core:{}-{platform}",r.version)})))
 }
 

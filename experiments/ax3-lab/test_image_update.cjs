@@ -8,6 +8,29 @@ const source=fs.readFileSync(path.join(__dirname,'rust/src/image_update.js'),'ut
 const code=source.slice(source.indexOf('function waitForContainer'),source.indexOf('const button=document.'));
 const op={started:1000,id:'123',previous:'old',target:'new'};
 const ready={id:op.id,state:'ready',healthy:true,digest:op.target};
+test('stream confirmation reports the RAM threshold and binds the selected strategy',async()=>{
+ const snippet=source.slice(source.indexOf('button.onclick=async()=>'),source.indexOf('const saved=read(key)'));
+ const button={disabled:false},calls=[],waited=[];
+ let message='',accept=false;
+ const window={moduleRun:async(name,action,args)=>{
+   calls.push({name,action,args});
+   return {mode:'ram',stream:true,ram_mib:80,current:'old',source:'Docker Hub',previous:'prev',
+    candidate:{build:'new',size:26000000,id:'target'}};
+ }};
+ vm.runInNewContext(snippet,{window,button,note:{},watcher:null,tr:x=>x,key:'image',crypto:require('node:crypto').webcrypto,
+   confirm:msg=>{message=msg;return accept},store:()=>{},wait:x=>waited.push(x)});
+ await button.onclick();
+ assert.match(message,/Потоковая запись/);
+ assert.match(message,/80 МиБ/);
+ assert.doesNotMatch(message,/пробная распаковка/);
+ assert.equal(calls.length,1);
+ accept=true;
+ await button.onclick();
+ assert.equal(calls[2].action,'install');
+ assert.equal(calls[2].args.stream,true);
+ assert.equal(calls[2].args.id,waited[0].id);
+ assert.equal(waited[0].target,'target');
+});
 function setup(probe){
  let now=op.started;
  let last;

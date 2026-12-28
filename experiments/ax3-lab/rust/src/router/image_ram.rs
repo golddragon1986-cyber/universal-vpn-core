@@ -4,11 +4,26 @@ use super::*;
 use std::time::Instant;
 
 const MIB: u64 = 1024 * 1024;
+const STREAM_MIN: u64 = 80 * MIB;
 const INVALID: &str = "Невозможно подтвердить параметры образа ARM или ARM64";
 const MEMORY: &str = "Недостаточно свободной ОЗУ для резерва и его проверки";
 const HOST_ERROR: &str = "Нужна штатная установка UvpnC с доступом к RouterOS";
 const RECEIPT: &str = r#":local f [/file find where name="uvpn-upgrade/state.txt"]; :local d [/disk find where slot="uvpn-upgrade" and type="tmpfs" and mounted=yes and mount-point="uvpn-upgrade"]; :if ([:len $f]=1 && [:len $d]=1) do={:put [/file get $f contents]} else={:put "none"}"#;
 const SNAPSHOT: &str = r#":local c [/container find where name="universal-vpn-core" and interface="uvpn-main-veth"]; :if ([:len $c]=1) do={:put ([:tostr [/container get $c image-id]] . "|" . [:tostr [/container get $c container-size]] . "|" . [:tostr [/system resource get free-memory]])}"#;
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+struct Stream {
+    helper: String,
+    seed: String,
+    source: String,
+    old_layer: String,
+    target: String,
+    old_blocks: u64,
+    blocks: u64,
+    build: String,
+    #[serde(default)]
+    panel_ack: bool,
+}
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 struct Candidate {
@@ -19,6 +34,8 @@ struct Candidate {
     blocks: u64,
     platform: String,
     remote: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stream: Option<Stream>,
     #[serde(skip)]
     pinned: bool,
 }
@@ -97,6 +114,25 @@ fn validate(next: &Candidate, cpu: &str, previous: &str, bytes: u64) -> Checked<
     {
         return Err(INVALID);
     }
+    if let Some(stream) = &next.stream {
+        if cpu != "armv7"
+            || !stream.panel_ack
+            || stream.source != previous
+            || stream.build != next.build
+            || stream.target != next.id
+            || !hex(&stream.helper, 64)
+            || !hex(&stream.seed, 64)
+            || !hex(&stream.old_layer, 64)
+            || stream.blocks != next.blocks
+            || stream.old_blocks > 104 * MIB
+            || stream.old_blocks % 4096 != 0
+            || stream.old_blocks < next.blocks + 65536
+            || stream.seed == next.id
+            || stream.helper == stream.seed
+        {
+            return Err(INVALID);
+        }
+    }
     // RouterOS can report only a partial logical size, even while running.
     // The verified snapshot's allocated blocks are the hard limit for the swap.
     Ok(())
@@ -135,7 +171,18 @@ fn offer() -> Checked<(String, String, Option<Candidate>, u64)> {
     let cpu = platform()?;
     let api = Session::new()?;
     let (id, bytes, available) = snapshot(&api)?;
-    let next = candidate(&cpu, &id)?;
+    let mut next = candidate(&cpu, &id)?;
+    // Only the exact source/target pair can use this release helper. Other
+    // architectures and upgrade paths retain the original RAM strategy.
+    if let Some(im) = next.as_mut() {
+        if im
+            .stream
+            .as_ref()
+            .is_some_and(|s| cpu != "armv7" || s.source != id || !s.panel_ack)
+        {
+            im.stream = None;
+        }
+    }
     if let Some(target) = &next {
         validate(target, &cpu, &id, bytes)?;
         if available < 32 * MIB {
@@ -156,9 +203,11 @@ pub(super) fn check() -> Checked<Value> {
     } else {
         "Docker Hub"
     };
+    let streaming = next.as_ref().is_some_and(|v| v.stream.is_some());
+    let required = if streaming { STREAM_MIN } else { need(&cpu) };
     Ok(
         json!({"ok":true,"current":build(),"previous":id,"candidate":next,"source":source,
-        "mode":"ram","platform":cpu,"ram_mib":need(&cpu)/MIB,"available_mib":free/MIB}),
+        "mode":"ram","stream":streaming,"platform":cpu,"ram_mib":required/MIB,"available_mib":free/MIB}),
     )
 }
 
@@ -167,15 +216,40 @@ fn worker(id: &str, old: &str, next: &Candidate) -> Checked<String> {
         return Err(STALE);
     }
     validate(next, &next.platform, old, 96 * MIB)?;
-    Ok(include_str!("image_ram.rsc")
+    let mut script = include_str!("image_worker.rsc").to_owned();
+    let sections = if next.stream.is_some() {
+        include_str!("image_stream.rsc")
+    } else {
+        include_str!("image_ram.rsc")
+    };
+    for section in sections.split("#%").skip(1) {
+        let (key, body) = section.split_once('\n').ok_or(STATE)?;
+        script = script.replace(&format!("@{}@", key.trim()), body.trim_end());
+    }
+    let mut required = need(&next.platform);
+    if let Some(v) = &next.stream {
+        required = STREAM_MIN;
+        script = script
+            .replace("@HELPER@", &v.helper)
+            .replace("@SEED@", &v.seed)
+            .replace("@OLD_LAYER@", &v.old_layer)
+            .replace("@BUILD@", &next.build)
+            .replace("@STAGED@", "false")
+            .replace("@SOURCE_BLOCKS@", &v.old_blocks.to_string());
+    }
+    let script = script
         .replace("@JOB@", id)
         .replace("@OLD@", old)
         .replace("@NEW@", &next.id)
         .replace("@IMAGE@", &next.remote)
         .replace("@BLOCKS@", &next.blocks.to_string())
         .replace("@PINNED@", if next.pinned { "true" } else { "false" })
-        .replace("@NEED@", &need(&next.platform).to_string())
-        .replace("@PAYLOAD@", &next.files.to_string()))
+        .replace("@NEED@", &required.to_string())
+        .replace("@PAYLOAD@", &next.files.to_string());
+    if script.contains('@') || script.len() >= 60000 {
+        return Err(STATE);
+    }
+    Ok(script)
 }
 
 pub(super) fn install(args: &Value) -> Checked<Value> {
@@ -185,7 +259,10 @@ pub(super) fn install(args: &Value) -> Checked<Value> {
     let (old, cpu, next, _) = offer()?;
     let target = next.ok_or(STALE)?;
     let id = s(args, "id");
-    if args["previous"] != old || args["target"] != target.id {
+    if args["previous"] != old
+        || args["target"] != target.id
+        || args["stream"].as_bool().unwrap_or(false) != target.stream.is_some()
+    {
         return Err(STALE);
     }
     let script = worker(id, &old, &target)?;
@@ -288,6 +365,17 @@ fn acknowledge(api: &Session, raw: &str, flag: &str) -> Checked<()> {
     Ok(())
 }
 
+// A streamed root keeps the seed ID in RouterOS. Only the matching root
+// marker can bind that ID to a release. Never translate rollback IDs.
+fn installed_digest(physical: &str, expected: &str, phase: &str, marker: &str) -> Checked<String> {
+    if physical == expected
+        || (matches!(phase, "trial" | "ready") && marker == format!("{physical}/{expected}"))
+    {
+        return Ok(expected.to_owned());
+    }
+    Err(STATE)
+}
+
 fn observe_ram(wanted: Option<&str>) -> Checked<Option<bool>> {
     let api = Session::new()?;
     let raw = execute(&api, RECEIPT, true)?;
@@ -299,6 +387,7 @@ fn observe_ram(wanted: Option<&str>) -> Checked<Option<bool>> {
         return Err(STALE);
     }
     let terminal = matches!(r.phase, "ready" | "rollback" | "failed");
+    let mut physical = String::new();
     let mut digest = String::new();
     let mut healthy = false;
     if matches!(r.phase, "trial" | "restoring" | "ready" | "rollback") {
@@ -307,7 +396,13 @@ fn observe_ram(wanted: Option<&str>) -> Checked<Option<bool>> {
         } else {
             r.backup
         };
-        digest = snapshot(&api)?.0;
+        physical = snapshot(&api)?.0;
+        let marker = if physical == expected {
+            String::new()
+        } else {
+            fs::read_to_string("/.uvstream-installed").map_err(|_| STATE)?
+        };
+        digest = installed_digest(&physical, expected, r.phase, &marker)?;
         healthy = digest == expected && crate::migrate083::health()["ready"] == true;
         if !healthy {
             return Err(STATE);
@@ -318,7 +413,7 @@ fn observe_ram(wanted: Option<&str>) -> Checked<Option<bool>> {
     }
     *LAST.lock().unwrap() = Some(
         json!({"id":r.id,"state":r.phase,"previous":r.old,"target":r.target,
-      "restored_digest":r.backup,"digest":digest,"healthy":healthy}),
+      "restored_digest":r.backup,"digest":digest,"router_image_id":physical,"healthy":healthy}),
     );
     if terminal && r.flag.is_empty() {
         let _ = acknowledge(&api, &raw, "seen");
@@ -385,9 +480,62 @@ mod tests {
             files: 67 * MIB,
             blocks: 69 * MIB,
             platform: cpu.into(),
+            stream: None,
             pinned: false,
             remote: format!("golddragon86/universal-vpn-core:0.93b-{cpu}"),
         }
+    }
+    #[test]
+    fn image_update_stream_receipt_is_not_a_rollback_id() {
+        let (seed, target) = ("a".repeat(64), "b".repeat(64));
+        let marker = format!("{seed}/{target}");
+        assert_eq!(
+            installed_digest(&seed, &target, "trial", &marker).unwrap(),
+            target
+        );
+        assert!(installed_digest(&seed, &target, "restoring", &marker).is_err());
+        assert!(installed_digest(&seed, &target, "ready", "").is_err());
+        assert!(installed_digest(&seed, &"c".repeat(64), "ready", &marker).is_err());
+        assert_eq!(
+            installed_digest(&seed, &seed, "rollback", "").unwrap(),
+            seed
+        );
+    }
+    #[test]
+    fn image_update_stream_is_bound_to_both_images() {
+        let old = "b".repeat(64);
+        let mut v = candidate_for("armv7");
+        v.stream = Some(Stream {
+            source: old.clone(),
+            target: v.id.clone(),
+            build: v.build.clone(),
+            seed: "d".repeat(64),
+            helper: "e".repeat(64),
+            old_layer: "f".repeat(64),
+            old_blocks: 74 * MIB,
+            blocks: v.blocks,
+            panel_ack: true,
+        });
+        let run = |target: &Candidate| worker(&"c".repeat(32), &old, target);
+        let script = run(&v).unwrap();
+        assert!(script.contains(":local uxNeed 83886080"));
+        assert!(script.contains("0.93b-stream-armv7"));
+        assert!(
+            !script.contains('@')
+                && !script.contains("/tool fetch")
+                && !script.contains("scheduler")
+        );
+        let pos = |s: &str| script.find(s).unwrap();
+        assert!(pos("untrusted verifier") < pos("invalid verification receipt"));
+        assert!(pos("invalid verification receipt") < pos("$uxRemove item=$uxOriginal"));
+        assert!(pos("incomplete stream") < pos("startup not confirmed"));
+        assert!(pos("startup not confirmed") < pos("bad restored image"));
+        assert!(worker(&"c".repeat(32), &"1".repeat(64), &v).is_err());
+        v.stream.as_mut().unwrap().panel_ack = false;
+        assert!(run(&v).is_err());
+        v.stream.as_mut().unwrap().panel_ack = true;
+        v.stream.as_mut().unwrap().helper.push('"');
+        assert!(run(&v).is_err());
     }
     #[test]
     fn image_update_receipts_are_strict() {
@@ -432,7 +580,10 @@ mod tests {
                     && !script.contains("scheduler")
             );
             assert!(!script.contains('@') && !script.contains("/file remove"));
-            assert!(script.find("$uxTargetBlocks>$uxBlocks").unwrap() < script.find("$uxRemove item=$uxOriginal").unwrap());
+            assert!(
+                script.find("$uxTargetBlocks>$uxBlocks").unwrap()
+                    < script.find("$uxRemove item=$uxOriginal").unwrap()
+            );
             assert!(
                 script.find("snapshot verification failed").unwrap()
                     < script.find("$uxRemove item=$uxOriginal").unwrap()

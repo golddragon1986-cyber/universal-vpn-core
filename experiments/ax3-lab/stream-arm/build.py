@@ -1,4 +1,5 @@
-"""Build the isolated hAP ac3 test fixture from pinned public Full images."""
+"""Build a version-specific ARMv7 stream helper and its release descriptor."""
+import argparse
 import gzip
 import hashlib
 import io
@@ -6,11 +7,10 @@ import json
 from pathlib import Path
 import sys
 import tarfile
+import re
 
 HERE = Path(__file__).resolve().parent
 KIT = HERE.parents[2] / "version"
-OUT = Path(sys.argv[1])
-OUT.mkdir(exist_ok=True,parents=True)
 
 
 def sha(body):
@@ -21,10 +21,10 @@ def encode(obj):
     return json.dumps(obj,separators=(",",":"),sort_keys=True).encode()
 
 
-def read(version):
+def read(version, kits):
     name="universal-vpn-core-armv7.tar"
     item=json.loads((KIT/version/"universal-vpn/BUILD-INFO.json").read_bytes())["images"][name]
-    file=Path(sys.argv[2])/("release-"+version)/name
+    file=kits/("release-"+version)/name
     if sha(file.read_bytes())!=item["sha256"]:
         raise ValueError("archive mismatch")
     with tarfile.open(file) as src:
@@ -50,7 +50,9 @@ def read(version):
                                     Size=e.size,SHA=sha(t.extractfile(e).read()) if e.isfile() else ""))
             pins["Files"]=entries
             ca=t.extractfile("etc/ssl/certs/ca-certificates.crt").read()
-        return cfg,ca,pins
+            panel=t.extractfile("usr/local/bin/uvpnc-lab").read()
+            ack=all(key in panel for key in (b"/api/native/image-state", b"uvpn-upgrade/state.txt", b"/.uvstream-installed"))
+        return cfg,ca,pins,ack
 
 
 def put(t,name,content,mode=0o644):
@@ -70,13 +72,13 @@ def wrap(label,binary,defaults):
             t.addfile(d)
         if binary:
             put(t,"uvstage",binary,0o755)
-        put(t,".uvstream-lab",b"ARMv7 Full test fixture\n")
+        put(t,".uvstream-seed",pins["Config"].encode())
     raw=payload.getvalue()
     cfg=dict(os='linux',architecture='arm',variant='v7',
              rootfs=dict(type='layers',diff_ids=['sha256:'+sha(raw)]),
              config=dict(Env=defaults['Env'],Entrypoint=['/uvstage'] if binary else defaults['Entrypoint'],
                          WorkingDir='/' if binary else defaults['WorkingDir'],
-                         Labels={'io.uvpnc.test':label}))
+                         Labels={'io.uvpnc.stream':label}))
     blobs={}
     def add(data,kind):
         blobs[sha(data)]=data
@@ -94,16 +96,49 @@ def wrap(label,binary,defaults):
 
 
 if __name__=="__main__":
-    cfg,ca,pins=read('0.92b')
-    old=read('0.91b')[2]
+    if not __debug__:
+        sys.exit("Run the packer with Python validation enabled")
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("out",type=Path)
+    parser.add_argument("kits",type=Path)
+    parser.add_argument("step",choices=["prepare","pack"],nargs="?",default="prepare")
+    parser.add_argument("--source",default="0.91b")
+    parser.add_argument("--target",default="0.92b")
+    parser.add_argument("--panel-ack",action="store_true",help="Require both panels to acknowledge stream jobs")
+    args=parser.parse_args()
+    OUT=args.out
+    OUT.mkdir(exist_ok=True,parents=True)
+    source,target=args.source,args.target
+    if not all(re.fullmatch(r'0\.[0-9]+b', v) for v in (source,target)) or source==target:
+        raise ValueError("use two distinct release versions")
+    cfg,ca,pins,target_ack=read(target,args.kits)
+    _,_,old,source_ack=read(source,args.kits)
+    if args.panel_ack and not (source_ack and target_ack):
+        sys.exit("Both images must provide panel acknowledgement")
+    if cfg["config"]["Entrypoint"]!=["/bin/sh","/usr/local/bin/native-entrypoint.sh"]:
+        sys.exit("Unsupported native entrypoint")
+    pins["Tag"]=target+"-armv7"
+    seed=wrap('seed',None,cfg["config"])
+    pins["Seed"]=seed
+    def blocks(image):
+        return sum(((f["Size"]+4095)//4096)*4096 for f in image["Files"])
+    if blocks(pins)+65536>blocks(old):
+        raise ValueError("target and seed do not fit the old allocation")
     pins["Old"]={e['Name']:e["SHA"] for e in old['Files'] if e['Name'] in ('mihomo','usr/local/bin/uvpnc-lab','usr/local/bin/native-entrypoint.sh','usr/local/lib/mihomo-panel/VERSION')}
-    (OUT/'roots.pem').write_bytes(ca)
-    (OUT/'trusted.json.gz').write_bytes(gzip.compress(encode(pins),mtime=0))
-    (OUT/'main.go').write_bytes((HERE/'main.go').read_bytes())
+    inputs={'roots.pem':ca, 'trusted.json.gz':gzip.compress(encode(pins),mtime=0),
+            'main.go':(HERE/'main.go').read_bytes()}
+    for name,data in inputs.items():
+        if args.step=="prepare":
+            (OUT/name).write_bytes(data)
+        elif (OUT/name).read_bytes()!=data:
+            sys.exit("Stale helper inputs. Prepare and compile again")
     print('validated',len(pins['Files']),pins["Layer"],len(pins['Old']))
-    if 'pack' in sys.argv[3:]:
+    if args.step=="pack":
         binary=(OUT/'uvstage').read_bytes()
         assert binary[:6]==b'\x7fELF\x01\x01' and binary[18:20]==b'(\0'
-        ids={'helper':wrap('helper',binary,cfg["config"]),'seed':wrap('seed',None,cfg["config"])}
+        ids=dict(helper=wrap('helper',binary,cfg["config"]),seed=seed,
+                 source=old["Config"],old_layer=old["Layer"],target=pins["Config"],
+                 source_build=source,build=target,blocks=blocks(pins),old_blocks=blocks(old),
+                 panel_ack=args.panel_ack)
         (OUT/'ids.json').write_bytes(encode(ids))
         print(ids)
