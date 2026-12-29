@@ -235,7 +235,7 @@ fn wait_for_tick(client: &TcpStream, until: Instant) -> io::Result<bool> {
     }
 }
 
-pub(super) fn serve(mut client: &TcpStream, target: &str) -> io::Result<()> {
+pub(super) fn serve(mut client: &TcpStream, target: &str, authorized: impl Fn()->bool) -> io::Result<()> {
     let Some(_viewer) = Viewer::enter() else {
         return failure(&mut client, "503 Service Unavailable");
     };
@@ -247,6 +247,7 @@ pub(super) fn serve(mut client: &TcpStream, target: &str) -> io::Result<()> {
     let mut stream = Stream::default();
     let mut due = Instant::now();
     for tick in 0.. {
+        if !authorized(){return Ok(())}
         send(&mut client, &stream.frame(&scope, tick))?;
         due += Duration::from_secs(1);
         // Keep timer rounding from accumulating; skip catch-up bursts.

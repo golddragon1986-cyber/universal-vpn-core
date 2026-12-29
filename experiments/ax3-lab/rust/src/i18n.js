@@ -175,6 +175,8 @@
 })();
 
 window.panelI18n.add({
+  "Безопасность": "Security",
+  "Выйти": "Sign out",
   "Б": "B",
   "КиБ": "KiB",
   "МиБ": "MiB",

@@ -101,6 +101,12 @@ fn read(data: &Value) -> Checked<Network> {
     Ok(network)
 }
 
+pub(crate) fn applied_policies(data:&Value)->Checked<Vec<(u32,u32,String)>> {
+    policy::client_policies(&read(data)?)
+}
+
+pub(crate) use policy::source_contains;
+
 pub(crate) fn same_settings(left: &Value, right: &Value) -> bool {
     // Network omits the private domain list when serializing for display.
     if left.get("domains") != right.get("domains") {

@@ -183,6 +183,29 @@ pub fn start() {
 pub fn snapshot() -> Value {
     TOTAL.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
+pub(crate) fn client_usage(ip:&str,all:bool)->Value{
+    let t=TOTAL.lock().unwrap_or_else(|e|e.into_inner());
+    let counters=|ip:&str|json!({
+        "download":t["clients"][ip]["download"].as_u64().unwrap_or(0),
+        "upload":t["clients"][ip]["upload"].as_u64().unwrap_or(0),
+        "connections":if t["online"]==true && t["live"].is_object(){
+            Some(t["live"][ip].as_u64().unwrap_or(0))
+        }else{None}
+    });
+    let mut result=counters(ip);
+    if all{
+        let mut clients=serde_json::Map::new();
+        for axis in ["clients","live"]{
+            for key in t[axis].as_object().into_iter().flat_map(|m|m.keys()){
+                if key.parse::<std::net::Ipv4Addr>().is_ok(){
+                    clients.entry(key.clone()).or_insert_with(||counters(key));
+                }
+            }
+        }
+        result["clients"]=Value::Object(clients);
+    }
+    result
+}
 pub fn begin() {
     SAMPLE.with(|s| *s.borrow_mut() = Some(Vec::new()));
 }

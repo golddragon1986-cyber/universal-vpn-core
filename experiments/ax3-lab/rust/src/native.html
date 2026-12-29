@@ -4,7 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
-<meta name="referrer" content="no-referrer">
+<meta name="referrer" content="same-origin">
+<link rel="stylesheet" href="/assets/access.css">
 <title>Обзор · Universal VPN Core</title>
 <link rel="icon" type="image/svg+xml" sizes="any" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 3v5a5 5 0 0 0 10 0V3' stroke='%233565e8' stroke-width='4' stroke-linecap='round' fill='none'/%3E%3Cpath fill='%23ff702f' d='m8 3 2 1v3L8 8 6 7V4z'/%3E%3Cpath fill='%23ffae49' d='m6 4 2 1v3L6 7z'/%3E%3Cpath fill='%23ffe5ab' d='m6 4 2-1 2 1-2 1z'/%3E%3C/svg%3E">
 <style>
@@ -799,6 +800,7 @@ main{padding-top:10px}
   <a data-page="scheduler" href="?tab=scheduler"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 1-9 9 9 9 0 0 1 9-9M12 7v5l4 3"/></svg>Планировщик</a>
   <a data-page="templates" href="?tab=templates"><svg viewBox="0 0 24 24"><path d="M5 4h14v16H5zM9 9h6m-6 5h6"/></svg>Шаблоны</a>
   <span class="group">Система</span>
+  <a data-page="security" href="?tab=security"><svg viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg>Безопасность</a>
   <a data-page="core" href="?tab=core"><svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/></svg>Состояние ядра</a>
   <a data-page="components" href="?tab=components"><svg viewBox="0 0 24 24"><path d="M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10"/></svg>Компоненты</a>
   <a data-page="diagnostics" href="?tab=diagnostics"><svg viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg>Диагностика</a>
@@ -806,6 +808,7 @@ main{padding-top:10px}
   <a data-page="backup" href="?tab=backup"><svg viewBox="0 0 24 24"><path d="M3 4h18v5H3zM5 9v11h14V9M10 13h4"/></svg>Резервная копия</a>
   <a data-page="quick-setup" href="?tab=quick-setup"><svg viewBox="0 0 24 24"><path d="M4 12l6 6 10-12M3 21h18"/></svg>Быстрая настройка</a>
   <a data-page="queue" href="?tab=queue"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg>Очередь</a>
+  <button type="button" id="access-logout" hidden>Выйти</button>
 </nav>
 <main>
 <div id="health" role="status" class="warning" hidden></div>
@@ -982,6 +985,7 @@ main{padding-top:10px}
 <section hidden class="stack" id="backup"></section>
 <section hidden class="stack" id="quick-setup"><div class="stack" id="wizard"></div><div class="stack" id="quick-speed"></div></section>
 <section hidden class="stack" id="queue"></section>
+<section hidden class="stack" id="security" translate="no"></section>
 </main></div>
 <dialog id="confirm" aria-labelledby="confirm-title">
   <div class="dialog-card">
@@ -1142,6 +1146,7 @@ async function request(path,data){
     const opts={cache:'no-store',signal:ctl.signal,credentials:'same-origin',redirect:'error'};
     if(data)Object.assign(opts,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
     const response=await fetch('/api/'+path,opts);
+    if(response.status===401||response.status===403)window.checkPanelSession?.();
     const result=await response.json().catch(()=>null);
     if(!response.ok||result===null||result.ok===false||data&&path!=='native/run'&&result.ok!==true){
       const error=new Error(typeof result?.message==='string'?result.message:'Запрос не выполнен (HTTP '+response.status+')');
@@ -1178,6 +1183,7 @@ function syncStream(){
   feedKey=key;
   const lost=()=>{
     if(feed!==source)return;
+    window.checkPanelSession?.();
     stopStream();
     telemetryEvent({});
     if(!document.hidden){
@@ -2110,6 +2116,7 @@ function render(){
   if(['routes','clients','dns','rules'].includes(page))window.renderNetwork?.(state,page);
   window.renderSystem?.(state,page);
   if(page==='components')window.renderImageUpdate?.();
+  window.renderAccess?.(state,page);
   window.renderDiagnostics?.(state,page);
   if(page==='logs')window.renderCorelog?.(state);
   window.editorLinks.restore();
@@ -2155,6 +2162,7 @@ window.moduleRun=(...args)=>moduleRequest(false,...args);
 <script src="/assets/queue.js"></script>
 <script src="/assets/toolbar.js"></script>
 <script src="/assets/i18n.js"></script>
+<script src="/assets/access.js"></script>
 <script src="/assets/image_update.js"></script>
 <script>route();refresh();</script>
 </body>

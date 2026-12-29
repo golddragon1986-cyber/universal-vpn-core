@@ -33,6 +33,10 @@ const CATALOG: &str = "/etc/mihomo/native/catalog.json";
 type Checked<T> = Result<T, &'static str>;
 pub static CHANGE: Mutex<()> = Mutex::new(());
 static VIEW: RwLock<Value> = RwLock::new(Value::Null);
+#[cfg(test)]
+pub(crate) fn browser_fixture(view:Value){
+    *VIEW.write().unwrap()=view;
+}
 pub(crate) fn diagnostic_labels() -> crate::diagnostics::Labels {
     let view = VIEW.read().unwrap_or_else(|e| e.into_inner());
     if view["pending"] == true {
@@ -885,7 +889,11 @@ fn commit_confirmed(mut next: Candidate, old: &Value, allow_capture: bool) -> Ch
     let staging = crate::vpn::stage(&next.state)?;
     let _dns = crate::personal::DNS_CHANGE.write().map_err(|_| "Не удалось переключить DNS клиентов")?;
     if let Err(e) = reload(&next)
-        .and_then(|_| crate::router::commit(old, &mut next.state, &next.config, allow_capture, publish))
+        .and_then(|_| crate::router::commit(old, &mut next.state, &next.config, allow_capture, |state|{
+            publish(state)?;
+            panel::overview::publish(state,&next.config);
+            Ok(())
+        }))
     {
         if reload(&previous).is_err() {
             return Err("Не удалось восстановить маршрут. Перезапустите контейнер");
@@ -2085,6 +2093,7 @@ pub fn serve() -> Checked<()> {
         &state["view"]["settings"],
     )?;
     *VIEW.write().map_err(|_| "Ошибка панели")? = published_view(&state);
+    panel::overview::publish(&state,&config);
     let start_workers = move || {
         reconcile_ingress(&state);
         drop(state);

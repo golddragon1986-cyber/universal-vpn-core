@@ -1,0 +1,94 @@
+// Real HTTP and cookies against the Rust test binary, on loopback only.
+// UVPNC_TEST_BINARY must point to the binary built by cargo test --no-run.
+'use strict';
+const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
+const {spawn}=require('node:child_process');
+const {chromium}=require('playwright');
+const assert=require('node:assert/strict');
+const {randomUUID}=require('node:crypto');
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function run(){
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'uvpnc-auth-ui-'));
+  const child=spawn(process.env.UVPNC_TEST_BINARY,['--ignored','--exact','panel::access_tests::browser_listener'],
+    {windowsHide:true,env:{...process.env,UVPNC_ACCESS_TEST:dir},stdio:'inherit'});
+  let browser;
+  try{
+    for(let i=0;i<100&&!fs.existsSync(path.join(dir,'port'));i++)await sleep(100);
+    const origin='http://127.0.0.1:'+fs.readFileSync(path.join(dir,'port'),'utf8');
+    const errors=[];
+    browser=await chromium.launch({executablePath:process.env.CHROME_BIN,headless:true,args:['--disable-background-networking','--no-proxy-server']});
+    async function open(width){
+      const p=await browser.newPage({serviceWorkers:'block',viewport:{width,height:900}});
+      p.setDefaultTimeout(15000);
+      p.on('pageerror',e=>errors.push(e.message));
+      await p.route('**/*',r=>new URL(r.request().url()).origin===origin?r.continue():r.abort());
+      await p.goto(origin);
+      return p
+    }
+    async function capture(p,name){
+      assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'overflow '+name);
+      if(process.env.UVPNC_ACCESS_SCREENSHOTS)await p.screenshot({path:path.join(process.env.UVPNC_ACCESS_SCREENSHOTS,name+'.png')})
+    }
+    async function fill(p,name,pw,repeat=true){
+      await p.locator('input[name=name]').fill(name);
+      await p.locator('input[name=password]').fill(pw);
+      if(repeat)await p.locator('input[name=repeat]').fill(pw);
+      await p.locator('.access-form button[type=submit]').click()
+    }
+    const a=await open(390);
+    await a.locator('#quick-setup input[name=code]').waitFor();
+    assert.equal(new URL(a.url()).search,'?tab=quick-setup');
+    await capture(a,'setup');
+    const code=fs.readFileSync(path.join(dir,'code'),'utf8').trim();
+    const owner=randomUUID(),reader=randomUUID();
+    await a.locator('input[name=code]').fill(code);
+    await fill(a,'owner',owner);
+    await a.locator('#wizard').waitFor();
+    assert(!fs.existsSync(path.join(dir,'code')));
+    const cookies=await a.context().cookies();
+    assert(cookies.some(c=>c.name==='uvpnc_session'&&c.httpOnly&&c.sameSite==='Strict'));
+    await a.setViewportSize({width:1320,height:910});
+    await a.locator('#sections [data-page=security]').click();
+    await a.locator('#security .access-primary').click();
+    await capture(a,'add-user');
+    await fill(a,'viewer',reader);
+    await a.locator('#security').getByText('viewer',{exact:true}).waitFor();
+    await capture(a,'users');
+    await a.setViewportSize({width:370,height:840});
+    await capture(a,'users-phone');
+    const b=await open(370);
+    await b.getByText('DOMAIN-SUFFIX,example.org').waitFor();
+    assert(!(await b.locator('body').innerText()).includes('192.0.2.34'));
+    await capture(b,'guest');
+    await b.locator('.access-actions .access-primary').click();
+    await capture(b,'login');
+    await fill(b,'viewer',reader,false);
+    await b.getByText('Обзор сети').waitFor();
+    await b.getByText('Назначения клиентов').click();
+    await b.getByText('Другой клиент').waitFor();
+    await capture(b,'reader');
+    const denied=await b.evaluate(async()=>[
+      (await fetch('/api/native/status')).status,
+      (await fetch('/api/native/run',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).status
+    ]);
+    assert.deepEqual(denied,[403,403]);
+    await b.locator('input[name=ip]').fill('192.0.2.34');
+    await b.getByText('Показать',{exact:true}).click();
+    await b.locator('h1').getByText('192.0.2.34',{exact:true}).waitFor();
+    a.on('dialog',d=>d.accept());
+    await a.locator('#security').getByText('Удалить',{exact:true}).click();
+    await a.getByText('Пользователь удалён',{exact:true}).waitFor();
+    await b.reload();
+    await b.getByText('Войти',{exact:true}).waitFor();
+    await a.locator('#security').getByText('Выйти из панели',{exact:true}).click();
+    await a.getByText('Войти',{exact:true}).waitFor();
+    assert.equal((await a.request.get(origin+'/api/native/status')).status(),401);
+    assert.deepEqual(errors,[]);
+    console.log('PASS Quick setup, administrator, guest, reader, revocation, sign out, desktop and mobile');
+  }finally{
+    await browser?.close();
+    if(child.exitCode===null){const exited=new Promise(r=>child.once('exit',r));child.kill();await exited}
+    fs.rmSync(dir,{recursive:true,force:true})
+  }
+}
+run().catch(e=>{console.error(e);process.exitCode=1});

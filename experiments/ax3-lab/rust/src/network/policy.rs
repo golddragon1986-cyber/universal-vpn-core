@@ -178,6 +178,10 @@ impl Prefix {
     }
 }
 
+pub(crate) fn source_contains(cidr:&str,ip:u32)->bool{
+    Prefix::parse(cidr).is_ok_and(|p|p.matches(u64::from(ip)))
+}
+
 fn summarize(mut start: u64, end: u64, mut emit: impl FnMut(Prefix) -> Checked<()>) -> Checked<()> {
     while start < end {
         let bits = start
