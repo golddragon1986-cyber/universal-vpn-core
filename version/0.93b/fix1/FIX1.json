@@ -1,0 +1,121 @@
+{
+  "version": "0.93b",
+  "kit": "fix1",
+  "source_commit": "42e35cc41aa91595483921baefc18d3a97e0c672",
+  "mihomo": "v1.19.36",
+  "stock_tag": "v0.93b",
+  "variants": {
+    "armv7": {
+      "image_id": "29032a19b652a349ed7f4c4007e6c0678c9c43fd48afbc3ab8809c737bfef192",
+      "experimental": false,
+      "panel": {
+        "bytes": 6782908,
+        "sha256": "d4829e7e5d39d0ab3cc3cb698fc4411e95a2db926028bef6ba4647f09af21883",
+        "stock_sha256": "cc91f949a53492c1fa93b697cdcf5908e72d08ce30cffa365d33499092854a02"
+      },
+      "mihomo": {
+        "bytes": 51970208,
+        "sha256": "26ebcd39a937830788562e7925574f5fac6acf04c8a33b5c992c28f4147ca0ed",
+        "stock_sha256": "30fa44127ded5f13fc86926822f270e2b8e554a627778a2364e3c8d57f49582e"
+      }
+    },
+    "armv7-upx": {
+      "image_id": "b0f674fc2773ed40daedf82f393d2afcca5f7e05a8fefaf9f68ea5d6ba21623f",
+      "experimental": false,
+      "panel": {
+        "bytes": 2770732,
+        "sha256": "10bac230c216b69c61da5c31a80a5e079f3951bfaf3ff402df17dd4bf6e20cef",
+        "stock_sha256": "3b64424d45771bf1997ce153939aa033a1faac5496af27c2e1d3ebb0730d4e3c"
+      },
+      "mihomo": {
+        "bytes": 11159944,
+        "sha256": "dce6f7a61c47f286d3a6e1ff45953f0cce979312d2a5801b7f88737694e80e1f",
+        "stock_sha256": "e35b4d3745c33d907133e8ff17d0510ee3e5dba68011ba89e87592542c948b61"
+      }
+    },
+    "arm64": {
+      "image_id": "25c7c4bb902bc2d7ac87b2f166e7898317dec914442d54eb354dcf60ddf4e20a",
+      "experimental": false,
+      "panel": {
+        "bytes": 6614944,
+        "sha256": "75cd61116118fcf72e89c08e2009d269a973d45665fe3866f3bf8031698ab7fc",
+        "stock_sha256": "88aebc3799588f277f3e0acd8c0c798cce816d3174a55f69d514671bd7d2e4a3"
+      },
+      "mihomo": {
+        "bytes": 52101280,
+        "sha256": "59c0cf1764e34783dddbed528b18bdea9fa1c7f2facdbc60d6dab87d341e874e",
+        "stock_sha256": "7e03db0693e0dd2a600657dbfe88f290ca3ecc230bfc027f17b93a9928346300"
+      }
+    },
+    "arm64-upx": {
+      "image_id": "eb1d9dc176a46094648c12acd0a59641b5ea48f0fa51616241e62e0a04d3b1ea",
+      "experimental": false,
+      "panel": {
+        "bytes": 2907416,
+        "sha256": "50cc6346f0ef0a24921233336e83c4b746dcd230dd1e2d4677653a5745d1eff1",
+        "stock_sha256": "6a3362895a5658d0bc750b28e3778a676300c94523e71a477bc93233fd6dca77"
+      },
+      "mihomo": {
+        "bytes": 11510516,
+        "sha256": "f1fb282cbab52e239cb83d8e894edd663e826d083f73fc8bc6206c85939475fd",
+        "stock_sha256": "b12209fe452c6b4ba11266a555c70e8eca238fa4c55e931eead2d7aa7a05897a"
+      }
+    },
+    "386": {
+      "image_id": "e3d9450d953bf01b3ecb67183085e920203deed97bb36e503eb43126e69c3f06",
+      "experimental": true,
+      "panel": {
+        "bytes": 7072072,
+        "sha256": "29afd1fc3d172b8bac28f731f7d1ae60b0c1c1a33131e60c41da771ece7f1770",
+        "stock_sha256": "107a5d410be508791df462ffa9b9f9fb46cae9fd4af0e58ea88504f227cc1bad"
+      },
+      "mihomo": {
+        "bytes": 52203680,
+        "sha256": "aacad2320fa184febcbfbc9a5783a7125f99e85ddd87a1c31223345dbbc666fa",
+        "stock_sha256": "36dae19c9a1dc5f85fa10b155e4f8f8e4fc3cdb51127d35c020e08508c69ec97"
+      }
+    },
+    "386-upx": {
+      "image_id": "2940f290d793e4888f112c30f33aa04845378e299adf43b483e31198b8cd50d4",
+      "experimental": true,
+      "panel": {
+        "bytes": 3050384,
+        "sha256": "84960b81d23abb88be84914b09cb56509fed024af09ad5ccfae78eee3ad61b85",
+        "stock_sha256": "b189d32d175147c17163adf0af819be23035d87c87417a8dbb4e7d51a62ec74a"
+      },
+      "mihomo": {
+        "bytes": 12920000,
+        "sha256": "23857441a7c98dc371809c3a76b96b8b11b00ed3afbd0999a889b95b8f396fc8",
+        "stock_sha256": "d80b53bf0a723507e0705dac7e1c138ae8d045a9d75bb51564c5d6b48efba579"
+      }
+    },
+    "amd64": {
+      "image_id": "1bcc292df101868a683c793aefefb17f3ce6394799426e3e27401ce1cb8f45db",
+      "experimental": true,
+      "panel": {
+        "bytes": 7983056,
+        "sha256": "ca0e47a26340a6e623d8dc59dcf471ca77bfda1e4a1b74212485f3f8093db42b",
+        "stock_sha256": "0df774cfb0e4487378db6d725b94ef2dfa1fdb896efe975bea1632c6f0d8bdba"
+      },
+      "mihomo": {
+        "bytes": 57323680,
+        "sha256": "8ee31d013e32f1c0b7d01cdfe8b16274a9bfa4c1f4eaa61c605468486d98c1c6",
+        "stock_sha256": "2e6e25cb1f548825ba8901837ce5601738243193f35df1a3aa1a69d02ef2914a"
+      }
+    },
+    "amd64-upx": {
+      "image_id": "54ad99863cff0512e334625f73a83d52d948f1a62b0eba6b75cd621dce86582c",
+      "experimental": true,
+      "panel": {
+        "bytes": 3422084,
+        "sha256": "8ce1bdec2153ce716ba682b5dee20ef7d78aff2022a0eedc9af4a74c4c3ab206",
+        "stock_sha256": "50cefdd5b8e3abb818f1f68242b88d1f3fd2262cdfafb58002d97ee73b13716f"
+      },
+      "mihomo": {
+        "bytes": 13881240,
+        "sha256": "a43635801872402cf9df415d0058a1c2ce99257a5eb36f3fdf8c982d46e025e1",
+        "stock_sha256": "ac74ebe8536bebecf278aad38bf94040c4c3665613973fc94c00a68c1134610e"
+      }
+    }
+  }
+}
