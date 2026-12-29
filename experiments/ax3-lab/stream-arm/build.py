@@ -14,7 +14,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 KIT = HERE.parents[2] / "version"
 sys.path.insert(0,str(HERE.parent))
-from oci_layers import read_layers
+from oci_layers import read_layers, registry_row, image_path
 MACHINES = {"armv7":("arm",1,40), "arm64":("arm64",2,183),
             "386":("386",1,3), "amd64":("amd64",2,62)}
 PLATFORMS = [cpu+suffix for cpu in MACHINES for suffix in ("","-upx")]
@@ -48,7 +48,12 @@ def read(version, kits):
     info=json.loads(pins_path.read_bytes())
     assert info["version"]==version
     item=info["images"][name]
-    file=kits/("release-"+version)/name
+    directory=kits/("release-"+version)
+    if version==args.target:
+        file=image_path(directory,name,item)
+        item=registry_row(item)
+    else:
+        file=directory/name
     if sha(file.read_bytes())!=item["sha256"]:
         raise ValueError("archive mismatch")
     with tarfile.open(file) as src:
@@ -145,7 +150,7 @@ if __name__=="__main__":
     OUT=args.out
     OUT.mkdir(exist_ok=True,parents=True)
     source,target=args.source,args.target
-    if not all(re.fullmatch(r'0\.[0-9]+b', v) for v in (source,target)) or source==target:
+    if not all(re.fullmatch(r'[0-9]{1,4}\.[0-9]{1,6}(?:b|rc)', v) for v in (source,target)) or source==target:
         raise ValueError("use two distinct release versions")
     cfg,ca,pins,target_ack=read(target,args.kits)
     _,_,old,source_ack=read(source,args.kits)

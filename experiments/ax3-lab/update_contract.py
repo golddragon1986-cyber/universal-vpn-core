@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import re
+from oci_layers import registry_row
 
 CONTRACT = json.loads(Path(__file__).with_name("update-contract.json").read_bytes())
 MIB = 1024 * 1024
@@ -22,10 +23,10 @@ def require(condition, code, field, action):
 
 
 def version_key(version):
-    require(isinstance(version, str) and re.fullmatch(r"[0-9]{1,4}\.[0-9]{1,6}b", version),
-            "RELEASE_VERSION", "version", "Укажите номер выпуска в формате 0.94b без префикса v.")
-    a, b = version[:-1].split(".")
-    return int(a), int(b.ljust(6, "0"))
+    require(isinstance(version, str) and re.fullmatch(r"[0-9]{1,4}\.[0-9]{1,6}(?:b|rc)", version),
+            "RELEASE_VERSION", "version", "Укажите номер выпуска в формате 0.94b или 0.95rc без префикса v.")
+    a, b = version.removesuffix("rc").removesuffix("b").split(".")
+    return int(a), int(b.ljust(6, "0")), int(version.endswith("rc"))
 
 
 def _unique(items):
@@ -88,6 +89,14 @@ def check_image(version, variant, image):
     require(isinstance(image, dict) and isinstance(image.get("sizes"), dict),
             "RELEASE_IMAGE", label, "Добавьте описание образа и размеры файлов.")
     sizes = image["sizes"]
+    if "registry" in image:
+        try:
+            hub = registry_row(image)
+            if hub is image:
+                raise ValueError("Missing registry identity")
+        except (TypeError,KeyError,ValueError) as exc:
+            raise ContractError("RELEASE_OCI",label+".registry","Проверьте разные ID и SHA-256 обоих форматов.") from exc
+        check_image(version,variant,hub)
     if "layers" in image:
         entries = image["layers"]
         require(isinstance(entries, list) and len(entries)==3 and "layer_sha256" not in image

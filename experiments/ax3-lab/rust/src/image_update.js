@@ -266,7 +266,7 @@ function diagnosticReport(data){
   scope:safe(x.scope,/^[a-z_]{1,24}$/),blocking:x.blocking===true,
   required:number(x.required),free:number(x.free)
  }));
- const ver=/^\d{1,4}\.\d{1,6}b(-upx)?$/,id=/^[0-9a-f]{32}$/;
+ const ver=/^\d{1,4}\.\d{1,6}(?:b|rc)(-upx)?$/,id=/^[0-9a-f]{32}$/;
  const c=data.capacity||{},last=data.last||{};
  return {schema:1,at:new Date().toISOString(),panel:safe(data.panel,ver),image:safe(data.base,ver),
   target:safe(data.selected,ver),platform:safe(data.platform,/^(arm64|armv7|amd64|386)(-upx)?$/),

@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import sys
 
 if __package__:
     from . import render
@@ -11,6 +12,8 @@ else:
     import render
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0,str(HERE.parent))
+from oci_layers import registry_row
 PROJECT = HERE.parents[2]
 VERSION = "0.93b"
 KIT = PROJECT / "version" / VERSION / "universal-vpn"
@@ -40,7 +43,7 @@ def images(info):
     if not render.unified_release(version):
         raise ValueError("Invalid Hub release version")
     validated = render.validate_images(info, version)
-    return {f"{version}-{name.removeprefix('universal-vpn-core-').removesuffix('.tar')}": item
+    return {f"{version}-{name.removeprefix('universal-vpn-core-').removesuffix('.tar')}": registry_row(item)
             for name, item in validated.items()}
 
 
@@ -69,7 +72,7 @@ def build(repo, kit=KIT):
                             "Docker Hub. Fresh installation only. No local image archive.")
     guard = render.read('hub-check.rsc')
     if render.layered(info):
-        guard = guard.replace("uvpn093hub","uvpn"+version[:-1].replace(".","")+"hub")
+        guard = guard.replace("uvpn093hub","uvpn"+render.short_version(version)+"hub")
     header += guard + "\n"
     menu_start = "# Both prompts run before the first download or write."
     menu = menu_start + split(loader, menu_start)[1].split(":local validateVeth do={")[0]
@@ -105,7 +108,7 @@ def build(repo, kit=KIT):
     steps = render.swap(steps, "#@HASHES@", render.mapping({s: hashlib.sha512(official[s]).hexdigest() for s in STEPS}))
     if render.layered(info):
         steps = render.cache_root(steps)
-        steps = steps.replace("uvpn093hub","uvpn"+version[:-1].replace(".","")+"hub")
+        steps = steps.replace("uvpn093hub","uvpn"+render.short_version(version)+"hub")
     body = between(body, '# The VETH prompt may have taken time.', "# Identify only this release's data.",
                    render.read('hub-discard.rsc') + "\n" + steps + "\n")
     body = between(body, '    /container add name=universal-vpn-core file=$image',

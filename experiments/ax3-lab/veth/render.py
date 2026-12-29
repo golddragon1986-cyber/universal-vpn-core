@@ -54,11 +54,15 @@ PC_IMAGES = {
 def unified_release(release):
     # The published bundles must still render byte-for-byte, including
     # their original WAN table. Later versions publish only LAN policies.
-    return isinstance(release, str) and bool(re.fullmatch(r"0\.9[1-9][0-9]*b|[1-9][0-9]{0,3}\.\d{1,6}b",release))
+    return isinstance(release, str) and bool(re.fullmatch(r"(?:0\.9[1-9][0-9]{0,4}|[1-9][0-9]{0,3}\.\d{1,6})(?:b|rc)",release))
+
+
+def short_version(release):
+    return release.removesuffix("b").replace(".","")
 
 
 def layered(info):
-    flags = {"layers" in row for row in info["images"].values()}
+    flags = {"layers" in row or "registry" in row for row in info["images"].values()}
     if len(flags) != 1:
         raise ValueError("Mixed image layouts in one kit")
     return True in flags
@@ -172,7 +176,7 @@ def render(info, release=VERSION, pc=False):
     def template(name):
         body = read(name)
         if release != VERSION:
-            short = release[:-1].replace(".", "")
+            short = short_version(release)
             body = body.replace("0.83b", release).replace("uvpn083", "uvpn" + short).replace("uvpnRemove083", "uvpnRemove" + short)
             if name == "release-ram.rsc":
                 # RouterOS can report an error after removing tmpfs. Keep the pinned 0.83b pair intact.

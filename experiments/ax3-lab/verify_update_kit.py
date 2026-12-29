@@ -12,6 +12,7 @@ from build_release_08 import regular, sums
 from build_veth_preview import PANEL, STAMP, sha, unpack
 from update_contract import ContractError, MANIFEST_LIMIT, MIB, check_image, parse_manifest, require, version_key
 from veth.render import render
+from oci_layers import registry_row
 
 
 def check_stream(stream, row, name, version, variant):
@@ -49,6 +50,8 @@ def check_catalog(doc):
     require(not diff, "RELEASE_IMAGES", ", ".join(sorted(diff)),
             "Сверьте имена и состав восьми архивов Full и UPX для ARMv7, ARM64, 386 и amd64.")
     ids = set()
+    require(len({"registry" in row for row in rows.values()})==1,"RELEASE_OCI","images",
+            "Подготовьте единый набор вариантов GitHub и Docker Hub.")
     for name, (arch, suffix) in IMAGES.items():
         row = rows[name]
         check_image(version, arch + suffix, row)
@@ -56,6 +59,10 @@ def check_catalog(doc):
             check_stream(row["stream"], row, name, version, arch + suffix)
         require(row["image_id"] not in ids, "RELEASE_IMAGE_ID", name, "Пересоберите дублирующийся образ.")
         ids.add(row["image_id"])
+        if "registry" in row:
+            hub_id=registry_row(row)["image_id"]
+            require(hub_id not in ids, "RELEASE_IMAGE_ID",name+".registry","Проверьте ID образов в реестре.")
+            ids.add(hub_id)
         if suffix:
             full = rows[f"universal-vpn-core-{arch}.tar"]
             for field in ("panel_sha256", "core_sha256"):
@@ -129,7 +136,8 @@ def check_payload(data, row, name, doc):
 def check_github(meta, version, expected):
     tag = "v" + version
     require(isinstance(meta, dict) and meta.get("tag_name") == tag and meta.get("draft") is False
-            and meta.get("prerelease") is False and isinstance(meta.get("assets"), list),
+            and (meta.get("prerelease") is False or version.endswith("rc") and meta.get("prerelease") is True)
+            and isinstance(meta.get("assets"), list),
             "RELEASE_GITHUB", tag, "Проверьте тег и статус публичного стабильного выпуска.")
     for name, (size, digest) in expected.items():
         rows = [r for r in meta["assets"] if isinstance(r, dict) and r.get("name") == name]
@@ -145,7 +153,7 @@ def check_github(meta, version, expected):
 
 
 def check_docker(path, expected):
-    """0.93b resolves the per-platform tags directly and requires a single layer."""
+    """Verify all per-platform registry descriptors against the registry kit."""
     try:
         require(path.stat().st_size <= MANIFEST_LIMIT, "RELEASE_SIZE", path.name,
                 "Сократите манифест тега до 128 КиБ.")
@@ -203,6 +211,16 @@ def verify_kit(folder, version, *, installers=True, github=None, docker=None):
         require(expected[name] == (row["bytes"], row["sha256"]), "RELEASE_TAR", name,
                 "Сверьте размер и SHA-256 архива с BUILD-INFO.json.")
         oci = check_payload(body, row, name, doc)
+        if "registry" in row:
+            hub=registry_row(row)
+            reg=read("registry/"+name)
+            require(len(reg)==hub["bytes"] and sha(reg)==hub["sha256"],
+                    "RELEASE_DOCKER", name, "Пересоберите трёхслойный вариант из того же комплекта.")
+            oci=check_payload(reg,hub,name,doc)
+            gh_cfg, gh_root=unpack(body,row)[-2:]
+            hub_cfg, hub_root=unpack(reg,hub)[-2:]
+            require(gh_cfg["config"]==hub_cfg["config"] and gh_root==hub_root,
+                    "RELEASE_DOCKER", name, "Сверьте содержимое rootfs и настройки обоих форматов.")
         if docker is not None:
             arch, suffix = IMAGES[name]
             check_docker(docker / f"{version}-{arch}{suffix}.json", oci)

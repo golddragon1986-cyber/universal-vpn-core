@@ -17,6 +17,7 @@ import zipfile
 from build_nand_preview import GCFLAGS, SUMS
 from update_contract import CONTRACT, ContractError, check_image, version_key
 from verify_update_kit import verify_kit
+from build_veth_preview import package, unpack
 from build_release_091 import (
     ABI, CORE_INFO, CREATED, FLAGS, IMAGES, MIHOMO, PLATFORMS, REDIRECT_ABI,
     SOURCE, SOURCE_HASH, check, image, programs, regular, sha, sums, verified,
@@ -29,7 +30,18 @@ def encode(value):
     return (json.dumps(value, indent=2, ensure_ascii=False) + "\n").encode()
 
 
-def core_assets(base, pins, inputs):
+def core_assets(base, pins, inputs, core_source=None):
+    if core_source is not None:
+        # Do not silently attach pre-Fix-1 sources to the rule-ID binaries.
+        assets=Path(__file__).resolve().parents[2]/"version/0.93b/fix1/uvpnc-0.93b-fix1-SHA256SUMS"
+        ref=sums(regular(assets))["uvpnc-0.93b-fix1-source.zip"]
+        body=verified(core_source,ref)
+        with zipfile.ZipFile(io.BytesIO(body)) as z:
+            meta=json.loads(z.read("BUILD-INFO.json"))
+            check(z.testzip() is None and meta["version"]==MIHOMO and meta["upx_flags"]==FLAGS
+                  and meta.get("fix1_after_original_patches") and z.read("LICENSE")==verified(base/"LICENSE.mihomo",pins["LICENSE.mihomo"]),
+                  "Invalid Fix 1 source package")
+            return meta,body
     original = verified(base / SOURCE, SOURCE_HASH)
     meta = json.loads(verified(base / CORE_INFO, pins[CORE_INFO]))
     check(meta["version"] == MIHOMO and meta["upx_flags"] == FLAGS and
@@ -63,7 +75,25 @@ def core_assets(base, pins, inputs):
     return meta, data.getvalue()
 
 
-def build(base, inputs, output, revision, upx, release=VERSION):
+def compatibility_tar(kit, name, multi):
+    """The old component updater needs this exact name and one gzip member."""
+    data = (kit / "registry" / name).read_bytes()
+    check(sha(data) == multi["sha256"], "Unexpected registry TAR")
+    layout, index, manifest, config, raw = unpack(data, multi)
+    manifest["layers"] = manifest["layers"][:1]
+    config["history"] = [dict(created=config["created"], created_by="UvpnC compatibility image")]
+    target = kit / name
+    ident = package(target, layout, index, manifest, config, raw)
+    registry = {k:multi[k] for k in ("bytes","sha256","image_id","layers")}
+    row = {k:v for k,v in multi.items() if k not in registry}
+    row.update(image_id=ident, layer_sha256=manifest["layers"][0]["digest"][7:],
+               bytes=target.stat().st_size, sha256=sha(target.read_bytes()), registry=registry,
+               rootfs_bytes=len(raw))
+    check(ident!=multi["image_id"] and unpack(target.read_bytes(),row)[-1]==raw, "Compatibility image mismatch")
+    return row
+
+
+def build(base, inputs, output, revision, upx, release=VERSION, core_source=None):
     check(release in (VERSION, "0.93b") or version_key(release) > version_key("0.93b"),
           "Unsupported image version")
     check(re.fullmatch(r"[a-f0-9]{40}", revision), "Expected full source revision")
@@ -78,7 +108,7 @@ def build(base, inputs, output, revision, upx, release=VERSION):
     upx = upx.resolve(strict=True)
     check(subprocess.check_output([upx, "--version"], text=True).splitlines()[0] == "upx 5.3.1",
           "Expected UPX 5.3.1")
-    core, sources = core_assets(base, pins, inputs)
+    core, sources = core_assets(base, pins, inputs, core_source)
     doc = dict(prior, version=release, created=CREATED, source_commit=revision,
                base_version=prior["version"], upgrade_from="0.9b",
                tested_upgrade_from=["0.9b", "0.91b"] + (["0.92b"] if release == "0.93b" else []), mihomo_source_sha256=sha(sources),
@@ -90,6 +120,10 @@ def build(base, inputs, output, revision, upx, release=VERSION):
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         kit = Path(tmp) / release
         kit.mkdir()
+        dual = release not in CONTRACT["historical"]
+        registry = kit / "registry" if dual else kit
+        if dual:
+            registry.mkdir()
         (kit / CORE_INFO).write_bytes(encode(core))
         (kit / SOURCE).write_bytes(sources)
         for license_name in ("LICENSE.mihomo", "LICENSE.zstd"):
@@ -102,12 +136,16 @@ def build(base, inputs, output, revision, upx, release=VERSION):
                     continue
                 old = prior["images"][name]
                 check(old["sha256"] == pins[name], "Image hash mismatch")
-                doc["images"][name] = image(base / name, old, kit / name, files,
-                                            revision, release=release, layered=release not in CONTRACT["historical"])
+                row = image(base / name, old, registry / name, files,
+                            revision, release=release, layered=dual)
+                doc["images"][name] = compatibility_tar(kit,name,row) if dual else row
                 check_image(release, name.removeprefix("universal-vpn-core-").removesuffix(".tar"), doc["images"][name])
         (kit / "BUILD-INFO.json").write_bytes(encode(doc))
+        if dual:
+            (registry / "SHA256SUMS").write_bytes("".join(
+                f"{doc['images'][k]['registry']['sha256']}  {k}\n" for k in sorted(doc["images"])).encode())
         (kit / "SHA256SUMS").write_bytes("".join(
-            f"{sha(regular(p))}  {p.name}\n" for p in sorted(kit.iterdir())).encode())
+            f"{sha(regular(p))}  {p.name}\n" for p in sorted(kit.iterdir()) if p.is_file()).encode())
         # Re-read the on-disk bytes as an updater would. No scripts have
         # been written yet, but the installer must be renderable already.
         verify_kit(kit, release, installers=False)
@@ -120,6 +158,7 @@ if __name__ == "__main__":
         cli.add_argument("--" + key, type=Path, required=True)
     cli.add_argument("--revision", required=True)
     cli.add_argument("--release", default=VERSION)
+    cli.add_argument("--core-source", type=Path, help="Pinned 0.93b Fix 1 source ZIP for rule-ID cores")
     try:
         build(**vars(cli.parse_args()))
     except ContractError as error:

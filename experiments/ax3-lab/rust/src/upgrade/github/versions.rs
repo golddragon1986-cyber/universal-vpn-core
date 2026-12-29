@@ -2,7 +2,7 @@
 //! the manifest fingerprint at preview and again at execution.
 use super::*;
 
-const REDIRECT: (u32, u32) = (0, 900000);
+const REDIRECT: Version = (0, 900000,false);
 const PAGE: usize = 20;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -15,7 +15,7 @@ pub(crate) struct ReleaseRef {
 impl ReleaseRef {
     pub(super) fn endpoint(&self) -> Checked<String> {
         let v = self.tag.strip_prefix('v').and_then(version).ok_or(INVALID)?;
-        if v < (0, 800000) || !valid(&self.manifest) {
+        if v < (0, 800000,false) || !valid(&self.manifest) {
             return Err(INVALID);
         }
         Ok(format!("tags/{}", self.tag))
@@ -61,7 +61,7 @@ impl Entry {
     }
 
     fn key(&self, name: &str) -> Option<ReleaseRef> {
-        if self.draft || self.prerelease { return None; }
+        if self.draft || (self.prerelease && !self.tag_name.ends_with("rc")) { return None; }
         self.hash(name, MAX_TAR)?;
         let key = ReleaseRef {
             tag: self.tag_name.clone(),
@@ -227,6 +227,10 @@ mod tests {
         assert_eq!(out[0]["release"]["tag"],"v0.92b");
         assert_eq!(out[1]["current"],true);
         assert_eq!(out[2]["lower"],true);
+        let mut rc=entry("v0.95rc");
+        rc.prerelease=true;
+        rows.push(rc);
+        assert_eq!(menu(&rows,name,"0.94b")[0]["release"]["tag"],"v0.95rc");
         assert!(menu(&rows,"universal-vpn-core-386.tar","0.9b").is_empty());
     }
 }

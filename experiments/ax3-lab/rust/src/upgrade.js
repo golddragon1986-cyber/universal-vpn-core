@@ -44,7 +44,7 @@
     const release=data.cache?.uvpnc;
     const entries=[];
     if(valid(row?.next))entries.push({...staged(row.next),ram:!!row.next_ram});
-    if(release&&/^v\d{1,4}\.\d{1,6}b$/.test(release.tag)&&release.tag==='v'+release.version&&valid(release[key])){
+    if(release&&/^v\d{1,4}\.\d{1,6}(?:b|rc)$/.test(release.tag)&&release.tag==='v'+release.version&&valid(release[key])){
       const same=row?.current===release[key];
       const localPanel=key==='panel'&&valid(row?.current)&&data.installed?.panel===release.version&&!same;
       const tag=key==='panel'?release.version:release.core+' · UvpnC '+release.version;

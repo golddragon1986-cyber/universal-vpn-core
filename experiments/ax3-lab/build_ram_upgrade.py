@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import re
 from update_contract import CONTRACT, check_image, manifest as published, parse_manifest, version_key
+from oci_layers import registry_row
 
 HERE = Path(__file__).resolve().parent
 VERSION = "0.93b"
@@ -63,6 +64,8 @@ def rows(usb=False, target=VERSION, sources=OLD, archive=False):
             old, new = previous[key], current[key]
             check_image(source, variant, old)
             check_image(target, variant, new)
+            if not archive:
+                new=registry_row(new)
             if old["image_id"] == new["image_id"]:
                 raise ValueError("Identical image IDs")
             cpu = variant.removesuffix("-upx").replace("armv7","arm")
@@ -76,7 +79,10 @@ def rows(usb=False, target=VERSION, sources=OLD, archive=False):
                 asset = (f'    :set uxTarSize {new["bytes"]}\n'
                          f'    :set uxTarHash "sha256:{new["sha256"]}"\n'
                          f'    :set uxTarName "{key}"\n')
-            results.append(f':if ($uxOld="{old["image_id"]}" && $uxArch="{cpu}") do={{\n'
+            match=f'$uxOld="{old["image_id"]}"'
+            if "registry" in old:
+                match=f'({match} || $uxOld="{registry_row(old)["image_id"]}")'
+            results.append(f':if ({match} && $uxArch="{cpu}") do={{\n'
                            f'    :set uxNew "{new["image_id"]}"\n'
                            f'    :set uxImage "golddragon86/universal-vpn-core:{target}-{variant}"\n'
                            f'    :set uxPayload {new["sizes"]["files"]}\n'
@@ -115,7 +121,14 @@ def menu_rows(versions):
                     raise ValueError("Invalid image table")
                 seen.add(ident)
                 arch = variant.replace("armv7", "arm")
-                known.append(f':if ($uxOld="{ident}" && $uxArch="{arch}") do={{:set uxFrom "{rev}"; :set uxVariant "{name}"}}')
+                match=f'$uxOld="{ident}"'
+                if "registry" in image:
+                    other=registry_row(image)["image_id"]
+                    if other in seen:
+                        raise ValueError("Duplicate registry identity")
+                    seen.add(other)
+                    match=f'({match} || $uxOld="{other}")'
+                known.append(f':if ({match} && $uxArch="{arch}") do={{:set uxFrom "{rev}"; :set uxVariant "{name}"}}')
                 if not sources:
                     continue
                 options.append(f''':if ($uxVariant="{name}" && ({valid})) do={{
@@ -180,6 +193,11 @@ def render(stream=None, usb=False, *, target=VERSION, source=None, internal=Fals
     }'''
             if menu:
                 resolve = resolve.replace('"/tags/v@TARGET@"','"/tags/v" . $uxTarget').replace('"v@TARGET@"','("v" . $uxTarget)')
+                resolve = resolve.replace('($uxMeta->"prerelease")!=false',
+                    '(($uxMeta->"prerelease")!=false && !(($uxMeta->"prerelease")=true && [:pick $uxTarget ([:len $uxTarget]-2) [:len $uxTarget]]="rc"))')
+            elif target.endswith("rc"):
+                resolve = resolve.replace('($uxMeta->"prerelease")!=false',
+                    '[:typeof ($uxMeta->"prerelease")]!="bool"')
             load = TEMPLATE.with_name("image_github.rsc").read_text(encoding="ascii").replace(
                 "@RESOLVE_ASSET@", resolve.replace("@TARGET@", target))
         clean = ' && [/file get $f name]!="uvpn-upgrade/target.tar"' if archive else ""
@@ -221,6 +239,7 @@ def render(stream=None, usb=False, *, target=VERSION, source=None, internal=Fals
             raise ValueError("Unsupported stream platform")
         name = f"universal-vpn-core-{variant}.tar"
         prev, nxt = (release(v)[name] for v in (source, target))
+        nxt=registry_row(nxt)
         old_layer = prev["layers"][0]["sha256"] if "layers" in prev else prev["layer_sha256"]
         check_image(source,variant,prev)
         check_image(target,variant,nxt)

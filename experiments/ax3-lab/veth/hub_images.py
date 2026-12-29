@@ -12,7 +12,7 @@ import time
 import urllib.parse
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from oci_layers import read_layers
+from oci_layers import read_layers, image_path
 
 if __package__:
     from .dockerhub import KIT, VERSION, images, repository
@@ -66,12 +66,14 @@ def read_image(archive, item):
 
 
 def prepare(folder):
-    releases = images(json.loads((folder / "BUILD-INFO.json").read_bytes()))
+    info = json.loads((folder / "BUILD-INFO.json").read_bytes())
+    releases = images(info)
     plans = []
     for tag, item in sorted(releases.items()):
         filename = "universal-vpn-core-" + tag.split("-",1)[1] + ".tar"
-        desc, manifest, _ = read_image(folder / filename, item)
-        plans.append((tag, desc, manifest, folder / filename, item))
+        path = image_path(folder, filename, info["images"][filename])
+        desc, manifest, _ = read_image(path, item)
+        plans.append((tag, desc, manifest, path, item))
     groups = {}
     for suffix in ("", "-upx"):
         refs = [ref for tag, ref, *_ in plans if tag.endswith("-upx") == bool(suffix)]

@@ -7,7 +7,9 @@ import tempfile
 import unittest
 
 from build_release_092 import encode
-from update_contract import CONTRACT, ContractError, MANIFEST_LIMIT, manifest, parse_manifest
+from update_contract import CONTRACT, ContractError, MANIFEST_LIMIT, manifest, parse_manifest, version_key, check_image
+from oci_layers import registry_row
+from veth import dockerhub
 from verify_update_kit import check_catalog, check_docker, check_github, sha, verify_kit
 
 
@@ -26,6 +28,43 @@ class UpdateContractTests(unittest.TestCase):
         for v in ("0.91b", "0.92b", "0.93b"):
             self.assertIn("install-latest.rsc", check_catalog(manifest(v)))
         self.assertIn(b'"v0.94b"', self.verify(self.doc)["install-latest.rsc"])
+
+    def test_release_candidate_keeps_the_channel_separate(self):
+        self.assertLess(version_key("0.94b"),version_key("0.95b"))
+        self.assertLess(version_key("0.95b"),version_key("0.95rc"))
+        self.assertLess(version_key("0.95rc"),version_key("0.96b"))
+        for value in ["0.95rc1", "0.95b/rc","v0.95rc","0.95rc;"]:
+            with self.assertRaises(ContractError):
+                version_key(value)
+        doc=copy.deepcopy(self.doc)
+        doc["version"]="0.95rc"
+        for name, row in doc["images"].items():
+            row["version"]="0.95rc"+("-upx" if "-upx." in name else "")
+        scripts=check_catalog(parse_manifest(encode(doc),"0.95rc"))
+        self.assertIn(b'"v0.95rc"',scripts["install-latest.rsc"])
+        self.assertIn(b'uvpn095rc',scripts["01-install.rsc"])
+        check_github(dict(tag_name="v0.95rc",draft=False,prerelease=True,assets=[]),"0.95rc",{})
+
+    def test_dual_identity(self):
+        doc=copy.deepcopy(self.doc)
+        name="universal-vpn-core-arm64.tar"
+        row=doc["images"][name]
+        alloc=row["sizes"]["blocks_4k"]
+        row["registry"]=dict(image_id="c"*64,bytes=row["bytes"],sha256="b"*64,
+            layers=[dict(name=role,sha256=str(i)*64,diff_id=str(i+4)*64,bytes=1048576,
+                         blocks_4k=(alloc-8192 if i==1 else 4096))
+                    for i,role in enumerate(("base","core","panel"),1)])
+        check_image(self.target,"arm64",row)
+        hub=registry_row(row)
+        self.assertNotEqual(row["image_id"],hub["image_id"])
+        self.assertNotIn("layer_sha256",hub)
+        self.assertEqual(dockerhub.images(doc)["0.94b-arm64"]["image_id"],hub["image_id"])
+        for attr,value in [("image_id",row["image_id"]),("sha256",row["sha256"]),("layers",[]),
+                           ("unexpected","extra"),("bytes",-3)]:
+            broken=copy.deepcopy(row)
+            broken["registry"][attr]=value
+            with self.subTest(field=attr), self.assertRaises(ContractError):
+                check_image(self.target,"arm64",broken)
 
     def test_policy_failures(self):
         for field, value, code in (

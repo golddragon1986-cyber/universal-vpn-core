@@ -37,6 +37,7 @@ struct Release {
     image_files: Option<u64>,
     image_blocks: Option<u64>,
     image_layers: Value,
+    registry: Option<Value>,
     image_stream: Value,
     tag: String,
     tar: Asset,
@@ -44,14 +45,15 @@ struct Release {
     version: String,
     upx: bool,
     component_updates: bool,
-    min_image: Option<(u32, u32)>,
+    min_image: Option<Version>,
     panel: Asset,
     mihomo: Asset,
 }
 
-fn version(raw: &str) -> Option<(u32, u32)> {
+type Version = (u32,u32,bool);
+fn version(raw: &str) -> Option<Version> {
     // Project versions 0.75b, 0.77b, 0.8b, 0.81b use a decimal fraction.
-    let (a, b) = raw.strip_suffix('b')?.split_once('.')?;
+    let (a, b) = raw.strip_suffix('b').or_else(||raw.strip_suffix("rc"))?.split_once('.')?;
     if a.is_empty()
         || b.is_empty()
         || a.len() > 4
@@ -63,6 +65,7 @@ fn version(raw: &str) -> Option<(u32, u32)> {
     Some((
         a.parse().ok()?,
         b.parse::<u32>().ok()? * 10u32.pow(6 - b.len() as u32),
+        raw.ends_with("rc"),
     ))
 }
 fn normal_version(text: &str) -> bool {
@@ -109,7 +112,8 @@ fn asset(meta: &Value, tag: &str, name: &str, cap: u64) -> Checked<Asset> {
 fn release_tag(meta: &Value) -> Checked<&str> {
     let tag = meta["tag_name"].as_str().ok_or(INVALID)?;
     let ver = tag.strip_prefix('v').and_then(version).ok_or(INVALID)?;
-    if ver < (0, 800000) || meta["draft"] != false || meta["prerelease"] != false {
+    if ver < (0, 800000,false) || meta["draft"] != false
+        || !(meta["prerelease"] == false || (ver.2 && meta["prerelease"]==true)) {
         return Err(INVALID);
     }
     Ok(tag)
@@ -121,9 +125,9 @@ fn parse(meta: &Value, manifest: &[u8], armv7: bool, upx: bool) -> Checked<Relea
 // A verified full-image release may be listed without authorizing an install.
 // 0.9b checks the base ABI in the catalog but probes native-redirect-abi at
 // startup. A dual-mode panel advertises both contracts separately.
-fn update_policy(doc: &Value, rev: &str) -> Checked<(bool, Option<(u32, u32)>)> {
+fn update_policy(doc: &Value, rev: &str) -> Checked<(bool, Option<Version>)> {
     let release = version(rev).ok_or(INVALID)?;
-    let legacy = release < (0, 900000);
+    let legacy = release < (0, 900000,false);
     let abi = match doc.get("component_abi") {
         None if rev == "0.8b" => ABI,
         Some(Value::String(s)) if s == ABI || s == REDIRECT_ABI => s,
@@ -139,7 +143,7 @@ fn update_policy(doc: &Value, rev: &str) -> Checked<(bool, Option<(u32, u32)>)> 
         .transpose()?;
     let redirect = doc.get("redirect_abi");
     if redirect.is_some_and(|s| s != REDIRECT_ABI)
-        || (enabled && !legacy && (minimum < Some((0, 900000))
+        || (enabled && !legacy && (minimum < Some((0, 900000,false))
             || (abi != REDIRECT_ABI && redirect.is_none())))
     {
         return Err(INVALID);
@@ -197,6 +201,14 @@ fn parse_target(meta: &Value, manifest: &[u8], cpu: &str, upx: bool) -> Checked<
         })
     };
     let (component_updates, min_image) = update_policy(&doc, rev)?;
+    let registry = row.get("registry").cloned();
+    if let Some(hub) = &registry {
+        if row.get("layers").is_some() || !row["layer_sha256"].as_str().is_some_and(valid)
+            || !hub["image_id"].as_str().is_some_and(valid) || hub["image_id"]==row["image_id"]
+            || !hub["sha256"].as_str().is_some_and(valid) || hub["sha256"]==row["sha256"]
+            || !hub["bytes"].as_u64().is_some_and(|s|(MIB..=48*MIB).contains(&s))
+            || hub["layers"].as_array().map(Vec::len)!=Some(3) {return Err(INVALID)}
+    }
     let (health, allow_downgrade) = versions::contract(&doc, rev)?;
     Ok(Release {
         asset_id: meta["assets"].as_array().and_then(|items| items.iter()
@@ -209,6 +221,7 @@ fn parse_target(meta: &Value, manifest: &[u8], cpu: &str, upx: bool) -> Checked<
         image_files:row["sizes"]["files"].as_u64(),
         image_blocks:row["sizes"]["blocks_4k"].as_u64(),
         image_layers:row["layers"].clone(),
+        registry,
         image_stream:row["stream"].clone(),
         tag: tag.into(),
         tar,
@@ -277,6 +290,9 @@ fn fetch_release(base: &str, cpu: &str, upx: bool, selected: Option<&ReleaseRef>
     ))
     .map_err(|_| INVALID)?;
     let tag = release_tag(&meta)?;
+    // A pre-release can only be installed from an explicitly selected,
+    // fingerprinted entry. Never promote it through the latest channel.
+    if selected.is_none() && meta["prerelease"] == true {return Err(INVALID)}
     let build = asset(&meta, tag, "BUILD-INFO.json", 128 * 1024)?;
     if let Some(key) = selected {
         key.verify(tag, &build.hash)?;
@@ -297,16 +313,21 @@ pub(crate) fn catalog() -> Checked<Value> {
     Ok(latest()?.public())
 }
 
-pub(crate) fn ram_image_offer(selected: Option<&ReleaseRef>) -> Checked<Option<Value>> {
+pub(crate) fn ram_image_offer(selected: Option<&ReleaseRef>, archive:bool) -> Checked<Option<Value>> {
     let (base, upx) = installed()?;
     let r = match selected {
         Some(key) => fetch_release(&base, components::GOARCH, upx, Some(key))?,
         None => resolve(&base, components::GOARCH, upx)?,
     };
-    image_plan(r, &base, selected.is_some())
+    image_plan_for(r, &base, selected.is_some(),archive)
 }
 
+#[cfg(test)]
 fn image_plan(r: Release, base: &str, explicit: bool) -> Checked<Option<Value>> {
+    image_plan_for(r,base,explicit,false)
+}
+
+fn image_plan_for(r: Release, base: &str, explicit: bool, force_archive:bool) -> Checked<Option<Value>> {
     let lower = version(&r.version) < version(base);
     if version(&r.version) == version(base) || lower && !explicit {
         return Ok(None);
@@ -317,12 +338,17 @@ fn image_plan(r: Release, base: &str, explicit: bool) -> Checked<Option<Value>> 
     let id = r.image_id.ok_or(INVALID)?;
     let platform = r.tar.name.strip_prefix("universal-vpn-core-")
         .and_then(|v| v.strip_suffix(".tar")).ok_or(INVALID)?;
-    let archive = versions::github_only(&r.version)?;
-    Ok(Some(json!({"build":r.version,"id":id,"size":r.tar.size,"files":files,"blocks":blocks,
+    let archive = force_archive || versions::github_only(&r.version)?;
+    let (id,bytes,layers)=match r.registry.filter(|_|!archive) {
+        Some(hub)=>(hub["image_id"].as_str().ok_or(INVALID)?.to_owned(),
+                    hub["bytes"].as_u64().ok_or(INVALID)?,hub["layers"].clone()),
+        None=>(id,r.tar.size,r.image_layers),
+    };
+    Ok(Some(json!({"build":r.version,"id":id,"size":bytes,"files":files,"blocks":blocks,
          "asset":r.asset_id,"archive":archive,
          "release":{"tag":r.tag,"manifest":r.manifest},"downgrade":lower,
          "legacy_health":r.health.as_deref()==Some("upgrade-check-v1"),
-         "stream":r.image_stream,"layers":r.image_layers,
+         "stream":r.image_stream,"layers":layers,
          "platform":platform,"remote":format!("golddragon86/universal-vpn-core:{}-{platform}",r.version)})))
 }
 
@@ -764,6 +790,45 @@ mod tests {
                 assert!(update_policy(&bad,"0.91b").is_err());
             }
         }
+    }
+
+    #[test]
+    fn beta_bridge_and_explicit_release_candidate_have_distinct_order() {
+        assert!(version("0.94b") < version("0.95b"));
+        assert!(version("0.95b") < version("0.95rc"));
+        assert!(version("0.95rc") < version("0.96b"));
+        assert_eq!(version("0.95rc1"),None);
+        assert_eq!(version("0.95rc/other"),None);
+        let mut candidate=json!({"tag_name":"v0.95rc","draft":false,"prerelease":true});
+        assert_eq!(release_tag(&candidate), Ok("v0.95rc"));
+        candidate["tag_name"]="v0.95b".into();
+        assert!(release_tag(&candidate).is_err());
+    }
+
+    #[test]
+    fn dual_source_uses_the_matching_id_and_archive() {
+        let raw=include_bytes!("../../../../../version/0.93b/universal-vpn/BUILD-INFO.json");
+        let mut doc:Value=serde_json::from_slice(raw).unwrap();
+        let name="universal-vpn-core-arm64.tar";
+        let id=doc["images"][name]["image_id"].clone();
+        let bytes=doc["images"][name]["bytes"].clone();
+        let registry_id="7".repeat(64);
+        doc["images"][name]["registry"]=json!({"image_id":registry_id,"bytes":27000000,
+            "sha256":"8".repeat(64),"layers":[{},{},{}]});
+        let plan=|doc:&Value,archive| {
+            let body=serde_json::to_vec(doc).unwrap();
+            let meta=release_meta("v0.93b",&body);
+            let r=parse_target(&meta,&body,"arm64",false)?;
+            image_plan_for(r,"0.92b",false,archive)
+        };
+        let a=plan(&doc,true).unwrap().unwrap();
+        let b=plan(&doc,false).unwrap().unwrap();
+        assert_eq!(a["id"],id);assert_eq!(a["size"],bytes);
+        assert!(a["layers"].is_null() && a["archive"]==true);
+        assert_eq!(b["id"],registry_id);assert_eq!(b["size"],27000000);
+        assert_eq!(b["layers"].as_array().unwrap().len(),3);
+        doc["images"][name]["registry"]["image_id"]=id;
+        assert!(plan(&doc,false).is_err());
     }
 
     #[test]

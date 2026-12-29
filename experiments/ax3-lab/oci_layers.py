@@ -15,6 +15,23 @@ MEDIA = "application/vnd.oci.image.layer.v1.tar+gzip"
 MIB = 1024 * 1024
 
 
+def registry_row(row):
+    """Select the immutable registry identity without changing the GitHub row."""
+    spec = row.get("registry")
+    if spec is None:
+        return row
+    fields = {"image_id", "bytes", "sha256", "layers"}
+    if (not isinstance(spec, dict) or set(spec) != fields or "layers" in row
+            or "layer_sha256" not in row or spec["image_id"] == row["image_id"]
+            or spec["sha256"] == row["sha256"] or len(spec["layers"]) != 3):
+        raise ValueError("Invalid registry layout")
+    return {k:v for k,v in row.items() if k not in ("registry","layer_sha256")} | spec
+
+
+def image_path(folder, name, row):
+    return (folder / "registry" if "registry" in row else folder) / name
+
+
 def digest(data):
     return hashlib.sha256(data).hexdigest()
 

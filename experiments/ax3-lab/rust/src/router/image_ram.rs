@@ -435,7 +435,7 @@ fn validate(next: &Candidate, cpu: &str, previous: &str, bytes: u64) -> Checked<
     Ok(())
 }
 
-fn candidate(cpu: &str, id: &str, selected: Option<&ReleaseRef>) -> Checked<Option<Candidate>> {
+fn candidate(cpu: &str, id: &str, selected: Option<&ReleaseRef>, archive:bool) -> Checked<Option<Candidate>> {
     // Private test images can be pinned by the administrator. The HTTP client
     // can never select a registry, repo, path, platform, size or arbitrary tag.
     if Path::new(STORE).join("catalog.json").is_file() {
@@ -458,7 +458,7 @@ fn candidate(cpu: &str, id: &str, selected: Option<&ReleaseRef>) -> Checked<Opti
             }
         }
     }
-    crate::upgrade::github::ram_image_offer(selected)?
+    crate::upgrade::github::ram_image_offer(selected,archive)?
         .map(Candidate::deserialize)
         .transpose()
         .map_err(|_| INVALID)
@@ -472,7 +472,7 @@ fn offer(args: &Value) -> Checked<(String, String, Option<Candidate>, Resources,
     let api = Session::new()?;
     let (id, bytes, available) = snapshot(&api)?;
     let selected = args.get("release").map(ReleaseRef::deserialize).transpose().map_err(|_| STALE)?;
-    let mut next = candidate(&cpu, &id, selected.as_ref())?;
+    let mut next = candidate(&cpu, &id, selected.as_ref(),args["archive"]==true)?;
     let resources = StagingDisk::probe(&api, available)?;
     if let Some(im) = next.as_mut() {
         im.archive |= args["archive"] == true;
