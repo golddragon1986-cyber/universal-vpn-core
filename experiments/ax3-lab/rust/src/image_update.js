@@ -218,7 +218,7 @@ async function loadVersions(n){
   listButton.textContent=tr('Обновить список','Refresh list');
   summary.textContent=[data.platform,tr('Образ ','Image ')+data.base,tr('Панель ','Panel ')+data.panel,
     options.size?tr('Выберите нужный выпуск.','Select a release.'):tr('Нет выпусков для этой сборки.','No releases for this build.')].join(' · ');
- }catch(e){summary.textContent=e.message;showUpdateError(e.issue)}
+ }catch(e){summary.textContent=e.message;showUpdateError(e.issue,'list')}
  finally{window.lockVersions(false)}
 }
 listButton.onclick=()=>loadVersions(1);
@@ -248,7 +248,7 @@ picker.onchange=async()=>{
    r.image_error?tr(r.image_error,'Image incompatible. A separate data migration may be required.'):''].filter(Boolean).join(' · ');
   note.textContent=r.same?tr('Уже установлен','Already installed'):r.image_error?'':r.lower?tr('Откат заменит панель и ядро.','Downgrading replaces the panel and core.'):tr('Включает панель и ядро.','Includes panel and core.');
   if(r.github_only)note.textContent+=' '+tr('Для этого выпуска нужен GitHub TAR и место под второй образ.','This release needs a GitHub TAR and space for a second image.');
- }catch(e){summary.textContent=e.message;showUpdateError(e.issue)}
+ }catch(e){summary.textContent=e.message;showUpdateError(e.issue,'preview',item.release.tag.slice(1))}
  finally{window.lockVersions(false)}
 };
 // The report is built from an allowlist. Do not copy raw HTTP failures,
@@ -270,6 +270,8 @@ function diagnosticReport(data){
  const c=data.capacity||{},last=data.last||{};
  return {schema:1,at:new Date().toISOString(),panel:safe(data.panel,ver),image:safe(data.base,ver),
   target:safe(data.selected,ver),platform:safe(data.platform,/^(arm64|armv7|amd64|386)(-upx)?$/),
+  operation:safe(data.operation,/^(list|preview|check|install|diagnose)$/),
+  source:safe(data.source,/^(github|docker|registry)$/),
   capacity:{ram:number(c.ram),total:number(c.total),disk:number(c.disk),data:number(c.data),bytes:number(c.bytes)},
   issues:list(data.issues),components:list(data.components),job:safe(data.job?.id,id),
   stage:safe(data.job?.stage,/^[a-z]{3,16}$/),last:{job:safe(last.job,id),result:safe(last.result,/^(ready|rollback|failed)$/),
@@ -277,7 +279,7 @@ function diagnosticReport(data){
    date:safe(last.date,/^[0-9: -]{1,32}$/),attempts:number(last.attempts),free:number(last.free),need:number(last.need)}};
 }
 function publishReport(data){
- const clean=diagnosticReport({...data,selected:window.releaseSelection?.tag?.slice(1)});
+ const clean=diagnosticReport({...releaseContext,...data,selected:data.selected||window.releaseSelection?.tag?.slice(1)});
  saveReport.href='data:application/json;charset=utf-8,'+encodeURIComponent(JSON.stringify(clean,null,2));
  saveReport.hidden=false;
 }
@@ -299,13 +301,18 @@ function describeIssue(i){
   line(tr('Нужно '+Math.ceil(i.required/1048576)+' МиБ. Не хватает '+gap+' МиБ.',
     'Requires '+Math.ceil(i.required/1048576)+' MiB. Short by '+gap+' MiB.'));
  }
- if(['NET_DOCKER','ROS_REGISTRY','IMG_DOWNLOAD'].includes(i.code)&&!archive.checked&&!archive.parentElement.hidden)
+ if((['NET_DOCKER','ROS_REGISTRY','IMG_DOWNLOAD'].includes(i.code)||i.code.startsWith('IMG_HUB_'))&&!archive.checked&&!archive.parentElement.hidden)
   useArchive.hidden=false;
 }
-function showUpdateError(issue){
+const releaseContext={};
+function showUpdateError(issue,operation='diagnose',selected,source){
  resetIssues();
  if(!issue)return;
- describeIssue(issue);publishReport({issues:[issue]});
+ if(operation==='check'||operation==='install'){
+  const stage=operation==='install'?tr('После подтверждения','After confirmation'):tr('До подтверждения','Before confirmation');
+  line([stage,selected,source==='github'?'GitHub TAR':source==='docker'?'Docker Hub':''].filter(Boolean).join(' · '));
+ }
+ describeIssue(issue);publishReport({issues:[issue],operation,selected,source});
 }
 window.showUpdateError=showUpdateError;
 function showDiagnosis(r){
@@ -404,11 +411,13 @@ button.onclick=async()=>{
  window.lockVersions?.(true);
  window.showUpdateError?.(null);
  note.textContent=tr('Проверяем версию образа и резервную копию…','Checking the image and backup…');
- let op;
+ let op,build,source=window.document?.getElementById('image-archive')?.checked?'github':'docker';
  try{
   const selected=window.releaseSelection;
-  const c=await window.moduleRun('image','check',{...(selected?{release:selected}:{}),...(window.document?.getElementById('image-archive')?.checked?{archive:true}:{})});
+  const c=await window.moduleRun('image','check',{verify_source:true,...(selected?{release:selected}:{}),...(source==='github'?{archive:true}:{})});
   const next=c.candidate;
+  build=next?.build;
+  source=next?.archive?'github':c.source==='Registry'?'registry':source;
   if(selected&&(next?.release?.tag!==selected.tag||next.release.manifest!==selected.manifest))
     throw Error(tr('Выбранный выпуск изменился. Обновите список.','The selected release changed. Refresh the list.'));
   if(!next){note.textContent=c.current+tr(' · Новых образов нет',' · No newer image');return}
@@ -417,7 +426,7 @@ button.onclick=async()=>{
   if(c.blocked||c.resources?.blocked){
    note.style.whiteSpace='pre-line';
    note.textContent=tr('Установка недоступна.','Installation unavailable.')+'\n'+limits;
-   window.showUpdateError?.(c.issue||c.resources?.issue);
+   window.showUpdateError?.(c.issue||c.resources?.issue,'check',build,source);
    return;
   }
   const transfer=c.download_bytes??next.size;
@@ -467,7 +476,7 @@ button.onclick=async()=>{
   wait(op);
  }catch(e){
   if(op&&e.unconfirmed){wait(op);return}
-  store(key,null);note.textContent=e.message;window.showUpdateError?.(e.issue);
+  store(key,null);note.textContent=e.message;window.showUpdateError?.(e.issue,op?'install':'check',build||window.releaseSelection?.tag?.slice(1),source);
  }finally{if(!watcher){button.disabled=false;window.lockVersions?.(false)}}
 };
 const saved=read(key);
@@ -477,6 +486,7 @@ window.renderImageUpdate=()=>{
  if(loaded)return;
  loaded=true;
  details().then(v=>{
+ Object.assign(releaseContext,{base:v.build,platform:v.platform,panel:v.panel});
  if(!v.enabled)return;
  document.getElementById('image-update').hidden=false;
  document.getElementById('archive-option').hidden=v.mode!=='auto';

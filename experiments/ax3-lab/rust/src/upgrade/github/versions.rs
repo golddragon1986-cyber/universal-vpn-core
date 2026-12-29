@@ -89,17 +89,17 @@ pub(crate) fn list(args: &Value) -> Checked<Value> {
     let arch = match components::GOARCH {
         "arm" => "armv7",
         cpu @ ("arm64" | "386" | "amd64") => cpu,
-        _ => return Err(INVALID),
+        _ => return Err(PLATFORM),
     };
     let platform = format!("{arch}{}", if upx { "-upx" } else { "" });
     let name = format!("universal-vpn-core-{platform}.tar");
     let url = format!("https://api.github.com/repos/{REPO}/releases?per_page={PAGE}&page={page}");
     let mut response = components::github::get(&url, 18, None)?;
-    if response.status().as_u16() != 200 { return Err(INVALID); }
-    let entries: Vec<Entry> = serde_json::from_reader(BufReader::new(
+    if response.status().as_u16() != 200 { return Err(GH_RESPONSE); }
+    let entries: Vec<Entry> = github_json(
         response.body_mut().with_config().limit(4*MIB).reader(),
-    )).map_err(|_| INVALID)?;
-    if entries.len() > PAGE { return Err(INVALID); }
+    )?;
+    if entries.len() > PAGE { return Err(GH_RESPONSE); }
     Ok(json!({"ok":true,"base":base,"panel":native::PANEL_VERSION,"platform":platform,
         "items":menu(&entries,&name,&base),"more":entries.len()==PAGE}))
 }
@@ -161,7 +161,7 @@ impl Release {
             return Err(MIGRATION);
         }
         if self.image_id.is_none() || self.image_blocks.is_none() || self.image_files.is_none() {
-            return Err(INVALID);
+            return Err(MANIFEST_FORMAT);
         }
         Ok(())
     }

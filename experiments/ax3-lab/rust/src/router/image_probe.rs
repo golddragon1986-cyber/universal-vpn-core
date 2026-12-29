@@ -10,8 +10,13 @@ const REG: &str = "https://registry-1.docker.io/v2/golddragon86/universal-vpn-co
 const AUTH:&str="https://auth.docker.io/token?service=registry.docker.io&scope=repository:golddragon86/universal-vpn-core:pull";
 const OFFLINE: &str =
     "Нет прямого доступа к образу Docker Hub. Проверьте DNS и выход в интернет без VPN";
-const UNTRUSTED: &str =
-    "Docker Hub вернул другой образ, неподходящую ссылку или неожиданный формат";
+// Return stable public codes only. Redirect targets can contain signed URLs.
+const HUB_RESPONSE: &str = "IMG_HUB_RESPONSE";
+const HUB_ID: &str = "IMG_HUB_ID";
+const HUB_LAYER: &str = "IMG_HUB_LAYER";
+const HUB_REDIRECT: &str = "IMG_HUB_REDIRECT";
+const HUB_RANGE: &str = "IMG_HUB_RANGE";
+const HUB_GZIP: &str = "IMG_HUB_GZIP";
 type ResultOf<T> = Result<T, (&'static str, bool)>;
 type Reply = ureq::http::Response<ureq::Body>;
 
@@ -29,6 +34,26 @@ fn cdn(s: &str) -> bool {
             "production.cloudflare.docker.com" | "production.cloudfront.docker.com"
         ) || h.ends_with(".r2.cloudflarestorage.com"))
 }
+fn redirect(location: Option<&str>) -> ResultOf<&str> {
+    location.filter(|s| cdn(s)).ok_or((HUB_REDIRECT, false))
+}
+
+fn verify_blob(status: u16, range: Option<&str>, size: u64, mut body: impl Read) -> ResultOf<()> {
+    match status {
+        200 => {}
+        206 if range == Some(format!("bytes 0-1/{size}").as_str()) => {}
+        206 | 416 => return Err((HUB_RANGE, false)),
+        300..=399 => return Err((HUB_REDIRECT, false)),
+        _ => return Err((HUB_RESPONSE, false)),
+    }
+    let mut magic = [0u8; 2];
+    body.read_exact(&mut magic).map_err(|_| (OFFLINE, true))?;
+    if magic != [31, 139] {
+        return Err((HUB_GZIP, false));
+    }
+    Ok(())
+}
+
 struct Direct {
     agent: ureq::Agent,
     end: Instant,
@@ -98,20 +123,22 @@ impl Direct {
             408 | 500..=599 => Err((OFFLINE, true)),
             429 => Err(("Исчерпан лимит Docker Hub. Повторите позже", false)),
             401 | 403 | 404 => Err(("Нет доступа к образу Docker Hub или тег отсутствует", false)),
-            _ => Err((UNTRUSTED, false)),
+            300..=399 => Err((HUB_REDIRECT, false)),
+            416 if partial => Err((HUB_RANGE, false)),
+            _ => Err((HUB_RESPONSE, false)),
         }
     }
     fn json(&self, url: &str, token: &str) -> ResultOf<Value> {
         let mut r = self.get(url, token, false)?;
         serde_json::from_reader(r.body_mut().with_config().limit(131072).reader())
-            .map_err(|e| (UNTRUSTED, e.is_eof() || e.is_io()))
+            .map_err(|e| (HUB_RESPONSE, e.is_eof() || e.is_io()))
     }
     fn once(&self, tag: &str, id: &str, expected:Option<&[(&str,u64,bool)]>) -> ResultOf<()> {
         let auth = self.json(AUTH, "")?;
         let token = auth["token"]
             .as_str()
             .filter(|s| !s.is_empty())
-            .ok_or((OFFLINE, false))?;
+            .ok_or((HUB_RESPONSE, false))?;
         let manifest = self.json(&format!("{REG}/manifests/{tag}"), token)?;
         for (hash,size) in descriptors(&manifest,id,expected)? {
             self.probe_blob(hash,size,token)?;
@@ -124,42 +151,22 @@ impl Direct {
             if !response.status().is_redirection() {
                 break;
             }
-            let to = response
+            let to = redirect(response
                 .headers()
                 .get("location")
-                .and_then(|h| h.to_str().ok())
-                .filter(|s| cdn(s))
-                .ok_or((UNTRUSTED, false))?;
+                .and_then(|h| h.to_str().ok()))?;
             response = self.get(to, "", true)?;
         }
-        if response.status().as_u16() == 206 {
-            if response
-                .headers()
-                .get("content-range")
-                .and_then(|x| x.to_str().ok())
-                != Some(format!("bytes 0-1/{size}").as_str())
-            {
-                return Err((UNTRUSTED, false));
-            }
-        } else if response.status().as_u16() != 200 {
-            return Err((UNTRUSTED, false));
-        }
-        let mut magic = [0u8; 2];
-        response
-            .body_mut()
-            .as_reader()
-            .read_exact(&mut magic)
-            .map_err(|_| (OFFLINE, true))?;
-        if magic != [31, 139] {
-            return Err((UNTRUSTED, false));
-        }
-        Ok(())
+        let (parts, mut body) = response.into_parts();
+        let range = parts.headers.get("content-range").and_then(|x| x.to_str().ok());
+        verify_blob(parts.status.as_u16(), range, size, body.as_reader())
     }
 }
 fn descriptors<'a>(manifest:&'a Value,id:&str,expected:Option<&[(&str,u64,bool)]>)->ResultOf<Vec<(&'a str,u64)>>{
-    let bad=(UNTRUSTED,false);
-    let layers=manifest["layers"].as_array().ok_or(bad)?;
-    if manifest["config"]["digest"]!=format!("sha256:{id}") || !matches!(layers.len(),1|3)
+    let bad=(HUB_LAYER,false);
+    let layers=manifest["layers"].as_array().ok_or((HUB_RESPONSE,false))?;
+    if manifest["config"]["digest"]!=format!("sha256:{id}") {return Err((HUB_ID,false))}
+    if !matches!(layers.len(),1|3)
         || expected.is_some_and(|e|e.len()!=layers.len()){return Err(bad)}
     let mut total=0;
     let mut missing=Vec::new();
@@ -181,9 +188,8 @@ pub(super) fn check(tag: &str, id: &str) -> Checked<()> {
     check_layers(tag,id,None)
 }
 pub(super) fn check_layers(tag:&str,id:&str,expected:Option<&[(&str,u64,bool)]>)->Checked<()>{
-    if !name(tag) || !hex(id, 64) {
-        return Err(UNTRUSTED);
-    }
+    if !name(tag) { return Err(HUB_RESPONSE); }
+    if !hex(id, 64) { return Err(HUB_ID); }
     let cfg = ureq::Agent::config_builder()
         .proxy(None)
         .https_only(true)
@@ -210,10 +216,10 @@ pub(super) fn check_layers(tag:&str,id:&str,expected:Option<&[(&str,u64,bool)]>)
 pub(crate) fn run(args: &str) -> Checked<()> {
     let fields = args.split(':').collect::<Vec<_>>();
     let [tag, id, job] = fields.as_slice() else {
-        return Err(UNTRUSTED);
+        return Err(HUB_RESPONSE);
     };
     if !hex(job, 32) {
-        return Err(UNTRUSTED);
+        return Err(HUB_RESPONSE);
     }
     check(tag, id)?;
     let mut f = std::fs::File::create_new("/tmp/direct.txt").map_err(|_| OFFLINE)?;
@@ -233,9 +239,39 @@ mod tests {
         let pins=[(hashes[0].as_str(),100,true),(hashes[1].as_str(),100,true),(hashes[2].as_str(),100,false)];
         assert_eq!(descriptors(&doc,&id,Some(&pins)).unwrap(),vec![(hashes[2].as_str(),100)]);
         doc["layers"].as_array_mut().unwrap().swap(0,1);
-        assert!(descriptors(&doc,&id,Some(&pins)).is_err());
+        assert_eq!(descriptors(&doc,&id,Some(&pins)), Err((HUB_LAYER,false)));
         doc["layers"].as_array_mut().unwrap().pop();
-        assert!(descriptors(&doc,&id,None).is_err());
+        assert_eq!(descriptors(&doc,&id,None), Err((HUB_LAYER,false)));
+    }
+    #[test]
+    fn image_update_hub_rejects_bad_manifests_before_blob_access() {
+        let id = "a".repeat(64);
+        let hash = "b".repeat(64);
+        let mut doc = serde_json::json!({"config":{"digest":format!("sha256:{id}")},
+            "layers":[{"digest":format!("sha256:{hash}"),"size":100}]});
+        assert_eq!(descriptors(&Value::Null,&id,None),Err((HUB_RESPONSE,false)));
+        assert_eq!(descriptors(&doc,&hash,None),Err((HUB_ID,false)));
+        let pins = [(hash.as_str(),100,true)];
+        doc["layers"][0]["size"]=101.into();
+        assert_eq!(descriptors(&doc,&id,Some(&pins)),Err((HUB_LAYER,false)));
+        doc["layers"][0]["digest"]="not-a-digest".into();
+        assert_eq!(descriptors(&doc,&id,None),Err((HUB_LAYER,false)));
+        assert_eq!(check("armv7","invalid"), Err(HUB_ID));
+    }
+    #[test]
+    fn image_update_hub_distinguishes_redirect_range_body_and_io() {
+        let data = &[31u8,139][..];
+        assert_eq!(redirect(None),Err((HUB_REDIRECT,false)));
+        assert_eq!(redirect(Some("https://example.org/blob?signature=secret")),Err((HUB_REDIRECT,false)));
+        assert_eq!(verify_blob(307,None,100,data),Err((HUB_REDIRECT,false)));
+        assert_eq!(verify_blob(204,None,100,data),Err((HUB_RESPONSE,false)));
+        assert_eq!(verify_blob(416,None,100,data),Err((HUB_RANGE,false)));
+        assert_eq!(verify_blob(206,None,100,data),Err((HUB_RANGE,false)));
+        assert_eq!(verify_blob(206,Some("bytes 0-1/101"),100,data),Err((HUB_RANGE,false)));
+        assert_eq!(verify_blob(206,Some("bytes 0-1/100"),100,data),Ok(()));
+        assert_eq!(verify_blob(200,None,100,data),Ok(()));
+        assert_eq!(verify_blob(200,None,100,&b"<h"[..]),Err((HUB_GZIP,false)));
+        assert_eq!(verify_blob(200,None,100,&data[..1]),Err((OFFLINE,true)));
     }
     #[test]
     fn image_update_direct_probe_guards() {
@@ -248,6 +284,17 @@ mod tests {
         assert!(check("../tag", &"f".repeat(64)).is_err());
         assert!(run("not:a:job").is_err());
     }
+    #[test]
+    #[ignore = "Live read-only Docker Hub check of both uncached ARMv7 layers"]
+    fn image_update_registry_live_armv7_095() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let doc:Value=serde_json::from_str(include_str!("../../../../../version/0.95rc/universal-vpn/BUILD-INFO.json")).unwrap();
+        let row=&doc["images"]["universal-vpn-core-armv7.tar"];
+        let expected=row["layers"].as_array().unwrap().iter().enumerate()
+            .map(|(i,l)|(l["sha256"].as_str().unwrap(),l["bytes"].as_u64().unwrap(),i==0)).collect::<Vec<_>>();
+        check_layers("0.95rc-armv7",row["image_id"].as_str().unwrap(),Some(&expected)).unwrap();
+    }
+
     #[test]
     #[ignore = "Live read-only Docker Hub check"]
     fn image_update_registry_live() {

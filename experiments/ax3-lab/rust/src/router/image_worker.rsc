@@ -153,7 +153,11 @@ $uxBindings item=$uxOriginal volume=$uxVolume
 :local uxSideBySide false
 :local uxStartMin 33554432
 @OPTIONS@
-:local uxSize [/container get $uxOriginal container-size]
+:local uxSize 0
+:if (!$uxSideBySide) do={
+    :set uxSize [/container get $uxOriginal container-size]
+    :if ([:typeof $uxSize]!="num" || $uxSize<1048576 || $uxSize>100663296) do={:error "unknown source size"}
+}
 :local uxDns [:tostr [/container get $uxOriginal dns]]
 :local uxBoot [/container get $uxOriginal start-on-boot]
 :local uxLog [/container get $uxOriginal logging]
@@ -161,7 +165,7 @@ $uxBindings item=$uxOriginal volume=$uxVolume
 :local uxHard [/container get $uxOriginal memory-max]
 :local uxNote [:tostr [/container get $uxOriginal comment]]
 :local uxFreeStart [$uxFree path=$uxRoot]
-:if ([:typeof $uxSize]!="num" || $uxSize<1048576 || (!$uxSideBySide && $uxSize>100663296) || $uxPayload<1048576 || $uxPayload>$uxTargetBlocks || $uxTargetBlocks>109051904 || $uxFreeStart<1048576) do={:error "invalid image size or insufficient disk"}
+:if ($uxPayload<1048576 || $uxPayload>$uxTargetBlocks || $uxTargetBlocks>109051904 || $uxFreeStart<1048576) do={:error "invalid image size or insufficient disk"}
 :if ([:len $uxDns]=0) do={:error "missing DNS"}
 :if ([/system resource get free-memory]<$uxStartMin) do={:error "insufficient memory"}
 :local uxKeep false

@@ -21,7 +21,7 @@ async function main(){
   p.on('pageerror',err=>errors.push(err.message));
   const prompts=[];
   const history={tag:'v0.92b',manifest:'9'.repeat(64)};
-  let changed=false,checks=0;
+  let changed=false,checks=0,hubRejected=false;
   p.on('dialog',dlg=>{prompts.push(dlg.message());return dlg.accept()});
   await p.addInitScript(()=>{window.EventSource=class{close(){}}});
   await p.route('**/*',r=>{
@@ -31,7 +31,7 @@ async function main(){
       return r.fulfill({path:path.join(src,u==='/'?'native.html':path.basename(u))});
     const reply=json=>r.fulfill({json});
     if(u==='/api/native/status')return reply(state);
-    if(u==='/api/native/image-state')return reply({enabled:true,state:'idle',mode:'ram',build:'0.93b',platform:'arm64'});
+    if(u==='/api/native/image-state')return reply({enabled:true,state:'idle',mode:'auto',build:'0.93b',panel:'0.94b',platform:'arm64'});
     if(u==='/api/native/events')return reply({entries:[
       {key:2,at:1,action:'versions',module:'system',state:'partial',message:'Не удалось проверить Universal VPN Core'},
       {key:1,at:1,action:'versions',module:'system',state:'done'}
@@ -62,6 +62,9 @@ async function main(){
       }
       if(module==='image'&&action==='install'){
         calls.push({action,args});
+        if(hubRejected)return r.fulfill({status:400,json:{ok:false,message:'CDN range failure',issue:{
+          code:'IMG_HUB_RANGE',blocking:true,scope:'registry',message:'Неверный диапазон',action:'Выберите GitHub TAR',url:'private-signed-url'
+        }}});
         return reply({ok:true,terminal:{name:'uvpn-test.rsc',script:'{ :put "check" }',command:':put "test"'}});
       }
       if(module==='system'&&action==='components')return reply(catalog);
@@ -130,10 +133,26 @@ async function main(){
   await choose.selectOption('v0.92b');
   await p.locator('#image-check').filter({hasText:'Откатить образ до 0.92b'}).waitFor();
   assert.match(await op('panel','github').innerText(),/Понизить версию/);
+  hubRejected=true;
+  await p.locator('#image-check').click();
+  await p.locator('[data-update-code="IMG_HUB_RANGE"]').waitFor();
+  assert.match(await p.locator('#update-issues').innerText(),/После подтверждения.*Docker Hub/);
+  const savedError=decodeURIComponent((await p.locator('#update-report').getAttribute('href')).split(',')[1]);
+  assert.doesNotMatch(savedError,/private-signed-url/);
+  const detail=JSON.parse(savedError);
+  assert.equal(detail.operation,'install');assert.equal(detail.source,'docker');
+  assert.equal(detail.panel,'0.94b');assert.equal(detail.target,'0.92b');
+  assert.equal(detail.issues[0].code,'IMG_HUB_RANGE');
+  const beforeRetry=calls.length;
+  await p.locator('#update-archive').click();
+  assert.equal(calls.length,beforeRetry);
+  assert(await p.locator('#image-archive').isChecked());
+  await p.locator('#image-archive').uncheck();
+  hubRejected=false;
   await p.locator('#image-check').click();
   await p.locator('a[download="uvpn-test.rsc"]').waitFor();
   assert.match(prompts.at(-1),/Откатить образ контейнера.*\n0\.93b → 0\.92b/);
-  assert.deepEqual(calls.at(-2),{action:'check',args:{release:history}});
+  assert.deepEqual(calls.at(-2),{action:'check',args:{verify_source:true,release:history}});
   const accepted=calls.at(-1).args;
   assert.equal(accepted.downgrade,true);assert.equal(accepted.previous,a);assert.equal(accepted.target,b);
   assert.deepEqual(accepted.release,history);

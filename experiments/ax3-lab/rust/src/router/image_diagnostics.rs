@@ -139,6 +139,101 @@ pub(crate) fn issue(code: &str) -> Value {
             "Выберите выпуск с совместимым форматом данных или воспользуйтесь процедурой миграции. Не меняйте том вслепую.",
             "No compatible data migration.",
             "Choose a release with a compatible data format or use a migration procedure. Preserve the data volume."),
+        "IMG_GH_RESPONSE" => ("github",
+            "GitHub не вернул полное описание выпуска.",
+            "Повторите запрос списка. При повторном сбое проверьте сеть и доступ к api.github.com.",
+            "Incomplete GitHub release response.",
+            "Refresh the list. If the problem persists, check connectivity to api.github.com."),
+        "IMG_GH_ASSET" => ("github",
+            "Файл выпуска отсутствует или не подтверждён GitHub.",
+            "Обновите список. Проверьте наличие одного BUILD-INFO.json и TAR для своей платформы в выбранном выпуске.",
+            "A release asset is missing or unverified.",
+            "Refresh the list. Check for one BUILD-INFO.json and the platform TAR in the release."),
+        "IMG_MANIFEST_SIZE" => ("manifest",
+            "Размер полученного BUILD-INFO.json не совпал с опубликованным.",
+            "Загрузите описание выпуска повторно. Проверьте доступ к файлам GitHub через DNS и прокси.",
+            "Downloaded BUILD-INFO.json size differs from the published size.",
+            "Reload the release. Check DNS and proxy access to GitHub assets."),
+        "IMG_MANIFEST_HASH" => ("manifest",
+            "SHA-256 файла BUILD-INFO.json не совпал с данными GitHub.",
+            "Остановите установку. Сверьте SHA-256 манифеста в официальном выпуске и повторно запросите список.",
+            "BUILD-INFO.json SHA-256 differs from the GitHub digest.",
+            "Stop installation. Check the official manifest digest and refresh the list."),
+        "IMG_MANIFEST_FORMAT" => ("manifest",
+            "Описание выпуска не соответствует формату панели.",
+            "Сверьте тег, формат BUILD-INFO.json и совместимость версии панели с этим выпуском.",
+            "The release description is incompatible with the panel.",
+            "Check the tag, BUILD-INFO.json format and panel compatibility."),
+        "IMG_PLATFORM" => ("plan",
+            "Платформа или вариант сборки не совпадает с текущей установкой.",
+            "Запросите каталог заново и проверьте архитектуру и вариант Full или UPX.",
+            "Platform or build variant mismatch.",
+            "Refresh the catalog and check CPU architecture and Full or UPX variant."),
+        "IMG_TAR_MISMATCH" => ("manifest",
+            "Размер или SHA-256 TAR в манифесте не совпадает с данными GitHub.",
+            "Остановите установку. Сверьте архив с BUILD-INFO.json выбранной версии.",
+            "TAR size or SHA-256 differs between the manifest and GitHub.",
+            "Stop installation. Compare the archive with BUILD-INFO.json for this release."),
+        "IMG_HUB_RESPONSE" => ("registry",
+            "Docker Hub вернул неожиданный ответ на проверку образа.",
+            "Проверьте доступ к реестру и сервису авторизации Docker Hub. Если есть место, используйте GitHub TAR.",
+            "Unexpected response from Docker Hub.",
+            "Check Docker Hub registry and authentication access. Where space permits, use GitHub TAR."),
+        "IMG_HUB_ID" => ("registry",
+            "ID образа Docker Hub не совпал с ID этого выпуска.",
+            "Повторите выбор выпуска. Сверьте ID реестра, а не только ID архива GitHub. Не отключайте проверку.",
+            "Docker Hub image ID does not match the release.",
+            "Reselect the release and verify the registry ID separately from the GitHub TAR ID. Keep validation enabled."),
+        "IMG_HUB_LAYER" => ("registry",
+            "Состав слоёв Docker Hub отличается от манифеста.",
+            "Проверьте версию панели и соответствие слоёв тегу. Для отдельной проверки можно выбрать GitHub TAR.",
+            "Docker Hub layers differ from the manifest.",
+            "Check the panel version and layers for this tag. Verify the GitHub TAR separately."),
+        "IMG_HUB_REDIRECT" => ("registry",
+            "Docker Hub перенаправил запрос за пределы разрешённых адресов.",
+            "Проверьте DNS и доступ к CDN Docker Hub. Не отключайте проверку адресов.",
+            "Untrusted Docker Hub redirect.",
+            "Check DNS and access to the Docker CDN. Keep the host checks enabled."),
+        "IMG_HUB_RANGE" => ("registry",
+            "CDN вернул неправильный диапазон байтов слоя.",
+            "Проверьте прямой доступ к CDN без изменения заголовков Range. Можно выбрать GitHub TAR.",
+            "Unexpected layer byte range from the CDN.",
+            "Check direct CDN access without Range header rewriting. GitHub TAR is an alternative."),
+        "IMG_HUB_GZIP" => ("registry",
+            "Начало слоя Docker Hub не соответствует формату gzip.",
+            "Проверьте фильтрацию HTTPS и доступ к CDN. Повторите проверку через GitHub TAR.",
+            "Docker Hub layer does not start with a gzip header.",
+            "Check HTTPS filtering and CDN access. Recheck using GitHub TAR."),
+        "IMG_SOURCE_SIZE" => ("storage",
+            "RouterOS не подтвердила размер текущего контейнера для снимка в ОЗУ.",
+            "Дождитесь обновления счётчика container-size. Проверьте место для установки рядом с текущим экземпляром.",
+            "RouterOS did not report a usable source size for a RAM snapshot.",
+            "Wait for container-size to settle. Check space for a second instance."),
+        "IMG_TARGET_SIZE" => ("plan",
+            "Размеры целевого образа выходят за допустимые пределы.",
+            "Сверьте размер TAR и размеры файлов и блоков в BUILD-INFO.json.",
+            "Target image sizes are out of range.",
+            "Check TAR, file and block sizes in BUILD-INFO.json."),
+        "IMG_LAYERS" => ("plan",
+            "В манифесте нарушены порядок, размеры или идентификаторы слоёв.",
+            "Проверьте описание слоёв выбранной платформы и сумму размеров блоков.",
+            "Layer order, sizes or IDs are invalid.",
+            "Check layer descriptors for this platform and total block sizes."),
+        "IMG_TARGET_ID" => ("plan",
+            "Целевой ID некорректен или уже используется.",
+            "Проверьте ID установленного экземпляра и повторно выберите другую версию.",
+            "Invalid or already installed target ID.",
+            "Check the live image ID and select a different release."),
+        "IMG_STREAM" => ("plan",
+            "Потоковый комплект не подходит к этой паре образов.",
+            "Проверьте исходный и целевой ID или выберите установку вторым экземпляром.",
+            "The streaming kit does not match this image pair.",
+            "Check source and target IDs or install side by side."),
+        "IMG_REF" => ("plan",
+            "Не подтверждены имя выпуска или адрес образа.",
+            "Заново выберите официальный выпуск UvpnC. Проверьте привязку локального каталога.",
+            "Release name or registry reference not verified.",
+            "Reselect an official UvpnC release. Check local catalog pins."),
         "IMG_INTEGRITY" => ("plan",
             "Не подтверждены образ, манифест или контрольная сумма.",
             "Снова запросите официальный выпуск для своей архитектуры и варианта Full или UPX. Не отключайте проверку целостности.",
@@ -217,6 +312,7 @@ pub(super) fn denial(reason:&str) -> &'static str {
         "different registry" => "ROS_REGISTRY",
         "other image download" => "UPD_BUSY",
         "USB space changed" | "invalid image size or insufficient disk" => "IMG_SPACE",
+        "unknown source size" => "IMG_SOURCE_SIZE",
         "insufficient memory" => "IMG_RAM",
         "shared storage" | "persistent disk missing" | "USB path in use" | "layer cache is on another disk" |
         "custom layer storage" | "an active writable USB ext4 volume is required" | "shared layer storage" => "ROS_STORAGE",
@@ -293,6 +389,7 @@ fn host(api:&Session,report:&mut Value,issues:&mut Vec<Value>) -> Checked<()> {
     if limits.disk.min(limits.data)<MIB { issues.push(issue("IMG_SPACE")); }
     if free<32*MIB && !issues.iter().any(|i|i["code"]=="IMG_RAM") { issues.push(issue("IMG_RAM")); }
     if bytes>96*MIB && limits.staging.is_none() { issues.push(issue("ROS_STORAGE")); }
+    if bytes<MIB && limits.staging.is_none() { issues.push(issue("IMG_SOURCE_SIZE")); }
     Ok(())
 }
 
@@ -317,4 +414,38 @@ pub(crate) fn diagnose() -> Value {
     report["issues"]=issues.into();
     report["components"]=crate::upgrade::diagnostics().into();
     report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn each_validation_failure_has_a_specific_public_action() {
+        for code in ["IMG_GH_RESPONSE",
+                     "IMG_GH_ASSET",
+                     "IMG_MANIFEST_SIZE",
+                     "IMG_MANIFEST_HASH",
+                     "IMG_MANIFEST_FORMAT",
+                     "IMG_PLATFORM",
+                     "IMG_TAR_MISMATCH",
+                     "IMG_HUB_RESPONSE",
+                     "IMG_HUB_ID",
+                     "IMG_HUB_LAYER",
+                     "IMG_HUB_REDIRECT",
+                     "IMG_HUB_RANGE",
+                     "IMG_HUB_GZIP",
+                     "IMG_SOURCE_SIZE",
+                     "IMG_TARGET_SIZE",
+                     "IMG_LAYERS",
+                     "IMG_TARGET_ID",
+                     "IMG_STREAM",
+                     "IMG_REF"] {
+            let i=error_issue(code);
+            assert_eq!(i["code"],code);
+            for key in ["message","action","message_en","action_en"] {
+                assert!(i[key].as_str().is_some_and(|text| !text.is_empty()));
+            }
+        }
+        assert_eq!(error_issue("IMG_NEW_PRIVATE_VALUE")["code"], "IMG_PREFLIGHT");
+    }
 }

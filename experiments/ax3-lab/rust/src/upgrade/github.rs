@@ -6,6 +6,13 @@ use std::io::{BufReader, Write};
 
 const REPO: &str = "golddragon1986-cyber/universal-vpn-core";
 const INVALID: &str = "Не удалось подтвердить выпуск Universal VPN Core";
+const GH_RESPONSE: &str = "IMG_GH_RESPONSE";
+const GH_ASSET: &str = "IMG_GH_ASSET";
+const MANIFEST_SIZE: &str = "IMG_MANIFEST_SIZE";
+const MANIFEST_HASH: &str = "IMG_MANIFEST_HASH";
+const MANIFEST_FORMAT: &str = "IMG_MANIFEST_FORMAT";
+const PLATFORM: &str = "IMG_PLATFORM";
+const TAR_MISMATCH: &str = "IMG_TAR_MISMATCH";
 const CHANGED: &str = "Состав выпуска изменился. Проверьте доступные версии заново.";
 const ARCHIVE: &str = "Архив не соответствует выпуску Universal VPN Core";
 const STAGED: &str = "Файлы обновления уже есть. Проверьте подготовленную сборку.";
@@ -81,27 +88,41 @@ fn normal_version(text: &str) -> bool {
 fn asset_url(tag: &str, name: &str) -> String {
     format!("https://github.com/{REPO}/releases/download/{tag}/{name}")
 }
+// Do not forward the response or parser's error text to the update report.
+fn github_json<T: serde::de::DeserializeOwned>(reader: impl Read) -> Checked<T> {
+    serde_json::from_reader(BufReader::new(reader)).map_err(|_| GH_RESPONSE)
+}
+
+fn read_manifest(reader: impl Read, expected: u64) -> Checked<Vec<u8>> {
+    let mut body = Vec::new();
+    reader.take(expected + 1).read_to_end(&mut body).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::UnexpectedEof { MANIFEST_SIZE } else { GH_RESPONSE }
+    })?;
+    if body.len() as u64 != expected { return Err(MANIFEST_SIZE); }
+    Ok(body)
+}
+
 fn asset(meta: &Value, tag: &str, name: &str, cap: u64) -> Checked<Asset> {
     let mut hits = meta["assets"]
         .as_array()
-        .ok_or(INVALID)?
+        .ok_or(GH_RESPONSE)?
         .iter()
         .filter(|a| a["name"] == name);
-    let a = hits.next().ok_or(INVALID)?;
+    let a = hits.next().ok_or(GH_ASSET)?;
     let hash = a["digest"]
         .as_str()
         .and_then(|v| v.strip_prefix("sha256:"))
         .filter(|v| valid(v))
-        .ok_or(INVALID)?;
+        .ok_or(GH_ASSET)?;
     let size = a["size"]
         .as_u64()
         .filter(|v| (1..=cap).contains(v))
-        .ok_or(INVALID)?;
+        .ok_or(GH_ASSET)?;
     if hits.next().is_some()
         || a["state"] != "uploaded"
         || a["browser_download_url"] != asset_url(tag, name)
     {
-        return Err(INVALID);
+        return Err(GH_ASSET);
     }
     Ok(Asset {
         name: name.into(),
@@ -110,11 +131,11 @@ fn asset(meta: &Value, tag: &str, name: &str, cap: u64) -> Checked<Asset> {
     })
 }
 fn release_tag(meta: &Value) -> Checked<&str> {
-    let tag = meta["tag_name"].as_str().ok_or(INVALID)?;
-    let ver = tag.strip_prefix('v').and_then(version).ok_or(INVALID)?;
+    let tag = meta["tag_name"].as_str().ok_or(GH_RESPONSE)?;
+    let ver = tag.strip_prefix('v').and_then(version).ok_or(GH_RESPONSE)?;
     if ver < (0, 800000,false) || meta["draft"] != false
         || !(meta["prerelease"] == false || (ver.2 && meta["prerelease"]==true)) {
-        return Err(INVALID);
+        return Err(GH_RESPONSE);
     }
     Ok(tag)
 }
@@ -154,18 +175,16 @@ fn update_policy(doc: &Value, rev: &str) -> Checked<(bool, Option<Version>)> {
 fn parse_target(meta: &Value, manifest: &[u8], cpu: &str, upx: bool) -> Checked<Release> {
     let tag = release_tag(meta)?;
     let info = asset(meta, tag, "BUILD-INFO.json", 128 * 1024)?;
-    if info.size != manifest.len() as u64 || info.hash != format!("{:x}", Sha256::digest(manifest))
-    {
-        return Err(INVALID);
-    }
-    let doc: Value = serde_json::from_slice(manifest).map_err(|_| INVALID)?;
+    if info.size != manifest.len() as u64 { return Err(MANIFEST_SIZE); }
+    if info.hash != format!("{:x}", Sha256::digest(manifest)) { return Err(MANIFEST_HASH); }
+    let doc: Value = serde_json::from_slice(manifest).map_err(|_| MANIFEST_FORMAT)?;
     let rev = &tag[1..];
     let (arch, platform) = match cpu {
         "arm" => ("armv7", "linux/arm/v7"),
         "arm64" => ("arm64", "linux/arm64"),
         "386" => ("386", "linux/386"),
         "amd64" => ("amd64", "linux/amd64"),
-        _ => return Err(INVALID),
+        _ => return Err(PLATFORM),
     };
     let suffix = if upx { "-upx" } else { "" };
     let name = format!("universal-vpn-core-{arch}{suffix}.tar");
@@ -174,42 +193,45 @@ fn parse_target(meta: &Value, manifest: &[u8], cpu: &str, upx: bool) -> Checked<
     let core = doc["mihomo"]
         .as_str()
         .filter(|s| normal_version(s))
-        .ok_or(INVALID)?;
-    if doc["version"] != rev
-        || row["platform"] != platform
+        .ok_or(MANIFEST_FORMAT)?;
+    if doc["version"] != rev || !doc["images"].is_object() {
+        return Err(MANIFEST_FORMAT);
+    }
+    if row["platform"] != platform
         || row["version"] != format!("{rev}{suffix}")
-        || row["sha256"] != tar.hash
-        || row["bytes"] != tar.size
         || (cpu == "arm64" && doc["arm64_page_kib"] != 4)
     {
-        return Err(INVALID);
+        return Err(PLATFORM);
+    }
+    if row["sha256"] != tar.hash || row["bytes"] != tar.size {
+        return Err(TAR_MISMATCH);
     }
     let file = |item: &str, member: &str| -> Checked<Asset> {
         let prefix = if upx { "packed_" } else { "" };
         let hash = row[format!("{prefix}{item}_sha256")]
             .as_str()
             .filter(|s| valid(s))
-            .ok_or(INVALID)?;
+            .ok_or(MANIFEST_FORMAT)?;
         let size = row["sizes"][item]
             .as_u64()
             .filter(|v| (4096..=160 * MIB).contains(v))
-            .ok_or(INVALID)?;
+            .ok_or(MANIFEST_FORMAT)?;
         Ok(Asset {
             name: member.into(),
             size,
             hash: hash.into(),
         })
     };
-    let (component_updates, min_image) = update_policy(&doc, rev)?;
+    let (component_updates, min_image) = update_policy(&doc, rev).map_err(|_| MANIFEST_FORMAT)?;
     let registry = row.get("registry").cloned();
     if let Some(hub) = &registry {
         if row.get("layers").is_some() || !row["layer_sha256"].as_str().is_some_and(valid)
             || !hub["image_id"].as_str().is_some_and(valid) || hub["image_id"]==row["image_id"]
             || !hub["sha256"].as_str().is_some_and(valid) || hub["sha256"]==row["sha256"]
             || !hub["bytes"].as_u64().is_some_and(|s|(MIB..=48*MIB).contains(&s))
-            || hub["layers"].as_array().map(Vec::len)!=Some(3) {return Err(INVALID)}
+            || hub["layers"].as_array().map(Vec::len)!=Some(3) {return Err(MANIFEST_FORMAT)}
     }
-    let (health, allow_downgrade) = versions::contract(&doc, rev)?;
+    let (health, allow_downgrade) = versions::contract(&doc, rev).map_err(|_| MANIFEST_FORMAT)?;
     Ok(Release {
         asset_id: meta["assets"].as_array().and_then(|items| items.iter()
             .find(|a| a["name"] == name)).and_then(|a| a["id"].as_u64())
@@ -283,28 +305,19 @@ fn fetch_release(base: &str, cpu: &str, upx: bool, selected: Option<&ReleaseRef>
         &format!("https://api.github.com/repos/{REPO}/releases/{endpoint}"), 18, None,
     )?;
     if reply.status().as_u16() != 200 {
-        return Err("GitHub не вернул актуальный выпуск панели");
+        return Err(GH_RESPONSE);
     }
-    let meta: Value = serde_json::from_reader(BufReader::new(
-        reply.body_mut().with_config().limit(MIB).reader(),
-    ))
-    .map_err(|_| INVALID)?;
+    let meta: Value = github_json(reply.body_mut().with_config().limit(MIB).reader())?;
     let tag = release_tag(&meta)?;
     // A pre-release can only be installed from an explicitly selected,
     // fingerprinted entry. Never promote it through the latest channel.
-    if selected.is_none() && meta["prerelease"] == true {return Err(INVALID)}
+    if selected.is_none() && meta["prerelease"] == true {return Err(GH_RESPONSE)}
     let build = asset(&meta, tag, "BUILD-INFO.json", 128 * 1024)?;
     if let Some(key) = selected {
         key.verify(tag, &build.hash)?;
     }
     let mut response = components::release_response(&asset_url(tag, &build.name), 18)?;
-    let mut manifest = Vec::new();
-    response
-        .body_mut()
-        .as_reader()
-        .take(build.size + 1)
-        .read_to_end(&mut manifest)
-        .map_err(|_| INVALID)?;
+    let manifest = read_manifest(response.body_mut().as_reader(), build.size)?;
     let mut release = parse_target(&meta, &manifest, cpu, upx)?;
     release.restrict(base);
     Ok(release)
@@ -677,6 +690,61 @@ mod tests {
               "browser_download_url":asset_url(tag,name)}))
         }
         json!({"tag_name":tag,"draft":false,"prerelease":false,"assets":assets})
+    }
+
+    #[test]
+    fn image_update_catalog_rejects_bad_response_and_ambiguous_assets() {
+        for data in [b"{".as_slice(), b"<html>not JSON</html>", b"{}{}"] {
+            assert_eq!(github_json::<Value>(data).unwrap_err(), GH_RESPONSE);
+        }
+        assert_eq!(release_tag(&json!({"tag_name":"v0.94b"})), Err(GH_RESPONSE));
+        let mut m = meta();
+        m["assets"] = Value::Null;
+        assert_eq!(parse(&m, DOC, true, false).unwrap_err(), GH_RESPONSE);
+        let mut m = meta();
+        let dup = m["assets"][0].clone();
+        m["assets"].as_array_mut().unwrap().push(dup);
+        assert_eq!(parse(&m, DOC, true, false).unwrap_err(), GH_ASSET);
+        for field in ["digest", "browser_download_url", "size", "state"] {
+            let mut m = meta();
+            m["assets"][0][field] = "invalid".into();
+            assert_eq!(parse(&m, DOC, true, false).unwrap_err(), GH_ASSET);
+        }
+    }
+
+    #[test]
+    fn image_update_manifest_size_hash_and_structure_are_distinct() {
+        let m = meta();
+        let size = DOC.len() as u64;
+        assert_eq!(read_manifest(DOC, size).unwrap(), DOC);
+        for wrong in [size - 1, size + 1] {
+            assert_eq!(read_manifest(DOC, wrong).unwrap_err(), MANIFEST_SIZE);
+        }
+        assert_eq!(parse(&m, &DOC[1..], true, false).unwrap_err(), MANIFEST_SIZE);
+        let mut changed = DOC.to_vec();
+        changed[0] = b'!';
+        assert_eq!(parse(&m, &changed, true, false).unwrap_err(), MANIFEST_HASH);
+        let mut matching = m;
+        matching["assets"][0]["digest"] = format!("sha256:{:x}", Sha256::digest(&changed)).into();
+        assert_eq!(parse(&matching, &changed, true, false).unwrap_err(), MANIFEST_FORMAT);
+    }
+
+    #[test]
+    fn image_update_armv7_tar_identity_and_variant_are_distinct() {
+        let name = "universal-vpn-core-armv7.tar";
+        for (key,value,expected) in [
+            ("platform",json!("linux/arm64"),PLATFORM),
+            ("version",json!("0.8b-upx"),PLATFORM),
+            ("sha256",json!("a".repeat(64)),TAR_MISMATCH),
+            ("bytes",json!(42),TAR_MISMATCH),
+        ] {
+            let mut d: Value = serde_json::from_slice(DOC).unwrap();
+            d["images"][name][key] = value;
+            let body = serde_json::to_vec(&d).unwrap();
+            let mut m = meta();
+            m["assets"][0] = release_meta("v0.8b",&body)["assets"][0].clone();
+            assert_eq!(parse(&m, &body, true, false).unwrap_err(), expected);
+        }
     }
 
     #[test]

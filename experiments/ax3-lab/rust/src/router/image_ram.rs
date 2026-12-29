@@ -310,9 +310,9 @@ fn platform() -> Checked<String> {
         "arm64" => "arm64",
         "386" => "386",
         "amd64" => "amd64",
-        _ => return Err(INVALID),
+        _ => return Err("IMG_PLATFORM"),
     };
-    let label = fs::read_to_string("/usr/local/lib/mihomo-panel/VERSION").map_err(|_| INVALID)?;
+    let label = fs::read_to_string("/usr/local/lib/mihomo-panel/VERSION").map_err(|_| "IMG_PLATFORM")?;
     Ok(format!(
         "{}{}",
         machine,
@@ -383,7 +383,7 @@ fn snapshot(api: &Session) -> Checked<(String, u64, u64)> {
 fn validate(next: &Candidate, cpu: &str, previous: &str, bytes: u64) -> Checked<()> {
     if next.archive {
         if next.pinned || next.release.is_none() || next.asset.is_none_or(|v| v==0 || v>i64::MAX as u64) {
-            return Err(INVALID);
+            return Err("IMG_GH_ASSET");
         }
         if next.staging.is_none() {
             return Err("Для установки с GitHub освободите место для второго образа на диске контейнера");
@@ -393,21 +393,20 @@ fn validate(next: &Candidate, cpu: &str, previous: &str, bytes: u64) -> Checked<
     if !matches!(
         cpu.strip_suffix("-upx").unwrap_or(cpu),
         "armv7" | "arm64" | "386" | "amd64"
-    ) || !hex(previous, 64)
-        || !name(&next.build)
-        || !hex(&next.id, 64)
-        || next.id == previous
-        || next.platform != cpu
-        || next.remote != expected
-        || !(MIB..=48 * MIB).contains(&next.size)
+    ) || next.platform != cpu {
+        return Err("IMG_PLATFORM");
+    }
+    if !hex(previous, 64) { return Err(HOST_ERROR); }
+    if !hex(&next.id,64) || next.id == previous { return Err("IMG_TARGET_ID"); }
+    if !name(&next.build) || next.remote != expected { return Err("IMG_REF"); }
+    if !(MIB..=48 * MIB).contains(&next.size)
         || !(MIB..=96 * MIB).contains(&next.files)
         || !(next.files..=104 * MIB).contains(&next.blocks)
         || next.blocks % 4096 != 0
-        || bytes < MIB
     {
-        return Err(INVALID);
+        return Err("IMG_TARGET_SIZE");
     }
-    if !next.valid_layers(){return Err(INVALID)}
+    if !next.valid_layers(){return Err("IMG_LAYERS")}
     if let Some(stream) = &next.stream {
         if stream.platform != cpu
             || !stream.panel_ack
@@ -424,11 +423,12 @@ fn validate(next: &Candidate, cpu: &str, previous: &str, bytes: u64) -> Checked<
             || stream.seed == next.id
             || stream.helper == stream.seed
         {
-            return Err(INVALID);
+            return Err("IMG_STREAM");
         }
     }
     // Only the snapshot path saves and imports the current container into RAM.
     // The side-by-side path keeps it intact and budgets the new image instead.
+    if next.staging.is_none() && bytes < MIB {return Err("IMG_SOURCE_SIZE");}
     if next.staging.is_none() && bytes > 96 * MIB {
         return Err("Контейнер больше 96 МиБ. Для обновления освободите место для второго образа на диске контейнера");
     }
@@ -461,7 +461,7 @@ fn candidate(cpu: &str, id: &str, selected: Option<&ReleaseRef>, archive:bool) -
     crate::upgrade::github::ram_image_offer(selected,archive)?
         .map(Candidate::deserialize)
         .transpose()
-        .map_err(|_| INVALID)
+        .map_err(|_| "IMG_MANIFEST_FORMAT")
 }
 
 fn offer(args: &Value) -> Checked<(String, String, Option<Candidate>, Resources, u64)> {
@@ -510,6 +510,10 @@ pub(super) fn check(args: &Value) -> Checked<Value> {
             if !terminal_only {
                 diagnostics::verify(&api,&probe)?;
             }
+            // Check the registry and uncached blobs before asking a person to
+            // confirm a switch. Revalidate again at install time, even when
+            // the browser just saw a successful probe.
+            if args["verify_source"] == true { check_source(target)?; }
         }
     }
     let source = if next.as_ref().is_some_and(|im| im.archive) {
@@ -566,7 +570,7 @@ fn worker(id: &str, old: &str, next: &Candidate) -> Checked<String> {
     };
     let trial = if next.legacy_health {
         if next.stream.is_some() || next.pinned || next.release.is_none() {
-            return Err(INVALID);
+            return Err("IMG_STREAM");
         }
         format!(r#"$uxHealth item=$uxCurrent url=$uxUrl version="{}" digest=$uxNew"#, next.build)
     } else {
@@ -581,7 +585,7 @@ fn worker(id: &str, old: &str, next: &Candidate) -> Checked<String> {
         required = next.disk_need();
         let load = if next.archive {
             include_str!("image_github.rsc").replace("@RESOLVE_ASSET@",
-                &format!(":set uxAsset {}", next.asset.ok_or(INVALID)?))
+                &format!(":set uxAsset {}", next.asset.ok_or("IMG_GH_ASSET")?))
         } else {
             include_str!("image_registry.rsc").to_owned()
         };
@@ -592,7 +596,7 @@ fn worker(id: &str, old: &str, next: &Candidate) -> Checked<String> {
         };
         let mut check_cache=String::new();
         for key in &next.reuse {
-            if !hex(key,64){return Err(INVALID)}
+            if !hex(key,64){return Err("IMG_LAYERS")}
             check_cache.push_str(&format!(":if ([:typeof [:find $uxPreviousLayers \"{key}\"]]!=\"num\" || [:len [/file find where name=($uxCacheFile . \"/{key}\") and type=\"container store\"]]!=1) do={{:error \"layer cache changed\"}}\n"));
         }
         script = script
@@ -670,6 +674,18 @@ fn terminal_job(script: &str, id: &str) -> Checked<Value> {
     Ok(json!({"ok":true,"terminal":{"name":name,"script":code,"command":command}}))
 }
 
+fn check_source(target: &Candidate) -> Checked<()> {
+    if target.pinned || target.archive {return Ok(());}
+    let tag = format!("{}-{}", target.build, target.platform);
+    let expected=target.layers.as_ref().map(|layers|layers.iter()
+        .map(|d|(d.sha256.as_str(),d.bytes,target.reuse.contains(&d.sha256))).collect::<Vec<_>>());
+    super::probe::check_layers(&tag, &target.id, expected.as_deref())?;
+    if let Some(loader) = &target.stream {
+        super::probe::check(&format!("{}-stream-{}",target.build,target.platform), &loader.helper)?;
+    }
+    Ok(())
+}
+
 pub(super) fn install(args: &Value) -> Checked<Value> {
     if busy() || args["confirm"] != true {
         return Err(STALE);
@@ -687,17 +703,7 @@ pub(super) fn install(args: &Value) -> Checked<Value> {
     if target.staging.is_none() && limits.staging.as_ref().is_some_and(|d| !d.cached.is_empty()) {
         return Err("Для безопасной замены слоёв освободите место на диске контейнера");
     }
-    if !target.pinned && !target.archive {
-        let tag = format!("{}-{}", target.build, target.platform);
-        let expected=target.layers.as_ref().map(|layers|layers.iter().map(|d|(d.sha256.as_str(),d.bytes,target.reuse.contains(&d.sha256))).collect::<Vec<_>>());
-        super::probe::check_layers(&tag, &target.id, expected.as_deref())?;
-        if let Some(ref loader) = target.stream {
-            super::probe::check(
-                &format!("{}-stream-{}", target.build, target.platform),
-                &loader.helper,
-            )?;
-        }
-    }
+    check_source(&target)?;
     let script = worker(id, &old, &target)?;
     let _writer = crate::storage::writer()?;
     let api = Session::new()?;
@@ -1006,6 +1012,7 @@ pub(super) fn status() -> Value {
     v["last_issue"] = diagnostics::reason(&v["log"]);
     v["mode"] = "auto".into();
     v["build"] = build().into();
+    v["panel"] = crate::native::PANEL_VERSION.into();
     v["platform"] = platform().unwrap_or_default().into();
     v
 }
@@ -1034,6 +1041,43 @@ mod tests {
             remote: format!("golddragon86/universal-vpn-core:0.93b-{cpu}"),
         }
     }
+    #[test]
+    fn image_update_rb4011_registry_to_rc_and_partial_source_counter() {
+        let current:Value=serde_json::from_str(include_str!("../../../../../version/0.94b/universal-vpn/BUILD-INFO.json")).unwrap();
+        let rc:Value=serde_json::from_str(include_str!("../../../../../version/0.95rc/universal-vpn/BUILD-INFO.json")).unwrap();
+        let arm="universal-vpn-core-armv7.tar";
+        let old=&current["images"][arm]["registry"];
+        let prev=old["image_id"].as_str().unwrap();
+        let row=&rc["images"][arm];
+        let mut next:Candidate=serde_json::from_value(json!({
+            "release":{"tag":"v0.95rc","manifest":"c".repeat(64)},"build":"0.95rc","id":row["image_id"],
+            "size":row["bytes"],"files":row["sizes"]["files"],"blocks":row["sizes"]["blocks_4k"],
+            "platform":"armv7","layers":row["layers"],"remote":"golddragon86/universal-vpn-core:0.95rc-armv7",
+            "asset":11
+        })).unwrap();
+        let mut disk=StagingDisk::parse("internal|/universal-vpn/rootfs-usb-b|312541184").unwrap().unwrap();
+        disk.cached=old["layers"].as_array().unwrap().iter().map(|l|s(l,"sha256").to_owned()).collect();
+        next.choose(Some(disk.clone()),prev);
+        assert_eq!(next.reuse.len(),1);
+        assert_eq!(next.disk_need().div_ceil(MIB),101);
+        for bytes in [0,MIB-1,68156801] {
+            assert_eq!(validate(&next,"armv7",prev,bytes),Ok(()));
+        }
+        let script=worker(&"a".repeat(32),prev,&next).unwrap();
+        assert!(script.replace('\r',"").contains(":if (!$uxSideBySide) do={\n    :set uxSize"));
+        assert_eq!(validate(&next,"arm64",prev,0),Err("IMG_PLATFORM"));
+        assert_eq!(validate(&next,"armv7",&next.id,0),Err("IMG_TARGET_ID"));
+        next.archive=true;
+        next.choose(Some(disk),prev);
+        assert_eq!(next.disk_need().div_ceil(MIB),117);
+        assert!(next.reuse.is_empty());
+        next.archive=false;
+        next.choose(None,prev);
+        assert_eq!(validate(&next,"armv7",prev,0),Err("IMG_SOURCE_SIZE"));
+        next.layers.as_mut().unwrap().swap(0,1);
+        assert_eq!(validate(&next,"armv7",prev,68156801),Err("IMG_LAYERS"));
+    }
+
     #[test]
     fn image_update_reuse_pins_and_archive_fallback() {
         let mut next = candidate_for("arm64");
