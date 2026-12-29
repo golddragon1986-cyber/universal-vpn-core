@@ -1168,8 +1168,21 @@ fn modify(path: &str, request: Value) -> Checked<Value> {
             if ensure_clean(&old).is_ok() {
                 return Err("Нет сохранённого черновика");
             }
+            let setup=request.get("finish_setup");
+            if let Some(value)=setup {
+                if !value.is_string() || value.as_str()!=crate::bootstrap::quick_setup().as_deref(){
+                    return Err("Обновите страницу быстрой настройки")
+                }
+            }
             let next = build(plan_id(&old, &id), &as_candidate(&old))?;
             commit_confirmed(next, &old, request["allow_capture"] != false)?;
+            if let Some(key)=setup.and_then(Value::as_str) {
+                // Publication succeeded even if dismissal needs to be retried.
+                return Ok(match crate::bootstrap::dismiss_setup(key){
+                    Ok(())=>json!({"ok":true,"setup_finished":true,"message":"Настройка завершена"}),
+                    Err(_)=>json!({"ok":true,"setup_finished":false,"message":"Изменения применены. Повторите завершение мастера."}),
+                })
+            }
             return Ok(json!({"ok":true,"message":"Изменения применены"}));
         }
         _ => return Err("Неизвестная операция"),
@@ -1837,6 +1850,7 @@ fn current_pool(active: &Value) -> Value {
 
 pub(crate) fn status() -> Value {
     let mut v = VIEW.read().unwrap_or_else(|e| e.into_inner()).clone();
+    v["quick_setup_id"] = crate::bootstrap::quick_setup().into();
     if crate::tcp_ingress::enabled() {
         v["tcp_ingress"] = json!({"mode":"redirect","port":19077,"udp":"tun","gso":true});
     }
@@ -1853,6 +1867,20 @@ pub(crate) fn status() -> Value {
     }
     v["pool"] = current_pool(&v["active"]);
     v
+}
+
+fn dismiss_setup(args:&Value)->Checked<Value>{
+    let _guard=CHANGE.try_lock().map_err(|_|"Панель занята")?;
+    let old=read(ACTIVE)?;
+    current_revision(&old,args)?;
+    match args["action"].as_str(){
+        Some("later")=>{},
+        Some("finish")=>ensure_clean(&old)?,
+        _=>return Err("Нет такой операции мастера"),
+    }
+    let id=args["installation"].as_str().ok_or("Обновите страницу быстрой настройки")?;
+    crate::bootstrap::dismiss_setup(id)?;
+    Ok(json!({"ok":true}))
 }
 
 fn update_read(path:&str, req:&Value) -> bool {
@@ -1922,6 +1950,7 @@ pub fn dispatch(path: &str, post: bool, body: &[u8]) -> (&'static str, Value) {
             Ok(view)
         }
         (false, "/api/native/status") => Ok(status()),
+        (true, "/api/native/quick-setup") => dismiss_setup(&args),
         (true, "/api/native/edit") => operation(true, args, &mut log),
         (true, "/api/native/run") => operation(false, args, &mut log),
         (false, "/api/native/events") => Ok(crate::system::events()),

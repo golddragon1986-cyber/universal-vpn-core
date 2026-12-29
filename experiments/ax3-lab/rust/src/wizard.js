@@ -50,8 +50,8 @@ const selected=v=>channels(v).find(([k])=>k===v.preferred)?.[1]||v.preferred||'�
 const host=()=>$('wizard');
 const tableBox=id=>{const box=el('div');box.id='wizard-'+id;return box};
 const fresh=()=>latest||{};
-const stateKey=v=>JSON.stringify([v.revision,v.active,v.planned,v.pending,v.channel,v.router_configured,v.published_scenario_capture,v.veth,!!waiting]);
-const stateStore='uvpn-lab-wizard-step';
+const stateKey=v=>JSON.stringify([v.revision,v.active,v.planned,v.pending,v.quick_setup_id,v.channel,v.router_configured,v.published_scenario_capture,v.veth,!!waiting]);
+const stateStore='uvpn-lab-wizard-step',installStore='uvpnc-wizard-installation';
 let step=0;
 try{const saved=Number(sessionStorage.getItem(stateStore));if(Number.isInteger(saved)&&saved>=0&&saved<pages.length)step=saved}catch{}
 let latest=null,router=null,report=null,last='',forced='',deferred=false,device='',vpnStep=null;
@@ -491,13 +491,34 @@ async function refreshReport(v){
   await fetchPart('domains',()=>run('network','domains',{page:0}));
   if(result.key===stateKey(fresh())){report=result;paint(true)}
 }
+window.leaveSetup=()=>{
+  step=0;last='';report=null;vpnStep=null;router=null;
+  try{
+    sessionStorage.removeItem(stateStore);
+    sessionStorage.removeItem(installStore);
+    sessionStorage.removeItem('uvpn-lab-wizard-vpn')
+  }catch{}
+  state.quick_setup_id=null;
+  if(page==='quick-setup'){
+    history.replaceState(null,'','?tab=overview');
+    window.route()
+  }
+};
+async function leave(v,action){
+  if(v.quick_setup_id)await request('native/quick-setup',{
+    id:v.active,revision:v.revision,installation:v.quick_setup_id,action
+  });
+  window.leaveSetup()
+}
 function summary(v){
   const box=tableBox('report'),changes=tableBox('edits'),output=hint(device||'Проверка HTTPS загрузит 1024 байта с speed.cloudflare.com через действующий маршрут устройства.');
   const reportNow=report?.key===stateKey(v)?report:null;
   const refresh=act('Обновить отчёт',()=>refreshReport(v));
   const buttons=line(refresh,act('Проверить это устройство',()=>checkDevice(output)),
     button('Отменить черновик',()=>askDraft('discard'),!v.pending),
-    act('Применить конфигурацию',()=>askDraft('apply'),!v.pending,true));
+    v.pending?act(v.quick_setup_id?'Применить и завершить':'Применить конфигурацию',
+      ()=>askDraft('apply',v.quick_setup_id),false,true):
+      act('Завершить настройку',()=>leave(v,'finish'),false,true));
   const result=card('Проверка и применение',null,buttons,output,box,changes);
   if(!reportNow)result.append(hint('Обновите отчёт для сравнения с RouterOS и проверки действующих наборов правил.'));
   else if(reportNow.errors.length)result.append(el('div','warn',Array.from(new Set(reportNow.errors)).join(' · ')));
@@ -524,7 +545,7 @@ function summary(v){
       ['DNS · режим и серверы',(v.dns?.mode==='fake-ip'?'FakeIP':'RealIP')+' · серверов '+(stat.upstreams||0)+' · политик '+(stat.policies||0)],
       ['FakeIP сценария',v.dns?.mode!=='fake-ip'?'Используется RealIP':stat.fake_default?'По умолчанию для всех доменов, кроме исключений':'Явных доменных условий '+(stat.fake_names||0)],
       ['Доменные правила FakeIP в активном ядре',v.dns?.mode==='fake-ip'?finite:'Используется RealIP'],
-      ['Индекс RU-BLOCKED',domains?(domains.reindex?'Требуется восстановить индекс':domains.total+' · включено '+domains.enabled):'Нет данных'],
+      ['Список доменов',domains?domains.total+' · включено '+domains.enabled:'Нет данных'],
       ['Кеш DNS RouterOS · занято / лимит',cache?.cache_used!=null&&cache?.cache_limit!=null?cache.cache_used+' / '+cache.cache_limit+' КиБ':'Нет данных'],
       ['Политики клиентов / действия DHCP',list(net.clients).length+' / '+list(net.dhcp).length],
       ['Применение политик клиентов',v.router_configured?'Mihomo и RouterOS через REST':'Только Mihomo · RSC для ручного импорта'],
@@ -555,12 +576,24 @@ function paint(force=false){
   if(step!==1&&!(vpnStep&&root.contains(vpnStep.panel))){
     for(const d of root.querySelectorAll('details[open]'))opened.add(d.querySelector('summary')?.textContent)
   }
-  root.replaceChildren(spread(heading('Быстрая настройка'),hint('Шаг '+(step+1)+' из '+pages.length)),tabs,content);
+  const progress=line(hint('Шаг '+(step+1)+' из '+pages.length));
+  if(v.quick_setup_id)progress.append(act('Настроить позже',()=>leave(v,'later')));
+  root.replaceChildren(spread(heading('Быстрая настройка'),progress),tabs,content);
   draw?.();
   if(opened.size)for(const d of root.querySelectorAll('details'))if(opened.has(d.querySelector('summary')?.textContent))d.open=true;
   last=key
 }
 window.renderWizard=(v,entered=false)=>{
+  if(v.quick_setup_id&&latest?.quick_setup_id!==v.quick_setup_id){
+    try{
+      if(sessionStorage.getItem(installStore)!==v.quick_setup_id){
+        step=0;
+        sessionStorage.removeItem(stateStore);
+        sessionStorage.removeItem('uvpn-lab-wizard-vpn');
+        sessionStorage.setItem(installStore,v.quick_setup_id);
+      }
+    }catch{step=0}
+  }
   if(entered||latest&&(latest.router_configured!==v.router_configured||latest.veth?.cidr!==v.veth?.cidr))router=null;
   latest=v;paint(entered&&step===0)
 };

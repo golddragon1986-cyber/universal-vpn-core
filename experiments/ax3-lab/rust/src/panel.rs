@@ -881,6 +881,10 @@ fn handle(client: TcpStream) -> io::Result<()> {
                 "/assets/scenario_geo.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/scenario_geo.js.gz"))),
                 "/assets/scenario_rules.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/scenario_rules.js.gz"))),
                 "/assets/legacy_scenario.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/legacy_scenario.js.gz"))),
+                "/" if request.target=="/" && crate::bootstrap::quick_setup().is_some() => {
+                    return send(&mut w, "302 Found", "text/plain",
+                        "Location: /?tab=quick-setup\r\nCache-Control: no-store\r\n", b"")
+                }
                 "/" => return send_asset(&mut w, "200 OK", "text/html; charset=utf-8",
                   "Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'self'; connect-src 'self' https://speed.cloudflare.com/__down; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'\r\n",
                   include_bytes!(concat!(env!("OUT_DIR"), "/native.html.gz"))),

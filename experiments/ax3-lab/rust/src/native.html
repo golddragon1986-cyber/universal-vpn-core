@@ -2063,13 +2063,14 @@ async function inspectCapture(action,key){
   if(!switching&&capture===true&&!state.published_scenario_capture)
     warning.append(el('p','','Для выборочной маршрутизации проверьте DNS-ответы доменных правил и маршруты IP-сетей в RouterOS.'));
 }
-function askDraft(action){
+function askDraft(action,finishSetup=null){
   if(busy||!state.pending)return;
   const apply=action==='apply';
   text('draft-title',apply?'Применить изменения?':'Отменить черновик?');
   text('draft-question',apply?'Изменения общего черновика вступят в силу для подключённых клиентов. Возможен краткий перерыв связи.':'Все неприменённые изменения в общем черновике будут удалены.');
   text('draft-submit',apply?'Применить':'Удалить черновик');$('draft-confirm').showModal();
-  inspectCapture(action)
+  inspectCapture(action);
+  if(apply&&finishSetup)confirmation.finishSetup=finishSetup
 }
 $('draft-discard').onclick=()=>askDraft('discard');
 $('draft-apply').onclick=()=>askDraft('apply');
@@ -2079,10 +2080,12 @@ $('draft-submit').onclick=async()=>{
   $('draft-confirm').close();
   if(busy)return;
   if(stale(confirmation)||!state.pending){toast('Черновик изменился. Проверьте его перед продолжением.',true);return}
-  const {action,id,revision}=confirmation;
+  const {action,id,revision,finishSetup}=confirmation;
   busy=action;render();
   try{
-    const out=await request('native/'+action,{id,revision,...(action==='apply'?{allow_capture:confirmation.allow}:{})});
+    const out=await request('native/'+action,{id,revision,...(action==='apply'?{allow_capture:confirmation.allow}:{}),
+      ...(finishSetup?{finish_setup:finishSetup}:{})});
+    if(out.setup_finished===true)window.leaveSetup?.();
     toast(out.message||(action==='apply'?'Настройки применены':'Черновик отменён'))
   }catch(error){toast(error.message,true)}
   finally{await refresh();busy='';render()}

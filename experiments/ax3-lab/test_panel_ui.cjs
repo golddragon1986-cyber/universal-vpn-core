@@ -48,11 +48,20 @@ function installMocks(initial) {
   window.fetch = async (url, opts={}) => {
     const {status} = api;
     if (url === '/api/native/status') return reply(status);
+    if(url==='/api/native/quick-setup'){
+      const body=JSON.parse(opts.body);
+      if(body.installation!==status.quick_setup_id||body.revision!==status.revision)
+        return reply({ok:false,message:'stale'});
+      api.dismissed=body.action;
+      status.quick_setup_id=null;
+      return reply({ok:true});
+    }
     if (url === '/api/lab/status') return reply({status:'ready'});
     if (url === '/api/dashboard') return reply({core_online:true, system:{}, now:1});
     const {module, action, args} = JSON.parse(opts.body || '{}');
     if (module === 'scenario' && action === 'capture' && status.scenarios.some(x => x.id === args.key))
       return reply({ok:true, scenario_capture:false});
+    if (module === 'speed' && action === 'status') return reply({ok:true,running:false});
     if (module === 'vpn' && action === 'subscription') return reply({ok:true});
     if (module === 'network' && action === 'router_audit') return reply({ok:true,checked:42,token:'preview',can_restore:true,
       changes:[{path:'ip/route',key:'198.18.0.0/16',problem:'disabled',fields:['disabled'],repairable:true}]});
@@ -73,7 +82,14 @@ function installMocks(initial) {
         const {path, body, nonce} = args;
         api.submissions.push({path, body});
         let result = {ok:true};
-        if (path === 'native/switch') {
+        if(path==='native/apply'&&status.quick_setup_id&&body.finish_setup===status.quick_setup_id){
+          if(status.failFirst){
+            status.failFirst=false;result={ok:false,message:'Apply failed'};
+          }else{
+            status.pending=false;status.revision++;status.quick_setup_id=null;
+            result={ok:true,setup_finished:true};
+          }
+        } else if (path === 'native/switch') {
           api.switchLocked = [...document.querySelectorAll('#scenarios-list .scenario-choice')]
             .filter(row => row.tagName === 'BUTTON').every(row => row.disabled);
           status.active = body.id;
@@ -145,6 +161,43 @@ async function openPanel(browser, tab, initial, errors) {
 const button = (root, name) => root.getByRole('button', {name, exact:true});
 const navigate = (page, tab) => page.locator('nav a[data-page="' + tab + '"]').click();
 
+async function setupStart(browser,errors){
+  const fresh={...status(),quick_setup_id:'12345',router_configured:false};
+  for(const action of ['later','finish','apply']){
+    const page=await openPanel(browser,'quick-setup',{...fresh,pending:action==='apply',failFirst:action==='apply'},errors);
+    const wizard=page.locator('#wizard');
+    await button(wizard,'Настроить позже').waitFor();
+    if(action==='later'){
+      await button(wizard,'Настроить позже').click();
+    }else{
+      await button(wizard,'Проверка и применение').click();
+      if(action==='finish')await button(wizard,'Завершить настройку').click();
+      else{
+        for(let attempt=0;attempt<2;attempt++){
+          await button(wizard,'Применить и завершить').click();
+          await page.locator('#draft-submit').click();
+          await page.waitForFunction(()=>!busy&&!pending);
+          if(!attempt){
+            assert(await wizard.isVisible());
+            assert(await button(wizard,'Настроить позже').isVisible());
+          }
+        }
+      }
+    }
+    await page.locator('#overview').waitFor();
+    assert(page.url().endsWith('?tab=overview'));
+    assert.equal(await page.evaluate(()=>testAPI.status.quick_setup_id),null);
+    if(action!=='apply')assert.equal(await page.evaluate(()=>testAPI.dismissed),action);
+    await navigate(page,'quick-setup');
+    assert.equal(await button(wizard,'Настроить позже').count(),0);
+    assert.equal(await wizard.locator('[aria-current=step]').textContent(),'RouterOS');
+  }
+  const upgraded=await openPanel(browser,'overview',status(),errors);
+  assert(await upgraded.locator('#overview').isVisible());
+  await navigate(upgraded,'quick-setup');
+  assert.equal(await button(upgraded.locator('#wizard'),'Настроить позже').count(),0);
+  return {ok:true};
+}
 async function scenarios(browser, errors) {
   const page = await openPanel(browser, 'scenarios', status(), errors);
   const choice = button(page.locator('#scenarios-list'), 'Выбрать');
@@ -472,7 +525,7 @@ async function main() {
     '--disable-background-networking', '--disable-sync', '--no-first-run',
     '--disable-component-update', '--host-resolver-rules=MAP * ~NOTFOUND'
   ]});
-  const tests = [scenarios, dns, domainScope, routes, auditRouter, routeScope, staleTask, availability, nestedOr];
+  const tests = [setupStart, scenarios, dns, domainScope, routes, auditRouter, routeScope, staleTask, availability, nestedOr];
   let failed = 0, broken = 0;
   try {
     for (const test of tests) {

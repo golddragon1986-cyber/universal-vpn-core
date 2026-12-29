@@ -140,6 +140,38 @@ fn initial_files() -> [(&'static str, Value); 3] {
     ]
 }
 
+// Created only while bootstrapping a new data volume, before catalog.json
+// commits it. A missing marker on an existing installation always means done.
+const SETUP: &str = ".quick-setup-pending";
+const WRITE_SETUP: &str = "Не удалось сохранить состояние быстрой настройки";
+const STALE_SETUP: &str = "Состояние быстрой настройки изменилось. Обновите страницу";
+
+fn pending_at(root:&Path)->Option<String>{
+    let path=root.join(SETUP);
+    let meta=fs::symlink_metadata(&path).ok()?;
+    if !meta.is_file() || meta.len()>256 {return None}
+    let data:Value=serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    if data["version"]!=crate::native::PANEL_VERSION {return None}
+    let id=data["installation"].as_str()?;
+    (!id.is_empty() && id.len()<=40 && id.bytes().all(|b|b.is_ascii_digit())).then(||id.to_owned())
+}
+
+pub(crate) fn quick_setup()->Option<String>{
+    pending_at(Path::new(ROOT))
+}
+
+fn dismiss_at(root:&Path,id:&str)->Checked<()>{
+    if pending_at(root).as_deref()!=Some(id){return Err(STALE_SETUP)}
+    fs::remove_file(root.join(SETUP)).map_err(|_|WRITE_SETUP)?;
+    #[cfg(unix)]
+    fs::File::open(root).and_then(|f| f.sync_all()).map_err(|_|WRITE_SETUP)?;
+    Ok(())
+}
+
+pub(crate) fn dismiss_setup(id:&str)->Checked<()>{
+    dismiss_at(Path::new(ROOT),id)
+}
+
 fn initialize(root: &Path) -> Checked<()> {
     if root.try_exists().map_err(|_| INIT)? {
         if !fs::symlink_metadata(root).map_err(|_| INIT)?.is_dir() {
@@ -156,7 +188,11 @@ fn initialize(root: &Path) -> Checked<()> {
     }
     let mut created = Vec::new();
     let result = (|| -> Checked<()> {
-        for (name, data) in initial_files() {
+        let installation=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_|INIT)?.as_nanos().to_string();
+        let mut files=Vec::from(initial_files());
+        files.insert(files.len()-1,(SETUP,json!({"version":crate::native::PANEL_VERSION,"installation":installation})));
+        for (name, data) in files {
             let path = root.join(name);
             let mut opts = OpenOptions::new();
             #[cfg(unix)]
@@ -261,15 +297,29 @@ mod tests {
         assert_eq!(initialize(&dir), Err(PARTIAL));
         assert_eq!(fs::read(&source).unwrap(), b"private");
         assert!(!dir.join("catalog.json").exists());
+        assert_eq!(pending_at(&dir),None);
         fs::remove_file(&source).unwrap();
         initialize(&dir).unwrap();
         for (key, value) in initial_files() {
             let data: Value = serde_json::from_slice(&fs::read(dir.join(key)).unwrap()).unwrap();
             assert_eq!(data, value);
         }
+        let id=pending_at(&dir).unwrap();
+        initialize(&dir).unwrap();
+        assert_eq!(pending_at(&dir).as_deref(),Some(id.as_str()));
+        assert_eq!(dismiss_at(&dir,"wrong"),Err(STALE_SETUP));
+        assert!(dir.join(SETUP).is_file());
+        dismiss_at(&dir,&id).unwrap();
+        initialize(&dir).unwrap();
+        assert_eq!(pending_at(&dir),None);
         fs::write(&source, b"custom").unwrap();
         initialize(&dir).unwrap();
         assert_eq!(fs::read(&source).unwrap(), b"custom");
+        assert_eq!(pending_at(&dir),None);
+        fs::write(dir.join(SETUP),br#"{"version":"older","installation":"1"}"#).unwrap();
+        initialize(&dir).unwrap();
+        assert_eq!(pending_at(&dir),None);
+        fs::remove_file(dir.join(SETUP)).unwrap();
         for (key, _) in initial_files() {
             fs::remove_file(dir.join(key)).unwrap()
         }
