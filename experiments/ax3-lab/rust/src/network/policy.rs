@@ -37,6 +37,8 @@ pub(super) struct Rule {
     id: String,
     name: String,
     condition: Condition,
+    #[serde(default = "common", skip_serializing_if = "only_common")]
+    members: Vec<String>,
     target: String,
     enabled: bool,
     #[serde(default)]
@@ -44,6 +46,57 @@ pub(super) struct Rule {
     // Existing rules inherit the original scenario filters until explicitly edited.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     dns_answer: Option<DnsAnswer>,
+}
+
+fn common() -> Vec<String> {
+    vec!["*".into()]
+}
+fn only_common(members: &[String]) -> bool {
+    members.len() == 1 && members[0] == "*"
+}
+impl Rule {
+    fn shared(&self) -> bool {
+        self.members.iter().any(|id| id == "*")
+    }
+}
+
+// Members are stable client row IDs, never addresses or scenario IDs.
+// A disabled assignment retains its rules but emits no source prefixes.
+pub(super) fn index_members(net: &mut Network) -> Checked<()> {
+    let clients: BTreeSet<_> = net.clients.iter()
+        .filter(|c| crate::personal::is_route(&c.route))
+        .map(|c| c.id.as_str()).collect();
+    for rule in &net.rules {
+        let mut seen = BTreeSet::new();
+        if rule.members.is_empty() || rule.members.len() > 513 {
+            return Err("Выберите хотя бы одного участника правила");
+        }
+        for id in &rule.members {
+            if !seen.insert(id) {
+                return Err("Участник правила указан дважды");
+            }
+            if id == "*" { continue; }
+            if !clients.contains(id.as_str()) {
+                return Err("Клиент указан в правиле. Измените участников правила перед удалением клиента или снятием сценария");
+            }
+            if rule.enabled {
+                net.participants.entry(id.clone()).or_default().push(rule.id.clone());
+            }
+        }
+        if rule.export && !rule.shared() {
+            return Err("Передача сетей в RouterOS доступна только при участнике «Общее»");
+        }
+    }
+    Ok(())
+}
+
+// The suffix is internal. Neither '#' nor ',' is legal in an assignment
+// or a row ID. Equal ordered rule lists share a DNS relay and a sub-table.
+fn assignment(net: &Network, row: &Client) -> String {
+    match net.participants.get(&row.id) {
+        Some(ids) => format!("{}#{}",row.route,ids.join(",")),
+        None => row.route.clone(),
+    }
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -213,8 +266,9 @@ fn clients<'a>(
                 && group[..i].iter().any(|&(a, b, other)| {
                     b > start
                         && b - a == end - start
-                        && row.route != other.route
                         && (personal || crate::personal::is_route(&other.route))
+                        && (row.route != other.route
+                            || net.participants.get(&row.id) != net.participants.get(&other.id))
                 })
             {
                 return Err("Конфликт политик одинакового приоритета. Уточните адрес или сеть клиента");
@@ -274,8 +328,18 @@ fn clients<'a>(
 pub(super) fn client_policies(net: &Network) -> Checked<Vec<(u32, u32, String)>> {
     Ok(clients(net, None)?
         .into_iter()
-        .map(|(p, row)| (p.start as u32, (p.end() - 1) as u32, row.route.clone()))
+        .map(|(p, row)| (p.start as u32, (p.end() - 1) as u32, assignment(net, row)))
         .collect())
+}
+
+pub(crate) fn client_table(data: &Value, id: &str, scenario: &str) -> Checked<Option<String>> {
+    let net = super::read(data)?;
+    let row = net.clients.iter().find(|r| r.id == id).ok_or("Клиент больше не существует")?;
+    if crate::personal::parse(&row.route)?.0 != scenario {
+        return Err("Сценарий клиента изменился. Обновите список правил");
+    }
+    let effective = clients(&net, None)?.iter().any(|(_, r)| r.id == id);
+    Ok(effective.then(|| crate::personal::branch(&assignment(&net, row))))
 }
 
 pub(crate) fn assigned_ids(data: &Value) -> Checked<BTreeSet<String>> {
@@ -292,7 +356,7 @@ pub(crate) fn scenario_sources(data: &Value) -> Checked<BTreeMap<String, Vec<Str
     let mut groups = BTreeMap::<String, Vec<String>>::new();
     for (p, row) in clients(&net, None)? {
         if crate::personal::is_route(&row.route) {
-            groups.entry(row.route.clone()).or_default().push(p.text());
+            groups.entry(assignment(&net, row)).or_default().push(p.text());
         }
     }
     Ok(groups)
@@ -437,7 +501,7 @@ pub(super) fn rule_answers(
     manual_auto_fake: Option<bool>,
 ) -> Checked<Vec<Value>> {
     let mut answers = vec![];
-    for rule in net.rules.iter().filter(|r| r.enabled) {
+    for rule in net.rules.iter().filter(|r| r.enabled && r.shared()) {
         if rule.target == "PASS" {
             continue;
         }
@@ -494,6 +558,9 @@ pub(crate) fn rule_exports(data: &Value) -> Checked<Vec<String>> {
         .filter(|r| r["enabled"] == true && r["export"] == true)
     {
         let rule = Rule::deserialize(row).map_err(|_| "Проверьте поля правила для RouterOS")?;
+        if !rule.shared() {
+            return Err("Личное правило нельзя экспортировать на весь роутер");
+        }
         if matches!(rule.target.as_str(), "DIRECT" | "TRANSIT" | "PASS") {
             return Err("Через RouterOS экспортируют только VPN-маршруты и блокировки");
         }
@@ -547,7 +614,7 @@ pub(super) fn compile(
             "RULES" => continue,
             "BYPASS" => "DIRECT",
             route if crate::personal::is_route(route) => {
-                let key = crate::personal::branch(route);
+                let key = crate::personal::branch(&assignment(net, row));
                 if !cfg["sub-rules"][key.as_str()]
                     .as_array()
                     .is_some_and(|r| !r.is_empty())
@@ -574,7 +641,7 @@ pub(super) fn compile(
     sources.resize(result.len(), 0);
     let mut ordered = Vec::new();
     let mut rest = Vec::new();
-    for (i, rule) in net.rules.iter().enumerate().filter(|(_, r)| r.enabled) {
+    for (i, rule) in net.rules.iter().enumerate().filter(|(_, r)| r.enabled && r.shared()) {
         if rule.target == "PASS" {
             // Validate like any other rule, but continue to the following one.
             condition(&rule.condition, 0, cfg, None, &mut 128)?;
@@ -627,7 +694,13 @@ pub(super) fn lookup(net: &Network, address: &str) -> Checked<Value> {
     let owner = clients(net, None)?
         .into_iter()
         .find(|(p, _)| p.matches(ip))
-        .map(|(_, c)| json!({"name":c.name,"address":c.address,"route":c.route}));
+        .map(|(_, c)| {
+            let mut selected = json!({"name":c.name,"address":c.address,"route":c.route});
+            if crate::personal::is_route(&c.route) {
+                selected["table"] = crate::personal::branch(&assignment(net, c)).into();
+            }
+            selected
+        });
     let routes:Vec<_>=ordered_routes(net)?.into_iter().filter(|(_,p,_)|p.matches(ip))
         .map(|(_,_,route)|json!({"network":route.network,"metric":route.metric,"target":route.target,"name":route.name})).collect();
     Ok(json!({"ok":true,"client":owner,"routes":routes}))

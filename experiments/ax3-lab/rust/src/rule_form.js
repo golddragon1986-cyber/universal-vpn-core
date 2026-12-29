@@ -255,7 +255,7 @@ function attach(data,providers,route,profile=false,defaults=null){
  dns.onchange=()=>{manual=true};
  function suggest(c,f){
    if(!defaults||manual)return;
-   const eligible=f.dns&&vpnTarget(route.value,defaults.preferred)&&destinations(c).some(t=>
+   const eligible=(!data.members||data.members.common())&&f.dns&&vpnTarget(route.value,defaults.preferred)&&destinations(c).some(t=>
      dom(t.kind)&&(t.kind!=='RULE-SET'||(defaults.domains?defaults.domains.includes(t.value):!data.ipSets?.has(t.value))));
    dns.value=eligible?'fake-ip':'';
  }
@@ -269,18 +269,22 @@ function attach(data,providers,route,profile=false,defaults=null){
    suggest(c,f);
    const telegram=data.blockedPreset&&f.export&&c.kind==='RULE-SET'&&c.value==='telegram-ip';
    if(data.blockedPreset)publish.options[0].textContent=telegram?'Автоматически':'Только в контейнере';
-   publish.disabled=!f.export&&publish.value!=='yes';
+   const personal=data.members&&!data.members.common();
+   if(personal)publish.value='no';
+   publish.disabled=personal||!f.export&&publish.value!=='yes';
    dns.disabled=route.value==='PASS'||!f.dns&&!dns.value;
    dnsHint.hidden=profile||dns.disabled||!f.dns||!['','auto'].includes(dns.value);
    if(!dnsHint.hidden){
      const selected={'fake-ip':'FakeIP','redir-host':'RealIP'}[data.scenarioMode];
-     dnsHint.textContent=dns.value==='auto'?
+     dnsHint.textContent=data.members?.personal()?
+       'Ответ DNS определяется отдельно для каждого сценария.':dns.value==='auto'?
        'Общий режим на вкладке DNS'+(selected?' · '+selected:''):
        'Действуют правила DNS и исключения основного сценария.';
    }
    for(const option of dns.options)option.disabled=route.value==='TRANSIT'&&option.value==='real-ip'||route.value==='REJECT'&&option.value==='fake-ip';
    if(route.value==='PASS'){info.textContent='PASS продолжает проверку по списку правил. DNS и маршруты RouterOS не меняются.';return}
    info.textContent=f.export?'При применении IPv4-сети будут доступны для экспорта с метрикой 100.':'Передать в RouterOS можно простые сети IPv4 с маршрутом VPN или блокировкой.';
+   if(personal)info.textContent='Для персональных правил используется маршрут клиента. Передача сетей в RouterOS отключена.';
    if(profile&&f.export)info.textContent='При применении активного сценария RouterOS направит выбранные сети IPv4 в контейнер с метрикой 100. Общий предел — 128 маршрутов. При смене сценария лишние маршруты удалятся.';
    if(telegram&&publish.value==='no'){
      info.textContent='При выборочной маршрутизации панель добавит в RouterOS недостающие маршруты Telegram и обратные правила. Существующие ручные маршруты сохранятся.';
@@ -304,6 +308,7 @@ function attach(data,providers,route,profile=false,defaults=null){
    }catch(e){mode.value=simple?'simple':'tree';error.textContent=e.message;error.hidden=false}
  };
  error.hidden=true;
+ data.members?.root.addEventListener('memberschange',policies);
  root.append(field('Условия правила',mode),field('Маршрутизация',route),error,ruleHint,form);
  if(!profile)root.append(box('rule-pair',field('RouterOS',publish),field('DNS-ответ для доменов',dns)),dnsHint,info);
  else if(data.scenarioExport){

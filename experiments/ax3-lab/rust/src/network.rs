@@ -10,7 +10,7 @@ mod dns;
 pub(crate) use dns::{dns_scope, domain as local_domain, remove_inherited};
 mod domain;
 mod policy;
-pub(crate) use policy::{assigned_ids, router_clients, rule_exports, scenario_sources};
+pub(crate) use policy::{assigned_ids, client_table, router_clients, rule_exports, scenario_sources};
 mod probe;
 mod routes;
 pub(crate) use routes::provider_ipv4;
@@ -26,6 +26,8 @@ struct Network {
     clients: Vec<policy::Client>,
     routes: Vec<policy::Route>,
     rules: Vec<policy::Rule>,
+    #[serde(skip)]
+    participants: std::collections::BTreeMap<String, Vec<String>>,
     groups: Vec<dns::Group>,
     // Derived only from the selected scenario. Never accept these from the
     // shared network editor or serialize them into a shared network draft.
@@ -43,7 +45,7 @@ fn read(data: &Value) -> Checked<Network> {
     if data.is_null() {
         return Ok(Network::default());
     }
-    let network = Network::deserialize(data)
+    let mut network = Network::deserialize(data)
         .map_err(|_| "Проверьте поля и типы значений сетевых настроек")?;
     for (kind, max) in [
         ("clients", 512),
@@ -82,6 +84,7 @@ fn read(data: &Value) -> Checked<Network> {
             }
         }
     }
+    policy::index_members(&mut network)?;
     // Validate the combined limit, duplicates and reserved destinations in
     // the draft, without contacting RouterOS or changing legacy route edits.
     if data["rules"]
@@ -115,7 +118,8 @@ pub(crate) fn selective_dns(view: &Value) -> bool {
 }
 
 fn default_rule_dns(row: &mut Value, view: &Value) {
-    if row.get("dns_answer").is_some() || !selective_dns(view) {
+    if row.get("dns_answer").is_some() || !selective_dns(view)
+        || row["members"].as_array().is_some_and(|ids| !ids.iter().any(|id| id == "*")) {
         return;
     }
     let dest = match row["target"].as_str() {
@@ -258,6 +262,56 @@ fn uses_bittorrent(rule: &str) -> bool {
             .any(|leaf| leaf.eq_ignore_ascii_case(PREDICATE)),
         _ => expr.eq_ignore_ascii_case(PREDICATE),
     }
+}
+
+// Compile just the selected manual rows, using this scenario's providers and
+// DNS defaults. Source dispatch, shared routes and exports stay at the root.
+pub(crate) fn personal_rules(
+    network: &Value,
+    suffix: &str,
+    child: &Value,
+    local: &Value,
+    core: &mut Value,
+    view: &Value,
+    table: &str,
+    channel: &str,
+) -> Checked<Value> {
+    if suffix.is_empty() {
+        return Ok(child["dns"].clone());
+    }
+    let ids: BTreeSet<_> = suffix.split(',').collect();
+    let mut selected = Vec::new();
+    for row in network["rules"].as_array().into_iter().flatten() {
+        if row["id"].as_str().is_some_and(|id| ids.contains(id)) {
+            let mut item = row.clone();
+            let fields = item.as_object_mut().ok_or("Нет правила клиента")?;
+            fields.remove("members");
+            fields.remove("export");
+            selected.push(item);
+        }
+    }
+    if selected.len() != ids.len() {
+        return Err("Не удалось определить правила клиента");
+    }
+    let data = json!({"rules":selected});
+    let net = read(&data)?;
+    let mut owners = vec![];
+    let mut extra = policy::compile(&net, child, &choices(core, view), &mut owners, &mut vec![])?;
+    let mut uids = Vec::with_capacity(extra.len());
+    for (line, owner) in extra.iter_mut().zip(owners) {
+        let row = &data["rules"][(owner - 1) as usize];
+        if row["target"] == "SELECTOR" {
+            let (expr, _, nr) = crate::scenario::pieces(line.as_str().ok_or("Нет условия")?)?;
+            *line = format!("{expr},{channel}{}", if nr { ",no-resolve" } else { "" }).into();
+        }
+        let uid = crate::rule_ids::manual(row["id"].as_str().ok_or("Нет идентификатора правила")?);
+        uids.push(Value::String(uid));
+    }
+    let mut dns_cfg = json!({"dns":child["dns"],"rule-providers":child["rule-providers"]});
+    dns::compile(&net, &mut dns_cfg, &[], &mut json!({}), Some(local["settings"]["mode"] == "fake-ip"))?;
+    core["sub-rules"][table].as_array_mut().ok_or("Нет таблицы клиента")?.splice(0..0, extra);
+    core["uvpnc-rule-ids"][table].as_array_mut().ok_or("Нет ID правил клиента")?.splice(0..0, uids);
+    Ok(dns_cfg["dns"].take())
 }
 
 pub fn apply(data: &Value, cfg: &mut Value, view: &mut Value) -> Checked<()> {
@@ -553,6 +607,108 @@ mod tests {
     fn group() -> Value {
         json!({"name":"Resolver","id":"a","mode":"parallel","enabled":true,"addresses":["1.1.1.1","https://dns.google/dns-query"],"zones":["example.org","full:x.com"],"route":"CHANNEL-vpn","fake_ip":false})
     }
+    #[test]
+    fn manual_members_isolate_shared_scenario_and_keep_one_editor_id() {
+        let id = "1111111111111111";
+        let route = format!("SCENARIO:{id}:CHANNEL-vpn");
+        let data = json!({
+            "clients":[client("office","10.0.0.0/24",&route),client("pc","10.0.0.35",&route),
+                       client("other","10.0.0.41",&route),client("shared","10.0.0.5","RULES")],
+            "rules":[
+                {"id":"local","name":"PC","enabled":true,"members":["pc","other"],
+                 "condition":{"kind":"DOMAIN-SUFFIX","value":"pc.example.org"},"target":"SELECTOR","dns_answer":"fake-ip"},
+                {"id":"old","name":"Shared","enabled":true,
+                 "condition":{"kind":"DOMAIN","value":"global.example.org"},"target":"DIRECT"},
+                {"id":"mixed","name":"Both","enabled":true,"members":["*","pc","other"],
+                 "condition":{"kind":"DST-PORT","value":"123"},"target":"REJECT"},
+                {"id":"off","name":"Off","enabled":false,"members":["other"],
+                 "condition":{"kind":"PROTOCOL","value":"bittorrent"},"target":"REJECT"}
+            ]
+        });
+        let groups = scenario_sources(&data).unwrap();
+        assert_eq!(groups.len(), 2);
+        let scoped = client_table(&data, "pc", id).unwrap().unwrap();
+        let office = client_table(&data, "office", id).unwrap().unwrap();
+        assert_ne!(scoped, office);
+        assert_eq!(office,crate::personal::branch(&route));
+        assert_eq!(Some(scoped.clone()),client_table(&data,"other",id).unwrap());
+        assert!(client_table(&data,"shared",id).is_err());
+        assert!(client_table(&data,"pc","2222222222222222").is_err());
+        let mut core=config();
+        let mut root=view();
+        core["uvpnc-rule-ids"]=json!({"":["protected","default"]});
+        let child=json!({"dns":{"enhanced-mode":"redir-host","nameserver":["9.9.9.9"]}});
+        let mut dns=Vec::new();
+        for (i,(token,sources)) in groups.iter().enumerate(){
+            let name=crate::personal::branch(token);
+            core["sub-rules"][&name]=json!(["MATCH,DIRECT"]);
+            core["uvpnc-rule-ids"][&name]=json!(["fallback"]);
+            let suffix=token.split_once('#').map_or("",|(_,s)|s);
+            let cfg=personal_rules(&data,suffix,&child,&view(),&mut core,&root,&name,"CHANNEL-vpn").unwrap();
+            if name==scoped {
+                let mut sorted=sources.clone();
+                sorted.sort();
+                assert_eq!(sorted,["10.0.0.35/32","10.0.0.41/32"]);
+                assert_eq!(cfg["enhanced-mode"],"fake-ip");
+                assert!(cfg["fake-ip-filter"].as_array().unwrap().contains(&json!("DOMAIN-SUFFIX,pc.example.org,fake-ip")));
+            }else{
+                assert_eq!(cfg,child["dns"]);
+            }
+            dns.push(json!({"name":name,"sources":sources,"relay":format!("127.77.0.{}",i+1),"dns":cfg}));
+        }
+        core[crate::personal::DNS]=dns.into();
+        apply(&data,&mut core,&mut root).unwrap();
+        crate::rule_ids::verify(&core).unwrap();
+        assert_eq!(core["sub-rules"][&scoped],json!(["DOMAIN-SUFFIX,pc.example.org,CHANNEL-vpn","DST-PORT,123,REJECT","MATCH,DIRECT"]));
+        assert_eq!(core["sub-rules"][&office],json!(["MATCH,DIRECT"]));
+        assert!(!core["dns"].to_string().contains("pc.example.org"));
+        assert!(!core["rules"].to_string().contains("pc.example.org"));
+        let rules=core["rules"].as_array().unwrap();
+        assert!(rules.contains(&json!(format!("SUB-RULE,(SRC-IP-CIDR,10.0.0.35/32),{scoped}"))));
+        assert!(rules.contains(&json!("DOMAIN,global.example.org,DIRECT")));
+        let at=rules.iter().position(|v|v=="DST-PORT,123,REJECT").unwrap();
+        let uid=crate::rule_ids::manual("mixed");
+        assert_eq!(core["uvpnc-rule-ids"][""][at],uid);
+        assert_eq!(core["uvpnc-rule-ids"][&scoped][1],uid);
+        assert_eq!(root["rule_book"][&uid]["index"],2);
+        assert_eq!(root["rule_book"][crate::rule_ids::manual("local")]["editor"],"local");
+        assert_ne!(core["sniffer"]["bittorrent"],true);
+        assert!(root["network"]["rules"][1].get("members").is_none());
+    }
+
+    #[test]
+    fn member_validation_never_expands_a_personal_rule_to_lan() {
+        let r = "SCENARIO:1111111111111111:DIRECT";
+        let mut data=json!({"clients":[client("pc","10.0.0.35",r),
+            client("common","10.0.0.0/24","RULES"),client("pin","10.0.0.5","DIRECT")]});
+        let mut row=json!({"id":"rule","enabled":true,"name":"Private","target":"REJECT",
+            "condition":{"kind":"IP-CIDR","value":"203.0.113.0/24"}});
+        let original=data.clone();
+        for bad in [json!([]),json!(null),json!(["missing"]),json!(["common"]),json!(["pin"]),
+                    json!(["pc","pc"]),json!(["*","*"])] {
+            row["members"]=bad;
+            assert!(edit(&mut data,"upsert",&json!({"kind":"rules","row":row}),&view()).is_err());
+            assert_eq!(data,original);
+        }
+        row["members"]=json!(["pc"]);
+        row["export"]=true.into();
+        assert!(edit(&mut data,"upsert",&json!({"kind":"rules","row":row}),&view()).is_err());
+        assert!(rule_exports(&json!({"rules":[row]})).is_err());
+        row["export"]=false.into();
+        edit(&mut data,"upsert",&json!({"kind":"rules","row":row}),&view()).unwrap();
+        assert!(edit(&mut data,"remove",&json!({"kind":"clients","key":"pc"}),&view()).is_err());
+        data["clients"][0]["enabled"]=false.into();
+        assert!(scenario_sources(&data).unwrap().is_empty());
+        let mut cfg=config();
+        apply(&data,&mut cfg,&mut view()).unwrap();
+        let mut baseline=config();
+        apply(&json!({"clients":data["clients"]}),&mut baseline,&mut view()).unwrap();
+        assert_eq!(cfg,baseline);
+        data["clients"][0]["enabled"]=true.into();
+        data["clients"].as_array_mut().unwrap().push(client("equal","10.0.0.35",r));
+        assert!(scenario_sources(&data).is_err());
+    }
+
     #[test]
     fn inherited_bytes_and_provider_privacy() {
         let mut cfg = config();

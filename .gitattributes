@@ -15,6 +15,7 @@ patches/mihomo-protocol-totals.patch text eol=lf whitespace=-blank-at-eol,-space
 patches/mihomo-diagnostics.patch text eol=lf whitespace=-blank-at-eol,-space-before-tab
 patches/mihomo-rule-ids*.patch text eol=lf whitespace=-blank-at-eol,-space-before-tab
 experiments/ax3-lab/test_rule_ids_guest.sh text eol=lf
+experiments/ax3-lab/test_rule_members_guest.sh text eol=lf
 patches/mihomo-meter-groups.patch text eol=lf whitespace=-blank-at-eol,-space-before-tab
 patches/mihomo-cpu-profile.patch text eol=lf whitespace=-blank-at-eol,-space-before-tab
 patches/sing-tun-gso-batch.patch text eol=lf whitespace=-blank-at-eol,-space-before-tab

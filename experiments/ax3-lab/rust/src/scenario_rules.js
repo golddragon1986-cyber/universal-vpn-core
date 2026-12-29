@@ -444,6 +444,7 @@ function makeEditor(data,settings,version){
    const title=prior?rowName(r,tree,ctx,i):'';
    const d=modal(copy?'Создать копию правила':add?'Создать правило':'Правило '+(i+1)+' · '+title),target=select(controls,r.target);
    d.dialog.classList.add('sr-detail');
+   if(version.ruleWarning)d.content.append(el('div','sr-warning',version.ruleWarning));
    const priorAnswer=(r.original||r.metadata)?.dns_answer||'auto';
    const defaults=add&&ordinary&&version.selectiveDNS&&$('dns-mode').value==='fake-ip'&&
      !(r.original||r.metadata)?.dns_answer?{preferred:version.preferred,domains:version.domainProviders}:null;
@@ -724,7 +725,14 @@ async function openRule(key,ref){
 
 // The list is built from the editable document, including disabled rows.
 // The flattened running config is available separately for diagnostics.
-let chosen='',preview=null,epoch='',requestId=0;
+let chosen='',preview=null,epoch='',requestId=0,member='*';
+const clientKey=row=>/^SCENARIO:([0-9a-f]{16})(?::|$)/.exec(row?.route)?.[1];
+function warning(key){
+ const assigned=list(state.network?.clients).filter(c=>clientKey(c)===key);
+ if(!assigned.length)return '';
+ return 'Изменения правил сценария затронут всех его участников.'+
+   (key===selectedKey()?' Сценарий также основной.':'')+' Персональных назначений · '+assigned.length;
+}
 const selectedKey=()=>state.planned||state.active;
 function link(title,fn){
  const b=button(title,fn);b.className='sr-link';b.setAttribute('aria-haspopup','dialog');return b;
@@ -732,25 +740,32 @@ function link(title,fn){
 async function inspect(key){
  const serial=++requestId;
  chosen=key;preview=null;rulePage=0;
+ searchToken++;searchView=null;
  const loading=$('sr-loading');
  loading.hidden=true;
- if(key===selectedKey()){rules();return}
+ if(key===selectedKey()&&member==='*'){rules();return}
  loading.hidden=false;
  $('sr-rule-body').hidden=true;
  $('sr-new').disabled=true;
+ $('sr-add-service').disabled=true;
+ $('sr-lookup').disabled=true;
+ text('sr-scope','');text('rule-count','');text('sr-result','');
  try{
-   const data=await window.moduleRun('scenario','inspect',{key});
+   const data=await window.moduleRun('scenario','inspect',{key,...(member==='*'?{}:{client:member})});
    if(serial!==requestId)return;
    preview=data;
  }catch(e){
    if(serial!==requestId)return;
-   chosen=selectedKey();toast(e.message,true);
+   member='*';chosen=selectedKey();toast(e.message,true);
  }
- if(serial===requestId){loading.hidden=true;rules()}
+ if(serial===requestId){loading.hidden=true;$('sr-lookup').disabled=false;rules()}
 }
 function setupPicker(){
  const key=selectedKey(),picker=$('sr-choose');
- const stamp=JSON.stringify([state.revision,key,state.active]);
+ const client=$('sr-client');
+ const members=window.ruleMembers.choices(state);
+ const assignments=new Map(list(state.network?.clients).filter(c=>clientKey(c)).map(c=>[c.id,clientKey(c)]));
+ const stamp=JSON.stringify([state.revision,key,state.active,[...members],[...assignments]]);
  if(epoch!==stamp){
    epoch=stamp;requestId++;preview=null;
    const prior=chosen;
@@ -758,19 +773,34 @@ function setupPicker(){
    picker.replaceChildren(...choices.map(p=>new Option([p.subscription,p.name].filter(Boolean).join(' · ')+
       (p.id===key&&p.id!==state.active?' · Черновик':p.id===state.active?' · Действует':''),p.id)));
    picker.onchange=()=>inspect(picker.value);
+   if(!assignments.has(member))member='*';
+   client.replaceChildren(...[...members].map(([id,name])=>new Option(id==='*'?'Общие':name,id)));
+   client.onchange=()=>{
+     member=client.value;
+     picker.disabled=member!=='*';
+     picker.value=assignments.get(member)||selectedKey();
+     inspect(picker.value);
+   };
+   client.value=member;
+   picker.disabled=member!=='*';
    chosen=key;
    $('sr-loading').hidden=true;
+   if(member!=='*'){
+     picker.value=assignments.get(member);inspect(picker.value);return false;
+   }
    if(prior&&prior!==key&&prior!==state.active&&choices.some(p=>p.id===prior)){
      picker.value=prior;inspect(prior);return false;
    }
  }
+ client.value=member;
+ picker.disabled=member!=='*';
  picker.value=chosen;
- return chosen===key||!!preview;
+ return member==='*'&&chosen===key||!!preview;
 }
 let searchToken=0,searchView=null;
 function setupLookup(key,version,q,ctx){
  const status=$('sr-result'),b=$('sr-lookup');
- const id=JSON.stringify([key,version,q]);
+ const id=JSON.stringify([member,key,version,q]);
  if(searchView?.id!==id){
    searchToken++;searchView=null;status.textContent='';status.classList.remove('negative');b.disabled=false;
  }
@@ -801,20 +831,25 @@ function providerIds(c){
 }
 function renderRules(q,offset,limit){
  if(!setupPicker())return;
- const key=chosen,external=key!==selectedKey();
+ const key=chosen,personal=member!=='*',external=personal||key!==selectedKey();
  const data=external?preview:state;
  const version=state.revision;
  const settings=data.draft||data.settings||{};
  const source=list(data.source_rules),ctx=context({...data,settings},key),item=ctx.item;
- const services=list(state.network?.rules);
+ const participants=window.ruleMembers.choices(state);
+ const services=list(state.network?.rules).map((row,index)=>({row,index}))
+   .filter(({row})=>window.ruleMembers.list(row).includes(member));
  const lookup=setupLookup(key,version,q,ctx);
  const supported=source.length&&(!settings.legacy||providerDoc(settings.legacy));
  const raw=settings.routing||source;
  $('sr-rule-body').hidden=false;
- const serviceUI=state.network&&window.serviceRuleActions?.(state);
+ const serviceUI=state.network&&window.serviceRuleActions?.(state,personal?{id:member,data}:null);
  $('sr-add-service').disabled=!serviceUI;
+ $('sr-add-service').classList.toggle('primary',personal);
+ $('sr-new').classList.toggle('primary',!personal);
  $('sr-add-service').onclick=()=>serviceUI?.create();
- const guard=()=>key===chosen&&state.revision===version&&!busy;
+ const owner=member;
+ const guard=()=>owner===member&&key===chosen&&state.revision===version&&!busy;
  const open=async(index,extra=false)=>{
    if(!guard())return;
    await openSettings(item);
@@ -823,12 +858,15 @@ function renderRules(q,offset,limit){
  };
  $('sr-new').hidden=!supported;$('sr-new').disabled=false;
  $('sr-new').onclick=()=>open('add');
- if(external||state.pending){
+ $('sr-scope').classList.toggle('warning',personal);
+ if(personal){
+   text('sr-scope',[state.pending&&'Показан черновик.',data.client_effective===false&&'Назначение отключено или полностью перекрыто.',warning(key)].filter(Boolean).join(' '));
+ }else if(external||state.pending){
    const prefix=external?'Просмотр без переключения. Сейчас действует':'Показан черновик. Сейчас действует';
    const title=label(current());
    $('sr-scope').replaceChildren(el('span','',prefix),' ',window.editorLinks?.scenario(state.active,title)??title,'.');
  }else text('sr-scope','Первое совпадение определяет маршрут. Для сетей учитываются метрика и длина префикса.');
- if(!stamp('rule-table',[key,version,epoch,state.pending,q,offset,settings,source,services,data.rule_labels,data.rules,lookup]))return;
+ if(!stamp('rule-table',[member,key,version,epoch,state.pending,q,offset,settings,source,services,data.rule_labels,data.rules,lookup]))return;
  const blocks=[];
  const scenarioName=[item.subscription,item.name].filter(Boolean).join(' · ');
  const listHost=$('rule-table');
@@ -848,12 +886,12 @@ function renderRules(q,offset,limit){
    const matchIds=providerIds(tree);
    const inSet=matchIds.some(k=>lookup?.matches?.includes(k));
    if(origin==='profile')name=rowName(rule,tree,ctx,index);
-   const route=ctx.target(rule.target),count=tree?treeSize(tree):'—';
-   const text=[number,name,desc,full,rule.match,route,rule.target,origin==='shared'?'Общие':scenarioName,
+   const route=personal&&rule.target==='SELECTOR'?'Маршрут клиента':ctx.target(rule.target),count=tree?treeSize(tree):'—';
+   const text=[number,name,desc,full,rule.match,route,rule.target,origin==='shared'?(personal?'Личные': 'Общие'):scenarioName,
      rule.enabled?'Включено':'Отключено'].join(' ').toLowerCase();
    blocks.push({number,name,rule,origin,index,detail,fallback,tree,desc,route,count,text,matchIds,inSet});
  };
- services.forEach((v,i)=>add(v.name||'Общее правило '+(i+1),{target:v.target,enabled:v.enabled,match:JSON.stringify(v.condition)},'shared',i,{tree:v.condition,service:v}));
+ services.forEach(({row:v,index},i)=>add(v.name||'Правило '+(i+1),{target:v.target,enabled:v.enabled,match:JSON.stringify(v.condition)},'shared',index,{tree:v.condition,service:v,number:i+1}));
  list(settings.rules).forEach((v,i)=>add('Дополнение '+(i+1),{target:v.target,enabled:true,match:v.type+','+v.payload},'extra',i));
  const rows=supported?parts.rows:raw.slice(0,-1).map(split);
  rows.forEach((r,i)=>add('Правило '+(i+1),r,'profile',i));
@@ -864,7 +902,7 @@ function renderRules(q,offset,limit){
  rulePage=Math.max(0,Math.min(pages-1,Math.floor(offset/limit)));
  const start=rulePage*limit;
  const content=document.createDocumentFragment();
- const labels={shared:'Общие правила',extra:'Дополнительные правила',profile:'Правила сценария'};
+ const labels={shared:personal?'Ручные правила клиента':'Общие правила',extra:'Дополнительные правила',profile:'Правила сценария'};
  let section='';
  for(const r of found.slice(start,start+limit)){
    const {name,rule,origin,index,detail,fallback,tree,desc,route,count}=r;
@@ -885,7 +923,7 @@ function renderRules(q,offset,limit){
      section=origin;
      content.append(el('h3','sr-section',labels[origin]),ruleHead());
    }
-   const title=link(common?(index+1)+'. '+name:name,click);
+   const title=link(common?detail.number+'. '+name:name,click);
    title.title=desc;title.dataset.origin=origin;
    if(common||rule.name)title.classList.add('sr-user-name');
    const card=join('div','sr-preview',title);
@@ -897,6 +935,12 @@ function renderRules(q,offset,limit){
    let fields;
    if(common){
      fields=serviceUI.row(detail.service,index,shared);
+     const ids=window.ruleMembers.list(detail.service);
+     if(ids.length>1){
+       const names=ids.map(id=>participants.get(id)||id);
+       const audience=hint('Участники · '+names.slice(0,3).join(', ')+(ids.length>3?' +'+(ids.length-3):''));
+       audience.classList.add('sr-audience');audience.title=names.join(', ');card.append(audience);
+     }
      if(detail.service.dns_answer)card.append(hint('DNS · '+({auto:'Автоматически','real-ip':'Реальный IP','fake-ip':'FakeIP'})[detail.service.dns_answer]));
      if(fields.router.tagName==='BUTTON')card.append(fields.router);
      card.append(fields.meter);
@@ -908,18 +952,18 @@ function renderRules(q,offset,limit){
      fields={order:el('span','sr-index',index+1),target:el('span','sr-route',route),status};
      if(exportsToRouter(rule))card.append(hint(rule.enabled?'RouterOS · IPv4':'RouterOS · отключено'));
      if(origin==='profile'&&view&&tree&&serviceUI){
-       const copy=button('В общие',()=>serviceUI.copy(tree,rule.target,name));
-       copy.className='link';copy.title='Создать отключённое общее правило по образцу';
+       const copy=button(personal?'В ручные':'В общие',()=>serviceUI.copy(tree,rule.target,name));
+       copy.className='link';copy.title='Создать отключённое ручное правило по образцу';
        (card.querySelector('.sr-explain')||card).append(copy);
      }
    }
    content.append(ruleLine(card,count,rule.enabled,fields));
  }
  listHost.replaceChildren(found.length?content:empty(q?'По запросу ничего не найдено':'У сценария нет правил.'));
- text('rule-count',q?'Найдено '+fmt(found.length)+' из '+fmt(blocks.length):'Правил сценария · '+fmt(rows.length)+'   ·   Общих · '+fmt(services.length));
+ text('rule-count',q?'Найдено '+fmt(found.length)+' из '+fmt(blocks.length):'Правил сценария · '+fmt(rows.length)+'   ·   '+(personal?'Ручных':'Общих')+' · '+fmt(services.length));
  $('pager').hidden=pages===1;$('prev').disabled=!rulePage;$('next').disabled=rulePage>=pages-1;
  text('position','Страница '+(rulePage+1)+' из '+pages);
- if(stamp('sr-diagnostics',[key,version,data.rules,settings])){
+ if(stamp('sr-diagnostics',[member,key,version,data.rules,settings])){
    const run=list(data.rules);
    const extra=appendix(parts,ctx);
    const spec=join('details','sr-appendix',el('summary','','Итоговые правила Mihomo · '+run.length));
@@ -929,6 +973,28 @@ function renderRules(q,offset,limit){
 }
 
 window.addEventListener('DOMContentLoaded',()=>window.panelI18n?.add({
+ 'Правила для':'Rules for','Общие':'Shared','Общее':'Shared','Участники':'Participants',
+ 'Маршрут клиента':'Client route','Убрать':'Remove','Ручных':'Manual','Общих':'Shared',
+ 'Ручные правила клиента':'Client rules','Общие правила':'Shared rules','Правил сценария':'Scenario rules',
+ 'Имя или адрес':'Name or address','Показать участников':'Show participants','Нет подходящих участников':'No matching participants',
+ 'Добавить правило':'Add rule','Создать ручное правило':'Create manual rule','В ручные':'Copy to client rules',
+ 'Домен, IP или условие':'Domain, IP or condition','Создать отключённое ручное правило по образцу':'Create a disabled manual copy',
+ 'Изменения правил сценария затронут всех его участников.':'Changes to scenario rules affect everyone using this scenario.',
+ 'Сценарий также основной.':'This is also the primary scenario.',
+ 'Персональных назначений':'Personal assignments','Назначение отключено или полностью перекрыто.':'This assignment is disabled or fully shadowed.',
+ 'Выберите хотя бы одного участника.':'Select at least one participant.',
+ 'Выберите хотя бы одного участника правила':'Select at least one rule participant',
+ 'Правило проверяется перед правилами персонального сценария.':'This rule runs before the personal scenario rules.',
+ 'Изменения этого правила действуют для всех выбранных участников.':'Edits to this rule affect every selected participant.',
+ 'Общее правило действует для клиентов с общим сценарием.':'Shared rules apply to clients using the shared scenario.',
+ 'Правило будет удалено у всех выбранных участников.':'This removes the rule for all participants.',
+ 'Проверьте участников правила':'Check the rule participants',
+ 'Участник правила указан дважды':'Duplicate rule participant',
+ 'Ответ DNS определяется отдельно для каждого сценария.':'Each scenario determines its own DNS response.',
+ 'Для персональных правил используется маршрут клиента. Передача сетей в RouterOS отключена.':'Personal rules use the client route. RouterOS network export is disabled.',
+ 'Действуют правила и DNS выбранного сценария. Ручные правила применяются только при явном выборе этого клиента.':'The selected scenario supplies rules and DNS. Only manual rules assigned to this client apply.',
+ 'Клиент указан в правиле. Измените участников правила перед удалением клиента или снятием сценария':'Remove this client from its rules before deleting the client or unassigning the scenario',
+ 'Передача сетей в RouterOS доступна только при участнике «Общее»':'Include Shared to export networks to RouterOS',
  'Просмотр без переключения. Сейчас действует':'Preview only. Active scenario',
  'Показан черновик. Сейчас действует':'Showing draft. Active scenario',
  'Не удалось однозначно определить правило в текущем сценарии. Проверьте список правил.':'Could not identify the rule in the current scenario. Check the rule list.',
@@ -939,5 +1005,5 @@ window.addEventListener('DOMContentLoaded',()=>window.panelI18n?.add({
  'Открыть в сценарии':'Open in scenario','Любое из условий':'Any condition','Все условия':'All conditions',
  'Формат условия не поддерживает визуальную правку. Исходная строка сохранится без изменений.':'Visual editing is unavailable for this expression. Its source will be preserved.'
 }));
-window.scenarioRules={keys:()=>editor?.keys(),matchesApplied,scenarioSet,fill,read:()=>editor?.read(),renderRules,openRule};
+window.scenarioRules={warning,keys:()=>editor?.keys(),matchesApplied,scenarioSet,fill,read:()=>editor?.read(),renderRules,openRule};
 })();

@@ -1267,10 +1267,30 @@ fn scenario_candidate(base: &Value, key: &str, settings: Option<&Value>) -> Chec
 }
 
 fn inspect_scenario(base: &Value, key: &str, settings: Option<&Value>) -> Checked<Value> {
-    let mut preview = scenario_candidate(base, key, settings)?.view;
+    inspect_rules(base, key, settings, None)
+}
+
+fn inspect_rules(base: &Value, key: &str, settings: Option<&Value>, client: Option<&str>) -> Checked<Value> {
+    let mut candidate = scenario_candidate(base, key, settings)?;
+    let mut preview = candidate.view;
+    if let Some(client) = client {
+        let table = crate::network::client_table(&candidate.state["modules"]["network"], client, key)?;
+        let mut rows = vec![];
+        if let Some(table) = table.as_deref() {
+            let cfg = &mut candidate.config;
+            for (i, line) in cfg["sub-rules"][table].as_array().ok_or("Нет таблицы клиента")?.iter().enumerate() {
+                if let Some(mut item) = line.as_str().and_then(public_rule) {
+                    item["rule_uid"] = cfg["uvpnc-rule-ids"][table][i].clone();
+                    rows.push(item);
+                }
+            }
+        }
+        preview["client_effective"] = table.is_some().into();
+        preview["rules"] = rows.into();
+    }
     let selective = crate::network::selective_dns(&preview);
     Ok(
-        json!({"selective_dns":selective,"preferred":preview["preferred"],"domain_providers":preview["network"]["domain_providers"],
+        json!({"client_effective":preview["client_effective"],"selective_dns":selective,"preferred":preview["preferred"],"domain_providers":preview["network"]["domain_providers"],
         "rule_keys":preview["rule_keys"].take(),"rule_book":preview["rule_book"].take(),
         "source_rules":preview["source_rules"].take(),"settings":preview["settings"].take(),"targets":preview["targets"].take(),
         "rules":preview["rules"].take(),"dns":preview["dns"].take(),"dns_scope":preview["dns_scope"].take(),
@@ -1438,7 +1458,7 @@ fn operation(edit: bool, req: Value, log: &mut Option<crate::system::Ticket>) ->
                 Ok(json!({"scenario_capture":capture}))
             }
             "scenario" if action == "inspect" => {
-                inspect_scenario(&base, args["key"].as_str().ok_or("Нет сценария")?, None)
+                inspect_rules(&base, args["key"].as_str().ok_or("Нет сценария")?, None, args["client"].as_str())
             }
             "vpn" if action == "delete_preview" => {
                 crate::vpn::transfer::prepare(&mut db, &mut settings, &base, &view, args, false)

@@ -393,6 +393,11 @@ fn decorate(result: &mut Value, state: &Value, proxies: &Value, labels: &Labels)
             tables.insert(personal::branch(route), id);
         }
     }
+    for (id, group) in view["personal"].as_object().into_iter().flatten() {
+        for name in list(&group["branches"]).iter().filter_map(Value::as_str) {
+            tables.insert(name.to_owned(), id.as_str());
+        }
+    }
     for step in result["steps"].as_array_mut().ok_or(UNSUPPORTED)? {
         let table = if step["kind"] == "SubRules" && text(&step["table"]).is_empty() {
             text(&step["target"])
@@ -501,8 +506,9 @@ fn policy(q: &Query, state: &Value, labels: &Labels) -> Checked<Value> {
         entry["channel"] = labels
             .route(channel.unwrap_or_else(|| text(&group["channels"][0])))
             .into();
-        entry["dns"] = group["mode"]
+        entry["dns"] = group["dns_modes"][text(&row["table"])]
             .as_str()
+            .or_else(|| group["mode"].as_str())
             .or_else(|| state["overrides"][id]["mode"].as_str())
             .map(str::to_owned)
             .or_else(|| native::boot_dns_mode(id, route))

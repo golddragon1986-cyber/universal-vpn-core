@@ -846,6 +846,26 @@ mod tests {
     }
 
     #[test]
+    fn scoped_manual_rule_uses_a_separate_dns_relay_for_the_same_route() {
+        let route="SCENARIO:1111111111111111:DIRECT";
+        let data=json!({"clients":[row("net","10.0.0.0/24",route),row("pc","10.0.0.35",route)],
+            "rules":[{"id":"x","name":"scope","members":["pc"],"enabled":true,
+            "condition":{"kind":"DOMAIN","value":"test.example.org"},"target":"DIRECT"}]});
+        let net=super::super::read(&data).unwrap();
+        let mut cfg=config();
+        let table=super::super::client_table(&data,"pc","1111111111111111").unwrap().unwrap();
+        cfg[crate::personal::DNS]=json!([
+            {"name":table,"relay":"127.77.0.1"},
+            {"name":crate::personal::branch(route),"relay":"127.77.0.2"}
+        ]);
+        let plan=Plan::new(ranges(&net).unwrap(),&net,&cfg).unwrap();
+        for (ip,last) in [("10.0.0.35:1234",1),("10.0.0.36:1234",2)] {
+            let assignment=plan.route(ip.parse().unwrap()).unwrap();
+            assert_eq!(plan.relays[assignment],Ipv4Addr::new(127,77,0,last));
+        }
+    }
+
+    #[test]
     fn pinned_client_expands_scenario_serial_dns_inside_the_selected_channel() {
         let groups = json!([{"id":"a","name":"ordered","mode":"serial","route":"DIRECT",
             "zones":[],"addresses":["9.9.9.9","tcp://1.1.1.1"],"enabled":true,"fake_ip":null}]);

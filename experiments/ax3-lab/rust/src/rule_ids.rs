@@ -289,6 +289,10 @@ pub(crate) fn generated(
     }
     insert(cfg, at, ids)
 }
+pub(crate) fn manual(row: &str) -> String {
+    key(&["rule", row])
+}
+
 pub(crate) fn policy(
     cfg: &mut Value,
     view: &mut Value,
@@ -305,7 +309,7 @@ pub(crate) fn policy(
             if row.is_empty() {
                 return Err(BAD);
             }
-            let uid = key(&[origin, row]);
+            let uid = if origin == "rule" { manual(row) } else { key(&[origin, row]) };
             let name = if text(&r["name"]).is_empty() {
                 text(&r["network"])
             } else {

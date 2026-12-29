@@ -136,7 +136,7 @@ function personalRoutes(s,check){
     scenario.onchange=transport.onchange=update;update();
     const root=grid(field('Сценарий клиента',scenario),field('Канал сценария',transport));
     root.classList.add('cp-personal-fields');
-    const hint=note('Для этого адреса или сети действуют только правила и DNS выбранного сценария. Общие правила панели пропускаются.');
+    const hint=note('Действуют правила и DNS выбранного сценария. Ручные правила применяются только при явном выборе этого клиента.');
     hint.classList.add('full');root.append(hint,capture);
     function read(){
       if(!scenarios.has(scenario.value))throw Error('Выберите сценарий');
@@ -604,13 +604,131 @@ document.head.append(networkStyle);
 const domainPages={};
 let routerRead;
 const dnsSelection={key:'',follow:true};
-function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
+// A missing membership list is the pre-participant shared policy.
+const ruleMembers=row=>row.members===undefined?['*']:list(row.members);
+function participants(s){
+  const options=new Map([['*','Общее']]);
+  for(const client of list(s.network?.clients)){
+    const match=personalKey(client.route);
+    if(!match)continue;
+    const label=[client.address,client.name&&client.name!==client.address&&client.name,client.enabled===false&&'Отключено'].filter(Boolean).join(' · ');
+    options.set(client.id,label);
+  }
+  return options;
+}
+function memberPicker(s,row){
+  const choices=participants(s),picked=new Set(ruleMembers(row));
+  const root=el('div','rule-members'),hint=el('small','hint');
+  const search=input('','Имя или адрес'),tags=el('div','rm-values');
+  const toggle=el('button','rm-toggle');toggle.type='button';toggle.tabIndex=-1;
+  toggle.onclick=()=>{const show=listbox.hidden;search.focus();show?open():close()};
+  toggle.setAttribute('aria-label','Показать участников');
+  const label=el('label','hint','Участники'),listbox=el('div','rm-list');
+  const id='participants-'+uid();
+  label.htmlFor=search.id=id;listbox.id=id+'-list';hint.id=id+'-hint';
+  listbox.hidden=true;
+  listbox.setAttribute('role','listbox');listbox.setAttribute('aria-label','Участники');
+  listbox.setAttribute('aria-multiselectable','true');
+  search.setAttribute('role','combobox');search.setAttribute('aria-autocomplete','list');
+  search.setAttribute('aria-controls',listbox.id);search.setAttribute('aria-describedby',hint.id);
+  search.setAttribute('aria-expanded','false');
+  const control=define('div','rm-control',tags,toggle);
+  root.append(label,define('div','rm-wrap',control,listbox),hint);
+  let matches=[],at=-1;
+  function close(){
+    listbox.hidden=true;listbox.replaceChildren();search.value='';
+    search.setAttribute('aria-expanded','false');search.removeAttribute('aria-activedescendant');
+  }
+  function focusOption(index){
+    listbox.children[at]?.classList.remove('rm-current');
+    at=matches.length?(index+matches.length)%matches.length:-1;
+    const option=listbox.children[at];
+    if(!option){search.removeAttribute('aria-activedescendant');return}
+    option.classList.add('rm-current');search.setAttribute('aria-activedescendant',option.id);
+    option.scrollIntoView({block:'nearest'});
+  }
+  function choose(key){
+    picked.has(key)?picked.delete(key):picked.add(key);
+    search.value='';render();search.focus();
+    if(!listbox.hidden)open([...choices.keys()].indexOf(key));
+  }
+  function open(index=0){
+    const query=search.value.toLowerCase().trim().split(/\s+/);
+    matches=[...choices].filter(([key,name])=>query.every(q=>name.toLowerCase().includes(q)||
+      key==='*'&&'shared'.includes(q)));
+    listbox.replaceChildren();
+    const rows=document.createDocumentFragment();
+    for(const [i,[key,name]] of matches.entries()){
+      const option=el('div','rm-option',name);
+      option.id=id+'-'+i;option.setAttribute('role','option');
+      option.setAttribute('aria-selected',String(picked.has(key)));
+      if(key!=='*')option.translate=false;
+      option.onclick=()=>choose(key);
+      rows.append(option);
+    }
+    if(!matches.length)rows.append(el('div','hint','Нет подходящих участников'));
+    listbox.append(rows);listbox.hidden=false;
+    search.setAttribute('aria-expanded','true');focusOption(index);
+  }
+  function render(){
+    for(const token of tags.querySelectorAll('.rm-chip'))token.remove();
+    const tokens=document.createDocumentFragment();
+    for(const key of picked){
+      const name=choices.get(key)||'Клиент недоступен';
+      const remove=button('×',()=>choose(key));
+      remove.dataset.member=key;remove.title='Убрать · '+name;remove.setAttribute('aria-label',remove.title);
+      const text=el('span','',name);
+      if(key!=='*')text.translate=false;
+      tokens.append(define('span','rm-chip',text,remove));
+    }
+    tags.prepend(tokens);
+    hint.classList.toggle('negative',!picked.size);
+    search.setAttribute('aria-invalid',String(!picked.size));
+    hint.textContent=!picked.size?'Выберите хотя бы одного участника.':picked.size>1?
+      'Изменения этого правила действуют для всех выбранных участников.':
+      picked.has('*')?'Общее правило действует для клиентов с общим сценарием.':
+      'Правило проверяется перед правилами персонального сценария.';
+    root.dispatchEvent(new Event('memberschange'));
+  }
+  tags.append(search);
+  tags.onclick=e=>{if(!e.target.closest('button')){search.focus();open()}};
+  label.onclick=()=>{search.focus();open()};
+  toggle.onmousedown=e=>e.preventDefault();
+  listbox.onmousedown=e=>e.preventDefault();
+  root.onfocusout=e=>{if(!root.contains(e.relatedTarget))close()};
+  search.oninput=()=>open();
+  search.onkeydown=e=>{
+    if(e.isComposing)return;
+    if(e.key==='Escape'&&!listbox.hidden){e.preventDefault();e.stopPropagation();close()}
+    else if(e.key==='ArrowDown'||e.key==='ArrowUp'){
+      e.preventDefault();const step=e.key==='ArrowDown'?1:-1;
+      if(listbox.hidden)open(step===1?0:-1);else focusOption(at+step);
+    }else if(e.key==='Enter'){
+      e.preventDefault();
+      if(listbox.hidden)open();else if(matches[at])choose(matches[at][0]);
+    }else if(e.key==='Backspace'&&!search.value&&picked.size&&!e.repeat){
+      e.preventDefault();choose([...picked].at(-1));
+    }else if(e.key==='Tab')close();
+  };
+  render();
+  return {root,common:()=>picked.has('*'),personal:()=>picked.size>Number(picked.has('*')),read(){
+    if(!picked.size)throw Error('Выберите хотя бы одного участника правила');
+    if([...picked].some(id=>!choices.has(id)))throw Error('Проверьте участников правила');
+    return picked.size===1&&picked.has('*')?{}:{members:[...picked]};
+  }};
+}
+window.ruleMembers={list:ruleMembers,choices:participants};
+function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null){
   const net=s.network,targets=list(net.targets).map(x=>[x.value,targetLabel(x.value,x.label)]);
   const ip=s.veth?.ip||'—',gateway=s.veth?.gateway||'—';
   const help={...generalHelp,zones:'Включённые зоны используют реальные IP. Правки сохраняются в черновике панели, записи роутера не меняются. · DNS RouterOS · '+gateway};
   const clientRange=()=>note('Указывайте адреса LAN вне служебной подсети VETH · '+(s.veth?.network||'—'));
   const connected=!!s.router_configured,clientOptions=clientChoices(s);
   const serviceTargets=[...targets.filter(([v])=>v!=='PASS'),['PASS','Продолжить проверку (PASS)']];
+  if(scope?.id){
+    const option=serviceTargets.find(([v])=>v==='SELECTOR');
+    if(option)option[1]='Маршрут клиента';
+  }
   const options=kind=>kind==='rules'?serviceTargets:kind==='clients'?clientOptions:
     kind==='groups'?targets.filter(([v])=>v!=='REJECT'):targets;
   const personal=personalRoutes(s,check);
@@ -658,6 +776,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
   function editor(kind,existing,clientContext,duplicate=false){
     const row=existing?copy(existing):baseRow(kind);
     const newRule=kind==='rules'&&!list(net.rules).some(r=>r.id===row.id);
+    if(newRule&&!existing&&scope?.id)row.members=[scope.id];
     const scoped=kind==='groups'&&clientContext?.scenario;
     if(scoped&&!existing)row.route='INHERIT';
     if(kind==='clients'&&clientContext&&!existing)row.list=clientContext.group;
@@ -689,11 +808,14 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
           extra=()=>({address:address.value.trim(),list:group.value.trim(),route:readRoute()})
         }else if(kind==='rules'){
           // A clone or JSON record without dns_answer deliberately inherits.
+          const members=memberPicker(s,data);
           const defaults=newRule&&!duplicate&&!fromJson&&s.selective_dns?{preferred:s.preferred,domains:net.domain_providers}:null;
-          const ui=window.ruleForm.attach({...data,scenarioMode:(s.draft||s.settings)?.mode},
-            list(net.providers).map(k=>[k,s.rule_labels?.[k]||k]),route,false,defaults);
-          fields.append(ui.root);
-          extra=ui.read
+          const labels=scope?.data?.rule_labels||{};
+          const providers=new Set([...list(net.providers),...list(scope?.data?.providers)]);
+          const ui=window.ruleForm.attach({...data,scenarioMode:(s.draft||s.settings)?.mode,members},
+            [...providers].map(k=>[k,labels[k]||s.rule_labels?.[k]||k]),route,false,defaults);
+          fields.append(members.root,ui.root);
+          extra=()=>({...members.read(),...ui.read()})
         }else{
           const mode=select(modes,data.mode),fake=select(fakeModes,String(data.fake_ip??'inherit'));
           const addresses=area(list(data.addresses).join('\n'),3),zones=area(list(data.zones).join('\n'),3);
@@ -720,9 +842,13 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
       if(!parsed || Array.isArray(parsed)||typeof parsed!=='object'||parsed.id!==row.id)throw new Error('Сохраните исходный идентификатор записи');
       return parsed
     }
+    let originalJson;
     function toggle(raw){
       if(raw===!source.hidden)return;
-      if(raw)source.value=JSON.stringify(readFields(),null,2);else build(parse(),true);
+      if(raw){
+        originalJson=JSON.stringify(readFields(),null,2);
+        source.value=originalJson;
+      }else if(kind!=='rules'||source.value!==originalJson)build(parse(),true);
       fields.hidden=raw;source.hidden=!raw;
       parameters.setAttribute('aria-pressed',String(!raw));json.setAttribute('aria-pressed',String(raw))
     }
@@ -786,6 +912,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
     const title=row.name||row.address||row.network;
     const record=kind==='rules'?window.editorLinks?.rule(row.id,title):kind==='routes'?window.editorLinks?.route(row.id,title):null;
     dialog.content.append(define('div','',record??title),note('Изменение попадёт в общий черновик.'));
+    if(kind==='rules'&&ruleMembers(row).length>1)dialog.content.append(el('div','sr-warning','Правило будет удалено у всех выбранных участников.'));
     dialog.save('Удалить',async()=>{check();await edit(kind,'remove',{key:row.id})});dialog.open()
   }
   // The DNS tab lists every source. Scenario groups can only be modified
@@ -1020,11 +1147,12 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
     openRule:id=>openExisting('rules',id),
     openRoute:id=>openExisting('routes',id),
     copy(tree,target,name){
-      const ids=new Set(net.providers);
+      const ids=new Set([...list(net.providers),...list(scope?.data?.providers)]);
       const missing=c=>c.children?c.children.some(missing):c.kind==='RULE-SET'&&!ids.has(c.value);
       if(missing(tree))return toast('В действующем сценарии нет этого набора. Сделайте копию внутри исходного сценария.',true);
       const available=targets.some(([v])=>v===target);
       const copy={...baseRow('rules'),enabled:false,name:name.slice(0,100),condition:tree,target:available?target:'SELECTOR'};
+      if(scope?.id)copy.members=[scope.id];
       editor('rules',copy);
       if(!available)toast('Группа принадлежит профилю. Для отключённой копии выбран основной маршрут.',true);
     },
@@ -1047,7 +1175,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
       order.className='sr-move';
       const discard=button('×',()=>remove('rules',row));
       discard.className='sr-delete';discard.title='Удалить';
-      discard.setAttribute('aria-label','Удалить общее правило '+(i+1));
+      discard.setAttribute('aria-label','Удалить правило · '+row.name);
       status.classList.add('sr-toggle');
       const target=select(serviceTargets,row.target);
       target.setAttribute('aria-label','Группа · '+row.name);
@@ -1062,7 +1190,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
       if(uid)window.ruleIdentity.bindMeter(meter,uid);
       else{meter.dataset.traffic='rules';meter.dataset.key=row.condition.kind}
       const capable=window.ruleForm.flags(row.condition,row.target,new Map(Object.entries(s.rule_labels||{}))).export;
-      const router=capable||row.export?action(row.export?'Да':'Нет',()=>{
+      const router=(capable||row.export)&&ruleMembers(row).includes('*')?action(row.export?'Да':'Нет',()=>{
         check();return edit('rules','upsert',{row:{...row,export:!row.export}})
       }):note('—');
       if(router.tagName==='BUTTON'){
@@ -1804,7 +1932,7 @@ window.scenarioDNS={
     Object.assign(this,createContext(state,'',false,true)(host,ctx,data,version.key,true))
   }
 };
-window.serviceRuleActions=s=>createContext(s,'',true);
+window.serviceRuleActions=(s,scope)=>createContext(s,'',true,false,scope);
 window.renderNetwork=(s,page,embedded=null)=>{
   if(!['routes','clients','rules','dns'].includes(page) || !s.network)return;
   const root=embedded||byId(page==='dns'||page==='rules'?page+'-extra':page);
