@@ -57,12 +57,19 @@ function concat(chunks){
   let i=0;for(const c of chunks){out.set(c,i);i+=c.length}
   return out
 }
-function parseHeader(value){
+function parseHeader(value,path){
   const i=value.indexOf('\r\n\r\n');
   if(i<0){if(value.length>16384)error('Некорректный ответ Cloudflare');return}
   const lines=value.slice(0,i).split('\r\n'),code=Number(lines.shift().split(' ')[1]);
-  if(code!==200)throw Error('Cloudflare · HTTP '+code);
   const headers=new Map(lines.map(l=>[l.slice(0,l.indexOf(':')).toLowerCase(),l.slice(l.indexOf(':')+1).trim()]));
+  if(code===403){
+    // Store only the phase and the official challenge signal. A local API
+    // denial is handled separately by post() and must never be labelled here.
+    const phase=path==='/cdn-cgi/trace'?'trace':path==='/__down?bytes=0'?'ping':path.startsWith('/__up?')?'up':'down';
+    const challenge=headers.get('cf-mitigated')==='challenge'?' · challenge':'';
+    throw Error('Cloudflare · HTTP 403 · '+phase+challenge)
+  }
+  if(code!==200)throw Error('Cloudflare · HTTP '+code);
   const length=Number(headers.get('content-length'));
   if(!Number.isSafeInteger(length)||length<0||length>8*MiB||headers.has('transfer-encoding'))error('Некорректный ответ Cloudflare');
   return {length,offset:i+4,headers}
@@ -110,7 +117,7 @@ async function one(route,view,signal,update,limits={seconds:10,mib:40}){
       for(let chunk of await read()){
         if(!response){
           prelude=concat([prelude,chunk]);
-          response=parseHeader(new TextDecoder('latin1').decode(prelude));
+          response=parseHeader(new TextDecoder('latin1').decode(prelude),path);
           if(!response)continue;
           if(trace&&response.length>4096)error('Некорректный ответ Cloudflare');
           chunk=prelude.subarray(response.offset)

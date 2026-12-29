@@ -15,6 +15,9 @@ const labels={
  'Объём теста до':'Test limit','Каналов для теста':'Test routes','Ошибка измерения':'Measurement failed',
  'Тест доступен администратору':'Only administrators can run this test',
  'Проверка по HTTPS с этого устройства':'HTTPS test from this device',
+ 'Определение узла':'Server discovery',
+ 'Cloudflare отклонил запрос (HTTP 403). Повторите замер позже.':'Cloudflare refused the request (HTTP 403). Try again later.',
+ 'Cloudflare запросил проверку браузера (HTTP 403). Замер остановлен.':'Cloudflare requested a browser challenge (HTTP 403). The test stopped.',
  'Доступно после остановки теста на роутере':'Stop the router test first',
  'Превышено время измерения':'Measurement timed out','Неполный ответ Cloudflare':'Incomplete Cloudflare response',
  'Не удалось определить узел Cloudflare':'Could not identify the Cloudflare location',
@@ -157,6 +160,15 @@ function choices(){
  if(paths().length)options.push(['channels','Все включённые каналы']);
  return options.concat(paths().map(n=>[n.channel,n.label||n.name||n.channel]))
 }
+function failureText(message){
+  // Old history entries have no stage. Do not infer it from the route.
+  const denied=/^Cloudflare · HTTP 403(?: · (trace|ping|down|up)( · challenge)?)?$/.exec(message);
+  if(!denied)return message;
+  const phase={trace:'Определение узла',ping:'Пинг',down:'Загрузка',up:'Отдача'}[denied[1]];
+  const reason=denied[2]?'Cloudflare запросил проверку браузера (HTTP 403). Замер остановлен.':
+    'Cloudflare отклонил запрос (HTTP 403). Повторите замер позже.';
+  return (phase?tr(phase)+' · ':'')+tr(reason)
+}
 function display(row){
   const n=el('div');n.translate=false;
   const pick=button(row.name,()=>{
@@ -167,7 +179,7 @@ function display(row){
     c.value=row.route;current=row;phase=row.phase;budget();draw()
   },!!view.read_only||!choices().some(([k])=>k===row.route));
   pick.className='link';pick.title=tr('Показать результат канала');n.append(pick);
-  if(row.error)n.append(el('small','sp-failed',row.error));
+  if(row.error)n.append(el('small','sp-failed',failureText(row.error)));
   if(row.phase==='canceled')n.append(el('small','sp-failed',tr('Тест остановлен')));
   return n
 }
@@ -209,7 +221,7 @@ function draw(){
   }else{
     start.textContent=results.length?'Повторить':'Старт';start.removeAttribute('aria-label')
   }
-  const msg=r.error||(view.read_only?'Тест доступен администратору':legacyBusy?'Доступно после остановки теста на роутере':'');
+  const msg=r.error?failureText(r.error):(view.read_only?'Тест доступен администратору':legacyBusy?'Доступно после остановки теста на роутере':'');
   text('sp-error',msg);$('sp-error').hidden=!msg;
   config.lock(!!job||saving);
   $('sp-channel').disabled=!!job||saving||!!view.read_only;

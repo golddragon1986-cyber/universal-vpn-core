@@ -4,6 +4,25 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const {chromium} = require('playwright');
 const src = path.join(__dirname, 'rust', 'src');
+// Expose the private parser only inside this offline fixture. The public
+// speed test remains a single fixed destination with no header API.
+{
+  const js=require('node:fs').readFileSync(path.join(src,'speed_client.js'),'utf8');
+  const scope={window:{},TextDecoder,TextEncoder};
+  require('node:vm').runInNewContext(js.replace('window.clientSpeedTest=one;', 'window.parse=parseHeader;'),scope);
+  const parse=scope.window.parse;
+  const paths={trace:'/cdn-cgi/trace',ping:'/__down?bytes=0',down:'/__down?bytes=65536',up:'/__up?bytes=1024'};
+  for(const [phase,url] of Object.entries(paths)){
+    for(const challenge of [false,true]){
+      const head='HTTP/1.1 403 Forbidden\r\n'+(challenge?'Cf-Mitigated: challenge\r\n':'')+'Content-Type: text/html\r\n\r\n';
+      assert.equal(parse(head.slice(0,-1),url),undefined);
+      assert.throws(()=>parse(head+'private response',url),e=>
+        e.message==='Cloudflare · HTTP 403 · '+phase+(challenge?' · challenge':''));
+    }
+  }
+  assert.equal(parse('HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n',paths.ping).length,0);
+  assert.throws(()=>parse('HTTP/1.1 503 Service Unavailable\r\n\r\n',paths.ping),/HTTP 503/);
+}
 const active = '0000000000000000';
 const channels = ['WARP · AmneziaWG','WARP · WireSock','WARP · Clash','WARP · AmneziaWG (2)','WARP · AmneziaWG (3)']
   .map((label,i)=>({name:'profile-'+i,channel:'CHANNEL-profile-'+i,label,enabled:true,profile:true}));
@@ -101,7 +120,10 @@ const state = {active,channel:'BAL-warp',preferred:'BAL-warp',revision:4,pending
         emit({phase:'ping',ip:route.endsWith('-1')?'2001:db8::3':'192.0.2.3',colo:'HEL',hops:[route,'LAB-SPEED-CHANNEL']});
         emit({phase:'down',rate:34.5,ping:40,jitter:5});
         if(route==='DIRECT')await new Promise((ok,no)=>signal.addEventListener('abort',()=>no(Error('stop'))));
+        if(route==='CHANNEL-profile-1')throw Error('Cloudflare · HTTP 403');
         if(route==='CHANNEL-profile-2')throw Error('Cloudflare · HTTP 503');
+        if(route==='CHANNEL-profile-3')throw Error('Cloudflare · HTTP 403 · ping');
+        if(route==='CHANNEL-profile-4')throw Error('Cloudflare · HTTP 403 · up · challenge');
         emit({phase:'done',down:108.4,up:35.8})
       }
     });
@@ -125,7 +147,14 @@ const state = {active,channel:'BAL-warp',preferred:'BAL-warp',revision:4,pending
     }
     await checkServer(newest);
     assert.deepEqual(saved[0].limits,{seconds:10,mib:40});
-    assert.equal(await newest.locator('.sp-failed').count(),1);
+    assert.deepEqual(await newest.locator('.sp-failed').allTextContents(),[
+      'Cloudflare отклонил запрос (HTTP 403). Повторите замер позже.',
+      'Cloudflare · HTTP 503',
+      'Пинг · Cloudflare отклонил запрос (HTTP 403). Повторите замер позже.',
+      'Отдача · Cloudflare запросил проверку браузера (HTTP 403). Замер остановлен.'
+    ]);
+    await newest.locator('tbody button').nth(3).click();
+    assert.match(await page.locator('#sp-error').innerText(),/Пинг .*HTTP 403/);
     assert.match(await newest.locator('time').innerText(),/\d{2}\.\d{2}\.\d{4}.*\d{2}:\d{2}:\d{2}/);
     assert.deepEqual(await page.evaluate(()=>window.testRoutes),['DIRECT',...channels.map(n=>n.channel)]);
     assert.match(await client.innerText(),/HEL · Helsinki/);
