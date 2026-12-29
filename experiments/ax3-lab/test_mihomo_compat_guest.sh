@@ -22,14 +22,15 @@ authenticate(){
  cookie=''
  if test -z "$owner_pw"; then
    code=$(cat /tmp/uvpnc-setup-code)
-   owner_pw="isolated-owner-$code"
+   reader_pw="Rr7$(printf %.12s "$code")"
+   owner_pw="Aa7$(printf %.12s "$code")"
    request auth/setup '{"code":"'$code'","name":"owner","password":"'$owner_pw'"}'
    get_cookie
    admin=$cookie
-   request auth/create '{"name":"viewer","password":"reader-'$code'","role":"read"}'
+   request auth/create '{"name":"viewer","password":"'$reader_pw'","role":"read"}'
    grep -q '^HTTP/1.1 200' /tmp/response || exit 82
    cookie=''
-   request auth/login '{"name":"viewer","password":"reader-'$code'"}'
+   request auth/login '{"name":"viewer","password":"'$reader_pw'"}'
    get_cookie
    status
    grep -q '"read_only":true' /tmp/status || exit 83

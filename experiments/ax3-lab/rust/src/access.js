@@ -29,12 +29,14 @@ const input=(name,type,autocomplete,required=true)=>{
   return e
 };
 const label=(caption,control)=>node('label','access-label',caption,control);
+const passwordRule=t('Пароль должен содержать от 8 до 16 символов, заглавную и строчную буквы и цифру.','Use 8 to 16 characters, including an uppercase letter, a lowercase letter and a digit.');
+const validPassword=s=>[...s].length>=8&&[...s].length<=16&&/\p{Uppercase}/u.test(s)&&/\p{Lowercase}/u.test(s)&&/[0-9]/.test(s);
 const messages={
   'Неверное имя или пароль':'Invalid username or password',
   'Неверный код установки':'Invalid setup code',
   'Это имя уже занято':'Username already taken',
   'Повторите попытку позже':'Please try again later',
-  'Пароль должен содержать от 12 до 128 символов':'Use 12 to 128 characters for the password',
+  'Пароль должен содержать от 8 до 16 символов, заглавную и строчную буквы и цифру.':passwordRule,
   'Укажите новый пароль или измените уровень доступа':'Set a new password or change the access level',
   'Обновите страницу и войдите в панель':'Reload the page and sign in'
 };
@@ -112,10 +114,13 @@ function credentials(mode,user){
     role.value=user?.role||'read';role.disabled=self;
     form.append(label(t('Уровень доступа','Access level'),role))
   }
-  if(!login){password.maxLength=repeat.maxLength=256;password.minLength=12}
   form.append(label(edit?t('Новый пароль','New password'):t('Пароль','Password'),password));
   if(!login){
-    password.placeholder=edit&&!self?t('Не менять','Keep current'):t('От 12 до 128 символов','12 to 128 characters');
+    password.placeholder=edit&&!self?t('Не менять','Keep current'):t('От 8 до 16 символов','8 to 16 characters');
+    const hint=note(passwordRule);
+    hint.id='access-password-rule';
+    password.setAttribute('aria-describedby',hint.id);
+    form.append(hint);
     form.append(label(t('Повторите пароль','Confirm password'),repeat))
   }
   const msg=alert();
@@ -126,6 +131,7 @@ function credentials(mode,user){
   form.onsubmit=async e=>{
     e.preventDefault();
     msg.textContent='';
+    if(!login&&password.value&&!validPassword(password.value)){msg.textContent=passwordRule;password.focus();return}
     if(!login&&password.value!==repeat.value){msg.textContent=t('Пароли не совпадают','Passwords do not match');repeat.focus();return}
     const data={name:name.value,password:password.value};
     if(setup)data.code=code.value;

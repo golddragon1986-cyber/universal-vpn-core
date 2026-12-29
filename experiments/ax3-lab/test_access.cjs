@@ -87,9 +87,17 @@ async function run(fresh){
     assert.equal(new URL(a.url()).search,fresh?'?tab=quick-setup':'');
     await capture(a,fresh?'setup':'setup-upgrade');
     const code=fs.readFileSync(path.join(dir,'code'),'utf8').trim();
-    const owner=randomUUID(),reader=randomUUID();
+    const owner='Aa7'+randomUUID().slice(0,5),reader='Яя8'+randomUUID().slice(0,13);
     await a.locator('input[name=code]').fill(code);
     const account=fresh?'owner':'Administrator-'.padEnd(48,'w');
+    let attempts=0;
+    a.on('request',r=>{if(r.url()===origin+'/api/auth/setup')attempts++});
+    for(const bad of ['Abcdef1','abcdefgh1','ABCDEF12','EightChars','A1234567890abcdef']){
+      await fill(a,account,bad);
+      assert.match(await a.locator('.access-form .access-error').textContent(),/8.*16/);
+      assert.equal(await a.locator('input[name=password]').inputValue(),bad);
+      assert.equal(attempts,0);
+    }
     await fill(a,account,owner);
     await a.locator(fresh?'#wizard':'#overview').waitFor();
     assert.equal(new URL(a.url()).search,fresh?'?tab=quick-setup':'');

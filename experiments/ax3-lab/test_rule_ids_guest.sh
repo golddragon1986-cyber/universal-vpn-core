@@ -32,7 +32,9 @@ grep -q '192.0.2.9' native/active.json
  request GET /api/native/status 9091 ''
  grep -q '^HTTP/1.1 401' /tmp/res
  code=$(/bin/cat /tmp/uvpnc-setup-code)
- request POST /api/auth/setup 9091 '{"code":"'$code'","name":"owner","password":"isolated-guest-'$code'"}'
+ owner_pw="Aa7$(printf %.12s "$code")"
+ reader_pw="Rr7$(printf %.12s "$code")"
+ request POST /api/auth/setup 9091 '{"code":"'$code'","name":"owner","password":"'$owner_pw'"}'
  cookie=$(sed -n 's/^Set-Cookie: \([^;]*\);.*/\1/p' /tmp/res)
  test -n "$cookie" && test ! -e /tmp/uvpnc-setup-code || exit 84
  test "$(stat -c %a native/.panel-users.json)" = 600
@@ -62,10 +64,10 @@ grep -q '192.0.2.9' native/active.json
  grep -q 'function conditionEditor(' /tmp/guest-js
  echo 'PASS local access'
  owner=$cookie
- request POST /api/auth/create 9091 '{"name":"viewer","password":"reader-'$code'","role":"read"}'
+ request POST /api/auth/create 9091 '{"name":"viewer","password":"'$reader_pw'","role":"read"}'
  grep -q '^HTTP/1.1 200' /tmp/res
  cookie=''
- request POST /api/auth/login 9091 '{"name":"viewer","password":"reader-'$code'"}'
+ request POST /api/auth/login 9091 '{"name":"viewer","password":"'$reader_pw'"}'
  cookie=$(sed -n 's/^Set-Cookie: \([^;]*\);.*/\1/p' /tmp/res)
  test -n "$cookie" || exit 91
  wget -qO /tmp/reader --header="Cookie: $cookie" http://127.0.0.1:9091/

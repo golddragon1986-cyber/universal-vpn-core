@@ -75,13 +75,20 @@ fn valid_name(name: &str) -> bool {
 fn rounds() -> NonZeroU32 {
     NonZeroU32::new(ITERATIONS).unwrap()
 }
+// Enforce this only when setting a password. Existing hashes stay valid on login.
+fn valid_new_password(password: &str) -> bool {
+    (8..=16).contains(&password.chars().count())
+        && password.chars().any(char::is_uppercase)
+        && password.chars().any(char::is_lowercase)
+        && password.bytes().any(|b| b.is_ascii_digit())
+}
 impl User {
     fn new(name: &str, role: Role, password: &str) -> Checked<Self> {
         if !valid_name(name) {
             return Err((BAD,"Имя должно содержать от 1 до 48 латинских букв, цифр, точек, дефисов или подчёркиваний"));
         }
-        if !(12..=128).contains(&password.chars().count()) || password.trim().is_empty() {
-            return Err((BAD, "Пароль должен содержать от 12 до 128 символов"));
+        if !valid_new_password(password) {
+            return Err((BAD, "Пароль должен содержать от 8 до 16 символов, заглавную и строчную буквы и цифру."));
         }
         let salt = random::<16>()?;
         let mut hash = [0; 32];
@@ -480,6 +487,28 @@ struct Input {
 fn cookie(req: &Request, key: &str, age: u64) -> String {
     let secure = if req.secure { "; Secure" } else { "" };
     format!("Set-Cookie: uvpnc_session={key}; Path=/; Max-Age={age}; HttpOnly; SameSite=Strict{secure}\r\n")
+}
+
+#[test]
+fn new_password_policy_counts_characters_and_preserves_legacy_login() {
+    for password in ["Abcdefg1", "Пароль42", "Ab3456789012345🙂"] {
+        assert!(valid_new_password(password));
+    }
+    for password in ["Abcdef1", "Ab345678901234567", "abcdefgh1", "ABCDEFG1", "UpperAndLower", "12345678"] {
+        assert!(!valid_new_password(password));
+    }
+    let old = "existing long password";
+    let salt = [7u8; 16];
+    let mut hash = [0; 32];
+    pbkdf2::derive(pbkdf2::PBKDF2_HMAC_SHA256, rounds(), &salt, old.as_bytes(), &mut hash);
+    let account = User {
+        name: "existing".into(),
+        role: Role::Full,
+        salt: B64.encode(salt),
+        pbkdf2_sha256: B64.encode(hash),
+    };
+    assert!(!valid_new_password(old));
+    assert!(account.matches(old));
 }
 
 #[test]

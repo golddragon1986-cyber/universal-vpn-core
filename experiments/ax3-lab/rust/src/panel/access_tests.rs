@@ -97,7 +97,11 @@ fn http_bootstrap_permissions_persistence_and_revocation() {
         ),
         403,
     );
-    let setup = json!({"name":"owner","password":"local-test-password","code":code,"role":"read"});
+    for invalid in ["shortA1", "NoNumbers", "lowercase7", "UPPERCASE7", "TooLong1234567890"] {
+        let payload = json!({"name":"owner","password":invalid,"code":code});
+        status(&exchange(&a, "/api/auth/setup", "", payload), 400);
+    }
+    let setup = json!({"name":"owner","password":"OwnerA12","code":code,"role":"read"});
     let first = exchange(&a, "/api/auth/setup", "", setup.clone());
     let owner = session(&first);
     let cross_origin = b"POST /api/auth/setup HTTP/1.1\r\nHost: panel\r\nOrigin: https://unrelated.example\r\nX-Uvpnc-Auth: 1\r\n\r\n";
@@ -115,13 +119,15 @@ fn http_bootstrap_permissions_persistence_and_revocation() {
     fs::remove_file(marker).unwrap();
     status(&get("/", owner), 200);
     status(&exchange(&a, "/api/auth/setup", "", setup), 409);
-    let other = json!({"name":"tester","password":"second-test-password","role":"read"});
+    let invalid = json!({"name":"tester","password":"no-upper-case1","role":"read"});
+    status(&exchange(&a, "/api/auth/create", owner, invalid), 400);
+    let other = json!({"name":"tester","password":"Reader1234567890","role":"read"});
     status(&exchange(&a, "/api/auth/create", owner, other.clone()), 200);
     status(&exchange(&a, "/api/auth/create", owner, other.clone()), 409);
     let data = fs::read_to_string(files.0.join("users")).unwrap();
     for secret in [
-        "local-test-password",
-        "second-test-password",
+        "OwnerA12",
+        "Reader1234567890",
         owner,
         code.as_str(),
     ] {
@@ -293,11 +299,13 @@ fn http_bootstrap_permissions_persistence_and_revocation() {
         200,
     );
     status(&get("/api/auth/users", full), 403);
+    let invalid = json!({"name":"owner","password":"NoDigits"});
+    status(&exchange(&a, "/api/auth/update", owner, invalid), 400);
     let changed = exchange(
         &a,
         "/api/auth/update",
         owner,
-        json!({"name":"owner","password":"revised-test-password"}),
+        json!({"name":"owner","password":"Сменили8"}),
     );
     let fresh = session(&changed);
     let stream = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -334,7 +342,7 @@ fn http_bootstrap_permissions_persistence_and_revocation() {
             &again,
             "/api/auth/login",
             "",
-            json!({"name":"owner","password":"local-test-password"}),
+            json!({"name":"owner","password":"OwnerA12"}),
         ),
         401,
     );
@@ -343,7 +351,7 @@ fn http_bootstrap_permissions_persistence_and_revocation() {
             &again,
             "/api/auth/login",
             "",
-            json!({"name":"owner","password":"revised-test-password"}),
+            json!({"name":"owner","password":"Сменили8"}),
         ),
         200,
     );
