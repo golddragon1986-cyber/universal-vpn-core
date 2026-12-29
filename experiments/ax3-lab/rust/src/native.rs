@@ -902,8 +902,8 @@ fn commit_confirmed(mut next: Candidate, old: &Value, allow_capture: bool) -> Ch
             Ok(())
         }))
     {
-        if reload(&previous).is_err() {
-            return Err("Не удалось восстановить маршрут. Перезапустите контейнер");
+        if let Err(restore) = reload(&previous) {
+            return Err(crate::router::transaction::local_restore_failed(e, restore));
         }
         return Err(e);
     }
@@ -1954,6 +1954,7 @@ pub fn dispatch(path: &str, post: bool, body: &[u8]) -> (&'static str, Value) {
 }
 
 pub(crate) fn dispatch_from(path:&str, post:bool, body:&[u8], peer:Option<std::net::IpAddr>) -> (&'static str, Value) {
+    crate::router::transaction::reset();
     const BAD: &str = "400 Bad Request";
     let args = if post {
         match serde_json::from_slice::<Value>(body) {
@@ -2071,7 +2072,7 @@ pub(crate) fn dispatch_from(path:&str, post:bool, body:&[u8], peer:Option<std::n
     match result {
         Ok(v) => ("200 OK", v),
         Err(e) => {
-            let message = crate::storage::message(e);
+            let message = crate::router::transaction::message(e);
             let mut response=json!({"ok":false,"message":message,"error":message});
             if update_request {
                 let issue=crate::router::image_update::error_issue(e);
@@ -2136,7 +2137,7 @@ fn reconcile_ingress(state: &Value) {
                     }
                     break;
                 }
-                Err(message) => view["capture_error"] = message.into(),
+                Err(message) => view["capture_error"] = crate::router::transaction::message(message).as_ref().into(),
             }
         }
     });

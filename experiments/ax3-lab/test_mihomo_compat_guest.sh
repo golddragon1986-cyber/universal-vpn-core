@@ -81,6 +81,49 @@ post(){
  grep -o '"message":"[^"]*"' /tmp/response || :
 }
 boot
+# In an isolated guest only, pass "rollback" to exercise recovery through
+# both API delivery modes. The journal exists only on the disposable rootfs.
+if test "${1:-}" = rollback; then
+ test ! -e native/router-pending.json && test ! -L native/router-pending.json || exit 31
+ test ! -e /etc/mihomo/clients/routeros.json
+ gen=$(grep -o '"generation":[0-9]*' native/active.json|head -1|cut -d : -f2)
+ rev=$(grep -o '"revision":[0-9]*' /tmp/status | head -1 | cut -d : -f2)
+ test -n "$gen" && test -n "$rev"
+ sha256sum native/active.json native/.panel-users.json >/tmp/before
+ first='шаг 1/1, маршрут IPv4, добавление (PUT ip/route, HTTP 400) — RouterOS отклонил запрос'
+ printf '{"from":%s,"to":%s,"started":1,"changes":[{"Route":{"network":"203.0.113.44/32","before":null,"after":100}}],"diagnostic":{"initial":"%s"}}' "$gen" "$((gen+1))" "$first" >native/router-pending.json
+ body='{"module":"vpn","action":"import","args":{"name":"","enabled":false,"client":"mihomo","text":"vless://00000000-0000-4000-8000-000000000001@hidden-one.example.org:443\nvless://00000000-0000-4000-8000-000000000002@hidden-two.example.org:443"},"id":"0000000000000000","revision":'$rev'}'
+ for mode in sync queued; do
+  if test "$mode" = sync; then
+    request native/edit "$body"
+    grep -q '^HTTP/1.1 400' /tmp/response || exit 32
+  else
+    nonce='0123456789abcdef0123456789abcdef'
+    request native/run '{"module":"queue","action":"submit","args":{"path":"native/edit","body":'$body',"nonce":"'$nonce'"}}'
+    grep -q '^HTTP/1.1 200' /tmp/response || exit 33
+    i=0
+    until grep -q '"state":"finished"' /tmp/response; do
+      i=$((i+1));test $i -lt 100 || exit 34
+      sleep 0.1
+      request native/run '{"module":"queue","action":"result","args":{"nonce":"'$nonce'"}}'
+    done
+  fi
+
+  wget -qO /tmp/events --header="Cookie: $cookie" "$api/events"
+  for path in /tmp/response /tmp/events native/events.json; do
+    grep -Fq "$first" "$path" || exit 35
+    grep -Fq "Повторный откат RouterOS" "$path" || exit 36
+    grep -Fq "Не задано подключение к RouterOS" "$path" || exit 37
+    if grep -Eq '203[.]0[.]113|hidden-one|hidden-two|vless://|00000000-0000-4000' "$path"; then exit 38;fi
+  done
+  sha256sum -c /tmp/before
+  grep -Fq "$first" native/router-pending.json
+  echo PASS "$mode"
+ done
+ stop
+ echo PASS config
+ exit 0
+fi
 for caseid in $(cat /tmp/names); do
   core=reject
   if /mihomo -t -d /etc/mihomo -f "/tmp/$caseid.cfg" >/tmp/checked 2>&1; then core=ok; fi

@@ -172,7 +172,9 @@ pub fn stage_result(id: u64, state: &str, elapsed: Option<Duration>, error: Opti
         item["ms"] = (d.as_millis() as u64).into();
     }
     if let Some(e) = error {
-        item["message"] = e.chars().take(360).collect::<String>().into();
+        // Keep the original error and the failed inverse together after restart.
+        let limit = if e.starts_with(crate::router::transaction::PREFIX) { 1400 } else { 360 };
+        item["message"] = e.chars().take(limit).collect::<String>().into();
     }
     if state == "done" && item["module"] == "system" && item["action"] == "versions" {
         if let Some(report) = result {
@@ -305,7 +307,7 @@ pub fn finish((id, at): Ticket, error: Option<&'static str>) {
     finish_result((id, at), error, None);
 }
 pub fn finish_result((id, at): Ticket, error: Option<&'static str>, result: Option<&Value>) {
-    let message = error.map(crate::storage::message);
+    let message = error.map(crate::router::transaction::message);
     stage_result(id, if error.is_some() { "error" } else { "done" }, Some(at.elapsed()), message.as_deref(), result);
 }
 pub(crate) fn public_queue_count() -> usize {

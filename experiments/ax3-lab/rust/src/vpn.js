@@ -32,7 +32,7 @@ css.textContent=[
   '.v-dlg textarea:focus{outline:2px solid var(--blue)}.v-dlg textarea.v-source{min-height:36vh}.v-dlg textarea.v-json{min-height:min(66dvh,480px);white-space:pre-wrap;overflow-wrap:anywhere}',
   '.v-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:end}.v-group{border:1px solid var(--line);border-radius:9px;padding:13px;min-width:0;margin:0}',
   '.v-group legend{padding:0 6px;color:#c5d7f0;font-weight:650;font-size:13px}.v-dlg .v-buttons{position:sticky;bottom:0;padding:10px 0;background:var(--surface);border-top:1px solid var(--line);display:flex;gap:9px;justify-content:flex-end;align-items:center;flex-wrap:wrap}',
-  '.v-dlg .v-buttons .negative{margin-right:auto}.v-dlg .v-buttons .v-error{width:100%;font-size:13px}.v-dlg .v-error:empty{display:none}',
+  '.v-dlg .v-buttons .negative{margin-right:auto}.v-dlg .v-buttons .v-error{width:100%;font-size:13px;white-space:pre-line;overflow-wrap:anywhere;line-height:1.45}.v-dlg .v-error:empty{display:none}',
   ':is(#vpn-extra,.vpn-panel) .v-search{grid-template-columns:repeat(4,minmax(0,1fr));align-items:end}:is(#vpn-extra,.vpn-panel) .v-search select{white-space:nowrap;text-overflow:ellipsis}',
   ':is(#vpn-extra,.vpn-panel) .v-heading{align-items:center;gap:12px;flex-wrap:wrap}:is(#vpn-extra,.vpn-panel) .v-heading .flex{gap:7px;flex-wrap:wrap}:is(#vpn-extra,.vpn-panel) .v-heading input{max-width:100%;width:210px}',
   ':is(#vpn-extra,.vpn-panel) .v-index{gap:0;min-width:0;background:var(--surface);border:1px solid var(--line);border-radius:11px;overflow:hidden}',

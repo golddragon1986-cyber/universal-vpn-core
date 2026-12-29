@@ -728,6 +728,11 @@ fn alter(
     Ok(())
 }
 pub(super) fn execute(api: &impl Rest, delta: &Delta, undo: bool) -> Checked<()> {
+    api.phase(match &delta.0 {
+        Operation::PanelPort(_) => "доступ к панели",
+        Operation::Separate { .. } => "разделение списков доступа",
+        Operation::Row { .. } => "изменение записи списка адресов",
+    });
     match &delta.0 {
         Operation::PanelPort(op) => op.execute(api, undo),
         Operation::Separate {

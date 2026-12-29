@@ -16,6 +16,7 @@ use ureq::unversioned::{
 };
 
 mod capture;
+pub(crate) mod transaction;
 pub(crate) use capture::audit::check as audit;
 pub(crate) mod image_update;
 mod clients;
@@ -151,6 +152,7 @@ struct Session {
     agent: ureq::Agent,
     auth: String,
     base: String,
+    status: std::cell::Cell<Option<u16>>,
 }
 impl Session {
     fn new() -> Checked<Self> {
@@ -175,6 +177,7 @@ impl Session {
             .timeout_global(Some(timeout))
             .build();
         Ok(Self {
+            status: std::cell::Cell::new(None),
             base: endpoint.base(),
             agent: ureq::Agent::with_parts(config, DefaultConnector::default(), endpoint),
             auth: format!("Basic {}", STANDARD.encode(format!("{user}:{pass}"))),
@@ -183,12 +186,16 @@ impl Session {
 }
 trait Rest {
     fn send(&self, path: &str, method: &str, body: &Value) -> Checked<Value>;
+    fn status_code(&self) -> Option<u16> { None }
+    fn phase(&self, _name: &'static str) {}
     fn get(&self, path: &str) -> Checked<Value> {
         self.send(path, "GET", &Value::Null)
     }
 }
 impl Rest for Session {
+    fn status_code(&self) -> Option<u16> { self.status.get() }
     fn send(&self, path: &str, method: &str, body: &Value) -> Checked<Value> {
+        self.status.set(None);
         let url = format!("{}/{path}", self.base);
         let limits_patch = method == "PATCH" && path.starts_with("container/");
         let mut response = match method {
@@ -222,14 +229,22 @@ impl Rest for Session {
                 .send(body.to_string()),
             _ => return Err("Недоступная операция RouterOS"),
         }
+        .inspect_err(|e| {
+            if let ureq::Error::StatusCode(code) = e { self.status.set(Some(*code)); }
+        })
         .map_err(|e| match e {
-            ureq::Error::StatusCode(401 | 403) => "Проверьте права пользователя RouterOS",
+            ureq::Error::StatusCode(401) => "RouterOS не принял учётные данные",
+            ureq::Error::StatusCode(403) => "Проверьте права пользователя RouterOS",
             ureq::Error::StatusCode(408 | 500..=599) if limits_patch => limits::UNCONFIRMED,
             ureq::Error::StatusCode(_) => "RouterOS отклонил запрос",
             _ if limits_patch => limits::UNCONFIRMED,
             ureq::Error::Timeout(_) => "Истекло время ожидания RouterOS",
+            ureq::Error::Rustls(_) | ureq::Error::Tls(_) => "Ошибка TLS при подключении к RouterOS",
+            ureq::Error::Io(e) if e.kind() == std::io::ErrorKind::ConnectionRefused =>
+                "RouterOS отказал в подключении по HTTPS",
             _ => "Нет соединения с RouterOS по HTTPS",
         })?;
+        self.status.set(Some(response.status().as_u16()));
         if !response.status().is_success() {
             return Err("RouterOS не подтвердил операцию");
         }
@@ -1417,6 +1432,7 @@ fn change_lease(
     let id = lease_info(before);
     let pin_disabled = action == "disable" && id["dynamic"] == true;
     let action = if pin_disabled { "pin" } else { action };
+    api.phase("сверка аренды");
     let mut actual = lease(api, &id)?;
     let comment = if s(before, "comment").is_empty() {
         PIN.to_owned()
@@ -1424,6 +1440,7 @@ fn change_lease(
         format!("{PIN} | {}", s(before, "comment"))
     };
     if rollback && action == "unpin" {
+        api.phase("восстановление статической аренды");
         if let Some(row) = &actual {
             if yes(&row["dynamic"]) {
                 make_static(api, row)?;
@@ -1463,7 +1480,9 @@ fn change_lease(
             // Until the new ID has been confirmed, a static row could belong
             // to a concurrent administrator. Never infer ownership from a MAC.
             checkpoint(Some("pending".into()))?;
+            api.phase("создание статической аренды");
             make_static(api, &row)?;
+            api.phase("подтверждение закрепления");
             let changed = lease(api, &id)?
                 .filter(|r| !yes(&r["dynamic"]))
                 .ok_or("RouterOS не подтвердил закрепление DHCP")?;
@@ -1474,6 +1493,7 @@ fn change_lease(
                 return Err("Параметры DHCP изменились при закреплении");
             }
             checkpoint(Some(pin_signature(&changed)?))?;
+            api.phase("метка закрепления");
             let mut fields = json!({"comment":comment});
             if pin_disabled {
                 fields["disabled"] = true.into();
@@ -1490,6 +1510,7 @@ fn change_lease(
                 return Err("Проверьте состояние статической аренды DHCP");
             }
             if rollback {
+                api.phase("проверка принадлежности аренды");
                 let tagged = s(&row, "comment") == comment && yes(&row["disabled"]) == pin_disabled;
                 let untagged = s(&row, "comment") == s(before, "comment") && !yes(&row["disabled"]);
                 let ours = match pinned {
@@ -1502,7 +1523,9 @@ fn change_lease(
             } else {
                 checkpoint(None)?;
             }
+            api.phase("удаление статической аренды");
             api.send(&format!("{LEASE}/{}", rid(&row)?), "DELETE", &Value::Null)?;
+            api.phase("подтверждение удаления");
             if lease(api, &id)?.is_some_and(|r| !yes(&r["dynamic"])) {
                 return Err("RouterOS не подтвердил открепление DHCP");
             }
@@ -1523,8 +1546,10 @@ fn change_lease(
                 if !rollback {
                     checkpoint(None)?;
                 }
+                api.phase("изменение состояния аренды");
                 patch(api, &row, json!({"disabled":disabled}))?;
             }
+            api.phase("подтверждение состояния аренды");
             if !lease(api, &id)?.is_some_and(|r| yes(&r["disabled"]) == disabled) {
                 return Err("RouterOS не подтвердил состояние DHCP");
             }
@@ -1548,6 +1573,7 @@ fn execute(api: &impl Rest, change: &Change, undo: bool) -> Checked<()> {
             } else {
                 (*before, *after)
             };
+            api.phase("сверка маршрута");
             let row = current_route(&api.get(ROUTE)?, network)?;
             let current = row.as_ref().map(|(_, m)| *m);
             if current == after && undo {
@@ -1556,6 +1582,11 @@ fn execute(api: &impl Rest, change: &Change, undo: bool) -> Checked<()> {
             if current != before {
                 return Err("Маршрут изменился во время применения");
             }
+            api.phase(match (&row, after) {
+                (None, _) => "добавление",
+                (_, None) => "удаление",
+                _ => "изменение метрики",
+            });
             match (row, after) {
                 (None, Some(metric)) => {
                     api.send(
@@ -1577,12 +1608,14 @@ fn execute(api: &impl Rest, change: &Change, undo: bool) -> Checked<()> {
                 }
                 _ => return Err("Пустое изменение маршрута"),
             }
+            api.phase("подтверждение маршрута");
             if current_route(&api.get(ROUTE)?, network)?.map(|(_, m)| m) != after {
                 return Err("RouterOS не подтвердил изменение маршрута");
             }
         }
         Change::Return { network, add } => {
             let add = *add != undo;
+            api.phase("сверка правила");
             let row = current_return(&api.get(RULE)?, network)?;
             if row.is_some() == add {
                 if undo {
@@ -1590,11 +1623,13 @@ fn execute(api: &impl Rest, change: &Change, undo: bool) -> Checked<()> {
                 }
                 return Err("Обратный путь изменился во время применения");
             }
+            api.phase(if add { "добавление" } else { "удаление" });
             if let Some(id) = row {
                 api.send(&format!("{RULE}/{id}"), "DELETE", &Value::Null)?;
             } else {
                 api.send(RULE,"PUT",&json!({"src-address":format!("{}/32",veth_ip()),"dst-address":network,"action":"lookup-only-in-table","table":BYPASS,"comment":RETURN_TAG}))?;
             }
+            api.phase("подтверждение правила");
             if current_return(&api.get(RULE)?, network)?.is_some() != add {
                 return Err("RouterOS не подтвердил обратный путь");
             }
@@ -1683,18 +1718,9 @@ impl Journal {
         execute(api, &self.changes[i], false)
     }
 }
+#[cfg(test)]
 fn rollback(api: &impl Rest, journal: &Journal) -> Checked<()> {
-    let mut ok = true;
-    for change in journal.changes[..journal.started].iter().rev() {
-        if execute(api, change, true).is_err() {
-            ok = false;
-        }
-    }
-    if ok {
-        Ok(())
-    } else {
-        Err("Не завершён откат RouterOS. Журнал сохранён, проверьте доступ к роутеру")
-    }
+    transaction::undo(api, journal).map_err(|_| transaction::FAILED)
 }
 fn clear() -> Checked<()> {
     match std::fs::remove_file(JOURNAL) {
@@ -1704,23 +1730,14 @@ fn clear() -> Checked<()> {
     }
 }
 pub fn recover(state: &Value) -> Checked<()> {
+    transaction::reset();
     if !Path::new(JOURNAL)
         .try_exists()
         .map_err(|_| "Недоступен журнал RouterOS")?
     {
         return Ok(());
     }
-    let journal = Journal::deserialize(crate::native::read(JOURNAL)?)
-        .map_err(|_| "Не удалось прочитать журнал RouterOS")?;
-    if journal.started > journal.changes.len() || journal.from >= journal.to {
-        return Err("Повреждён журнал RouterOS");
-    }
-    if state["generation"] == journal.from {
-        rollback(&Session::new()?, &journal)?;
-    } else if state["generation"] != journal.to {
-        return Err("Не совпадает поколение журнала RouterOS");
-    }
-    clear()
+    transaction::recover(state, Session::new, &transaction::FileJournal)
 }
 
 pub fn commit<F>(old: &Value, next: &mut Value, cfg: &Value, allow_capture: bool, publish: F) -> Checked<()>
@@ -1846,7 +1863,7 @@ fn transact(
     api: impl Rest, old: &Value, next: &mut Value, changes: Vec<Change>,
     publish: impl FnOnce(&Value) -> Checked<()>,
 ) -> Checked<()> {
-    let mut journal = Journal {
+    let journal = Journal {
         from: old["generation"].as_u64().unwrap_or_default(),
         to: next["generation"]
             .as_u64()
@@ -1877,30 +1894,7 @@ fn transact(
     {
         journal.changes.iter().rposition(|op| matches!(op, Change::Clients(_) | Change::Route {..} | Change::Return {..}))
     } else { None };
-    let result = (|| -> Checked<()> {
-        for i in 0..journal.changes.len() {
-            journal.apply_step(&api, i, |state| {
-                let value = serde_json::to_value(state).map_err(|_| "Ошибка журнала RouterOS")?;
-                crate::native::save(JOURNAL, &value)
-            })?;
-            if recheck == Some(i) {
-                verify_selective_path(&api, next)?;
-            }
-        }
-        let network = &next["modules"]["network"];
-        if linked(network) {
-            verify_owners(network, &api.get(LEASE)?, &[])?
-        }
-        publish(next)
-    })();
-    if let Err(e) = result {
-        rollback(&api, &journal)?;
-        clear()?;
-        return Err(e);
-    }
-    // A committed generation is authoritative even when journal cleanup needs a retry.
-    let _ = clear();
-    Ok(())
+    transaction::apply(&api, journal, recheck, next, publish, &transaction::FileJournal)
 }
 
 #[cfg(test)]

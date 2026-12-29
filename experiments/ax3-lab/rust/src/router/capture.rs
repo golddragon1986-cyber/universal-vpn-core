@@ -421,13 +421,27 @@ impl Snapshot {
                     let (p, n) = [a, b]
                         .into_iter()
                         .find_map(|p| t.strip_prefix(&p.tag).map(|idx| (p, idx)))
-                        .ok_or(CONFLICT)?;
+                        .ok_or("Найдены правила клиентов из другой версии конфигурации")?;
                     let item = p
                         .entries
-                        .get(n.parse::<usize>().map_err(|_| CONFLICT)?)
-                        .ok_or(CONFLICT)?;
-                    if !seen.insert(t) || item.path != path || !matches_entry(&item.fields, r) {
-                        return Err(CONFLICT);
+                        .get(n.parse::<usize>().map_err(|_| "Некорректный номер правила клиентов")?)
+                        .ok_or("Номер правила выходит за пределы набора клиентов")?;
+                    if !seen.insert(t) {
+                        return Err("Повторяется служебная метка правила клиентов");
+                    }
+                    if item.path != path {
+                        return Err("Служебное правило найдено в другой таблице RouterOS");
+                    }
+                    if !matches_entry(&item.fields, r) {
+                        return Err(match path {
+                            TABLE => "Изменены параметры таблицы маршрутизации клиентов",
+                            ROUTE => "Изменены параметры маршрута клиентов",
+                            ACL => "Изменена запись в списке адресов клиентов",
+                            FILTER => "Изменено правило клиентов в ip/firewall/filter",
+                            NAT => "Изменено правило клиентов в ip/firewall/nat",
+                            MANGLE => "Изменено правило клиентов в ip/firewall/mangle",
+                            _ => CONFLICT,
+                        });
                     }
                     rid(r)?;
                 } else {
@@ -444,7 +458,7 @@ impl Snapshot {
                     ] {
                         let v = s(r, k).trim_start_matches('!');
                         if !v.is_empty() && names.iter().any(|name| v.starts_with(*name)) {
-                            return Err(CONFLICT);
+                            return Err("Стороннее правило использует служебное имя перехвата LAN");
                         }
                     }
                 }
@@ -490,28 +504,39 @@ impl Snapshot {
         Ok(())
     }
     fn complete(&self, p: &Policy) -> bool {
-        self.count(p) == p.entries.len()
-            && self
-                .rows(ROUTE)
-                .iter()
-                .filter(|r| s(r, "comment").starts_with(&p.tag))
-                .all(|r| yes(&r["active"]))
+        self.count(p) == p.entries.len() && self.routes_active(p)
+    }
+    fn routes_active(&self, p: &Policy) -> bool {
+        self.rows(ROUTE).iter()
+            .filter(|r| s(r, "comment").starts_with(&p.tag))
+            .all(|r| yes(&r["active"]))
     }
     // RouterOS can accept rows even when their position makes them unreachable.
     // Require the new rules to precede legacy traffic handling, in emitted order.
     fn ready(&self, p: &Policy) -> bool {
-        self.complete(p)
-            && [FILTER, NAT, MANGLE].into_iter().all(|path| {
-                let mut actual = self
-                    .rows(path)
-                    .iter()
-                    .filter(|r| !yes(&r["dynamic"]) && !yes(&r["disabled"]));
-                p.entries.iter().filter(|e| e.path == path).all(|e| {
-                    actual
-                        .next()
-                        .is_some_and(|r| r["comment"] == e.fields["comment"])
-                })
-            })
+        self.check_ready(p).is_ok()
+    }
+    fn check_ready(&self, p: &Policy) -> Checked<()> {
+        if self.count(p) != p.entries.len() {
+            return Err("Не совпадает количество установленных правил клиентов");
+        }
+        if !self.routes_active(p) {
+            return Err("Маршрут клиентов в RouterOS неактивен");
+        }
+        for path in [FILTER, NAT, MANGLE] {
+            let mut actual = self.rows(path).iter()
+                .filter(|r| !yes(&r["dynamic"]) && !yes(&r["disabled"]));
+            for entry in p.entries.iter().filter(|e| e.path == path) {
+                if !actual.next().is_some_and(|r| r["comment"] == entry.fields["comment"]) {
+                    return Err(match path {
+                        FILTER => "Нарушен порядок правил в ip/firewall/filter",
+                        NAT => "Нарушен порядок правил в ip/firewall/nat",
+                        _ => "Нарушен порядок правил в ip/firewall/mangle",
+                    });
+                }
+            }
+        }
+        Ok(())
     }
     fn remove(&self, api: &impl Rest, p: &Policy) -> Checked<()> {
         // Detach prerouting before removing the chain and all its dependencies.
@@ -664,6 +689,7 @@ fn inspect(api: &impl Rest, old: &Value, data: &Value) -> Checked<(Option<Delta>
 }
 
 pub(super) fn execute(api: &impl Rest, d: &Delta, undo: bool) -> Checked<()> {
+    api.phase("подготовка правил");
     let before = (&d.before, d.before_scenario, &d.before_servers, &d.before_prefixes, d.before_scoped);
     let after = (&d.after, d.after_scenario, &d.after_servers, &d.after_prefixes, d.after_scoped);
     if before == after {
@@ -676,20 +702,29 @@ pub(super) fn execute(api: &impl Rest, d: &Delta, undo: bool) -> Checked<()> {
     };
     let old = Policy::build(a.0, a.1, a.2, a.3, a.4)?;
     let target = Policy::build(b.0, b.1, b.2, b.3, b.4)?;
+    api.phase("сверка правил");
     let mut live = Snapshot::read(api)?;
     live.validate(&old, &target)?;
-    if !undo && (!live.ready(&old) || live.count(&target) > 0) {
-        return Err(CONFLICT);
+    if !undo {
+        live.check_ready(&old)?;
+        if live.count(&target) > 0 {
+            return Err("Часть новых правил уже существует в RouterOS");
+        }
     }
     if !live.complete(&target) {
+        api.phase("проверка условий перехвата");
         live.prerequisites(api, b.0, b.1, b.2, b.3)?;
         if live.count(&target) > 0 {
             // The old generation may have been partly removed before power loss.
+            api.phase("удаление неполного набора правил");
             live.remove(api, &target)?;
+            api.phase("проверка удаления неполного набора");
             live = Snapshot::read(api)?;
             live.validate(&old, &target)?;
         }
+        api.phase("добавление правил");
         live.add(api, &target)?;
+        api.phase("проверка добавленных правил");
         for retry in 0..5 {
             if retry > 0 {
                 std::thread::sleep(Duration::from_millis(120))
@@ -700,17 +735,21 @@ pub(super) fn execute(api: &impl Rest, d: &Delta, undo: bool) -> Checked<()> {
                 break;
             }
         }
-        if !live.ready(&target) || live.legacy_jumps(&target).next().is_some() {
-            return Err(NOT_READY);
+        live.check_ready(&target)?;
+        if live.legacy_jumps(&target).next().is_some() {
+            return Err("В новых правилах остался переход без исключения dstnat");
         }
     }
     if live.count(&old) > 0 {
+        api.phase("удаление заменённых правил");
         live.remove(api, &old)?;
+        api.phase("проверка удаления правил");
         let done = Snapshot::read(api)?;
         done.validate(&old, &target)?;
-        if done.count(&old) > 0 || !done.ready(&target) {
-            return Err(NOT_READY);
+        if done.count(&old) > 0 {
+            return Err("RouterOS не удалил все заменённые правила клиентов");
         }
+        done.check_ready(&target)?;
     }
     Ok(())
 }

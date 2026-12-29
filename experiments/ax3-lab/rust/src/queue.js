@@ -117,7 +117,12 @@
     if(r.queued&&r.started)line('Ожидание',renderTime(Math.max(0,r.started-r.at)*1000));
     if(r.ms!=null)line('Выполнение',renderTime(r.ms));
     line('Результат',msg(labels[r.state]||r.state));
-    if(r.message)d.append(el('p',failure(r)?'negative':'',r.message));
+    if(r.message){
+      const text=el('p',failure(r)?'negative':'');
+      text.textContent=String(r.message).split('\n').map(txt).join('\n');
+      text.style.whiteSpace='pre-line';text.style.overflowWrap='anywhere';
+      d.append(text)
+    }
     return d;
   }
   function recent(pending){
