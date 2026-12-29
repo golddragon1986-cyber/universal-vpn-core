@@ -16,6 +16,7 @@ use ureq::unversioned::{
 };
 
 mod capture;
+pub(crate) use capture::audit::check as audit;
 pub(crate) mod image_update;
 mod clients;
 mod diagnose;
@@ -794,6 +795,10 @@ pub(crate) fn with_scenario(data: &Value, prefixes: &Value) -> Checked<Value> {
 }
 
 pub(crate) fn exports(data: &Value) -> Checked<BTreeMap<String, u16>> {
+    if data["routes"].as_array().into_iter().flatten().any(|r| r["export"] == true &&
+        r.get("members").is_some_and(|m| !m.as_array().is_some_and(|a| a.iter().any(|v| v=="*")))) {
+        return Err("Личный маршрут нельзя экспортировать на весь роутер");
+    }
     let mut result = BTreeMap::new();
     for (net, metric) in data["routes"]
         .as_array()

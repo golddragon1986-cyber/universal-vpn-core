@@ -818,7 +818,54 @@ fn change_selection(db: &mut Value, args: &Value, remove: bool) -> Checked<()> {
     }
     Ok(())
 }
+pub(crate) fn assigned_channels(view: &Value) -> std::collections::BTreeSet<String> {
+    let mut locked=std::collections::BTreeSet::new();
+    for row in list(&view["network"]["clients"]).iter().filter(|r| r["enabled"]==true) {
+        let route=s(&row["route"]);
+        if let Ok((id,channel))=crate::personal::parse(route) {
+            if let Some(name)=channel.and_then(|c|c.strip_prefix("CHANNEL-")) {locked.insert(name.to_owned());}
+            for c in list(&view["personal"][id]["channels"]) {
+                if let Some(name)=s(c).strip_prefix("CHANNEL-") {locked.insert(name.to_owned());}
+            }
+            if let Some(profile)=list(&view["scenarios"]).iter().find(|r|r["id"]==id&&r["builtin"]!=true&&s(&r["kind"]).is_empty()) {
+                locked.insert(s(&profile["profile"]).to_owned());
+            }
+        } else if let Some(name)=route.strip_prefix("CHANNEL-"){locked.insert(name.to_owned());}
+    }
+    for n in list(&view["nodes"]).iter().filter(|n|n["assigned"]==true) {
+        locked.insert(s(&n["name"]).to_owned());
+    }
+    locked.remove("");
+    locked
+}
+
+#[test]
+fn assigned_channel_cannot_be_detached_by_profile_or_bulk_actions(){
+    let view=json!({"network":{"clients":[
+        {"enabled":true,"route":"SCENARIO:1111111111111111:CHANNEL-profile-one"},
+        {"enabled":true,"route":"CHANNEL-node-two"},
+        {"enabled":false,"route":"CHANNEL-other"}]},
+        "nodes":[{"name":"node-two","subscription_id":"s","profile":false}]});
+    assert!(guard_disable(&view,"profile_channel",&json!({"enabled":false,"detach":true,"name":"profile-one"})).is_err());
+    assert!(guard_disable(&view,"set_enabled",&json!({"enabled":false,"subscription":"s"})).is_err());
+    assert!(guard_disable(&view,"set_enabled",&json!({"enabled":false,"names":["other","node-two"]})).is_err());
+    assert!(guard_disable(&view,"set_enabled",&json!({"enabled":false,"names":["other"]})).is_ok());
+    assert!(guard_disable(&view,"set_enabled",&json!({"enabled":true,"names":["node-two"]})).is_ok());
+}
+
+pub(crate) fn guard_disable(view:&Value,action:&str,args:&Value)->Checked<()> {
+    if !matches!(action,"profile_channel"|"set_enabled") || args["enabled"]!=false{return Ok(())}
+    let locked=assigned_channels(view);
+    if locked.contains(s(&args["name"])) || list(&args["names"]).iter().any(|k|locked.contains(s(k))) ||
+        args["subscription"].is_string() && list(&view["nodes"]).iter().any(|n|
+            n["profile"]!=true && n["subscription_id"]==args["subscription"] && locked.contains(s(&n["name"]))) {
+        return Err("Канал назначен клиенту. Сначала измените назначение в разделе «Клиенты»");
+    }
+    Ok(())
+}
+
 pub fn edit(data: &mut Value, action: &str, args: &Value, view: &Value) -> Checked<()> {
+    guard_disable(view,action,args)?;
     let mut db = load(data, view)?;
     let name = s(&args["name"]);
     // Enabling a second channel does not import a new subscription list.

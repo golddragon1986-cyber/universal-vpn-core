@@ -711,6 +711,22 @@ struct Service {
 }
 static SERVICE: Mutex<Option<Service>> = Mutex::new(None);
 
+// Use the very same relay as the applied client, never a browser-supplied server.
+pub(super) fn probe_client(net:&Network,id:&str,packet:&[u8])->Checked<Vec<u8>> {
+    let (ip,key)=policy::dns_source(net,id)?;
+    let plan={
+        let service=SERVICE.lock().map_err(|_|"Служба DNS недоступна")?;
+        let current=&service.as_ref().ok_or("Не запущен DNS клиентов")?.current;
+        let snapshot=current.read().map_err(|_|"DNS переключается")?;
+        Arc::clone(&snapshot)
+    };
+    let peer=SocketAddr::from((ip,0));
+    if plan.route(peer)!=Some(key.as_str()) || !plan.relays.contains_key(&key) {
+        return Err("Политика DNS изменилась. Повторите проверку");
+    }
+    plan.answer(peer,packet).ok_or("Нет ответа DNS клиента")
+}
+
 fn serve(current: Current, udp: UdpSocket, tcp: TcpListener) {
     let udp = Arc::new(udp);
     let mut buf = [0; MAX_PACKET + 1];

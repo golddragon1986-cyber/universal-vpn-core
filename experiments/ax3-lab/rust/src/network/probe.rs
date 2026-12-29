@@ -345,6 +345,10 @@ pub(super) fn lookup(args: &Value, net: &Network) -> Checked<Value> {
     }
     let start = Instant::now();
     let (answers, status): (Vec<IpAddr>, i64) = match args["server"].as_str().unwrap_or("core") {
+        "client" if args["client"].is_string() => {
+            let answer = super::client_dns::probe_client(net,args["client"].as_str().unwrap(),&packet(&name,kind))?;
+            (addresses(&answer).ok_or("Некорректный ответ DNS")?, i64::from(answer[3] & 15))
+        }
         "core" => {
             let answer = crate::native::query(&format!("/dns/query?name={name}&type={kind}"))?;
             let values = answer["Answer"]

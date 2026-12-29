@@ -4,6 +4,7 @@
 'use strict';
 
 const fs = require('node:fs');
+const assert = require('node:assert/strict');
 const path = require('node:path');
 const {chromium} = require('playwright');
 const {isDeepStrictEqual} = require('node:util');
@@ -53,6 +54,8 @@ function installMocks(initial) {
     if (module === 'scenario' && action === 'capture' && status.scenarios.some(x => x.id === args.key))
       return reply({ok:true, scenario_capture:false});
     if (module === 'vpn' && action === 'subscription') return reply({ok:true});
+    if (module === 'network' && action === 'router_audit') return reply({ok:true,checked:42,token:'preview',can_restore:true,
+      changes:[{path:'ip/route',key:'198.18.0.0/16',problem:'disabled',fields:['disabled'],repairable:true}]});
     if (module === 'network' && action === 'routes_page') return reply({ok:true, page:1, size:40, count:0, rows:[]});
     if (module === 'router' && action === 'inspect' && status.fixtureRoutes)
       return reply({ok:true, routes:status.fixtureRoutes});
@@ -71,6 +74,8 @@ function installMocks(initial) {
           api.unexpected.push(path);
         } else if (body.id !== status.active || body.revision !== status.revision) {
           result = {ok:false, message:'Настройки изменились в другой вкладке. Откройте редактор заново'};
+        } else if (body.module === 'network' && body.action === 'router_restore') {
+          result = {ok:true,checked:42,restored:1,changes:[],can_restore:false};
         } else if (body.module === 'network' && body.action === 'upsert') {
           const rows = status.network[body.args.kind];
           const i = rows.findIndex(row => row.id === body.args.row.id);
@@ -224,9 +229,27 @@ async function routeScope(browser, errors) {
   return {ok:exact&&filtered.includes('192.168.88.0/24')&&!filtered.includes('10.0.0.35/32'),exact};
 }
 
+async function auditRouter(browser,errors) {
+  const page=await openPanel(browser,'core',{...status(),router_configured:true},errors);
+  const repair=page.locator('#router-repair');
+  assert(await repair.isDisabled());
+  await page.locator('#router-audit').click();
+  await page.locator('#core-router-diff tbody tr').first().waitFor();
+  assert.equal(await page.evaluate(()=>testAPI.submissions.length),0);
+  await repair.click();
+  await button(page.locator('dialog[open]'),'Восстановить').click();
+  await page.locator('#core-router-check .positive').waitFor();
+  assert(await repair.isDisabled());
+  const sent=await page.evaluate(()=>testAPI.submissions);
+  assert.equal(sent.length,1);
+  assert.equal(sent[0].body.action,'router_restore');
+  assert.deepEqual(sent[0].body.args,{token:'preview'});
+  return {ok:true};
+}
 async function routes(browser, errors) {
   const page = await openPanel(browser, 'routes', status(), errors);
-  await button(page.locator('#routes'), 'Ручные · 0').click();
+  assert.equal(await page.locator('#routes .segments button').filter({hasText:/Ручные/}).count(),0);
+  await page.locator('#route-client').waitFor();
   await navigate(page, 'clients');
   await navigate(page, 'routes');
   await button(page.locator('#routes'), 'Добавить маршрут').click();
@@ -386,7 +409,7 @@ async function main() {
     '--disable-background-networking', '--disable-sync', '--no-first-run',
     '--disable-component-update', '--host-resolver-rules=MAP * ~NOTFOUND'
   ]});
-  const tests = [scenarios, dns, routes, routeScope, staleTask, availability, nestedOr];
+  const tests = [scenarios, dns, routes, auditRouter, routeScope, staleTask, availability, nestedOr];
   let failed = 0, broken = 0;
   try {
     for (const test of tests) {

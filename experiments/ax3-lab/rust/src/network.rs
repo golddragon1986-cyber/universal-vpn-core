@@ -280,31 +280,35 @@ pub(crate) fn personal_rules(
         return Ok(child["dns"].clone());
     }
     let ids: BTreeSet<_> = suffix.split(',').collect();
-    let mut selected = Vec::new();
-    for row in network["rules"].as_array().into_iter().flatten() {
-        if row["id"].as_str().is_some_and(|id| ids.contains(id)) {
-            let mut item = row.clone();
-            let fields = item.as_object_mut().ok_or("Нет правила клиента")?;
-            fields.remove("members");
-            fields.remove("export");
-            selected.push(item);
+    let mut data = json!({"routes":[],"rules":[]});
+    let mut count = 0;
+    for (kind, prefix) in [("rules",""), ("routes","route:")] {
+        for row in network[kind].as_array().into_iter().flatten() {
+            if row["id"].as_str().is_some_and(|id| ids.contains(format!("{prefix}{id}").as_str())) {
+                let mut item = row.clone();
+                let fields = item.as_object_mut().ok_or("Нет правила клиента")?;
+                fields.remove("members");
+                fields.remove("export");
+                data[kind].as_array_mut().unwrap().push(item);
+                count += 1;
+            }
         }
     }
-    if selected.len() != ids.len() {
+    if count != ids.len() {
         return Err("Не удалось определить правила клиента");
     }
-    let data = json!({"rules":selected});
     let net = read(&data)?;
     let mut owners = vec![];
     let mut extra = policy::compile(&net, child, &choices(core, view), &mut owners, &mut vec![])?;
     let mut uids = Vec::with_capacity(extra.len());
     for (line, owner) in extra.iter_mut().zip(owners) {
-        let row = &data["rules"][(owner - 1) as usize];
+        let (kind,origin) = if owner < 0 { ("routes","route") } else { ("rules","rule") };
+        let row = &data[kind][(owner.unsigned_abs() - 1) as usize];
         if row["target"] == "SELECTOR" {
             let (expr, _, nr) = crate::scenario::pieces(line.as_str().ok_or("Нет условия")?)?;
             *line = format!("{expr},{channel}{}", if nr { ",no-resolve" } else { "" }).into();
         }
-        let uid = crate::rule_ids::manual(row["id"].as_str().ok_or("Нет идентификатора правила")?);
+        let uid = crate::rule_ids::network_uid(origin, row["id"].as_str().ok_or("Нет идентификатора правила")?);
         uids.push(Value::String(uid));
     }
     let mut dns_cfg = json!({"dns":child["dns"],"rule-providers":child["rule-providers"]});
@@ -667,11 +671,11 @@ mod tests {
         assert!(rules.contains(&json!(format!("SUB-RULE,(SRC-IP-CIDR,10.0.0.35/32),{scoped}"))));
         assert!(rules.contains(&json!("DOMAIN,global.example.org,DIRECT")));
         let at=rules.iter().position(|v|v=="DST-PORT,123,REJECT").unwrap();
-        let uid=crate::rule_ids::manual("mixed");
+        let uid=crate::rule_ids::network_uid("rule","mixed");
         assert_eq!(core["uvpnc-rule-ids"][""][at],uid);
         assert_eq!(core["uvpnc-rule-ids"][&scoped][1],uid);
         assert_eq!(root["rule_book"][&uid]["index"],2);
-        assert_eq!(root["rule_book"][crate::rule_ids::manual("local")]["editor"],"local");
+        assert_eq!(root["rule_book"][crate::rule_ids::network_uid("rule","local")]["editor"],"local");
         assert_ne!(core["sniffer"]["bittorrent"],true);
         assert!(root["network"]["rules"][1].get("members").is_none());
     }

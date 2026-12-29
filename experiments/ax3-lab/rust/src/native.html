@@ -301,17 +301,33 @@ textarea:focus-visible{outline:2px solid var(--blue);outline-offset:3px}
 #geodata td .flex{gap:5px}
 #geodata :is(input,textarea){max-width:100%}
 #geodata .stack>textarea{width:100%;resize:vertical}
+#component-tools,#release-picker{gap:9px}
+#component-tools{padding-block:12px}
+#component-tools :is(button,.button){min-height:34px;font-size:13px;padding:5px 10px}
+#component-tools #component-catalog{border-top:1px solid var(--line);padding-top:10px}
+#component-tools :is(#release-info,#component-catalog):empty{display:none}
+#component-tools #image-info{font-size:13px}
 #geodata #geo-items td .status{font-size:12px}
+.geo-settings{--dialog-width:590px!important;overflow-wrap:anywhere}
+.geo-settings :is(textarea,select){width:100%;min-width:0}
+.geo-settings textarea{resize:vertical}
+.geo-settings .negative{margin-right:auto}
+.geo-modes.segments{display:flex;flex-wrap:wrap;width:100%}
+.geo-modes.segments button{flex:1 1 auto;white-space:normal}
+.route-toolbar .form-field{flex:0 1 420px;min-width:0}
+.route-toolbar select{max-width:100%;text-overflow:ellipsis}
+.route-manual>summary{cursor:pointer;font-weight:600;margin-bottom:10px}
 #network-effective-routes td button{border:0;background:none;color:#a6c5ff;padding:3px 0;min-height:28px;font-weight:520;text-align:left;justify-content:start}
 #network-effective-routes td button:hover{text-decoration:underline}
 @media(min-width:736px){
   :is(#geo-items,#geo-builtins,#network-effective-routes) :is(td,th){padding:9px 10px}
   #geo-items td:nth-child(4){min-width:100px}
-  #geo-items td:nth-child(5){width:124px}
-  #geo-items td:last-child>.flex{align-items:flex-end;flex-direction:column}
-  #geo-items td:last-child details[open]{width:min(190px,100%)}
-  #geo-items td:last-child summary{cursor:pointer}
-  #geo-items td:last-child details[open]>.stack{gap:8px;text-align:left}
+  #geo-items td:nth-child(5){width:29%}
+  #geo-items td:last-child>.flex{justify-content:flex-end}
+  #geo-items td:last-child button{font-size:13px;padding:5px 8px;white-space:normal}
+  #geo-items td:first-child{width:21%}
+  #geo-items td:nth-child(3){width:17%}
+  #geo-items td .stack{gap:4px}
   #network-effective-routes td:first-child{width:74px;min-width:48px;color:var(--muted)}
   #network-effective-routes th:first-child,#network-effective-routes th:last-child{white-space:nowrap}
   #network-effective-routes td:nth-child(2){min-width:153px;white-space:nowrap}
@@ -506,10 +522,11 @@ main{padding-top:10px}
   #overview :is(.metrics,.overview-left>.box,#subscriptions-summary,#usage-card){grid-column:1/-1}
   #active-card,#system-card{order:-1}
 }
-#dns-params .dns-choices{display:grid;grid-template-columns:minmax(0,2fr) minmax(145px,1fr) auto;gap:12px;align-items:end}
+#dns-params .dns-choices{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1.65fr) minmax(118px,1fr) auto;gap:10px;align-items:end}
 #dns-params .dns-choices>*{min-width:0}
 #dns-params select{width:100%;text-overflow:ellipsis}
-@media(max-width:825px){#dns-params .dns-choices{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:1120px){#dns-params .dns-choices{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:650px){#dns-params .dns-choices{grid-template-columns:minmax(0,1fr)}}
 #json-tools{justify-content:flex-start}
 #json-tools label{display:flex;flex-direction:row;align-items:center;font-weight:400}
 #json-tools input[type=checkbox]{flex-shrink:0;margin:0}
@@ -924,6 +941,7 @@ main{padding-top:10px}
     </div>
   </div>
   <div id="core-veth" class="box stack"></div>
+  <section id="core-router-check" class="box stack" hidden></section>
   <div class="box list"><div class="list-head"><h2>Процессы</h2></div><div id="processes"></div><p class="hint">Доля CPU рассчитана по всем ядрам между двумя обновлениями.</p></div>
   <p class="hint">Показатели процессов и ресурсов обновляются каждые 2 секунды. Управление пакетами находится в разделе «Компоненты».</p>
 </section>
@@ -933,30 +951,31 @@ main{padding-top:10px}
 <section hidden class="stack" id="scheduler"></section>
 <section hidden class="stack" id="templates"></section>
 <section hidden class="stack" id="components">
- <section id="release-picker" class="box stack">
-  <div class="spread" style="flex-wrap:wrap;gap:10px">
+ <div class="box stack" id="component-tools">
+ <section id="release-picker" class="stack">
+  <div class="spread">
    <h3>Universal VPN Core</h3>
-   <div class="flex wrap" style="max-width:100%">
+   <div class="flex wrap">
     <select id="release-target" hidden style="max-width:100%"></select>
     <button type="button" id="release-list">Выбрать версию</button>
     <button type="button" id="release-more" hidden>Ещё</button>
+    <button id="update-diagnose" type="button">Проверить готовность</button>
+    <button id="update-archive" type="button" hidden>Выбрать GitHub TAR</button>
+    <a class="button" id="update-report" download="uvpnc-update.json" hidden>Скачать отчёт</a>
    </div>
   </div>
   <div id="release-info" class="hint" role="status"></div>
-  <div class="flex wrap">
-   <button id="update-diagnose" type="button">Проверить готовность</button>
-   <button id="update-archive" type="button" hidden>Выбрать GitHub TAR</button>
-   <a class="button" id="update-report" download="uvpnc-update.json" hidden>Скачать отчёт</a>
-  </div>
   <div id="update-issues" class="stack" role="status" hidden style="overflow-wrap:anywhere;min-width:0"></div>
  </section>
- <section id="image-update" class="box spread" hidden style="flex-wrap:wrap">
+ <section id="image-update" class="spread" hidden style="flex-wrap:wrap">
   <div><h3>Образ контейнера</h3><div id="image-info" style="color:var(--muted)" role="status"></div></div>
   <div class="flex wrap">
    <label id="archive-option" hidden><input type="checkbox" id="image-archive" style="width:auto"> GitHub TAR</label>
    <button type="button" class="primary" id="image-check">Проверить / обновить образ</button>
   </div>
  </section>
+ <div id="component-catalog"></div>
+ </div>
  <div id="packages" class="stack"></div><div class="stack" id="release-components"></div>
 </section>
 <section hidden class="stack" id="logs"><details class="box" id="action-log-fold"><summary>Журнал действий</summary><div id="action-log" class="stack"></div></details><div class="stack" id="core-log"></div></section>

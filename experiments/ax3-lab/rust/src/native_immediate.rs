@@ -18,7 +18,7 @@ pub(super) fn subscription(view: &Value, key: &str) -> bool {
 // Called by the event log while the queue is locked. Do not query status here.
 pub(crate) fn immediate_request(path: &str, req: &Value) -> bool {
     if path == "/api/native/edit" && (req["module"] == "vpn"
-        || req["module"] == "network" && req["action"] == "client_sync") {
+        || req["module"] == "network" && matches!(req["action"].as_str(),Some("client_sync"|"router_restore"))) {
         return true;
     }
     if path != "/api/native/draft" && !(path == "/api/native/edit" && req["module"] == "scenario" && req["action"] == "settings") {
@@ -155,6 +155,7 @@ pub(super) fn settings(old: &Value, key: &str, value: &Value) -> Checked<Value> 
 // overwrite a newer revision or another tab's unfinished work.
 pub(super) fn vpn(base: &Value, req: &Value, action: &str) -> Checked<Value> {
     let args = &req["args"];
+    crate::vpn::guard_disable(&base["preview"],action,args)?;
     let mut input = applied(base)?;
     let view = &base["view"];
     let mut modules = input["modules"].take();

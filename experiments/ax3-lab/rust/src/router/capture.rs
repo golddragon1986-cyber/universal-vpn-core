@@ -1,6 +1,7 @@
 //! Scoped RouterOS ingress. A replacement is built ahead of its predecessor.
 //! The existing 0.7.3 policy and all access lists remain the fallback.
 use super::*;
+pub(crate) mod audit;
 use crate::vpn::endpoints::{self, Servers};
 type Prefixes = BTreeMap<String, u16>;
 type Sources = BTreeMap<String, bool>; // true = bypass the container

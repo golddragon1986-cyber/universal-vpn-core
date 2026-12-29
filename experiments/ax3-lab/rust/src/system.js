@@ -103,10 +103,10 @@ window.metaCubePicker=route=>{
 };
 function geo(v){
  const host=$('geodata');
- if(!stamp('geodata',[v.revision,v.active,v.planned,v.pending,v.geodata]))return;
+ if(!stamp('geodata',[v.revision,v.active,v.planned,v.pending,v.geodata,v.geo_rule_links]))return;
  const query=(action,args)=>moduleRun('geo',action,args);
  const kinds=[['domain','Домены'],['ipcidr','IP и подсети']];
- const targets=[['','Без правила'],['SELECTOR','Основной маршрут'],['DIRECT','Напрямую'],['TRANSIT','Через роутер'],['REJECT','Блокировать']];
+ const targets=[['','Без отдельного правила'],['SELECTOR','Основной маршрут'],['DIRECT','Напрямую'],['TRANSIT','Через роутер'],['REJECT','Блокировать']];
  const typeLabel=t=>kinds.find(x=>x[0]===t)?.[1]||({classical:'Смешанные правила'}[t]||t);
  const split=t=>t.trim().split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
  function details(title,...nodes){
@@ -205,20 +205,36 @@ function geo(v){
   if(item.registered)buttons.append(button('Выбрать',()=>choose(item)));
   else if(item.available)buttons.append(button('Открыть',()=>inspect(item.key,'browse',params)));
   if(!item.editable)return buttons;
-  const more=el('details'),menu=el('div','stack');
-  if(!item.registered){
-   const route=select(targets,item.target);
-   menu.append(field('Маршрут',route),act('Сохранить маршрут',()=>save('geo','target',{...params,target:route.value})));
-   if(!item.local)menu.append(act('Обновить',()=>save('geo','refresh',params)))
-  }
-  if(!item.local){
-   const list=el('textarea');list.rows=3;
-   menu.append(field('Заменить зеркала · сейчас '+(item.mirrors||0),list),act('Сохранить зеркала',async()=>{
-    if(!item.mirrors||confirm('Заменить все зеркала этого источника?'))await save('geo','mirrors',{...params,mirrors:split(list.value)})
-   }))
-  }
-  menu.append(act('Удалить',async()=>{if(confirm('Убрать «'+item.key+'» из черновика?'))await save('geo','delete',params)}));
-  more.append(el('summary','','Настроить'),menu);buttons.append(more);return buttons
+  if(!item.registered&&!item.local)buttons.prepend(act('Обновить',()=>save('geo','refresh',params,{id:v.active,revision:v.revision})));
+  buttons.append(button('Настроить',()=>{
+   const d=window.conditionUI.modal('Настройки GeoDAT'),menu=d.content;
+   d.dialog.classList.add('geo-settings');
+   const version={id:v.active,revision:v.revision};
+   const title=el('strong','',item.key);title.translate=false;menu.append(title);
+   let busy=false;
+   function command(label,action,values,question){
+     return button(label,d.guard(async()=>{
+       if(busy||question&&!confirm(question))return;
+       busy=true;d.dialog.inert=true;
+       try{await save('geo',action,{...params,...values?.()},version);d.close()}
+       finally{d.dialog.inert=false;busy=false}
+     }));
+   }
+   if(!item.registered){
+     const route=select(targets,item.target);
+     menu.append(field('Маршрут',route),row(command('Сохранить маршрут','target',()=>({target:route.value}))));
+   }
+   if(!item.local){
+     const mirrors=el('textarea');mirrors.rows=3;mirrors.placeholder='https://…';
+     menu.append(field('Заменить зеркала · сейчас '+(item.mirrors||0),mirrors),
+       row(command('Сохранить зеркала','mirrors',()=>({mirrors:split(mirrors.value)}),item.mirrors?'Заменить все зеркала этого источника?':'')));
+   }
+   const remove=command('Удалить','delete',null,'Убрать «'+item.key+'» из черновика?');
+   remove.className='negative';d.buttons.append(remove);
+   d.buttons.append(button('Закрыть',()=>d.close()));
+   d.open();
+  }));
+  return buttons
  }
  function filtered(){
   const q=find.value.trim().toLowerCase(),f=scope.value;
@@ -247,7 +263,7 @@ function geo(v){
   const items=filtered(),seen=new Set();
   const bytes=items.reduce((sum,r)=>{if(!r.file||seen.has(r.file))return sum;seen.add(r.file);return sum+(r.bytes||0)},0);
   title.textContent='Показано '+items.length+' из '+data.length+' · файлов '+seen.size+' · '+size(bytes);
-  table('geo-items',['Набор и источник','Тип и категория','Файл и записи','Привязки','Действия'],items.map(r=>{
+  table('geo-items',['Набор и источник','Тип и категория','Размер и записи','Привязки','Действия'],items.map(r=>{
    const name=el('div','stack'),desc=el('div','stack'),meta=el('div','stack'),bindings=list(r.bindings);
    const origin=r.origin||(r.local?'Локальный набор':/^PROFILE-|^vpn-/.test(r.key)?'Профиль подписки':'Конфигурация');
    name.append(el('strong','',r.key),note(origin));
@@ -255,14 +271,28 @@ function geo(v){
    if(r.registered)meta.append(badge('Источник'));
    else{
     meta.append(badge(r.changed?'В черновике':r.live?'В ядре':'В конфигурации',r.live&&!r.changed?'positive':'dim'));
-    if(r.file){
-     const label=note((r.file.startsWith(r.key+'.')?'':r.file+' · ')+size(r.bytes));
-     label.title=r.file;meta.append(label)
-    }
+    if(r.file)meta.append(note(size(r.bytes)));
     if(r.count!=null)meta.append(note('Записей · '+fmt(r.count)))
    }
-   const refs=bindings.length?details('Связей · '+bindings.length,...bindings.map(x=>binding(r.key,x))):note(targets.find(t=>t[0]===r.target)?.[1]||'—');
-   if(bindings.length){refs.className='geo-bindings';refs.querySelector('summary').textContent='Связи ('+bindings.length+')'}
+   const refs=el('div','stack geo-bindings'),seen=new Set();
+   for(const hit of list(v.geo_rule_links?.[r.key])){
+     const uid=hit.uid,rec=v.rule_book?.[uid];
+     if(!rec||seen.has(uid))continue;
+     seen.add(uid);
+     const links=window.editorLinks,scene=list(v.scenarios).find(i=>i.id===hit.scenario);
+     const txt=rec.name||'Правило №'+hit.index;
+     if(scene&&rec.scenario)refs.append(links?.scenario(scene.id,scene.name)||note(scene.name));
+     refs.append(rec.origin==='rule'?links?.rule(rec.editor,txt)||note(txt):
+       rec.scenario?links?.scenarioRule(rec.scenario,{rule_uid:uid,scenario_id:rec.scenario},txt)||note(txt):note(txt));
+   }
+   for(const entry of bindings){
+     if(v.geo_rule_links&&/^Правило №/.test(entry))continue;
+     refs.append(binding(r.key,entry));
+   }
+   if(!refs.childElementCount){
+     if(r.target)refs.append(note(targets.find(t=>t[0]===r.target)?.[1]||r.target));
+     else refs.append(note('Нет активных привязок'));
+   }
    return [name,desc,meta,refs,actions(r)]
   }),'Подходящих наборов нет')
  }
@@ -478,6 +508,65 @@ function logPanel(host,p,actions){
    rows=items;paint();
  }};
 }
+function routerCheck(v){
+ const host=$('core-router-check');host.hidden=!v.router_configured;
+ if(host.hidden||!stamp(host.id,[v.revision,v.active,v.pending,v.router_configured]))return;
+ const version={id:v.active,revision:v.revision},report=el('div','stack'),status=note('Проверяются применённые настройки. Черновик и сторонние правила не меняются.');
+ const audit=button('Проверить',()=>execute(false)),repair=button('Восстановить',()=>{
+   if(!snapshot?.can_restore)return;
+   const d=window.conditionUI.modal('Восстановить правила и маршруты RouterOS?');
+   d.content.append(note('Будут восстановлены только перечисленные записи контейнера. Перехват трафика вернётся к применённым настройкам. Соединения могут переподключиться.'));
+   d.save('Восстановить',()=>execute(true));d.open();
+ });
+ audit.id='router-audit';repair.id='router-repair';repair.className='primary';repair.disabled=true;
+ status.setAttribute('role','status');
+ const head=row(el('h2','','Правила и маршруты RouterOS'),row(audit,repair));head.className='spread';
+ host.replaceChildren(head,status,report);
+ const reasons={missing:'Отсутствует',disabled:'Отключено',changed:'Изменено',inactive:'Неактивно',conflict:'Конфликт',order:'Нарушен порядок'};
+ let snapshot=null;
+ async function execute(write){
+   if(audit.disabled||stale(version))return;
+   const token=snapshot?.token;
+   snapshot=null;audit.disabled=repair.disabled=true;
+   status.className='hint';status.textContent=write?'Восстанавливаем и проверяем…':'Проверяем RouterOS…';
+   try{
+     const answer=write?await window.moduleEdit('network','router_restore',{token},version):
+       await window.moduleRun('network','router_audit',{},version);
+     if(!report.isConnected||stale(version))return;
+     snapshot=answer;
+     const rows=list(answer.changes);
+     report.replaceChildren();repair.disabled=!answer.can_restore;
+     status.className=rows.length?'warn':'positive';
+     status.textContent=[answer.restored&&'Восстановлено · '+answer.restored,'Проверено · '+answer.checked,
+       rows.length?'Расхождений · '+rows.length:'Всё соответствует',new Date().toLocaleTimeString()].filter(Boolean).join('   ·   ');
+     if(rows.length){
+       const grid=el('div');grid.id='core-router-diff';report.append(grid);
+       table(grid.id,['Раздел','Запись','Состояние','Поля'],rows.map(r=>[
+        r.path,r.key,el('span',r.repairable?'warn':'negative',reasons[r.problem]||r.problem),list(r.fields).join(', ')||'—']));
+       if(!answer.can_restore)report.append(note('Есть конфликты или нарушен порядок. Проверьте отмеченные записи вручную, затем повторите сверку.'));
+     }
+   }catch(e){status.className='negative';status.textContent=e.message;report.replaceChildren()}
+   finally{audit.disabled=false}
+ }
+}
+window.addEventListener('DOMContentLoaded',()=>window.panelI18n?.add({
+ 'Настройки GeoDAT':'GeoDAT settings','Существующий':'Existing','Новый источник HTTPS':'New HTTPS source',
+ 'Каталог MetaCubeX':'MetaCubeX catalog','Размер и записи':'Size and entries','Без отдельного правила':'No standalone rule',
+ 'Нет активных привязок':'No active bindings','У клиентов':'In use','DNS для':'DNS for','Маршруты для':'Routes for',
+ 'Управление ручными маршрутами':'Manage manual routes',
+ 'Канал назначен клиенту. Сначала измените назначение в разделе «Клиенты»':'This channel is assigned to a client. Change the assignment under Clients first.',
+ 'Правила и маршруты RouterOS':'RouterOS rules and routes','Восстановить правила и маршруты RouterOS?':'Restore RouterOS rules and routes?',
+ 'Проверяются применённые настройки. Черновик и сторонние правила не меняются.':'Checks use the applied settings. The draft and unrelated rules stay unchanged.',
+ 'Будут восстановлены только перечисленные записи контейнера. Перехват трафика вернётся к применённым настройкам. Соединения могут переподключиться.':'Only the listed container entries will be restored. Traffic capture will follow the applied settings. Connections may reconnect.',
+ 'Восстанавливаем и проверяем…':'Restoring and checking…','Проверяем RouterOS…':'Checking RouterOS…',
+ 'Проверено':'Checked','Восстановлено':'Restored','Расхождений':'Differences','Всё соответствует':'All entries match',
+ 'Нарушен порядок':'Wrong order','Отсутствует':'Missing','Конфликт':'Conflict','Поля':'Fields','Неактивно':'Inactive',
+ 'Показана персональная таблица. Общие правила и маршруты не применяются.':'Showing personal routes. Shared rules and routes are excluded.',
+ 'Экспорт в RouterOS доступен для общих маршрутов. Для персональных назначений применяется таблица клиента.':'RouterOS export is available for shared routes. Personal assignments use the client table.',
+ 'DNS выбранного клиента. Изменения настроек затронут всех участников сценария.':'DNS for this client. Changes affect all participants of this scenario.',
+ 'Проверяется действующий DNS выбранного клиента без учёта черновика.':'Checks use the selected client’s applied DNS settings.',
+ 'Запись будет удалена у всех выбранных участников.':'This entry will be removed for all participants.'
+}));
 let last='';
 const fail=e=>toast(e.message,true);
 $('action-log-fold').addEventListener('toggle',()=>{
@@ -497,6 +586,7 @@ window.renderSystem=(v,p)=>{
  if(!changed&&!['logs','queue','quick-setup','components'].includes(p)&&$(p)._systemRev===v.revision)return;
  $(p)._systemRev=v.revision;
  if(p==='scenarios')library(v);
+ if(p==='core')routerCheck(v);
  if(p==='geodata')geo(v);
  if(p==='backup')backups();
  if(p==='logs'&&(changed||!window.telemetryLive?.()))logs(p).catch(fail);

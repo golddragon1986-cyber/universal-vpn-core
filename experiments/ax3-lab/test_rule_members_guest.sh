@@ -36,6 +36,13 @@ cd /etc/mihomo
  grep -q '"ready":true' /tmp/ready
  wget -qO /tmp/status "$api/status"
  report applied /tmp/status
+ request edit '"module":"network","action":"replace","args":{"kind":"routes","rows":[{"id":"private","members":["pc"],"name":"PC","network":"9.9.9.0/24","metric":77,"target":"REJECT","enabled":true},{"id":"main","name":"Common","network":"9.9.9.0/24","metric":88,"target":"DIRECT","enabled":true}]}'
+ for who in pc office '*'; do
+    request run '"module":"network","action":"routes_page","args":{"client":"'$who'","query":"9.9.9.0/24","page":1}'
+    if test "$who" = '*';then report routesmain /tmp/result;else report routes$who /tmp/result;fi
+ done
+ request apply '"allow_capture":true'
+ sleep 1
  trace(){
    request run '"module":"diagnostics","action":"trace","args":{"client":"'$1'","destination":"demo.example.org","ip":"203.0.113.1","port":'$2',"network":"tcp"}'
    report "$3" /tmp/result

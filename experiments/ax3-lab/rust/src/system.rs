@@ -273,7 +273,7 @@ pub fn track(post: bool, path: &str, args: &Value) -> Option<Ticket> {
             | "reports"
             | "domains"
             | "router_clients"
-            | "router_diff"
+            | "router_diff" | "router_audit" | "routes_page"
     ) {
         return None;
     }

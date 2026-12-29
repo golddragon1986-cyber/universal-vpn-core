@@ -240,7 +240,12 @@ async function checks(entries,select=false){
 }
 let lastReport=null;
 const confirmChange=message=>confirm(window.uiText?.(message)??message);
+const assigned=(n,snapshot=data)=>!!n.assigned||list(snapshot.assigned_channels).includes(n.name);
 function confirmDisable(snapshot,args,active=false){
+  if(list(snapshot.nodes).some(n=>assigned(n,snapshot)&&(n.name===args.name||args.names?.includes(n.name)||
+    !n.profile&&args.subscription&&n.subscription_id===args.subscription))){
+    toast('Канал назначен клиенту. Сначала измените назначение в разделе «Клиенты»',true);return false
+  }
   const channel=snapshot.preferred||snapshot.channel;
   const primary=list(snapshot.nodes).some(n=>(n.channel||'CHANNEL-'+n.name)===channel&&
     (args.name?n.name===args.name:!n.profile&&(args.subscription?n.subscription_id===args.subscription:args.names?.includes(n.name))));
@@ -365,9 +370,9 @@ function item(n){
   },'v-toggle'+(enabled?' positive':''),disabled);
   if(n.profile)state.title=enabled?(primary?'Отключить сценарий и перейти на DIRECT':active?'Отключить сценарий':'Отключить отдельный канал'):
     'Сделать доступным для выбора маршрута, сети и клиента без смены сценария';
-  if(n.assigned){
-    state.disabled=true;
-    state.title='Профиль используется персональным сценарием. Сначала измените назначения клиентов';
+  if(assigned(n)){
+    state.disabled=true;state.textContent='У клиентов';state.classList.add('positive');
+    state.title='Канал назначен клиенту. Сначала измените назначение в разделе «Клиенты»';
   }
   const r=row('v-row v-entry'+(selected?' v-picked':''),expand,flagIcon(n),identity,meter,probeButton(n),state);
   marked.onchange=()=>{
@@ -473,7 +478,7 @@ function subscription(sub,members){
       return save('set_enabled',full?{subscription:sub.id,enabled}:{names,enabled})
     };
     actions.append(act(full?'Включить все':'Включить показанные',()=>choose(true),'',loading||ordinary.every(n=>n.enabled)&&!(auto&&sub.balance_paused)),
-      act(full?'Отключить все':'Отключить показанные',()=>choose(false),'',loading||ordinary.every(n=>!n.enabled)&&!(auto&&!sub.balance_paused)))
+      act(full?'Отключить все':'Отключить показанные',()=>choose(false),'',loading||ordinary.some(n=>assigned(n))||ordinary.every(n=>!n.enabled)&&!(auto&&!sub.balance_paused)))
   }
   actions.append(act('Обновить трафик',()=>save('usage',{subscription:sub.id}),'',loading||!sub.configured));
   line.append(el('small','hint','Включено '+sub.enabled+' из '+sub.count),actions);

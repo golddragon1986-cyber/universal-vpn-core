@@ -28,6 +28,7 @@ const status={
   },
   vpn:{},traffic:{},subs:[],personal:{[profile]:{name:'EU',channels:['CHANNEL-good'],profile:'profile-eu'}},
   automation:{tasks:{
+    'vpn-health':{name:'Probe all',enabled:true,steps:[],interval:120},
     personal:{name:'Group job',owner_scenario:profile,owner_scope:'personal',enabled:true,steps:[],interval:300},
     idle:{name:'Inactive group',owner_scenario:base,owner_scope:'personal',enabled:true,steps:[],interval:300}
   }}
@@ -102,6 +103,18 @@ async function main(){
     assert.match(await card('Group job').innerText(),/Один запуск на группу/);
     assert(await btn(card('Group job'),'Запустить').isEnabled());
     assert(await btn(card('Inactive group'),'Запустить').isDisabled());
+    for(const width of [1366,1073,820,390]){
+      await page.setViewportSize({width,height:840});
+      for(const [name,n] of [['Probe all',4],['Group job',5]]){
+        const info=await card(name).evaluate(c=>{
+          const b=c.querySelectorAll('.au-actions button');
+          const edge=c.getBoundingClientRect().right-1-parseFloat(getComputedStyle(c).paddingRight);
+          return [b.length,Math.round(edge-b[b.length-1].getBoundingClientRect().right),c.scrollWidth-c.clientWidth];
+        });
+        assert.deepEqual(info,[n,0,0]);
+      }
+    }
+    await page.setViewportSize({width:1366,height:840});
     const task=page.locator('dialog.au-dialog[open]'),owner=task.locator('select:has(option[value="personal:'+profile+'"])');
     await btn(card('Group job'),'Редактировать').click();
     assert.equal(await owner.inputValue(),'personal:'+profile);

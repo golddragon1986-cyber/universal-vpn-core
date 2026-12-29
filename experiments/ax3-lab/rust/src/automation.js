@@ -67,14 +67,20 @@ css.textContent=`
 #scheduler,#balancers-extra,.au-wizard-balancers{container-type:inline-size}
 :is(#scheduler,#balancers-extra,.au-wizard-balancers) .au-card>.spread:first-child{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center}
 :is(#scheduler,#balancers-extra) .au-card .au-actions{display:grid}
-#scheduler .au-card .au-actions{grid-template-columns:94px 124px 114px 112px 86px}
+#scheduler .au-card .au-actions{
+  grid-template-columns:94px 124px 114px minmax(112px,max-content);
+  grid-auto-flow:column;grid-auto-columns:86px;justify-content:end
+}
 #balancers-extra .au-card .au-actions{grid-template-columns:148px 116px 88px}
 @container (max-width:810px){
   #scheduler .au-card>.spread:first-child{grid-template-columns:minmax(0,1fr)}
 }
 @container (max-width:650px){
   :is(#balancers-extra,.au-wizard-balancers) .au-card>.spread:first-child{grid-template-columns:minmax(0,1fr)}
-  #scheduler .au-card .au-actions,#balancers-extra .au-card .au-actions{grid-template-columns:repeat(3,minmax(0,1fr))}
+  #balancers-extra .au-card .au-actions{grid-template-columns:repeat(3,minmax(0,1fr))}
+  #scheduler .au-card .au-actions{grid-auto-flow:row;grid-template-columns:repeat(2,minmax(0,1fr))}
+  #scheduler .au-card .au-actions>button:nth-child(5){grid-column:1/-1}
+  #scheduler .au-card .au-actions>button{overflow-wrap:anywhere}
 }
 @container (max-width:455px){
   #scheduler .au-card .au-actions,#balancers-extra .au-card .au-actions{grid-template-columns:repeat(2,minmax(0,1fr))}

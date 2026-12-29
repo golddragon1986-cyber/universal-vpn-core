@@ -577,6 +577,41 @@ pub fn apply(data: &Value, cfg: &mut Value, v: &mut Value) -> Checked<()> {
     v["geo_rules"] = extra.into();
     Ok(())
 }
+#[test]
+fn links_include_exact_shared_and_personal_rules_once(){
+    let config=json!({"rule-providers":{"news":{},"news2":{}},
+        "rules":["RULE-SET,news,DIRECT"],"sub-rules":{"pc":["AND,((RULE-SET,news2),(RULE-SET,news)),REJECT"],"net":["RULE-SET,news,REJECT"]},
+        "uvpnc-scenarios":{"":"root","pc":"test","net":"test"},
+        "uvpnc-rule-ids":{"":["one"],"pc":["two"],"net":["two"]}});
+    let links=rule_links(&config);
+    assert_eq!(links["news"].as_array().unwrap().len(),2);
+    assert_eq!(links["news2"],json!([{"uid":"two","scenario":"test","index":1}]));
+}
+
+// Retain the logical rule and scenario identifiers, including personal tables.
+// Never persist proxy names, provider URLs or the raw rule expression here.
+pub(crate) fn rule_links(cfg: &Value) -> Value {
+    let mut links = json!({});
+    let mut seen = std::collections::BTreeSet::new();
+    for (table, ids) in cfg["uvpnc-rule-ids"].as_object().into_iter().flatten() {
+        let rules = if table.is_empty() { &cfg["rules"] } else { &cfg["sub-rules"][table] };
+        for (i, row) in rules.as_array().into_iter().flatten().enumerate() {
+            let uid = &ids[i];
+            let mut words = s(row).split(',').map(|x| x.trim_matches(['(', ')', ' ']));
+            while let Some(kind) = words.next() {
+                if !kind.eq_ignore_ascii_case("RULE-SET") { continue; }
+                let Some(key) = words.next() else { break };
+                if cfg["rule-providers"].get(key).is_none() || !seen.insert((key,s(uid))) { continue; }
+                if links.get(key).is_none() { links[key] = json!([]); }
+                links[key].as_array_mut().unwrap().push(json!({
+                    "uid":uid,"scenario":cfg["uvpnc-scenarios"][table],"index":i+1
+                }));
+            }
+        }
+    }
+    links
+}
+
 pub fn route(cfg: &mut Value, v: &mut Value) -> Checked<()> {
     let list = cfg["rules"].as_array_mut().ok_or(FORMAT)?;
     let offset = crate::settings::protected_prefix(list);

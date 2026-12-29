@@ -4,7 +4,7 @@ use super::*;
 #[path = "lan_sync.rs"]
 pub(super) mod lan_sync;
 #[path = "panel_ports.rs"]
-mod panel_ports;
+pub(in crate::router) mod panel_ports;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 

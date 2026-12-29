@@ -26,6 +26,8 @@ pub(super) struct Route {
     name: String,
     network: String,
     metric: u16,
+    #[serde(default = "common", skip_serializing_if = "only_common")]
+    members: Vec<String>,
     target: String,
     enabled: bool,
     #[serde(default)]
@@ -66,24 +68,26 @@ pub(super) fn index_members(net: &mut Network) -> Checked<()> {
     let clients: BTreeSet<_> = net.clients.iter()
         .filter(|c| crate::personal::is_route(&c.route))
         .map(|c| c.id.as_str()).collect();
-    for rule in &net.rules {
+    let rules = net.rules.iter().map(|r| (&r.members,r.enabled,r.export,r.id.clone()));
+    let routes = net.routes.iter().map(|r| (&r.members,r.enabled,r.export,format!("route:{}",r.id)));
+    for (members, enabled, export, key) in rules.chain(routes) {
         let mut seen = BTreeSet::new();
-        if rule.members.is_empty() || rule.members.len() > 513 {
+        if members.is_empty() || members.len() > 513 {
             return Err("Выберите хотя бы одного участника правила");
         }
-        for id in &rule.members {
+        for id in members {
             if !seen.insert(id) {
                 return Err("Участник правила указан дважды");
             }
             if id == "*" { continue; }
             if !clients.contains(id.as_str()) {
-                return Err("Клиент указан в правиле. Измените участников правила перед удалением клиента или снятием сценария");
+                return Err("Клиент указан в правиле или маршруте. Измените состав участников перед удалением клиента или снятием сценария");
             }
-            if rule.enabled {
-                net.participants.entry(id.clone()).or_default().push(rule.id.clone());
+            if enabled {
+                net.participants.entry(id.clone()).or_default().push(key.clone());
             }
         }
-        if rule.export && !rule.shared() {
+        if export && !members.iter().any(|id| id == "*") {
             return Err("Передача сетей в RouterOS доступна только при участнике «Общее»");
         }
     }
@@ -342,6 +346,13 @@ pub(crate) fn client_table(data: &Value, id: &str, scenario: &str) -> Checked<Op
     Ok(effective.then(|| crate::personal::branch(&assignment(&net, row))))
 }
 
+pub(super) fn dns_source(net:&Network, id:&str) -> Checked<(Ipv4Addr,String)> {
+    let (prefix, row)=clients(net,None)?.into_iter()
+        .find(|(_,r)| r.id==id && crate::personal::is_route(&r.route))
+        .ok_or("Для проверки DNS нужен действующий клиент с персональным сценарием")?;
+    Ok((Ipv4Addr::from(prefix.start as u32),assignment(net,row)))
+}
+
 pub(crate) fn assigned_ids(data: &Value) -> Checked<BTreeSet<String>> {
     let net = super::read(data)?;
     Ok(clients(&net, None)?.into_iter()
@@ -593,7 +604,7 @@ fn ordered_routes(net: &Network) -> Checked<Vec<(u16, Prefix, &Route)>> {
         if route.export && matches!(route.target.as_str(), "DIRECT" | "TRANSIT") {
             return Err("Через RouterOS экспортируют только VPN-маршруты и блокировки");
         }
-        if route.enabled {
+        if route.enabled && route.members.iter().any(|id| id == "*") {
             result.push((route.metric, prefix, route));
         }
     }
