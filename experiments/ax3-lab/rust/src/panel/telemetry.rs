@@ -239,16 +239,51 @@ pub(super) fn serve(mut client: &TcpStream, target: &str, authorized: impl Fn()-
     let Some(_viewer) = Viewer::enter() else {
         return failure(&mut client, "503 Service Unavailable");
     };
-    client.set_write_timeout(Some(Duration::from_secs(4)))?;
-    client.set_nodelay(true)?;
     let scope = Scope::parse(target);
     let _resources = scope.charts.then(dashboard::resources::subscribe);
-    write!(client,"HTTP/1.1 200 OK\r\n{SERVER_TAG}Content-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-store, no-transform\r\nX-Accel-Buffering: no\r\nX-Content-Type-Options: nosniff\r\n\r\nretry: 3000\n\n")?;
     let mut stream = Stream::default();
+    stream_frames(client,|tick|authorized().then(||stream.frame(&scope,tick)))
+}
+
+// A guest cannot select native stream scopes or provide an address.
+pub(super) fn guest(mut client:&TcpStream,peer:std::net::IpAddr)->io::Result<()>{
+    static GUESTS:AtomicUsize=AtomicUsize::new(0);
+    struct Guest;
+    impl Drop for Guest{
+        fn drop(&mut self){GUESTS.fetch_sub(1,Ordering::Relaxed);}
+    }
+    let count=GUESTS.fetch_add(1,Ordering::Relaxed);
+    let _guard=Guest;
+    if count>=6{return failure(&mut client,"503 Service Unavailable")}
+    let _resources=dashboard::resources::subscribe();
+    let mut sampled=None;
+    let mut last=None;
+    stream_frames(client,|tick|{
+        let mut frame=json!({});
+        if let Some((at,rates,totals,_))=dashboard::traffic::latest(last){
+            if Some(at)!=last{
+                frame["rate"]=json!([at,rates,totals]);
+                last=Some(at);
+            }
+        }else if last.take().is_some(){frame["rate"]=Value::Null}
+        if let Some(point)=dashboard::resource_point(){frame["resource"]=point}
+        if let Some(stats)=dashboard::change(&mut sampled,None){
+            frame["stats"]=super::overview::public_stats(stats);
+        }
+        if tick%5==0{frame["summary"]=super::overview::summary(peer)?}
+        frame["now"]=dashboard::timestamp().into();
+        Some(frame)
+    })
+}
+
+fn stream_frames(mut client:&TcpStream,mut frame:impl FnMut(u64)->Option<Value>)->io::Result<()>{
+    client.set_write_timeout(Some(Duration::from_secs(4)))?;
+    client.set_nodelay(true)?;
+    write!(client,"HTTP/1.1 200 OK\r\n{SERVER_TAG}Content-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-store, no-transform\r\nX-Accel-Buffering: no\r\nX-Content-Type-Options: nosniff\r\n\r\nretry: 3000\n\n")?;
     let mut due = Instant::now();
     for tick in 0.. {
-        if !authorized(){return Ok(())}
-        send(&mut client, &stream.frame(&scope, tick))?;
+        let Some(data)=frame(tick) else{return Ok(())};
+        send(&mut client,&data)?;
         due += Duration::from_secs(1);
         // Keep timer rounding from accumulating; skip catch-up bursts.
         if due < Instant::now() {

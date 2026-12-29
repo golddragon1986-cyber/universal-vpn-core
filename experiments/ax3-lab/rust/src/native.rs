@@ -45,6 +45,9 @@ pub(crate) fn diagnostic_labels() -> crate::diagnostics::Labels {
     crate::diagnostics::Labels::from_view(&view)
 }
 static START: OnceLock<Instant> = OnceLock::new();
+pub(crate) fn uptime_seconds()->u64{
+    START.get_or_init(Instant::now).elapsed().as_secs()
+}
 pub(crate) const PROBE_LIMIT: usize = 10;
 
 // The toolbar and background callers can also reach the core without
@@ -1835,7 +1838,7 @@ pub(crate) fn telemetry(accounting: bool) -> Value {
         }
         data
     };
-    data["uptime"] = START.get_or_init(Instant::now).elapsed().as_secs().into();
+    data["uptime"] = uptime_seconds().into();
     data["queue"] = crate::system::summary();
     data["pool"] = current_pool(&data["active"]);
     data["runtime"] = crate::automation::reports();
@@ -1863,7 +1866,7 @@ pub(crate) fn status() -> Value {
         v["tcp_ingress"] = json!({"mode":"redirect","port":19077,"udp":"tun","gso":true});
     }
     v["veth"] = crate::veth::status();
-    v["uptime"] = START.get_or_init(Instant::now).elapsed().as_secs().into();
+    v["uptime"] = uptime_seconds().into();
     v["queue"] = crate::system::summary();
     v["traffic"] = crate::meter::snapshot();
     crate::vpn::usage(&mut v);

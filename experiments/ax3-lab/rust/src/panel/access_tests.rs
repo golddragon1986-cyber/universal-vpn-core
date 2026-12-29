@@ -85,6 +85,8 @@ fn http_bootstrap_permissions_persistence_and_revocation() {
     let code = files.code();
     assert!(!get("/api/auth/session", "").contains(&code));
     status(&get("/api/auth/view", ""), 403);
+    status(&get("/api/auth/overview", ""), 403);
+    status(&get("/api/auth/live", ""), 403);
     status(
         &exchange(
             &a,
@@ -184,6 +186,20 @@ fn http_bootstrap_permissions_persistence_and_revocation() {
             && !stats.contains("connections")
     );
     status(&get("/api/auth/home?ip=192.0.2.35", ""), 403);
+    status(&get("/api/auth/overview?ip=192.0.2.35", ""), 403);
+    status(&get("/api/auth/live?tab=logs&monitor=1", ""), 403);
+    let public = get("/", "");
+    assert!(public.contains("id=\"guest-home\"") && public.contains("id=\"traffic\""));
+    for private in [
+        "id=\"sections\"",
+        "id=\"home-routes\"",
+        "id=\"usage-kind\"",
+        "id=\"menu-toggle\"",
+        "id=\"draft-apply\"",
+        "/assets/vpn.js",
+    ] {
+        assert!(!public.contains(private))
+    }
     status(&get("/api/auth/entries?set=test&ip=192.0.2.35", ""), 400);
     status(&get("/api/auth/entries?set=test&path=file", ""), 400);
     status(&get("/api/auth/entries?set=test&page=0", ""), 400);
@@ -312,12 +328,15 @@ fn browser_listener() {
         "rules":[{"type":"DOMAIN-SUFFIX","payload":"example.org","target":"DIRECT"},
             {"type":"RULE-SET","payload":"blocked-from-ru","target":"SELECTOR"},
             {"type":"MATCH","payload":"","target":"SELECTOR"}],
-        "nodes":[],"subs":[],"automation":{},"vpn":{},"traffic":{}});
+        "nodes":[{"name":"private-route","enabled":true}],
+        "subs":[{"id":"internal-id","name":"Demo","url":"https://private.test/key","count":7,"enabled":5,"used_bytes":420000,"total_bytes":0,"expire":0}],
+        "automation":{},"vpn":{},"traffic":{}});
     crate::native::browser_fixture(view.clone());
     let records: Vec<_> = (0..47).map(|i| format!("domain{i}.example.org")).collect();
     overview::publish(
         &json!({"id":"0000000000000000","view":view}),
-        &json!({"rule-providers":{"blocked-from-ru":{"type":"inline","behavior":"domain","payload":records}}}),
+        &json!({"dns":{"enhanced-mode":"fake-ip","fake-ip-filter-mode":"rule"},
+        "rule-providers":{"blocked-from-ru":{"type":"inline","behavior":"domain","payload":records}}}),
     );
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     fs::write(

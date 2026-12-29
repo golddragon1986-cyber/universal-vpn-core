@@ -17,6 +17,9 @@ struct Snapshot {
     guards: usize,
     tables: HashMap<String, Vec<Rule>>,
     providers: HashMap<String, Arc<Value>>,
+    dns: HashMap<String, Value>,
+    quotas: Value,
+    enabled: usize,
     reader: Value,
 }
 fn list(v: &Value) -> &[Value] {
@@ -177,6 +180,17 @@ fn scenario_name<'a>(view: &'a Value, id: &str) -> &'a str {
         .find(|r| r["id"] == id)
         .map_or("", |r| text(&r["name"]))
 }
+fn dns_summary(dns: &Value, scenario: &Value) -> Value {
+    let mode = text(&dns["enhanced-mode"]);
+    let local = scenario.as_str().unwrap_or(mode);
+    let fake = mode == "fake-ip"
+        && (dns["fake-ip-filter-mode"] != "rule"
+            || list(&dns["fake-ip-filter"])
+                .iter()
+                .any(|r| r == "MATCH,fake-ip"));
+    json!({"scenario":clean(local),"effective":mode,"fake_default":fake})
+}
+
 impl Snapshot {
     fn new(state: &Value, cfg: &Value) -> Option<Self> {
         let assignments = network::applied_policies(&state["modules"]["network"]).ok()?;
@@ -233,23 +247,48 @@ impl Snapshot {
                 )
             })
             .collect();
+        let mut dns = HashMap::new();
+        dns.insert(
+            String::new(),
+            dns_summary(&cfg["dns"], &view["settings"]["mode"]),
+        );
+        for item in list(&cfg[personal::DNS]) {
+            if let Some(key) = item["name"].as_str() {
+                dns.insert(key.to_owned(), dns_summary(&item["dns"], &Value::Null));
+            }
+        }
+        // Quota refresh needs the internal subscription ID. Only the summary
+        // fields are projected to the browser, never the ID or source URLs.
+        let quotas = json!({"revision":view["revision"],
+            "subs":records(list(&view["subs"]).iter(),&["id","name","count","enabled","used_bytes","total_bytes","expire","updated","usage_updated"])});
+        let enabled = list(&view["nodes"])
+            .iter()
+            .filter(|n| n["enabled"] == true && n["name"] != "DIRECT")
+            .count();
         Some(Self {
             assignments,
             shared,
             guards,
             tables,
             providers,
+            quotas,
+            dns,
+            enabled,
             reader: reader_view(state),
         })
     }
-    fn scope(&self, ip: IpAddr) -> Option<(&str, &str, &[Rule])> {
+    fn assignment(&self, ip: IpAddr) -> Option<&str> {
         let IpAddr::V4(addr) = ip else { return None };
         let n = u32::from(addr);
-        let assignment = self
-            .assignments
-            .iter()
-            .find(|(lo, hi, _)| *lo <= n && n <= *hi)
-            .map_or("RULES", |(_, _, s)| s.as_str());
+        Some(
+            self.assignments
+                .iter()
+                .find(|(lo, hi, _)| *lo <= n && n <= *hi)
+                .map_or("RULES", |(_, _, s)| s.as_str()),
+        )
+    }
+    fn scope(&self, ip: IpAddr) -> Option<(&str, &str, &[Rule])> {
+        let assignment = self.assignment(ip)?;
         let route = assignment.split('#').next()?;
         if personal::is_route(route) {
             let (id, _) = personal::parse(route).ok()?;
@@ -272,6 +311,30 @@ impl Snapshot {
     fn home(&self, ip: IpAddr) -> Option<Value> {
         let (mode, name, _) = self.scope(ip)?;
         Some(json!({"ok":true,"ip":ip,"mode":mode,"scenario":name}))
+    }
+    fn summary(&self, ip: IpAddr) -> Option<Value> {
+        let mut data = self.home(ip)?;
+        let key = if data["mode"] == "personal" {
+            personal::branch(self.assignment(ip)?)
+        } else {
+            String::new()
+        };
+        data["dns"] = self.dns.get(&key).cloned().unwrap_or_default();
+        data["vpn_count"] = self.enabled.into();
+        let mut quotas = self.quotas.clone();
+        crate::vpn::usage(&mut quotas);
+        data["subs"] = records(
+            list(&quotas["subs"]).iter(),
+            &[
+                "name",
+                "count",
+                "enabled",
+                "used_bytes",
+                "total_bytes",
+                "expire",
+            ],
+        );
+        Some(data)
     }
     fn provider(&self, ip: IpAddr, key: &str) -> Option<Arc<Value>> {
         let IpAddr::V4(addr) = ip else { return None };
@@ -307,6 +370,58 @@ impl Snapshot {
 pub(crate) fn publish(state: &Value, cfg: &Value) {
     let snapshot = Snapshot::new(state, cfg);
     *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = snapshot;
+}
+pub(super) fn summary(ip: IpAddr) -> Option<Value> {
+    let mut data = CURRENT.read().ok()?.as_ref()?.summary(ip)?;
+    data["traffic"] = crate::meter::client_sample(&ip.to_string());
+    data["queue_count"] = crate::system::public_queue_count().into();
+    data["uptime"] = native::uptime_seconds().into();
+    Some(data)
+}
+
+// The dashboard sampler only contains aggregate rates and system readings.
+// In particular, never attach the native per-channel history to this response.
+pub(super) fn public_stats(mut stats: Value) -> Value {
+    let mut safe = json!({"core_online":stats["core_online"],"sampled_at":stats["sampled_at"],
+        "network":{"download":stats["network"]["download"].as_u64(),"upload":stats["network"]["upload"].as_u64()},
+        "connections":list(&stats["connections"]).iter().take(3).map(Value::as_u64).collect::<Vec<_>>(),
+        "system":{}});
+    for k in [
+        "core",
+        "image",
+        "panel",
+        "resource_source",
+        "resource_online",
+        "model",
+        "firmware",
+        "architecture",
+        "container_size",
+        "storage_free",
+        "storage_total",
+    ] {
+        let v = &stats["system"][k];
+        safe["system"][k] = if v.is_string() {
+            text(v).into()
+        } else if v.is_boolean() || v.is_number() {
+            v.clone()
+        } else {
+            Value::Null
+        };
+    }
+    for key in ["traffic", "resources"] {
+        if let Some(series) = stats.get_mut(key) {
+            safe[key] = series.take()
+        }
+    }
+    safe
+}
+pub(super) fn dashboard(w: &mut impl Write, ip: IpAddr) -> io::Result<()> {
+    let Some(mut data) = summary(ip) else {
+        return failure(w, "503 Service Unavailable");
+    };
+    data["stats"] = public_stats(crate::dashboard::snapshot());
+    data["now"] = crate::dashboard::timestamp().into();
+    send_json(w, "200 OK", data)
 }
 pub(super) fn respond(w: &mut impl Write, ip: IpAddr, reader: bool, op: &str) -> io::Result<()> {
     let mut data = if op == "stats" {
@@ -459,6 +574,35 @@ fn entries_are_local_paged_and_scoped_after_source_filtering() {
         "DOMAIN,one.test,no-resolve,no-resolve",
         "domain"
     ));
+}
+
+#[test]
+fn dashboard_excludes_private_data_and_preserves_aggregate_graphs() {
+    let net = json!({"clients":[{"name":"Laptop","address":"10.0.0.2","enabled":true,"id":"pc","route":"SCENARIO:1111111111111111:DIRECT"}]});
+    let cfg = json!({"dns":{"enhanced-mode":"fake-ip","fake-ip-filter-mode":"rule","nameserver":["private-server"]},
+        "sub-rules":{(personal::branch("SCENARIO:1111111111111111:DIRECT")):["MATCH,DIRECT"]},
+        (personal::DNS):[{"name":personal::branch("SCENARIO:1111111111111111:DIRECT"),"dns":{"enhanced-mode":"redir-host"}}]});
+    let snapshot=Snapshot::new(&json!({"modules":{"network":net},"view":{"network":net,
+        "nodes":[{"name":"private-node","enabled":true}],
+        "subs":[{"id":"private-id","name":"Plan","url":"https://private-url","used_bytes":42,"token":"private-token"}]}}),&cfg).unwrap();
+    let shared = snapshot.summary("10.0.0.3".parse().unwrap()).unwrap();
+    let peer = snapshot.summary("10.0.0.2".parse().unwrap()).unwrap();
+    assert_eq!(shared["dns"]["effective"], "fake-ip");
+    assert_eq!(shared["dns"]["fake_default"], false);
+    assert_eq!(peer["dns"]["effective"], "redir-host");
+    assert_eq!(shared["subs"][0]["used_bytes"], 42);
+    assert_eq!(shared["vpn_count"], 1);
+    assert!(!shared.to_string().contains("private"));
+    assert!(!shared.to_string().contains("10.0.0.2"));
+    let stats = public_stats(
+        json!({"connections":[3,2,1],"network":{"download":500,"nodes":["private"]},
+        "system":{"model":"demo","serial":"private"},"channels":["private"],
+        "resources":[[100,22,43,123]],"traffic":[[100,[[0.1,0.2]]]]}),
+    );
+    assert_eq!(stats["connections"], json!([3, 2, 1]));
+    assert_eq!(stats["resources"][0][1], 22);
+    assert_eq!(stats["traffic"][0][1][0][0], 0.1);
+    assert!(!stats.to_string().contains("private"));
 }
 
 #[test]

@@ -808,7 +808,7 @@ main{padding-top:10px}
   <a data-page="backup" href="?tab=backup"><svg viewBox="0 0 24 24"><path d="M3 4h18v5H3zM5 9v11h14V9M10 13h4"/></svg>Резервная копия</a>
   <a data-page="quick-setup" href="?tab=quick-setup"><svg viewBox="0 0 24 24"><path d="M4 12l6 6 10-12M3 21h18"/></svg>Быстрая настройка</a>
   <a data-page="queue" href="?tab=queue"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg>Очередь</a>
-  <button type="button" id="access-logout" hidden>Выйти</button>
+  <button type="button" id="access-logout" hidden><span id="access-user" translate="no"></span><span aria-hidden="true">·</span><span>Выйти</span></button>
 </nav>
 <main>
 <div id="health" role="status" class="warning" hidden></div>
@@ -1072,6 +1072,7 @@ main{padding-top:10px}
   </div>
 </dialog>
 <script>
+// <shared-overview>
 'use strict';
 const $=id=>document.getElementById(id);
 const list=v=>Array.isArray(v)?v:[];
@@ -1135,6 +1136,7 @@ function activeDnsRows(){
   }
   return rows
 }
+// </shared-overview>
 function toast(message,error=false){
   clearTimeout(toastTimer); $('toast').className=error?'negative':'positive';text('toast',message);$('toast').hidden=false;
   toastTimer=setTimeout(()=>{$('toast').hidden=true},error?9000:4400)
@@ -1210,6 +1212,7 @@ function syncStream(){
 window.addEventListener('uvpnc-queue',e=>{queueOpen=!!e.detail;queueMicrotask(syncStream)});
 window.addEventListener('uvpnc-connections',e=>{connectionsOpen=!!e.detail;queueMicrotask(syncStream)});
 window.addEventListener('uvpnc-monitor',e=>{monitorOpen=!!e.detail;queueMicrotask(syncStream)});
+// <shared-overview>
 function appendSample(key,row){
   if(!Number.isFinite(row?.[0])||row[0]>dash.now)return;
   const rows=dash[key]??=[];
@@ -1221,6 +1224,7 @@ let earlierFrame=null;
 function freshSample(row){
   return row&&row[0]<=dash.now&&dash.now-row[0]<=45
 }
+// </shared-overview>
 function ingest(frame){
   if(page==='diagnostics'&&monitorOpen&&frame.monitor)window.dispatchEvent(new CustomEvent('uvpnc-diagnostics',{detail:frame.monitor}));
   const {state:delta}=frame;
@@ -1252,6 +1256,7 @@ function ingest(frame){
   earlierFrame=null;
   ingestSamples(frame)
 }
+// <shared-overview>
 function ingestSamples(frame){
   const {stats,rate,resource,channel}=frame;
   dash.now=frame.now;
@@ -1289,6 +1294,7 @@ function ingestSamples(frame){
   if(frame.lab||stats||rate===null||rate&&$('health').hidden===false)renderHealth();
   if(page==='overview'&&(stats||rate!==undefined||resource||channel)){liveMetrics();charts()}
 }
+// </shared-overview>
 function pollLater(){
   clearTimeout(timer);timer=null;
   if(document.hidden||streamReady&&!apiErrors.size)return;
@@ -1384,6 +1390,7 @@ document.addEventListener('visibilitychange',()=>{
 });
 window.addEventListener('pagehide',suspendStream);
 window.addEventListener('pageshow',e=>{if(e.persisted)planRefresh()});
+// <shared-overview>
 function subscription(s){
   const row=el('div','subrow'),head=el('div','spread'),name=el('h3','',s.name);
   head.append(name);
@@ -1440,10 +1447,12 @@ function metric(id,value,unit,detail){
   b.replaceChildren(txt(value));if(value!=='—'&&unit)b.append(el('em','',' '+unit));
   host.querySelector('small').textContent=detail
 }
+// </shared-overview>
 function overview(){
   liveMetrics();overviewProfile();overviewSystem();
   homeRoutes();subscriptions();charts();renderTotals(state.traffic||{})
 }
+// <shared-overview>
 function liveMetrics(){
   const latest=list(dash.traffic).at(-1);
   const speeds=dash.core_online===false||!freshSample(latest)?[]:latest[1]?.[0]||[];
@@ -1454,6 +1463,7 @@ function liveMetrics(){
   const source=sys.resource_source;
   text('resource-source',source?(source+(sys.resource_online===false?' · нет свежих данных':'')):'Нет данных')
 }
+// </shared-overview>
 function overviewProfile(){
   const active=current(),pool=state.pool||{};
   if(stamp('active',[active?.id,active?.name,state.active]))$('active').replaceChildren(
@@ -1461,6 +1471,7 @@ function overviewProfile(){
   );
   info('active-info',[active?.subscription&&['Подписка',active.subscription],...activeDnsRows(),list(pool.servers).length&&['В пуле',list(pool.selected).length+' из '+list(pool.servers).length]]);
 }
+// <shared-overview>
 function overviewSystem(){
   const sys=dash.system||{};
   const link=(value,url,title)=>{
@@ -1483,6 +1494,7 @@ function overviewSystem(){
     ['Размер контейнера',size(sys.container_size)],
     ['Свободно на диске',size(sys.storage_free)+(sys.storage_total?' из '+size(sys.storage_total):'')] ]);
 }
+// </shared-overview>
 $('usage-kind').onchange=()=>renderTotals(state.traffic||{});
 function renderTotals(m){
  const kind=$('usage-kind').value;
@@ -1497,6 +1509,7 @@ function renderTotals(m){
  table('usage-table',[$('usage-kind').selectedOptions[0].label,'Принято','Отправлено','Суммарно'],rows.map(([k,r])=>[(k==='__other__'?'Прочие':kind==='clients'?clientCell(k):kind==='rule_ids'?window.ruleIdentity.totalCell(k):names.get(k)||k),size(r.download),size(r.upload),size(r.download+r.upload)]),'Нет замеров для этого раздела');
  text('usage-status',(m.online?'Последний опрос в '+timestamp(m.sampled):'Нет свежих данных')+'. Суммы сохраняются на диске.'+(m.source==='core'?' Ядро учитывает и завершённые соединения.':' Доступны только замеры открытых соединений.')+(m.capped?(m.source==='core'?' Достигнут лимит записей, новые ключи объединены в «Прочие».':' Достигнут лимит в 4096 соединений.'):'')+(m.live_capped?' Отображаются первые 4096 открытых соединений.':'')+(m.save_error?' Ошибка сохранения счётчиков.':''))
 }
+// <shared-overview>
 function latestResources(){
   const row=list(dash.resources).at(-1);
   return freshSample(row)?row:[]
@@ -1558,7 +1571,7 @@ function chart(id,data,names,colors,percent){
   canvas.onpointermove=e=>hover(e.offsetX);
   canvas.onpointerleave=canvas.onpointercancel=()=>hover(null)
 }
-for(const key of ['chart-first','chart-second','chart-direction'])$(key).onchange=()=>{charts();syncStream()};
+for(const key of ['chart-first','chart-second','chart-direction'])$(key).onchange=()=>{charts();window.syncStream?.()};
 function charts(){
   if(page!=='overview'||!loaded)return;
   const first=$('chart-first'),second=$('chart-second'),direction=$('chart-direction');
@@ -1629,6 +1642,7 @@ if(window.ResizeObserver){
   const chartResize=new ResizeObserver(charts);
   for(const id of ['traffic','resources'])chartResize.observe($(id).parentElement)
 }
+// </shared-overview>
 function scenarioClients(main,clients){
   const column=el('div','scenario-clients');
   if(main)column.append(el('strong','positive','Основной'));

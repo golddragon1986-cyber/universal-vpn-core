@@ -165,7 +165,7 @@ fn parse<'a>(raw: &'a [u8], peer: IpAddr) -> Result<Request<'a>, &'static str> {
         return Err(BAD);
     }
     let path = target.split('?').next().ok_or(BAD)?;
-    let protected = post || path == "/api/native/stream";
+    let protected = post || matches!(path,"/api/native/stream"|"/api/auth/live");
     let mut host = None;
     let mut origin = None;
     let mut auth_header = false;
@@ -867,7 +867,7 @@ fn handle(client: TcpStream, access: Option<&Access>) -> io::Result<()> {
         }
         let probe = !request.post && gateway && matches!(path,
             "/api/native/upgrade-check" | "/api/native/veth-health");
-        let page = !request.post && matches!(path,"/"|"/assets/access.js"|"/assets/access.css");
+        let page = !request.post && matches!(path,"/"|"/assets/access.js"|"/assets/access.css"|"/assets/guest.js"|"/assets/i18n.js");
         if !admin && !page && !probe && auth_op.is_none() {
             return failure(&mut w, if access.identity(&request,peer).is_some(){
                 "403 Forbidden"
@@ -885,12 +885,19 @@ fn handle(client: TcpStream, access: Option<&Access>) -> io::Result<()> {
         }
         if !request.post {
             match path {
+                "/api/auth/live" if !access.pending() && request.target==path =>
+                    return telemetry::guest(&client,peer),
+                "/assets/guest.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/guest.js.gz"))),
                 "/assets/access.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/access.js.gz"))),
                 "/assets/access.css"=>return send_asset(&mut w,"200 OK","text/css; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/access.css.gz"))),
                 "/" if ((access.pending() && request.target!="/?tab=quick-setup")
                     || (admin && request.target=="/")) && access.wizard_pending()=>{
                     return send(&mut w,"302 Found","text/plain","Location: /?tab=quick-setup\r\nCache-Control: no-store\r\n",b"");
                 }
+                "/" if !access.pending() && access.identity(&request,peer).is_none()=>return send_asset(
+                    &mut w,"200 OK","text/html; charset=utf-8",
+                    "Cache-Control: no-store\r\nReferrer-Policy: same-origin\r\nContent-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'\r\n",
+                    include_bytes!(concat!(env!("OUT_DIR"), "/guest.html.gz"))),
                 "/" if !admin=>return send_asset(&mut w,"200 OK","text/html; charset=utf-8",
                     "Cache-Control: no-store\r\nReferrer-Policy: same-origin\r\nContent-Security-Policy: default-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'\r\n",
                     include_bytes!(concat!(env!("OUT_DIR"), "/access.html.gz"))),

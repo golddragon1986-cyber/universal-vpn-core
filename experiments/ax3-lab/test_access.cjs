@@ -58,6 +58,9 @@ async function run(fresh){
       return
     }
     await a.setViewportSize({width:1320,height:910});
+    assert.equal(await a.locator('#access-user').textContent(),'owner');
+    assert.equal(await a.locator('#access-logout').getAttribute('title'),'owner');
+    await capture(a,'owner-overview');
     await a.locator('#sections [data-page=security]').click();
     await a.locator('#security .access-primary').click();
     await capture(a,'add-user');
@@ -70,8 +73,20 @@ async function run(fresh){
     await b.locator('.guest-scenario').waitFor();
     const sent=[];
     b.on('request',req=>{if(req.method()!=='GET')sent.push(new URL(req.url()).pathname)});
-    assert(!/192\.0\.2\.34|Соединения|Действующие правила|DOMAIN-SUFFIX/.test(await b.locator('body').innerText()));
-    assert.equal(await b.locator('select, input, #access-live, .guest-rule').count(),0);
+    assert(!/192\.0\.2\.34|Действующие правила|DOMAIN-SUFFIX|private-route/.test(await b.locator('body').innerText()));
+    assert.equal(await b.locator('nav, #sections, #menu-toggle, #home-routes, #usage-kind, #access-live, .guest-rule, #draft-apply').count(),0);
+    for(const id of ['rx','tx','connections','traffic','resources','active','system','usage-table','subscriptions-summary','vpn-count','queue-count','wiki-link']){
+      assert(await b.locator('#'+id).isVisible(),id);
+    }
+    assert.equal(await b.locator('#usage-table tbody tr').count(),1);
+    assert.equal(await b.locator('#usage-table tbody td').first().textContent(),'127.0.0.1');
+    assert.deepEqual(await b.locator('#active-info dd').allTextContents(),['RealIP','По правилам']);
+    assert.equal(await b.locator('#brief-subs h3').textContent(),'Demo');
+    const overview=await (await b.request.get(origin+'/api/auth/overview')).json();
+    assert(!/192\.0\.2\.34|private-route|private\.test|internal-id|rule_book/.test(JSON.stringify(overview)));
+    assert.equal(overview.stats.channels,undefined);
+    assert.equal(overview.traffic.connections,undefined);
+    assert.equal((await b.request.get(origin+'/api/auth/live?tab=logs')).status(),403);
     for(const op of ['home','stats','view']){
       const v=await (await b.request.get(origin+'/api/auth/'+op)).json();
       assert.deepEqual(Object.keys(v.traffic).sort(),['download','upload']);
@@ -81,13 +96,16 @@ async function run(fresh){
     await capture(b,'guest');
     await b.locator('.guest-scenario').click();
     await b.locator('.guest-rule').first().waitFor();
-    assert.equal(new URL(b.url()).search,'?tab=rules');
+    assert.equal(new URL(b.url()).search,'');
+    assert(await b.locator('#guest-rules:modal').isVisible());
+    assert(await b.locator('#overview').isVisible());
     assert(!/Сохранить|Применить|черновик|192\.0\.2\.34/.test(await b.locator('body').innerText()));
     await b.locator('.guest-rule').first().locator('summary').click();
     await b.getByText('DOMAIN-SUFFIX,example.org,DIRECT',{exact:true}).waitFor();
     await b.getByText('Изменить',{exact:true}).click();
     await b.getByText('Для изменения правил войдите с полным доступом.').waitFor();
     await b.keyboard.press('Escape');
+    assert(await b.locator('#guest-rules:modal').isVisible());
     await b.locator('.guest-rule').nth(1).locator('summary').click();
     await b.getByText('domain0.example.org',{exact:true}).waitFor();
     await b.getByText('Далее',{exact:true}).click();
@@ -104,22 +122,27 @@ async function run(fresh){
     await b.locator('dialog input[name=password]').waitFor();
     await b.keyboard.press('Escape');
     assert.deepEqual(sent,[]);
-    await b.locator('.guest-back').click();
-    await b.locator('.guest-home').waitFor();
-    await b.setViewportSize({width:1280,height:840});
+    await b.locator('#guest-rules .access-close').click();
+    await b.locator('#guest-rules').waitFor({state:'detached'});
+    await b.setViewportSize({width:1242,height:1135});
     await capture(b,'guest-desktop');
-    await b.locator('#access-language').click();
+    await b.locator('#period').selectOption('60');
+    await b.locator('#chart-second').selectOption('peer');
+    await b.locator('#chart-direction').selectOption('1');
+    await b.locator('#language-toggle').click();
     await b.getByText('Current scenario',{exact:true}).waitFor();
     await b.locator('.guest-scenario').click();
     await b.getByText('Edit rules',{exact:true}).click();
     await b.getByText('Sign in with full access to change rules.').waitFor();
     await b.keyboard.press('Escape');
-    await b.locator('.guest-back').click();
-    await b.locator('#access-language').click();
+    await b.keyboard.press('Escape');
+    await b.locator('#language-toggle').click();
+    assert.equal(await b.locator('#period').inputValue(),'60');
+    assert.equal(await b.locator('#chart-direction').inputValue(),'1');
     await b.getByText('Текущий сценарий',{exact:true}).waitFor();
     await b.setViewportSize({width:370,height:900});
     console.log('PASS Guest totals only, rules, local entries, search, login prompts, no draft writes, RU/EN');
-    await b.locator('.access-actions .access-primary').click();
+    await b.locator('#guest-login').click();
     await capture(b,'login');
     await fill(b,'viewer',reader,false);
     await b.getByText('Обзор сети').waitFor();

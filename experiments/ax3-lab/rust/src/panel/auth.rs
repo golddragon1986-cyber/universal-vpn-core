@@ -439,6 +439,9 @@ impl Access {
                     json!({"ok":true,"users":a.users.iter().map(User::public).collect::<Vec<_>>()}),
                 )
             }
+            "overview" if !self.pending() && req.target == "/api/auth/overview" => {
+                super::overview::dashboard(w, peer)
+            }
             "entries" if !self.pending() => {
                 super::overview::entries(w, peer, req.target.split_once('?').map_or("", |(_, q)| q))
             }

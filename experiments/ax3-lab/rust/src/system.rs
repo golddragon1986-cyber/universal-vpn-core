@@ -308,6 +308,10 @@ pub fn finish_result((id, at): Ticket, error: Option<&'static str>, result: Opti
     let message = error.map(crate::storage::message);
     stage_result(id, if error.is_some() { "error" } else { "done" }, Some(at.elapsed()), message.as_deref(), result);
 }
+pub(crate) fn public_queue_count() -> usize {
+    EVENTS.lock().unwrap_or_else(|e|e.into_inner()).iter()
+        .filter(|item|visible(item) && active(item)).count()
+}
 pub fn summary() -> Value {
     let mut q = EVENTS.lock().unwrap_or_else(|e| e.into_inner());
     supervised::reconcile(&mut q);

@@ -210,6 +210,15 @@ pub(crate) fn client_usage(ip:&str,all:bool)->Value{
     result["clients"]=Value::Object(clients);
     result
 }
+pub(crate) fn client_sample(ip:&str)->Value{
+    let totals=TOTAL.lock().unwrap_or_else(|e|e.into_inner());
+    json!({
+        "download":totals["clients"][ip]["download"].as_u64().unwrap_or(0),
+        "upload":totals["clients"][ip]["upload"].as_u64().unwrap_or(0),
+        "sampled":totals["sampled"].as_u64(),
+        "online":totals["online"]==true
+    })
+}
 pub fn begin() {
     SAMPLE.with(|s| *s.borrow_mut() = Some(Vec::new()));
 }

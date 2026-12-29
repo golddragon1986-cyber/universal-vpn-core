@@ -177,6 +177,8 @@
 window.panelI18n.add({
   "Безопасность": "Security",
   "Выйти": "Sign out",
+  "Мой IP": "My IP",
+  "Ваш IP": "Your IP",
   "Б": "B",
   "КиБ": "KiB",
   "МиБ": "MiB",

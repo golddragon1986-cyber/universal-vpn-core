@@ -46,6 +46,15 @@ grep -q '192.0.2.9' native/active.json
  wget -qO /tmp/home http://127.0.0.1:9091/api/auth/home
  grep -q '"scenario":' /tmp/home
  if grep -Eq '192.0.2.35|123456789|"rules"|connections|clients' /tmp/home; then exit 87; fi
+ wget -qO /tmp/overview http://127.0.0.1:9091/api/auth/overview
+ grep -q '"system":' /tmp/overview
+ grep -q '"connections":' /tmp/overview
+ if grep -Eq '192.0.2.35|"channels"|"clients"|rule_book|quick_setup_id' /tmp/overview; then exit 88; fi
+ wget -qO /tmp/public http://127.0.0.1:9091/
+ grep -q 'id="guest-home"' /tmp/public
+ if grep -Eq 'id="sections"|id="usage-kind"|id="home-routes"' /tmp/public; then exit 89; fi
+ wget -qO /tmp/guest-js http://127.0.0.1:9091/assets/guest.js
+ grep -q 'function charts(' /tmp/guest-js
  echo 'PASS local access'
  report run native/run.json
  get_status /tmp/status
