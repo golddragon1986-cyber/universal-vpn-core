@@ -248,11 +248,24 @@ async function main(){
   assert(await op('panel','github').isDisabled());
   assert.match(await panel.innerText(),/CMP_INCOMPLETE.*Нет контрольной суммы/);
   const repairs=calls.length;
-  await op('panel','recheck').click();
+  // The error text appears before nativeChange's final catalog read.
+  // Wait for that second status response before changing the fixture or
+  // retrying, so the simulated file swap happens against a stable UI.
+  async function checkAndRefresh(action){
+    let remaining=2;
+    const refreshed=p.waitForResponse(r=>{
+      if(!r.url().endsWith('/api/native/run')||r.request().method()!=='POST')return false;
+      const body=r.request().postDataJSON();
+      return body.module==='upgrade'&&body.action==='status'&&--remaining===0;
+    });
+    await op('panel',action).click();
+    await (await refreshed).finished();
+  }
+  await checkAndRefresh('recheck');
   await p.locator('#packages .negative').filter({hasText:'CMP_INCOMPLETE'}).waitFor();
   assert.equal(calls.length,repairs);
   supervisor.items[0].stages[0].token=c;
-  await op('panel','isolate').click();
+  await checkAndRefresh('isolate');
   await p.locator('#packages .negative').filter({hasText:'CMP_CHANGED'}).waitFor();
   assert.equal(calls.length,repairs);
   await op('panel','isolate').click();

@@ -34,6 +34,9 @@ function waitForContainer({op,probe,render,done,now=Date.now}) {
   try{ r=await probe(request.signal) }catch{}finally{clearTimeout(limit)}
   if(stopped)return;
   pending=null;
+  // A new server can require its first administrator or a fresh login.
+  // Authentication is a navigation event, never a successful job receipt.
+  if(!request.signal.aborted&&r===accessRequired)return finish('access');
   // Pre-receipt panels can only report their own health. Never claim a
   // verified RouterOS commit based on a browser HTTP response.
   if(!request.signal.aborted&&op.legacy&&r?.legacy&&r.version===op.to&&r.ready===true&&r.trial===false){
@@ -56,13 +59,32 @@ function waitForContainer({op,probe,render,done,now=Date.now}) {
  return {check,dispose};
 }
 
+const accessRequired=Symbol('verified login required');
 const button=document.getElementById('image-check'),note=document.getElementById('image-info');
 const key='uvpnc.ax3.image.v1',receipt=key+'.result';
 const read=k=>{try{return JSON.parse(sessionStorage.getItem(k))}catch{return null}};
 const store=(k,v)=>{try{if(v)sessionStorage.setItem(k,JSON.stringify(v));else sessionStorage.removeItem(k)}catch{}};
 const tr=(ru,en)=>document.documentElement.lang==='en'?en:ru;
+// This code runs in the OLD tab. A 401 alone can also come from a proxy.
+// Verify the panel's public session response before leaving the waiting view.
+async function needsAccess(signal){
+ const own=signal?null:new AbortController();
+ const timer=own?setTimeout(()=>own.abort(),4000):null;
+ try{
+  const res=await fetch('/api/auth/session',{cache:'no-store',credentials:'same-origin',redirect:'error',signal:signal||own.signal});
+  if(!res.ok)return false;
+  const v=await res.json();
+  return v?.ok===true&&v.user===null&&typeof v.setup==='boolean'&&typeof v.wizard==='boolean'&&(!v.wizard||v.setup);
+ }catch{return false}
+ finally{if(timer!==null)clearTimeout(timer)}
+}
+window.updateNeedsAccess=needsAccess;
 const details=async (signal,op)=>{
  const response=await fetch('/api/native/image-state',{cache:'no-store',credentials:'same-origin',redirect:'error',signal});
+ if(op&&response.status===401){
+  if(await needsAccess(signal))return accessRequired;
+  return null;
+ }
  if(op?.legacy){
   const body=response.ok?await response.json().catch(()=>null):null;
   if(body?.state)return body;
@@ -153,6 +175,21 @@ function wait(op){
   q('b').textContent=checking?tr('Проверяем связь…','Checking…'):tr('Проверка через '+left+' с','Checking in '+left+' s');
  }
  function done(state,log){
+  if(state==='access'){
+   // The public setup/login page doesn't load this script. Only the
+   // authenticated panel resumes the saved read-only probe after sign-in.
+   const now=Date.now();
+   q('h2').textContent=tr('Требуется вход в панель','Panel sign-in required');
+   q('p').textContent=tr('После входа проверим итог обновления.','The update result will be checked after sign-in.')+' '+power();
+   q('b').textContent='';
+   btn.disabled=false;btn.textContent=tr('Открыть панель','Open panel');
+   btn.onclick=()=>location.replace('/');
+   if(!Number.isFinite(op.accessAt)||now-op.accessAt>=30000){
+    store(key,{...op,accessAt:now});
+    location.replace('/');
+   }
+   return;
+  }
   store(key,null);
   if(state==='legacy'){
    q('div').className='terminal';

@@ -107,7 +107,15 @@
     const until=Date.now()+(action==='github'?540000:300000);
     while(Date.now()<until){
       await new Promise(resolve=>setTimeout(resolve,1500));
-      const data=await api('status').catch(()=>null);
+      let data;
+      try{data=await api('status')}
+      catch(e){
+        if(e.status===401&&await window.updateNeedsAccess?.()){
+          location.replace('/');
+          return;
+        }
+        continue;
+      }
       if(!data)continue;
       const stalled=issues(data,component).find(i=>i.code==='CMP_STALLED');
       if(stalled)throw Error(describe(stalled));

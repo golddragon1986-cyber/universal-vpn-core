@@ -1163,6 +1163,7 @@ async function request(path,data){
     const result=await response.json().catch(()=>null);
     if(!response.ok||result===null||result.ok===false||data&&path!=='native/run'&&result.ok!==true){
       const error=new Error(typeof result?.message==='string'?result.message:'Запрос не выполнен (HTTP '+response.status+')');
+      error.status=response.status;
       error.unconfirmed=result===null||response.status>=500&&!result.message;
       if(result?.issue?.code)error.issue=result.issue;
       throw error

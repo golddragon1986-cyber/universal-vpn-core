@@ -51,6 +51,38 @@ async function run(fresh){
       assert(fits,'header overflow at '+p.viewportSize().width+' '+id)
     }
     const a=await open(390);
+    if(!fresh){
+      // Serve only the already-loaded updater from the previous release.
+      // The 401, session and registration page come from the real Rust server.
+      const source=process.env.UVPNC_TEST_UPDATER_SRC||path.join(__dirname,'rust','src');
+      const html=fs.readFileSync(path.join(source,'native.html'),'utf8');
+      const controls=html.slice(html.indexOf('<section id="release-picker"'),html.indexOf('<div id="packages"'));
+      assert(controls.includes('id="image-check"'));
+      const key='uvpnc.ax3.image.v1';
+      const op={id:'a'.repeat(32),previous:'b'.repeat(64),target:'c'.repeat(64),from:'0.94b',to:'0.95rc',internal:true};
+      const seen=[];
+      const observe=r=>{
+        const path=new URL(r.url()).pathname;
+        if(['/api/native/image-state','/api/auth/session'].includes(path))seen.push([path,r.status()]);
+      };
+      await a.locator('#account-setup input[name=code]').waitFor();
+      a.on('response',observe);
+      await a.route(origin+'/from-previous',route=>route.fulfill({contentType:'text/html',body:
+        '<!doctype html><html lang="ru"><body>'+controls+
+        '<script>sessionStorage.setItem("'+key+'",JSON.stringify({...'+JSON.stringify(op)+',started:Date.now()-12000}))</script>'+
+        '<script src="/previous-updater.js"></script></body></html>'}));
+      await a.route(origin+'/previous-updater.js',route=>route.fulfill({path:path.join(source,'image_update.js')}));
+      await a.goto(origin+'/from-previous',{waitUntil:'commit'});
+      await a.waitForURL(origin+'/');
+      await a.locator('#account-setup .access-command').waitFor();
+      a.off('response',observe);
+      assert.deepEqual(seen.slice(0,2),[['/api/native/image-state',401],['/api/auth/session',200]]);
+      assert.equal(await a.evaluate(k=>JSON.parse(sessionStorage.getItem(k)).id,key),op.id);
+      assert.equal(await a.evaluate(k=>sessionStorage.getItem(k+'.result'),key),null);
+      // The independent sign-in test below has no live image job.
+      await a.evaluate(k=>sessionStorage.removeItem(k),key);
+      console.log('PASS waiting tab -> protected status -> real first-administrator page');
+    }
     await a.locator((fresh?'#quick-setup':'#account-setup')+' input[name=code]').waitFor();
     assert.equal(new URL(a.url()).search,fresh?'?tab=quick-setup':'');
     await capture(a,fresh?'setup':'setup-upgrade');

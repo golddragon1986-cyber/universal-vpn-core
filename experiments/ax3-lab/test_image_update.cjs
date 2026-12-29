@@ -8,6 +8,26 @@ const source=fs.readFileSync(path.join(__dirname,'rust/src/image_update.js'),'ut
 const code=source.slice(source.indexOf('function waitForContainer'),source.indexOf('const button=document.'));
 const op={started:1000,id:'123',previous:'old',target:'new'};
 const ready={id:op.id,state:'ready',healthy:true,digest:op.target};
+test('a panel-only update opens access on a verified session change without repeating install',async()=>{
+ const actions=[],redirects=[];
+ const window={
+   addEventListener(){},updateNeedsAccess:async()=>true,
+   async moduleRun(module,action){
+    actions.push(action);
+    if(actions.length===1)return {busy:false};
+    if(action==='install')return {ok:true};
+    if(actions.length===3)throw Object.assign(Error('Unauthorized'),{status:401});
+    throw Error('unexpected replay');
+   }
+ };
+ vm.runInNewContext(fs.readFileSync(path.join(__dirname,'rust/src/upgrade.js'),'utf8'),
+  {window,location:{replace:p=>redirects.push(p)},confirm:()=>true,setTimeout:fn=>fn()});
+ const result=await window.nativeComponents.change({component:'panel',current:'a'.repeat(64)},
+  {op:'install',digest:'b'.repeat(64)},()=>{});
+ assert.equal(result,undefined);
+ assert.deepEqual(actions,['status','install','status']);
+ assert.deepEqual(redirects,['/']);
+});
 test('block impossible plans and keep NAND separate from the USB volume',async()=>{
  const snippet=source.slice(source.indexOf('function power()'),source.indexOf('const saved=read(key)'));
  const button={disabled:false},note={style:{}},actions=[];
