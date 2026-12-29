@@ -34,6 +34,7 @@ function field(name,n,wide=false){
 function grid(...children){
   return define('div','form-grid',...children)
 }
+function changeAction(...args){return writeControl(action(...args))}
 function action(label,fn,disabled=false){
   const b=button(label,async()=>{
     b.disabled=true;
@@ -42,7 +43,7 @@ function action(label,fn,disabled=false){
   },disabled);
   return b
 }
-function primary(label,fn){const b=action(label,fn);b.classList.add('primary');return b}
+function primary(label,fn){const b=action(label,fn);b.classList.add('primary');return writeControl(b)}
 function modal(title){
   const dialog=el('dialog'),heading=el('h2','',title);
   heading.id='network-title-'+uid();dialog.setAttribute('aria-labelledby',heading.id);
@@ -821,6 +822,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
     if(scoped&&!existing)row.route='INHERIT';
     if(kind==='clients'&&clientContext&&!existing)row.list=clientContext.group;
     const dialog=modal(scoped?'DNS-группа сценария':existing?names[kind][1]:names[kind][2]);
+    dialog.dialog.dataset.editor='';
     const fields=stack(),source=area('',18),tabs=el('div','segments');
     source.style.minHeight='min(66dvh, 480px)';source.setAttribute('aria-label','Полный JSON записи');source.hidden=true;
     let readFields;
@@ -906,7 +908,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
       else await edit(kind,'upsert',{row:record,...(newRule&&record.dns_answer==null?{inherit_dns:true}:{})});
     });
     if(kind==='groups'&&!scoped&&existing&&!duplicate){
-      const clone=button('Копия',dialog.guard(()=>{
+      const clone=writeButton('Копия',dialog.guard(()=>{
         check();
         const value=source.hidden?readFields():parse();
         editor('groups',{...value,id:uid(),enabled:false},null,true);
@@ -982,7 +984,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
     const mode=select([['redir-host','RealIP (redir-host)'],['fake-ip','FakeIP']]);mode.id='dns-mode-select';
     const status=note(''),edit=button('Редактировать сценарий',()=>openSettings(list(s.scenarios).find(i=>i.id===picker.value)));
     let requestId=0;
-    const saveMode=action('Сохранить режим',async()=>{
+    const saveMode=changeAction('Сохранить режим',async()=>{
       const key=picker.value;
       if(!loadedData||state.revision!==s.revision)throw Error('Обновите список сценариев.');
       const settings={...loadedData,mode:mode.value};
@@ -1155,7 +1157,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
     }
     function render(){
       const top=line();
-      if(custom&&original.length)top.append(button('Сбросить группы',()=>confirm()));
+      if(custom&&original.length)top.append(writeButton('Сбросить группы',()=>confirm()));
       if(!scope.oversized)top.append(primary('Добавить группу сценария',()=>editGroup()));
       const heading=el('h3','','DNS-группы сценария · '+rows.length);
       const noteText=[item?.name,'Изменения сохранятся вместе со сценарием.',
@@ -1167,15 +1169,15 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
       rows.forEach((g,i)=>{
         const title=button(g.name,()=>editGroup(g));title.classList.add('link');
         links.set(g.id,{title,group:g});
-        const status=action(g.enabled?'Включено':'Отключено',()=>save(rows.map((other,j)=>i===j?{...other,enabled:!g.enabled}:other)));
+        const status=changeAction(g.enabled?'Включено':'Отключено',()=>save(rows.map((other,j)=>i===j?{...other,enabled:!g.enabled}:other)));
         status.classList.add(g.enabled?'positive':'dim');status.setAttribute('aria-pressed',String(g.enabled));
         const move=(delta,text)=>{
-          const b=action(text,()=>{const next=rows.slice();next.splice(i,1);next.splice(i+delta,0,g);return save(next)},!rows[i+delta]);
+          const b=changeAction(text,()=>{const next=rows.slice();next.splice(i,1);next.splice(i+delta,0,g);return save(next)},!rows[i+delta]);
           b.setAttribute('aria-label',(delta<0?'Поднять ':'Опустить ')+g.name);return b
         };
         const actions=line(status,button('Изменить',()=>editGroup(g)),
-          button('Копия',()=>editGroup({...g,id:uid(),name:(g.name+' · копия').slice(0,100),enabled:false})),
-          button('Удалить',()=>confirm(g)));
+          writeButton('Копия',()=>editGroup({...g,id:uid(),name:(g.name+' · копия').slice(0,100),enabled:false})),
+          writeButton('Удалить',()=>confirm(g)));
         const tools=line(...(rows.length>1?[move(-1,'↑'),move(1,'↓')]:[]),title);
         host.append(dnsRow(g,spread(tools,actions),choices.get(g.route)||g.route,ctx.rule_labels,'dns-scope-group'))
       });
@@ -1217,12 +1219,12 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
     },
     row(row,i,visible){
 
-      const op=(caption,key,disabled=false)=>action(caption,()=>{check();return edit('rules',key,{key:row.id})},disabled);
+      const op=(caption,key,disabled=false)=>changeAction(caption,()=>{check();return edit('rules',key,{key:row.id})},disabled);
       const status=op(row.enabled?'Включено':'Отключено','toggle');
       status.classList.add(row.enabled?'positive':'dim');
       status.setAttribute('aria-pressed',String(row.enabled));
       const rank=visible.indexOf(i);
-      const swap=(icon,other)=>action(icon,()=>{
+      const swap=(icon,other)=>changeAction(icon,()=>{
         check();
         const rows=net.rules.slice();
         [rows[i],rows[other]]=[rows[other],rows[i]];
@@ -1333,12 +1335,12 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
       local.replaceChildren();
       rows.forEach((g,i)=>{
         if(q&&![g.name,...g.addresses,...g.zones,label(g.route)].join(' ').toLowerCase().includes(q))return;
-        const op=(caption,key,disabled=false)=>action(caption,()=>{check();return edit('groups',key,{key:g.id})},disabled);
+        const op=(caption,key,disabled=false)=>changeAction(caption,()=>{check();return edit('groups',key,{key:g.id})},disabled);
         const up=op('↑','up',i===0),down=op('↓','down',i===rows.length-1);
         up.setAttribute('aria-label','Поднять '+g.name);down.setAttribute('aria-label','Опустить '+g.name);
         const status=op(g.enabled?'Включено':'Отключено','toggle');
         status.classList.add(g.enabled?'positive':'dim');status.setAttribute('aria-pressed',String(g.enabled));
-        const discard=button('Удалить',()=>remove('groups',g));discard.className='negative';
+        const discard=writeButton('Удалить',()=>remove('groups',g));discard.className='negative';
         const row=groupCells('dns-local-group',g,{order:[up,down],name:dnsLink(g.name,()=>editor('groups',g)),
           scenario:'Общие',route:label(g.route),status,actions:discard});
         row.dataset.index=i;
@@ -1440,7 +1442,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
       }
       const pending=[...keys].filter(k=>!custom.has(k)&&!inherited.has(k)&&live.get(k)?.some(r=>r.supported&&r.enabled));
       tools.replaceChildren(refresh,add);
-      if(pending.length)tools.append(action('В черновик · '+pending.length,()=>{
+      if(pending.length)tools.append(changeAction('В черновик · '+pending.length,()=>{
         check();return edit('zones','replace',{rows:[...manual,...pending.map(make)]})
       },manual.length+pending.length>256));
       title.textContent='Локальные зоны RouterOS · '+keys.size;
@@ -1459,13 +1461,13 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
         const save=entry=>{check();return edit('zones','upsert',{row:entry})};
         let state=note('Не используется');
         if(saved){
-          state=action(row.enabled?'Включено':'Отключено',()=>save({...row,enabled:!row.enabled}));
+          state=changeAction(row.enabled?'Включено':'Отключено',()=>save({...row,enabled:!row.enabled}));
           state.classList.add(row.enabled?'positive':'dim');state.setAttribute('aria-pressed',String(row.enabled))
-        }else if(pending.includes(k))state=action('В черновик',()=>save(row));
+        }else if(pending.includes(k))state=changeAction('В черновик',()=>save(row));
         if(saved||pending.includes(k))actions.append(button('Изменить',()=>editor('zones',row)));
         if(local){
-          if(inherited.has(row.original||k))actions.append(action('Сбросить',()=>{check();return edit('zones','remove',{key:row.id})}));
-          else actions.append(button('Удалить',()=>remove('zones',row)))
+          if(inherited.has(row.original||k))actions.append(changeAction('Сбросить',()=>{check();return edit('zones','remove',{key:row.id})}));
+          else actions.append(writeButton('Удалить',()=>remove('zones',row)))
         }
         return [row.name,row.subdomains===false?'Точное имя':'С поддоменами',description,state,actions]
       });
@@ -1519,7 +1521,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
     if(manual)name.textContent=names.routes[0]+' · '+entries.length;
     const filter=input(prefs.query||'','Поиск','search'),pager=spread(),host=el('div'),id=prefix+'network-table-'+kind;
     host.id=id;filter.setAttribute('aria-label','Поиск в таблице '+names[kind][0]);
-    if(['routes','clients'].includes(kind))tools.append(button('Списком',()=>bulk(kind)));
+    if(['routes','clients'].includes(kind))tools.append(writeButton('Списком',()=>bulk(kind)));
     tools.append(primary(names[kind][2],()=>editor(kind)));
     if(manual)tools.hidden=true;
     const body=[...(help[kind]?[note(help[kind])]:[]),pager,host];
@@ -1566,14 +1568,14 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
       const visible=filtered.slice(at*size,at*size+size);
       const positions=manual?entries.map(v=>v[1]).filter(j=>j>=0):[];
       const lines=visible.map(([row,i,change,old])=>{
-        const op=(label,key,disabled=false)=>action(label,()=>{check();return edit(kind,key,{key:row.id})},disabled);
+        const op=(label,key,disabled=false)=>changeAction(label,()=>{check();return edit(kind,key,{key:row.id})},disabled);
         if(change==='removed'){
           return ['—',...cells(kind,row,true),el('strong','warn',titles.removed),op('Вернуть','reset')]
         }
         let status=op(row.enabled?'Включено':'Отключено','toggle');
         status.classList.add(row.enabled?'positive':'dim');
-        const actions=line(button('Изменить',()=>editor(kind,row)),button('Копия',()=>editor(kind,{...row,id:uid(),enabled:false})),
-          button('Удалить',()=>remove(kind,row)));
+        const actions=line(button('Изменить',()=>editor(kind,row)),writeButton('Копия',()=>editor(kind,{...row,id:uid(),enabled:false})),
+          writeButton('Удалить',()=>remove(kind,row)));
         actions.style.gap='5px';
         if(change){
           let info=el('strong','warn',titles[change]);
@@ -1589,7 +1591,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
         }
         let order=i+1;
         if(!['clients','hosts','zones'].includes(kind)){
-          const swap=(icon,other)=>action(icon,()=>{
+          const swap=(icon,other)=>changeAction(icon,()=>{
             check();const next=rows.slice();[next[i],next[other]]=[next[other],next[i]];
             return edit('routes','replace',{rows:next})
           },other===undefined);
@@ -1635,7 +1637,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
       :s.published_scenario_capture?note('Перехват LAN включён. Маршрут для клиентов по сценарию в отдельной таблице RouterOS · 0.0.0.0/0 → '+ip)
       :net.scenario_capture&&!s.pending?el('div','warning',s.router_configured?'Ожидается подтверждение перехвата LAN от RouterOS.':'Для автоматического перехвата LAN настройте подключение к RouterOS.')
       :note('Общий перехват LAN выключен. Для передачи трафика в контейнер нужны отдельные маршруты или политики клиентов.');
-    const section=block(spread(el('h2','','Маршруты внутри контейнера'),line(button('Списком',()=>bulk('routes')),add)),
+    const section=block(spread(el('h2','','Маршруты внутри контейнера'),line(writeButton('Списком',()=>bulk('routes')),add)),
       note(s.pending?'Показан черновик. Изменения вступят в силу после применения.':'Показаны IPv4-сети в порядке обработки ядром.'),
       ingress,
       note('Экспорт отмечается в редакторе правила или ручного маршрута. В таблице показаны настройки экспорта. Действующие записи проверяйте на вкладке RouterOS.'),
@@ -1797,7 +1799,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
             define('details','',el('summary','hint','Клиенты · '+clients.length),names))
         }
         if(change==='removed'){
-          origin=line(source,action('Вернуть',()=>{check();return edit('routes','reset',{key:item.id})}));
+          origin=line(source,changeAction('Вернуть',()=>{check();return edit('routes','reset',{key:item.id})}));
           status=stack(status,el('strong','warn','Будет удалён'))
         }else if(item){
           origin=button(source,()=>editor(item.condition?'rules':'routes',item));
@@ -1886,7 +1888,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
         line(preview),result);
       dlg.buttons.append(button('Закрыть',dlg.close));dlg.open()
     }
-    return block(spread(el('h2','','Ручной экспорт политик RouterOS'),action('Подготовить RSC',open,!!s.pending||!choices.length)),summary)
+    return block(spread(el('h2','','Ручной экспорт политик RouterOS'),changeAction('Подготовить RSC',open,!!s.pending||!choices.length)),summary)
   }
   function domainList(page){
     const client=dnsMember(),key=dnsSelection.key||s.planned||s.active;
@@ -1958,16 +1960,16 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
           else if(ref?.kind==='scenarioRule')source=links?.scenarioRule(ref.id,{rule_uid:row.rule_uid,scenario_id:ref.id},title)||title;
           else if(!ref&&row.rule_uid&&row.origin!=='local')source=links?.scenario(key,title)||title;
           const mode=select([['inherit','Как в сценарии'],['FakeIP','FakeIP'],['RealIP','RealIP'],['NODOMAIN','NXDOMAIN']],row.mode);
-          mode.setAttribute('aria-label','Ответ DNS для '+row.domain);
+          writeControl(mode);mode.setAttribute('aria-label','Ответ DNS для '+row.domain);
           mode.onchange=async()=>{mode.disabled=true;try{await update('dns',{domain:row.domain,mode:mode.value})}
             catch(e){mode.value=row.mode;toast(e.message,true)}finally{mode.disabled=false}};
           if(editable&&row.valid&&row.editable){
-            actions.append(action(row.enabled?'Исключить':row.origin==='deleted'?'Вернуть':'Включить',
+            actions.append(changeAction(row.enabled?'Исключить':row.origin==='deleted'?'Вернуть':'Включить',
               ()=>update(row.enabled?'disable':'enable',{domain:row.domain,from_set:row.from_set})));
-            if(row.origin!=='deleted')actions.append(button('Удалить',()=>confirmChange('Удалить домен?',row.domain,'delete',{domain:row.domain,from_set:row.from_set})))
+            if(row.origin!=='deleted')actions.append(writeButton('Удалить',()=>confirmChange('Удалить домен?',row.domain,'delete',{domain:row.domain,from_set:row.from_set})))
           }
           if(row.valid&&key===(shared?s.active:personalKey(s.network.clients.find(v=>v.id===client)?.route)?.[1])&&(!s.pending||shared)){
-            actions.append(action('Проверить',async()=>{
+            actions.append(changeAction('Проверить',async()=>{
               const answer=await run('dns',{domain:row.domain,type:'A',...(shared?{server:'listener'}:{server:'client',client})});
               statusText.textContent=row.domain+' · '+(answer.answers.join(', ')||'DNS-код '+answer.status)+' · '+answer.ms+' мс'
             }));
@@ -1992,8 +1994,8 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
     const configure=button('Фильтры',filters,true);
     const reload=button('Обновить',()=>load(0,true));reload.className='primary';
     const tools=line(reload);
-    if(editable)tools.append(button('Добавить домены',add),configure);
-    if(editable&&net.domains)tools.append(button('Вернуть настройки профиля',()=>confirmChange('Отменить изменения списка?',
+    if(editable)tools.append(writeButton('Добавить домены',add),configure);
+    if(editable&&net.domains)tools.append(writeButton('Вернуть настройки профиля',()=>confirmChange('Отменить изменения списка?',
       'Будут сброшены локальные дополнения, исключения и DNS-ответы этого редактора.','reset')));
     const context=note('Правила и локальные наборы · '+(shared?'Общие':participants(s).get(client))+' · '+
       (list(s.scenarios).find(i=>i.id===key)?.name||key)+(s.pending?' · Черновик':''));
@@ -2019,7 +2021,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
     });
     const domain=input('','example.org'),kind=select([['A','A · IPv4'],['AAAA','AAAA · IPv6']]);
     const output=el('div');output.id=prefix+'network-dns-results';
-    const test=action('Проверить DNS',async()=>{
+    const test=changeAction('Проверить DNS',async()=>{
       const name=domain.value.trim(),type=kind.value;
       if(!name){domain.focus();output.replaceChildren(el('div','dns-error','Введите доменное имя.'));return}
       const items=addresses.map(([,label])=>[name,label,'Проверяем…','—','—','—']);
@@ -2047,7 +2049,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
         size(snapshot.bytes)+' / '+size(snapshot.max_bytes)+' · до '+snapshot.max_ttl+' с · из кеша '+snapshot.hits+' · обращений к серверам '+snapshot.misses
     };
     const stats=action('Состояние кеша групп',showCache);
-    const clear=action('Очистить кеш DNS',async()=>{await run('flush');await showCache();toast('Кеш DNS ядра и групп очищен')});
+    const clear=changeAction('Очистить кеш DNS',async()=>{await run('flush');await showCache();toast('Кеш DNS ядра и групп очищен')});
     groupActions.append(clear);
     domain.onkeydown=e=>{if(e.key==='Enter')test.click()};
     if(client!=='*')return dnsTool('diagnostics',el('h2','','Проверка DNS'),note('Проверяется действующий DNS выбранного клиента без учёта черновика.'),

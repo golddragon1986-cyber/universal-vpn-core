@@ -30,6 +30,11 @@ async function run(action){
 }
 $('json-view').onclick=()=>{
  if(!area.hidden)return;
+ if(window.readerMode?.active){
+  const settings=draftEdit.ruleSettings||{};
+  area.value=JSON.stringify(settings.legacy?.document||{...settings,routing:settings.routing||draftEdit.source},null,2);
+  settingsView(true);tools.hidden=true;area.scrollTop=0;return
+ }
  return run(async version=>{
   const session={version,settings:checkedSettings(readSettings(),true)};
   const result=await api(session);
@@ -39,6 +44,7 @@ $('json-view').onclick=()=>{
  })
 };
 function toForm(validateOnly=false){
+ if(window.readerMode?.active){settingsView(false);return Promise.resolve(true)}
  return run(async version=>{
   if(version!==current?.version)throw Error('Откройте сценарий заново.');
   if(validateOnly||check.checked||area.value!==current.source){

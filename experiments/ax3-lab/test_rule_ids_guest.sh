@@ -61,6 +61,34 @@ grep -q '192.0.2.9' native/active.json
  grep -q 'function renderRules(' /tmp/guest-js
  grep -q 'function conditionEditor(' /tmp/guest-js
  echo 'PASS local access'
+ owner=$cookie
+ request POST /api/auth/create 9091 '{"name":"viewer","password":"reader-'$code'","role":"read"}'
+ grep -q '^HTTP/1.1 200' /tmp/res
+ cookie=''
+ request POST /api/auth/login 9091 '{"name":"viewer","password":"reader-'$code'"}'
+ cookie=$(sed -n 's/^Set-Cookie: \([^;]*\);.*/\1/p' /tmp/res)
+ test -n "$cookie" || exit 91
+ wget -qO /tmp/reader --header="Cookie: $cookie" http://127.0.0.1:9091/
+ grep -q 'id="sections"' /tmp/reader
+ wget -qO /tmp/read-controls --header="Cookie: $cookie" http://127.0.0.1:9091/assets/reader.js
+ get_status /tmp/read-status
+ grep -q '"read_only":true' /tmp/read-status
+ if grep -Eq 'quick_setup_id|pbkdf2_sha256' /tmp/read-status; then exit 92; fi
+ rev=$(grep -o '"revision":[0-9]*' /tmp/read-status|head -1|cut -d : -f2)
+ sha256sum native/active.json native/run.json native/.panel-users.json >/tmp/unchanged
+ for choice in network/routes_page scenario/inspect corelog/logs system/components diagnostics/connections queue/events speed/status; do
+   request POST /api/native/run 9091 '{"module":"'${choice%/*}'","action":"'${choice#*/}'","args":{"key":"0000000000000000","page":1,"query":"","source":""},"id":"0000000000000000","revision":'$rev'}'
+   grep -q '^HTTP/1.1 200' /tmp/res || { echo "read failed $choice"; exit 93; }
+ done
+ for choice in network/flush queue/submit corelog/settings system/backup system/clear upgrade/install vpn/subscription_address speed/start; do
+   request POST /api/native/run 9091 '{"module":"'${choice%/*}'","action":"'${choice#*/}'","args":{},"id":"0000000000000000","revision":'$rev'}'
+   grep -q '^HTTP/1.1 403' /tmp/res || exit 94
+ done
+ request POST /api/native/apply 9091 '{"id":"0000000000000000","revision":'$rev'}'
+ grep -q '^HTTP/1.1 403' /tmp/res
+ sha256sum -c /tmp/unchanged
+ cookie=$owner
+ echo 'PASS read-only native panel'
  report run native/run.json
  get_status /tmp/status
  report before /tmp/status

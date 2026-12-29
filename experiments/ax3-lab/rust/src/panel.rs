@@ -854,13 +854,16 @@ fn handle(client: TcpStream, access: Option<&Access>) -> io::Result<()> {
     if let Some(access) = access {
         NATIVE.fetch_add(1, Ordering::Relaxed);
         let path = request.target.split('?').next().unwrap_or("");
-        let full = || access.identity(&request, peer).is_some_and(|i|i.role == Role::Full);
-        let admin = full();
+        let session = || access.identity(&request,peer);
+        let identity=session();
+        let role=identity.as_ref().map(|i|i.role);
+        let admin=role==Some(Role::Full);
+        let reader_session=role==Some(Role::Read);
         let auth_op = path.strip_prefix("/api/auth/");
         // RouterOS probes use the directly connected VETH gateway. They never
         // authorize a panel operation, even for requests from the same IP.
         let gateway = peer.to_string() == crate::veth::current().gateway;
-        if !request.post && gateway && !admin && path == "/api/lab/status" {
+        if !request.post && gateway && role.is_none() && path == "/api/lab/status" {
             let v=telemetry::processes();
             return send_json(&mut w,"200 OK",json!({"status":v["status"],"panel":v["panel"],
                 "standalone":v["standalone"],"mihomo_count":v["mihomo_count"]}));
@@ -868,13 +871,16 @@ fn handle(client: TcpStream, access: Option<&Access>) -> io::Result<()> {
         let probe = !request.post && gateway && matches!(path,
             "/api/native/upgrade-check" | "/api/native/veth-health");
         let page = !request.post && matches!(path,"/"|"/assets/access.js"|"/assets/access.css"|"/assets/guest.js"|"/assets/i18n.js");
-        if !admin && !page && !probe && auth_op.is_none() {
-            return failure(&mut w, if access.identity(&request,peer).is_some(){
+        if !admin && !page && !(probe && role.is_none()) && auth_op.is_none()
+            && !(reader_session && crate::native::reader::paths(path,request.post)) {
+            return failure(&mut w, if reader_session{
                 "403 Forbidden"
             }else{"401 Unauthorized"});
         }
         if !request.post && path == "/api/native/image-state" {
-            return send_json(&mut w, "200 OK", crate::router::image_update::status());
+            let mut v=crate::router::image_update::status();
+            if reader_session {crate::native::reader::sanitize(&mut v)}
+            return send_json(&mut w, "200 OK", v);
         }
         if !request.post && path == "/api/native/upgrade-check" {
             return send_json(&mut w, "200 OK", crate::migrate083::health());
@@ -894,11 +900,11 @@ fn handle(client: TcpStream, access: Option<&Access>) -> io::Result<()> {
                     || (admin && request.target=="/")) && access.wizard_pending()=>{
                     return send(&mut w,"302 Found","text/plain","Location: /?tab=quick-setup\r\nCache-Control: no-store\r\n",b"");
                 }
-                "/" if !access.pending() && access.identity(&request,peer).is_none()=>return send_asset(
+                "/" if !access.pending() && role.is_none()=>return send_asset(
                     &mut w,"200 OK","text/html; charset=utf-8",
                     "Cache-Control: no-store\r\nReferrer-Policy: same-origin\r\nContent-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'\r\n",
                     include_bytes!(concat!(env!("OUT_DIR"), "/guest.html.gz"))),
-                "/" if !admin=>return send_asset(&mut w,"200 OK","text/html; charset=utf-8",
+                "/" if role.is_none()=>return send_asset(&mut w,"200 OK","text/html; charset=utf-8",
                     "Cache-Control: no-store\r\nReferrer-Policy: same-origin\r\nContent-Security-Policy: default-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'\r\n",
                     include_bytes!(concat!(env!("OUT_DIR"), "/access.html.gz"))),
                 _ if path.starts_with("/assets/vpn-flags/") => {
@@ -928,6 +934,7 @@ fn handle(client: TcpStream, access: Option<&Access>) -> io::Result<()> {
                 "/assets/components.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/components.js.gz"))),
                 "/assets/corelog.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/corelog.js.gz"))),
                 "/assets/queue.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/queue.js.gz"))),
+                "/assets/reader.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/reader.js.gz"))),
                 "/assets/portable.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/portable.js.gz"))),
                 "/assets/system.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/system.js.gz"))),
                 "/assets/scenario_geo.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/scenario_geo.js.gz"))),
@@ -936,13 +943,17 @@ fn handle(client: TcpStream, access: Option<&Access>) -> io::Result<()> {
                 "/" => return send_asset(&mut w, "200 OK", "text/html; charset=utf-8",
                   "Cache-Control: no-store\r\nReferrer-Policy: same-origin\r\nContent-Security-Policy: default-src 'self'; connect-src 'self' https://speed.cloudflare.com/__down; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'\r\n",
                   include_bytes!(concat!(env!("OUT_DIR"), "/native.html.gz"))),
-                "/api/native/stream" => return telemetry::serve(&client,request.target,full),
+                "/api/native/stream" => return telemetry::serve(&client,request.target,reader_session,
+                    ||role.is_some() && session().map(|i|i.role)==role),
                 "/api/lab/status" => return send_json(&mut w,"200 OK",telemetry::processes()),
                 "/api/native/veth-health" if crate::veth::managed() && client.peer_addr()?.ip().to_string()==crate::veth::current().gateway => {
                     return send_json(&mut w,"200 OK",crate::veth::health());
                 }
                 _ => {}
             }
+        }
+        if reader_session && request.length>64*1024{
+            return failure(&mut w,"413 Payload Too Large")
         }
         if request.length
             > if matches!(path, "/api/native/edit" | "/api/native/run") {
@@ -981,11 +992,24 @@ fn handle(client: TcpStream, access: Option<&Access>) -> io::Result<()> {
             return access.handle(&mut w,&request,peer,op,&body);
         }
         // A logout, password change or demotion can race a slow upload.
-        if !full() {return failure(&mut w,"401 Unauthorized")}
-        let (status, mut value) = crate::native::dispatch(path, request.post, &body);
+        let Some(user)=session().filter(|i|Some(i.role)==role) else{return failure(&mut w,"401 Unauthorized")};
+        let (status, mut value) = if reader_session && request.post {
+            if path!="/api/native/run"{return failure(&mut w,"403 Forbidden")}
+            crate::native::reader::run(&body)
+        }else{
+            let (code,mut value)=match (reader_session,path){
+                (true,"/api/native/status")=>("200 OK",crate::native::status(true)),
+                (true,"/api/native/events")=>("200 OK",crate::system::observed_events()),
+                _=>crate::native::dispatch(path,request.post,&body),
+            };
+            if reader_session{crate::native::reader::sanitize(&mut value)}
+            (code,value)
+        };
         if path == "/api/native/status" && !request.post && value.is_object() {
             value["peer"] = peer.to_string().into();
-            value["account"] = access.identity(&request,peer).map(|i|i.name).into();
+            value["account"] = user.name.into();
+            value["read_only"]=reader_session.into();
+            if reader_session{value["read_actions"]=crate::native::reader::capabilities()}
         }
         return send_json(&mut w, status, value);
     }

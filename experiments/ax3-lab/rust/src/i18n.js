@@ -177,6 +177,9 @@
 window.panelI18n.add({
   "Безопасность": "Security",
   "Выйти": "Sign out",
+  "Только чтение": "Read only",
+  "Изменения доступны пользователям с полным доступом.": "Only users with full access can make changes.",
+  "Секретные параметры скрыты": "Sensitive settings are hidden",
   "Мой IP": "My IP",
   "Ваш IP": "Your IP",
   "Общий": "Shared",

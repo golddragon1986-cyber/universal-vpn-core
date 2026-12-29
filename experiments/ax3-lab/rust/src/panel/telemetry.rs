@@ -84,6 +84,7 @@ impl<'a> Scope<'a> {
 
 #[derive(Default)]
 struct Stream {
+    reader:bool,
     hashes: HashMap<&'static str, u64>,
     log_cursor: Value,
     sampled: Option<f64>,
@@ -103,7 +104,7 @@ impl Stream {
     }
 
     fn state(&mut self, frame: &mut Value, accounting: bool) {
-        let mut data = native::telemetry(accounting);
+        let mut data = native::telemetry(accounting,self.reader);
         let mut delta = json!({"revision":data["revision"],"uptime":data["uptime"]});
         for key in ["queue", "pool", "runtime", "clients", "subs", "traffic"] {
             if let Some(field) = data.get_mut(key) {
@@ -160,7 +161,7 @@ impl Stream {
                 frame["lab"] = processes();
             }
             if view.queue {
-                let entries = system::entries();
+                let entries = if self.reader{system::observed_entries()}else{system::entries()};
                 let busy = entries.as_array().is_some_and(|rows| {
                     rows.iter()
                         .any(|r| r["state"] == "queued" || r["state"] == "running")
@@ -235,14 +236,18 @@ fn wait_for_tick(client: &TcpStream, until: Instant) -> io::Result<bool> {
     }
 }
 
-pub(super) fn serve(mut client: &TcpStream, target: &str, authorized: impl Fn()->bool) -> io::Result<()> {
+pub(super) fn serve(mut client: &TcpStream, target: &str, reader:bool, authorized: impl Fn()->bool) -> io::Result<()> {
     let Some(_viewer) = Viewer::enter() else {
         return failure(&mut client, "503 Service Unavailable");
     };
     let scope = Scope::parse(target);
     let _resources = scope.charts.then(dashboard::resources::subscribe);
-    let mut stream = Stream::default();
-    stream_frames(client,|tick|authorized().then(||stream.frame(&scope,tick)))
+    let mut stream = Stream{reader,..Stream::default()};
+    stream_frames(client,|tick|authorized().then(||{
+        let mut frame=stream.frame(&scope,tick);
+        if reader {native::reader::sanitize(&mut frame)}
+        frame
+    }))
 }
 
 // A guest cannot select native stream scopes or provide an address.

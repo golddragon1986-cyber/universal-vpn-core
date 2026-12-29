@@ -810,6 +810,7 @@ main{padding-top:10px}
   <a data-page="queue" href="?tab=queue"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg>Очередь</a>
 </nav>
 <main>
+<div id="reader-notice" hidden role="status"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg><strong>Только чтение</strong><span>Изменения доступны пользователям с полным доступом.</span></div>
 <div id="health" role="status" class="warning" hidden></div>
 <div id="draft-bar" class="box spread" hidden>
   <div><h3>Есть неприменённые изменения</h3><small id="draft-for"></small></div>
@@ -1093,6 +1094,8 @@ function el(tag,cls='',value){
 function button(label,fn,disabled=false){
   const b=el('button','',label); b.type='button'; b.disabled=disabled; b.onclick=fn; return b
 }
+function writeControl(control){control.dataset.write='';return control}
+function writeButton(...args){return writeControl(button(...args))}
 function badge(label,cls='dim'){return el('span','status '+cls,label)}
 function empty(label){return el('div','empty',label)}
 function stamp(id,values){
@@ -1141,6 +1144,7 @@ function toast(message,error=false){
   toastTimer=setTimeout(()=>{$('toast').hidden=true},error?9000:4400)
 }
 async function request(path,data){
+  if(data&&window.readerMode?.blocked(path,data))throw Error(window.uiText('Только чтение'));
   const limit=data?.module==='system'&&data?.action==='memory-apply'?25000:data?90000:12000;
   const ctl=new AbortController(),timeout=setTimeout(()=>ctl.abort(),limit);
   try{
@@ -1306,6 +1310,7 @@ async function refresh(onlyState=false){
   if(pending){retry=true;return}
   pending=true;
   const jobs=[['native/status','конфигурация',value=>{
+    window.readerMode?.configure(value);
     if(!loaded||value.revision>=state.revision)state=value;
     else if(value.veth)state.veth=value.veth;
     loaded=true;window.observeVeth?.(value.veth)
@@ -1675,7 +1680,7 @@ function scenarios(){
     const heading=el('h3');heading.append(window.editorLinks.scenario(s.id,label(s)));
     title.append(heading);
     if(s.subscription||s.profile)title.append(el('small','',s.subscription||s.profile));
-    const action=button(busy==='switch'&&switchTo===s.id?'Применяем…':'Выбрать',()=>{
+    const action=writeButton(busy==='switch'&&switchTo===s.id?'Применяем…':'Выбрать',()=>{
       switchTo=s.id;$('confirm-name').replaceChildren(window.editorLinks.scenario(s.id,label(s)));$('confirm').showModal();
       inspectCapture('switch',s.id)
     },!!state.pending||!!busy||!s.id||apiErrors.has('конфигурация'));
@@ -2176,6 +2181,7 @@ window.moduleRun=(...args)=>moduleRequest(false,...args);
 <script src="/assets/toolbar.js"></script>
 <script src="/assets/i18n.js"></script>
 <script src="/assets/access.js"></script>
+<script src="/assets/reader.js"></script>
 <script src="/assets/image_update.js"></script>
 <script>route();refresh();</script>
 </body>

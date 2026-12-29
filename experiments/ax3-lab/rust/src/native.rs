@@ -21,6 +21,8 @@ mod active_channels;
 mod draft;
 #[path = "native_immediate.rs"]
 mod immediate;
+#[path = "native_reader.rs"]
+pub(crate) mod reader;
 pub(crate) use immediate::immediate_request;
 
 pub(crate) const PANEL_VERSION: &str = "0.93b";
@@ -1829,7 +1831,7 @@ pub(crate) fn active_profile() -> String {
 }
 // Stream only changing public fields. Editors fetch their full configuration
 // on initial load and when its revision changes.
-pub(crate) fn telemetry(accounting: bool) -> Value {
+pub(crate) fn telemetry(accounting: bool, observer:bool) -> Value {
     let mut data = {
         let v = VIEW.read().unwrap_or_else(|e| e.into_inner());
         let mut data = json!({"revision":v["revision"],"active":v["active"],"pending":v["pending"]});
@@ -1839,7 +1841,7 @@ pub(crate) fn telemetry(accounting: bool) -> Value {
         data
     };
     data["uptime"] = uptime_seconds().into();
-    data["queue"] = crate::system::summary();
+    data["queue"] = if observer{crate::system::observed_summary()}else{crate::system::summary()};
     data["pool"] = current_pool(&data["active"]);
     data["runtime"] = crate::automation::reports();
     if accounting {
@@ -1859,7 +1861,7 @@ fn current_pool(active: &Value) -> Value {
     }
 }
 
-pub(crate) fn status() -> Value {
+pub(crate) fn status(observer:bool) -> Value {
     let mut v = VIEW.read().unwrap_or_else(|e| e.into_inner()).clone();
     v["quick_setup_id"] = crate::bootstrap::quick_setup().into();
     if crate::tcp_ingress::enabled() {
@@ -1867,7 +1869,7 @@ pub(crate) fn status() -> Value {
     }
     v["veth"] = crate::veth::status();
     v["uptime"] = uptime_seconds().into();
-    v["queue"] = crate::system::summary();
+    v["queue"] = if observer{crate::system::observed_summary()}else{crate::system::summary()};
     v["traffic"] = crate::meter::snapshot();
     crate::vpn::usage(&mut v);
     if v["vpn"].is_object() {
@@ -1960,7 +1962,7 @@ pub fn dispatch(path: &str, post: bool, body: &[u8]) -> (&'static str, Value) {
             }
             Ok(view)
         }
-        (false, "/api/native/status") => Ok(status()),
+        (false, "/api/native/status") => Ok(status(false)),
         (true, "/api/native/quick-setup") => dismiss_setup(&args),
         (true, "/api/native/edit") => operation(true, args, &mut log),
         (true, "/api/native/run") => operation(false, args, &mut log),

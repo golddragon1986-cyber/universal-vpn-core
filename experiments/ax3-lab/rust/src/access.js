@@ -60,14 +60,14 @@ async function logout(){
 }
 // All three views put their session action immediately after the language switch.
 function accountButton(name=''){
-  const language=byId('language-toggle')||byId('access-language');
+  const language=byId('language-toggle');
   const action=btn('',name?logout:()=>signIn());
   if(name){
     action.id='access-logout';
     const user=node('span','',name);
     user.id='access-user';user.translate=false;
     const separator=node('span','access-separator','·');separator.setAttribute('aria-hidden','true');
-    action.append(user,separator,node('span','',admin?'Выйти':t('Выйти','Sign out')));
+    action.append(user,separator,node('span','','Выйти'));
     action.title=name
   }else{
     action.id='guest-login';
@@ -80,7 +80,7 @@ async function checkSession(){
   checking=true;
   try{
     const v=await api('session');
-    if(v.user?.name!==signedIn||v.user?.role!==(admin?'full':'read'))location.replace('/')
+    if(v.user?.name!==signedIn||v.user?.role!==(window.readerMode?.active?'read':'full'))location.replace('/')
   }catch{}finally{checking=false}
 }
 window.addEventListener('storage',e=>{if(e.key==='uvpnc.sessionChanged')location.reload()});
@@ -172,8 +172,10 @@ function grid(headers,rows){
 async function users(status=''){
   try{
     const data=await api('users');
+    const read=window.readerMode?.active;
     const list=data.users.map(u=>{
       const self=u.name===signedIn;
+      if(read)return [u.name+(self?t(' (вы)',' (you)'):''),roleTitle(u.role)];
       const edit=btn(self?t('Сменить пароль','Change password'):t('Изменить','Edit'),()=>
         dialog(self?t('Сменить пароль','Change password'):t('Изменить доступ','Edit access'),credentials('update',u)));
       const controls=row(edit);
@@ -186,10 +188,10 @@ async function users(status=''){
     });
     const add=btn(t('Добавить пользователя','Add user'),()=>dialog(t('Новый пользователь','New user'),credentials('create')),'access-primary');
     admin.replaceChildren(node('div','box access-stack',
-      title(node('h2','',t('Пользователи панели','Panel users')),add),
-      note(t('Полный доступ позволяет изменять настройки и управлять пользователями. Режим чтения открывает обзор сети без паролей и ключей.',
-        'Full access allows configuration and account management. Read only shows the network overview without passwords or keys.')),
-      grid([t('Имя','Name'),t('Доступ','Access'),t('Действия','Actions')],list),
+      title(node('h2','',t('Пользователи панели','Panel users')),...(read?[]:[add])),
+      note(t('Полный доступ позволяет изменять настройки и управлять пользователями. При доступе только для чтения открыты все разделы, пароли и ключи скрыты.',
+        'Full access allows configuration and account management. Read-only users can view all sections. Passwords and keys are hidden.')),
+      grid([t('Имя','Name'),t('Доступ','Access'),...(read?[]:[t('Действия','Actions')])],list),
       note(t('Без входа видны общие показатели системы и подписок. Учёт трафика, сценарий и правила относятся к IP посетителя.','Guests see aggregate system and subscription statistics. Traffic accounting, scenario and rules are scoped to their IP.')),
       node('span','access-success',status)));
   }catch(e){admin.replaceChildren(note(e.message),btn(t('Повторить','Retry'),()=>users()))}
@@ -209,21 +211,6 @@ if(admin){
   return
 }
 
-function bytes(value){
-  const n=Number(value)||0;
-  let k=0;
-  while(k<4&&n>=1024**(k+1))k++;
-  return (n/1024**k).toLocaleString(english?'en':'ru',{maximumFractionDigits:2})+' '+(english?['B','KiB','MiB','GiB','TiB']:['Б','КиБ','МиБ','ГиБ','ТиБ'])[k]
-}
-function metric(name,id){
-  const v=node('strong','','—');v.id=id;
-  return node('div','access-metric',note(name),v)
-}
-function updateTraffic(traffic){
-  byId('access-down').textContent=bytes(traffic.download);
-  byId('access-up').textContent=bytes(traffic.upload);
-  if(byId('access-live'))byId('access-live').textContent=traffic.connections??'—'
-}
 function signIn(edit=false){
   const form=credentials('login');
   if(edit)form.prepend(note(t('Для изменения правил войдите с полным доступом.','Sign in with full access to change rules.')));
@@ -323,75 +310,6 @@ async function guestRules(){
     status.replaceChildren(note(e.message),btn(t('Повторить','Retry'),()=>{popup.close();guestRules()}))
   }
 }
-function ruleList(rules){
-  const search=input('filter','search','off',false);
-  search.placeholder=t('Поиск по правилам','Search rules');
-  search.setAttribute('aria-label',search.placeholder);
-  const holder=node('div');
-  const render=()=>{
-    const q=search.value.trim().toLowerCase();
-    const rows=rules.map((r,i)=>[i+1,r.condition,r.target]).filter(r=>r.join(' ').toLowerCase().includes(q));
-    holder.replaceChildren(grid(['№',t('Условие','Condition'),t('Маршрут','Route')],rows))
-  };
-  search.oninput=render;render();
-  return node('section','access-stack',title(node('h2','',t('Действующие правила','Applied rules')+' · '+rules.length),search),holder)
-}
-function networkView(v){
-  const n=v.network;
-  const section=(name,body)=>node('details','access-details',node('summary','',name),body);
-  const on=b=>b==null?'—':b?t('Да','Yes'):t('Нет','No');
-  const address=ip=>btn(ip,()=>show(ip),'access-link');
-  const name=t('Название','Name'),route=t('Маршрут','Route'),active=t('Включено','Enabled');
-  const hosts=new Set([...Object.keys(v.traffic.clients),...n.clients.map(c=>c.address).filter(ip=>/^[\d.]+$/.test(ip))]);
-  const registrations=[...hosts].sort((a,b)=>a.localeCompare(b,'en',{numeric:true})).map(ip=>{
-    const c=v.traffic.clients[ip]||{};
-    return [address(ip),bytes(c.download),bytes(c.upload),c.connections??'—']
-  });
-  const ip=input('ip','text','off');ip.placeholder='192.168.1.10';
-  ip.setAttribute('aria-label',t('IP клиента','Client IP'));
-  const select=node('form','access-row',ip,node('button','',t('Показать','Show')));
-  select.onsubmit=e=>{e.preventDefault();show(ip.value.trim())};
-  const base=node('section','access-stack',
-    title(node('h2','',t('Обзор сети','Network overview')),select),
-    note(['Universal VPN Core '+n.version,n.channel,n.dns.mode&&'DNS '+n.dns.mode,n.dns.upstreams.join(', ')].filter(Boolean).join(' · ')),
-    section(t('Статистика клиентов','Client statistics'),grid(['IP',t('Приём','Received'),t('Передача','Sent'),t('Соединения','Connections')],registrations)),
-    section(t('Назначения клиентов','Client assignments'),grid([name,'IP',route,active],n.clients.map(c=>[c.name,c.address,c.route,on(c.enabled)]))),
-    section(t('Сценарии','Scenarios'),grid([name,t('Основной','Main')],n.scenarios.map(s=>[s.name,on(s.id===n.active)]))),
-    section('VPN',grid([name,t('Канал','Channel'),active],n.nodes.map(c=>[c.label||c.name,c.channel,on(c.enabled)]))),
-    section(t('Правила','Rules'),grid([name,route,active],n.rules.map(c=>[c.name,c.target,on(c.enabled)]))),
-    section(t('Маршруты','Routes'),grid([name,t('Сеть','Network'),route,active],n.routes.map(c=>[c.name,c.network,c.target,on(c.enabled)]))),
-    section('GeoDAT',grid([name],n.providers.map(p=>[p]))),
-    section(t('Балансировка','Balancing'),grid([name,t('Стратегия','Strategy')],n.balancers.map(b=>[b.name,b.strategy]))),
-    section(t('Планировщик','Scheduler'),grid([name,t('Тип','Type'),active],n.tasks.map(c=>[c.name,c.kind,on(c.enabled)]))));
-  return base
-}
-let selected='',sequence=0;
-const error=alert();
-async function show(ip=''){
-  const id=++sequence;
-  try{
-    const v=await api('view'+(ip?'?ip='+encodeURIComponent(ip):''));
-    if(id!==sequence)return;
-    if(!!signedIn!==!!v.network){location.reload();return}
-    selected=ip;
-    const mode={shared:t('Общий сценарий','Shared scenario'),personal:t('Персональный сценарий','Personal scenario'),fixed:t('Фиксированный маршрут','Fixed route')};
-    const toolbar=title(node('h1','',v.ip),btn(t('Обновить','Refresh'),()=>show(ip)));
-    const block=node('section','access-stack',toolbar,node('div','access-metrics',
-      metric(t('Получено','Received'),'access-down'),metric(t('Отправлено','Sent'),'access-up'),metric(t('Соединения','Connections'),'access-live')),
-      row(note(mode[v.mode]),node('strong','',v.scenario||'—')));
-    error.textContent='';
-    main.replaceChildren(error,block);
-    updateTraffic(v.traffic);
-    if(v.network)main.append(networkView(v));
-    main.append(ruleList(v.rules));
-    if(ip)window.scrollTo(0,0);
-    document.title=v.ip+' · Universal VPN Core'
-  }catch(e){
-    error.textContent=e.message;
-    if(!byId('access-down'))main.replaceChildren(error,btn(t('Повторить','Retry'),()=>show()))
-    if(signedIn)checkSession()
-  }
-}
 async function start(){
   document.documentElement.lang=english?'en':'ru';
   const language=byId('access-language');
@@ -407,25 +325,7 @@ async function start(){
           t('Создайте локальную учётную запись для полного доступа. Текущие настройки VPN сохранятся.','Create a local account with full access. Your VPN settings will be preserved.')),credentials('setup'));
       box.id=s.wizard?'quick-setup':'account-setup';main.replaceChildren(box);return
     }
-    if(s.user?.role==='full'){location.reload();return}
-    signedIn=s.user?.name||'';
-    const actions=language.parentElement;
-    if(signedIn){
-      actions.prepend(note(roleTitle('read')));
-      accountButton(signedIn)
-    }
-    else {location.reload();return}
-    await show();
-    setInterval(async()=>{
-      if(document.hidden||!byId('access-down'))return;
-      const id=sequence;
-      try{
-        const v=await api('stats'+(selected?'?ip='+encodeURIComponent(selected):''));
-        if(sequence!==id)return;
-        if(!!signedIn!==!!v.traffic.clients){location.reload();return}
-        updateTraffic(v.traffic)
-      }catch{if(signedIn)checkSession()}
-    },10000)
+    location.reload()
   }catch(e){main.replaceChildren(note(e.message),btn(t('Повторить','Retry'),()=>location.reload()))}
 }
 if(byId('guest-home')){

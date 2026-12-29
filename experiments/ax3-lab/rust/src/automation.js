@@ -105,6 +105,7 @@ const stack=(...children)=>element('div','stack au-tight',...children);
 const bar=(...children)=>element('div','spread',...children);
 const actions=(...children)=>element('div','au-actions',...children);
 const hint=t=>el('div','au-sub',t);
+const changeButton=(...args)=>writeControl(btn(...args));
 const btn=(label,fn,cls='',disabled=false)=>{const x=button(label,fn,disabled);x.className=cls;return x};
 const field=(label,control,wide=false)=>element('label','au-field'+(wide?' au-wide':''),element('span','',label),control);
 function fold(label,child,key='',opened=false){
@@ -446,8 +447,8 @@ function showGroup(id,g){
     const fallback=groups[g.failure]?.name||({DIRECT:'Напрямую',REJECT:'Блокировать'})[g.failure];
     const label=namesOf(strategies).get(g.strategy)||g.strategy;
     const tools=actions(btn('Изменить',()=>balancer(id,g)),
-        btn('Клонировать',()=>balancer('',{...g,name:g.name+' · копия'})),
-        !g.default&&btn(id==='LOADBALANCE'?'Сбросить':'Удалить',()=>confirmDelete(id==='LOADBALANCE'?'Вернуть общий пул включённых соединений?':'Удалить балансировщик «'+g.name+'»?', 'delete_balancer',id),'negative'));
+        changeButton('Клонировать',()=>balancer('',{...g,name:g.name+' · копия'})),
+        !g.default&&changeButton(id==='LOADBALANCE'?'Сбросить':'Удалить',()=>confirmDelete(id==='LOADBALANCE'?'Вернуть общий пул включённых соединений?':'Удалить балансировщик «'+g.name+'»?', 'delete_balancer',id),'negative'));
     const channels=namesOf(channelList());
     const details=stack(hint('Если всё недоступно · '+(fallback||'По умолчанию')),
         hint('Проверка каждые '+c.interval+' с · таймаут '+(c.timeout/1000)+' с'+(c.enabled_only?' · только включённые':'')));
@@ -533,7 +534,7 @@ const checkingPools=new Set();
 function poolMonitor(p,pool,mode,showTasks){
     const rank=p.task.steps[1].inputs;
     const running=isRunning(pool)||checkingPools.has(p.id);
-    const check=showTasks&&!mode&&btn(running?'Идёт проверка…':'Проверить сейчас',async e=>{
+    const check=showTasks&&!mode&&changeButton(running?'Идёт проверка…':'Проверить сейчас',async e=>{
         if(checkingPools.has(p.id))return;
         const button=e.currentTarget;
         checkingPools.add(p.id);button.disabled=true;
@@ -646,13 +647,13 @@ function profileGroup(p,profileCount,showTasks,updates){
     return box(bar(stack(title,hint(summary.filter(Boolean).join(' · '))),
           actions(showTasks&&btn('Настроить задачу',()=>window.editProfileTask(view,p.id),'',mode),
               btn('Стратегия',()=>strategyEditor(p),'',!showStrategy),
-              showTasks&&btn('Клонировать',()=>cloneProfile(p),'',mode||profileCount<2))),
+              showTasks&&changeButton('Клонировать',()=>cloneProfile(p),'',mode||profileCount<2))),
           mode&&hint('Задача отбора приостановлена. Серверы выбирает Mihomo.'),
           p.suspended_strategy&&hint('В группе меньше двух серверов. Выбранная стратегия временно не используется.'),
           p.issue&&el('div','warn',p.issue),disclosure)
 }
 function balancerPage({showTasks=true,updates}={}){
-    const add=btn('Добавить балансировщик',()=>balancer(),'primary');
+    const add=changeButton('Добавить балансировщик',()=>balancer(),'primary');
     const out=[showTasks?bar(el('h2','','Балансировщики'),add):actions(add)];
     const profiles=profileRows();
     if(profiles.length)out.push(el('h3','','Балансировщики подписок'),...profiles.map(p=>profileGroup(p,profiles.length,showTasks,updates)));
@@ -714,15 +715,15 @@ function taskRow(id,task,owner=null){
     const src=profile?element('h3','',(task.name==='Отбор серверов профиля'?'Отбор серверов':task.name)+' · ',
         owner?profileTitle(owner):meta.group||'Текущий профиль'):el('h3','',task.name);
     const control=actions(
-        btn(task.enabled?'Отключить':'Включить',()=>submit('save_task',{key:id,scenario:owner?.id,task:{...task,enabled:!task.enabled}})),
+        changeButton(task.enabled?'Отключить':'Включить',()=>submit('save_task',{key:id,scenario:owner?.id,task:{...task,enabled:!task.enabled}})),
         btn('Редактировать',()=>taskEditor(id,task,false,owner)),
-        btn('Клонировать',()=>owner?cloneProfile(owner):taskEditor('',task,true)),
-        btn(running?'Выполняется…':'Запустить',async e=>{
+        changeButton('Клонировать',()=>owner?cloneProfile(owner):taskEditor('',task,true)),
+        changeButton(running?'Выполняется…':'Запустить',async e=>{
             const elem=e.currentTarget;elem.disabled=true;
             try{await window.moduleRun('automation','run_task',{key:id,scenario:owner?.id});toast('Проверка поставлена в очередь')}
             catch(err){toast(err.message,true)}finally{elem.disabled=false}
         },'',running||inactive||view.pending||!!view.draft),
-        !health&&(!profile||owner?.modified)&&btn(profile?'Сбросить':'Удалить',()=>confirmDelete(profile?'Восстановить настройки отбора провайдера?':'Удалить задачу «'+task.name+'»?', 'delete_task',id,owner?.id),'negative'));
+        !health&&(!profile||owner?.modified)&&changeButton(profile?'Сбросить':'Удалить',()=>confirmDelete(profile?'Восстановить настройки отбора провайдера?':'Удалить задачу «'+task.name+'»?', 'delete_task',id,owner?.id),'negative'));
     const times=[status,owner?.independent?'Дополнительный канал':'',profile&&pool.state==='error'?'Ошибка проверки':'',inactive&&profile?(task.enabled?'Ожидает активации':'Выключено'):'','каждые '+task.interval+' с',when?'Последнее выполнение '+timestamp(when):'',task.enabled&&next?'Следующее '+timestamp(next):''].filter(Boolean).join(' · ');
     const details=profile?[owner?.issue&&el('div','warn',owner.issue),!inactive&&hint('В пуле · '+(list(pool.selected).join(', ')||'—'))]:traceView(id,report);
     const scene=list(view.scenarios).find(s=>s.id===task.owner_scenario);
@@ -767,7 +768,7 @@ function failover(){
 }
 
 function schedulerPage(){
-    return [bar(el('h2','','Расписание'),actions(btn('Автопереключение',failover),btn('Создать задачу',()=>taskEditor(),'primary'))),
+    return [bar(el('h2','','Расписание'),actions(changeButton('Автопереключение',failover),changeButton('Создать задачу',()=>taskEditor(),'primary'))),
         tasks['vpn-health']&&taskRow('vpn-health',tasks['vpn-health']),
         ...profileRows().filter(p=>!manualProfile(p)).map(p=>taskRow('profile',p.task,p)),
         ...entries(tasks).filter(([k])=>k!=='vpn-health').map(([k,t])=>taskRow(k,t))].filter(Boolean)

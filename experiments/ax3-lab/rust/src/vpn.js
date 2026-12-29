@@ -156,6 +156,7 @@ const flag=selector([['','Все статусы'],['yes','Включены'],['n
 const top=row('spread v-heading'),items=row('stack v-index'),tools=row('v-tools'),summary=row('v-info');
 const flash=el('div','warning');flash.hidden=true;flash.setAttribute('role','status');
 const bar=row('box stack',row('v-search',field('Подписка',group),field('Тип соединения',kind),field('Клиент',clientFilter),field('Статус',flag)),tools);
+const mutate=(...args)=>writeControl(act(...args));
 const bulkMenu=(name,fn,cls='')=>act(name,fn,cls,!marks.size||!!task||checking);
 let total=0,done=0,passed=0,failures=0;
 const progress=()=> 'Проверено '+done+' из '+total+' · доступно '+passed+(failures?' · ошибок проверки '+failures:'');
@@ -177,9 +178,9 @@ function updateTools(){
     return
   }
   const chosen=()=>batchNames(selected,n=>marks.has(n.name));
-  const check=act('Проверить и выбрать доступные',()=>checks(ordinary,true),'primary',!ordinary.length||!!task);
+  const check=mutate('Проверить и выбрать доступные',()=>checks(ordinary,true),'primary',!ordinary.length||!!task);
   tools.replaceChildren(check,
-      act('Выбрать неактивные',()=>{marks.clear();ordinary.filter(n=>!n.enabled).forEach(n=>marks.add(n.name));draw()},'',!ordinary.length||!!task),
+      mutate('Выбрать неактивные',()=>{marks.clear();ordinary.filter(n=>!n.enabled).forEach(n=>marks.add(n.name));draw()},'',!ordinary.length||!!task),
       act('Совместимость и клиент',()=>compatibility(selected.length?selected:visible),'',!visible.length||!!task));
   if(filtered()||tab()&&group.value!=='-')tools.append(act('Сбросить фильтры',resetFilters));
   if(selected.length)tools.append(row('v-bulk',
@@ -455,14 +456,14 @@ function subscription(sub,members){
   title.append(el('b',sub.enabled?'positive':'',sub.name+' ('+count+')'),el('small','',meta),usage);
   const loading=!!task||checking;
   const eligible=visibleChecks(members);
-  const probe=act('Проверка серверов',()=>checks(members),'',loading||!eligible.length);
+  const probe=mutate('Проверка серверов',()=>checks(members),'',loading||!eligible.length);
   probe.title='Будет проверено '+eligible.length+' из '+members.length+' показанных соединений без смены сценария. До '+probeLimit+' одновременно, таймаут 5 с';
-  const refresh=act('Обновить',()=>save('refresh',{subscription:sub.id}),'',loading||!sub.configured);
+  const refresh=mutate('Обновить',()=>save('refresh',{subscription:sub.id}),'',loading||!sub.configured);
   refresh.title=sub.configured?'Обновить список серверов и сценарии':'Укажите адрес подписки в редакторе';
   const buttons=row('flex wrap v-subtools',refresh,
       act('Изменить',()=>subscriptionEditor(sub),'',loading),
       act('Балансировка',()=>balanceEditor(sub),sub.automation?.enabled?'positive':'',loading),probe,
-      act('Удалить',()=>remove({subscription:sub.id},window.uiText('Удалить подписку «')+sub.name+window.uiText('» вместе с её соединениями, сценариями и балансировщиками?')),'negative',loading));
+      mutate('Удалить',()=>remove({subscription:sub.id},window.uiText('Удалить подписку «')+sub.name+window.uiText('» вместе с её соединениями, сценариями и балансировщиками?')),'negative',loading));
   head.append(title,buttons);details.append(head);
   const ordinary=members.filter(n=>!n.profile),actions=row('flex');
   const line=row('spread v-subline');
@@ -530,7 +531,7 @@ function draw(){
   if(!initialized)return;
   const flat=tab(),loading=!!task||checking;
   if(top.dataset.mode!==flat+':'+loading){
-    const controls=row('flex wrap',search,flat?act('Импорт соединений',importEditor,'primary',loading):act('Добавить подписку',()=>subscriptionEditor(),'primary',loading));
+    const controls=row('flex wrap',search,flat?mutate('Импорт соединений',importEditor,'primary',loading):mutate('Добавить подписку',()=>subscriptionEditor(),'primary',loading));
     if(section){
       top.replaceChildren(controls);
       onBusy?.(loading)
@@ -818,13 +819,14 @@ function scenarioView(scenario){
 async function subscriptionEditor(sub){
   const revision=data.revision;
   const source=sub?await window.moduleRun('vpn','subscription',{subscription:sub.id}):{};
-  const savedURL=source.configured?(await window.moduleRun('vpn','subscription_address',{subscription:sub.id})).url:'';
+  const savedURL=source.configured&&!window.readerMode?.active?(await window.moduleRun('vpn','subscription_address',{subscription:sub.id})).url:'';
   if(data.revision!==revision)throw new Error('Данные подписки изменились. Откройте редактор заново.');
   const form=dialog(sub?'Изменить подписку':'Добавить подписку',true);
   const name=input(sub?.name||''),url=input(savedURL,'url','https://…'),profile=selector(modes,sub?.profile||'standard','Профиль запроса');
   url.autocomplete='off';url.spellcheck=false;url.autocapitalize='none';
   form.d.addEventListener('close',()=>{url.value=''},{once:true});
   name.required=!!sub;url.required=true;url.pattern='https://.+';url.maxLength=4096;name.maxLength=160;
+  if(window.readerMode?.active){url.placeholder=window.uiText('Секретные параметры скрыты');url.required=false}
   if(!sub)name.placeholder='Из ответа сервера';
   const options=row('v-grid',field(sub?'Название':'Название (необязательно)',name),field('Профиль запроса',profile),field('HTTPS-адрес подписки',url,true));
   const interval=input(source.usage_interval??(sub?0:5),'number'),client=chooseClient(source.client||'mihomo');
@@ -1008,7 +1010,7 @@ async function editor(n,context=null){
   function set(value){
     if(value===asJson)return;
     try{
-      if(value){validate();code.value=JSON.stringify(proxy,null,2)}
+      if(value){if(!source.masked)validate();code.value=JSON.stringify(proxy,null,2)}
       else{proxy=parse();validate=proxyFields(host,proxy)}
       asJson=value;form.error.textContent='';show()
     }catch(e){form.warn(e)}
@@ -1026,6 +1028,10 @@ async function editor(n,context=null){
     clientHint.textContent='Участник работает в ядре Mihomo вместе со сценарием. Локальные изменения сохранятся при обновлении подписки.'
   }
   const warn=el('small','warn','JSON содержит ключи доступа. Не публикуйте его. Системное имя канала закреплено за соединением.');
+  if(source.masked){
+    warn.textContent='Секретные параметры скрыты';
+    form.content.append(el('small','hint','Секретные параметры скрыты'))
+  }
   function show(){
     host.hidden=about.hidden=asJson;code.hidden=warn.hidden=!asJson;
     params.setAttribute('aria-pressed',String(!asJson));json.setAttribute('aria-pressed',String(asJson));
@@ -1056,8 +1062,8 @@ async function editor(n,context=null){
       compareProvider()
     }
   }
-  if(n.modified)form.footer.append(act('Вернуть настройки провайдера',()=>{if(confirmChange('Сразу применить настройки провайдера?'))form.send('reset',identity)}));
-  if(!n.member&&!n.profile)form.footer.insertBefore(act('Удалить',()=>remove({names:[n.name]},'Удалить соединение «'+n.label+'»?',form.d),'negative'),form.error.nextSibling);
+  if(n.modified)form.footer.append(mutate('Вернуть настройки провайдера',()=>{if(confirmChange('Сразу применить настройки провайдера?'))form.send('reset',identity)}));
+  if(!n.member&&!n.profile)form.footer.insertBefore(mutate('Удалить',()=>remove({names:[n.name]},'Удалить соединение «'+n.label+'»?',form.d),'negative'),form.error.nextSibling);
   show();
   form.show(()=>{
     if(asJson)proxy=parse();else validate();

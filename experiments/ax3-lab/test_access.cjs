@@ -20,7 +20,7 @@ async function run(fresh){
     async function open(width){
       const p=await browser.newPage({serviceWorkers:'block',viewport:{width,height:900}});
       p.setDefaultTimeout(15000);
-      p.on('pageerror',e=>errors.push(e.message));
+      p.on('pageerror',e=>{errors.push(e.message);console.error('Panel error',e.message.slice(0,130))});
       await p.route('**/*',r=>new URL(r.request().url()).origin===origin?r.continue():r.abort());
       await p.goto(origin);
       return p
@@ -216,7 +216,8 @@ async function run(fresh){
     await b.locator('#guest-login').click();
     await capture(b,'login');
     await fill(b,'viewer',reader,false);
-    await b.getByText('Обзор сети').waitFor();
+    await b.locator('#reader-notice').waitFor();
+    await b.locator('#overview').waitFor();
     await checkHeader(b,'viewer');
     await b.setViewportSize({width:320,height:780});
     await checkHeader(b,'viewer');
@@ -225,18 +226,90 @@ async function run(fresh){
     await checkHeader(b,'');
     await b.locator('#guest-login').click();
     await fill(b,'viewer',reader,false);
-    await b.getByText('Обзор сети').waitFor();
-    await b.getByText('Назначения клиентов').click();
-    await b.getByText('Другой клиент').waitFor();
+    await b.locator('#reader-notice').waitFor();
+    await b.locator('#overview').waitFor();
+    const tabs=await b.locator('#sections a[data-page]').evaluateAll(links=>links.map(a=>a.dataset.page));
+    assert.deepEqual(tabs,await a.locator('#sections a[data-page]').evaluateAll(links=>links.map(a=>a.dataset.page)));
+    assert(tabs.length>=17);
+    const readStatus=await (await b.request.get(origin+'/api/native/status')).json();
+    assert.equal(readStatus.read_only,true);
+    assert.equal(readStatus.account,'viewer');
+    assert(!JSON.stringify(readStatus).includes('private.test'));
+    assert.equal(readStatus.read_actions.queue.join(','),'events');
+    assert(await b.locator('#home-route').isDisabled());
+    assert(await b.locator('#home-scenario').isDisabled());
+    await b.locator('#period').selectOption('60');
+    await b.locator('#menu-toggle').click();
+    await b.locator('#sections [data-page=security]').click();
+    await b.locator('#security').getByText('viewer (вы)',{exact:true}).waitFor();
+    assert.equal(await b.locator('#security button').count(),0);
+    await capture(b,'reader-security-phone');
+    await b.setViewportSize({width:1242,height:1135});
+    const invalidPosts=[];
+    b.on('request',r=>{
+      if(r.method()!=='POST')return;
+      const {module,action}=r.postDataJSON();
+      if(new URL(r.url()).pathname!=='/api/native/run'||!readStatus.read_actions[module]?.includes(action))invalidPosts.push([module,action])
+    });
+    for(const id of tabs){
+      await b.locator('#sections a[data-page="'+id+'"]').click();
+      await b.locator('#'+id).waitFor();
+      await b.waitForTimeout(100);
+      assert.equal(await b.locator('#'+id+' [data-write]:enabled').count(),0,'enabled writer on '+id);
+      if(id==='rules'){
+        assert(await b.locator('#sr-add-service').isDisabled());
+        assert(await b.locator('#sr-new').isDisabled());
+        await b.locator('#rule-search').fill('example.org');
+        await b.locator('#rule-table .sr-link').first().waitFor();
+        await b.locator('#rule-table .sr-link').first().click();
+        const view=b.locator('dialog.sr-detail:modal');
+        await view.waitFor();
+        assert(await view.locator('textarea').first().evaluate(n=>n.readOnly));
+        assert(await view.locator('.rule-footer button').first().isDisabled());
+        await b.keyboard.press('Escape');
+        await b.locator('#json-view').click();
+        assert(await b.locator('#json-pane').isVisible());
+        assert(await b.locator('#json-pane').evaluate(n=>n.readOnly));
+        assert(await b.locator('#draft-save').isHidden());
+        await b.locator('#editor-cancel').click();
+      }
+      if(id==='scenarios')assert(await b.locator('#scenarios-list button.scenario-choice').first().isDisabled());
+      if(id==='security')assert.equal(await b.locator('#security button').count(),0);
+      if(id==='dns')assert(await b.locator('#dns-mode-select').isDisabled());
+      if(id==='clients'){
+        await b.locator('.cp-tools input[type=search]').first().fill('192.0.2.34');
+        assert(await b.locator('.cp-matrix select').first().isDisabled());
+        await b.getByRole('button',{name:'Статистика',exact:true}).first().click()
+      }
+      if(id==='components')assert(await b.locator('#image-check').isDisabled());
+      if(id==='backup')assert.equal(await b.locator('#backup button:enabled').count(),0);
+      if(id==='logs')assert(await b.locator('#core-log [data-preferences] select').first().isDisabled());
+      if(id==='queue')assert(await b.getByRole('button',{name:'Очистить завершённые',exact:true}).isDisabled());
+      if(id==='quick-setup'){
+        await b.locator('#wizard [aria-label="Этапы настройки"] button').nth(2).click();
+        assert(await b.locator('#wizard select').first().isDisabled())
+      }
+      assert.deepEqual(errors,[],'script failure on '+id+': '+errors.join(', '));
+    }
+    await b.locator('#sections a[data-page=overview]').click();
+    assert.deepEqual(invalidPosts,[]);
+    assert.equal(await b.locator('#period').inputValue(),'60');
     await capture(b,'reader');
-    const denied=await b.evaluate(async()=>[
-      (await fetch('/api/native/status')).status,
-      (await fetch('/api/native/run',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).status
-    ]);
-    assert.deepEqual(denied,[403,403]);
-    await b.locator('input[name=ip]').fill('192.0.2.34');
-    await b.getByText('Показать',{exact:true}).click();
-    await b.locator('h1').getByText('192.0.2.34',{exact:true}).waitFor();
+    await b.locator('#language-toggle').click();
+    await b.getByText('Read only',{exact:true}).first().waitFor();
+    assert(await b.locator('#home-route').isDisabled());
+    await b.locator('#language-toggle').click();
+    for(const [path,data] of [
+      ['native/apply',{}],['native/edit',{module:'vpn',action:'delete'}],
+      ['native/run',{module:'queue',action:'submit',args:{path:'native/discard'}}],
+      ['native/run',{module:'system',action:'backup',args:{}}],
+      ['native/run',{module:'vpn',action:'subscription_address',args:{}}],
+      ['auth/update',{name:'viewer',role:'full'}]
+    ]){
+      const res=await b.request.post(origin+'/api/'+path,{data,headers:{'X-Uvpnc-Auth':'1'}});
+      assert.equal(res.status(),403,path)
+    }
+    console.log('PASS Read only: '+tabs.length+' sections, editors, filters, live status and direct API denials');
     a.on('dialog',d=>d.accept());
     await a.locator('#security').getByText('Удалить',{exact:true}).click();
     await a.getByText('Пользователь удалён',{exact:true}).waitFor();

@@ -149,6 +149,7 @@
     const prefs=flex(labeled('Уровень записи ядра',record),labeled('Размер буфера',capacity),save);
     const filters=flex(labeled('Уровень',filter),labeled('VPN / маршрут',source),labeled('Протокол',protocol),labeled('Поиск',query));
     prefs.classList.add('cl-fields');filters.classList.add('cl-fields');
+    prefs.dataset.preferences='';writeControl(purge);
     host.replaceChildren(style,elem('div','box stack',el('h2','','Журнал ядра Mihomo'),
        el('p','hint','События хранятся в памяти до перезапуска. Уровень записи действует на всё ядро. Для просмотра соединений включите info или debug.'),
        prefs,saved,filters,flex(pause,clear,purge,button('Скачать показанные',download)),status,grid,

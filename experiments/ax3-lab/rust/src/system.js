@@ -12,6 +12,7 @@ function act(title,fn,disabled=false){
  try{await fn()}catch(err){toast(err.message,true)}finally{b.disabled=false;b.textContent=label}},disabled);return b
 }
 const run=(action,args)=>moduleRun('system',action,args);
+const mutate=(...args)=>writeControl(act(...args));
 async function save(module,action,args,version){
  const result=await moduleEdit(module,action,args,version);
  toast(result.message||'Изменения в черновике')
@@ -30,20 +31,20 @@ function library(v){
     try{await save('library',action,{key:item.id,name:n.value},version);d.close()}catch(err){error.textContent=err.message}finally{submit.disabled=false}};
   d.append(f);document.body.append(d);d.onclose=()=>d.remove();d.showModal();n.select()
  }
- const actions=row(button('Новый сценарий',()=>nameDialog('create',current())),link('Автопереключение','scheduler'));
+ const actions=row(writeButton('Новый сценарий',()=>nameDialog('create',current())),link('Автопереключение','scheduler'));
  host.replaceChildren(actions);
  const nodes=$('scenarios-list').children;
- if(!entries.some(item=>item.kind==='blocked'))actions.append(act(v.network?.blocked_ready?'Обновить GeoDAT':'Загрузить GeoDAT',()=>save('geo','preset',{key:'blocked'})));
+ if(!entries.some(item=>item.kind==='blocked'))actions.append(mutate(v.network?.blocked_ready?'Обновить GeoDAT':'Загрузить GeoDAT',()=>save('geo','preset',{key:'blocked'})));
  [...nodes].forEach((a,i)=>{
    const item=entries[i];if(!item)return;
    const choice=a.lastElementChild;
    choice.classList.add('scenario-choice');
    const box=el('div','scenario-tools');
    if(item.builtin||item.custom)a.querySelector('small')?.replaceChildren(item.builtin?'Встроенный сценарий':'Пользовательский сценарий');
-   if(['whitelist','outside-ru'].includes(item.kind)&&item.builtin)box.append(act('Обновить GeoDAT',()=>save('geo','preset',{key:item.kind})));
-   if(item.kind==='blocked')box.append(act(v.network?.blocked_ready?'Обновить GeoDAT':'Загрузить GeoDAT',()=>save('geo','preset',{key:'blocked'})));
-   if(item.custom)box.append(button('Переименовать',()=>nameDialog('rename',item)),act('Удалить',async()=>{if(confirm('Удалить сценарий «'+label(item)+'»?'))await save('library','delete',{key:item.id})},item.id===v.active));
-   const controls=row(box,choice,button('Изменить',()=>openSettings(item)),button('Клонировать',()=>nameDialog('clone',item)));
+   if(['whitelist','outside-ru'].includes(item.kind)&&item.builtin)box.append(mutate('Обновить GeoDAT',()=>save('geo','preset',{key:item.kind})));
+   if(item.kind==='blocked')box.append(mutate(v.network?.blocked_ready?'Обновить GeoDAT':'Загрузить GeoDAT',()=>save('geo','preset',{key:'blocked'})));
+   if(item.custom)box.append(writeButton('Переименовать',()=>nameDialog('rename',item)),mutate('Удалить',async()=>{if(confirm('Удалить сценарий «'+label(item)+'»?'))await save('library','delete',{key:item.id})},item.id===v.active));
+   const controls=row(box,choice,button('Изменить',()=>openSettings(item)),writeButton('Клонировать',()=>nameDialog('clone',item)));
    controls.classList.add('scenario-actions');
    a.append(controls)
  })
@@ -124,7 +125,8 @@ function geo(v){
  function listSources(rows){
   table(sourceGrid.id,['Источник','Сценарий','Тип','Состояние','Действие'],list(rows).map(r=>{
    const saved=data.find(x=>r.key===x.key&&x.preset);
-   const name=el('a','link',r.key);name.href=r.url;name.target='_blank';name.rel='noopener noreferrer';
+   const name=el(r.url?'a':'span',r.url?'link':'',r.key);
+   if(r.url){name.href=r.url;name.target='_blank';name.rel='noopener noreferrer'}
    const format=r.category==='*'?'MRS':'GeoDAT';
    const action=act(saved?'Обновить':'Скачать',()=>save('geo','builtin',{key:r.key}));
    const group=groups.get(r.scenario),preset=list(v.scenarios).find(s=>s.builtin&&s.kind===r.scenario);
@@ -135,6 +137,7 @@ function geo(v){
  const attached=()=>host.contains(grid);
  function inspect(name,action,params,initial=''){
   const dialog=el('dialog'),body=el('div','dialog-card stack'),q=input(initial,'search'),limit=select([25,100,200].map(n=>[n,'По '+n]),100);
+  dialog.dataset.browser='';
   const state=note(''),results=el('div'),nav=row();
   q.placeholder='Домен, IP, подсеть или фрагмент записи';
   dialog.style.setProperty('--dialog-width','780px');results.style.overflowWrap='anywhere';
@@ -202,10 +205,10 @@ function geo(v){
  }
  function actions(item){
   const params={key:item.key},buttons=row();
-  if(item.registered)buttons.append(button('Выбрать',()=>choose(item)));
+  if(item.registered)buttons.append(writeButton('Выбрать',()=>choose(item)));
   else if(item.available)buttons.append(button('Открыть',()=>inspect(item.key,'browse',params)));
   if(!item.editable)return buttons;
-  if(!item.registered&&!item.local)buttons.prepend(act('Обновить',()=>save('geo','refresh',params,{id:v.active,revision:v.revision})));
+  if(!item.registered&&!item.local)buttons.prepend(mutate('Обновить',()=>save('geo','refresh',params,{id:v.active,revision:v.revision})));
   buttons.append(button('Настроить',()=>{
    const d=window.conditionUI.modal('Настройки GeoDAT'),menu=d.content;
    d.dialog.classList.add('geo-settings');
@@ -213,7 +216,7 @@ function geo(v){
    const title=el('strong','',item.key);title.translate=false;menu.append(title);
    let busy=false;
    function command(label,action,values,question){
-     return button(label,d.guard(async()=>{
+     return writeButton(label,d.guard(async()=>{
        if(busy||question&&!confirm(question))return;
        busy=true;d.dialog.inert=true;
        try{await save('geo',action,{...params,...values?.()},version);d.close()}
@@ -488,7 +491,7 @@ function logPanel(host,p,actions){
  const filter=input(logFilter,'search');filter.placeholder='Поиск';filter.oninput=()=>{logFilter=filter.value;paint()};
  const head=row(act('Обновить',()=>logs(p)));
  if(p!=='queue')head.prepend(button('Операции',()=>switchLog('actions')),button('Соединения',()=>switchLog('connections')));
- if(actions)head.append(act('Очистить завершённые',async()=>{if(confirm('Очистить журнал операций?')){await run('clear');await logs(p)}}));
+ if(actions)head.append(mutate('Очистить завершённые',async()=>{if(confirm('Очистить журнал операций?')){await run('clear');await logs(p)}}));
  const titles={vpn:'VPN',network:'Сеть',geo:'GeoDAT',library:'Сценарии',automation:'Задачи',router:'RouterOS',speed:'Скорость',system:'Система',channel:'Маршрут'};
  const verbs={draft:'Черновик',discard:'Отмена',apply:'Применение',probe:'Проверка соединения',switch:'Смена сценария',policy:'Условия отбора',pool:'Проверка пула',versions:'Получение версий',restore:'Восстановление',backup:'Создание копии',clone:'Клонирование',select:'Выбор',refresh:'Обновление',start:'Запуск',stop:'Остановка'};
  const labels={done:'Готово',queued:'Ожидает',canceled:'Отменено',running:'Выполняется',error:'Ошибка',interrupted:'Прервано'};

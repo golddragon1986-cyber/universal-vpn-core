@@ -55,6 +55,17 @@ dialog.access-dialog:modal p {margin:0}
 .access-error,.access-danger {color:var(--red)}
 .access-success {color:var(--green)}
 .access-success:empty {display:none}
+#reader-notice {display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px;color:var(--muted);margin:2px 0 12px}
+#reader-notice :is(svg,strong) {color:#a6c4ff}
+html[data-read-only] :is(#draft-save,#draft-apply,#draft-discard,#editor-submit,#draft-submit) {display:none}
+html[data-read-only] :is(input,textarea)[readonly] {cursor:text}
+html[data-read-only] :is(input,select,button)[data-locked] {cursor:default}
+html[data-read-only] select[data-locked] {opacity:1;color:var(--ink);appearance:none}
+html[data-read-only] #security .access-table td:last-child {width:auto; text-align:right}
+@media(max-width:600px){
+  #reader-notice span {display:none}
+  html[data-read-only] #security .access-table td:last-child {grid-column:2;grid-row:1}
+}
 .access-error:empty {display:none}
 .access-command {
   background:#0d1523; color:#c0d7ff; font:13px/1.6 ui-monospace,Consolas,monospace;

@@ -145,18 +145,47 @@ fn http_bootstrap_permissions_persistence_and_revocation() {
     let login = exchange(&a, "/api/auth/login", "", other.clone());
     let reader = session(&login);
     assert!(login.contains(r#""role":"read""#));
+    let panel = get("/", reader);
+    assert!(panel.contains("id=\"sections\"") && panel.contains("/assets/reader.js"));
+    let status_view = get("/api/native/status", reader);
+    status(&status_view, 200);
+    assert!(
+        status_view.contains(r#""read_only":true"#)
+            && status_view.contains(r#""account":"tester""#)
+    );
+    assert!(!status_view.contains("quick_setup_id"));
+    for path in [
+        "/api/lab/status",
+        "/api/dashboard",
+        "/api/native/events",
+        "/api/native/image-state",
+        "/api/auth/users",
+    ] {
+        let response = get(path, reader);
+        status(&response, 200);
+        assert!(!response.contains("pbkdf2") && !response.contains("password"));
+    }
+    let history = exchange(
+        &a,
+        "/api/native/run",
+        reader,
+        json!({"module":"queue","action":"events","args":{}}),
+    );
+    status(&history, 200);
+    for url in [
+        "/api/native/status",
+        "/api/native/stream?tab=logs",
+        "/api/dashboard",
+        "/api/lab/status",
+        "/api/native/image-state",
+        "/api/native/events",
+        "/api/native/upgrade-check",
+    ] {
+        status(&get(url, ""), 401)
+    }
+    status(&get("/api/auth/users", ""), 403);
     for (cookie, err) in [("", 401), (reader, 403)] {
-        for url in [
-            "/api/native/status",
-            "/api/native/stream?tab=logs",
-            "/api/dashboard",
-            "/api/lab/status",
-            "/api/native/image-state",
-            "/api/native/events",
-            "/api/native/upgrade-check",
-            "/api/native/veth-health",
-            "/api/future",
-        ] {
+        for url in ["/api/native/veth-health", "/api/future"] {
             status(&get(url, cookie), err)
         }
         for url in [
@@ -167,13 +196,15 @@ fn http_bootstrap_permissions_persistence_and_revocation() {
             "/api/native/switch",
             "/api/native/pool",
             "/api/native/draft",
+            "/api/native/discard",
+            "/api/native/policy",
+            "/api/native/probe",
         ] {
             status(
                 &exchange(&a, url, cookie, json!({"module":"queue","action":"submit"})),
                 err,
             )
         }
-        status(&get("/api/auth/users", cookie), 403);
         status(
             &exchange(&a, "/api/auth/create", cookie, other.clone()),
             403,
@@ -209,15 +240,45 @@ fn http_bootstrap_permissions_persistence_and_revocation() {
     status(&get("/api/auth/entries?set=test&set=other", ""), 400);
     status(&get("/api/auth/view?ip=192.0.2.35", ""), 403);
     status(&get("/api/auth/stats?ip=192.0.2.35", reader), 200);
-    status(
-        &exchange(
-            &a,
-            "/api/auth/update",
-            owner,
-            json!({"name":"tester","role":"full"}),
-        ),
-        200,
-    );
+    for op in ["create", "update", "delete"] {
+        status(
+            &exchange(
+                &a,
+                &format!("/api/auth/{op}"),
+                reader,
+                json!({"name":"tester","role":"full"}),
+            ),
+            403,
+        );
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut observer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    observer
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        observer,
+        "GET /api/native/stream?tab=logs HTTP/1.1\r\nHost: panel\r\nCookie: {reader}\r\n\r\n"
+    )
+    .unwrap();
+    let channel = listener.accept().unwrap().0;
+    thread::scope(|scope| {
+        scope.spawn(|| handle(channel, Some(&a)).unwrap());
+        let mut input = BufReader::new(&observer);
+        let headers = head(&mut input, Duration::from_secs(3)).unwrap();
+        status(std::str::from_utf8(&headers).unwrap(), 200);
+        status(
+            &exchange(
+                &a,
+                "/api/auth/update",
+                owner,
+                json!({"name":"tester","role":"full"}),
+            ),
+            200,
+        );
+        let mut rest = Vec::new();
+        input.read_to_end(&mut rest).unwrap();
+    });
     assert!(get("/api/auth/session", reader).contains(r#""user":null"#));
     let login = exchange(&a, "/api/auth/login", "", other.clone());
     let full = session(&login);
@@ -324,16 +385,19 @@ fn browser_listener() {
     }
     let access = Arc::new(Access::load(dir.join("users"), dir.join("code")).unwrap());
     let view = json!({"active":"0000000000000000","revision":1,"pending":false,
-        "scenarios":[{"id":"0000000000000000","name":"Дом"}],
+        "scenarios":[{"id":"0000000000000000","name":"Дом"},{"id":"1111111111111111","name":"Офис"}],
+        "version":"0.93b","channel":"DIRECT","preferred":"DIRECT","channels":["DIRECT","TRANSIT"],
+        "targets":[{"value":"DIRECT","label":"DIRECT"},{"value":"SELECTOR","label":"Основной маршрут"}],
+        "source_rules":["DOMAIN-SUFFIX,example.org,DIRECT","RULE-SET,blocked-from-ru,SELECTOR","MATCH,SELECTOR"],
         "settings":{"mode":"redir-host","rules":[],"upstreams":[],"fallback":"inherit"},
-        "network":{"clients":[{"name":"Другой клиент","address":"192.0.2.34","route":"DIRECT","enabled":true}],
-            "rules":[],"routes":[],"providers":[],"targets":[],"groups":[],"zones":[],"hosts":[]},
+        "network":{"clients":[{"id":"laptop","name":"Другой клиент","address":"192.0.2.34","route":"DIRECT","enabled":true}],
+            "rules":[],"routes":[],"providers":["blocked-from-ru"],"targets":[{"value":"DIRECT","label":"DIRECT"}],"groups":[],"zones":[],"hosts":[]},
         "rules":[{"type":"DOMAIN-SUFFIX","payload":"example.org","target":"DIRECT"},
             {"type":"RULE-SET","payload":"blocked-from-ru","target":"SELECTOR"},
             {"type":"MATCH","payload":"","target":"SELECTOR"}],
-        "nodes":[{"name":"private-route","enabled":true}],
+        "nodes":[{"name":"private-route","protocol":"VLESS","label":"Test","subscription_id":"internal-id","enabled":true}],
         "subs":[{"id":"internal-id","name":"Demo","url":"https://private.test/key","count":7,"enabled":5,"used_bytes":420000,"total_bytes":0,"expire":0}],
-        "automation":{},"vpn":{},"traffic":{}});
+        "automation":{"balancers":{},"tasks":{},"templates":{},"profiles":{}},"vpn":{},"traffic":{}});
     crate::native::browser_fixture(view.clone());
     let records: Vec<_> = (0..47).map(|i| format!("domain{i}.example.org")).collect();
     overview::publish(

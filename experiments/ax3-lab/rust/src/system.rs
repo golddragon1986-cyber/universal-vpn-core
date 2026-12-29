@@ -317,6 +317,17 @@ pub fn summary() -> Value {
     supervised::reconcile(&mut q);
     summarize(&q)
 }
+pub(crate) fn observed_summary()->Value{
+    let q=EVENTS.lock().unwrap_or_else(|e|e.into_inner());
+    summarize(&q)
+}
+pub(crate) fn observed_entries()->Value{
+    let q=EVENTS.lock().unwrap_or_else(|e|e.into_inner());
+    json!(q.iter().filter(|v|visible(v)).collect::<Vec<_>>())
+}
+pub(crate) fn observed_events()->Value{
+    json!({"entries":observed_entries(),"pool":crate::pool::status(),"tasks":crate::automation::reports()})
+}
 fn summarize(q: &VecDeque<Value>) -> Value {
     // Filter before taking the latest 30 so hidden events cannot displace real failures.
     let q: Vec<_> = q.iter().filter(|v| visible(v)).collect();

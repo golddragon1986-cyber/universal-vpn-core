@@ -427,10 +427,7 @@ impl Access {
                 let Ok(a) = self.accounts.try_lock() else {
                     return failure(w, BUSY.0);
                 };
-                if !self
-                    .identity(req, peer)
-                    .is_some_and(|i| i.role == Role::Full)
-                {
+                if self.identity(req,peer).is_none() {
                     return failure(w, FORBIDDEN);
                 }
                 send_json(
