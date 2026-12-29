@@ -7,10 +7,10 @@ const {chromium}=require('playwright');
 const assert=require('node:assert/strict');
 const {randomUUID}=require('node:crypto');
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-async function run(){
+async function run(fresh){
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'uvpnc-auth-ui-'));
   const child=spawn(process.env.UVPNC_TEST_BINARY,['--ignored','--exact','panel::access_tests::browser_listener'],
-    {windowsHide:true,env:{...process.env,UVPNC_ACCESS_TEST:dir},stdio:'inherit'});
+    {windowsHide:true,env:{...process.env,UVPNC_ACCESS_TEST:dir,UVPNC_ACCESS_FRESH:fresh?'1':'0'},stdio:'inherit'});
   let browser;
   try{
     for(let i=0;i<100&&!fs.existsSync(path.join(dir,'port'));i++)await sleep(100);
@@ -36,17 +36,27 @@ async function run(){
       await p.locator('.access-form button[type=submit]').click()
     }
     const a=await open(390);
-    await a.locator('#quick-setup input[name=code]').waitFor();
-    assert.equal(new URL(a.url()).search,'?tab=quick-setup');
-    await capture(a,'setup');
+    await a.locator((fresh?'#quick-setup':'#account-setup')+' input[name=code]').waitFor();
+    assert.equal(new URL(a.url()).search,fresh?'?tab=quick-setup':'');
+    await capture(a,fresh?'setup':'setup-upgrade');
     const code=fs.readFileSync(path.join(dir,'code'),'utf8').trim();
     const owner=randomUUID(),reader=randomUUID();
     await a.locator('input[name=code]').fill(code);
     await fill(a,'owner',owner);
-    await a.locator('#wizard').waitFor();
+    await a.locator(fresh?'#wizard':'#overview').waitFor();
+    assert.equal(new URL(a.url()).search,fresh?'?tab=quick-setup':'');
+    assert.equal(fs.existsSync(path.join(dir,'.quick-setup-pending')),fresh);
     assert(!fs.existsSync(path.join(dir,'code')));
     const cookies=await a.context().cookies();
     assert(cookies.some(c=>c.name==='uvpnc_session'&&c.httpOnly&&c.sameSite==='Strict'));
+    if(!fresh){
+      await a.reload();
+      await a.locator('#overview').waitFor();
+      assert(await a.locator('#quick-setup').isHidden());
+      assert.deepEqual(errors,[]);
+      console.log('PASS Existing installation: first administrator, then home, no wizard');
+      return
+    }
     await a.setViewportSize({width:1320,height:910});
     await a.locator('#sections [data-page=security]').click();
     await a.locator('#security .access-primary').click();
@@ -91,4 +101,4 @@ async function run(){
     fs.rmSync(dir,{recursive:true,force:true})
   }
 }
-run().catch(e=>{console.error(e);process.exitCode=1});
+run(false).then(()=>run(true)).catch(e=>{console.error(e);process.exitCode=1});

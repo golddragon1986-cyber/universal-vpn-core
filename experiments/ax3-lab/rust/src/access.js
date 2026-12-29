@@ -119,7 +119,8 @@ function credentials(mode,user){
       form.reset();
       if(login||setup){
         try{localStorage.setItem('uvpnc.sessionChanged',String(Date.now()))}catch{}
-        location.replace(setup?'/?tab=quick-setup':'/');
+        // Only the server knows whether this volume still needs the wizard.
+        location.replace('/');
       }else{
         form.closest('dialog').close();
         await users(t('Изменения сохранены','Changes saved'))
@@ -282,11 +283,12 @@ async function start(){
   try{
     const s=await api('session');
     if(s.setup){
-      const heading=t('Быстрая настройка','Quick setup');
+      const heading=s.wizard?t('Быстрая настройка','Quick setup'):t('Безопасность','Security');
       document.title=heading+' · Universal VPN Core';
       const box=node('section','access-stack',note(heading),node('h1','',t('Первый администратор','First administrator')),
-        note(t('Задайте локальное имя и пароль для полного доступа к панели.','Set a local username and password for full panel access.')),credentials('setup'));
-      box.id='quick-setup';main.replaceChildren(box);return
+        note(s.wizard?t('Задайте локальное имя и пароль для полного доступа к панели.','Set a local username and password for full panel access.'):
+          t('Создайте локальную учётную запись для полного доступа. Текущие настройки VPN сохранятся.','Create a local account with full access. Your VPN settings will be preserved.')),credentials('setup'));
+      box.id=s.wizard?'quick-setup':'account-setup';main.replaceChildren(box);return
     }
     if(s.user?.role==='full'){location.reload();return}
     signedIn=s.user?.name||'';

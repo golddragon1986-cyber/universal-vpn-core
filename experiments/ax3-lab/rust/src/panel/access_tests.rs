@@ -40,10 +40,12 @@ fn exchange(a: &Access, action: &str, cookie: &str, body: Value) -> String {
     let mut client = TcpStream::connect(socket.local_addr().unwrap()).unwrap();
     client.write_all(raw.as_bytes()).unwrap();
     client.write_all(data.as_bytes()).unwrap();
-    handle(socket.accept().unwrap().0, Some(a)).unwrap();
-    let mut out = String::new();
-    client.read_to_string(&mut out).unwrap();
-    out
+    thread::scope(|scope| {
+        scope.spawn(|| handle(socket.accept().unwrap().0, Some(a)).unwrap());
+        let mut out = String::new();
+        client.read_to_string(&mut out).unwrap();
+        out
+    })
 }
 fn status(s: &str, expected: u16) {
     assert!(
@@ -67,6 +69,16 @@ fn http_bootstrap_permissions_persistence_and_revocation() {
     let files = Local::new();
     let a = files.open().unwrap();
     let get = |url, cookie| exchange(&a, url, cookie, Value::Null);
+    // Existing volume without a local administrator: stay on registration
+    // and do not confuse it with first boot of the VPN configuration.
+    status(&get("/", ""), 200);
+    assert!(get("/api/auth/session", "").contains(r#""wizard":false"#));
+    let marker = files.0.join(".quick-setup-pending");
+    fs::write(
+        &marker,
+        json!({"version":crate::native::PANEL_VERSION,"installation":"17"}).to_string(),
+    )
+    .unwrap();
     let redirect = get("/", "");
     status(&redirect, 302);
     assert!(redirect.contains("Location: /?tab=quick-setup"));
@@ -92,6 +104,13 @@ fn http_bootstrap_permissions_persistence_and_revocation() {
     ));
     assert!(first.contains(r#""role":"full""#));
     assert!(!files.0.join("code").exists());
+    status(&get("/", owner), 302);
+    assert_eq!(
+        crate::bootstrap::pending_at(&files.0).as_deref(),
+        Some("17")
+    );
+    fs::remove_file(marker).unwrap();
+    status(&get("/", owner), 200);
     status(&exchange(&a, "/api/auth/setup", "", setup), 409);
     let other = json!({"name":"tester","password":"second-test-password","role":"read"});
     status(&exchange(&a, "/api/auth/create", owner, other.clone()), 200);
@@ -269,6 +288,13 @@ fn invalid_store_never_reopens_setup_and_failed_claims_are_bounded() {
 fn browser_listener() {
     let dir = PathBuf::from(std::env::var_os("UVPNC_ACCESS_TEST").unwrap());
     assert!(dir.is_absolute() && dir.read_dir().unwrap().next().is_none());
+    if std::env::var("UVPNC_ACCESS_FRESH").as_deref() == Ok("1") {
+        fs::write(
+            dir.join(".quick-setup-pending"),
+            json!({"version":crate::native::PANEL_VERSION,"installation":"17"}).to_string(),
+        )
+        .unwrap();
+    }
     let access = Arc::new(Access::load(dir.join("users"), dir.join("code")).unwrap());
     let view = json!({"active":"0000000000000000","revision":1,"pending":false,
         "scenarios":[{"id":"0000000000000000","name":"Дом"}],

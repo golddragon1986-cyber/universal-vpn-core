@@ -209,6 +209,14 @@ impl Access {
     pub fn pending(&self) -> bool {
         self.setup.load(Ordering::Acquire)
     }
+    // Both files live on the same volume. An upgrade without local accounts
+    // must not recreate Quick Setup or change a previous deferral.
+    pub fn wizard_pending(&self) -> bool {
+        self.path
+            .parent()
+            .and_then(crate::bootstrap::pending_at)
+            .is_some()
+    }
     pub fn identity(&self, req: &Request, peer: IpAddr) -> Option<Identity> {
         let key = token(req)?;
         let sessions = self.sessions.lock().ok()?;
@@ -412,7 +420,7 @@ impl Access {
             "session" => send_json(
                 w,
                 "200 OK",
-                json!({"ok":true,"setup":self.pending(),"peer":peer,
+                json!({"ok":true,"setup":self.pending(),"wizard":self.pending() && self.wizard_pending(),"peer":peer,
                 "user":user.map(|i|json!({"name":i.name,"role":i.role}))}),
             ),
             "users" => {

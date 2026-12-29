@@ -146,7 +146,7 @@ const SETUP: &str = ".quick-setup-pending";
 const WRITE_SETUP: &str = "Не удалось сохранить состояние быстрой настройки";
 const STALE_SETUP: &str = "Состояние быстрой настройки изменилось. Обновите страницу";
 
-fn pending_at(root:&Path)->Option<String>{
+pub(crate) fn pending_at(root:&Path)->Option<String>{
     let path=root.join(SETUP);
     let meta=fs::symlink_metadata(&path).ok()?;
     if !meta.is_file() || meta.len()>256 {return None}

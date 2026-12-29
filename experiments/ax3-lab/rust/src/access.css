@@ -35,8 +35,8 @@
   box-sizing:border-box; padding:clamp(15px,2.4vw,25px); border-radius:13px;
   min-width:0; border:1px solid var(--line); background:var(--surface); color:var(--ink)
 }
-#access-main #quick-setup {width:min(100%,490px); margin:clamp(0px,4vh,40px) auto; gap:12px}
-#quick-setup.access-stack>p:first-child {color:var(--blue);font-weight:620}
+#access-main :is(#quick-setup,#account-setup) {width:min(100%,490px); margin:clamp(0px,4vh,40px) auto; gap:12px}
+:is(#quick-setup,#account-setup).access-stack>p:first-child {color:var(--blue);font-weight:620}
 dialog.access-dialog:modal {
   display:block;position:fixed;inset:0;margin:auto;box-sizing:border-box;
   width:min(420px,calc(100vw - 24px));height:fit-content;max-height:90dvh;overflow:auto;
