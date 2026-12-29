@@ -54,6 +54,7 @@ struct Scope<'a> {
     queue: bool,
     connections: bool,
     monitor: bool,
+    speed: bool,
     since: Option<f64>,
 }
 
@@ -75,6 +76,7 @@ impl<'a> Scope<'a> {
             queue: matches!(tab, "queue" | "logs") || param("queue") == Some("1"),
             connections: tab == "logs" && param("connections") == Some("1"),
             monitor: tab == "diagnostics" && param("monitor") == Some("1"),
+            speed: tab == "diagnostics" && param("speed") == Some("1"),
             since: param("since")
                 .and_then(|s| s.parse::<f64>().ok())
                 .filter(|s| s.is_finite() && *s > 0.),
@@ -188,7 +190,7 @@ impl Stream {
                     }
                 }
             }
-            "quick-setup" => {
+            "diagnostics" if view.speed => {
                 self.changed(&mut frame, "speed", speed::status(), false);
             }
             "components" => self.changed(
@@ -318,6 +320,9 @@ mod tests {
     fn only_explicit_interests_enable_expensive_readers() {
         assert!(Scope::parse("/?tab=diagnostics&monitor=1").monitor);
         assert!(!Scope::parse("/?tab=diagnostics").monitor);
+        assert!(Scope::parse("/?tab=diagnostics&speed=1").speed);
+        assert!(!Scope::parse("/?tab=diagnostics&monitor=1").speed);
+        assert!(!Scope::parse("/?tab=quick-setup&speed=1").speed);
         assert!(!Scope::parse("/?tab=logs&monitor=1").monitor);
         let view = Scope::parse("/api/native/stream?tab=overview&connections=1&channels=1");
         assert!(view.charts && view.channels && !view.connections && !view.queue);

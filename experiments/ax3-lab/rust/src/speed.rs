@@ -782,7 +782,7 @@ pub fn run(action: &str, args: &Value, base: &Value) -> Checked<Value> {
             s.report = initial(&current, &routes, COUNTER.fetch_add(1, Ordering::Relaxed));
             s.cancel = Some(stop.clone());
             if thread::Builder::new()
-                .name("quick-speed".into())
+                .name("diag-speed".into())
                 .spawn(move || {
                     let result = measure(&current, &routes, &stop);
                     // Leave the dedicated listener closed to traffic between runs.
@@ -807,6 +807,39 @@ mod tests {
     use super::*;
     use std::io::Cursor;
     use std::net::TcpListener;
+    // Opt in on an installed ARM64 lab router. The direct socket avoids
+    // changing the production or per-channel selector during cancellation.
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    #[ignore = "requires installed gateway and loopback speed listeners"]
+    fn ax3_diagnostics_cancel() {
+        assert_eq!(std::env::var("UVPNC_LAB_CHECK").as_deref(), Ok("speed-stop"));
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let base = crate::native::read(crate::native::ACTIVE).unwrap();
+        let installed = active().unwrap();
+        let routes = plan(&installed, &base["view"], "all").unwrap();
+        assert!(routes.iter().any(|r| r.key == "DIRECT"));
+        println!("Available test routes: {}", routes.len());
+        let reply = run("start", &json!({"route":"DIRECT"}), &base).unwrap();
+        assert_eq!(reply["running"], true);
+        let id = &reply["run_id"];
+        for _ in 0..50 {
+            if status()["current"]["route"] == "DIRECT" {break;}
+            thread::sleep(Duration::from_millis(5));
+        }
+        let was_measuring = status()["current"]["route"] == "DIRECT";
+        run("stop", &json!({"run_id":id}), &base).unwrap();
+        for _ in 0..100 {
+            if status()["running"] == false {break;}
+            thread::sleep(Duration::from_millis(25));
+        }
+        assert!(was_measuring);
+        assert_eq!(status()["status"], "canceled");
+        assert_eq!(status()["run_id"], *id);
+        assert!(active().unwrap() == installed);
+    }
+
     fn current() -> Active {
         Active {
             id: "p".into(),

@@ -4,7 +4,7 @@
   const choices = {basic:'Основные маршруты', channels:'Все включённые каналы', all:'Все маршруты и каналы',
     scenario:'По сценарию', DIRECT:'Напрямую', selected:'Основной маршрут'};
   let view, target='basic', data, issue='', busy=false, reading=false, serial=0, timer;
-  const visible = () => $('quick-speed') && !$('quick-speed').closest('[hidden]') && !document.hidden;
+  const visible = () => $('diag-speed-panel') && !$('diag-speed-panel').closest('[hidden]') && !document.hidden;
   const live = () => window.telemetryLive?.()===true;
   function routeLabel(report,key,savedLabel) {
     if(key.startsWith('CHANNEL-')){
@@ -37,11 +37,11 @@
   }
   function paint() {
     if(!visible()||!view)return;
-    const host=$('quick-speed'), applied=view.channel||view.preferred;
+    const host=$('diag-speed-panel'), applied=view.channel||view.preferred;
     // health_nodes is the applied list, even when the editor shows a draft.
     const channels=new Map(list(view.health_nodes).filter(n=>n.channel?.startsWith('CHANNEL-'))
       .map(n=>[n.channel,n.label||n.name||n.channel]));
-    if(!stamp('quick-speed',[data,issue,busy,view.pending,applied,view.active,view.revision,[...channels]]))return;
+    if(!stamp('diag-speed-panel',[data,issue,busy,view.pending,applied,view.active,view.revision,[...channels]]))return;
     const box=el('div','box stack'), controls=el('div','flex wrap'), running=!!data?.running;
     const title=el('h2','','Скорость соединения');
     const select=el('select'); select.setAttribute('aria-label','Маршруты измерения');
@@ -94,12 +94,12 @@
     if(view.pending)box.append(el('p','warn','Измерение использует действующую конфигурацию. Чтобы проверить изменения, сначала примените черновик.'));
     const rows=list(data?.routes);
     if(rows.length){
-      const region=el('div');region.id='quick-speed-results';box.append(region);
+      const region=el('div');region.id='diag-speed-panel-results';box.append(region);
     }
     box.append(el('p','hint','Базовая проверка сравнивает сценарий, прямое соединение и основной маршрут. Каналы проверяются по очереди без смены основного маршрута.'),
       el('p','hint','Загрузка по HTTPS с speedtest.wtnet.de. Два прохода в 1 и 4 потока, до 6 секунд и 25 МиБ на поток.'));
     host.replaceChildren(box);
-    if(rows.length)table('quick-speed-results',
+    if(rows.length)table('diag-speed-panel-results',
       ['Маршрут','1 поток · 1','1 поток · 2','4 потока · 1','4 потока · 2'],
       rows.map(row=>[routeLabel(data,row.route,row.label),resultCell(row,1,0),resultCell(row,1,1),resultCell(row,4,0),resultCell(row,4,1)]));
   }
@@ -134,7 +134,7 @@
   window.addEventListener('uvpnc-telemetry',({detail})=>{
     if(!live()){if(!timer)fallback();return}
     clearTimeout(timer);timer=null;
-    // Keep the latest full result while the wizard displays another step.
+    // Keep the latest full result when switching diagnostic views.
     if(detail?.speed){data=detail.speed;issue='';paint()}
   });
   window.renderSpeed=state=>{

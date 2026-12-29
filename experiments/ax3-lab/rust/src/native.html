@@ -387,7 +387,7 @@ dialog .form-grid .form-grid{grid-template-columns:repeat(auto-fit,minmax(min(20
 .flex>.form-field,.spread>.form-field,.spread>.form-grid{flex:1 1 224px}
 :is(.flex,.spread)>input[type=search]{flex:1 1 210px}
 :is(.flex,.spread)>select{max-width:100%;text-overflow:ellipsis}
-#quick-speed .flex>select{flex:1 1 240px}
+#diag-speed-panel .flex>select{flex:1 1 240px}
 #wizard{scroll-margin-top:calc(var(--bar) + 10px)}
 #wizard details.box>summary{cursor:pointer;font-weight:650}
 #wizard details.box[open]>summary{margin-bottom:10px}
@@ -582,7 +582,7 @@ main{padding-top:10px}
   .box.list table:not(.wide) td{min-width:0}
   #queue .flex:has(>input[type=search]){display:grid;grid-template-columns:auto minmax(0,1fr)}
   #queue .flex:has(>input[type=search]) :is(input,select){grid-column:1/-1;width:100%}
-  #quick-speed .flex>select,#quick-speed .flex>button{width:100%}
+  #diag-speed-panel .flex>select,#diag-speed-panel .flex>button{width:100%}
   #wizard :is(.spread,.flex)>:is(input[type=search],select){width:100%}
   #geodata .flex>select{flex:1 1 180px}
 }
@@ -986,7 +986,7 @@ main{padding-top:10px}
 </section>
 <section hidden class="stack" id="logs"><details class="box" id="action-log-fold"><summary>Журнал действий</summary><div id="action-log" class="stack"></div></details><div class="stack" id="core-log"></div></section>
 <section hidden class="stack" id="backup"></section>
-<section hidden class="stack" id="quick-setup"><div class="stack" id="wizard"></div><div class="stack" id="quick-speed"></div></section>
+<section hidden class="stack" id="quick-setup"><div class="stack" id="wizard"></div></section>
 <section hidden class="stack" id="queue"></section>
 <section hidden class="stack" id="security" translate="no"></section>
 </main></div>
@@ -1183,7 +1183,8 @@ function syncStream(){
   const channels=page==='overview'&&($('chart-first').value||$('chart-second').value);
   const key='?tab='+encodeURIComponent(page)+(channels?'&channels=1':'')+
     (queueOpen&&page!=='queue'&&page!=='logs'?'&queue=1':'')+(connectionsOpen&&page==='logs'?'&connections=1':'')+
-    (monitorOpen&&page==='diagnostics'?'&monitor=1':'');
+    (monitorOpen&&page==='diagnostics'?'&monitor=1':'')+
+    (page==='diagnostics'&&$('diag-speed-panel')?.hidden===false?'&speed=1':'');
   if(feedKey===key)return;
   stopStream();
   const since=['overview','core','quick-setup'].includes(page)&&dash.sampled_at?'&since='+dash.sampled_at:'';

@@ -290,6 +290,12 @@ async function run(fresh){
       if(id==='backup')assert.equal(await b.locator('#backup button:enabled').count(),0);
       if(id==='logs')assert(await b.locator('#core-log [data-preferences] select').first().isDisabled());
       if(id==='queue')assert(await b.getByRole('button',{name:'Очистить завершённые',exact:true}).isDisabled());
+      if(id==='diagnostics'){
+        await b.locator('#diag-speed').click();
+        await b.locator('#diag-speed-panel select').waitFor();
+        assert(await b.locator('#diag-speed-panel select').isDisabled());
+        assert(await b.locator('#diag-speed-panel button.primary').isDisabled());
+      }
       if(id==='quick-setup'){
         await b.locator('#wizard [aria-label="Этапы настройки"] button').nth(2).click();
         assert(await b.locator('#wizard select').first().isDisabled())

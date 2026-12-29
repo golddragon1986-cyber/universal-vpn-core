@@ -1,4 +1,4 @@
-// Offline wizard test. No browser request leaves the synthetic panel.
+// Offline diagnostics test. No browser request leaves the synthetic panel.
 'use strict';
 const assert = require('node:assert/strict');
 const path = require('node:path');
@@ -21,7 +21,7 @@ const state = {active,channel:'BAL-warp',preferred:'BAL-warp',revision:4,pending
     const errors=[],calls=[];
     page.on('pageerror',err=>errors.push(err.message));
     await page.addInitScript(()=>{
-      window.EventSource=class{close(){}};
+      window.EventSource=class{constructor(url){window.stream=this;this.url=url}close(){}};
       sessionStorage.setItem('uvpn-lab-wizard-step','6');
     });
     let report={ok:true,running:false,status:'idle',routes:[]};
@@ -55,8 +55,20 @@ const state = {active,channel:'BAL-warp',preferred:'BAL-warp',revision:4,pending
       errors.push(k);return r.abort();
     });
     await page.goto('https://panel.test/?tab=quick-setup');
-    const box=page.locator('#quick-speed'),select=box.locator('select'),button=box.locator('button');
+    await page.locator('#wizard [aria-current=step]').waitFor();
+    assert.equal(await page.locator('#quick-setup').getByText('Скорость соединения').count(),0);
+    await page.locator('nav [data-page=diagnostics]').click();
+    await page.locator('#diag-trace[aria-pressed=true]').waitFor();
+    const box=page.locator('#diag-speed-panel'),select=box.locator('select'),button=box.locator('button');
+    assert(await box.isHidden());
+    await page.locator('#diag-speed').click();
     await select.waitFor();
+    assert(page.url().endsWith('?tab=diagnostics&view=speed'));
+    assert(await page.locator('#diag-result').isHidden());
+    assert.match(await page.evaluate(()=>window.stream.url),/diagnostics&speed=1/);
+    await page.reload();
+    await select.waitFor();
+    assert(await box.getByText(/Измерение использует действующую конфигурацию/).isVisible());
     assert.equal(await select.inputValue(),'basic');
     assert.deepEqual(await select.locator('optgroup option').allTextContents(),channels.map(n=>n.label));
     await select.selectOption('all');
@@ -67,6 +79,14 @@ const state = {active,channel:'BAL-warp',preferred:'BAL-warp',revision:4,pending
     await box.getByText('Остановить измерение',{exact:true}).waitFor();
     assert(await select.isDisabled());
     assert.equal(await box.locator('tbody tr').count(),1);
+    await page.locator('#diag-trace').click();
+    assert(await box.isHidden());
+    assert.doesNotMatch(await page.evaluate(()=>stream.url),/speed=1/);
+    await page.locator('#diag-speed').click();
+    await page.evaluate(speed=>stream.onmessage({data:JSON.stringify({speed,now:Date.now()/1000})}),
+      {...report,done:2});
+    await box.getByText(/2 из 4/).waitFor();
+    assert.equal(await select.inputValue(),channels[0].channel);
     await button.click();
     await box.getByText(/Завершённые проходы сохранены/).waitFor();
     await select.selectOption('channels');
@@ -81,6 +101,7 @@ const state = {active,channel:'BAL-warp',preferred:'BAL-warp',revision:4,pending
     for(const width of [1180,390,320]){
       await page.setViewportSize({width,height:900});
       assert(await box.evaluate(e=>e.scrollWidth<=e.clientWidth+1),'width '+width);
+      assert(await page.locator('#diagnostics').evaluate(e=>e.scrollWidth<=e.clientWidth+1),'diagnostics '+width);
       if(process.env.SPEED_SCREENSHOTS)await box.screenshot({path:path.join(process.env.SPEED_SCREENSHOTS,width+'.png')});
     }
     await page.evaluate(()=>window.panelI18n.setLanguage('en'));
@@ -92,6 +113,10 @@ const state = {active,channel:'BAL-warp',preferred:'BAL-warp',revision:4,pending
     assert.equal(await select.locator('optgroup option').count(),0);
     assert.equal(await select.locator('option[value=channels]').count(),0);
     assert.deepEqual(await box.locator('tbody td:first-child').allTextContents(),channels.map(n=>n.label));
+    await page.locator('#diag-trace').click();
+    assert(await box.isHidden());
+    assert(await page.locator('#diag-result').isVisible());
+    assert.equal(new URL(page.url()).search,'?tab=diagnostics');
     assert.deepEqual(errors,[]);
     console.log('PASS individual and batch speed tests, applied channels, cancel, RU/EN and 320–1180 px');
   }finally{await browser.close()}

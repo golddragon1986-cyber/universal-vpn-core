@@ -1,4 +1,4 @@
-// Read-only diagnostics. Only a visible, unpaused monitor subscribes to flow data.
+// Only a visible, unpaused monitor subscribes to flow data.
 (()=>{
 'use strict';
 const words={
@@ -170,7 +170,8 @@ const styleText=[
   '  #diagnostics .dg-step>div:last-child{grid-column:auto}',
   '  #diagnostics .dg-commands{width:100%}',
   '  #diagnostics .dg-commands button{flex:1;padding-inline:6px}',
-  '  #diagnostics .segments button{white-space:normal;padding-inline:6px}',
+  '  #diagnostics .segments{display:grid;grid-template-columns:1fr 1.15fr .85fr;justify-self:stretch}',
+  '  #diagnostics .segments button{white-space:normal;padding-inline:4px;min-width:0;overflow-wrap:anywhere}',
   '}'
 ].join('\n');
 
@@ -448,8 +449,11 @@ function traceList(steps){
 function mount(root){
   window.panelI18n?.add(words);
   const style=el('style');style.textContent=styleText;document.head.append(style);
-  const traceTab=btn('diag-trace','Трассировщик',()=>{if(monitor)switchMode(false)});
-  const monitorTab=btn('diag-monitor','Активные соединения',()=>{if(!monitor)switchMode(true)});
+  const traceTab=btn('diag-trace','Трассировщик',()=>selectMode('trace'));
+  const monitorTab=btn('diag-monitor','Активные соединения',()=>selectMode('monitor'));
+  const speedTab=btn('diag-speed','Скорость',()=>selectMode('speed'));
+  const speedPanel=box('stack');speedPanel.id='diag-speed-panel';speedPanel.hidden=true;
+  speedTab.setAttribute('aria-controls',speedPanel.id);
   const client=input('client','10.0.0.35'),dest=input('destination','example.org');
   const port=input('port','443',true),srcPort=input('source-port','51820',true);
   const ip=input('ip','203.0.113.8');
@@ -478,10 +482,10 @@ function mount(root){
   const changed=el('p','warn','Правила изменились после расчёта. Повторите проверку.');changed.hidden=true;
   const monitorOut=box('dg-wrap');monitorOut.hidden=true;
   stage.append(changed,traceOut,monitorOut);
-  const tabs=box('segments',traceTab,monitorTab);
-  root.replaceChildren(box('dg-wrap',tabs,form,stage));
+  const tabs=box('segments',traceTab,monitorTab,speedTab);
+  root.replaceChildren(box('dg-wrap',tabs,form,stage,speedPanel));
 
-  let active=false,monitor=false,paused=false,watching=false,revision,traceRevision;
+  let mode='',active=false,monitor=false,paused=false,watching=false,revision,traceRevision;
   let flight=0,request=0,sequence=0,returnTo=null,backupPoll;
   let snapshot=null,selected=null,selectedKey='',pageNo=0;
   const details=box('box dg-panel');details.id='diag-detail';details.hidden=true;
@@ -547,7 +551,7 @@ function mount(root){
         port:row.port,source_port:row.source_port,network:['tcp','udp'].includes(net)?net:'',
         protocol:protocol==='bittorrent'?protocol:''};
       setValues(q);extras.open=!!(q.source_port||q.ip||q.protocol);
-      switchMode(false,true);trace(true);form.scrollIntoView({block:'start'})
+      switchMode('trace',true);trace(true);form.scrollIntoView({block:'start'})
     });
     traceFlow.className='primary';
     const actions=group(traceFlow,close);
@@ -735,13 +739,25 @@ function mount(root){
     flight++;traceRevision=undefined;run.disabled=false;
     traceOut.replaceChildren(initial);changed.hidden=true;
   }
+  function selectMode(next){
+    if(mode===next)return;
+    const url=new URL(location.href);
+    if(next==='speed')url.searchParams.set('view','speed');
+    else if(mode==='speed')url.searchParams.delete('view');
+    history.replaceState(history.state,'',url);
+    switchMode(next);
+    if(next==='speed')window.renderSpeed?.(catalog)
+  }
   function switchMode(next,fromFlow=false){
-    monitor=next;showError();
+    mode=next;monitor=mode==='monitor';showError();
+    form.hidden=stage.hidden=mode==='speed';
+    speedPanel.hidden=mode!=='speed';
+    speedTab.setAttribute('aria-pressed',String(mode==='speed'));
     if(monitor&&returnTo){
       setValues(returnTo.filters);extras.open=returnTo.open;pageNo=returnTo.page;returnTo=null;
     }else if(monitor){selected=null;selectedKey='';pageNo=0}
     markExtras();
-    traceTab.setAttribute('aria-pressed',String(!monitor));
+    traceTab.setAttribute('aria-pressed',String(mode==='trace'));
     monitorTab.setAttribute('aria-pressed',String(monitor));
     sourceField.firstChild.textContent=monitor?'IP клиента или сеть':'IP клиента';
     client.placeholder=monitor?'10.0.0.0/24':'10.0.0.35';
@@ -752,7 +768,8 @@ function mount(root){
       'Трафик к адресату не отправляется. Для проверки IP-правил укажите IP домена в дополнительных полях.';
     if(monitor){clearTrace();draw()}else if(!fromFlow)clearTrace();
     changed.hidden=true;
-    subscribe()
+    subscribe();
+    if(active)queueMicrotask(syncStream)
   }
   form.addEventListener('input',()=>{
     markExtras();
@@ -768,12 +785,11 @@ function mount(root){
   document.addEventListener('visibilitychange',subscribe);
   window.addEventListener('pagehide',()=>{active=false;subscribe()});
   notice.hidden=true;
-  switchMode(false);
   return (state,page)=>{
     if(!active&&page!=='diagnostics')return;
     active=page==='diagnostics';
     revision=state.revision;
-    changed.hidden=!active||monitor||traceRevision==null||traceRevision===revision;
+    changed.hidden=!active||mode!=='trace'||traceRevision==null||traceRevision===revision;
     if(!active){
       request++;refresh.disabled=false;
       selected=null;selectedKey='';snapshot=null;notice.hidden=true;paused=false;pageNo=0;returnTo=null;
@@ -782,7 +798,13 @@ function mount(root){
     if(active&&requestedClient){
       setValues({client:requestedClient});requestedClient='';
       extras.open=false;paused=false;returnTo=null;
-      switchMode(true);return
+      switchMode('monitor');return
+    }
+    if(active){
+      const speed=new URLSearchParams(location.search).get('view')==='speed';
+      if(speed&&mode!=='speed')switchMode('speed');
+      else if(!speed&&(!mode||mode==='speed'))switchMode('trace');
+      if(speed)window.renderSpeed?.(state)
     }
     if(active&&monitor&&!snapshot)draw();
     subscribe()

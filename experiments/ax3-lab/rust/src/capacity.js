@@ -129,10 +129,10 @@ function report(host,info,state){
       metric(tr('Свободно ОЗУ','Free RAM'),big(q.free),tr('Всего ','Total ')+mbText(q.total)),
       metric(tr('Свободно на диске','Free storage'),big(q.disk),media[sys.medium]||tr('Хранилище контейнера','Container storage')),
       metric(tr('VPN без Vision','VPN without Vision'),rate,cpu)),
-    sub(speeds.measured?tr('Ориентир по замерам на hAP ac³. Проверьте скорость на своём сервере на последнем шаге.',
-      'Based on hAP ac³ tests. Test your own server in the final step.'):
-      tr('С Vision скорость может быть значительно выше. Проверьте её на своём сервере на последнем шаге.',
-      'Vision can be substantially faster. Test your own server in the final step.')));
+    sub(speeds.measured?tr('Ориентир по замерам на hAP ac³. Проверьте свой сервер в разделе «Диагностика → Скорость».',
+      'Based on hAP ac³ tests. Test your server under Diagnostics → Speed.'):
+      tr('С Vision скорость может быть значительно выше. Проверьте свой сервер в разделе «Диагностика → Скорость».',
+      'Vision can be substantially faster. Test your server under Diagnostics → Speed.')));
   if(/^(x86([-_]64)?|amd64|i[3-6]86)$/i.test(info.architecture)){
     const full=/^(x86[-_]64|amd64)$/i.test(info.architecture)?95:90;
     box.append(sub(installRequirements(full,192,256)));

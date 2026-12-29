@@ -248,7 +248,6 @@ function navigate(index){
   try{sessionStorage.setItem(stateStore,String(step))}catch{}
   paint(true);
   host().scrollIntoView({block:'start'});
-  if(step===6)window.renderSpeed?.(fresh())
 }
 function navButtons(next){
   const box=line();
@@ -606,9 +605,8 @@ function summary(v){
   return [result,draw]
 }
 function paint(force=false){
-  const v=fresh(),root=host(),speed=$('quick-speed');
+  const v=fresh(),root=host();
   if(!root||!v.active)return;
-  if(speed)speed.hidden=step!==6||!!v.quick_setup_id||!!v.pending;
   const key=stateKey(v)+':'+step;
   if(step===1&&vpnStep&&root.contains(vpnStep.panel)&&!force){
     vpnStep.refresh(v);last=key;return
