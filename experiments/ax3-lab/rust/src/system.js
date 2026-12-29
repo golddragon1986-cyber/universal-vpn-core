@@ -499,7 +499,17 @@ function logPanel(host,p,actions){
    const term=logFilter.toLowerCase();
    const data=term?rows.filter(r=>JSON.stringify(r).toLowerCase().includes(term)):rows;
    const scroll=grid.firstElementChild?.scrollTop||0;
-   if(actions)table(grid.id,['Начало','Раздел','Операция','Результат','Время'],data.map(r=>[new Date(r.at*1000).toLocaleString('ru-RU'),titles[r.module]||'Панель',verbs[r.action]||r.action,badge(labels[r.state],r.state==='done'?'positive':r.state==='error'?'negative':'dim'),r.ms!=null?fmt(r.ms)+' мс':'—']));
+   if(actions)table(grid.id,['Начало','Раздел','Операция','Результат','Время'],data.map(r=>{
+     const result=el('div');
+     result.append(badge(labels[r.state],r.state==='done'?'positive':r.state==='error'?'negative':'dim'));
+     if(r.message&&['error','interrupted'].includes(r.state)){
+       const reason=el('div','negative');
+       reason.textContent=String(r.message).split('\n').map(txt).join('\n');
+       reason.style.cssText='white-space:pre-line;overflow-wrap:anywhere;line-height:1.45;margin-top:4px;max-width:60ch';
+       result.append(reason)
+     }
+     return [new Date(r.at*1000).toLocaleString('ru-RU'),titles[r.module]||'Панель',verbs[r.action]||r.action,result,r.ms!=null?fmt(r.ms)+' мс':'—']
+   }));
    else table(grid.id,['Клиент','Протокол','Назначение','Правило','Маршрут','↓ / ↑'],data.map(r=>[r.source,r.network,r.host||r.port,r.rule,r.route,size(r.download)+' / '+size(r.upload)]))
    if(grid.firstElementChild)grid.firstElementChild.scrollTop=scroll;
  }

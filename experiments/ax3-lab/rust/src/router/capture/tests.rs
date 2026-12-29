@@ -221,6 +221,31 @@ fn endpoint_only_policy_never_intercepts_the_lan() {
 }
 
 #[test]
+fn endpoint_failure_and_inverse_have_distinct_stages_and_no_private_data() {
+    use crate::router::transaction::{self, tests::Memory};
+    struct Faults(Router);
+    impl Rest for Faults {
+        fn status_code(&self) -> Option<u16> { Some(403) }
+        fn send(&self,path:&str,method:&str,body:&Value)->Checked<Value>{
+            if method == "PUT" && path == MANGLE { return Err("RouterOS отклонил запрос"); }
+            if method == "DELETE" { return Err("Проверьте права пользователя RouterOS"); }
+            self.0.send(path,method,body)
+        }
+    }
+    let api=Faults(Router::new());
+    let data=json!({"vpn_endpoints":["hidden-endpoint.example.org","203.0.113.12"]});
+    let delta=plan(&api,&json!({}),&data).unwrap().unwrap();
+    let journal=Journal{from:11,to:12,started:0,changes:vec![Change::Clients(delta)]};
+    let store=Memory::default();
+    let err=transaction::apply(&api,journal,None,&json!({}),|_|panic!("published"),&store).unwrap_err();
+    let msg=transaction::message(err);
+    assert!(msg.contains("правила перехвата LAN") && msg.contains("добавление правил") && msg.contains("PUT ip/firewall/mangle"),"{msg}");
+    assert!(msg.contains("удаление заменённых правил") && msg.contains("DELETE ip/firewall/") && msg.contains("HTTP 403"),"{msg}");
+    assert!(!msg.contains("hidden-endpoint") && !msg.contains("203.0.113") && !msg.contains("*1"));
+    assert!(!store.value.borrow()["diagnostic"].to_string().contains("hidden-endpoint"));
+}
+
+#[test]
 fn endpoints_recover_after_an_interrupted_change() {
     let from = json!({"scenario_capture":true});
     let to = json!({"scenario_capture":true, "vpn_endpoints":["9.9.9.9"]});

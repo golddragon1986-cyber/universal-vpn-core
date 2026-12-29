@@ -254,7 +254,7 @@ fn main() -> io::Result<()> {
             "native-prepare" => return native::prepare().map_err(io::Error::other),
             "native-copy-083" => return migrate083::copy_volume().map_err(io::Error::other),
             "native-accept-083" => return migrate083::accept().map_err(io::Error::other),
-            "native" => return native::serve().map_err(io::Error::other),
+            "native" => return native::serve().map_err(|e| io::Error::other(router::transaction::message(e).into_owned())),
             "merge" => return merge::run().map_err(io::Error::other),
             "rank" => return rank::run().map_err(io::Error::other),
             _ => {}
