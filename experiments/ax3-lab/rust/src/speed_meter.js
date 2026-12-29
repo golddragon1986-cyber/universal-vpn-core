@@ -185,7 +185,6 @@ function drawRows(id,rows){
       // r.ip is the public client exit observed by Cloudflare, not its server.
       const location=el('span','',siteLabel(r.colo)||'—');
       location.translate=false;
-      location.append(el('small','','speed.cloudflare.com'));
       return [display(r),location,...['down','up','ping','jitter'].map(k=>Number.isFinite(r[k])?
         number(r[k])+' '+tr(['up','down'].includes(k)?'Мбит/с':'мс'):'—')]
     }))

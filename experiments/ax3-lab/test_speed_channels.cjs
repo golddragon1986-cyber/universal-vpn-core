@@ -120,8 +120,7 @@ const state = {active,channel:'BAL-warp',preferred:'BAL-warp',revision:4,pending
     assert(saved[0].routes[0].hops.includes('LAB-SPEED-CHANNEL'));
     async function checkServer(table){
       assert.equal(await table.locator('th').nth(1).innerText(),'Сервер измерения');
-      assert.deepEqual(await table.locator('tbody td:nth-child(2) small').allTextContents(),channels.map(()=>'speed.cloudflare.com'));
-      assert.match(await table.locator('tbody td:nth-child(2)').first().innerText(),/HEL · Helsinki/);
+      assert.deepEqual(await table.locator('tbody td:nth-child(2)').allTextContents(),channels.map(()=>'HEL · Helsinki'));
       assert.doesNotMatch(await table.locator('tbody').textContent(),/192\.0\.2\.3|2001:db8::3|LAB-SPEED-CHANNEL|CHANNEL-profile-/)
     }
     await checkServer(newest);
