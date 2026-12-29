@@ -156,7 +156,13 @@ class TerminalUpgrade(unittest.TestCase):
         self.assertNotIn("@",body)
         self.assertNotIn("/container save",body)
         self.assertNotIn("/system scheduler",body)
-        self.assertNotIn("/file remove",body)
+        self.assertEqual(body.count("/file remove"),1)
+        self.assertLess(body.index('image confirmed'),body.index('/file remove $orphan'))
+        self.assertLess(body.index('$uxRemove item=$uxOriginal'),body.index('/file remove $orphan'))
+        self.assertIn('[/container layers find where name=$key and layer-dir=$uxLayerDir]',body)
+        self.assertIn('type="container store"',body)
+        self.assertIn('unmanaged layer directory',body)
+        self.assertNotIn('/file remove',body[body.index('} do={\n    :set uxReason "switch"'):])
         self.assertIn("uvpnUsbConfirm",body)
         self.assertIn('[/disk get $vol parent]',body)
         self.assertIn('[/disk get $hw interface]]~"^USB"',body)
@@ -195,17 +201,18 @@ class TerminalUpgrade(unittest.TestCase):
         self.assertNotIn("uxGrowth", body)
         steps = ["Check only.", "/container save $uxOriginal", "untrusted verifier",
                  "invalid verification receipt", "$uxRemove item=$uxOriginal",
-                 "layer still referenced", "/file remove $uxOrphan", "old space not released",
+                 "old space not released",
                  "wrong seed", "incomplete stream", "unexpected disk usage", "startup not confirmed",
                  "bad restored image", "old panel not confirmed", "previous system confirmed",
                  "/container mounts remove $m", "$uxCleanup diskId="]
         where = [body.index(step) for step in steps]
         self.assertEqual(where,sorted(where))
-        self.assertEqual(body.count("/file remove"),1)
+        self.assertNotIn("/file remove",body)
+        self.assertLess(body.index("cached source requires side-by-side update"),body.index("$uxStop item=$uxOriginal"))
         for s in ("@", "remote-image=$uxImage", "repull", "/system scheduler", "/system device-mode update"):
             self.assertNotIn(s,body)
         for s in (":local uxNeed 83886080", "tmpfs-max-size=67108864", "dst=/cache mode=ro",
-                  'type="container store"', "mountlists=uvpn-stream-write", ":local uxAllowed"):
+                  "mountlists=uvpn-stream-write", ":local uxAllowed"):
             self.assertIn(s,body)
         with self.assertRaises(ValueError):
             bridge.render(dict(stream,helper='";/system reboot'))

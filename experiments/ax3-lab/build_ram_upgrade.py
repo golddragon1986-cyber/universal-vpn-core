@@ -3,12 +3,20 @@ import argparse
 import json
 from pathlib import Path
 import re
-from update_contract import CONTRACT, check_image, manifest, version_key
+from update_contract import CONTRACT, check_image, manifest as published, parse_manifest, version_key
 
 HERE = Path(__file__).resolve().parent
 VERSION = "0.93b"
 OLD = tuple(v for v in CONTRACT["historical"] if v != VERSION)
 TEMPLATE = HERE / "rust/src/router/image_ram.rsc"
+KIT_ROOT = None
+
+
+def manifest(version):
+    version_key(version)
+    if KIT_ROOT and version not in CONTRACT["historical"]:
+        return parse_manifest((KIT_ROOT / ("release-"+version) / "BUILD-INFO.json").read_bytes(),version)
+    return published(version)
 
 
 def template(variant):
@@ -21,7 +29,7 @@ def template(variant):
         assert worker.count(key) == 1
         worker = worker.replace(key, body.rstrip())
     # The standalone old panels lack the native registry probe command.
-    return worker.replace("@USB_DISK@", TEMPLATE.with_name("image_usb_disk.rsc").read_text(encoding="ascii")).replace("@DIRECT_CHECK@", "")
+    return worker.replace("@USB_DISK@", TEMPLATE.with_name("image_usb_disk.rsc").read_text(encoding="ascii")).replace("@DIRECT_CHECK@", "").replace("@CHECK_REUSE@", "")
 
 
 def release(version):
@@ -145,8 +153,10 @@ def render(stream=None, usb=False, *, target=VERSION, source=None, internal=Fals
     archive = archive or target in CONTRACT["github_only"]
     if archive and not usb:
         raise ValueError("GitHub release archives require --usb or --internal")
-    if stream is not None and (source is not None or target != VERSION):
-        raise ValueError("Stream kits are pinned to specific image IDs")
+    if stream is not None:
+        source=source or stream.get("source_build","0.91b")
+        if version_key(source)>=version_key(target):
+            raise ValueError("Stream kits are forward-only")
     sources = (source,) if source else tuple(v for v in CONTRACT["historical"] if v != target)
     if usb and stream is not None:
         raise ValueError("Select one update method")
@@ -210,22 +220,25 @@ def render(stream=None, usb=False, *, target=VERSION, source=None, internal=Fals
         if cpu not in ("armv7","arm64","386","amd64"):
             raise ValueError("Unsupported stream platform")
         name = f"universal-vpn-core-{variant}.tar"
-        prev, nxt = (release(v)[name] for v in ("0.91b", VERSION))
+        prev, nxt = (release(v)[name] for v in (source, target))
+        old_layer = prev["layers"][0]["sha256"] if "layers" in prev else prev["layer_sha256"]
+        check_image(source,variant,prev)
+        check_image(target,variant,nxt)
         if not (stream["source"] == prev["image_id"] and stream["target"] == nxt["image_id"]
-                and stream["old_layer"] == prev["layer_sha256"] and stream["build"] == VERSION
+                and stream["old_layer"] == old_layer and stream["build"] == target
                 and all(re.fullmatch("[0-9a-f]{64}", stream[k]) for k in ("seed","helper"))):
-            raise ValueError("This terminal adapter requires pinned 0.91b and 0.93b")
+            raise ValueError("Stream source, target or helper ID does not match the selected releases")
         for key, value in dict(OLD=prev["image_id"], NEW=nxt["image_id"],
-                               IMAGE=f"golddragon86/universal-vpn-core:{VERSION}-{variant}",
+                               IMAGE=f"golddragon86/universal-vpn-core:{target}-{variant}",
                                ARCH=cpu, PLATFORM=variant,
                                ENTRY="pc-ingress.sh" if cpu in ("386","amd64") else "native-entrypoint.sh",
                                NEED=max(80,launch(variant)+40)*1048576, LAUNCH=launch(variant)*1048576, PAYLOAD=nxt["sizes"]["files"],
                                BLOCKS=nxt["sizes"]["blocks_4k"], SOURCE_BLOCKS=prev["sizes"]["blocks_4k"],
-                               SEED=stream["seed"], HELPER=stream["helper"], BUILD=VERSION,
-                               OLD_LAYER=prev["layer_sha256"], STAGED="true", PINNED="false").items():
+                               SEED=stream["seed"], HELPER=stream["helper"], BUILD=target,
+                               OLD_LAYER=old_layer, STAGED="true", PINNED="false").items():
             worker = worker.replace(f"@{key}@",str(value))
         worker = worker.replace('"@JOB@"','[:rndstr length=32 from="0123456789abcdef"]')
-        worker = worker.replace(':local uxRoot ""',':local uxFrom "0.91b"\n'+
+        worker = worker.replace(':local uxRoot ""',f':local uxFrom "{source}"\n'+
                                 header[header.index(':if (![/system device-mode get fetch]'):] + ':local uxRoot ""')
     verify = TEMPLATE.with_name("image_health.rsc").read_text(encoding="ascii").rstrip() + "\n"
     worker = worker[:worker.index(':local uxReady do=')] + verify + worker[worker.index(':local uxRestoreConfig do='):]
@@ -298,9 +311,11 @@ if __name__ == "__main__":
     method.add_argument('--internal', action='store_true', help="Stage on the internal disk")
     method.add_argument('--menu', nargs='*', help="One disk script for the specified or all historical versions")
     cli.add_argument('--target', default=VERSION, help="Target version in the local release archive")
+    cli.add_argument('--kit-root',type=Path,help="Directory of local release-<version> kits before publication")
     cli.add_argument('--source', help="Pin the source release, preserving architecture and variant")
     cli.add_argument('--github', action='store_true', help="Use a GitHub release TAR instead of Docker Hub")
     args=cli.parse_args()
+    KIT_ROOT=args.kit_root
     target=args.output
     target.parent.mkdir(parents=True,exist_ok=True)
     script = render(json.loads(args.stream.read_bytes()) if args.stream else None, args.usb,

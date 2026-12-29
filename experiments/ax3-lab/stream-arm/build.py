@@ -13,6 +13,8 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 KIT = HERE.parents[2] / "version"
+sys.path.insert(0,str(HERE.parent))
+from oci_layers import read_layers
 MACHINES = {"armv7":("arm",1,40), "arm64":("arm64",2,183),
             "386":("386",1,3), "amd64":("amd64",2,62)}
 PLATFORMS = [cpu+suffix for cpu in MACHINES for suffix in ("","-upx")]
@@ -40,7 +42,12 @@ def encode(obj):
 
 def read(version, kits):
     name=f"universal-vpn-core-{args.platform}.tar"
-    item=json.loads((KIT/version/"universal-vpn/BUILD-INFO.json").read_bytes())["images"][name]
+    pins_path=KIT/version/"universal-vpn/BUILD-INFO.json"
+    if not pins_path.exists():
+        pins_path=kits/("release-"+version)/"BUILD-INFO.json"
+    info=json.loads(pins_path.read_bytes())
+    assert info["version"]==version
+    item=info["images"][name]
     file=kits/("release-"+version)/name
     if sha(file.read_bytes())!=item["sha256"]:
         raise ValueError("archive mismatch")
@@ -54,24 +61,25 @@ def read(version, kits):
         m=json.loads(blob(ref))
         cfg=json.loads(blob(m["config"]))
         assert cfg["architecture"]==arch and cfg["os"]=="linux" and cfg.get("variant","")==platform.get("variant","")
-        assert len(m["layers"])==1
-        layer=blob(m["layers"][0])
-        assert sha(layer)==item["layer_sha256"] and m["config"]["digest"][7:]==item["image_id"]
-        root=gzip.decompress(layer)
-        assert cfg["rootfs"]["diff_ids"]==["sha256:"+sha(root)]
-        pins=dict(Arch=arch,Manifest=ref["digest"][7:],Config=item["image_id"],Layer=sha(layer),Bytes=len(layer),Uncompressed=sha(root))
-        with tarfile.open(fileobj=io.BytesIO(root)) as t:
-            entries=[]
-            for e in t:
-                assert e.uid==0 and e.type in [b"0",b"2",b"5"]
-                assert e.gid==0 or (e.gid==42 and arch in ("386","amd64") and e.isfile() and e.name in ("etc/shadow","etc/shadow-"))
-                assert all(x not in ("",".","..","tools") for x in e.name.split("/"))
-                entries.append(dict(Name=e.name,Kind=e.type[0],Mode=e.mode,GID=e.gid,Link=e.linkname,
-                                    Size=e.size,SHA=sha(t.extractfile(e).read()) if e.isfile() else ""))
-            pins["Files"]=entries
-            ca=t.extractfile("etc/ssl/certs/ca-certificates.crt").read()
-            panel=t.extractfile("usr/local/bin/uvpnc-lab").read()
-            ack=args.panel_ack and has_receipt(panel,args.platform.endswith("-upx"))
+        assert m["config"]["digest"][7:]==item["image_id"]
+        pins=dict(Arch=arch,Manifest=ref["digest"][7:],Config=item["image_id"],Layers=[])
+        ca=panel=None
+        for layer,root in read_layers(m,cfg,item,blob):
+            with tarfile.open(fileobj=io.BytesIO(root)) as t:
+                entries=[]
+                for e in t:
+                    assert e.uid==0 and e.type in [b"0",b"2",b"5"]
+                    assert e.gid==0 or (e.gid==42 and arch in ("386","amd64") and e.isfile() and e.name in ("etc/shadow","etc/shadow-"))
+                    assert all(x not in ("",".","..","tools") for x in e.name.split("/"))
+                    entries.append(dict(Name=e.name,Kind=e.type[0],Mode=e.mode,GID=e.gid,Link=e.linkname,
+                                        Size=e.size,SHA=sha(t.extractfile(e).read()) if e.isfile() else ""))
+                pins["Layers"].append(dict(Layer=sha(layer),Bytes=len(layer),Uncompressed=sha(root),Files=entries))
+                if "etc/ssl/certs/ca-certificates.crt" in t.getnames():
+                    ca=t.extractfile("etc/ssl/certs/ca-certificates.crt").read()
+                if "usr/local/bin/uvpnc-lab" in t.getnames():
+                    panel=t.extractfile("usr/local/bin/uvpnc-lab").read()
+        assert ca and panel
+        ack=args.panel_ack and has_receipt(panel,args.platform.endswith("-upx"))
         return cfg,ca,pins,ack
 
 
@@ -148,11 +156,13 @@ if __name__=="__main__":
     pins["Tag"]=target+"-"+args.platform
     seed=wrap('seed',None,cfg["config"])
     pins["Seed"]=seed
+    def files(image):
+        return (f for layer in image["Layers"] for f in layer["Files"])
     def blocks(image):
-        return sum(((f["Size"]+4095)//4096)*4096 for f in image["Files"])
+        return sum(((f["Size"]+4095)//4096)*4096 for f in files(image))
     if blocks(pins)+65536>blocks(old):
         raise ValueError("target and seed do not fit the old allocation")
-    pins["Old"]={e['Name']:e["SHA"] for e in old['Files'] if e['Name'] in ('mihomo','usr/local/bin/uvpnc-lab',boot,'usr/local/lib/mihomo-panel/VERSION')}
+    pins["Old"]={e['Name']:e["SHA"] for e in files(old) if e['Name'] in ('mihomo','usr/local/bin/uvpnc-lab',boot,'usr/local/lib/mihomo-panel/VERSION')}
     if len(pins["Old"])!=4:
         sys.exit("Missing source image files")
     inputs={'roots.pem':ca, 'trusted.json.gz':gzip.compress(encode(pins),mtime=0),
@@ -162,13 +172,13 @@ if __name__=="__main__":
             (OUT/name).write_bytes(data)
         elif (OUT/name).read_bytes()!=data:
             sys.exit("Stale helper inputs. Prepare and compile again")
-    print('validated',len(pins['Files']),pins["Layer"],len(pins['Old']))
+    print('validated',len(pins['Layers']),sum(1 for _ in files(pins)),len(pins['Old']))
     if args.step=="pack":
         binary=(OUT/'uvstage').read_bytes()
         assert binary[:6]==b'\x7fELF'+bytes([elf,1]) and int.from_bytes(binary[18:20],"little")==machine
         assert inputs['trusted.json.gz'] in binary and (OUT/'seed.tar').read_bytes() in binary
         ids=dict(helper=wrap('helper',binary,cfg["config"]),seed=seed,
-                 source=old["Config"],old_layer=old["Layer"],target=pins["Config"],
+                 source=old["Config"],old_layer=old["Layers"][0]["Layer"],target=pins["Config"],
                  source_build=source,build=target,blocks=blocks(pins),old_blocks=blocks(old),
                  platform=args.platform,panel_ack=args.panel_ack)
         (OUT/'ids.json').write_bytes(encode(ids))

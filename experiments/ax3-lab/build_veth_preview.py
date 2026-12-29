@@ -19,6 +19,7 @@ import struct
 import tarfile
 import tempfile
 import time
+import oci_layers
 
 VERSION = "0.76b-veth1"
 RELEASE_SUMS = "eda9c08759eb933630adc99826cf80d4941ea8796d7a645d60791cb240b4d374"
@@ -85,16 +86,14 @@ def unpack(data, item):
         index = json.load(outer.extractfile("index.json"))
         ref, = index["manifests"]
         manifest = json.loads(blob(ref))
-        layer, = manifest["layers"]
         config = json.loads(blob(manifest["config"]))
         check(manifest["config"]["digest"] == "sha256:" + item["image_id"], "Wrong image ID")
         check(index["schemaVersion"] == manifest["schemaVersion"] == 2, "Wrong OCI schema")
         platform = {key: config[key] for key in ("os", "architecture", "variant") if key in config}
         check(platform == ref["platform"] and "/".join(platform.values()) == item["platform"], "Wrong platform")
         check(config["config"]["Labels"]["org.opencontainers.image.version"] == item["version"], "Wrong version")
-        raw = gzip.decompress(blob(layer))
-        check(config["rootfs"]["diff_ids"] == ["sha256:" + sha(raw)], "Wrong layer diff_id")
-        check(len(outer.getmembers()) == len(names) == 5 and set(outer.getnames()) == names
+        raw = oci_layers.flat_view(manifest, config, item, blob)
+        check(len(outer.getmembers()) == len(names) == 4 + len(manifest["layers"]) and set(outer.getnames()) == names
               and all(m.isfile() for m in outer), "Duplicate or unexpected OCI entries")
     return layout, index, manifest, config, raw
 
@@ -143,7 +142,7 @@ def layer(raw, updates, expected=None):
     return out.getvalue(), entries, sizes
 
 
-def package(path, layout, index, manifest, config, raw):
+def package(path, layout, index, manifest, config, raw, *, layer_info=None):
     blobs = {}
 
     def update(desc, body):
@@ -151,12 +150,31 @@ def package(path, layout, index, manifest, config, raw):
         desc.update(digest="sha256:" + digest, size=len(body))
         blobs["blobs/sha256/" + digest] = body
 
-    config["rootfs"]["diff_ids"] = ["sha256:" + sha(raw)]
-    update(manifest["config"], encode(config))
-    update(manifest["layers"][0], gzip.compress(raw, compresslevel=9, mtime=0))
+    if layer_info is None:
+        config["rootfs"]["diff_ids"] = ["sha256:" + sha(raw)]
+        update(manifest["config"], encode(config))
+        update(manifest["layers"][0], gzip.compress(raw, compresslevel=9, mtime=0))
+    else:
+        manifest["layers"] = []
+        config["rootfs"]["diff_ids"] = []
+        config["history"] = []
+        for packed, details in oci_layers.split(raw):
+            desc = {"mediaType": oci_layers.MEDIA}
+            update(desc, packed)
+            manifest["layers"].append(desc)
+            config["rootfs"]["diff_ids"].append("sha256:" + details["diff_id"])
+            config["history"].append(dict(created=config["created"], created_by="UvpnC " + details["name"]))
+            layer_info.append(details)
+        update(manifest["config"], encode(config))
     update(index["manifests"][0], encode(manifest))
     with tarfile.open(path, mode="x", format=tarfile.GNU_FORMAT) as outer:
         payload = {"oci-layout": layout, "index.json": encode(index), **dict(reversed(blobs.items()))}
+        if layer_info is not None:
+            order = [index["manifests"][0], manifest["config"], *manifest["layers"]]
+            payload = {"oci-layout": layout, "index.json": encode(index)}
+            for desc in order:
+                key = "blobs/sha256/" + desc["digest"][7:]
+                payload[key] = blobs[key]
         for name, body in payload.items():
             entry = tarfile.TarInfo(name)
             entry.size = len(body)

@@ -34,8 +34,9 @@ def main():
         subprocess.run(pack+["pack"]+opts,check=True)
         desc=json.loads((out/"ids.json").read_bytes())
         descriptors["universal-vpn-core-"+variant+".tar"]={"stream":desc}
-        if (args.source,args.target)==("0.91b","0.93b"):
+        if not args.panel_ack:
             subprocess.run([sys.executable,str(HERE.parent/"build_ram_upgrade.py"),str(out/"update-stream.rsc"),
+                            "--kit-root",str(args.kits.resolve()),"--source",args.source,"--target",args.target,
                             "--stream",str(out/"ids.json")],check=True)
     (args.out/"streams.json").write_text(json.dumps(descriptors,indent=2)+"\n",encoding="ascii")
 

@@ -123,7 +123,7 @@ def notices(old, arch):
     return head.rstrip() + b"\n\nMihomo source and UvpnC patches: " + SOURCE.encode() + b"\n"
 
 
-def image(src, old, target, files, revision, *, release=VERSION):
+def image(src, old, target, files, revision, *, release=VERSION, layered=False):
     arch, suffix = IMAGES[src.name]
     check(old["version"] in (BASE_VERSION + suffix, VERSION + suffix) and old["platform"] == PLATFORMS[arch],
           "Wrong image version or platform")
@@ -151,20 +151,28 @@ def image(src, old, target, files, revision, *, release=VERSION):
     config["created"] = CREATED
     for history in config["history"]:
         history.update(created=CREATED, created_by=history["created_by"].replace(old["version"], version))
-    ident = package(target, layout, index, manifest, config, payload)
+    parts = [] if layered else None
+    ident = package(target, layout, index, manifest, config, payload, layer_info=parts)
     data = target.read_bytes()
     check(len(data) <= 32 * 1024**2, "RAM disk capacity exceeded: " + target.name)
     row = dict(version=version, platform=old["platform"], image_id=ident, source_image_id=old["image_id"],
                base_sha256=old["sha256"], layer_sha256=manifest["layers"][0]["digest"][7:],
                panel_sha256=sha(files["panel"]), core_sha256=sha(files["core"]), tcp_ingress=mode,
                gogc=gc, sha256=sha(data), bytes=len(data), sizes=sizes, rootfs_bytes=len(payload))
+    if layered:
+        del row["layer_sha256"]
+        row["layers"] = parts
+        check(sum(part["blocks_4k"] for part in parts) == sizes["blocks_4k"], "Layer allocation mismatch")
     if arch == "armv7":
         row["legacy_sha256"] = old["legacy_sha256"]
     if suffix:
         row.update(packed_panel_sha256=sha(files["packed_panel"]), packed_core_sha256=sha(files["packed_core"]),
                    upx="upx 5.3.1", upx_flags=FLAGS)
     *actual, body = unpack(data, row)
-    check(actual == [layout, index, manifest, config] and body == payload, "OCI verification failed")
+    check(actual == [layout, index, manifest, config] and (layered or body == payload), "OCI verification failed")
+    if layered:
+        for metadata, _ in fingerprint.values():
+            metadata.update(mtime=0, uname="", gname="")
     check(layer(body, updates, fingerprint)[2] == sizes, "Rootfs sizes changed")
     print(target.name, len(data), ident, flush=True)
     return row

@@ -35,12 +35,15 @@ type Entry struct {
 	Name, Link, SHA  string
 	Kind, Mode, Size int64
 }
+type Layer struct {
+	Layer, Uncompressed string
+	Bytes               int64
+	Files               []Entry
+}
 type Plan struct {
-	Tag, Seed, Arch                       string
-	Manifest, Config, Layer, Uncompressed string
-	Bytes                                 int64
-	Old                                   map[string]string
-	Files                                 []Entry
+	Tag, Seed, Arch, Manifest, Config string
+	Old                               map[string]string
+	Layers                            []Layer
 }
 
 var plan Plan
@@ -68,7 +71,12 @@ func load() {
 	must(e)
 	must(json.NewDecoder(zr).Decode(&plan))
 	must(zr.Close())
-	check(len(plan.Files) > 1000 && len(plan.Old) >= 4, "incomplete pins")
+	count := 0
+	for _, part := range plan.Layers {
+		check(len(part.Files) > 0 && part.Bytes > 0, "empty layer")
+		count += len(part.Files)
+	}
+	check((len(plan.Layers) == 1 || len(plan.Layers) == 3) && count > 1000 && len(plan.Old) >= 4, "incomplete pins")
 	check(plan.Arch == runtime.GOARCH, "helper platform mismatch")
 }
 func next(t *tar.Reader) *tar.Header {
@@ -179,12 +187,18 @@ func verify() string {
 	}
 	_, e = io.CopyBuffer(io.Discard, r, block)
 	must(e)
-	check(meta && layers == 2 && regs > 900 && len(seen) == len(plan.Old), "rollback incomplete")
+	check(meta && (layers == 2 || layers == 4) && regs > 900 && len(seen) == len(plan.Old), "rollback incomplete")
 	valid := func(d desc) bool { return d.Size > 0 && blobs[d.Digest] == d.Size }
 	check(len(index.Manifests) == 1 && valid(index.Manifests[0]), "index mismatch")
 	must(json.Unmarshal(docs[index.Manifests[0].Digest], &manifest))
-	check(valid(manifest.Config) && len(manifest.Layers) == 1 && valid(manifest.Layers[0]), "manifest mismatch")
-	check(compressed[manifest.Layers[0].Digest] && compressed["sha256:"+ros.RootLayer] && "sha256:"+ros.RootLayer != manifest.Layers[0].Digest, "layer mismatch")
+	check(valid(manifest.Config) && len(manifest.Layers)+1 == layers, "manifest mismatch")
+	check(compressed["sha256:"+ros.RootLayer], "missing writable layer")
+	delete(compressed, "sha256:"+ros.RootLayer)
+	for _, l := range manifest.Layers {
+		check(valid(l) && compressed[l.Digest], "layer mismatch")
+		delete(compressed, l.Digest)
+	}
+	check(len(compressed) == 0, "unreferenced layer")
 	must(json.Unmarshal(docs[manifest.Config.Digest], &config))
 	check(config.Architecture == plan.Arch && config.OS == "linux" && validVariant(plan.Arch, config.Variant), "wrong platform")
 	fmt.Println("UVS VERIFIED", st.Size(), layers, cnt, diffs, len(seen), hex.EncodeToString(full.Sum(nil)))
@@ -277,11 +291,20 @@ func stream() {
 	}
 	c := client()
 	tok := resolve(c)
-	res := newLayer(c, api+"blobs/sha256:"+plan.Layer, tok, plan.Bytes)
+	for _, part := range plan.Layers {
+		writeLayer(c, tok, part)
+	}
+	publish("/.uvstream-installed", plan.Seed+"/"+plan.Config)
+	syscall.Sync()
+	fmt.Println("UVS INSTALLED layers", len(plan.Layers))
+}
+
+func writeLayer(c *http.Client, tok string, part Layer) {
+	res := newLayer(c, api+"blobs/sha256:"+part.Layer, tok, part.Bytes)
 	defer res.Close()
 	ch := sha256.New()
 	dh := sha256.New()
-	source := &counter{r: io.LimitReader(res, plan.Bytes+1)}
+	source := &counter{r: io.LimitReader(res, part.Bytes+1)}
 	gz, e := gzip.NewReader(io.TeeReader(source, ch))
 	must(e)
 	u := &io.LimitedReader{R: io.TeeReader(gz, dh), N: 95 * 1024 * 1024}
@@ -291,7 +314,7 @@ func stream() {
 	defer root.Close()
 	var written int64
 	progress := int64(0)
-	for _, p := range plan.Files {
+	for _, p := range part.Files {
 		h := next(t)
 		check(h != nil && strings.TrimSuffix(h.Name, "/") == p.Name && h.Size == p.Size && int64(h.Typeflag) == p.Kind && h.Mode == p.Mode && h.Linkname == p.Link, "untrusted path or type")
 		check(h.Uid == 0 && h.Gid == p.GID && path.Clean(p.Name) == p.Name && !strings.HasPrefix(p.Name, "/") && !strings.HasPrefix(p.Name, ".."), "invalid entry")
@@ -358,10 +381,8 @@ func stream() {
 	_, e = io.CopyBuffer(io.Discard, u, block)
 	must(e)
 	must(gz.Close())
-	check(u.N > 0 && source.n == plan.Bytes && hex.EncodeToString(ch.Sum(nil)) == plan.Layer && hex.EncodeToString(dh.Sum(nil)) == plan.Uncompressed, "layer mismatch")
-	publish("/.uvstream-installed", plan.Seed+"/"+plan.Config)
-	syscall.Sync()
-	fmt.Println("UVS INSTALLED received", source.n, "written", written, "files", len(plan.Files), "layer", plan.Layer)
+	check(u.N > 0 && source.n == part.Bytes && hex.EncodeToString(ch.Sum(nil)) == part.Layer && hex.EncodeToString(dh.Sum(nil)) == part.Uncompressed, "layer mismatch")
+	fmt.Println("UVS layer received", source.n, "written", written, "files", len(part.Files), "layer", part.Layer)
 }
 func main() {
 	debug.SetMemoryLimit(12 * 1024 * 1024)
@@ -381,7 +402,9 @@ func main() {
 		id := verify()
 		c := client()
 		tok := resolve(c)
-		must(probeLayer(c, api+"blobs/sha256:"+plan.Layer, tok, plan.Bytes))
+		for _, part := range plan.Layers {
+			must(probeLayer(c, api+"blobs/sha256:"+part.Layer, tok, part.Bytes))
+		}
 		makeTool()
 		must(os.WriteFile("/tools/seed.tar", seed, 0600))
 		publish("/tools/verified.txt", job+"/"+plan.Config+"/"+id)

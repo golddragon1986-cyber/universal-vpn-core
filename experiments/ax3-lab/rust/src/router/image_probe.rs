@@ -106,28 +106,19 @@ impl Direct {
         serde_json::from_reader(r.body_mut().with_config().limit(131072).reader())
             .map_err(|e| (UNTRUSTED, e.is_eof() || e.is_io()))
     }
-    fn once(&self, tag: &str, id: &str) -> ResultOf<()> {
+    fn once(&self, tag: &str, id: &str, expected:Option<&[(&str,u64,bool)]>) -> ResultOf<()> {
         let auth = self.json(AUTH, "")?;
         let token = auth["token"]
             .as_str()
             .filter(|s| !s.is_empty())
             .ok_or((OFFLINE, false))?;
         let manifest = self.json(&format!("{REG}/manifests/{tag}"), token)?;
-        let layer = &manifest["layers"][0];
-        let hash = layer["digest"]
-            .as_str()
-            .and_then(|s| s.strip_prefix("sha256:"))
-            .filter(|v| hex(v, 64))
-            .ok_or((UNTRUSTED, false))?;
-        let size = layer["size"]
-            .as_u64()
-            .filter(|n| (2..=48 * 1024 * 1024).contains(n))
-            .ok_or((UNTRUSTED, false))?;
-        if manifest["config"]["digest"] != format!("sha256:{id}")
-            || manifest["layers"].as_array().map(Vec::len) != Some(1)
-        {
-            return Err((UNTRUSTED, false));
+        for (hash,size) in descriptors(&manifest,id,expected)? {
+            self.probe_blob(hash,size,token)?;
         }
+        Ok(())
+    }
+    fn probe_blob(&self,hash:&str,size:u64,token:&str)->ResultOf<()> {
         let mut response = self.get(&format!("{REG}/blobs/sha256:{hash}"), token, true)?;
         for _ in 0..4 {
             if !response.status().is_redirection() {
@@ -165,7 +156,31 @@ impl Direct {
         Ok(())
     }
 }
+fn descriptors<'a>(manifest:&'a Value,id:&str,expected:Option<&[(&str,u64,bool)]>)->ResultOf<Vec<(&'a str,u64)>>{
+    let bad=(UNTRUSTED,false);
+    let layers=manifest["layers"].as_array().ok_or(bad)?;
+    if manifest["config"]["digest"]!=format!("sha256:{id}") || !matches!(layers.len(),1|3)
+        || expected.is_some_and(|e|e.len()!=layers.len()){return Err(bad)}
+    let mut total=0;
+    let mut missing=Vec::new();
+    for (i,d) in layers.iter().enumerate(){
+        let hash=d["digest"].as_str().and_then(|v|v.strip_prefix("sha256:")).filter(|v|hex(v,64)).ok_or(bad)?;
+        let size=d["size"].as_u64().filter(|n|(2..=48*1024*1024).contains(n)).ok_or(bad)?;
+        total+=size;
+        if total>48*1024*1024 || layers[..i].iter().any(|a|a["digest"]==d["digest"]){return Err(bad)}
+        if let Some(pins)=expected{
+            let (digest,bytes,cached)=pins[i];
+            if digest!=hash || bytes!=size {return Err(bad)}
+            if cached{continue}
+        }
+        missing.push((hash,size));
+    }
+    Ok(missing)
+}
 pub(super) fn check(tag: &str, id: &str) -> Checked<()> {
+    check_layers(tag,id,None)
+}
+pub(super) fn check_layers(tag:&str,id:&str,expected:Option<&[(&str,u64,bool)]>)->Checked<()>{
     if !name(tag) || !hex(id, 64) {
         return Err(UNTRUSTED);
     }
@@ -181,7 +196,7 @@ pub(super) fn check(tag: &str, id: &str) -> Checked<()> {
         end: Instant::now() + Duration::from_secs(25),
     };
     for attempt in 0..3 {
-        match probe.once(tag, id) {
+        match probe.once(tag, id, expected) {
             Ok(()) => return Ok(()),
             Err((msg, retry)) if !retry || attempt == 2 => return Err(msg),
             _ => std::thread::sleep(Duration::from_millis(400 * (attempt + 1))),
@@ -209,6 +224,19 @@ pub(crate) fn run(args: &str) -> Checked<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn verifies_order_and_skips_only_pinned_layers() {
+        let hashes=["a".repeat(64),"b".repeat(64),"c".repeat(64)];
+        let id="e".repeat(64);
+        let mut doc=serde_json::json!({"config":{"digest":format!("sha256:{id}")},
+            "layers":hashes.iter().map(|h|serde_json::json!({"digest":format!("sha256:{h}"),"size":100})).collect::<Vec<_>>()});
+        let pins=[(hashes[0].as_str(),100,true),(hashes[1].as_str(),100,true),(hashes[2].as_str(),100,false)];
+        assert_eq!(descriptors(&doc,&id,Some(&pins)).unwrap(),vec![(hashes[2].as_str(),100)]);
+        doc["layers"].as_array_mut().unwrap().swap(0,1);
+        assert!(descriptors(&doc,&id,Some(&pins)).is_err());
+        doc["layers"].as_array_mut().unwrap().pop();
+        assert!(descriptors(&doc,&id,None).is_err());
+    }
     #[test]
     fn image_update_direct_probe_guards() {
         assert!(cdn("https://production.cloudflare.docker.com/blob"));

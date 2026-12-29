@@ -72,8 +72,7 @@ def check_payload(data, row, name, doc):
     """Use the same OCI identity checks as the builder, then verify the installed bytes."""
     try:
         _, _, manifest, config, raw = unpack(data, row)
-        require(manifest["layers"][0]["digest"] == "sha256:" + row["layer_sha256"]
-                and config["config"]["Labels"]["org.opencontainers.image.revision"] == doc["source_commit"],
+        require(config["config"]["Labels"]["org.opencontainers.image.revision"] == doc["source_commit"],
                 "RELEASE_OCI", name, "Сверьте слой OCI и ревизию исходников.")
         arch, suffix = IMAGES[name]
         prefix = "packed_" if suffix else ""
@@ -124,7 +123,7 @@ def check_payload(data, row, name, doc):
     except ContractError:
         raise
     except (OSError, EOFError, KeyError, TypeError, IndexError, ValueError, tarfile.TarError, zlib.error) as exc:
-        raise ContractError("RELEASE_OCI", name, "Проверьте структуру, хеши и платформу однослойного образа OCI.") from exc
+        raise ContractError("RELEASE_OCI", name, "Проверьте структуру, порядок слоёв, хеши и платформу OCI.") from exc
 
 
 def check_github(meta, version, expected):
@@ -158,11 +157,11 @@ def check_docker(path, expected):
                             "Сохраните ответ реестра для этого тега в формате JSON.") from exc
     require(isinstance(actual, dict) and isinstance(actual.get("config"), dict)
             and actual["config"].get("digest") == expected["config"]["digest"]
-            and isinstance(actual.get("layers"), list) and len(actual["layers"]) == 1
-            and isinstance(actual["layers"][0], dict)
-            and all(actual["layers"][0].get(k) == expected["layers"][0][k] for k in ("digest", "size")),
+            and isinstance(actual.get("layers"), list) and len(actual["layers"]) == len(expected["layers"])
+            and all(isinstance(d, dict) and all(d.get(k) == ref[k] for k in ("digest", "size"))
+                    for d, ref in zip(actual["layers"],expected["layers"])),
             "RELEASE_DOCKER", path.name,
-            "Сверьте тег с OCI из комплекта. Панели 0.93b нужен один слой и точное совпадение ID образа.")
+            "Сверьте порядок и хеши слоёв и идентификатор образа с OCI из комплекта.")
 
 
 def verify_kit(folder, version, *, installers=True, github=None, docker=None):

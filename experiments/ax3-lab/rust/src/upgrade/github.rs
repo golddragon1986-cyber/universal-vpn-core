@@ -36,6 +36,7 @@ struct Release {
     image_id: Option<String>,
     image_files: Option<u64>,
     image_blocks: Option<u64>,
+    image_layers: Value,
     image_stream: Value,
     tag: String,
     tar: Asset,
@@ -207,6 +208,7 @@ fn parse_target(meta: &Value, manifest: &[u8], cpu: &str, upx: bool) -> Checked<
         image_id:row["image_id"].as_str().filter(|v|valid(v)).map(str::to_owned),
         image_files:row["sizes"]["files"].as_u64(),
         image_blocks:row["sizes"]["blocks_4k"].as_u64(),
+        image_layers:row["layers"].clone(),
         image_stream:row["stream"].clone(),
         tag: tag.into(),
         tar,
@@ -320,7 +322,7 @@ fn image_plan(r: Release, base: &str, explicit: bool) -> Checked<Option<Value>> 
          "asset":r.asset_id,"archive":archive,
          "release":{"tag":r.tag,"manifest":r.manifest},"downgrade":lower,
          "legacy_health":r.health.as_deref()==Some("upgrade-check-v1"),
-         "stream":r.image_stream,
+         "stream":r.image_stream,"layers":r.image_layers,
          "platform":platform,"remote":format!("golddragon86/universal-vpn-core:{}-{platform}",r.version)})))
 }
 
@@ -349,7 +351,7 @@ impl<R: Read> Read for Stream<R> {
     }
 }
 
-// Stream the compressed layer into a single private, non-executable file.
+// Stream each disjoint layer into a single private, non-executable file.
 // Nothing is published until the *entire* TAR and the selected ELF match.
 fn extract(input: impl Read, tarball: &Asset, file: &Asset, out: &mut impl Write) -> Checked<()> {
     let mut stream = Stream {
@@ -360,27 +362,32 @@ fn extract(input: impl Read, tarball: &Asset, file: &Asset, out: &mut impl Write
     };
     let mut outer = tar::Archive::new(BufReader::with_capacity(128 * 1024, &mut stream));
     let mut found = false;
-    let mut layer = false;
+    let mut layers = 0;
+    let mut budget = 256 * MIB;
     for member in outer.entries().map_err(|_| ARCHIVE)? {
         let member = member.map_err(|_| ARCHIVE)?;
-        // Published images have a single compressed layer. The other OCI
-        // entries (index, config, manifest) are small JSON files.
-        if member.size() < MIB {
-            continue;
-        }
+        // Do not guess which layer holds a component by its size. Even a
+        // small layer must be checked for duplicate component paths.
         let path = member.path_bytes();
         let blob = path
             .strip_prefix(b"blobs/sha256/")
             .and_then(|v| std::str::from_utf8(v).ok());
-        if layer
-            || !member.header().entry_type().is_file()
-            || !blob.is_some_and(valid)
-            || member.size() > tarball.size
-        {
+        if !member.header().entry_type().is_file() || member.size() > tarball.size {
             return Err(ARCHIVE);
         }
-        layer = true;
-        let gz = flate2::read::GzDecoder::new(member).take(256 * MIB);
+        if !blob.is_some_and(valid) {
+            if member.size() >= MIB {return Err(ARCHIVE)}
+            continue;
+        }
+        let length=member.size();
+        let mut reader=BufReader::new(member);
+        if !std::io::BufRead::fill_buf(&mut reader).map_err(|_|ARCHIVE)?.starts_with(&[31,139]) {
+            if length >= MIB {return Err(ARCHIVE)}
+            continue;
+        }
+        layers += 1;
+        if layers>3 {return Err(ARCHIVE)}
+        let gz = flate2::read::GzDecoder::new(reader).take(budget);
         let mut inner = tar::Archive::new(gz);
         for entry in inner.entries().map_err(|_| ARCHIVE)? {
             let mut item = entry.map_err(|_| ARCHIVE)?;
@@ -400,11 +407,12 @@ fn extract(input: impl Read, tarball: &Asset, file: &Asset, out: &mut impl Write
         if gz.limit() == 0 {
             return Err(ARCHIVE);
         }
+        budget=gz.limit();
     }
     let mut input = outer.into_inner();
     std::io::copy(&mut input, &mut std::io::sink()).map_err(|_| ARCHIVE)?;
     drop(input);
-    if !found
+    if !found || !matches!(layers,1|3)
         || stream.count != tarball.size
         || format!("{:x}", stream.sha.finalize()) != tarball.hash
     {
@@ -763,7 +771,8 @@ mod tests {
         let Some(folder) = std::env::var_os("UVPNC_TEST_091") else { return };
         let root = Path::new(&folder);
         let body = fs::read(root.join("BUILD-INFO.json")).unwrap();
-        let meta = release_meta("v0.91b", &body);
+        let version_name=serde_json::from_slice::<Value>(&body).unwrap()["version"].as_str().unwrap().to_owned();
+        let meta = release_meta(&format!("v{version_name}"), &body);
         for cpu in ["arm","arm64","386","amd64"] {
             for upx in [true,false] {
                 let r = parse_target(&meta,&body,cpu,upx).unwrap();

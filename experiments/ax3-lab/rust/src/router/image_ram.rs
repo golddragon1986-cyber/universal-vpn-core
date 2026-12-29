@@ -32,6 +32,10 @@ struct Stream {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 struct Candidate {
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    layers: Option<Vec<Layer>>,
+    #[serde(skip)]
+    reuse: Vec<String>,
     #[serde(default)]
     archive: bool,
     #[serde(default)]
@@ -59,10 +63,19 @@ struct Candidate {
 
 #[derive(Debug, Clone)]
 struct StagingDisk {
+    cached:Vec<String>,
     internal: bool,
     location: String,
     volume: String,
     free: u64,
+}
+#[derive(Debug,Clone,Deserialize,Serialize)]
+struct Layer {
+    name:String,
+    sha256:String,
+    diff_id:String,
+    bytes:u64,
+    blocks_4k:u64,
 }
 
 struct Resources {
@@ -125,7 +138,14 @@ impl StagingDisk {
     :if ([:len $mountedDisk]!=1 || [/disk get $mountedDisk mount-read-only]!=false || [/disk get $mountedDisk type]="tmpfs") do={:error "invalid volume"}
     :set volFree [/disk get $mountedDisk free]
 }
-:local storage ($volName . "|" . $volFree . "|" . $internal . "|" . [/system resource get total-memory] . "|")
+:local cache ""
+:local baseDir ([:pick $rootPath 0 [:find $rootPath "/rootfs"]] . "/layers")
+:if ([:tostr [/container get $c layer-dir]]=$baseDir && [:tostr [/container config get layer-dir]]!=$baseDir) do={
+    :foreach key in=[/container get $c layers] do={
+        :if ([:len $key]=64 && $key~"^[a-f0-9]+\$") do={:set cache ($cache . $key . ",")}
+    }
+}
+:local storage ($volName . "|" . $volFree . "|" . $internal . "|" . [/system resource get total-memory] . "|" . $cache . "|")
 :if ([:typeof $diskId]="id") do={
     :put ($storage . [:tostr $diskId] . "|" . $rootPath . "|" . [/disk get $diskId free])
 } else={
@@ -136,7 +156,7 @@ impl StagingDisk {
 }"#
         );
         let raw = execute(api, query, true)?;
-        let mut fields = raw.splitn(5, '|');
+        let mut fields = raw.splitn(6, '|');
         let volume = fields
             .next()
             .filter(|s| name(s))
@@ -149,7 +169,11 @@ impl StagingDisk {
                 .ok_or(HOST_ERROR)
         };
         let (disk, flash, total) = (number()?, number()?, number()?);
-        let staging = Self::parse(fields.next().ok_or(HOST_ERROR)?)?;
+        let hashes=fields.next().ok_or(HOST_ERROR)?;
+        let mut staging = Self::parse(fields.next().ok_or(HOST_ERROR)?)?;
+        if let Some(disk)=staging.as_mut() {
+            disk.cached=hashes.split(',').filter(|v|hex(v,64)).map(str::to_owned).collect();
+        }
         Ok(Resources {
             staging,
             volume,
@@ -196,6 +220,7 @@ impl StagingDisk {
             return Err(HOST_ERROR);
         }
         Ok(Some(Self {
+            cached:vec![],
             internal,
             location: format!("{disk}|{root}"),
             volume: volume.to_owned(),
@@ -205,6 +230,27 @@ impl StagingDisk {
 }
 
 impl Candidate {
+    fn valid_layers(&self)->bool {
+        let Some(layers)=&self.layers else{return true};
+        if layers.len()!=3{return false}
+        let mut size=0;
+        let mut blocks=0;
+        for (i,(d,role)) in layers.iter().zip(["base","core","panel"]).enumerate(){
+            if d.name!=role || !hex(&d.sha256,64) || !hex(&d.diff_id,64) ||
+                !(2..=48*MIB).contains(&d.bytes) || !(4096..=104*MIB).contains(&d.blocks_4k) ||
+                d.blocks_4k%4096!=0 || layers[..i].iter().any(|x|x.sha256==d.sha256){return false}
+            size+=d.bytes;blocks+=d.blocks_4k;
+        }
+        size<self.size && blocks==self.blocks
+    }
+    fn download_bytes(&self)->u64 {
+        if !self.archive {
+            if let Some(parts)=&self.layers {
+                return parts.iter().filter(|d|!self.reuse.contains(&d.sha256)).fold(0u64,|sum,d|sum.saturating_add(d.bytes))
+            }
+        }
+        self.size
+    }
     fn internal(&self) -> bool {
         self.staging.as_ref().is_some_and(|d| d.internal)
     }
@@ -224,11 +270,19 @@ impl Candidate {
         base.max(launch_min(&self.platform) + 40 * MIB)
     }
     fn disk_need(&self) -> u64 {
-        self.size
-            .saturating_add(self.blocks)
+        let credit=self.layers.iter().flatten().filter(|d|self.reuse.contains(&d.sha256))
+            .fold(0u64,|sum,d|sum.saturating_add(d.blocks_4k));
+        self.download_bytes()
+            .saturating_add(self.blocks.saturating_sub(credit))
             .saturating_add(16 * MIB)
     }
     fn choose(&mut self, disk: Option<StagingDisk>, old: &str) {
+        self.reuse.clear();
+        if !self.archive && self.valid_layers(){
+            if let (Some(d),Some(layers))=(&disk,&self.layers){
+                self.reuse=layers.iter().filter(|l|d.cached.contains(&l.sha256)).map(|l|l.sha256.clone()).collect();
+            }
+        }
         self.staging = disk.filter(|d| d.free >= self.disk_need());
         if self.staging.is_some()
             || self
@@ -353,6 +407,7 @@ fn validate(next: &Candidate, cpu: &str, previous: &str, bytes: u64) -> Checked<
     {
         return Err(INVALID);
     }
+    if !next.valid_layers(){return Err(INVALID)}
     if let Some(stream) = &next.stream {
         if stream.platform != cpu
             || !stream.panel_ack
@@ -435,7 +490,8 @@ pub(super) fn check(args: &Value) -> Checked<Value> {
     let mut resources = next.as_ref().map(|n| limits.describe(n));
     let mut terminal_only=false;
     if let Some(target)=&next {
-        let shortage = target.staging.is_none() && (bytes>96*MIB || target.archive);
+        let shortage = target.staging.is_none() && (bytes>96*MIB || target.archive ||
+            limits.staging.as_ref().is_some_and(|d| !d.cached.is_empty()));
         if shortage {
             let mut issue=diagnostics::issue(if limits.staging.is_none() {"ROS_STORAGE"} else {"IMG_SPACE"});
             issue["required"]=target.disk_need().into();
@@ -468,6 +524,7 @@ pub(super) fn check(args: &Value) -> Checked<Value> {
             json!({"ok":true,"current":build(),"previous":id,"candidate":target,"source":source,
             "mode":disk.mode(),"stream":false,"platform":cpu,"available_mib":free/MIB,"resources":resources,"terminal_only":terminal_only,
             "location":disk.location,"volume":disk.volume,"disk_mib":target.disk_need().div_ceil(MIB),
+            "download_bytes":target.download_bytes(),"reuse":target.reuse.len(),
             "free_disk_mib":disk.free/MIB}),
         );
     }
@@ -533,7 +590,13 @@ fn worker(id: &str, old: &str, next: &Candidate) -> Checked<String> {
         } else {
             ":if ($uxInternal) do={:set uxStartMin 100663296; :set uxTmpSize 67108864}".to_owned()
         };
+        let mut check_cache=String::new();
+        for key in &next.reuse {
+            if !hex(key,64){return Err(INVALID)}
+            check_cache.push_str(&format!(":if ([:typeof [:find $uxPreviousLayers \"{key}\"]]!=\"num\" || [:len [/file find where name=($uxCacheFile . \"/{key}\") and type=\"container store\"]]!=1) do={{:error \"layer cache changed\"}}\n"));
+        }
         script = script
+            .replace("@CHECK_REUSE@", &check_cache)
             .replace("@DISK_SETUP@", &setup)
             .replace("@DISK_LOAD@", &load)
             .replace("@CLEAN_ARCHIVE@", if next.archive { r#" && [/file get $f name]!="uvpn-upgrade/target.tar""# } else { "" })
@@ -621,9 +684,13 @@ pub(super) fn install(args: &Value) -> Checked<Value> {
     if args["previous"] != old || args["target"] != target.id || !target.confirmed(args) {
         return Err(STALE);
     }
+    if target.staging.is_none() && limits.staging.as_ref().is_some_and(|d| !d.cached.is_empty()) {
+        return Err("Для безопасной замены слоёв освободите место на диске контейнера");
+    }
     if !target.pinned && !target.archive {
         let tag = format!("{}-{}", target.build, target.platform);
-        super::probe::check(&tag, &target.id)?;
+        let expected=target.layers.as_ref().map(|layers|layers.iter().map(|d|(d.sha256.as_str(),d.bytes,target.reuse.contains(&d.sha256))).collect::<Vec<_>>());
+        super::probe::check_layers(&tag, &target.id, expected.as_deref())?;
         if let Some(ref loader) = target.stream {
             super::probe::check(
                 &format!("{}-stream-{}", target.build, target.platform),
@@ -948,6 +1015,8 @@ mod tests {
     use super::*;
     fn candidate_for(cpu: &str) -> Candidate {
         Candidate {
+            layers:None,
+            reuse:vec![],
             asset: None,
             archive: false,
             release: None,
@@ -963,6 +1032,68 @@ mod tests {
             staging: None,
             pinned: false,
             remote: format!("golddragon86/universal-vpn-core:0.93b-{cpu}"),
+        }
+    }
+    #[test]
+    fn image_update_reuse_pins_and_archive_fallback() {
+        let mut next = candidate_for("arm64");
+        let old="b".repeat(64);
+        let mut disk=StagingDisk::parse("internal|/universal-vpn/rootfs|33554432").unwrap().unwrap();
+        let layers:Vec<Layer>=["base","core","panel"].iter().enumerate().map(|(i,name)|Layer{
+            name:name.to_string(),sha256:format!("{:064x}", i+1),diff_id:format!("{:064x}",i+4),
+            bytes:[4,17,4][i]*MIB,blocks_4k:[11,51,7][i]*MIB
+        }).collect();
+        disk.cached=layers[..2].iter().map(|p|p.sha256.clone()).collect();
+        next.layers=Some(layers.clone());
+        next.choose(Some(disk.clone()), &old);
+        assert!(next.staging.is_some());
+        assert_eq!(next.download_bytes(),4*MIB);
+        assert_eq!(next.disk_need(),27*MIB);
+        let body=worker(&"1".repeat(32), &old,&next).unwrap();
+        assert!(body.contains("layer cache changed"));
+        assert!(body.find("image confirmed").unwrap() < body.find("/file remove $orphan").unwrap());
+        next.archive=true;
+        next.choose(Some(disk.clone()), &old);
+        assert!(next.staging.is_none() && next.reuse.is_empty());
+        next.layers.as_mut().unwrap().swap(0,1);
+        assert!(!next.valid_layers());
+        next.layers=Some(layers);
+        next.layers.as_mut().unwrap()[2].bytes=u64::MAX;
+        assert!(!next.valid_layers());
+    }
+
+    // Explicit isolated CHR harness. Never consult a live router from tests.
+    #[test]
+    fn image_update_chr_fixture() {
+        let Some(folder)=std::env::var_os("UVPNC_CHR_LAYERS") else{return};
+        let folder=Path::new(&folder);
+        let load_doc=|name:&str|->Value{
+            serde_json::from_slice(&fs::read(folder.join(name).join("BUILD-INFO.json")).unwrap()).unwrap()
+        };
+        let before=load_doc("split-0.93b");
+        let after=load_doc("kits/release-0.94b");
+        for arch in ["arm64","amd64"] {
+            let key=format!("universal-vpn-core-{arch}.tar");
+            let prev=&before["images"][&key];let new=&after["images"][&key];
+            let mut next=candidate_for(arch);
+            next.id=s(new,"image_id").to_owned();
+            next.build=s(&after,"version").to_owned();
+            next.remote=format!("golddragon86/universal-vpn-core:{}-{arch}",next.build);
+            next.size=new["bytes"].as_u64().unwrap();
+            next.files=new["sizes"]["files"].as_u64().unwrap();
+            next.blocks=new["sizes"]["blocks_4k"].as_u64().unwrap();
+            next.layers=Some(serde_json::from_value(new["layers"].clone()).unwrap());
+            let mut disk=StagingDisk::parse("internal|/universal-vpn/rootfs-usb-a|33554432").unwrap().unwrap();
+            disk.cached=prev["layers"].as_array().unwrap().iter().map(|v|s(v,"sha256").to_owned()).collect();
+            next.pinned=true;
+            let old=s(prev,"image_id");
+            next.choose(Some(disk),old);
+            assert_eq!(next.reuse.len(),2);
+            let script=worker(&"9".repeat(32),old,&next).unwrap();
+            assert!(!script.contains("/tool fetch"));
+            let share=folder.join(arch).join("share");
+            fs::write(share.join("native-pre.rsc"),diagnostics::preflight(&script).unwrap()).unwrap();
+            fs::write(share.join("native.rsc"),script).unwrap();
         }
     }
     #[test]

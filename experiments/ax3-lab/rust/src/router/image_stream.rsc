@@ -5,7 +5,6 @@ cache/old.tar
 #%EXTRA
 :local uxHelper "@HELPER@"
 :local uxSeed "@SEED@"
-:local uxOldLayer "@OLD_LAYER@"
 :local uxRegistryImage "golddragon86/universal-vpn-core:@BUILD@-stream-@PLATFORM@"
 :local uxStaged @STAGED@
 :local uxMountA
@@ -46,14 +45,9 @@ cache/old.tar
 #%OPTIONS
 :foreach k in={"cmd";"entrypoint";"user";"workdir";"cpu-list";"hostname"} do={:if ([:len [:tostr [/container get $uxOriginal $k]]]>0) do={:error "unsupported override"}}
 :local uxLayerDir [:tostr [/container get $uxOriginal layer-dir]]
-:local uxLayerPath ""
-:if ([:len $uxLayerDir]>0) do={
-    :if ($uxLayerDir!=($uxBase . "/layers") || $uxLayerDir=[:tostr [/container config get layer-dir]] || [:len [/container find where layer-dir=$uxLayerDir]]!=1) do={:error "shared layer storage"}
-    :set uxLayerPath ([:pick $uxLayerDir 1 [:len $uxLayerDir]] . "/" . $uxOldLayer)
-    :if ([:len [/file find where name=$uxLayerPath and type="container store"]]!=1) do={:error "unverified old layer"}
-} else={
-    :if ([:len [/container config get layer-dir]]>0) do={:error "global layer storage"}
-}
+# A cached installation needs its lower layers for rollback. Never evict
+# them to make space. Use the side-by-side worker for these installations.
+:if ([:len $uxLayerDir]>0 || [:len [/container config get layer-dir]]>0) do={:error "cached source requires side-by-side update"}
 #%BEFORE_SAVE
 /file add name=uvpn-upgrade/cache type=directory
     /file add name=uvpn-upgrade/tools type=directory
@@ -109,14 +103,6 @@ cache/old.tar
     :set uxKeep true
     $uxRemove item=$uxOriginal service=$uxService path=$uxRoot
     :set uxDeleted true
-    :if ([:len $uxLayerPath]>0) do={
-        :set uxStep "release private layer"
-        :local uxOrphan [/file find where name=$uxLayerPath and type="container store"]
-        :if ([:len $uxOrphan]=1) do={
-            :if ([:len [/container find where layer-dir=$uxLayerDir]]>0 || [:len [/container layers find where layer-dir=$uxLayerDir]]>0 || [:len [/container find where interface=$uxIface]]>0 || [:tostr [/container config get layer-dir]]=$uxLayerDir) do={:error "layer still referenced"}
-            /file remove $uxOrphan
-        }
-    }
     :for tick from=1 to=45 do={
         :delay 1s
         :if ([$uxFree path=$uxRoot]>=($uxFreeStart+$uxTargetBlocks)) do={:break}

@@ -88,6 +88,17 @@ def check_image(version, variant, image):
     require(isinstance(image, dict) and isinstance(image.get("sizes"), dict),
             "RELEASE_IMAGE", label, "Добавьте описание образа и размеры файлов.")
     sizes = image["sizes"]
+    if "layers" in image:
+        entries = image["layers"]
+        require(isinstance(entries, list) and len(entries)==3 and "layer_sha256" not in image
+                and all(isinstance(d, dict) and d.get("name")==key
+                        and all(isinstance(d.get(f), str) and re.fullmatch("[0-9a-f]{64}",d[f]) for f in ("sha256","diff_id"))
+                        and all(type(d.get(f)) is int and 0<d[f]<=104*MIB for f in ("bytes","blocks_4k"))
+                        and d["blocks_4k"]%4096==0 for d,key in zip(entries,("base","core","panel")))
+                and len({d["sha256"] for d in entries})==3
+                and sum(d["blocks_4k"] for d in entries)==sizes.get("blocks_4k")
+                and type(image.get("bytes")) is int and sum(d["bytes"] for d in entries)<image["bytes"],
+                "RELEASE_OCI",label+".layers","Проверьте базу, ядро и панель, хеши и размеры слоёв.")
     require(image.get("platform") == platform and image.get("version") == version + suffix,
             "RELEASE_PLATFORM", label, f"Нужны {platform} и версия {version + suffix}.")
     for field in ("image_id", "sha256", "panel_sha256", "core_sha256") + (

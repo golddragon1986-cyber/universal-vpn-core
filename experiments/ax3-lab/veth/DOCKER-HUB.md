@@ -2,6 +2,29 @@
 
 The RouterOS bootstrap is [install-dockerhub.rsc](../../../scripts/install-dockerhub.rsc). The [English and Russian commands](../../../README.md#install) download that file to WinBox. The existing GitHub installer remains independent.
 
+## Three-layer kits after 0.93b
+
+The builder creates deterministic gzip layers for the base filesystem, `/mihomo` and the panel. The panel layer includes `/usr/local/bin/uvpnc-lab` and files under `/usr/local/lib/mihomo-panel/`, including VERSION and notices. Release labels are in the OCI configuration. The build verifies the original permissions, owners, links and contents and rejects overlapping paths or whiteouts. Reuse the same Python and compression toolchain to keep the compressed digests stable.
+
+Set `UVPNC_BUILD_VERSION` when compiling all four panel binaries. Use the same version for the archive builder. The following commands illustrate a local candidate. Prepare the input binaries as described in the release checks. Keep the 0.91b reference kit intact.
+
+```sh
+lab=experiments/ax3-lab
+ver=0.94b
+kit=work/release-$ver
+python3 "$lab/build_release_092.py" --base work/release-0.91b --inputs work/input --output "$kit" --release "$ver" --upx /path/to/upx --revision "$(git rev-parse HEAD)"
+python3 "$lab/veth/render.py" "$kit" --github
+python3 "$lab/veth/dockerhub.py" golddragon86/universal-vpn-core "$kit/install-dockerhub.rsc" --kit "$kit"
+python3 "$lab/build_ram_upgrade.py" "$kit/update-internal.rsc" --internal --kit-root work --source 0.93b --target "$ver"
+python3 "$lab/build_ram_upgrade.py" "$kit/update-usb.rsc" --usb --kit-root work --source 0.93b --target "$ver"
+python3 "$lab/veth/render.py" "$kit" --github
+python3 "$lab/veth/hub_images.py" golddragon86/universal-vpn-core "$kit"
+```
+
+The second rendering refreshes SHA256SUMS after the auxiliary scripts have been added. The last command builds and validates both indexes locally. The scripts need the matching published release and registry tags for live use. Leave historical installer bytes and tags untouched. Clients with the original single-layer parser need the matching terminal bridge before they can use the multi-layer panel update path.
+
+RouterOS uses a private `layer-dir` next to the installation's data volume. Reserve it for RouterOS. Keep application data and logs outside it. A registry update reuses existing lower layers. Archive downloads still transfer an entire TAR. After a successful switch the worker releases only old unreferenced container stores in the private directory. It does not prune global or unrelated caches. A failed trial preserves rollback layers. A first migration from a monolithic image requires space for the new layout.
+
 ## Reproduce the public image set
 
 Run from the repository root with Python 3.11 or newer. Put all eight official TARs in one local directory. Review the release metadata and the repository name before publication.
@@ -10,7 +33,7 @@ Run from the repository root with Python 3.11 or newer. Put all eight official T
 dir=experiments/ax3-lab/veth
 repo=golddragon86/universal-vpn-core
 python3 "$dir/hub_images.py" "$repo" /path/to/verified-release --aliases
-python3 "$dir/dockerhub.py" "$repo" scripts/install-dockerhub.rsc
+python3 "$dir/dockerhub.py" "$repo" /path/to/verified-release/install-dockerhub.rsc --kit /path/to/verified-release
 (cd "$dir" && python3 -m unittest test_render test_dockerhub)
 ```
 

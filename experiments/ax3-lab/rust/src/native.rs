@@ -23,8 +23,8 @@ mod draft;
 mod immediate;
 pub(crate) use immediate::immediate_request;
 
-pub(crate) const PANEL_VERSION: &str = "0.93b";
-pub(crate) const FIXPACK: &str = "0.93b-fix1";
+pub(crate) const PANEL_VERSION: &str = match option_env!("UVPNC_BUILD_VERSION"){Some(v)=>v,None=>"0.93b"};
+pub(crate) const FIXPACK: &str = match option_env!("UVPNC_BUILD_VERSION"){Some(v)=>v,None=>"0.93b-fix1"};
 const ROOT: &str = "/etc/mihomo/native";
 const API: &str = "http://127.0.0.1:9090";
 pub(crate) const ACTIVE: &str = "/etc/mihomo/native/active.json";

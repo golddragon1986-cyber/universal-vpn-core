@@ -35,18 +35,38 @@ unused
 :local uxScratch ($uxBase . "/usb-pull")
 :if ($uxInternal) do={:set uxScratch "/uvpn-upgrade"}
 :local uxScratchFile [:pick $uxScratch 1 [:len $uxScratch]]
-:local uxLayerDir [:tostr [/container get $uxOriginal layer-dir]]
-:if ([:len $uxLayerDir]=0) do={:set uxLayerDir [:tostr [/container config get layer-dir]]}
-:local uxDiskPrefix [:pick $uxRoot 0 ([:find $uxRoot "/" 1]+1)]
-:if ($uxInternal) do={
-    :if ([:len $uxLayerDir]>0 && $uxLayerDir!="/container-layers" && $uxLayerDir!="/flash/container-layers") do={:error "custom layer storage"}
-} else={
-    :if ([:len $uxLayerDir]>0 && [:pick $uxLayerDir 0 [:len $uxDiskPrefix]]!=$uxDiskPrefix) do={:error "layer cache is on another disk"}
+:local uxLayerDir ($uxBase . "/layers")
+:local uxCacheFile [:pick $uxLayerDir 1 [:len $uxLayerDir]]
+:local uxCacheMarker ([:pick $uxBase 1 [:len $uxBase]] . "/image-layers.txt")
+:local uxAdopt ([:tostr [/container get $uxOriginal layer-dir]]!=$uxLayerDir)
+:if ($uxAdopt) do={
+    :local ownerFile [/file find where name=$uxCacheMarker]
+    :if ([:len $ownerFile]>0) do={
+        :if ([:len $ownerFile]!=1 || [/file get $ownerFile size]>64 || [/file get $ownerFile contents]!="uvpnc-oci-v1") do={:error "foreign cache marker"}
+    } else={
+        :if ([:len [/file find where name=$uxCacheFile]]>0) do={:error "unmanaged layer directory"}
+    }
 }
+:local uxPreviousLayers [:toarray ""]
+# Never adopt a global cache. Only remember actual lower layers of the old
+# managed container. get layers also includes the writable root by name.
+:if ([:tostr [/container get $uxOriginal layer-dir]]=$uxLayerDir && [:tostr [/container config get layer-dir]]!=$uxLayerDir) do={
+    :foreach key in=[/container get $uxOriginal layers] do={
+        :if ([:len $key]=64 && $key~"^[a-f0-9]+\$") do={
+            :local references [/container layers find where type="layer" and name=$key and layer-dir=$uxLayerDir]
+            :if ([:len $references]=1) do={
+                :foreach owner in=[/container layers get $references containers] do={
+                    :if ($owner=$uxService) do={:set uxPreviousLayers ($uxPreviousLayers,$key)}
+                }
+            }
+        }
+    }
+}
+@CHECK_REUSE@
 :if ([:len [/file find where name=[:pick $uxNextRoot 1 [:len $uxNextRoot]]]]>0 || [:len [/container find where root-dir=$uxNextRoot]]>0) do={:error "USB target exists"}
 :foreach m in=[/container mounts find] do={
     :local src [:tostr [/container mounts get $m src]]
-    :if ($src=$uxNextRoot || [:pick $src 0 ([:len $uxNextRoot]+1)]=($uxNextRoot . "/") || $src=$uxScratch) do={:error "USB path in use"}
+    :if ($src=$uxNextRoot || [:pick $src 0 ([:len $uxNextRoot]+1)]=($uxNextRoot . "/") || $src=$uxScratch || $src=$uxLayerDir || [:pick $src 0 ([:len $uxLayerDir]+1)]=($uxLayerDir . "/")) do={:error "USB path in use"}
 }
 :foreach k in={"user";"workdir";"cpu-list";"hostname";"healthcheck-cmd"} do={:if ([:len [:tostr [/container get $uxOriginal $k]]]>0) do={:error "unsupported override"}}
 :local uxEntry [:tostr [/container get $uxOriginal entrypoint]]
@@ -62,6 +82,10 @@ unused
 #%TRANSITION
     :set uxStep "prepare USB download"
     :if ([$uxUsbDisk path=$uxRoot localRoot=$uxInternal]!=$uxDisk || [$uxFree path=$uxRoot]<$uxNeed) do={:error "USB changed before download"}
+    :if ($uxAdopt && [:len [/file find where name=$uxCacheMarker]]=0) do={
+        :if ([:len [/file find where name=$uxCacheFile]]>0) do={:error "layer directory appeared"}
+        /file add name=$uxCacheMarker type=file contents="uvpnc-oci-v1"
+    }
 @DISK_LOAD@
     :set uxStep "verify new USB image"
     $uxOwn item=$uxCurrent path=$uxNextRoot digest=$uxNew
@@ -95,7 +119,30 @@ unused
     :log info "UvpnC USB: image confirmed"
     :do {
         $uxRemove item=$uxOriginal service=$uxPrior path=$uxRoot
-    } on-error={:log warning "UvpnC USB: check stopped previous container"}
+        # A cleanup failure must never roll back a healthy image. An
+        # unreferenced layer disappears from /container layers on 7.25.3
+        # but its container store can remain on disk.
+        :foreach key in=$uxPreviousLayers do={
+            :local layerFile ($uxCacheFile . "/" . $key)
+            :local safe true
+            :if ([$uxUsbDisk path=$uxRoot localRoot=$uxInternal]!=$uxDisk || [:tostr [/container config get layer-dir]]=$uxLayerDir || [:tostr [/container get $uxCurrent layer-dir]]!=$uxLayerDir || [/container get $uxCurrent image-id]!=$uxNew || [/container get $uxCurrent running]!=true) do={:error "storage or service changed"}
+            :foreach c in=[/container find] do={
+                :if ([/container get $c "downloading/extracting"]=true) do={:set safe false}
+                :local croot [:tostr [/container get $c root-dir]]
+                :if ($croot=$uxLayerDir || [:pick $croot 0 ([:len $uxLayerDir]+1)]=($uxLayerDir . "/")) do={:set safe false}
+                :foreach live in=[/container get $c layers] do={:if ($live=$key && [:tostr [/container get $c layer-dir]]=$uxLayerDir) do={:set safe false}}
+            }
+            :foreach m in=[/container mounts find] do={
+                :local src [:tostr [/container mounts get $m src]]
+                :if ($src=$uxLayerDir || [:pick $src 0 ([:len $layerFile]+1)]=("/" . $layerFile)) do={:set safe false}
+            }
+            :local orphan [/file find where name=$layerFile and type="container store"]
+            :if ($safe && [:len $orphan]=1 && [:len [/container layers find where name=$key and layer-dir=$uxLayerDir]]=0) do={
+                /file remove $orphan
+                :log info ("UvpnC: released previous image layer " . $key)
+            }
+        }
+    } on-error={:log warning "UvpnC: check previous container and retained layers"}
 } do={
     :set uxReason "switch"
     :set uxFaultFree [/system resource get free-memory]

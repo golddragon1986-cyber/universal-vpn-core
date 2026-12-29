@@ -57,6 +57,36 @@ def unified_release(release):
     return isinstance(release, str) and bool(re.fullmatch(r"0\.9[1-9][0-9]*b|[1-9][0-9]{0,3}\.\d{1,6}b",release))
 
 
+def layered(info):
+    flags = {"layers" in row for row in info["images"].values()}
+    if len(flags) != 1:
+        raise ValueError("Mixed image layouts in one kit")
+    return True in flags
+
+
+def cache_root(script):
+    return swap(script, "interface=uvpn-main-veth root-dir=$root ",
+                'interface=uvpn-main-veth root-dir=$root layer-dir=($base . "/layers") ')
+
+
+def uninstall_layers(script):
+    # Keep historical installers byte-identical. An updated installation
+    # may be running from either of the two staging slots.
+    script = swap(script, ':local instance [/container find where name="universal-vpn-core" and interface="uvpn-main-veth"]',
+                  ':local previousLayers [:toarray ""]\n:local privateLayers ("/" . $base . "/layers")\n'
+                  ':local instance [/container find where name="universal-vpn-core" and interface="uvpn-main-veth"]')
+    script = swap(script, '    :if ($rootPath != $root && $rootPath != ("/" . $root))',
+                  '''    :foreach suffix in={"-usb-a";"-usb-b"} do={
+        :if ($rootPath=("/" . $base . "/rootfs" . $suffix)) do={:set root ($base . "/rootfs" . $suffix)}
+    }
+    :if ([:tostr [/container get $instance layer-dir]]=$privateLayers) do={
+        :set previousLayers [/container get $instance layers]
+    }
+    :if ($rootPath != $root && $rootPath != ("/" . $root))''')
+    return swap(script, "/file remove [find where name=$marker]",
+                read("remove-layers.rsc") + "\n/file remove [find where name=$marker]")
+
+
 def validate_images(info, release=VERSION, pc=False):
     if info.get("version") != release:
         raise ValueError("Mismatched version")
@@ -165,6 +195,8 @@ def render(info, release=VERSION, pc=False):
     check = read("check-owned.rsc")
     rest = read("check-rest.rsc")
     removal = swap(template("04-uninstall.rsc.in"), "#@VETH_CHECK@", check)
+    if layered(info):
+        removal = uninstall_layers(removal)
     remove_bytes = encode("04-uninstall.rsc", removal, release)
     setup = swap(template("01-install.rsc.in"), "#@VETH_PROMPT@", prompt)
     historical = release in (VERSION, "0.9b", UNIFIED)
@@ -200,6 +232,10 @@ def render(info, release=VERSION, pc=False):
     setup = swap(setup, "#@TAR_BYTES@", mapping(sizes))
     setup = swap(setup, "#@RAM_BYTES@", ram)
     setup = swap(setup, "#@RELEASE_RAM@", template("release-ram.rsc"))
+    if layered(info):
+        setup = cache_root(setup)
+        setup = swap(setup, '{"rootfs";"data";"universal-vpn.install-marker"}',
+                     '{"rootfs";"layers";"data";"universal-vpn.install-marker"}')
     result = {"01-install.rsc": encode("01-install.rsc", setup, release)}
     for name in ("02-enable-routing.rsc", "03-disable-routing.rsc"):
         result[name] = encode(name, swap(template(name + ".in"), "#@VETH_CHECK@", check), release)

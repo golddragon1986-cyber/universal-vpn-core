@@ -36,17 +36,21 @@ def between(text, begin, end, replacement):
 
 
 def images(info):
-    validated = render.validate_images(info, VERSION)
-    return {f"{VERSION}-{name.removeprefix('universal-vpn-core-').removesuffix('.tar')}": item
+    version=info["version"]
+    if not render.unified_release(version):
+        raise ValueError("Invalid Hub release version")
+    validated = render.validate_images(info, version)
+    return {f"{version}-{name.removeprefix('universal-vpn-core-').removesuffix('.tar')}": item
             for name, item in validated.items()}
 
 
-def build(repo):
+def build(repo, kit=KIT):
     repo = repository(repo)
-    info = json.loads((KIT / "BUILD-INFO.json").read_text(encoding="utf-8"))
-    official = render.render(info, VERSION)
+    info = json.loads((kit / "BUILD-INFO.json").read_text(encoding="utf-8"))
+    version = info["version"]
+    official = render.render(info, version)
     for name in STEPS:
-        if official[name] != (KIT / name).read_bytes():
+        if official[name] != (kit / name).read_bytes():
             raise ValueError("Unexpected routing or removal script: " + name)
     # Share the tested architecture, disk and prompt blocks without regenerating
     # or modifying the existing TAR installer published under this tag.
@@ -63,7 +67,10 @@ def build(repo):
     header = header.replace(';"universal-vpn.install-marker";$plain;$packed', ';"universal-vpn.install-marker"')
     header = header.replace("This installer must use its matching release and scripts.",
                             "Docker Hub. Fresh installation only. No local image archive.")
-    header += render.read('hub-check.rsc') + "\n"
+    guard = render.read('hub-check.rsc')
+    if render.layered(info):
+        guard = guard.replace("uvpn093hub","uvpn"+version[:-1].replace(".","")+"hub")
+    header += guard + "\n"
     menu_start = "# Both prompts run before the first download or write."
     menu = menu_start + split(loader, menu_start)[1].split(":local validateVeth do={")[0]
     menu = between(menu, ":local fullPeak ", ":local target ", "")
@@ -73,7 +80,7 @@ def build(repo):
     menu = between(menu, ":local image $plain", "# A drive may have been unplugged", "")
     menu = menu.replace("$tag", "$hubRelease")
     digest_map = {tag: item["image_id"] for tag, item in images(info).items()}
-    choose = f''':local hubTag ("{VERSION}-" . $model)
+    choose = f''':local hubTag ("{version}-" . $model)
 :local upx ($variant = "upx")
 :if ($upx) do={{ :set hubTag ($hubTag . "-upx") }}
 :local digests {render.mapping(digest_map)}
@@ -92,10 +99,13 @@ def build(repo):
     body = between(body, "    :local uninstaller ", '\n}\n:if ([:len [/user find where name="uvpn-main-panel"]', "")
     body = render.swap(body, '    /interface veth add name=uvpn-main-veth comment=$tag address=$vCidr gateway=$vGw\n', '')
     steps = render.read('hub-fetch.rsc.in')
-    root = f"https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/v{VERSION}/version/{VERSION}/universal-vpn/"
+    root = f"https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/v{version}/version/{version}/universal-vpn/"
     steps = render.swap(steps, "#@ROOT@", root)
     steps = render.swap(steps, "#@BYTES@", render.mapping({s: len(official[s]) for s in STEPS}))
     steps = render.swap(steps, "#@HASHES@", render.mapping({s: hashlib.sha512(official[s]).hexdigest() for s in STEPS}))
+    if render.layered(info):
+        steps = render.cache_root(steps)
+        steps = steps.replace("uvpn093hub","uvpn"+version[:-1].replace(".","")+"hub")
     body = between(body, '# The VETH prompt may have taken time.', "# Identify only this release's data.",
                    render.read('hub-discard.rsc') + "\n" + steps + "\n")
     body = between(body, '    /container add name=universal-vpn-core file=$image',
@@ -116,7 +126,7 @@ def build(repo):
                           for line in bootstrap.splitlines()
                           if line.strip() and (not line.lstrip().startswith("#")
                                                or line.startswith("# Universal VPN Core.")))
-    output = render.encode("install-dockerhub.rsc", bootstrap, VERSION)
+    output = render.encode("install-dockerhub.rsc", bootstrap, version)
     if len(output) >= 60 * 1024:
         raise ValueError("Docker Hub bootstrap exceeds 60 KiB")
     return output
@@ -126,8 +136,9 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument('repository', type=repository)
     cli.add_argument('output', type=Path)
+    cli.add_argument('--kit', type=Path, default=KIT)
     args = cli.parse_args()
-    payload = build(args.repository)
+    payload = build(args.repository, args.kit)
     args.output.parent.mkdir(exist_ok=True, parents=True)
     args.output.write_bytes(payload)
     print(args.output.name, len(payload), hashlib.sha256(payload).hexdigest())

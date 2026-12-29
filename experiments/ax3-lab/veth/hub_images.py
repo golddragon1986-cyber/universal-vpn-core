@@ -2,7 +2,7 @@
 import argparse
 import base64
 import getpass
-import gzip
+import sys
 import hashlib
 import http.client
 import json
@@ -10,6 +10,9 @@ from pathlib import Path
 import tarfile
 import time
 import urllib.parse
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from oci_layers import read_layers
 
 if __package__:
     from .dockerhub import KIT, VERSION, images, repository
@@ -58,25 +61,22 @@ def read_image(archive, item):
         cfg = json.loads(config)
         require(all(cfg.get(k) == platform.get(k) for k in ("os", "architecture", "variant")), "Bad config")
         require(sha(config)[7:] == item["image_id"], "Wrong RouterOS image-id")
-        [layer_desc] = doc["layers"]
-        layer = blob(layer_desc)
-        require(sha(layer)[7:] == item["layer_sha256"], "Unexpected layer")
-        require([sha(gzip.decompress(layer))] == cfg["rootfs"]["diff_ids"], "Bad diff id")
-    return ref, manifest, (config, layer)
+        parts = [part for part, _ in read_layers(doc, cfg, item, blob)]
+    return ref, manifest, (config, *parts)
 
 
 def prepare(folder):
-    releases = images(json.loads((KIT / "BUILD-INFO.json").read_bytes()))
+    releases = images(json.loads((folder / "BUILD-INFO.json").read_bytes()))
     plans = []
     for tag, item in sorted(releases.items()):
-        filename = "universal-vpn-core-" + tag[len(VERSION)+1:] + ".tar"
+        filename = "universal-vpn-core-" + tag.split("-",1)[1] + ".tar"
         desc, manifest, _ = read_image(folder / filename, item)
         plans.append((tag, desc, manifest, folder / filename, item))
     groups = {}
     for suffix in ("", "-upx"):
         refs = [ref for tag, ref, *_ in plans if tag.endswith("-upx") == bool(suffix)]
         require(len(refs) == 4, "Expected four platforms")
-        groups[VERSION+suffix] = encode(dict(schemaVersion=2, mediaType=INDEX, manifests=refs))
+        groups[plans[0][0].split("-",1)[0]+suffix] = encode(dict(schemaVersion=2, mediaType=INDEX, manifests=refs))
     return plans, groups
 
 
@@ -168,7 +168,8 @@ class Registry:
 def publish(repo, folder, pat=None, aliases=False, verify=False):
     plans, groups = prepare(folder)
     if aliases:
-        groups.update({"latest":groups[VERSION],"upx":groups[VERSION+"-upx"]})
+        version = plans[0][0].split("-",1)[0]
+        groups.update({"latest":groups[version],"upx":groups[version+"-upx"]})
     all_tags = {tag: m for tag, _, m, *_ in plans} | groups
     if pat:
         registry = Registry(repo, pat)

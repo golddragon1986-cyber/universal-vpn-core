@@ -103,7 +103,7 @@ def build(base, inputs, output, revision, upx, release=VERSION):
                 old = prior["images"][name]
                 check(old["sha256"] == pins[name], "Image hash mismatch")
                 doc["images"][name] = image(base / name, old, kit / name, files,
-                                            revision, release=release)
+                                            revision, release=release, layered=release not in CONTRACT["historical"])
                 check_image(release, name.removeprefix("universal-vpn-core-").removesuffix(".tar"), doc["images"][name])
         (kit / "BUILD-INFO.json").write_bytes(encode(doc))
         (kit / "SHA256SUMS").write_bytes("".join(

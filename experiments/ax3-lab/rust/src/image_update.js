@@ -420,7 +420,9 @@ button.onclick=async()=>{
    window.showUpdateError?.(c.issue||c.resources?.issue);
    return;
   }
-  note.textContent=c.current+' → '+next.build+' · '+c.source+' · '+(next.size/1048576).toFixed(1)+' MiB'+(ram?' · RAM':'');
+  const transfer=c.download_bytes??next.size;
+  const cached=c.reuse?tr(' · Слоёв из кеша — ',' · Cached layers — ')+c.reuse:'';
+  note.textContent=c.current+' → '+next.build+' · '+c.source+' · '+(transfer/1048576).toFixed(1)+' MiB'+cached+(ram?' · RAM':'');
   const stream=ram&&c.stream===true;
   if(internal)note.textContent+=tr(' · Внутренняя память',' · Internal storage');
   if(usb)note.textContent+=' · USB '+c.volume;
