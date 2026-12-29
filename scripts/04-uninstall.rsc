@@ -1,9 +1,9 @@
 {
-# Universal VPN Core 0.93b only. This permanently deletes the mounted data.
+# Universal VPN Core 0.94b only. This permanently deletes the mounted data.
 # Set the one-use confirmation in the same terminal before importing.
-:global uvpnRemove093
-:if ($uvpnRemove093 != "DELETE-0.93b") do={ :error "Back up first. Set :global uvpnRemove093 \"DELETE-0.93b\" before importing this file" }
-:set uvpnRemove093
+:global uvpnRemove094
+:if ($uvpnRemove094 != "DELETE-0.94b") do={ :error "Back up first. Set :global uvpnRemove094 \"DELETE-0.94b\" before importing this file" }
+:set uvpnRemove094
 :local folders {"universal-vpn"=true;"flash/universal-vpn"=true}
 :foreach disk in=[/disk find where mount-filesystem=yes] do={
     :local mount [/disk get $disk mount-point]
@@ -16,17 +16,25 @@
 :foreach folder,present in=$folders do={
     :local fileId [/file find where name=($folder . "/universal-vpn.install-marker")]
     :if ([:len $fileId] = 1) do={
-        :if ([/file get $fileId contents] != "uvpnc-0.93b") do={ :error "A different release owns this folder. Use its own scripts." }
+        :if ([/file get $fileId contents] != "uvpnc-0.94b") do={ :error "A different release owns this folder. Use its own scripts." }
         :if ([:len $base] > 0) do={ :error "More than one installation marker" }
         :set base $folder
     }
 }
-:if ([:len $base] = 0) do={ :error "Missing 0.93b marker. Check the disk before proceeding." }
+:if ([:len $base] = 0) do={ :error "Missing 0.94b marker. Check the disk before proceeding." }
 :local root ($base . "/rootfs")
 :local data ($base . "/data")
+:local previousLayers [:toarray ""]
+:local privateLayers ("/" . $base . "/layers")
 :local instance [/container find where name="universal-vpn-core" and interface="uvpn-main-veth"]
 :if ([:len $instance] = 1) do={
     :local rootPath [:tostr [/container get $instance root-dir]]
+    :foreach suffix in={"-usb-a";"-usb-b"} do={
+        :if ($rootPath=("/" . $base . "/rootfs" . $suffix)) do={:set root ($base . "/rootfs" . $suffix)}
+    }
+    :if ([:tostr [/container get $instance layer-dir]]=$privateLayers) do={
+        :set previousLayers [/container get $instance layers]
+    }
     :if ($rootPath != $root && $rootPath != ("/" . $root)) do={ :error "Unexpected container root directory" }
     :if ([:tostr [/container get $instance mountlists]] != "uvpn-main" || [:tostr [/container get $instance envlists]] != "uvpn-main") do={ :error "Unexpected container environment or mount lists" }
 }
@@ -286,9 +294,27 @@
 :foreach id in=[/interface veth find where name="uvpn-main-veth" and comment=$tagBase] do={ /interface veth remove $id }
 # Only this marker authorizes deletion, never a similarly named directory.
 :local marker ($base . "/universal-vpn.install-marker")
-:if ([/file get [find where name=$marker] contents] != "uvpnc-0.93b") do={ :error "Installation marker changed" }
+:if ([/file get [find where name=$marker] contents] != "uvpnc-0.94b") do={ :error "Installation marker changed" }
 :foreach id in=[/file find where (name=$root or name=$data) and (type="directory" or type="container store")] do={ /file remove $id }
 :if ([:len [/file find where name=$root or name=$data]] > 0) do={ :error ("Working files remain in " . $base) }
+# Only the old service's exact lower layers, never the directory itself.
+:if ([:tostr [/container config get layer-dir]]!=$privateLayers) do={
+    :foreach key in=$previousLayers do={
+        :if ([:len $key]=64 && $key~"^[a-f0-9]+\$") do={
+            :local path ($base . "/layers/" . $key)
+            :local safe true
+            :foreach c in=[/container find] do={
+                :if ([/container get $c "downloading/extracting"]=true || [:tostr [/container get $c layer-dir]]=$privateLayers) do={:set safe false}
+            }
+            :foreach m in=[/container mounts find] do={
+                :local src [:tostr [/container mounts get $m src]]
+                :if ($src=$privateLayers || [:pick $src 0 ([:len $privateLayers]+1)]=($privateLayers . "/")) do={:set safe false}
+            }
+            :local orphan [/file find where name=$path and type="container store"]
+            :if ($safe && [:len $orphan]=1 && [:len [/container layers find where name=$key and layer-dir=$privateLayers]]=0) do={/file remove $orphan}
+        }
+    }
+}
 /file remove [find where name=$marker]
-:put ("Universal VPN Core 0.93b removed, including user data. Release files retained in " . $base)
+:put ("Universal VPN Core 0.94b removed, including user data. Release files retained in " . $base)
 }

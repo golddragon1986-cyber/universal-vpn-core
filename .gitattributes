@@ -41,3 +41,5 @@ experiments/ax3-lab/pc-ingress.sh text eol=lf
 patches/mihomo-redirect-halfclose.patch text eol=lf whitespace=-blank-at-eol,-space-before-tab
 patches/mihomo-093-compat.patch text eol=lf whitespace=-blank-at-eol,-space-before-tab
 experiments/ax3-lab/test_mihomo_compat_guest.sh text eol=lf
+
+version/0.94b/universal-vpn/* text eol=lf

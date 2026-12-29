@@ -1,13 +1,13 @@
 {
 # Universal VPN Core. Docker Hub. Fresh installation only. No local image archive.
-:global uvpn093Package
-:global uvpn093Disk
-:local variant [:tostr $uvpn093Package]
-:local diskChoice [:tostr $uvpn093Disk]
-:set uvpn093Package
-:set uvpn093Disk
+:global uvpn094Package
+:global uvpn094Disk
+:local variant [:tostr $uvpn094Package]
+:local diskChoice [:tostr $uvpn094Disk]
+:set uvpn094Package
+:set uvpn094Disk
 :if ([:len $variant] > 0 && $variant != "plain" && $variant != "upx") do={ :error "Choose plain or upx" }
-:local hubRelease "v0.93b"
+:local hubRelease "v0.94b"
 :local arch [/system resource get architecture-name]
 :local model ""
 :if ($arch="arm") do={ :set model "armv7" }
@@ -67,7 +67,7 @@
   :foreach job in=[/container find] do={
     :if ([/container get $job "downloading/extracting"] = true) do={ :error "Another image download is active" }
   }
-  :if ([:len [/disk find where slot="uvpn093hub" or mount-point="uvpn093hub"]] > 0 || [:len [/file find where name="uvpn093hub"]] > 0) do={ :error "uvpn093hub already exists. Do not remove an unrelated disk." }
+  :if ([:len [/disk find where slot="uvpn094hub" or mount-point="uvpn094hub"]] > 0 || [:len [/file find where name="uvpn094hub"]] > 0) do={ :error "uvpn094hub already exists. Do not remove an unrelated disk." }
 }
 $hubCheck
 :local askNumber do={
@@ -75,8 +75,8 @@ $hubCheck
   :while (true) do={
     :onerror inputError in={
       :set reply [:terminal/ask $1]
-    } do={ :error "No interactive terminal. Set uvpn093Package and uvpn093Disk before import." }
-    :if ([:typeof $reply] != "str") do={ :error "No interactive terminal. Set uvpn093Package and uvpn093Disk before import." }
+    } do={ :error "No interactive terminal. Set uvpn094Package and uvpn094Disk before import." }
+    :if ([:typeof $reply] != "str") do={ :error "No interactive terminal. Set uvpn094Package and uvpn094Disk before import." }
     :if ($reply = "0") do={ :error "Installation cancelled" }
     :if ([:len $reply] = 0) do={ :return $3 }
     :local number [:tonum $reply]
@@ -159,10 +159,10 @@ $hubCheck
   }
 }
 $checkTarget $diskChoice ($diskIds->$diskChoice) $required $target
-:local hubTag ("0.93b-" . $model)
+:local hubTag ("0.94b-" . $model)
 :local upx ($variant = "upx")
 :if ($upx) do={ :set hubTag ($hubTag . "-upx") }
-:local digests {"0.93b-386"="e3d9450d953bf01b3ecb67183085e920203deed97bb36e503eb43126e69c3f06";"0.93b-386-upx"="2940f290d793e4888f112c30f33aa04845378e299adf43b483e31198b8cd50d4";"0.93b-amd64"="1bcc292df101868a683c793aefefb17f3ce6394799426e3e27401ce1cb8f45db";"0.93b-amd64-upx"="54ad99863cff0512e334625f73a83d52d948f1a62b0eba6b75cd621dce86582c";"0.93b-arm64"="25c7c4bb902bc2d7ac87b2f166e7898317dec914442d54eb354dcf60ddf4e20a";"0.93b-arm64-upx"="eb1d9dc176a46094648c12acd0a59641b5ea48f0fa51616241e62e0a04d3b1ea";"0.93b-armv7"="29032a19b652a349ed7f4c4007e6c0678c9c43fd48afbc3ab8809c737bfef192";"0.93b-armv7-upx"="b0f674fc2773ed40daedf82f393d2afcca5f7e05a8fefaf9f68ea5d6ba21623f"}
+:local digests {"0.94b-386"="49b492e5dbe5298981b0219ec0c11e0f60b167efb6e68f0d0ba688d1f5a2d9aa";"0.94b-386-upx"="30d4117eabcda436d6cac8b07948bd43290d6e523a56f508ffa6ae8bdd2c61e8";"0.94b-amd64"="253119ba1240d837b1a4a9e9a9055a479e8fa25f775f64462b08c8a551f640d7";"0.94b-amd64-upx"="c3cfec124e83a015344e4ffa9dcb878642968dce5b9e5b3a14d91619e6ddf8c4";"0.94b-arm64"="621a6d973408cf4901c6e0fb4abb7699366ad16bf0ceb6942ce8e6279ab84c5a";"0.94b-arm64-upx"="be49a0c7e71f79974342c4c620a67774aca522674a228d8250cb2bab00f954ca";"0.94b-armv7"="a0c6038da4d956494783ea28d856c734c19503dd6844ee49fa2ef0dfacf97b43";"0.94b-armv7-upx"="debee4bf329b584374fc06ad664b7aef45735492b473e991e34e29c2d3cbe077"}
 :local digest ($digests->$hubTag)
 :if ([:len $digest] != 64) do={ :error "Unknown Docker Hub image" }
 :local image ("golddragon86/universal-vpn-core:" . $hubTag)
@@ -429,9 +429,9 @@ $checkVethSlot
     :if ([/interface veth get $vid name] = "uvpn-main-veth" && [/interface veth get $vid comment] = "uvpn-main: base") do={ /interface veth remove $vid }
   }
 }
-:local stepRoot "https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/v0.93b/version/0.93b/universal-vpn/"
-:local stepBytes {"02-enable-routing.rsc"=11648;"03-disable-routing.rsc"=9272;"04-uninstall.rsc"=23008}
-:local stepHashes {"02-enable-routing.rsc"="30b95becb83d4ed992b57ee8537f6d2fb0db03e170c17095ed38a5a5753ca066e7431a0d4eae5258a272fa2887e438bf987a544f068e848f35cfdf4f5569deef";"03-disable-routing.rsc"="bed7e34319af5b750e880e2d07c24adbafac97bc354340e2cb92008ae5ed273f8b1079769aac617312ef9c94e59bdf7a417ef93a52cb0b9f7013a96941125bbd";"04-uninstall.rsc"="93fe02b951a904b0d44760398a77a8f582b650b972612fa2a603e624960241335c860a7ff56c89738e53b5545c3ce1ece7e66f736d0568f8537f3be09e1f8226"}
+:local stepRoot "https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/v0.94b/version/0.94b/universal-vpn/"
+:local stepBytes {"02-enable-routing.rsc"=11648;"03-disable-routing.rsc"=9272;"04-uninstall.rsc"=24449}
+:local stepHashes {"02-enable-routing.rsc"="8d4c803428bf8e1965d11469f6a6d059dc0c031e3702863623e410fbed10a0da57607b6e6d532c4a912404f6ebd6c6ebc38fe278f3552e976513e72b50306abb";"03-disable-routing.rsc"="1d5c6ca08bee71379b749affea401a426db2c2f9ed121c844093a69448405b248e634e6a8744d17ddfc21c0f7860c372736d8ea99e4158b63c27321f5bedf478";"04-uninstall.rsc"="a7ba6d970dcb225a8fc12b38107a268a6bd0d365f6f51ed2b0ef6a11b3799501867435aae63744006fa81afd9bac8d18c0b67e08002cb23e5baebe28a7363ea6"}
 :local stepData [:toarray ""]
 :local steps {"04-uninstall.rsc";"03-disable-routing.rsc";"02-enable-routing.rsc"}
 :put ("Docker Hub | " . $image . " | " . $base)
@@ -455,24 +455,24 @@ $checkVethSlot
 :local hubTemporary false
 :local hubDisk
 :local hubPriorTmp [:tostr [/container config get tmpdir]]
-:if ($hubPriorTmp = "/uvpn093hub" || $hubPriorTmp = "uvpn093hub") do={ :error "Existing tmpdir points to uvpn093hub" }
+:if ($hubPriorTmp = "/uvpn094hub" || $hubPriorTmp = "uvpn094hub") do={ :error "Existing tmpdir points to uvpn094hub" }
 :local hubRestore do={
   :if ($changed && [/container config get registry-url] = "https://registry-1.docker.io") do={ /container config set registry-url="" }
   :if ([:typeof $owned] != "id") do={ :return true }
   :local tmp [:tostr [/container config get tmpdir]]
-  :if ($tmp = "/uvpn093hub" || $tmp = "uvpn093hub") do={
+  :if ($tmp = "/uvpn094hub" || $tmp = "uvpn094hub") do={
     /container config set tmpdir=$prior
     :if ([:tostr [/container config get tmpdir]] != $prior) do={ :error "Check restored tmpdir" }
   }
-  :local found [/disk find where slot="uvpn093hub" and type="tmpfs" and mount-point="uvpn093hub"]
+  :local found [/disk find where slot="uvpn094hub" and type="tmpfs" and mount-point="uvpn094hub"]
   :if ([:len $found] != 1 || [:pick $found 0] != $owned) do={ :error "RAM disk identity changed" }
   :foreach job in=[/container find] do={
-    :if ([/container get $job "downloading/extracting"] = true) do={ :error "Download in progress. Retained uvpn093hub." }
+    :if ([/container get $job "downloading/extracting"] = true) do={ :error "Download in progress. Retained uvpn094hub." }
   }
-  :if ([:len [/file find where name~"^uvpn093hub/"]] > 0) do={ :error "Unexpected files. Retained uvpn093hub." }
+  :if ([:len [/file find where name~"^uvpn094hub/"]] > 0) do={ :error "Unexpected files. Retained uvpn094hub." }
   :do { /disk remove $owned } on-error={ :delay 1s }
   :delay 1s
-  :if ([:len [/disk find where slot="uvpn093hub"]] > 0) do={ :error "RAM disk not released. Check uvpn093hub." }
+  :if ([:len [/disk find where slot="uvpn094hub"]] > 0) do={ :error "RAM disk not released. Check uvpn094hub." }
 }
 :onerror pullProblem in={
   /file add name=$base type=directory
@@ -484,20 +484,20 @@ $checkVethSlot
   :put ("Pulling " . $image . " from Docker Hub. Check the container log for progress.")
   $hubCheck
   :if ([:tostr [/container config get tmpdir]] != $hubPriorTmp) do={ :error "Temporary directory changed" }
-  /disk add type=tmpfs slot=uvpn093hub tmpfs-max-size=67108864 smb-sharing=no media-sharing=no
-  :set hubDisk [:pick [/disk find where slot="uvpn093hub" and type="tmpfs"] 0]
+  /disk add type=tmpfs slot=uvpn094hub tmpfs-max-size=67108864 smb-sharing=no media-sharing=no
+  :set hubDisk [:pick [/disk find where slot="uvpn094hub" and type="tmpfs"] 0]
   :if ([:typeof $hubDisk] != "id") do={ :error "Cannot identify RAM disk" }
   :local mountEnd ([/system resource get uptime] + 10s)
-  :while ([:len [/file find where name="uvpn093hub" and type="disk"]] = 0 && [/system resource get uptime] < $mountEnd) do={ :delay 250ms }
-  :if ([/disk get $hubDisk mount-point] != "uvpn093hub" || [/disk get $hubDisk mounted] != true) do={ :error "RAM disk not mounted" }
-  /container config set tmpdir=uvpn093hub
+  :while ([:len [/file find where name="uvpn094hub" and type="disk"]] = 0 && [/system resource get uptime] < $mountEnd) do={ :delay 250ms }
+  :if ([/disk get $hubDisk mount-point] != "uvpn094hub" || [/disk get $hubDisk mounted] != true) do={ :error "RAM disk not mounted" }
+  /container config set tmpdir=uvpn094hub
   :local currentTmp [:tostr [/container config get tmpdir]]
-  :if ($currentTmp != "/uvpn093hub" && $currentTmp != "uvpn093hub") do={ :error "Cannot redirect Docker Hub layer to RAM" }
+  :if ($currentTmp != "/uvpn094hub" && $currentTmp != "uvpn094hub") do={ :error "Cannot redirect Docker Hub layer to RAM" }
   :if ([:len [/container config get registry-url]] = 0) do={
     :set hubTemporary true
     /container config set registry-url="https://registry-1.docker.io"
   }
-  /container add name=universal-vpn-core remote-image=$image check-certificate=yes interface=uvpn-main-veth root-dir=$root dns=$routerDnsPrimary memory-high=unlimited memory-max=unlimited logging=yes start-on-boot=no
+  /container add name=universal-vpn-core remote-image=$image check-certificate=yes interface=uvpn-main-veth root-dir=$root layer-dir=($base . "/layers") dns=$routerDnsPrimary memory-high=unlimited memory-max=unlimited logging=yes start-on-boot=no
   :set instance [:pick [/container find where name="universal-vpn-core" and interface="uvpn-main-veth"] 0]
   :if ([:typeof $instance] != "id") do={ :error "Missing Docker Hub container" }
   :local deadline ([/system resource get uptime] + 15m)
@@ -521,7 +521,7 @@ $checkVethSlot
   }
   :set stepData
 } do={
-  :do { $hubRestore changed=$hubTemporary owned=$hubDisk prior=$hubPriorTmp } on-error={ :put "Check uvpn093hub, tmpdir and registry-url before retrying." }
+  :do { $hubRestore changed=$hubTemporary owned=$hubDisk prior=$hubPriorTmp } on-error={ :put "Check uvpn094hub, tmpdir and registry-url before retrying." }
   :do { $hubDiscard cid=$instance vid=$hubVeth path=$root } on-error={ :put "Container left inactive. Check the installation folder." }
   :if ([:typeof $hubDir] = "id" && [:len [/container find where name="universal-vpn-core"]] = 0) do={
     :do {
@@ -536,8 +536,8 @@ $checkVethSlot
 }
 :put "Image ID verified. Configuring the LAN panel."
 /file add name=$marker type=file
-/file set [find where name=$marker] contents="uvpnc-0.93b"
-:if ([/file get [find where name=$marker] contents] != "uvpnc-0.93b") do={ :error "Cannot write 0.93b installation marker" }
+/file set [find where name=$marker] contents="uvpnc-0.94b"
+:if ([/file get [find where name=$marker] contents] != "uvpnc-0.94b") do={ :error "Cannot write 0.94b installation marker" }
 :local vWorkerStage false
 :local restOwned false
 :onerror installError in={

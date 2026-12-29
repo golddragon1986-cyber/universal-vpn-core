@@ -1,14 +1,14 @@
 {
 # Universal VPN Core. This installer must use its matching release and scripts.
 # One-shot overrides. Omit either to select it in the terminal.
-:global uvpn093Package
-:global uvpn093Disk
-:local variant [:tostr $uvpn093Package]
-:local diskChoice [:tostr $uvpn093Disk]
-:set uvpn093Package
-:set uvpn093Disk
+:global uvpn094Package
+:global uvpn094Disk
+:local variant [:tostr $uvpn094Package]
+:local diskChoice [:tostr $uvpn094Disk]
+:set uvpn094Package
+:set uvpn094Disk
 :if ([:len $variant] > 0 && $variant != "plain" && $variant != "upx") do={ :error "Choose plain or upx" }
-:local tag "v0.93b"
+:local tag "v0.94b"
 :local api "https://api.github.com/repos/golddragon1986-cyber/universal-vpn-core/releases"
 :local arch [/system resource get architecture-name]
 # Identical selection before download and before extraction, including CHR.
@@ -27,7 +27,7 @@
 :if ([:len [/container find where name="universal-vpn-core" or interface="uvpn-main-veth"]] > 0 || [:len [/interface find where name="uvpn-main-veth" or name="uvpn-main-br"]] > 0 || [:len [/container mounts find where list="uvpn-main"]] > 0 || [:len [/container envs find where list="uvpn-main"]] > 0) do={
     :error "Clean installation only. Back up the current version and use its own uninstaller first."
 }
-:local ramSlot "uvpn093ram"
+:local ramSlot "uvpn094ram"
 :local plain ("universal-vpn-core-" . $model . ".tar")
 :local packed ("universal-vpn-core-" . $model . "-upx.tar")
 :local ramBytes {"universal-vpn-core-386-upx.tar"=268435456;"universal-vpn-core-386.tar"=201326592;"universal-vpn-core-amd64-upx.tar"=268435456;"universal-vpn-core-amd64.tar"=201326592;"universal-vpn-core-arm64-upx.tar"=125829120;"universal-vpn-core-arm64.tar"=62914560;"universal-vpn-core-armv7-upx.tar"=104857600;"universal-vpn-core-armv7.tar"=50331648}
@@ -94,9 +94,9 @@
     :while (true) do={
         :onerror inputError in={
             :set reply [:terminal/ask $1]
-        } do={ :error "No interactive terminal. Set uvpn093Package and uvpn093Disk before import." }
+        } do={ :error "No interactive terminal. Set uvpn094Package and uvpn094Disk before import." }
         # Enter returns an empty string. A missing terminal returns nil.
-        :if ([:typeof $reply] != "str") do={ :error "No interactive terminal. Set uvpn093Package and uvpn093Disk before import." }
+        :if ([:typeof $reply] != "str") do={ :error "No interactive terminal. Set uvpn094Package and uvpn094Disk before import." }
         :if ($reply = "0") do={ :error "Installation cancelled" }
         :if ([:len $reply] = 0) do={ :return $3 }
         :local number [:tonum $reply]
@@ -180,7 +180,7 @@
 }
 :local image $plain
 :if ($variant = "upx") do={ :set image $packed }
-:if ([:len [/disk find where slot=$ramSlot or mount-point=$ramSlot]] > 0 || [:len [/file find where name=$ramSlot]] > 0) do={ :error "uvpn093ram already exists. Check its owner before retrying." }
+:if ([:len [/disk find where slot=$ramSlot or mount-point=$ramSlot]] > 0 || [:len [/file find where name=$ramSlot]] > 0) do={ :error "uvpn094ram already exists. Check its owner before retrying." }
 :if ([:len [/container find where extracting=yes]] > 0) do={ :error "Another container is extracting" }
 # A drive may have been unplugged during a prompt or a download.
 :local checkTarget do={
@@ -351,12 +351,12 @@ $checkTarget $diskChoice ($diskIds->$diskChoice) $required $target
 :do {
     :local response [/tool fetch url=($api . "/tags/" . $tag) output=user as-value check-certificate=yes]
     :set metadata [:deserialize ($response->"data") from=json options=json.no-string-conversion]
-} on-error={ :error "Could not read the v0.93b release from GitHub" }
+} on-error={ :error "Could not read the v0.94b release from GitHub" }
 :if (($metadata->"tag_name") != $tag || ($metadata->"draft") = true) do={ :error "Unexpected release" }
 :local files {$image}
 # Pin the GitHub asset digests to this build. Check sizes on disk separately.
-:local expectedHashes {"universal-vpn-core-386-upx.tar"="sha256:2a24a0a13a27292a2227ae466a806f8e2e53aaba21973ab118b18950d3baf645";"universal-vpn-core-386.tar"="sha256:51ffb9f16173fd08b34eae402027dd2180d907dc07b08749e7be739fc720f0fe";"universal-vpn-core-amd64-upx.tar"="sha256:b228e1f433f92b5093b921d24713e9a46824a665b634c2821fcac702b5f18cf1";"universal-vpn-core-amd64.tar"="sha256:27d72ff5399347ce1502e8c512af899188bb3e7a51bea751472c238111841c52";"universal-vpn-core-arm64-upx.tar"="sha256:a574fe682f4b6a89b1b3a27e66edcd2e673bc3f572d4b5649e9a78ad9a6473f7";"universal-vpn-core-arm64.tar"="sha256:b07197bca9315e8a7c7bc1abf2330dca47522684d0cb1c5bb5fad5588b270e25";"universal-vpn-core-armv7-upx.tar"="sha256:2b14b8a70e44124f7bf81c313f9b1baa2e5a731ea245bbbc42eda4bec5e2c4fa";"universal-vpn-core-armv7.tar"="sha256:442b13edcb7021607789bbe591b7dab243ad592cb50c34ec6caadaf2ec3e02c4"}
-:local sizes {"universal-vpn-core-386-upx.tar"=21258240;"universal-vpn-core-386.tar"=27668480;"universal-vpn-core-amd64-upx.tar"=22548480;"universal-vpn-core-amd64.tar"=29214720;"universal-vpn-core-arm64-upx.tar"=20203520;"universal-vpn-core-arm64.tar"=27576320;"universal-vpn-core-armv7-upx.tar"=18688000;"universal-vpn-core-armv7.tar"=26839040}
+:local expectedHashes {"universal-vpn-core-386-upx.tar"="sha256:86d62455ba307482162eaf39bbcd1a1a71d3ac3143f929d8fbb7d2e57181c86b";"universal-vpn-core-386.tar"="sha256:7b20cc70c4893cb3779146834a94e52dbd9d6b14f7111277e7bea79c425a391d";"universal-vpn-core-amd64-upx.tar"="sha256:029c0ffe4bf79d4a088a9025809db1f3340807e416030b8471b58082c5b2ab3b";"universal-vpn-core-amd64.tar"="sha256:5b98bd5bb72ba959fe6b30146aed078d865efb40fb1dc7da4fecf22922c0000d";"universal-vpn-core-arm64-upx.tar"="sha256:8f2e4ce66350a002e756d215adeb7fb67713659ddd40b5dd74b7c78935d82b34";"universal-vpn-core-arm64.tar"="sha256:9d036a04d2d207107937b9d3fcc4de07c86f4f0bd77ab67a4570bf631fe1407d";"universal-vpn-core-armv7-upx.tar"="sha256:0d0285c76db5ba9688817f0054e563228f928aa2c6c0813c47bc0807569ebafa";"universal-vpn-core-armv7.tar"="sha256:d36e79f4c928a87ba69756e290e0cbe577897e95d5394d25f6df68bb73d5c9f5"}
+:local sizes {"universal-vpn-core-386-upx.tar"=21319680;"universal-vpn-core-386.tar"=27760640;"universal-vpn-core-amd64-upx.tar"=22804480;"universal-vpn-core-amd64.tar"=29296640;"universal-vpn-core-arm64-upx.tar"=20275200;"universal-vpn-core-arm64.tar"=27668480;"universal-vpn-core-armv7-upx.tar"=18749440;"universal-vpn-core-armv7.tar"=26920960}
 :local ids [:toarray ""]
 :foreach item in=($metadata->"assets") do={
     :local key ($item->"name")
@@ -371,9 +371,9 @@ $checkTarget $diskChoice ($diskIds->$diskChoice) $required $target
     :if ([:typeof ($ids->$key)] != "num" || ($ids->$key) < 1) do={ :error ("Missing release asset: " . $key) }
 }
 # Use a matching installer and uninstaller so the original HTTPS ACL survives.
-:local stepRoot "https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/v0.93b/version/0.93b/universal-vpn/"
-:local stepBytes {"01-install.rsc"=53400;"02-enable-routing.rsc"=11648;"03-disable-routing.rsc"=9272;"04-uninstall.rsc"=23008}
-:local stepHashes {"01-install.rsc"="e0f83a6a8d88c19a2f28c3db7946032d7ab1024634f3e380c1547413227159b7038ca03d5baa670633491088b12ba2f7de2b3e600c602c892abb2d95dda5f02f";"02-enable-routing.rsc"="30b95becb83d4ed992b57ee8537f6d2fb0db03e170c17095ed38a5a5753ca066e7431a0d4eae5258a272fa2887e438bf987a544f068e848f35cfdf4f5569deef";"03-disable-routing.rsc"="bed7e34319af5b750e880e2d07c24adbafac97bc354340e2cb92008ae5ed273f8b1079769aac617312ef9c94e59bdf7a417ef93a52cb0b9f7013a96941125bbd";"04-uninstall.rsc"="93fe02b951a904b0d44760398a77a8f582b650b972612fa2a603e624960241335c860a7ff56c89738e53b5545c3ce1ece7e66f736d0568f8537f3be09e1f8226"}
+:local stepRoot "https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/v0.94b/version/0.94b/universal-vpn/"
+:local stepBytes {"01-install.rsc"=53439;"02-enable-routing.rsc"=11648;"03-disable-routing.rsc"=9272;"04-uninstall.rsc"=24449}
+:local stepHashes {"01-install.rsc"="3f2bb9b9046b3a3b6fee453730a2ba1cd5e7754b18ba60875dc6334dad58a9bad35e1cc16a08549ffd3ba89594061e30681a31f1a0ac3c6925a6bbe81d1c5e64";"02-enable-routing.rsc"="8d4c803428bf8e1965d11469f6a6d059dc0c031e3702863623e410fbed10a0da57607b6e6d532c4a912404f6ebd6c6ebc38fe278f3552e976513e72b50306abb";"03-disable-routing.rsc"="1d5c6ca08bee71379b749affea401a426db2c2f9ed121c844093a69448405b248e634e6a8744d17ddfc21c0f7860c372736d8ea99e4158b63c27321f5bedf478";"04-uninstall.rsc"="a7ba6d970dcb225a8fc12b38107a268a6bd0d365f6f51ed2b0ef6a11b3799501867435aae63744006fa81afd9bac8d18c0b67e08002cb23e5baebe28a7363ea6"}
 :local ramId
 :local releaseRam do={
     :if ([:typeof $owned] != "id") do={ :return false }
@@ -382,11 +382,11 @@ $checkTarget $diskChoice ($diskIds->$diskChoice) $required $target
     :if ([:len $found] != 1 || [:pick $found 0] != $owned) do={ :error "RAM disk identity changed; not removing it" }
     :if ([/disk get $owned mount-point] != $slotName) do={ :error "RAM disk mount changed; not removing it" }
     :if ([:len [/container find where extracting=yes]] > 0) do={
-        :put "Extraction still in progress. Retained uvpn093ram."
+        :put "Extraction still in progress. Retained uvpn094ram."
         :return false
     }
-    :foreach item in=[/file find where name~"^uvpn093ram/"] do={
-        :if ([/file get $item name] != ($slotName . "/" . $tarName)) do={ :error "Unexpected files. Retained uvpn093ram." }
+    :foreach item in=[/file find where name~"^uvpn094ram/"] do={
+        :if ([/file get $item name] != ($slotName . "/" . $tarName)) do={ :error "Unexpected files. Retained uvpn094ram." }
     }
     :do { /disk remove $owned } on-error={ :delay 1s }
     :delay 1s
@@ -433,10 +433,10 @@ $checkTarget $diskChoice ($diskIds->$diskChoice) $required $target
     :set uvpnVethAddress
     :set uvpnVethGateway
     :set uvpnVethNoPrompt
-    :do { $releaseRam owned=$ramId slotName=$ramSlot tarName=$image } on-error={ :put "Check uvpn093ram before retrying." }
+    :do { $releaseRam owned=$ramId slotName=$ramSlot tarName=$image } on-error={ :put "Check uvpn094ram before retrying." }
     :error ("Setup failed: " . $setupError)
 }
-:if ([:len [/disk find where slot=$ramSlot and type="tmpfs"]] > 0) do={ :error "RAM disk not released. Check uvpn093ram." }
+:if ([:len [/disk find where slot=$ramSlot and type="tmpfs"]] > 0) do={ :error "RAM disk not released. Check uvpn094ram." }
 :local instance [/container find where name="universal-vpn-core" and interface="uvpn-main-veth"]
 :if ([:len $instance] != 1 || [/container get $instance start-on-boot] != true) do={ :error "Image verification did not complete" }
 /container start $instance
