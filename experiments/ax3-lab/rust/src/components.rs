@@ -1,6 +1,7 @@
 //! GitHub catalog and installers for the two optional ARM sidecars. No user-provided
 //! URLs, shell commands, archive paths or unverified binaries reach exec.
 mod history;
+mod cleanup;
 pub(crate) mod github;
 use crate::{native, storage::{ram,low,Target}, system, vpn};
 use serde::{Deserialize, Serialize};
@@ -1079,6 +1080,9 @@ fn complete(current: &mut Value, result: Checked<()>) -> (&'static str, String) 
 }
 
 pub fn run(action: &str, args: &Value, log: &mut Option<system::Ticket>) -> Checked<Value> {
+    if matches!(action, "cleanup_scan" | "cleanup_apply") {
+        return cleanup::run(action,args);
+    }
     if matches!(action, "status" | "components") {
         return Ok(snapshot());
     }

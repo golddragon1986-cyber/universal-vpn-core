@@ -263,6 +263,7 @@ pub fn track(post: bool, path: &str, args: &Value) -> Option<Ticket> {
             | "events"
             | "status"
             | "inventory"
+            | "cleanup_scan"
             | "details"
             | "connections"
             | "components"

@@ -493,7 +493,7 @@ function logPanel(host,p,actions){
  if(p!=='queue')head.prepend(button('Операции',()=>switchLog('actions')),button('Соединения',()=>switchLog('connections')));
  if(actions)head.append(mutate('Очистить завершённые',async()=>{if(confirm('Очистить журнал операций?')){await run('clear');await logs(p)}}));
  const titles={vpn:'VPN',network:'Сеть',geo:'GeoDAT',library:'Сценарии',automation:'Задачи',router:'RouterOS',speed:'Скорость',system:'Система',channel:'Маршрут'};
- const verbs={draft:'Черновик',discard:'Отмена',apply:'Применение',probe:'Проверка соединения',switch:'Смена сценария',policy:'Условия отбора',pool:'Проверка пула',versions:'Получение версий',restore:'Восстановление',backup:'Создание копии',clone:'Клонирование',select:'Выбор',refresh:'Обновление',start:'Запуск',stop:'Остановка'};
+ const verbs={cleanup_apply:'Очистка диска',draft:'Черновик',discard:'Отмена',apply:'Применение',probe:'Проверка соединения',switch:'Смена сценария',policy:'Условия отбора',pool:'Проверка пула',versions:'Получение версий',restore:'Восстановление',backup:'Создание копии',clone:'Клонирование',select:'Выбор',refresh:'Обновление',start:'Запуск',stop:'Остановка'};
  const labels={done:'Готово',queued:'Ожидает',canceled:'Отменено',running:'Выполняется',error:'Ошибка',interrupted:'Прервано'};
  function paint(){
    const term=logFilter.toLowerCase();

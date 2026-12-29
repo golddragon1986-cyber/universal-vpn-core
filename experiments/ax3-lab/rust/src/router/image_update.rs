@@ -1,6 +1,8 @@
 //! Select USB or RAM on the router. Keep the older USB pilot only for administrators
 //! explicitly selecting it in the mounted catalog, never from browser input.
 use super::*;
+#[path="cleanup_tar.rs"]
+pub(crate) mod cleanup_tar;
 #[path="image_ram.rs"]
 mod ram;
 pub(crate) use ram::diagnostics::{diagnose, error_issue};

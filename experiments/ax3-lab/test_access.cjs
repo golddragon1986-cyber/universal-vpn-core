@@ -316,7 +316,10 @@ async function run(fresh){
         assert(await b.locator('.cp-matrix select').first().isDisabled());
         await b.getByRole('button',{name:'Статистика',exact:true}).first().click()
       }
-      if(id==='components')assert(await b.locator('#image-check').isDisabled());
+      if(id==='components'){
+        assert(await b.locator('#image-check').isDisabled());
+        assert(await b.locator('#disk-cleanup').isDisabled())
+      }
       if(id==='backup')assert.equal(await b.locator('#backup button:enabled').count(),0);
       if(id==='logs')assert(await b.locator('#core-log [data-preferences] select').first().isDisabled());
       if(id==='queue')assert(await b.getByRole('button',{name:'Очистить завершённые',exact:true}).isDisabled());
@@ -354,6 +357,8 @@ async function run(fresh){
       ['native/run',{module:'system',action:'backup',args:{}}],
       ['native/run',{module:'vpn',action:'subscription_address',args:{}}],
       ['native/run',{module:'speed',action:'record',args:{}}],
+      ['native/run',{module:'components',action:'cleanup_scan',args:{}}],
+      ['native/run',{module:'components',action:'cleanup_apply',args:{confirm:true,ids:[]}}],
       ['speed/open',{}],['speed/send',{}],['speed/path',{}],['speed/close',{}],
       ['auth/update',{name:'viewer',role:'full'}]
     ]){
