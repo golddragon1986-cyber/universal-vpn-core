@@ -1362,7 +1362,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
       numberRows()
     }
     filter.oninput=draw;draw();
-    if(dnsMember()!=='*')router.hidden=local.hidden=actions.hidden=filter.hidden=true;
+    if(dnsMember()!=='*')router.hidden=above.hidden=local.hidden=actions.hidden=filter.hidden=true;
     dnsScenario(scope,numberRows);
     return {section,updateRouter,actions}
   }

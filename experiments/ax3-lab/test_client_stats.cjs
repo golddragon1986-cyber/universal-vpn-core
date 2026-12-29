@@ -90,7 +90,7 @@ async function main(){
    await p.locator('#diag-client').waitFor();
    assert.equal(await p.inputValue('#diag-client'),target);
    assert.ok(await p.locator('#diagnostics .dg-table').count());
-   assert.equal(await p.locator('#diagnostics .segments button').last().getAttribute('aria-pressed'),'true');
+   assert.equal(await p.locator('#diag-monitor').getAttribute('aria-pressed'),'true');
    assert.ok(!p.url().includes(target));
    await p.goBack();await stats.waitFor();
    const q=stats.getByRole('searchbox');

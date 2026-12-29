@@ -75,6 +75,58 @@ def core_assets(base, pins, inputs, core_source=None):
     return meta, data.getvalue()
 
 
+def compat_sources(original, meta, inputs):
+    """Ship the actual updated sources for every 0.95rc Mihomo binary."""
+    from build_compat_093 import PATCH
+    patch = regular(PATCH)
+    item = {"name": PATCH.name, "sha256": sha(patch), "bytes": len(patch)}
+    meta.update(tags="with_gvisor", compatibility_after_fix1=[item], variants={})
+    meta["ldflags"] = meta["ldflags"].replace("+uvpnc-rule-ids-v1", "+uvpnc-rule-ids-v1+uvpnc-compat-v1")
+    expected = []
+    for arch in PLATFORMS:
+        for ext, suffix in (("", ""), (".upx", "-upx")):
+            name = "mihomo-" + arch + ext
+            body = regular(inputs / name)
+            if not ext:
+                check(b"uvpnc-rule-ids-v1+uvpnc-compat-v1" in body, "Missing compatibility patch")
+            meta["variants"][arch + suffix] = {"sha256": sha(body), "bytes": len(body)}
+            expected.append(f"{sha(body)}  {name}\n")
+    with zipfile.ZipFile(io.BytesIO(original)) as z:
+        contents = {name:z.read(name) for name in z.namelist() if not name.endswith("/")}
+    for tree in ("base", "meter2"):
+        with tempfile.TemporaryDirectory() as work:
+            for name, body in contents.items():
+                if name.startswith(tree + "/"):
+                    p = Path(work) / name.split("/",1)[1]
+                    p.parent.mkdir(parents=True,exist_ok=True)
+                    p.write_bytes(body)
+            subprocess.run(["git","-c","core.autocrlf=false","apply","--no-index",str(PATCH)],cwd=work,check=True)
+            for p in Path(work).rglob("*"):
+                if p.is_file():
+                    contents[tree+"/"+p.relative_to(work).as_posix()] = p.read_bytes()
+    contents["patches/"+PATCH.name] = patch
+    contents["BUILD-INFO.json"] = encode(meta)
+    contents["EXPECTED-SHA256SUMS"] = "".join(sorted(expected)).encode()
+    contents["rebuild.sh"] = contents["rebuild.sh"].replace(
+        b"with_gvisor,no_naive",b"with_gvisor").replace(b"+uvpnc-rule-ids-v1",b"+uvpnc-rule-ids-v1+uvpnc-compat-v1")
+    contents["README.md"] = ("# UvpnC 0.95rc · Mihomo v1.19.36\n\n"
+        "The base and meter2 trees include all patches through 0.93b Fix 1 and mihomo-093-compat.patch. "
+        "Run sh rebuild.sh using Go 1.27.5 and UPX 5.3.1. Use base for ARMv7 and meter2 for the other targets. "
+        "To start from upstream, apply the common and platform patches, the Fix 1 patches and finally compatibility_after_fix1 in BUILD-INFO.json.\n\n"
+        "Оба дерева уже включают исправления Fix 1 и патч совместимости 0.95rc. "
+        "Сборка всех восьми вариантов и проверка контрольных сумм выполняются командой sh rebuild.sh.\n").encode()
+    contents["SHA256SUMS"] = "".join(f"{sha(content)}  {name}\n"
+        for name,content in sorted(contents.items()) if name!="SHA256SUMS").encode()
+    buf=io.BytesIO()
+    with zipfile.ZipFile(buf,"w") as z:
+        for name,body in sorted(contents.items()):
+            info=zipfile.ZipInfo(name,(1980,1,1,0,0,0))
+            info.create_system=3
+            info.external_attr=(0o100755 if name.endswith(".sh") else 0o100644)<<16
+            z.writestr(info,body,compress_type=zipfile.ZIP_DEFLATED,compresslevel=9)
+    return meta,buf.getvalue()
+
+
 def compatibility_tar(kit, name, multi):
     """The old component updater needs this exact name and one gzip member."""
     data = (kit / "registry" / name).read_bytes()
@@ -109,10 +161,20 @@ def build(base, inputs, output, revision, upx, release=VERSION, core_source=None
     check(subprocess.check_output([upx, "--version"], text=True).splitlines()[0] == "upx 5.3.1",
           "Expected UPX 5.3.1")
     core, sources = core_assets(base, pins, inputs, core_source)
+    if release == "0.95rc":
+        check(core_source is not None, "Use --core-source with the published Fix 1 source archive")
+        core, sources = compat_sources(sources, core, inputs)
     doc = dict(prior, version=release, created=CREATED, source_commit=revision,
                base_version=prior["version"], upgrade_from="0.9b",
                tested_upgrade_from=["0.9b", "0.91b"] + (["0.92b"] if release == "0.93b" else []), mihomo_source_sha256=sha(sources),
                rust_release_opt_level="z", images={})
+    if release == "0.95rc":
+        doc["mihomo_tags"] = core["tags"]
+        doc["extra_patches"] = {
+            arch: doc["extra_patches"].get(arch, []) +
+                  ["patches/"+p["name"] for p in core["fix1_after_original_patches"][arch]] +
+                  ["patches/"+p["name"] for p in core["compatibility_after_fix1"]]
+            for arch in PLATFORMS}
     if release not in CONTRACT["historical"]:
         doc["update"] = CONTRACT["template"].copy()
         doc["tested_upgrade_from"] = []
@@ -120,7 +182,9 @@ def build(base, inputs, output, revision, upx, release=VERSION, core_source=None
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         kit = Path(tmp) / release
         kit.mkdir()
-        dual = release not in CONTRACT["historical"]
+        layered = release not in CONTRACT["historical"]
+        # The bridge must still be readable by the one-layer 0.93b updater.
+        dual = layered and release != "0.95rc"
         registry = kit / "registry" if dual else kit
         if dual:
             registry.mkdir()
@@ -137,7 +201,7 @@ def build(base, inputs, output, revision, upx, release=VERSION, core_source=None
                 old = prior["images"][name]
                 check(old["sha256"] == pins[name], "Image hash mismatch")
                 row = image(base / name, old, registry / name, files,
-                            revision, release=release, layered=dual)
+                            revision, release=release, layered=layered)
                 doc["images"][name] = compatibility_tar(kit,name,row) if dual else row
                 check_image(release, name.removeprefix("universal-vpn-core-").removesuffix(".tar"), doc["images"][name])
         (kit / "BUILD-INFO.json").write_bytes(encode(doc))

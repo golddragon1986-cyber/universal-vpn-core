@@ -359,7 +359,7 @@ async function dnsGroupOrder(browser, errors) {
   data.router_configured = true;
   const page = await openPanel(browser, 'dns', data, errors);
   const fold = page.locator('#dns-groups');
-  await fold.locator('summary').click();
+  if(!await fold.evaluate(d=>d.open))await fold.locator('summary').click();
   await button(fold,'Добавить локальную группу').click();
   const dialog = page.locator('dialog[open]');
   await dialog.locator('input').first().fill('Test DNS');

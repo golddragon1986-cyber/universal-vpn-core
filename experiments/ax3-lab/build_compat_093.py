@@ -1,4 +1,4 @@
-"""Build the ARM compatibility cores from the verified 0.93b Fix 1 source."""
+"""Build the compatibility cores from the verified 0.93b Fix 1 source."""
 import argparse
 import hashlib
 import os
@@ -16,13 +16,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
     parser.add_argument("out", type=Path)
-    parser.add_argument("arch", choices=("armv7", "arm64"))
+    parser.add_argument("arch", choices=("armv7", "arm64", "386", "amd64"))
     parser.add_argument("--test", action="store_true", help="Run native Go tests before cross-compilation")
     args = parser.parse_args()
     if hashlib.sha256(args.archive.read_bytes()).hexdigest() != SOURCE_SHA256:
         parser.error("Expected the original uvpnc-0.93b-fix1-source.zip")
     env = dict(os.environ, CGO_ENABLED="0", GOTOOLCHAIN="local", GOENV="off", GOWORK="off", GOFLAGS="")
-    for key in ("GOOS", "GOARCH", "GOARM", "GOARM64"):
+    for key in ("GOOS", "GOARCH", "GOARM", "GOARM64", "GOAMD64", "GO386"):
         env.pop(key, None)
     if "go1.27.5 " not in subprocess.check_output(["go", "version"], env=env, text=True):
         parser.error("Use Go 1.27.5")
@@ -52,11 +52,15 @@ def build(args, out, env, name, work):
         run("go", "test", "-mod=readonly", "-buildvcs=false", "-tags", "with_gvisor",
             "-count=1", "-run", "(?i)^testuvpnc", "./adapter/outbound", "./config",
             "./tunnel", "./tunnel/statistic", "./hub/executor", "./hub/route")
-    env.update(GOOS="linux", GOARCH="arm" if args.arch == "armv7" else "arm64")
+    env.update(GOOS="linux", GOARCH="arm" if args.arch == "armv7" else args.arch)
     if args.arch == "armv7":
         env["GOARM"] = "7"
-    else:
+    elif args.arch == "arm64":
         env["GOARM64"] = "v8.0"
+    elif args.arch == "386":
+        env["GO386"] = "sse2"
+    else:
+        env["GOAMD64"] = "v1"
     line = next(s.strip() for s in recipe.splitlines() if s.strip().startswith("go build "))
     command = shlex.split(line.replace("with_gvisor,no_naive", "with_gvisor")
                           .replace("+uvpnc-rule-ids-v1", "+uvpnc-rule-ids-v1+uvpnc-compat-v1"))
