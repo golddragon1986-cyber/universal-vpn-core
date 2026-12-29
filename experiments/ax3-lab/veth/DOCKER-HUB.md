@@ -2,7 +2,13 @@
 
 The RouterOS bootstrap is [install-dockerhub.rsc](../../../scripts/install-dockerhub.rsc). The [English and Russian commands](../../../README.md#install) download that file to WinBox. The existing GitHub installer remains independent.
 
-## Two image formats with the same filesystem
+## Release channels
+
+Version **0.94b** is the GitHub Latest bridge. Users of 0.93b and Fix 1 install its panel first. They can then choose **0.95rc** explicitly and upgrade the container without installing a 0.94b container. Both 0.95rc delivery paths use the same three-layer OCI image and the same configuration ID. The plain and compressed Docker Hub indexes are `0.95rc` and `0.95rc-upx`. The unversioned `latest` and `upx` aliases remain at 0.93b.
+
+The main installer scripts use explicit 0.94b tags. For a fresh RC installation use the [versioned commands](../../../version/0.95rc/universal-vpn/README.md).
+
+## 0.94b bridge formats with the same filesystem
 
 The GitHub release keeps the eight original `universal-vpn-core-<platform>.tar` names. Each TAR contains a **single layer** so that 0.93b and Fix 1 can extract a new panel. The registry publisher takes the eight **three-layer** TARs from the kit's `registry/` directory. Do not copy the registry TARs over the GitHub assets. The release checker compares the full filesystem and runtime configuration of each pair.
 
@@ -12,7 +18,7 @@ Users on 0.93b or 0.93b Fix 1 first update **Panel** in Components and reload th
 
 Old clients only accept a `v…b` tag returned by GitHub's latest endpoint. A release such as `v0.95rc` cannot be the only available upgrade for 0.93b. Keep the compatible beta available to old clients. New panels also support explicit selection of an RC marked as a GitHub pre-release. Drafts remain excluded.
 
-## Building dual kits after 0.93b
+## Building the 0.94b bridge
 
 The builder creates deterministic gzip layers for the base filesystem, `/mihomo` and the panel. The panel layer includes `/usr/local/bin/uvpnc-lab` and files under `/usr/local/lib/mihomo-panel/`, including VERSION and notices. Release labels are in the OCI configuration. The build verifies the original permissions, owners, links and contents and rejects overlapping paths or whiteouts. Reuse the same Python and compression toolchain to keep the compressed digests stable.
 

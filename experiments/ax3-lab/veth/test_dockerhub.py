@@ -30,7 +30,10 @@ class DockerHubTest(unittest.TestCase):
         for arch in ("armv7", "arm64", "386", "amd64"):
             for extra in ("", "-upx"):
                 item = self.info["images"][f"universal-vpn-core-{arch}{extra}.tar"]
-                self.assertIn(f'"{hub.VERSION}-{arch}{extra}"="{item["image_id"]}"', self.script)
+                registry = hub.registry_row(item)
+                self.assertIn(f'"{hub.VERSION}-{arch}{extra}"="{registry["image_id"]}"', self.script)
+                self.assertNotEqual(item["image_id"], registry["image_id"])
+                self.assertNotIn(item["image_id"], self.script)
         self.assertIn(f':local image ("{REPO}:" . $hubTag)', self.script)
         self.assertNotIn(":latest", self.script)
 
@@ -48,11 +51,11 @@ class DockerHubTest(unittest.TestCase):
             self.assertIn(line, self.script)
         self.assertIn("tmpfs-max-size=67108864 smb-sharing=no media-sharing=no", self.script)
         self.assertIn("[:pick $found 0] != $owned", self.script)
-        self.assertIn("Existing tmpdir points to uvpn093hub", self.script)
+        self.assertIn("Existing tmpdir points to uvpn094hub", self.script)
         self.assertIn("/container config set tmpdir=$prior", self.script)
         self.assertIn("/disk remove $owned", self.script)
         self.assertNotIn("$hubLayerMiB", self.script)
-        self.assertLess(self.script.index("/container config set tmpdir=uvpn093hub"),
+        self.assertLess(self.script.index("/container config set tmpdir=uvpn094hub"),
                         self.script.index("/container add name=universal-vpn-core"))
         self.assertLess(self.script.index("$hubRestore changed=$hubTemporary"),
                         self.script.index("/container start $instance"))

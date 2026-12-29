@@ -12,6 +12,10 @@
 
 <a name="install"></a>
 
+**[0.95rc · Release candidate](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/tag/v0.95rc)** · [RC installation and first sign-in](version/0.95rc/universal-vpn/README.md)
+
+From **0.93b or 0.93b Fix 1**, back up your settings, update **Panel** to [0.94b](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/tag/v0.94b) under **Components** and reload the page. Select **0.95rc** explicitly and update **Container image**. The intermediate container is optional. The RC uses three layers on GitHub and Docker Hub. The commands and size table below refer to 0.94b. Docker Hub aliases `latest` and `upx` remain on 0.93b.
+
 ## Fresh installation on MikroTik
 
 **[Open the illustrated guide](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation)** &nbsp; / &nbsp; [Download files](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest) &nbsp; / &nbsp; [Install manually](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Manual-installation)
@@ -33,7 +37,7 @@
 
 **ARM64 with 128 MiB.** RouterOS uses about 38 MiB on the reference routers, leaving **90–91 MiB free**. With 15 MiB reserved for data, Full leaves about **3–4 MiB** and UPX about **45–46 MiB**. [Check your free space](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation#arm64-storage).
 
-**ARM image 0.9b with panel 0.92b.** [Two steps in Components](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Full-image-update#two-steps) — install panel 0.93b, reload and check for updates under **Container image**. Confirm the 0.93b image from Docker Hub. It includes Mihomo.
+**ARM image 0.9b with panel 0.92b.** [Two steps in Components](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Full-image-update#two-steps) — install panel 0.94b, reload and check for updates under **Container image**. Confirm the 0.94b image from Docker Hub. It includes Mihomo.
 
 **Already running UvpnC?** [Update the panel or core](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Upgrade#components) to keep your base image. To replace the entire image, [check USB space and available RAM first](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Full-image-update#resources).
 
@@ -72,10 +76,10 @@ In **Image** and **Disk number**, check the highlighted defaults. Press `Enter` 
 
 | Architecture | Full · TAR archive | Full · on disk | UPX · TAR archive | UPX · on disk |
 |---|---:|---:|---:|---:|
-| ARMv7 | [25.60 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7.tar) | 67.57 MiB | [17.82 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7-upx.tar) | 24.91 MiB |
-| ARM64 | [26.30 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64.tar) | 72.11 MiB | [19.27 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64-upx.tar) | 29.93 MiB |
-| x86 | [26.39 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-386.tar) | 71.05 MiB | [20.27 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-386-upx.tar) | 29.84 MiB |
-| x86-64 | [27.86 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-amd64.tar) | 78.12 MiB | [21.50 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-amd64-upx.tar) | 32.27 MiB |
+| ARMv7 | [25.67 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7.tar) | 67.73 MiB | [17.88 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7-upx.tar) | 24.97 MiB |
+| ARM64 | [26.39 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64.tar) | 72.25 MiB | [19.34 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64-upx.tar) | 29.99 MiB |
+| x86 | [26.47 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-386.tar) | 71.21 MiB | [20.33 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-386-upx.tar) | 29.90 MiB |
+| x86-64 | [27.94 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-amd64.tar) | 78.31 MiB | [21.75 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-amd64-upx.tar) | 32.51 MiB |
 
 Use the TAR, scripts and checksums from the same release.
 
@@ -134,6 +138,10 @@ Use **EN** or **RU** in the top right to [change the panel language](https://git
 
 <a name="установка"></a>
 
+**[0.95rc · Предварительный выпуск](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/tag/v0.95rc)** · [Установка RC и первый вход](version/0.95rc/universal-vpn/README.md)
+
+С **0.93b или 0.93b Fix 1** сохраните резервную копию, обновите в «Компонентах» только **панель** до [0.94b](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/tag/v0.94b) и перезагрузите страницу. Нажмите «Выбрать версию», выберите **0.95rc** и обновите **образ контейнера**. Промежуточный контейнер устанавливать не требуется. В 0.95rc на GitHub и Docker Hub используются три слоя. Команды и таблица размеров ниже относятся к 0.94b. Теги Docker Hub `latest` и `upx` остаются на 0.93b.
+
 ## Чистая установка на MikroTik
 
 **[Инструкция с иллюстрациями](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Установка)** &nbsp; / &nbsp; [Скачать файлы](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest) &nbsp; / &nbsp; [Установка вручную](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Ручная-установка)
@@ -155,7 +163,7 @@ Use **EN** or **RU** in the top right to [change the panel language](https://git
 
 **ARM64 с накопителем 128 МиБ.** На проверенных роутерах RouterOS занимает около 38 МиБ. По умолчанию свободно **90–91 МиБ**. Если оставить 15 МиБ на данные, с Full останется примерно **3–4 МиБ**, с UPX — **45–46 МиБ**. [Проверить свободное место](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Установка#arm64-storage).
 
-**Образ 0.9b с панелью 0.92b на ARM.** [Два шага в «Компонентах»](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Обновление-образа#two-steps) — установите панель 0.93b, обновите страницу и нажмите **Образ контейнера → Проверить / обновить образ**. Подтвердите переход на 0.93b с Docker Hub. Mihomo входит в образ.
+**Образ 0.9b с панелью 0.92b на ARM.** [Два шага в «Компонентах»](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Обновление-образа#two-steps) — установите панель 0.94b, обновите страницу и нажмите **Образ контейнера → Проверить / обновить образ**. Подтвердите переход на 0.94b с Docker Hub. Mihomo входит в образ.
 
 **UvpnC уже установлен?** Чтобы сохранить базовый образ, [обновите панель или ядро](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Обновление#components). Для замены всего образа [проверьте место на USB и запас ОЗУ](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Обновление-образа#resources).
 
@@ -194,10 +202,10 @@ Use **EN** or **RU** in the top right to [change the panel language](https://git
 
 | Архитектура | Full · архив TAR | Full · на диске | UPX · архив TAR | UPX · на диске |
 |---|---:|---:|---:|---:|
-| ARMv7 | [25,60 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7.tar) | 67,57 МиБ | [17,82 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7-upx.tar) | 24,91 МиБ |
-| ARM64 | [26,30 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64.tar) | 72,11 МиБ | [19,27 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64-upx.tar) | 29,93 МиБ |
-| x86 | [26,39 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-386.tar) | 71,05 МиБ | [20,27 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-386-upx.tar) | 29,84 МиБ |
-| x86-64 | [27,86 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-amd64.tar) | 78,12 МиБ | [21,50 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-amd64-upx.tar) | 32,27 МиБ |
+| ARMv7 | [25,67 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7.tar) | 67,73 МиБ | [17,88 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7-upx.tar) | 24,97 МиБ |
+| ARM64 | [26,39 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64.tar) | 72,25 МиБ | [19,34 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64-upx.tar) | 29,99 МиБ |
+| x86 | [26,47 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-386.tar) | 71,21 МиБ | [20,33 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-386-upx.tar) | 29,90 МиБ |
+| x86-64 | [27,94 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-amd64.tar) | 78,31 МиБ | [21,75 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-amd64-upx.tar) | 32,51 МиБ |
 
 Берите TAR, скрипты и контрольные суммы из одного выпуска.
 

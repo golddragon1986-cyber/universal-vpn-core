@@ -57,19 +57,16 @@ class UnifiedInstaller(unittest.TestCase):
 
     def test_current_disk_budgets_apply_to_both_steps(self):
         repo = HERE.parents[2]
-        kit = repo / "version/0.93b/universal-vpn"
-        info = json.loads((kit / "BUILD-INFO.json").read_bytes())
-        menu = render(info, info["version"])
-        for name, data in menu.items():
-            self.assertEqual(data, (kit / name).read_bytes())
-            if name in ("install-latest.rsc", "01-install.rsc", "04-uninstall.rsc"):
-                self.assertEqual(data, (repo / "scripts" / name).read_bytes())
-        self.assertIn(b"/v0.93b/version/0.93b/universal-vpn/", menu["install-latest.rsc"])
-        self.assertNotIn(b"/main/scripts/", menu["install-latest.rsc"])
-        info["version"] = "0.94b"
-        for row in info["images"].values():
-            row["version"] = row["version"].replace("0.93b", info["version"])
-        for scripts in (menu, render(info, info["version"])):
+        for version in ("0.93b","0.94b","0.95rc"):
+            kit = repo / "version" / version / "universal-vpn"
+            info = json.loads((kit / "BUILD-INFO.json").read_bytes())
+            scripts = render(info, version)
+            for name, data in scripts.items():
+                self.assertEqual(data, (kit / name).read_bytes())
+                if version == "0.94b" and name in ("install-latest.rsc", "01-install.rsc", "04-uninstall.rsc"):
+                    self.assertEqual(data, (repo / "scripts" / name).read_bytes())
+            self.assertIn(f"/v{version}/version/{version}/universal-vpn/".encode(), scripts["install-latest.rsc"])
+            self.assertNotIn(b"/main/scripts/", scripts["install-latest.rsc"])
             loader = scripts["install-latest.rsc"].decode()
             setup = scripts["01-install.rsc"].decode()
             self.assertNotIn("includes 15 MiB", loader)
