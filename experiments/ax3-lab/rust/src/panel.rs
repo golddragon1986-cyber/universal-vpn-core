@@ -925,6 +925,7 @@ fn handle(client: TcpStream, access: Option<&Access>) -> io::Result<()> {
                 "/assets/client_leases.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/client_leases.js.gz"))),
                 "/assets/browser_tls.wasm" if admin=>return send_asset(&mut w,"200 OK","application/wasm","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/browser_tls.wasm.gz"))),
                 "/assets/speed_client.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/speed_client.js.gz"))),
+                "/assets/speed_history.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/speed_history.js.gz"))),
                 "/assets/speed_meter.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/speed_meter.js.gz"))),
                 "/assets/speed.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/speed.js.gz"))),
                 "/assets/home_routes.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/home_routes.js.gz"))),

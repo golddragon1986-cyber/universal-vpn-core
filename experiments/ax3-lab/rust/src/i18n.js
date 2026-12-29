@@ -1081,7 +1081,7 @@ window.panelI18n.add({
   "Максимальный объём загрузки": "Maximum download",
   "Базовая проверка сравнивает сценарий, прямое соединение и основной маршрут. Каналы проверяются по очереди без смены основного маршрута.": "The basic test compares the scenario, direct connection and primary route. Channels are tested one at a time without switching the primary route.",
   "Измерение использует действующую конфигурацию. Чтобы проверить изменения, сначала примените черновик.": "The test uses the active configuration. Apply the draft first to test your changes.",
-  "Загрузка по HTTPS с speedtest.wtnet.de. Два прохода в 1 и 4 потока, до 6 секунд и 25 МиБ на поток.": "HTTPS download from speedtest.wtnet.de. Two passes with 1 and 4 streams, up to 6 seconds and 25 MiB per stream.",
+  "Загрузка по HTTPS с speedtest.wtnet.de. Два прохода в один поток и два в четыре потока.": "HTTPS download from speedtest.wtnet.de. Two single-stream passes and two four-stream passes.",
   "1 поток · 1": "1 stream · 1",
   "1 поток · 2": "1 stream · 2",
   "4 потока · 1": "4 streams · 1",

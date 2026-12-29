@@ -1352,6 +1352,13 @@ let backdropStart=null;
 function onBackdrop(event){
   const d=event.target;
   if(!(d instanceof HTMLDialogElement)||!d.open||d.inert)return null;
+  // Account forms are centered native dialogs. Their ::backdrop reports
+  // the dialog itself as the target, as does its inside padding.
+  if(d.classList.contains('access-dialog')){
+    if(d.querySelector('button[type="submit"]:disabled'))return null;
+    const r=d.getBoundingClientRect(),x=event.clientX,y=event.clientY;
+    return x<r.left||x>=r.right||y<r.top||y>=r.bottom?d:null
+  }
   // Only the empty area of the full-screen dialog is a backdrop.
   // Exclude the scrollbar, including when it is dragged.
   return event.clientX>=d.clientLeft&&event.clientX<d.clientLeft+d.clientWidth&&
@@ -2176,6 +2183,7 @@ window.moduleRun=(...args)=>moduleRequest(false,...args);
 <script src="/assets/client_stats.js"></script>
 <script src="/assets/clients.js"></script>
 <script src="/assets/speed_client.js"></script>
+<script src="/assets/speed_history.js"></script>
 <script src="/assets/speed_meter.js"></script>
 <script src="/assets/speed.js"></script>
 <script src="/assets/corelog.js"></script>

@@ -3,7 +3,7 @@
   'use strict';
   const choices = {basic:'Основные маршруты', channels:'Все включённые каналы', all:'Все маршруты и каналы',
     scenario:'По сценарию', DIRECT:'Напрямую', selected:'Основной маршрут'};
-  let view, target='basic', data, issue='', busy=false, reading=false, serial=0, timer;
+  let view, config, target='basic', data, issue='', busy=false, reading=false, serial=0, timer;
   const visible = () => $('speed-native') && !$('speed-native').closest('[hidden]') && !document.hidden;
   const live = () => window.telemetryLive?.()===true;
   function routeLabel(report,key,savedLabel) {
@@ -25,9 +25,9 @@
     }
     return choices[key]||key;
   }
-  function resultCell(row,stream,index){
+  function resultCell(row,stream,index,report){
     const pass=list(list(row.results).find(g=>g.streams===stream)?.passes)[index];
-    const current=data.current;
+    const current=report.current;
     if(!pass)return current?.route===row.route&&current.streams===stream&&current.pass===index+1?'Замер…':'—';
     const box=el('div');
     if(Number.isFinite(pass.mbps))box.append(el('strong','',fmt(pass.mbps,1)+' Мбит/с'));
@@ -35,6 +35,10 @@
     if(pass.retries)box.append(el('br'),el('small','dim','Повторов подключения — '+pass.retries));
     return box;
   }
+  window.renderRouterMeasurement=(id,report)=>{
+    table(id,['Маршрут','1 поток · 1','1 поток · 2','4 потока · 1','4 потока · 2'],
+      report.routes.map(row=>[routeLabel(report,row.route,row.label),resultCell(row,1,0,report),resultCell(row,1,1,report),resultCell(row,4,0,report),resultCell(row,4,1,report)]))
+  };
   function paint() {
     if(!visible()||!view)return;
     const host=$('speed-native'), applied=view.channel||view.preferred;
@@ -60,21 +64,23 @@
     select.value=target;
     if(!select.value)select.value=target='basic';
     const budget=el('div','hint');
+    config??=window.speedHistory.limits('router',{seconds:20,mib:160});
+    config.lock(running||busy);
     function preview(){
       const primary=applied!=='DIRECT'&&applied!=='REJECT';
       const count=target==='channels'?channels.size:target==='basic'?2+Number(primary):
         target==='all'?2+channels.size+Number(primary&&!channels.has(applied)):1;
-      budget.replaceChildren(el('span','','Маршрутов для проверки'), ' — '+count+' · ',
-        el('span','','Максимальный объём загрузки'), ' — '+(count*250)+' ',el('span','','МиБ'));
+      window.speedHistory.showBudget(budget,config.read(),count);
+      action.disabled=busy||stop||!!view.read_only||(!running&&!config.valid())
     }
+    config.onchange=preview;
     select.onchange=()=>{target=select.value;preview()};
-    preview();
     select.disabled=running||busy;
     const stop=data?.status==='stopping';
     const action=button(stop?'Остановка…':running?'Остановить измерение':'Измерить скорость',
-      ()=>send(running?'stop':'start',running?{run_id:data.run_id}:{route:target}),busy||stop);
+      ()=>send(running?'stop':'start',running?{run_id:data.run_id}:{route:target,limits:config.read()}),busy||stop);
     action.className=running?'danger':'primary';
-    controls.append(select,action);
+    controls.append(select,action);preview();
     const status=el('div','dim');
     status.setAttribute('role','status');
     if(issue)status.append(el('span','warn',issue));
@@ -88,20 +94,19 @@
     }else if(data?.status==='canceled')status.textContent='Измерение остановлено. Завершённые проходы сохранены.';
     else if(data?.status==='error')status.append(el('span','negative',data.error));
     else if(data?.status==='done')status.textContent='Измерение завершено.';
-    box.append(title,controls);
+    box.append(title,controls,config.root);
     if(!running)box.append(budget);
     if(status.childNodes.length)box.append(status);
     if(view.pending)box.append(el('p','warn','Измерение использует действующую конфигурацию. Чтобы проверить изменения, сначала примените черновик.'));
-    const rows=list(data?.routes);
+    const rows=data?.history_id?[]:list(data?.routes);
     if(rows.length){
       const region=el('div');region.id='diag-speed-panel-results';box.append(region);
     }
     box.append(el('p','hint','Базовая проверка сравнивает сценарий, прямое соединение и основной маршрут. Каналы проверяются по очереди без смены основного маршрута.'),
-      el('p','hint','Загрузка по HTTPS с speedtest.wtnet.de. Два прохода в 1 и 4 потока, до 6 секунд и 25 МиБ на поток.'));
+      el('p','hint','Загрузка по HTTPS с speedtest.wtnet.de. Два прохода в один поток и два в четыре потока.'));
     host.replaceChildren(box);
-    if(rows.length)table('diag-speed-panel-results',
-      ['Маршрут','1 поток · 1','1 поток · 2','4 потока · 1','4 потока · 2'],
-      rows.map(row=>[routeLabel(data,row.route,row.label),resultCell(row,1,0),resultCell(row,1,1),resultCell(row,4,0),resultCell(row,4,1)]));
+    if(rows.length)window.renderRouterMeasurement('diag-speed-panel-results',data);
+    if(data?.history_error)box.append(el('div','warn','Не удалось сохранить результат на роутере'));
   }
   function fallback(delay=0){
     clearTimeout(timer);timer=null;
@@ -137,9 +142,9 @@
     // Keep the latest full result when switching diagnostic views.
     if(detail?.speed){data=detail.speed;issue='';if(view)render()}
   });
-  const render=()=>window.renderSpeedConsole(view,!!data?.running||busy,()=>{
+  const render=()=>{window.renderSpeedConsole(view,!!data?.running||busy,()=>{
     paint();
     if(!timer&&!live())fallback()
-  });
+  });window.speedHistory.watch(data)};
   window.renderSpeed=state=>{view=state;render()};
 })();

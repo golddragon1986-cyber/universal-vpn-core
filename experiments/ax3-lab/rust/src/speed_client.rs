@@ -6,8 +6,15 @@ use std::net::IpAddr;
 
 const HOST: &str = "speed.cloudflare.com";
 const MAX_TIME: Duration = Duration::from_secs(60);
-const MAX_RECEIVE: u64 = 48 * 1024 * 1024;
-const MAX_SEND: u64 = 20 * 1024 * 1024;
+// Encrypted wire bytes include handshakes, headers and TLS records.
+// The UI enforces the exact 3:2 split on the measured plaintext payload.
+fn wire_budget(mib: u64, shares: u64) -> u64 {
+    if mib == 0 {
+        return u64::MAX;
+    }
+    let bytes = mib * 1048576 * shares / 5;
+    bytes + bytes / 8 + 1048576
+}
 pub(crate) const BODY_LIMIT: u64 = 2 * 1024 * 1024;
 const BAD: &str = "Недопустимый запрос замера";
 const LOST: &str = "Сеанс измерения завершён";
@@ -43,7 +50,9 @@ impl Drop for Lease {
 struct Link {
     id: [u8; 32],
     socket: TcpStream,
-    deadline: Instant,
+    deadline: Option<Instant>,
+    receive_limit: u64,
+    send_limit: u64,
     at: Active,
     route: Route,
     sending: Mutex<u64>,
@@ -116,6 +125,13 @@ fn initial_record(data: &[u8]) -> Checked<(&[u8], Value)> {
 
 fn open(id: [u8; 32], data: &[u8]) -> Checked<(Lease, Arc<Link>)> {
     let (hello, req) = initial_record(data)?;
+    let limits = match req.get("limits") {
+        Some(v) => Limits::parse(v)?,
+        None => Limits {
+            seconds: 10,
+            mib: 40,
+        },
+    };
     let mut guard = Lease::take()?;
     let base = crate::native::read(crate::native::ACTIVE)?;
     crate::native::current_revision(&base, &req)?;
@@ -146,7 +162,9 @@ fn open(id: [u8; 32], data: &[u8]) -> Checked<(Lease, Arc<Link>)> {
     let link = Arc::new(Link {
         id,
         socket,
-        deadline: Instant::now() + MAX_TIME,
+        deadline: (limits.seconds != 0).then(|| Instant::now() + MAX_TIME),
+        receive_limit: wire_budget(limits.mib, 3),
+        send_limit: wire_budget(limits.mib, 2),
         at,
         route,
         sending: Mutex::new(0),
@@ -160,11 +178,11 @@ fn stream(w: &mut impl Write, link: &Link, authorized: impl Fn() -> bool) -> io:
     w.flush()?;
     let mut sock = &link.socket;
     let mut buf = [0; 32768];
-    let mut remaining = MAX_RECEIVE;
+    let mut remaining = link.receive_limit;
     let mut checked = Instant::now();
     let mut last = checked;
     while remaining > 0
-        && Instant::now() < link.deadline
+        && link.deadline.is_none_or(|v| Instant::now() < v)
         && last.elapsed() < Duration::from_secs(12)
     {
         if checked.elapsed() >= Duration::from_secs(1) {
@@ -173,7 +191,7 @@ fn stream(w: &mut impl Write, link: &Link, authorized: impl Fn() -> bool) -> io:
             }
             checked = Instant::now();
         }
-        let max = buf.len().min(remaining as usize);
+        let max = remaining.min(buf.len() as u64) as usize;
         match sock.read(&mut buf[..max]) {
             Ok(0) => break,
             Ok(n) => {
@@ -210,7 +228,7 @@ fn push(id: [u8; 32], op: &str, r: &mut impl Read, length: u64) -> Checked<Value
         }
         return Ok(json!({"ok":true}));
     }
-    if Instant::now() >= link.deadline {
+    if link.deadline.is_some_and(|v| Instant::now() >= v) {
         return Err(LOST);
     }
     if op == "path" {
@@ -229,7 +247,7 @@ fn push(id: [u8; 32], op: &str, r: &mut impl Read, length: u64) -> Checked<Value
         return Err(BAD);
     }
     let mut total = link.sending.try_lock().map_err(|_| BAD)?;
-    if *total + length > MAX_SEND {
+    if *total + length > link.send_limit {
         return Err(BAD);
     }
     *total += length;
@@ -237,7 +255,7 @@ fn push(id: [u8; 32], op: &str, r: &mut impl Read, length: u64) -> Checked<Value
     let mut buf = [0u8; 32768];
     let mut sock = &link.socket;
     while remaining > 0 {
-        if Instant::now() >= link.deadline {
+        if link.deadline.is_some_and(|v| Instant::now() >= v) {
             return Err(LOST);
         }
         let n = buf.len().min(remaining as usize);

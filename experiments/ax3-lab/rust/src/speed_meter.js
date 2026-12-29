@@ -149,7 +149,7 @@ const ui=()=>'<div class="sp-switch"><h2>Скорость соединения</
 const tr=s=>window.uiText?.(s)||s;
 const cities={FRA:'Frankfurt',HEL:'Helsinki',AMS:'Amsterdam',ARN:'Stockholm',CDG:'Paris',LHR:'London',ALA:'Almaty',WAW:'Warsaw',RIX:'Riga',TLL:'Tallinn',VIE:'Vienna',ZRH:'Zürich',IST:'Istanbul',MAD:'Madrid',MXP:'Milan',NRT:'Tokyo',SIN:'Singapore',SJC:'San Jose',IAD:'Ashburn',EWR:'Newark',LAX:'Los Angeles',MRS:'Marseille'};
 const phaseTitle={connect:'Идёт подключение',ping:'Определяем задержку',down:'Измеряем загрузку',up:'Измеряем отдачу',canceled:'Тест остановлен',done:'Тест завершён',error:'Ошибка измерения',partial:'Готово с ошибками'};
-let view,job,mode='client',phase='',results=[],current,frame,refreshRouter,legacyBusy=false,version='';
+let view,job,config,saving=false,mode='client',phase='',results=[],current,frame,refreshRouter,legacyBusy=false,version='';
 const paths=()=>[...new Map(list(view.health_nodes).filter(x=>x.channel?.startsWith('CHANNEL-')).map(x=>[x.channel,x])).values()];
 function choices(){
  const options=[['scenario','Общий сценарий'],['DIRECT','Прямое соединение']];
@@ -160,11 +160,12 @@ function choices(){
 function display(row){
   const n=el('div');n.translate=false;
   const pick=button(row.name,()=>{
-    if(job)return;
+    if(job||saving)return;
     const c=$('sp-channel');
     if(!Array.from(c.options).some(o=>o.value===row.route))return;
+    if(mode!=='client')selectMode('client');
     c.value=row.route;current=row;phase=row.phase;budget();draw()
-  },!!job||!!view.read_only||!choices().some(([k])=>k===row.route));
+  },!!view.read_only||!choices().some(([k])=>k===row.route));
   pick.className='link';pick.title=tr('Показать результат канала');n.append(pick);
   if(row.hops?.length)n.append(el('small','',row.hops.slice().reverse().join(' → ')));
   if(row.error)n.append(el('small','sp-failed',row.error));
@@ -174,8 +175,11 @@ function display(row){
 function historyTable(){
   $('sp-results').hidden=!results.length;
   if(!results.length)return;
-  table('sp-history',['Канал теста','Узел','Загрузка','Отдача','Пинг','Джиттер'],
-    results.map(r=>{
+  drawRows('sp-history',results)
+}
+function drawRows(id,rows){
+  table(id,['Канал теста','Узел','Загрузка','Отдача','Пинг','Джиттер'],
+    rows.map(r=>{
       const location=el('span','',r.colo||'—');
       if(r.ip)location.append(el('small','',r.ip));
       return [display(r),location,...['down','up','ping','jitter'].map(k=>Number.isFinite(r[k])?
@@ -204,14 +208,15 @@ function draw(){
   }
   const msg=r.error||(view.read_only?'Тест доступен администратору':legacyBusy?'Доступно после остановки теста на роутере':'');
   text('sp-error',msg);$('sp-error').hidden=!msg;
-  $('sp-channel').disabled=!!job||!!view.read_only;
-  $('sp-router').disabled=!!job;
-  start.disabled=!!view.read_only||(!job&&legacyBusy)||!!job?.signal.aborted
+  config.lock(!!job||saving);
+  $('sp-channel').disabled=!!job||saving||!!view.read_only;
+  $('sp-router').disabled=!!job||saving;
+  start.disabled=!!view.read_only||saving||(!job&&(legacyBusy||!config.valid()))||!!job?.signal.aborted
 }
 function queueDraw(){if(!frame)frame=requestAnimationFrame(draw)}
 function budget(){
  const count=$('sp-channel').value==='channels'?paths().length:1;
- $('sp-budget').replaceChildren(el('span','','Объём теста до'),' '+count*44+' ',el('span','','МиБ'))
+ window.speedHistory.showBudget($('sp-budget'),config.read(),count)
 }
 function controls(){
  const entries=choices(),key=JSON.stringify([entries,view.channel,view.peer,view.pending]);
@@ -226,7 +231,8 @@ function controls(){
 }
 async function run(){
  if(job){job.abort();queueDraw();return}
- if(view.read_only||legacyBusy)return;
+ if(view.read_only||legacyBusy||saving||!config.valid())return;
+ const limits=config.read();
  const choice=$('sp-channel').value,context=view,all=choices().filter(([key])=>choice==='channels'?key.startsWith('CHANNEL-'):key===choice);
  job=new AbortController();
  results=[];historyTable();
@@ -237,7 +243,7 @@ async function run(){
      try{
        await window.clientSpeedTest(route,context,job.signal,delta=>{
          Object.assign(current,delta);if(delta.phase)phase=delta.phase;queueDraw()
-       });
+       },limits);
      }catch(e){
        if(job.signal.aborted)current.phase='canceled';
        else {current.error=e.message||'Не удалось измерить скорость';current.phase='error'}
@@ -249,7 +255,13 @@ async function run(){
    }
  }finally{
    phase=job.signal.aborted?'canceled':results.every(r=>r.error)?'error':results.some(r=>r.error)?'partial':'done';
-   job=null;controls();draw();historyTable()
+   const canceled=job.signal.aborted;
+   job=null;saving=true;draw();
+   const saved=results.length&&await window.speedHistory.save(results,canceled,limits);
+   saving=false;
+   controls();draw();
+   if(saved){$('sp-results').hidden=true;$('sp-history').replaceChildren()}
+   else historyTable()
  }
 }
 function selectMode(next){
@@ -266,6 +278,10 @@ window.renderSpeedConsole=(v,running,renderRouter)=>{
    window.panelI18n?.add(labels);
    const css=el('style');css.textContent=style;document.head.append(css);
    host.innerHTML=ui();
+   config=window.speedHistory.limits('client',{seconds:10,mib:40});
+   config.onchange=()=>{budget();draw()};
+   $('speed-console').querySelector('.sp-area').after(config.root);
+   window.speedHistory.mount(host,drawRows,window.renderRouterMeasurement);
    $('sp-channel').onchange=()=>{current=null;phase='';budget();draw()};
    $('sp-browser').onclick=()=>selectMode('client');$('sp-router').onclick=()=>selectMode('router');
    $('sp-launch').onclick=run;draw()

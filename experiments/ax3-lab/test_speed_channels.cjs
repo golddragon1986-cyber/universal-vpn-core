@@ -24,6 +24,7 @@ const state = {active,channel:'BAL-warp',preferred:'BAL-warp',revision:4,pending
       window.EventSource=class{constructor(url){window.stream=this;this.url=url}close(){}};
       sessionStorage.setItem('uvpn-lab-wizard-step','6');
     });
+    const saved=[];
     let report={ok:true,running:false,status:'idle',routes:[]};
     await page.route('**/*',async r=>{
       const {host,pathname:k}=new URL(r.request().url());
@@ -37,7 +38,13 @@ const state = {active,channel:'BAL-warp',preferred:'BAL-warp',revision:4,pending
       if(k==='/api/native/run'){
         const {module,action,args}=r.request().postDataJSON();
         if(module==='speed'){
+          if(action==='history')return reply({ok:true,history:saved,version:saved.length});
+          if(action==='record'){
+            saved.unshift({...args,id:'c-'+args.id,source:'client',at:Date.now(),status:args.canceled?'canceled':'done',bytes:4096});
+            return reply({ok:true,version:saved.length})
+          }
           if(action==='start'){
+            assert.deepEqual(args.limits,{seconds:20,mib:160});
             calls.push(args.route);
             const nodes=channels.filter(n=>args.route==='channels'||args.route===n.channel);
             const routes=nodes.map(n=>({route:n.channel,label:n.label,
@@ -59,13 +66,22 @@ const state = {active,channel:'BAL-warp',preferred:'BAL-warp',revision:4,pending
     assert.equal(await page.locator('#quick-setup').getByText('Скорость соединения').count(),0);
     await page.locator('nav [data-page=diagnostics]').click();
     await page.locator('#diag-trace[aria-pressed=true]').waitFor();
-    const box=page.locator('#speed-native'),select=box.locator('select'),button=box.locator('button');
+    const box=page.locator('#speed-native'),select=box.locator('.flex select'),button=box.locator('.flex button');
     assert(await box.isHidden());
     await page.locator('#diag-speed').click();
     await page.locator('#sp-launch').waitFor();
     const client=page.locator('#speed-browser');
     const start=client.locator('#sp-launch');
     assert.equal(await page.locator('#sp-channel').inputValue(),'selected');
+    const seconds=client.locator('#sp-client-seconds'),mib=client.locator('#sp-client-mib');
+    assert.deepEqual(await seconds.locator('option').evaluateAll(nodes=>nodes.map(o=>+o.value)),[0,5,10,20]);
+    assert.deepEqual(await mib.locator('option').evaluateAll(nodes=>nodes.map(o=>+o.value)),[0,5,10,20,40,80,160]);
+    assert.match(await client.innerText(),/24 МиБ.*16 МиБ/);
+    await seconds.selectOption('0'); await mib.selectOption('0');
+    assert(await start.isDisabled());
+    await seconds.selectOption('5');assert(await start.isEnabled());
+    await mib.selectOption('80');assert.match(await client.innerText(),/48 МиБ.*32 МиБ/);
+    await seconds.selectOption('10');await mib.selectOption('40');
     for(const width of [1180,390,320]){
       await page.setViewportSize({width,height:950});
       assert(await client.evaluate(e=>e.scrollWidth<=e.clientWidth+1),'client width '+width);
@@ -96,11 +112,16 @@ const state = {active,channel:'BAL-warp',preferred:'BAL-warp',revision:4,pending
     await page.locator('#sp-phase').getByText('Тест остановлен').waitFor();
     await page.locator('#sp-channel').selectOption('channels');
     await start.click();
-    await page.locator('#sp-history tbody tr').nth(4).waitFor();
-    assert.equal(await page.locator('#sp-history .sp-failed').count(),1);
+    const newest=page.locator('#sp-records details').first();
+    await newest.locator('tbody tr').nth(4).waitFor();
+    assert.equal(saved.length,2);
+    assert.equal(saved[0].routes.length,5);
+    assert.deepEqual(saved[0].limits,{seconds:10,mib:40});
+    assert.equal(await newest.locator('.sp-failed').count(),1);
+    assert.match(await newest.locator('time').innerText(),/\d{2}\.\d{2}\.\d{4}.*\d{2}:\d{2}:\d{2}/);
     assert.deepEqual(await page.evaluate(()=>window.testRoutes),['DIRECT',...channels.map(n=>n.channel)]);
     assert.match(await client.innerText(),/HEL · Helsinki/);
-    await page.locator('#sp-history tbody button').first().click();
+    await newest.locator('tbody button').first().click();
     assert.equal(await page.locator('#sp-channel').inputValue(),channels[0].channel);
     if(process.env.SPEED_SCREENSHOTS)await page.locator('#diagnostics').screenshot({path:path.join(process.env.SPEED_SCREENSHOTS,'results.png')});
     assert.deepEqual(await page.locator('#sp-channel option[value^="CHANNEL-"]').allTextContents(),channels.map(n=>n.label));
@@ -110,15 +131,19 @@ const state = {active,channel:'BAL-warp',preferred:'BAL-warp',revision:4,pending
     assert(await page.locator('#diag-result').isHidden());
     assert.match(await page.evaluate(()=>window.stream.url),/diagnostics&speed=1/);
     await page.reload();
+    await page.locator('#sp-records details').nth(1).waitFor();
+    assert.equal(await page.locator('#sp-records details[open]').count(),0);
+    await newest.locator('summary').click();
+    await newest.locator('tbody tr').nth(4).waitFor();
     await page.locator('#sp-router').click();
     await select.waitFor();
     assert(await box.getByText(/Измерение использует действующую конфигурацию/).isVisible());
     assert.equal(await select.inputValue(),'basic');
     assert.deepEqual(await select.locator('optgroup option').allTextContents(),channels.map(n=>n.label));
     await select.selectOption('all');
-    assert.match(await box.innerText(),/2000 МиБ/);
+    assert.match(await box.innerText(),/1280 МиБ/);
     await select.selectOption(channels[0].channel);
-    assert.match(await box.innerText(),/250 МиБ/);
+    assert.match(await box.innerText(),/160 МиБ/);
     await button.click();
     await box.getByText('Остановить измерение',{exact:true}).waitFor();
     assert(await select.isDisabled());
@@ -134,7 +159,7 @@ const state = {active,channel:'BAL-warp',preferred:'BAL-warp',revision:4,pending
     await button.click();
     await box.getByText(/Завершённые проходы сохранены/).waitFor();
     await select.selectOption('channels');
-    assert.match(await box.innerText(),/1250 МиБ/);
+    assert.match(await box.innerText(),/800 МиБ/);
     await button.click();
     await box.locator('tbody tr').nth(4).waitFor();
     assert.equal(await box.locator('tbody strong').count(),20);

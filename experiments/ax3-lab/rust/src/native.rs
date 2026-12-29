@@ -1992,6 +1992,15 @@ pub(crate) fn dispatch_from(path:&str, post:bool, body:&[u8], peer:Option<std::n
             Err(error) => (BAD,json!({"ok":false,"message":error})),
         };
     }
+    if post && path=="/api/native/run" && args["module"]=="speed"
+        && matches!(args["action"].as_str(),Some("history"|"record")){
+        let result=if args["action"]=="history"{crate::speed::history::list()}
+            else{crate::speed::history::record(&args["args"])};
+        return match result{
+            Ok(data)=>("200 OK",data),
+            Err(error)=>(BAD,json!({"ok":false,"message":error})),
+        };
+    }
     let staging = args.get("setup_draft").is_some();
     if staging {
         let allowed = matches!(path, "/api/native/draft" | "/api/native/discard")

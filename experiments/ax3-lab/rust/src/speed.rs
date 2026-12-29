@@ -19,8 +19,36 @@ use std::time::{Duration, Instant};
 
 const HOST: &str = "speedtest.wtnet.de";
 const PATH: &str = "/files/1000mb.rbin";
-const LIMIT: usize = 25 * 1024 * 1024;
-const PERIOD: Duration = Duration::from_secs(6);
+#[path="speed_history.rs"]
+pub(crate) mod history;
+#[derive(Clone, Copy, Debug, Deserialize, serde::Serialize, PartialEq)]
+pub(super) struct Limits {
+    seconds:u64,
+    mib:u64,
+}
+impl Limits {
+    fn parse(value:&Value)->Checked<Self>{
+        const INVALID:&str="Выберите время или объём теста на канал";
+        let limits:Self=serde_json::from_value(value.clone()).map_err(|_|INVALID)?;
+        if !matches!(limits.seconds,0|5|10|20) || !matches!(limits.mib,0|5|10|20|40|80|160)
+            || limits.seconds==0 && limits.mib==0{return Err(INVALID)}
+        Ok(limits)
+    }
+    fn router(self)->Pass {
+        // Four passes, ten equal byte shares (1 + 1 + 4 + 4 streams).
+        // The fixed origin has a 1 GB file. Idle deadlines still apply.
+        Pass {
+            bytes:if self.mib==0{999_999_999}else{(self.mib*1048576/10) as usize},
+            period:if self.seconds==0{None}else{Some(Duration::from_millis(self.seconds*250))}
+        }
+    }
+}
+#[derive(Clone,Copy)]
+struct Pass {bytes:usize,period:Option<Duration>}
+#[cfg(test)]
+const LIMIT:usize=25*1024*1024;
+#[cfg(test)]
+const LEGACY:Pass=Pass{bytes:LIMIT,period:Some(Duration::from_secs(6))};
 const IDLE: Duration = Duration::from_millis(2500);
 const CONNECT: Duration = Duration::from_secs(4);
 const ATTEMPTS: u32 = 3;
@@ -426,8 +454,8 @@ fn socks_host(s:&mut (impl Read+Write),host:&str)->io::Result<()> {
     s.read_exact(&mut [0u8; 257][..n + 2])
 }
 
-fn validate_header(reader: &mut impl BufRead) -> Checked<()> {
-    const FORMAT: &str = "Сервер не подтвердил диапазон в 25 МиБ";
+fn validate_header(reader: &mut impl BufRead,limit:usize) -> Checked<()> {
+    const FORMAT: &str = "Сервер не подтвердил запрошенный диапазон";
     const MAX: u64 = 16 * 1024;
     let mut header = Vec::with_capacity(1024);
     let mut limited = reader.take(MAX);
@@ -447,7 +475,7 @@ fn validate_header(reader: &mut impl BufRead) -> Checked<()> {
     if !response.parse(&header).is_ok_and(|s| s.is_complete()) || response.code != Some(206) {
         return Err(FORMAT);
     }
-    let prefix = format!("bytes 0-{}/", LIMIT - 1);
+    let prefix = format!("bytes 0-{}/", limit - 1);
     let mut valid = false;
     for h in response.headers.iter() {
         let value = std::str::from_utf8(h.value).unwrap_or_default().trim();
@@ -456,7 +484,7 @@ fn validate_header(reader: &mut impl BufRead) -> Checked<()> {
                 || !value
                     .strip_prefix(&prefix)
                     .and_then(|n| n.parse::<u64>().ok())
-                    .is_some_and(|n| n >= LIMIT as u64)
+                    .is_some_and(|n| n >= limit as u64)
             {
                 return Err(FORMAT);
             }
@@ -467,7 +495,7 @@ fn validate_header(reader: &mut impl BufRead) -> Checked<()> {
             || h.name.eq_ignore_ascii_case("Content-Encoding")
                 && !value.eq_ignore_ascii_case("identity")
             || h.name.eq_ignore_ascii_case("Content-Length")
-                && value.parse::<usize>().ok() != Some(LIMIT)
+                && value.parse::<usize>().ok() != Some(limit)
         {
             return Err(FORMAT);
         }
@@ -493,7 +521,7 @@ fn tls_config() -> Checked<Arc<ClientConfig>> {
     Ok(Arc::new(config))
 }
 type Download = BufReader<StreamOwned<ClientConnection, Connection>>;
-fn connect(port: u16, tls: &Arc<ClientConfig>, stop: &Arc<Stop>) -> Checked<Download> {
+fn connect(port: u16, tls: &Arc<ClientConfig>, stop: &Arc<Stop>,limit:usize) -> Checked<Download> {
     stop.check()?;
     let socket = TcpStream::connect_timeout(
         &(Ipv4Addr::LOCALHOST, port).into(),
@@ -514,16 +542,16 @@ fn connect(port: u16, tls: &Arc<ClientConfig>, stop: &Arc<Stop>) -> Checked<Down
         .map_err(|_| "Ошибка подключения TLS к серверу теста")?;
     tcp.deadline = Instant::now() + CONNECT;
     let mut stream = StreamOwned::new(session, tcp);
-    let request=format!("GET {PATH} HTTP/1.1\r\nHost: {HOST}\r\nRange: bytes=0-{}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",LIMIT-1);
+    let request=format!("GET {PATH} HTTP/1.1\r\nHost: {HOST}\r\nRange: bytes=0-{}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",limit-1);
     stream
         .write_all(request.as_bytes())
         .and_then(|_| stream.flush())
         .map_err(|_| "Не удалось отправить запрос HTTPS")?;
     let mut reader = BufReader::new(stream);
-    validate_header(&mut reader)?;
+    validate_header(&mut reader,limit)?;
     Ok(reader)
 }
-fn prepare(port: u16, tls: &Arc<ClientConfig>, stop: &Arc<Stop>) -> (Checked<Download>, u32) {
+fn prepare(port: u16, tls: &Arc<ClientConfig>, stop: &Arc<Stop>,limit:usize) -> (Checked<Download>, u32) {
     let mut err = WORKER;
     for attempt in 0..ATTEMPTS {
         for _ in 0..10 * attempt {
@@ -532,7 +560,7 @@ fn prepare(port: u16, tls: &Arc<ClientConfig>, stop: &Arc<Stop>) -> (Checked<Dow
             }
             thread::sleep(Duration::from_millis(25));
         }
-        match connect(port, tls, stop) {
+        match connect(port, tls, stop,limit) {
             Ok(stream) => return (Ok(stream), attempt),
             Err(e) => err = e,
         }
@@ -544,14 +572,14 @@ struct Sample {
     bytes: usize,
     last: Instant,
 }
-fn sample(mut download: Download, deadline: Instant) -> Checked<Sample> {
+fn sample(mut download: Download, deadline: Instant,limit:usize) -> Checked<Sample> {
     download.get_mut().sock.deadline = deadline;
     download.get_mut().sock.idle = IDLE;
     let mut buffer = vec![0; 64 * 1024];
     let mut total = 0;
     let mut last = None;
-    while total < LIMIT && Instant::now() < deadline {
-        let n = (LIMIT - total).min(buffer.len());
+    while total < limit && Instant::now() < deadline {
+        let n = (limit - total).min(buffer.len());
         match download.read(&mut buffer[..n]) {
             Ok(0) => return Err("Поток остановился раньше времени"),
             Ok(n) => {
@@ -573,21 +601,21 @@ fn sample(mut download: Download, deadline: Instant) -> Checked<Sample> {
         }
     }
     let last = last.ok_or("Нет данных")?;
-    if total < LIMIT && deadline.saturating_duration_since(last) >= Duration::from_millis(1500) {
+    if total < limit && deadline.saturating_duration_since(last) >= Duration::from_millis(1500) {
         return Err("Поток остановился к концу замера");
     }
     Ok(Sample { bytes: total, last })
 }
-fn throughput(start: Instant, samples: &[Sample]) -> Option<f64> {
+fn throughput(start: Instant, samples: &[Sample],spec:Pass) -> Option<f64> {
     let total: usize = samples.iter().map(|s| s.bytes).sum();
-    let elapsed = if samples.iter().all(|s| s.bytes == LIMIT) {
+    let elapsed = if samples.iter().all(|s| s.bytes == spec.bytes) {
         samples
             .iter()
             .map(|s| s.last)
             .max()?
             .saturating_duration_since(start)
     } else {
-        PERIOD
+        spec.period?
     };
     if elapsed.is_zero() {
         return None;
@@ -613,13 +641,14 @@ fn parallel<T: Send, U: Send>(items: Vec<T>, f: impl Fn(T) -> U + Sync) -> Check
     })
 }
 fn measure_pass(
+    spec:Pass,
     port: u16,
     streams: usize,
     tls: &Arc<ClientConfig>,
     stop: &Arc<Stop>,
 ) -> Checked<Value> {
     stop.check()?;
-    let prepared = parallel(vec![port; streams], |p| prepare(p, tls, stop))?;
+    let prepared = parallel(vec![port; streams], |p| prepare(p, tls, stop,spec.bytes))?;
     stop.check()?;
     let mut retries = 0;
     let mut errors = Vec::new();
@@ -644,7 +673,8 @@ fn measure_pass(
     // startup nor a failed partial set of four streams counts as throughput.
     let start = Instant::now();
     let mut samples = Vec::new();
-    for result in parallel(opened, |d| sample(d, start + PERIOD))? {
+    let deadline=start+spec.period.unwrap_or(Duration::from_secs(86400));
+    for result in parallel(opened, |d| sample(d, deadline,spec.bytes))? {
         match result {
             Ok(s) => samples.push(s),
             Err(e) => {
@@ -656,12 +686,12 @@ fn measure_pass(
     }
     stop.check()?;
     let mbps = if samples.len() == streams {
-        throughput(start, &samples)
+        throughput(start, &samples,spec)
     } else {
         None
     };
     Ok(
-        json!({"mbps":mbps,"opened":streams,"completed":samples.len(),"errors":errors,"retries":retries}),
+        json!({"mbps":mbps,"bytes":samples.iter().map(|s|s.bytes as u64).sum::<u64>(),"opened":streams,"completed":samples.len(),"errors":errors,"retries":retries}),
     )
 }
 
@@ -689,7 +719,7 @@ fn initial(active: &Active, routes: &[Route], id: u64) -> Value {
     json!({"ok":true,"status":"running","running":true,"run_id":id,"selected":active.channel,
         "scenario":active.id,"routes":rows,"done":0,"total":4*rows.len()})
 }
-fn measure(active_at_start: &Active, routes: &[Route], stop: &Arc<Stop>) -> Checked<()> {
+fn measure(active_at_start: &Active, routes: &[Route], stop: &Arc<Stop>,spec:Pass) -> Checked<()> {
     let tls = tls_config()?;
     let mut done = 0;
     for (index, r) in routes.iter().enumerate() {
@@ -706,7 +736,7 @@ fn measure(active_at_start: &Active, routes: &[Route], stop: &Arc<Stop>) -> Chec
                     stop.check()?;
                 }
                 let result = match ready {
-                    Ok(()) => measure_pass(r.port, streams, &tls, stop)?,
+                    Ok(()) => measure_pass(spec,r.port, streams, &tls, stop)?,
                     Err(e) => {
                         json!({"mbps":null,"opened":0,"completed":0,"errors":[e],"retries":0})
                     }
@@ -755,7 +785,9 @@ fn cancel(s: &mut Session, args: &Value) -> Checked<Value> {
     Ok(s.report.clone())
 }
 pub fn status() -> Value {
-    session().report.clone()
+    let mut report=session().report.clone();
+    report["history_version"]=history::version().into();
+    report
 }
 pub fn run(action: &str, args: &Value, base: &Value) -> Checked<Value> {
     match action {
@@ -780,18 +812,28 @@ pub fn run(action: &str, args: &Value, base: &Value) -> Checked<Value> {
                 .transpose()?
                 .unwrap_or("basic");
             let routes = plan(&current, &base["view"], requested)?;
+            let limits=match args.get("limits"){
+                Some(v)=>Limits::parse(v)?,
+                None=>Limits{seconds:20,mib:160}
+            };
             let stop = Arc::new(Stop::default());
             s.report = initial(&current, &routes, COUNTER.fetch_add(1, Ordering::Relaxed));
+            s.report["limits"]=json!(limits);
             s.cancel = Some(stop.clone());
             if thread::Builder::new()
                 .name("diag-speed".into())
                 .spawn(move || {
-                    let result = measure(&current, &routes, &stop);
+                    let result = measure(&current, &routes, &stop,limits.router());
                     // Leave the dedicated listener closed to traffic between runs.
                     if routes.iter().any(|r| r.port == CHANNEL_INPUT.port) {
                         let _ = select_channel("REJECT");
                     }
-                    finish(&mut session(), result);
+                    let mut s=session();
+                    finish(&mut s, result);
+                    match history::router(&s.report){
+                        Ok(id)=>s.report["history_id"]=id.into(),
+                        Err(_)=>s.report["history_error"]=true.into()
+                    }
                 })
                 .is_err()
             {
@@ -842,6 +884,19 @@ mod tests {
         assert!(active().unwrap() == installed);
     }
 
+    #[test]
+    fn selectable_per_channel_budget(){
+        for seconds in [0,5,10,20]{
+            for mib in [0,5,10,20,40,80,160]{
+                let p=Limits::parse(&json!({"seconds":seconds,"mib":mib}));
+                if mib==0 && seconds==0{assert!(p.is_err()); continue;}
+                let pass=p.unwrap().router();
+                assert_eq!(pass.period.map(|v|v*4), (seconds!=0).then(||Duration::from_secs(seconds)));
+                if mib!=0{assert_eq!(pass.bytes*10,mib as usize*1048576);}
+            }
+        }
+        assert!(Limits::parse(&json!({"seconds":3,"mib":44})).is_err());
+    }
     fn current() -> Active {
         Active {
             id: "p".into(),
@@ -934,7 +989,7 @@ mod tests {
     fn response_must_match_requested_range_and_preserve_prefetched_body() {
         let reply=format!("HTTP/1.1 206 Partial Content\r\ncontent-range: bytes 0-{}/1000000000\r\nContent-Length: {LIMIT}\r\n\r\nbody",LIMIT-1);
         let mut input = BufReader::new(Cursor::new(reply.as_bytes()));
-        validate_header(&mut input).unwrap();
+        validate_header(&mut input,LIMIT).unwrap();
         let mut body = String::new();
         input.read_to_string(&mut body).unwrap();
         assert_eq!(body, "body");
@@ -945,7 +1000,7 @@ mod tests {
             reply.replace("Length: ", "Length: \r\nTransfer-Encoding: "),
             reply.replace("body", "").trim().to_owned(),
         ] {
-            assert!(validate_header(&mut Cursor::new(bad.as_bytes())).is_err());
+            assert!(validate_header(&mut Cursor::new(bad.as_bytes()),LIMIT).is_err());
         }
     }
     #[test]
@@ -961,10 +1016,10 @@ mod tests {
                 last: start + Duration::from_secs(2),
             },
         ];
-        assert_eq!(throughput(start, &samples), Some(209.7));
+        assert_eq!(throughput(start, &samples,LEGACY), Some(209.7));
         samples[0].bytes = LIMIT / 2;
-        assert_eq!(throughput(start, &samples), Some(52.4));
-        assert_eq!(throughput(start, &[]), None);
+        assert_eq!(throughput(start, &samples,LEGACY), Some(52.4));
+        assert_eq!(throughput(start, &[],LEGACY), None);
     }
     #[test]
     fn cancellation_closes_blocked_sockets_preserves_results_and_rejects_stale_click() {

@@ -97,12 +97,34 @@ async function run(fresh){
       catch(e){return e.message}
     });
     assert.match(rejected,/Ошибка чтения конфигурации|Настройки изменились в другой вкладке/);
+    const history=async(page,action,args={})=>page.request.post(origin+'/api/native/run',
+      {headers:{'X-Uvpnc-Auth':'1'},data:{module:'speed',action,args}});
+    for(let i=0;i<11;i++){
+      const saved=await history(a,'record',{id:i.toString(16).padStart(32,'0'),
+        routes:[{phase:'done',route:'DIRECT',name:'test',colo:'FRA',ip:'192.0.2.1',down:50,up:10,downBytes:4096,upBytes:1024}],
+        limits:{mib:10,seconds:0}});
+      assert.equal(saved.status(),200)
+    }
     const signedEdge=await a.locator('#access-logout').evaluate(b=>b.getBoundingClientRect().right);
     if(process.env.UVPNC_ACCESS_SCREENSHOTS)
       await a.locator('header .toolbar').screenshot({path:path.join(process.env.UVPNC_ACCESS_SCREENSHOTS,'toolbar-owner.png')});
     await capture(a,'owner-overview');
     await a.locator('#sections [data-page=security]').click();
     await a.locator('#security .access-primary').click();
+    const modal=a.locator('dialog.access-dialog[open]');
+    await modal.waitFor();
+    const modalRect=await modal.boundingBox();
+    await a.mouse.click(modalRect.x+10,modalRect.y+10);
+    assert(await modal.isVisible(),'form padding is not a backdrop');
+    const username=modal.locator('input[name=name]');
+    await username.fill('temporary');
+    const inputRect=await username.boundingBox();
+    await a.mouse.move(inputRect.x+12,inputRect.y+12);await a.mouse.down();
+    await a.mouse.move(42,122,{steps:5});await a.mouse.up();
+    assert(await modal.isVisible(),'selection drag must not dismiss');
+    await a.mouse.click(42,122);await modal.waitFor({state:'hidden'});
+    await a.locator('#security .access-primary').click();
+    assert.equal(await username.inputValue(),'');
     await capture(a,'add-user');
     await fill(a,'viewer',reader);
     await a.locator('#security').getByText('viewer',{exact:true}).waitFor();
@@ -301,6 +323,12 @@ async function run(fresh){
       if(id==='diagnostics'){
         await b.locator('#diag-speed').click();
         await b.locator('#sp-channel').waitFor();
+        await b.locator('#sp-records details').nth(9).waitFor();
+        const past=(await (await history(b,'history')).json()).history;
+        assert.equal(past.length,10);
+        assert.equal(past[0].bytes,5120);
+        await b.locator('#sp-records summary').first().click();
+        await b.locator('#sp-records details[open] tbody').waitFor();
         assert(await b.locator('#sp-channel').isDisabled());
         assert(await b.locator('#sp-launch').isDisabled());
         await b.locator('#sp-router').click();
@@ -325,6 +353,7 @@ async function run(fresh){
       ['native/run',{module:'queue',action:'submit',args:{path:'native/discard'}}],
       ['native/run',{module:'system',action:'backup',args:{}}],
       ['native/run',{module:'vpn',action:'subscription_address',args:{}}],
+      ['native/run',{module:'speed',action:'record',args:{}}],
       ['speed/open',{}],['speed/send',{}],['speed/path',{}],['speed/close',{}],
       ['auth/update',{name:'viewer',role:'full'}]
     ]){
