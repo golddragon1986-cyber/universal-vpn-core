@@ -536,6 +536,7 @@ window.addEventListener('DOMContentLoaded',()=>window.panelI18n?.add({
   'Общие':'Shared','Добавить локальную группу':'Add local group','Только чтение':'Read only',
   'Поиск по локальным группам':'Search local groups','Поиск по локальным группам DNS':'Search local DNS groups',
   'Серверы DNS самого роутера. Для локальных зон панель обращается к RouterOS.':'Router DNS servers. Local zones are resolved by RouterOS.',
+  'При совпадении зон группа выше DNS RouterOS имеет приоритет. Группы без доменов не заменяют локальные зоны.':'A group above RouterOS DNS takes priority for matching zones. Groups without domains do not override local zones.',
   'Сеть назначения IPv4 или IPv6':'IPv4 or IPv6 destination network','Сеть источника IPv4 или IPv6':'IPv4 or IPv6 source network',
   'Любое из значений · по одному в строке':'Match any value · one per line','Подробно':'Details',
   'Сеть назначения':'Destination network','IPv6 назначения':'Destination IPv6','Сеть источника':'Source network',
@@ -1292,20 +1293,21 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
     return !prefix&&participants(s).has(dnsSelection.client)?dnsSelection.client:'*'
   }
   function dnsGroups(){
-    const scope=el('tbody'),local=el('tbody'),router=el('tbody'),rows=list(net.groups);
+    const scope=el('tbody'),above=el('tbody'),local=el('tbody'),router=el('tbody'),rows=list(net.groups);
+    const split=net.router_dns_position??0;
     scope.id=prefix+'dns-scenario-groups';local.id=prefix+'network-table-groups';
     router.id=prefix+'dns-router-group';
     const table=define('table','wide dns-servers-table',
-      define('thead','',define('tr','',...dnsColumns.map(c=>el('th','',c)))),scope,router,local);
+      define('thead','',define('tr','',...dnsColumns.map(c=>el('th','',c)))),scope,above,router,local);
     table.setAttribute('aria-label','DNS-группы');
     const actions=line(primary('Добавить локальную группу',()=>editor('groups')));
-    const content=stack(table,actions);
+    const content=stack(table,note('При совпадении зон группа выше DNS RouterOS имеет приоритет. Группы без доменов не заменяют локальные зоны.'),actions);
     const section=define('details',prefix?'box dns-table-panel':'dns-table-panel',el('summary','','DNS-группы'),content);
     section.id=prefix+'dns-groups';
     section.open=byId(section.id)?.open??true;
 
-    // RouterOS is shown between scenario and local entries. It is not a
-    // mutable group and must never enter a local up/down or save operation.
+    // Move local rows across this boundary without copying the router's
+    // addresses into the draft. A late RouterOS refresh only changes its cell.
     const upstream=el('div'),message=note(connected?'Читаем DNS RouterOS…':'RouterOS не подключён.');
     message.setAttribute('role','status');
     const routerName=el('strong','','DNS RouterOS');
@@ -1330,29 +1332,30 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
     function numberRows(){
       const count=scope.querySelectorAll('.dns-position');
       count.forEach((v,i)=>v.textContent=i+1);
-      routerOrder.textContent=count.length+1;
-      for(const row of local.rows){
+      routerOrder.textContent=count.length+split+1;
+      for(const row of table.querySelectorAll('tr.dns-local-group')){
         const position=row.querySelector('.dns-position');
-        if(position)position.textContent=count.length+2+Number(row.dataset.index)
+        if(position)position.textContent=count.length+1+Number(row.dataset.index)
       }
     }
     function draw(){
       const q=filter.value.trim().toLowerCase();
-      local.replaceChildren();
+      above.replaceChildren();local.replaceChildren();
       rows.forEach((g,i)=>{
         if(q&&![g.name,...g.addresses,...g.zones,label(g.route)].join(' ').toLowerCase().includes(q))return;
         const op=(caption,key,disabled=false)=>changeAction(caption,()=>{check();return edit('groups',key,{key:g.id})},disabled);
-        const up=op('↑','up',i===0),down=op('↓','down',i===rows.length-1);
+        const index=i<split?i:i+1;
+        const up=op('↑','up',index===0),down=op('↓','down',index===rows.length);
         up.setAttribute('aria-label','Поднять '+g.name);down.setAttribute('aria-label','Опустить '+g.name);
         const status=op(g.enabled?'Включено':'Отключено','toggle');
         status.classList.add(g.enabled?'positive':'dim');status.setAttribute('aria-pressed',String(g.enabled));
         const discard=writeButton('Удалить',()=>remove('groups',g));discard.className='negative';
         const row=groupCells('dns-local-group',g,{order:[up,down],name:dnsLink(g.name,()=>editor('groups',g)),
           scenario:'Общие',route:label(g.route),status,actions:discard});
-        row.dataset.index=i;
-        local.append(row)
+        row.dataset.index=index;
+        (i<split?above:local).append(row)
       });
-      if(q&&!local.childElementCount){
+      if(q&&!above.childElementCount&&!local.childElementCount){
         const cell=el('td','hint','Совпадений нет');cell.colSpan=dnsColumns.length;
         local.append(define('tr','',cell))
       }

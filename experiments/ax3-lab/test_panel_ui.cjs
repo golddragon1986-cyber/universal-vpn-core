@@ -96,6 +96,8 @@ function installMocks(initial) {
       ]});
     }
     if (module === 'network' && action === 'routes_page') return reply({ok:true, page:1, size:40, count:0, rows:[]});
+    if (module === 'network' && action === 'router_zones')
+      return reply({rows:[],router_dns:{servers:['192.168.99.1']}});
     if (module === 'router' && action === 'inspect' && status.fixtureRoutes)
       return reply({ok:true, routes:status.fixtureRoutes});
     if (module === 'queue') {
@@ -128,6 +130,17 @@ function installMocks(initial) {
           const i = rows.findIndex(row => row.id === body.args.row.id);
           if (i < 0) rows.push(body.args.row);
           else rows[i] = body.args.row;
+          status.revision++;
+          status.pending = true;
+        } else if (body.module === 'network' && body.args.kind === 'groups' && ['up','down'].includes(body.action)) {
+          const order = status.network.groups.slice();
+          order.splice(status.network.router_dns_position || 0, 0, null);
+          const i = order.findIndex(g => g?.id === body.args.key);
+          const j = i + (body.action === 'up' ? -1 : 1);
+          if (i < 0 || j < 0 || j >= order.length) throw Error('Invalid DNS move');
+          [order[i],order[j]] = [order[j],order[i]];
+          status.network.router_dns_position = order.indexOf(null);
+          status.network.groups = order.filter(Boolean);
           status.revision++;
           status.pending = true;
         } else if (body.module === 'automation' && body.action === 'save_task') {
@@ -339,6 +352,46 @@ async function dns(browser, errors) {
   const conflict = await dialog.locator('[role=alert]').isVisible() &&
     await page.evaluate(() => testAPI.submissions.length === 3 && state.network.hosts[0].addresses[0] === '192.0.2.3');
   return {ok:edited && conflict, control:control.saved, afterReturn:back.saved, edited, conflict};
+}
+
+async function dnsGroupOrder(browser, errors) {
+  const data = status();
+  data.router_configured = true;
+  const page = await openPanel(browser, 'dns', data, errors);
+  const fold = page.locator('#dns-groups');
+  await fold.locator('summary').click();
+  await button(fold,'Добавить локальную группу').click();
+  const dialog = page.locator('dialog[open]');
+  await dialog.locator('input').first().fill('Test DNS');
+  await dialog.locator('textarea:visible').first().fill('9.9.9.9');
+  await dialog.locator('textarea:visible').last().fill('example.org');
+  await button(dialog,saveLabel).click();
+  await dialog.waitFor({state:'hidden'});
+  const up = button(fold,'Поднять Test DNS'), down = button(fold,'Опустить Test DNS');
+  const order = () => fold.locator('tbody tr').evaluateAll(rows => rows.map(row =>
+    [row.querySelector('.dns-position').textContent,row.cells[1].textContent]));
+  const before = await order();
+  if (!await up.isEnabled() || !await down.isDisabled()) return {ok:false,before};
+  await up.click();
+  await page.waitForFunction(() => state.network.router_dns_position === 1);
+  const above = await order();
+  const top = await up.isDisabled() && await down.isEnabled();
+  await page.evaluate(() => refresh(true));
+  const stable = isDeepStrictEqual(above,await order());
+  const router = fold.locator('.dns-router-group');
+  const readOnly = !await router.locator('button').count() && (await router.innerText()).includes('192.168.99.1');
+  await page.setViewportSize({width:360,height:800});
+  await down.click();
+  await page.waitForFunction(() => state.network.router_dns_position === 0);
+  const restored = isDeepStrictEqual(before,await order());
+  const moves = await page.evaluate(() => testAPI.submissions.slice(1).map(s => s.body));
+  const testKey = await page.evaluate(() => testAPI.submissions[0].body.args.row.id);
+  const onlyLocal = moves.length === 2 && moves.every(m => m.args.kind === 'groups' &&
+    m.args.key === testKey && Object.keys(m.args).length === 2);
+  const ok = top && stable && readOnly && restored && onlyLocal &&
+    isDeepStrictEqual(before,[['1','Основная группа'],['2','DNS RouterOS'],['3','Test DNS']]) &&
+    isDeepStrictEqual(above,[['1','Основная группа'],['2','Test DNS'],['3','DNS RouterOS']]);
+  return {ok,before,above,top,stable,readOnly,restored,onlyLocal};
 }
 
 async function routeScope(browser, errors) {
@@ -593,7 +646,7 @@ async function main() {
     '--disable-background-networking', '--disable-sync', '--no-first-run',
     '--disable-component-update', '--host-resolver-rules=MAP * ~NOTFOUND'
   ]});
-  const tests = [setupStart, scenarios, dns, domainScope, routes, auditRouter, routeScope, staleTask, availability, nestedOr];
+  const tests = [setupStart, scenarios, dns, dnsGroupOrder, domainScope, routes, auditRouter, routeScope, staleTask, availability, nestedOr];
   let failed = 0, broken = 0;
   try {
     for (const test of tests) {
