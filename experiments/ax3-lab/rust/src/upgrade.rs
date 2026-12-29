@@ -22,6 +22,11 @@ const BUSY: &str = "Дождитесь завершения текущей оп�
 const ABI: &str = "UVPNC-AX3-SUPERVISOR-1";
 pub(crate) const REDIRECT_ABI: &str = "UVPNC-AX3-SUPERVISOR-1+REDIRECT-1";
 pub(crate) mod github;
+mod recovery;
+
+pub(crate) fn diagnostics() -> Vec<Value> {
+    recovery::status()["issues"].as_array().cloned().unwrap_or_default()
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug)]
 #[serde(rename_all = "lowercase")]
@@ -182,7 +187,12 @@ fn journal() -> PathBuf {
 }
 #[cfg(target_os = "linux")]
 fn record(job: &Job, result: &str) -> Checked<()> {
-    let event = json!({"component":job.component,"rollback":job.rollback,"digest":job.digest,"result":result,"ram":job.ram});
+    record_detail(job, result, None)
+}
+#[cfg(target_os = "linux")]
+fn record_detail(job: &Job, result: &str, reason: Option<&str>) -> Checked<()> {
+    let mut event = json!({"component":job.component,"rollback":job.rollback,"digest":job.digest,"result":result,"ram":job.ram});
+    if let Some(code) = reason { event["code"] = code.into(); }
     write(&Path::new(DIR).join("result"), event.to_string().as_bytes())
 }
 #[cfg(target_os = "linux")]
@@ -225,45 +235,12 @@ pub(crate) fn ready() {
     }
 }
 fn info(kind: Kind) -> Value {
-    // Hash only on entry or after a replacement. SHA-256 of both files is also
-    // recalculated by the supervisor just before switching.
-    use std::sync::{Mutex, OnceLock};
-    static CACHE: OnceLock<
-        Mutex<std::collections::HashMap<&'static str, (std::time::SystemTime, u64, String)>>,
-    > = OnceLock::new();
-    let current = (|| {
-        let m = regular(kind.live(), 160 * 1024 * 1024).ok()?;
-        let time = m.modified().ok()?;
-        let mut cache = CACHE.get_or_init(Default::default).lock().ok()?;
-        if let Some((t, n, hash)) = cache.get(kind.name()) {
-            if (*t, *n) == (time, m.len()) {
-                return Some(hash.clone());
-            }
-        }
-        let hash = digest(kind.live()).ok()?;
-        cache.insert(kind.name(), (time, m.len(), hash.clone()));
-        Some(hash)
-    })();
+    let current = recovery::cached(kind.live()).ok();
     let mut row = json!({"component":kind,"current":current});
-    for label in ["next", "previous"] {
-        let mut path = kind.slot(label);
-        let mut memory = false;
-        if label == "next"
-            && !path.exists()
-            && ram_capable()
-            && ram_slot(kind, label).exists()
-            && low::dir(0).is_ok()
-        {
-            path = ram_slot(kind, label);
-            memory = true;
-        }
-        if let Ok(hash) = manifest(&path) {
-            if path.is_file() && current.as_ref() != Some(&hash) {
-                row[label] = hash.into();
-                if memory {
-                    row["next_ram"] = true.into();
-                }
-            }
+    let previous = kind.slot("previous");
+    if let Ok(hash) = manifest(&previous) {
+        if regular(&previous, 160 * 1024 * 1024).is_ok() && current.as_ref() != Some(&hash) {
+            row["previous"] = hash.into();
         }
     }
     row
@@ -301,17 +278,12 @@ pub(crate) fn run(
     args: &Value,
     log: &mut Option<crate::system::Ticket>,
 ) -> Checked<Value> {
+    if action == "versions" { return github::list(args); }
+    if action == "preview" { return github::preview(args); }
     if action == "status" {
-        let result = fs::read(result_path())
-            .ok()
-            .and_then(|v| serde_json::from_slice::<Value>(&v).ok());
-        return Ok(
-            json!({"ok":true,"supervised":supervised(),"can_restart":can_restart(),"ram_updates":ram_capable(),"disk_budget":crate::storage::Target::Upgrade.check(0).unwrap_or(0),"busy":pending(),
-                   "transfer":crate::components::progress_report(),
-                   "result":result,"items":[info(Kind::Panel),info(Kind::Mihomo)]}),
-        );
+        return Ok(recovery::status());
     }
-    if !matches!(action, "install" | "rollback" | "restart" | "github") {
+    if !matches!(action, "install" | "rollback" | "restart" | "github" | "isolate") {
         return Err("Нет такой операции обновления");
     }
     if !supervised() {
@@ -324,6 +296,9 @@ pub(crate) fn run(
         || crate::queue::busy()
     {
         return Err(BUSY);
+    }
+    if action == "isolate" {
+        return recovery::isolate(args);
     }
     if action == "github" {
         return github::install(args, log);

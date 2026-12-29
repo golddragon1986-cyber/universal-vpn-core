@@ -34,5 +34,7 @@ scripts/upgrade09/*.md text eol=lf
 version/0.9b/universal-vpn/* text eol=lf
 version/0.91b/universal-vpn/* text eol=lf
 version/0.92b/universal-vpn/* text eol=lf
+version/0.93b/universal-vpn/* text eol=lf
+version/0.93b/fix1/* text eol=lf
 experiments/ax3-lab/pc-ingress.sh text eol=lf
 patches/mihomo-redirect-halfclose.patch text eol=lf whitespace=-blank-at-eol,-space-before-tab

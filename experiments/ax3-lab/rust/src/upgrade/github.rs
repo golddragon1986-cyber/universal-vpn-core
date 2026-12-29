@@ -15,6 +15,11 @@ const PHASE: &str = "Загрузка выпуска с GitHub";
 const MIB: u64 = 1024 * 1024;
 const MAX_TAR: u64 = 96 * MIB;
 const IMAGE_ONLY: &str = "Для этого выпуска требуется обновление образа контейнера";
+const MIGRATION: &str = "Формат данных отличается или не подтверждён. Нужен отдельный переход с переносом настроек";
+const DOWNGRADE: &str = "Подтвердите переход на более раннюю версию";
+const CONTRACT: &str = include_str!("../../../update-contract.json");
+mod versions;
+pub(crate) use versions::{list, preview, ReleaseRef};
 
 #[derive(Clone, Debug)]
 struct Asset {
@@ -24,6 +29,10 @@ struct Asset {
 }
 #[derive(Debug)]
 struct Release {
+    asset_id: Option<u64>,
+    manifest: String,
+    health: Option<String>,
+    allow_downgrade: bool,
     image_id: Option<String>,
     image_files: Option<u64>,
     image_blocks: Option<u64>,
@@ -187,7 +196,14 @@ fn parse_target(meta: &Value, manifest: &[u8], cpu: &str, upx: bool) -> Checked<
         })
     };
     let (component_updates, min_image) = update_policy(&doc, rev)?;
+    let (health, allow_downgrade) = versions::contract(&doc, rev)?;
     Ok(Release {
+        asset_id: meta["assets"].as_array().and_then(|items| items.iter()
+            .find(|a| a["name"] == name)).and_then(|a| a["id"].as_u64())
+            .filter(|id| (1..=i64::MAX as u64).contains(id)),
+        manifest: info.hash,
+        health,
+        allow_downgrade,
         image_id:row["image_id"].as_str().filter(|v|valid(v)).map(str::to_owned),
         image_files:row["sizes"]["files"].as_u64(),
         image_blocks:row["sizes"]["blocks_4k"].as_u64(),
@@ -212,11 +228,12 @@ impl Release {
     }
     fn public(&self) -> Value {
         json!({"tag":self.tag,"version":self.version,"core":self.core,"upx":self.upx,
+          "manifest":self.manifest,
           "component_updates":self.component_updates,"sizes":{"panel":self.panel.size,"mihomo":self.mihomo.size},
           "size":self.tar.size,"panel":self.panel.hash,"mihomo":self.mihomo.hash})
     }
 }
-fn latest() -> Checked<Release> {
+fn installed() -> Checked<(String, bool)> {
     let image = fs::read_to_string("/usr/local/lib/mihomo-panel/VERSION").map_err(|_| INVALID)?;
     let label = image.trim();
     let upx = label.ends_with("-upx");
@@ -224,12 +241,31 @@ fn latest() -> Checked<Release> {
     if version(base).is_none() {
         return Err("Неизвестный вариант образа контейнера");
     }
-    resolve(base, components::GOARCH, upx)
+    Ok((base.into(), upx))
+}
+
+fn latest() -> Checked<Release> {
+    let (base, upx) = installed()?;
+    resolve(&base, components::GOARCH, upx)
 }
 
 fn resolve(base: &str, cpu: &str, upx: bool) -> Checked<Release> {
+    let release = fetch_release(base, cpu, upx, None)?;
+    if version(&release.version) < version(base)
+        || version(&release.version) < version(native::PANEL_VERSION)
+    {
+        return Err("На GitHub опубликован более ранний выпуск");
+    }
+    Ok(release)
+}
+
+fn fetch_release(base: &str, cpu: &str, upx: bool, selected: Option<&ReleaseRef>) -> Checked<Release> {
+    let endpoint = match selected {
+        Some(key) => key.endpoint()?,
+        None => "latest".into(),
+    };
     let mut reply = components::github::get(
-        &format!("https://api.github.com/repos/{REPO}/releases/latest"), 18, None,
+        &format!("https://api.github.com/repos/{REPO}/releases/{endpoint}"), 18, None,
     )?;
     if reply.status().as_u16() != 200 {
         return Err("GitHub не вернул актуальный выпуск панели");
@@ -240,6 +276,9 @@ fn resolve(base: &str, cpu: &str, upx: bool) -> Checked<Release> {
     .map_err(|_| INVALID)?;
     let tag = release_tag(&meta)?;
     let build = asset(&meta, tag, "BUILD-INFO.json", 128 * 1024)?;
+    if let Some(key) = selected {
+        key.verify(tag, &build.hash)?;
+    }
     let mut response = components::release_response(&asset_url(tag, &build.name), 18)?;
     let mut manifest = Vec::new();
     response
@@ -249,36 +288,38 @@ fn resolve(base: &str, cpu: &str, upx: bool) -> Checked<Release> {
         .read_to_end(&mut manifest)
         .map_err(|_| INVALID)?;
     let mut release = parse_target(&meta, &manifest, cpu, upx)?;
-    if version(base) < release.min_image {
-        release.component_updates = false;
-    }
-    if version(&release.version) < version(base)
-        || version(&release.version) < version(native::PANEL_VERSION)
-    {
-        return Err("На GitHub опубликован более ранний выпуск");
-    }
+    release.restrict(base);
     Ok(release)
 }
 pub(crate) fn catalog() -> Checked<Value> {
     Ok(latest()?.public())
 }
 
-pub(crate) fn ram_image_offer() -> Checked<Option<Value>> {
-    let r = latest()?;
-    let image = fs::read_to_string("/usr/local/lib/mihomo-panel/VERSION").map_err(|_| INVALID)?;
-    let base = image.trim().trim_end_matches("-upx");
-    if version(&r.version) <= version(base) {
+pub(crate) fn ram_image_offer(selected: Option<&ReleaseRef>) -> Checked<Option<Value>> {
+    let (base, upx) = installed()?;
+    let r = match selected {
+        Some(key) => fetch_release(&base, components::GOARCH, upx, Some(key))?,
+        None => resolve(&base, components::GOARCH, upx)?,
+    };
+    image_plan(r, &base, selected.is_some())
+}
+
+fn image_plan(r: Release, base: &str, explicit: bool) -> Checked<Option<Value>> {
+    let lower = version(&r.version) < version(base);
+    if version(&r.version) == version(base) || lower && !explicit {
         return Ok(None);
     }
-    if version(base) < r.min_image {
-        return Err("Для этой версии нужен отдельный переход с переносом данных");
-    }
+    r.image_allowed(base)?;
     let files = r.image_files.ok_or(INVALID)?;
     let blocks = r.image_blocks.ok_or(INVALID)?;
     let id = r.image_id.ok_or(INVALID)?;
     let platform = r.tar.name.strip_prefix("universal-vpn-core-")
         .and_then(|v| v.strip_suffix(".tar")).ok_or(INVALID)?;
+    let archive = versions::github_only(&r.version)?;
     Ok(Some(json!({"build":r.version,"id":id,"size":r.tar.size,"files":files,"blocks":blocks,
+         "asset":r.asset_id,"archive":archive,
+         "release":{"tag":r.tag,"manifest":r.manifest},"downgrade":lower,
+         "legacy_health":r.health.as_deref()==Some("upgrade-check-v1"),
          "stream":r.image_stream,
          "platform":platform,"remote":format!("golddragon86/universal-vpn-core:{}-{platform}",r.version)})))
 }
@@ -379,6 +420,12 @@ struct Selection {
     current: String,
     digest: String,
     tag: String,
+    #[serde(default)]
+    manifest: Option<String>,
+    #[serde(default)]
+    downgrade: bool,
+    #[serde(default)]
+    reinstall: bool,
 }
 impl Selection {
     fn check(&self) -> Checked<()> {
@@ -392,11 +439,7 @@ impl Selection {
         if digest(self.component.live())? != self.current {
             return Err(CHANGED);
         }
-        if self.component == Kind::Panel
-            && self.tag.strip_prefix('v').and_then(version) <= version(native::PANEL_VERSION)
-        {
-            return Err("Для этой панели нет более новой версии");
-        }
+        self.intent(native::PANEL_VERSION, &installed()?.0)?;
         Ok(())
     }
 }
@@ -449,7 +492,16 @@ impl Drop for Temp {
     }
 }
 fn download(sel: &Selection, ticket: &mut Option<system::Ticket>) -> Checked<()> {
-    let release = latest()?;
+    let release = match &sel.manifest {
+        Some(hash) => {
+            let key = ReleaseRef { tag: sel.tag.clone(), manifest: hash.clone() };
+            let (base, upx) = installed()?;
+            let release = fetch_release(&base, components::GOARCH, upx, Some(&key))?;
+            if sel.downgrade && !release.allow_downgrade { return Err(MIGRATION); }
+            release
+        }
+        None => latest()?,
+    };
     if !release.component_updates {
         return Err(IMAGE_ONLY);
     }
@@ -586,11 +638,90 @@ mod tests {
             "size":body.len(),"digest":format!("sha256:{:x}",Sha256::digest(body)),
             "browser_download_url":asset_url(tag,"BUILD-INFO.json")})];
         for (name, row) in d["images"].as_object().unwrap() {
-            assets.push(json!({"state":"uploaded","name":name,"size":row["bytes"],
+            assets.push(json!({"state":"uploaded","name":name,"id":123,"size":row["bytes"],
               "digest":format!("sha256:{}",row["sha256"].as_str().unwrap()),
               "browser_download_url":asset_url(tag,name)}))
         }
         json!({"tag_name":tag,"draft":false,"prerelease":false,"assets":assets})
+    }
+
+    #[test]
+    fn version_manager_matrix_and_real_archives() {
+        let releases: [(&str, &[u8]); 4] = [
+            ("0.9b", include_bytes!("../../../../../version/0.9b/universal-vpn/BUILD-INFO.json")),
+            ("0.91b", include_bytes!("../../../../../version/0.91b/universal-vpn/BUILD-INFO.json")),
+            ("0.92b", include_bytes!("../../../../../version/0.92b/universal-vpn/BUILD-INFO.json")),
+            ("0.93b", include_bytes!("../../../../../version/0.93b/universal-vpn/BUILD-INFO.json")),
+        ];
+        let mut plans = 0;
+        for (rev, body) in releases {
+            let meta = release_meta(&format!("v{rev}"), body);
+            for cpu in ["arm", "arm64", "386", "amd64"] {
+                for upx in [true, false] {
+                    if rev=="0.9b" && matches!(cpu,"386"|"amd64") {
+                        assert!(parse_target(&meta, body, cpu, upx).is_err());
+                        continue;
+                    }
+                    let parse = || parse_target(&meta, body, cpu, upx).unwrap();
+                    if let Some(root) = std::env::var_os("UVPNC_TEST_VERSION_KITS") {
+                        let r = parse();
+                        let path = Path::new(&root).join(format!("release-{rev}")).join(&r.tar.name);
+                        for k in [Kind::Panel, Kind::Mihomo] {
+                            check_binary(File::open(&path).unwrap(), &r, k);
+                        }
+                    }
+                    for (base, _) in releases {
+                        if base=="0.9b" && matches!(cpu,"386"|"amd64") { continue; }
+                        let mut r = parse();
+                        r.restrict(base);
+                        assert_eq!(r.component_updates, rev!="0.9b");
+                        assert_eq!(image_plan(parse(), base, false).unwrap().is_some(), version(rev)>version(base));
+                        let plan = image_plan(r, base, true).unwrap();
+                        if base == rev { assert!(plan.is_none()); continue; }
+                        let plan = plan.unwrap();
+                        plans += 1;
+                        assert_eq!(plan["downgrade"],version(rev)<version(base));
+                        assert_eq!(plan["archive"],matches!(rev,"0.9b"|"0.91b"));
+                        assert_eq!(plan["legacy_health"],rev!="0.93b");
+                        assert_eq!(plan["release"]["tag"],format!("v{rev}"));
+                        assert_eq!(plan["asset"],123);
+                    }
+                    assert_eq!(image_plan(parse(),"0.83b",true),Err(MIGRATION));
+                }
+            }
+        }
+        assert_eq!(plans,72);
+    }
+
+    #[test]
+    fn version_manager_does_not_infer_future_compatibility() {
+        let mut doc = json!({"min_image_version":"0.9b","clean_install_required":false});
+        assert_eq!(versions::contract(&doc,"0.94b"),Ok((None,false)));
+        doc["update"] = serde_json::from_str::<Value>(CONTRACT).unwrap()["template"].clone();
+        assert_eq!(versions::contract(&doc,"0.94b"),Ok((Some("receipt-v1".into()),true)));
+        for key in ["schema","data","health","allow_downgrade"] {
+            let mut bad = doc.clone();
+            bad["update"][key] = Value::Null;
+            assert_eq!(versions::contract(&bad,"0.94b"),Ok((None,false)));
+        }
+        doc["clean_install_required"]=true.into();
+        assert_eq!(versions::contract(&doc,"0.94b"),Ok((None,false)));
+        let mut sel:Selection=serde_json::from_value(json!({"component":"panel",
+            "current":"a".repeat(64),"digest":"b".repeat(64),"tag":"v0.92b"})).unwrap();
+        assert_eq!(sel.intent("0.93b","0.9b"), Err(DOWNGRADE));
+        sel.downgrade=true;
+        assert_eq!(sel.intent("0.93b","0.9b"), Err(DOWNGRADE));
+        sel.manifest=Some("d".repeat(64));
+        assert!(sel.intent("0.93b","0.9b").is_ok());
+        assert!(sel.intent("0.92b","0.9b").is_err());
+        assert!(sel.intent("0.91b","0.9b").is_err());
+        sel.downgrade=false;
+        assert!(sel.intent("0.92b","0.9b").is_err());
+        sel.reinstall=true;
+        assert!(sel.intent("0.92b","0.9b").is_ok());
+        assert!(sel.intent("0.91b","0.9b").is_err());
+        sel.manifest=None;
+        assert!(sel.intent("0.92b","0.9b").is_err());
     }
 
     #[test]

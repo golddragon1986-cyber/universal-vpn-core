@@ -1,0 +1,15 @@
+{
+  "template": {
+    "schema": 1,
+    "data": "redirect-v1",
+    "health": "receipt-v1",
+    "allow_downgrade": true
+  },
+  "github_only": ["0.9b", "0.91b"],
+  "historical": {
+    "0.9b": "upgrade-check-v1",
+    "0.91b": "upgrade-check-v1",
+    "0.92b": "upgrade-check-v1",
+    "0.93b": "receipt-v1"
+  }
+}

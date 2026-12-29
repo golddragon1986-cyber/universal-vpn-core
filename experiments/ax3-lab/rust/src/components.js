@@ -45,7 +45,7 @@
   const live=()=>window.telemetryLive?.()===true;
   const note=text=>el('div','hint',text);
   const tr=text=>window.uiText?.(text)||text;
-  let latest,reported,serial=0,reading=false,sending='',timer,patched=false,readError='',localVersion='';
+  let latest,reported,serial=0,reading=false,sending='',timer,patched=false,readError='',localVersion='',release;
   const stable=tag=>typeof tag==='string'&&/^v?\d{1,5}\.\d{1,5}(?:\.\d{1,5})?$/.test(tag);
   const tagNumber=tag=>String(tag).replace(/^v/,'').split('.').map(Number);
   function newer(a,b){
@@ -158,6 +158,7 @@
     const local=native?apk||(core?localVersion:''):side?.installed;
     const version=local||(external?'Внешняя установка':apk)||(core?'Версия неизвестна':'Не установлен');
     const title=el('div'),current=el('div','',version);
+    if(key==='panel'&&data.updater?.fixpack==='0.93b-fix1')current.append(el('small','positive','Fix 1'));
     title.append(el('strong','',name));
     if(key==='panel')title.append(el('small','dim','Universal VPN Core'));
     else if(core)title.append(el('small',patched?'positive':'dim',patched?'Патч учёта и DNS':'В составе образа'));
@@ -237,7 +238,7 @@
     if(!latest){
       $('packages').replaceChildren(readError?retryMessage():note('Получение версий…'));return;
     }
-    const host=$('packages'),data=latest,cache=data.cache||{},github=data.github||{},job=github.job||{};
+    const host=$('packages'),data=release===undefined?latest:{...latest,cache:{...latest.cache,uvpnc:release}},cache=data.cache||{},github=data.github||{},job=github.job||{};
     const busy=!!(sending||job.running||data.updater?.busy);
     // Phase and byte counters change frequently. Only the status text needs
     // updating, not every release selector or the supervisor status request.
@@ -246,7 +247,7 @@
     const progress=job.total&&job.running?' · '+size(job.bytes)+' / '+size(job.total):'';
     status.textContent=(job.component?labels[job.component]+' · ':'')+tr(job.phase||'')+progress+
       (job.recovered?' · '+tr('Автоматический откат выполнен'):'');
-    const changed=stamp(host.id,[{...data,github:{...github,job:!!job.running}},sending,patched,localVersion,readError]);
+    const changed=stamp(host.id,[{...data,github:{...github,job:!!job.running}},sending,patched,localVersion,readError,release?.tag]);
     if(!changed)return;
     const noteBox=el('div','box stack'),grid=el('div','box list'),top=el('div','spread'),wrapper=el('div','box stack');
     grid.id='pkg-list';
@@ -283,6 +284,13 @@
     $('release-components').replaceChildren(noteBox)
   }
   window.refreshComponents=read;
+  // Keep the explicit selection across telemetry and catalog refreshes.
+  // null means a selection is pending or failed. Never substitute latest.
+  window.useRelease=item=>{
+    release=item;
+    for(const key of ['panel','mihomo'])selected.delete(key);
+    paint();
+  };
   window.renderReleases=(v,changed)=>{
     if(!visible())return;
     patched=v?.traffic?.source==='core';

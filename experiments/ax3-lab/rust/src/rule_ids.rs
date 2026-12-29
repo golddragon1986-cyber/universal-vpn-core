@@ -8,6 +8,74 @@ type Checked<T> = Result<T, &'static str>;
 const BAD: &str = "Идентификаторы правил не соответствуют сценарию";
 const IDS: &str = "uvpnc-rule-ids";
 
+// Original 0.93b strictly decodes scenario settings. Store new editor metadata
+// alongside them in the same atomic active.json, so the rollback panel can boot.
+const EDITOR_KEYS: &str = "uvpnc_editor_keys";
+const SOURCES: [(&str, &str, bool); 2] = [
+    ("overrides", "/overrides", false),
+    ("library", "/modules/library/entries", true),
+];
+
+pub(crate) fn has_keys(state: &Value) -> bool {
+    SOURCES.iter().any(|&(_, path, library)| {
+        state
+            .pointer(path)
+            .and_then(Value::as_object)
+            .is_some_and(|rows| {
+                rows.values().any(|row| {
+                    let settings = if library { &row["settings"] } else { row };
+                    settings.get("rule_keys").is_some()
+                })
+            })
+    })
+}
+
+pub(crate) fn pack_keys(mut state: Value) -> Value {
+    let mut keys = json!({});
+    for (group, path, library) in SOURCES {
+        if let Some(rows) = state.pointer_mut(path).and_then(Value::as_object_mut) {
+            for (id, row) in rows {
+                let settings = if library {
+                    row.get_mut("settings")
+                } else {
+                    Some(row)
+                };
+                if let Some(k) = settings
+                    .and_then(Value::as_object_mut)
+                    .and_then(|v| v.remove("rule_keys"))
+                {
+                    keys[group][id.as_str()] = k;
+                }
+            }
+        }
+    }
+    state[EDITOR_KEYS] = keys;
+    state
+}
+
+pub(crate) fn restore_keys(state: &mut Value) {
+    let Some(keys) = state.as_object_mut().and_then(|s| s.remove(EDITOR_KEYS)) else {
+        return;
+    };
+    for (group, path, library) in SOURCES {
+        if let Some(rows) = state.pointer_mut(path).and_then(Value::as_object_mut) {
+            for (id, row) in rows {
+                let Some(k) = keys[group].get(id.as_str()) else {
+                    continue;
+                };
+                let settings = if library {
+                    row.get_mut("settings")
+                } else {
+                    Some(row)
+                };
+                if let Some(fields) = settings.and_then(Value::as_object_mut) {
+                    fields.entry("rule_keys").or_insert_with(|| k.clone());
+                }
+            }
+        }
+    }
+}
+
 fn list(v: &Value) -> &[Value] {
     v.as_array().map(Vec::as_slice).unwrap_or_default()
 }
@@ -330,6 +398,24 @@ pub(crate) fn remap_document(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rollback_can_decode_settings_after_rule_edits() {
+        let keys = json!({"rows":["a".repeat(32)],"extra":[]});
+        let settings = json!({"mode":"redir-host","upstreams":["1.1.1.1"],"rules":[],"fallback":"inherit","rule_keys":keys});
+        let state = json!({"overrides":{"one":settings},"modules":{"library":{"entries":{"two":{"settings":settings},"three":{}}}}});
+        assert!(has_keys(&state));
+        let mut disk = pack_keys(state.clone());
+        assert!(!has_keys(&disk));
+        for s in [
+            &disk["overrides"]["one"],
+            &disk["modules"]["library"]["entries"]["two"]["settings"],
+        ] {
+            let mut cfg = json!({"dns":{"enhanced-mode":"redir-host","nameserver":["1.1.1.1"]},"rules":["MATCH,DIRECT"]});
+            crate::settings::apply(&mut cfg, s, &json!([{"value":"DIRECT"}])).unwrap();
+        }
+        restore_keys(&mut disk);
+        assert_eq!(disk, state);
+    }
     fn basic(id: &str, settings: Value, rules: Value) -> (Value, Value) {
         let mut cfg = json!({"rules":rules});
         let mut view = json!({"settings":settings,"source_rules":rules});

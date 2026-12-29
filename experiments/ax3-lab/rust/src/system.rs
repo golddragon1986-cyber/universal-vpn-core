@@ -231,7 +231,8 @@ fn inspection(module: &str, action: &str) -> bool {
                 | ("router" | "scenario", "inspect")
                 | ("scenario", "legacy" | "lookup" | "capture")
                 | ("system", "legacy_preview" | "veth-check" | "memory-read")
-                | ("upgrade", "status")
+                | ("upgrade", "status" | "versions" | "preview")
+                | ("image", "check")
                 | ("vpn", "delete_preview" | "subscription_address")
         )
 }

@@ -908,9 +908,29 @@ main{padding-top:10px}
 <section hidden class="stack" id="scheduler"></section>
 <section hidden class="stack" id="templates"></section>
 <section hidden class="stack" id="components">
+ <section id="release-picker" class="box stack">
+  <div class="spread" style="flex-wrap:wrap;gap:10px">
+   <h3>Universal VPN Core</h3>
+   <div class="flex wrap" style="max-width:100%">
+    <select id="release-target" hidden style="max-width:100%"></select>
+    <button type="button" id="release-list">Выбрать версию</button>
+    <button type="button" id="release-more" hidden>Ещё</button>
+   </div>
+  </div>
+  <div id="release-info" class="hint" role="status"></div>
+  <div class="flex wrap">
+   <button id="update-diagnose" type="button">Проверить готовность</button>
+   <button id="update-archive" type="button" hidden>Выбрать GitHub TAR</button>
+   <a class="button" id="update-report" download="uvpnc-update.json" hidden>Скачать отчёт</a>
+  </div>
+  <div id="update-issues" class="stack" role="status" hidden style="overflow-wrap:anywhere;min-width:0"></div>
+ </section>
  <section id="image-update" class="box spread" hidden style="flex-wrap:wrap">
   <div><h3>Образ контейнера</h3><div id="image-info" style="color:var(--muted)" role="status"></div></div>
-  <button type="button" class="primary" id="image-check">Проверить / обновить образ</button>
+  <div class="flex wrap">
+   <label id="archive-option" hidden><input type="checkbox" id="image-archive" style="width:auto"> GitHub TAR</label>
+   <button type="button" class="primary" id="image-check">Проверить / обновить образ</button>
+  </div>
  </section>
  <div id="packages" class="stack"></div><div class="stack" id="release-components"></div>
 </section>
@@ -1080,6 +1100,7 @@ async function request(path,data){
     if(!response.ok||result===null||result.ok===false||data&&path!=='native/run'&&result.ok!==true){
       const error=new Error(typeof result?.message==='string'?result.message:'Запрос не выполнен (HTTP '+response.status+')');
       error.unconfirmed=result===null||response.status>=500&&!result.message;
+      if(result?.issue?.code)error.issue=result.issue;
       throw error
     }
     return result
