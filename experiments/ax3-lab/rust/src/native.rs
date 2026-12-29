@@ -1356,6 +1356,27 @@ fn operation(edit: bool, req: Value, log: &mut Option<crate::system::Ticket>) ->
     if !edit && module == "network" && action == "lookup" && args["applied"] == true {
         return crate::network::run(&base["modules"]["network"], action, args, &base["view"]);
     }
+    if !edit && module=="network" && action=="domains" {
+        let plan=plan_id(&base,&id);
+        let scenario=args["key"].as_str().unwrap_or(plan);
+        let client=args["client"].as_str().unwrap_or("*");
+        let revision=base["view"]["revision"].as_u64().ok_or("Нет ревизии")?;
+        return crate::network::domain_page(args,revision,scenario,client,||{
+            let input=as_candidate(&base);
+            let net=&input["modules"]["network"];
+            let table=if client=="*" {String::new()} else {
+                crate::network::client_table(net,client,scenario)?
+                    .ok_or("Назначение отключено или полностью перекрыто")?
+            };
+            let candidate=if client=="*" && scenario!=plan {
+                scenario_candidate(&base,scenario,None)?
+            } else {
+                build_view(plan,&input,true)?
+            };
+            Ok((candidate.config,candidate.view,table,
+                if client=="*" {net.clone()} else {Value::Null}))
+        });
+    }
     if !edit && module=="network" && action=="routes_page" {
         if let Some(client) = args["client"].as_str().filter(|v| !v.is_empty() && *v!="*") {
             let input = as_candidate(&base);

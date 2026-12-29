@@ -9,6 +9,7 @@ mod client_edits;
 mod dns;
 pub(crate) use dns::{dns_scope, domain as local_domain, remove_inherited};
 mod domain;
+pub(crate) use domain::search as domain_page;
 mod policy;
 pub(crate) use policy::{assigned_ids, client_table, router_clients, rule_exports, scenario_sources};
 mod probe;
@@ -451,7 +452,6 @@ pub fn run(data: &Value, action: &str, args: &Value, view: &Value) -> Checked<Va
             }
             Ok(json!({"ok":true,"counts":counts}))
         }
-        "domains" => domain::search(data, args),
         "router_zones" => crate::router::dns_zones(),
         "leases" => crate::router::leases(),
         "client_rsc" => {

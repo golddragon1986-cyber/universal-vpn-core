@@ -606,6 +606,10 @@ fn catalog(data: &Value, view: &Value) -> Checked<Value> {
     let mut rows = Vec::new();
     let mut keys = BTreeSet::new();
     for (key, row) in providers(&cfg) {
+        // A hot reload may leave the retired automatic list in the boot snapshot.
+        if key=="RU-BLOCKED" && data.get(key).is_none() &&
+            !list(&view["network"]["providers"]).iter().any(|name|name==key) &&
+            live.as_ref().and_then(|v|v["providers"].get(key)).is_none() {continue}
         keys.insert(key.as_str());
         let provider = live.as_ref().and_then(|q| q["providers"].get(key));
         let record = &data[key];

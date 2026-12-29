@@ -318,25 +318,58 @@ fn scan_mrs(path: &Path, query: &Query, behavior: &str) -> Option<ResultSet> {
     Some(result)
 }
 
-fn scan_text(bytes: &[u8], query: &Query, kind: &str, yaml: bool) -> Option<ResultSet> {
-    let mut result = ResultSet::default();
+fn visit_text(bytes: &[u8], yaml: bool, mut emit: impl FnMut(&str)) -> Option<()> {
     if yaml {
         let doc: Value = serde_yaml::from_slice(bytes).ok()?;
         match doc.get("payload")? {
             Value::Null => {}
             Value::Array(lines) => {
                 for line in lines {
-                    result.visit(query, kind, line.as_str()?)
+                    emit(line.as_str()?)
                 }
             }
             _ => return None,
         }
     } else {
         for line in std::str::from_utf8(bytes).ok()?.lines() {
-            result.visit(query, kind, line)
+            emit(line)
         }
     }
+    Some(())
+}
+
+fn scan_text(bytes: &[u8], query: &Query, kind: &str, yaml: bool) -> Option<ResultSet> {
+    let mut result = ResultSet::default();
+    visit_text(bytes,yaml,|line|result.visit(query,kind,line))?;
     Some(result)
+}
+
+// Enumerate only installed, path-checked providers from the compiled rule table.
+// A domain refresh must never fetch data or follow a browser-provided path.
+pub(crate) fn visit_domains(provider:&Value, mut emit:impl FnMut(&str))->Option<()> {
+    let kind=provider["behavior"].as_str()?;
+    if !matches!(kind,"domain"|"classical"){return None}
+    match provider["type"].as_str()? {
+        "inline"=>{
+            for item in provider["payload"].as_array()? {emit(item.as_str()?)}
+            Some(())
+        }
+        "file"=>{
+            let file=local(Path::new(ROOT),provider["path"].as_str()?)?;
+            let ext=file.extension()?.to_str()?;
+            let format=provider["format"].as_str().unwrap_or(ext);
+            match (format,ext) {
+                ("mrs","mrs") if kind=="domain"=>{
+                    let bytes=read_file(&file,MAX_FILE)?;
+                    crate::geo::visit_mrs(&bytes,"domain",emit).ok()
+                }
+                ("yaml"|"yml","yaml"|"yml")=>visit_text(&read_file(&file,MAX_YAML)?,true,emit),
+                ("text"|"txt"|"list","txt"|"text"|"list")=>visit_text(&read_file(&file,MAX_YAML)?,false,emit),
+                _=>None,
+            }
+        }
+        _=>None
+    }
 }
 
 fn scan(root: &Path, provider: &Value, query: &Query) -> Option<ResultSet> {

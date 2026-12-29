@@ -56,6 +56,15 @@ function installMocks(initial) {
     if (module === 'vpn' && action === 'subscription') return reply({ok:true});
     if (module === 'network' && action === 'router_audit') return reply({ok:true,checked:42,token:'preview',can_restore:true,
       changes:[{path:'ip/route',key:'198.18.0.0/16',problem:'disabled',fields:['disabled'],repairable:true}]});
+    if (module === 'scenario' && action === 'inspect' && status.domainTest)
+      return reply({settings:status.settings,targets:status.network.targets,client_effective:true});
+    if (module === 'network' && action === 'domains' && status.domainTest) {
+      (api.domains??=[]).push(args);
+      const domain=(args.client!=='*'?'laptop':args.key===status.active?'common':'preview')+'.example.org';
+      return reply({ok:true,total:1,source:1,direct:0,filtered:0,local:0,deleted:0,found:1,rows:[
+        {domain,origin:'source',from_set:true,service:'test-mrs',mode:'inherit',enabled:true,valid:true,editable:true}
+      ]});
+    }
     if (module === 'network' && action === 'routes_page') return reply({ok:true, page:1, size:40, count:0, rows:[]});
     if (module === 'router' && action === 'inspect' && status.fixtureRoutes)
       return reply({ok:true, routes:status.fixtureRoutes});
@@ -229,6 +238,32 @@ async function routeScope(browser, errors) {
   return {ok:exact&&filtered.includes('192.168.88.0/24')&&!filtered.includes('10.0.0.35/32'),exact};
 }
 
+async function domainScope(browser,errors) {
+  const snapshot=status();
+  snapshot.domainTest=true;
+  snapshot.network.clients=[{id:'pc',address:'10.0.0.35',route:'SCENARIO:'+B+':DIRECT',enabled:true,name:'Laptop'}];
+  const page=await openPanel(browser,'dns',snapshot,errors);
+  const panel=page.locator('#dns details').filter({has:page.locator('#network-domains-dns')});
+  await panel.locator('summary').first().click();
+  await panel.getByText('common.example.org').waitFor();
+  await page.locator('#dns-scenario').selectOption(B);
+  await panel.getByText('preview.example.org').waitFor();
+  await page.locator('#dns-client').selectOption('pc');
+  await panel.getByText('laptop.example.org').waitFor();
+  assert.equal(await panel.getByText('Добавить домены').count(),0);
+  assert.equal(await panel.getByText('Обновить источник').count(),0);
+  assert.equal(await panel.getByText('Очистить источник').count(),0);
+  await button(panel,'Обновить').click();
+  await panel.getByText('Список обновлён из правил и локальных наборов.').waitFor();
+  const last=await page.evaluate(()=>testAPI.domains.at(-1));
+  assert.equal(last.key,B);
+  assert.equal(last.client,'pc');
+  assert.equal(last.refresh,true);
+  await page.locator('#dns-client').selectOption('*');
+  await panel.getByText('common.example.org').waitFor();
+  assert.equal(await page.evaluate(()=>testAPI.submissions.length),0);
+  return {ok:true};
+}
 async function auditRouter(browser,errors) {
   const page=await openPanel(browser,'core',{...status(),router_configured:true},errors);
   const repair=page.locator('#router-repair');
@@ -409,7 +444,7 @@ async function main() {
     '--disable-background-networking', '--disable-sync', '--no-first-run',
     '--disable-component-update', '--host-resolver-rules=MAP * ~NOTFOUND'
   ]});
-  const tests = [scenarios, dns, routes, auditRouter, routeScope, staleTask, availability, nestedOr];
+  const tests = [scenarios, dns, domainScope, routes, auditRouter, routeScope, staleTask, availability, nestedOr];
   let failed = 0, broken = 0;
   try {
     for (const test of tests) {

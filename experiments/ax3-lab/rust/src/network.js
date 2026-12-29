@@ -978,7 +978,11 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
         if(missing.length)status.textContent+=' Перед включением загрузите GeoDAT в редакторе сценария · '+missing.map(r=>r.key).join(', ');
       }catch(e){if(valid())status.textContent=e.message}
     }
-    picker.onchange=()=>{dnsSelection.key=picker.value;dnsSelection.follow=picker.value===current;load()};
+    picker.onchange=()=>{
+      dnsSelection.key=picker.value;dnsSelection.follow=picker.value===current;
+      const root=byId('dns-extra');root._network=null;
+      window.renderNetwork(state,'dns');
+    };
     load();
   }
   async function saveScenario(key,settings){
@@ -1794,11 +1798,15 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
     return block(spread(el('h2','','Ручной экспорт политик RouterOS'),action('Подготовить RSC',open,!!s.pending||!choices.length)),summary)
   }
   function domainList(page){
-    const prefs=domainPages[prefix+page]??={opened:false,query:'',origin:'all',status:'all',page:0};
+    const client=dnsMember(),key=dnsSelection.key||s.planned||s.active;
+    const shared=client==='*',editable=shared&&key===(s.planned||s.active);
+    const previous=domainPages[prefix+page];
+    const prefs=previous?.client===client&&previous.key===key?previous:
+      (domainPages[prefix+page]={client,key,opened:!!previous?.opened,query:'',origin:'all',status:'all',page:0});
     const destination=prefix+'network-domains-'+page;
     const output=el('div'),count=note(''),statusText=note(''),navigation=line(),summary=el('summary','', 'Список доменов');
     output.id=destination;
-    const labels={all:'Все источники',source:'Автоматические',local:'Локальные',service:'Из правил',deleted:'Удалённые'};
+    const labels={all:'Все источники',source:'Из наборов',service:'Из правил',...(shared?{local:'Локальные',deleted:'Удалённые'}:{})};
     const origin=select(Object.entries(labels),prefs.origin);
     const status=select([['all','Все состояния'],['enabled','Включено'],['disabled','Отключено']],prefs.status);
     const search=input(prefs.query,'example.org','search');
@@ -1809,7 +1817,8 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
     summary.style.cssText='font-size:16px;font-weight:650;cursor:pointer';
     let response=null,pending=false;
     const update=async(op,args={})=>{
-      check();statusText.textContent=op==='refresh'?'Загружаем и проверяем источник…':'Подготовка набора правил…';
+      check();if(!editable)throw Error('Для изменений откройте правило или сценарий');
+      statusText.textContent='Подготовка набора правил…';
       try{await window.moduleEdit('network','domain_'+op,args)}
       finally{statusText.textContent=''}
     };
@@ -1825,40 +1834,54 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
     }
     function filters(){
       if(!response)return;
-      const dialog=modal('Фильтры автоматического списка'),text=area(response.filters||'',5);
+      const dialog=modal('Фильтры отображения доменов'),text=area(response.filters||'',5);
       text.placeholder='*.example.org; re:^cdn[0-9]+[.]example[.]net$';text.maxLength=1500;
       dialog.content.append(field('Исключить совпадения · до 30 фильтров через точку с запятой',text),
-        note('Маски поддерживают символы * и ?, а также диапазоны [a-z]. Префикс re: включает регулярное выражение. Фильтры не затрагивают локальные записи.'));
+        note('Маски * и ? и выражения с префиксом re: скрывают совпадения в списке. Правила маршрутизации остаются прежними.'));
       dialog.save('Сохранить в черновик',()=>update('filters',{filters:text.value}));dialog.open()
     }
-    async function load(at=0,reindex=false){
+    async function load(at=0,refresh=false){
       if(pending)return;
-      pending=true;statusText.textContent='Получаем список…';
+      pending=true;reload.disabled=true;
+      statusText.textContent=refresh?'Читаем правила и локальные наборы…':'Получаем список…';
       Object.assign(prefs,{query:search.value.trim(),origin:origin.value,status:status.value,page:at});
       try{
-        const result=await run('domains',{query:prefs.query,origin:prefs.origin,status:prefs.status,page:at,reindex});
+        const result=await run('domains',{key,client,query:prefs.query,origin:prefs.origin,status:prefs.status,page:at,refresh});
         if(!details.isConnected)return;
+        if(!result.rows.length&&at>0){pending=false;return load(0)}
         response=result;
-        count.textContent='Всего '+result.total+' · включено '+result.enabled+' · источник '+result.source+' · отфильтровано '+result.filtered+' · локальных '+result.local+' · удалено '+result.deleted;
-        statusText.textContent=result.reindex?'После перезапуска доступен MRS. Для поиска по источнику восстановите индекс в ОЗУ.':
-          result.missing?'Автоматический список не загружен. Можно добавлять локальные домены.':'';
+        count.textContent='Всего '+result.total+' · из наборов '+result.source+' · из правил '+result.direct+
+          (shared?' · локальных '+result.local+' · отфильтровано '+result.filtered:'');
+        const messages=[];
+        if(result.truncated)messages.push('Показана часть списка из-за ограничения памяти.');
+        if(result.unavailable?.length)messages.push('Не удалось прочитать · '+result.unavailable.join(', '));
+        statusText.classList.toggle('warn',!!messages.length);
+        statusText.textContent=messages.join(' ')||(refresh?'Список обновлён из правил и локальных наборов.':'');
         const rows=list(result.rows).map(row=>{
-          const mode=select([['inherit','Наследовать'],['FakeIP','FakeIP'],['RealIP','RealIP'],['NODOMAIN','NXDOMAIN']],row.mode);
+          const actions=line(),ref=window.ruleIdentity?.ruleRef(s,row.rule_uid);
+          const title=row.from_set?row.service:ref?.name||labels[row.origin];
+          const links=window.editorLinks;
+          let source=title;
+          if(ref?.kind==='rule')source=links?.rule(ref.id,title)||title;
+          else if(ref?.kind==='scenarioRule')source=links?.scenarioRule(ref.id,{rule_uid:row.rule_uid,scenario_id:ref.id},title)||title;
+          else if(!ref&&row.rule_uid&&row.origin!=='local')source=links?.scenario(key,title)||title;
+          const mode=select([['inherit','Как в сценарии'],['FakeIP','FakeIP'],['RealIP','RealIP'],['NODOMAIN','NXDOMAIN']],row.mode);
           mode.setAttribute('aria-label','Ответ DNS для '+row.domain);
           mode.onchange=async()=>{mode.disabled=true;try{await update('dns',{domain:row.domain,mode:mode.value})}
             catch(e){mode.value=row.mode;toast(e.message,true)}finally{mode.disabled=false}};
-          const actions=line();
-          if(row.origin==='service'){actions.append(note(row.service))}
-          else{
+          if(editable&&row.valid&&row.editable){
             actions.append(action(row.enabled?'Исключить':row.origin==='deleted'?'Вернуть':'Включить',
-              ()=>update(row.enabled?'disable':'enable',{domain:row.domain})));
-            if(row.origin!=='deleted')actions.append(button('Удалить',()=>confirmChange('Удалить домен?',row.domain,'delete',{domain:row.domain})))
+              ()=>update(row.enabled?'disable':'enable',{domain:row.domain,from_set:row.from_set})));
+            if(row.origin!=='deleted')actions.append(button('Удалить',()=>confirmChange('Удалить домен?',row.domain,'delete',{domain:row.domain,from_set:row.from_set})))
           }
-          actions.append(action('Проверить',async()=>{
-            const answer=await run('dns',{domain:row.domain,type:'A',server:'listener'});
-            statusText.textContent=row.domain+' · '+(answer.answers.join(', ')||'DNS-код '+answer.status)+' · '+answer.ms+' мс'
-          }));
-          return [row.domain,labels[row.origin],row.enabled?'Включено':'Отключено',mode,actions]
+          if(row.valid&&key===(shared?s.active:personalKey(s.network.clients.find(v=>v.id===client)?.route)?.[1])&&(!s.pending||shared)){
+            actions.append(action('Проверить',async()=>{
+              const answer=await run('dns',{domain:row.domain,type:'A',...(shared?{server:'listener'}:{server:'client',client})});
+              statusText.textContent=row.domain+' · '+(answer.answers.join(', ')||'DNS-код '+answer.status)+' · '+answer.ms+' мс'
+            }));
+          }
+          return [row.domain,source,row.pattern?'Шаблон':row.enabled?'Включено':'Отключено',
+            editable&&row.valid?mode:row.mode==='inherit'?'Как в сценарии':row.mode,actions]
         });
         table(destination,['Домен','Источник','Статус','Ответ DNS','Действия'],rows,'Нет подходящих доменов');
         const pages=Math.max(1,Math.ceil(result.found/25));
@@ -1868,20 +1891,23 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
             action('Далее',()=>go(at+1),at+1>=pages));
         }
         footer.hidden=pages<=1;
-        if(result.reindex)navigation.append(action('Восстановить индекс',()=>load(at,true)));
         configure.disabled=false;
-      }catch(e){statusText.textContent=e.message}
-      finally{pending=false}
+      }catch(e){
+        response=null;configure.disabled=true;count.textContent='';output.replaceChildren();
+        navigation.replaceChildren();footer.hidden=true;statusText.textContent=e.message
+      }finally{pending=false;reload.disabled=false}
     }
     const configure=button('Фильтры',filters,true);
-    const tools=line(primary('Добавить домены',add),action('Обновить источник',()=>update('refresh')),configure,
-      button('Очистить источник',()=>confirmChange('Очистить автоматический список?',
-        'Локальные записи сохранятся. Текущий источник останется действующим до применения конфигурации.','clear')));
-    if(net.domains)tools.append(button('Вернуть настройки профиля',()=>confirmChange('Отменить изменения списка?',
-      'Будут сброшены локальные добавления, исключения и обновления источника из этого редактора.','reset')));
+    const reload=button('Обновить',()=>load(0,true));reload.className='primary';
+    const tools=line(reload);
+    if(editable)tools.append(button('Добавить домены',add),configure);
+    if(editable&&net.domains)tools.append(button('Вернуть настройки профиля',()=>confirmChange('Отменить изменения списка?',
+      'Будут сброшены локальные дополнения, исключения и DNS-ответы этого редактора.','reset')));
+    const context=note('Правила и локальные наборы · '+(shared?'Общие':participants(s).get(client))+' · '+
+      (list(s.scenarios).find(i=>i.id===key)?.name||key)+(s.pending?' · Черновик':''));
     search.onkeydown=e=>{if(e.key==='Enter')submit.click()};
     origin.onchange=status.onchange=()=>load(0);
-    const content=stack(tools,count,grid(field('Домен или часть имени',search),field('Источник',origin),field('Состояние',status)),spread(submit,navigation),statusText,output,footer);
+    const content=stack(spread(context,tools),count,grid(field('Домен или часть имени',search),field('Источник',origin),field('Состояние',status)),spread(submit,navigation),statusText,output,footer);
     content.style.marginTop='16px';details.append(content);
     details.ontoggle=()=>{prefs.opened=details.open;if(details.open&&!response)load(prefs.page)};
     details.open=prefs.opened;
@@ -1945,7 +1971,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
     });
     if(page==='dns'){
       const groups=dnsGroups();
-      if(dnsMember()!=='*'){root.replaceChildren(stack(groups.section,diagnostics(groups.actions)));return}
+      if(dnsMember()!=='*'){root.replaceChildren(stack(groups.section,diagnostics(groups.actions),domainList(page)));return}
       const [hosts,fillHosts]=collection('hosts'),[zones,fillZones]=zoneTable(groups.updateRouter);
       root.replaceChildren(stack(groups.section,hosts,zones,diagnostics(groups.actions),domainList(page)));
       fillHosts();fillZones();return

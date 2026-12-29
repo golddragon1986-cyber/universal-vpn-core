@@ -36,6 +36,12 @@ cd /etc/mihomo
  grep -q '"ready":true' /tmp/ready
  wget -qO /tmp/status "$api/status"
  report applied /tmp/status
+ for who in pc office; do
+   request run '"module":"network","action":"domains","args":{"key":"5ef5ef0364b6939c","client":"'$who'","refresh":true}'
+   report domains$who /tmp/result
+ done
+ request run '"module":"network","action":"domains","args":{"key":"0000000000000000","client":"*","refresh":true}'
+ report domainsmain /tmp/result
  request edit '"module":"network","action":"replace","args":{"kind":"routes","rows":[{"id":"private","members":["pc"],"name":"PC","network":"9.9.9.0/24","metric":77,"target":"REJECT","enabled":true},{"id":"main","name":"Common","network":"9.9.9.0/24","metric":88,"target":"DIRECT","enabled":true}]}'
  for who in pc office '*'; do
     request run '"module":"network","action":"routes_page","args":{"client":"'$who'","query":"9.9.9.0/24","page":1}'
