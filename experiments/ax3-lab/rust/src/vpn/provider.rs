@@ -133,6 +133,8 @@ pub(super) fn transport(p: &Value) -> &'static str {
         "udp" => "UDP",
         "ws" => "WS",
         "grpc" => "gRPC",
+        "mkcp" | "kcp" => "mKCP",
+        "mekya" => "Mekya",
         "http" => "HTTP",
         "xhttp" => "XHTTP",
         "h2" => "H2",

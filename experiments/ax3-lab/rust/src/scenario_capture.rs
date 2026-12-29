@@ -221,7 +221,14 @@ fn domain_ports(cfg: &Value) -> (BTreeSet<String>, BTreeSet<String>) {
         if !parts.iter().any(|leaf| {
             matches!(
                 leaf["kind"].as_str(),
-                Some("DOMAIN" | "DOMAIN-SUFFIX" | "DOMAIN-KEYWORD" | "DOMAIN-REGEX" | "GEOSITE")
+                Some(
+                    "DOMAIN"
+                        | "DOMAIN-SUFFIX"
+                        | "DOMAIN-KEYWORD"
+                        | "DOMAIN-WILDCARD"
+                        | "DOMAIN-REGEX"
+                        | "GEOSITE"
+                )
             ) || (leaf["kind"] == "RULE-SET"
                 && leaf["value"]
                     .as_str()

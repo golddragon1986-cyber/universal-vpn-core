@@ -176,6 +176,13 @@ struct Plan {
 }
 
 fn upstream(raw: &str, serial: &[(u16, Vec<Endpoint>)]) -> Vec<Endpoint> {
+    // A TCP-only client relay must never downgrade HTTP/3 or use a direct resolver.
+    if raw
+        .split_once('#')
+        .is_some_and(|(_, flags)| flags.split('&').any(|f| matches!(f, "h3" | "h3=true")))
+    {
+        return Vec::new();
+    }
     let s = raw.split('#').next().unwrap_or("");
     if let Some(port) = s
         .strip_prefix("udp://127.0.0.1:")
@@ -187,7 +194,10 @@ fn upstream(raw: &str, serial: &[(u16, Vec<Endpoint>)]) -> Vec<Endpoint> {
             .map(|f| f.1.clone())
             .unwrap_or_default();
     }
-    Endpoint::parse(s).into_iter().collect()
+    Endpoint::parse(s)
+        .into_iter()
+        .filter(|v| !matches!(v, Endpoint::Quic(_) | Endpoint::H3(_)))
+        .collect()
 }
 
 impl Plan {
@@ -645,6 +655,7 @@ fn exchange(port: u16, server: &Endpoint, packet: &[u8], deadline: Instant) -> O
             send(&mut raw, packet)?;
             return frame(&mut raw);
         }
+        Endpoint::Quic(_) | Endpoint::H3(_) => return None,
         Endpoint::Doh(url) | Endpoint::Tls(url) => url::Url::parse(url).ok()?,
     };
     let host = url.host_str()?;

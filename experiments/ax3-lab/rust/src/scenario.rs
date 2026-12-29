@@ -23,7 +23,14 @@ pub(crate) fn parse(text: &str) -> Checked<Value> {
             .ok_or("Ожидается тип и условие правила")?;
         if !matches!(kind, "AND" | "OR" | "NOT") {
             let val = payload.strip_suffix(",no-resolve").unwrap_or(payload);
-            if val.is_empty() || val.contains(',') || kind.is_empty() {
+            if val.is_empty()
+                || kind.is_empty()
+                || (val.contains(',')
+                    && !matches!(
+                        kind,
+                        "DOMAIN-REGEX" | "PROCESS-NAME-REGEX" | "PROCESS-PATH-REGEX"
+                    ))
+            {
                 return Err("Проверьте значение условия");
             }
             return Ok(json!({"kind":kind,"value":val,"no_resolve":payload!=val}));

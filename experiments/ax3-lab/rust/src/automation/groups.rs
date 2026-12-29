@@ -7,6 +7,8 @@ use super::*;
 struct Group {
     name: String,
     strategy: String,
+    #[serde(default, rename = "hash-key")]
+    hash_key: String,
     failure: String,
     members: Vec<String>,
     conditions: Conditions,
@@ -48,6 +50,15 @@ fn check(raw: &Value, id: &str) -> Checked<Group> {
     if id == SHARED && !matches!(group.failure.as_str(), "DIRECT" | "REJECT") {
         return Err("Проверьте резерв общего пула");
     }
+    if !group.hash_key.is_empty()
+        && (group.hash_key != "in-user"
+            || !matches!(
+                group.strategy.as_str(),
+                "consistent-hashing" | "sticky-sessions"
+            ))
+    {
+        return Err("Для hash-key выберите привязку по пользователю и стратегию с хешированием");
+    }
     if !strategy::allowed(&group.strategy) {
         return Err("Проверьте стратегию");
     }
@@ -74,6 +85,18 @@ fn check(raw: &Value, id: &str) -> Checked<Group> {
         return Err("Проверьте фильтры по имени");
     }
     Ok(group)
+}
+
+#[test]
+fn explicit_hash_key_only_for_hashing_strategies() {
+    let mut group = json!({"name":"Example","strategy":"consistent-hashing","hash-key":"in-user","members":["enabled"],"failure":"REJECT",
+        "conditions":{"include":[],"exclude":[],"enabled_only":false,"interval":60,"timeout":5000}});
+    assert!(check(&group, "test").is_ok());
+    group["strategy"] = "round-robin".into();
+    assert!(check(&group, "test").is_err());
+    group["strategy"] = "sticky-sessions".into();
+    group["hash-key"] = "unknown".into();
+    assert!(check(&group, "test").is_err());
 }
 
 pub(super) fn chain<'a>(all: &'a Value, id: &'a str) -> Checked<(Vec<&'a str>, &'a str)> {
@@ -262,7 +285,11 @@ pub(super) fn compile(data: &Value, cfg: &mut Value, view: &mut Value) -> Checke
         links.insert(id.as_str(), effective);
         if !members.is_empty() {
             let tag = format!("{id}-POOL");
-            out.push(group(&tag, &g.strategy, members, id, c));
+            let mut pool = group(&tag, &g.strategy, members, id, c);
+            if !g.hash_key.is_empty() {
+                pool["hash-key"] = g.hash_key.into();
+            }
+            out.push(pool);
             primary.insert(id.as_str(), tag);
         }
     }

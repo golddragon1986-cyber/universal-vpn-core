@@ -405,6 +405,26 @@ pub fn apply(data: &Value, cfg: &mut Value, view: &mut Value) -> Checked<()> {
         }
         cfg["sniffer"]["bittorrent"] = true.into();
     }
+    if cfg["rules"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain(
+            cfg["sub-rules"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .flat_map(|(_, rows)| rows.as_array().into_iter().flatten()),
+        )
+        .filter_map(Value::as_str)
+        .any(|rule| {
+            rule.split('(')
+                .any(|s| s.starts_with("PROCESS-") || s.starts_with("UID,"))
+        })
+        && matches!(cfg["find-process-mode"].as_str(), None | Some("off"))
+    {
+        cfg["find-process-mode"] = "strict".into();
+    }
     let mut fake_names = 0;
     let mut fake_catch = false;
     let mut fake_sets = Vec::new();
@@ -415,16 +435,19 @@ pub fn apply(data: &Value, cfg: &mut Value, view: &mut Value) -> Checked<()> {
             .flatten()
             .filter_map(Value::as_str)
         {
-            let mut fields = rule.split(',');
-            let triple = (fields.next(), fields.next(), fields.next());
-            match triple {
-                (Some("MATCH"), Some("fake-ip"), _) => fake_catch = true,
-                (Some("DOMAIN" | "DOMAIN-SUFFIX"), _, Some("fake-ip")) => fake_names += 1,
-                (Some("RULE-SET"), Some(name), Some("fake-ip"))
-                    if cfg["rule-providers"].get(name).is_some() =>
-                {
-                    fake_sets.push(name)
-                }
+            match rule.rsplit_once(',') {
+                Some(("MATCH", "fake-ip")) => fake_catch = true,
+                Some((expr, "fake-ip")) => match expr.split_once(',') {
+                    Some((
+                        "DOMAIN" | "DOMAIN-SUFFIX" | "DOMAIN-WILDCARD" | "DOMAIN-REGEX"
+                        | "DOMAIN-KEYWORD",
+                        _,
+                    )) => fake_names += 1,
+                    Some(("RULE-SET", name)) if cfg["rule-providers"].get(name).is_some() => {
+                        fake_sets.push(name)
+                    }
+                    _ => {}
+                },
                 _ => {}
             }
         }

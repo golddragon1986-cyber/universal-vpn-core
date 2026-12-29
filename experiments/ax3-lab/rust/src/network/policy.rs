@@ -412,6 +412,18 @@ fn ipv6_network(s: &str) -> bool {
         _ => false,
     }
 }
+fn ranges(value: &str, max: u32) -> bool {
+    let parse = |s: &str| {
+        s.parse::<u32>()
+            .ok()
+            .filter(|n| *n <= max && s.bytes().all(|b| b.is_ascii_digit()))
+    };
+    value.split('/').count() <= 28
+        && value.split('/').all(|part| {
+            let (lo, hi) = part.split_once('-').unwrap_or((part, part));
+            parse(lo).zip(parse(hi)).is_some_and(|(lo, hi)| lo <= hi)
+        })
+}
 fn condition(
     c: &Condition,
     depth: u8,
@@ -446,19 +458,70 @@ fn condition(
         return Ok(format!("{kind},({}){suffix}", parts.join(",")));
     }
     let val = c.value.trim();
+    let regex = matches!(
+        kind,
+        "DOMAIN-REGEX" | "PROCESS-NAME-REGEX" | "PROCESS-PATH-REGEX"
+    );
     if !c.children.is_empty()
         || val.is_empty()
         || val.len() > 512
         || val.chars().any(char::is_control)
-        || val.contains(',')
-        || ((depth > 0 || kind != "DOMAIN-REGEX") && val.contains(['(', ')']))
+        || (!regex && val.contains(','))
+        || (regex && val.ends_with(",no-resolve"))
+        || ((depth > 0 || !regex) && val.contains(['(', ')']))
     {
         return Err("Недопустимое значение условия");
     }
     let valid = match kind {
         "DOMAIN" | "DOMAIN-SUFFIX" => dns::domain(val),
         "DOMAIN-KEYWORD" => !val.chars().any(char::is_whitespace),
-        "DOMAIN-REGEX" => !val.contains("(?=") && !val.contains("(?<"),
+        "DOMAIN-WILDCARD" => {
+            val.len() <= 253
+                && val
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.?*".contains(&b))
+        }
+        _ if regex => !val.contains("(?=") && !val.contains("(?<") && !val.contains("(?!"),
+        "DSCP" => ranges(val, 63),
+        "UID" => ranges(val, u32::MAX),
+        "IN-TYPE" => val.split('/').all(|t| {
+            matches!(
+                t.to_ascii_uppercase().as_str(),
+                "HTTP"
+                    | "HTTPS"
+                    | "SOCKS4"
+                    | "SOCKS5"
+                    | "SHADOWSOCKS"
+                    | "SNELL"
+                    | "VMESS"
+                    | "VLESS"
+                    | "REDIR"
+                    | "TPROXY"
+                    | "TROJAN"
+                    | "TUNNEL"
+                    | "TUN"
+                    | "TUIC"
+                    | "HYSTERIA2"
+                    | "ANYTLS"
+                    | "MIERU"
+                    | "SUDOKU"
+                    | "TRUSTTUNNEL"
+                    | "NAIVE"
+                    | "SHADOWQUIC"
+                    | "INNER"
+            )
+        }),
+        "IN-NAME" | "IN-USER" | "REMATCH-NAME" => val.split('/').all(|s| !s.trim().is_empty()),
+        "PROCESS-NAME" | "PROCESS-PATH" | "PROCESS-NAME-WILDCARD" | "PROCESS-PATH-WILDCARD" => true,
+        "IP-SUFFIX" | "SRC-IP-SUFFIX" => val.split_once('/').is_some_and(|(ip, bits)| {
+            ip.parse::<std::net::IpAddr>()
+                .ok()
+                .zip(bits.parse::<u8>().ok())
+                .is_some_and(|(addr, len)| len > 0 && len <= if addr.is_ipv4() { 32 } else { 128 })
+        }),
+        // A catch-all is only a rule. RouterOS exports still require Prefix::parse.
+        "IP-CIDR" | "SRC-IP-CIDR" if val == "0.0.0.0/0" => true,
+        "IP-CIDR" | "SRC-IP-CIDR" | "IP-CIDR6" if val == "::/0" => true,
         "GEOIP" | "SRC-GEOIP" | "GEOSITE" => val
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_.!@".contains(&b)),
@@ -468,7 +531,7 @@ fn condition(
         "IP-CIDR" | "SRC-IP-CIDR" => Prefix::parse(val).is_ok(),
         "IP-CIDR6" => ipv6_network(val),
         "NETWORK" => matches!(val, "tcp" | "udp"),
-        "SRC-PORT" | "DST-PORT" => ports(val),
+        "SRC-PORT" | "DST-PORT" | "IN-PORT" => ports(val),
         "PROTOCOL" => depth == 0 && val == "bittorrent",
         _ => false,
     };
@@ -476,7 +539,10 @@ fn condition(
         return Err("Условие некорректно или набор правил отсутствует в сценарии");
     }
     let extra = if c.no_resolve {
-        if !matches!(kind, "IP-CIDR" | "IP-CIDR6" | "GEOIP" | "RULE-SET") {
+        if !matches!(
+            kind,
+            "IP-CIDR" | "IP-CIDR6" | "IP-SUFFIX" | "GEOIP" | "RULE-SET"
+        ) {
             return Err("Здесь нельзя отключать разрешение имён");
         }
         ",no-resolve"
@@ -492,7 +558,7 @@ fn destinations<'a>(c: &'a Condition, out: &mut Vec<&'a Condition>) -> bool {
     match c.kind.as_str() {
         "OR" => c.children.iter().all(|child| destinations(child, out)),
         "IP-CIDR" | "IP-CIDR6" | "GEOIP" | "RULE-SET" | "GEOSITE" | "DOMAIN" | "DOMAIN-SUFFIX"
-        | "DOMAIN-KEYWORD" | "DOMAIN-REGEX" => {
+        | "DOMAIN-KEYWORD" | "DOMAIN-WILDCARD" | "DOMAIN-REGEX" => {
             out.push(c);
             true
         }
@@ -504,7 +570,7 @@ pub(super) fn has_domain_destination(value: &Value, domain_providers: &Value) ->
     let Ok(condition) = serde_json::from_value::<Condition>(value.clone()) else { return false };
     let mut leaves = Vec::new();
     destinations(&condition, &mut leaves) && leaves.iter().any(|c| match c.kind.as_str() {
-        "DOMAIN" | "DOMAIN-SUFFIX" | "DOMAIN-KEYWORD" | "DOMAIN-REGEX" | "GEOSITE" => true,
+        "DOMAIN" | "DOMAIN-SUFFIX" | "DOMAIN-KEYWORD" | "DOMAIN-WILDCARD" | "DOMAIN-REGEX" | "GEOSITE" => true,
         "RULE-SET" => domain_providers.as_array().is_some_and(|p| p.iter().any(|k| k == &c.value)),
         _ => false,
     })
@@ -539,7 +605,7 @@ pub(super) fn rule_answers(
             for c in leaves {
                 let value = c.value.trim();
                 let domain = match c.kind.as_str() {
-                    "GEOSITE" | "DOMAIN" | "DOMAIN-SUFFIX" | "DOMAIN-KEYWORD" | "DOMAIN-REGEX" => {
+                    "GEOSITE" | "DOMAIN" | "DOMAIN-SUFFIX" | "DOMAIN-KEYWORD" | "DOMAIN-WILDCARD" | "DOMAIN-REGEX" => {
                         true
                     }
                     "RULE-SET" => matches!(
@@ -667,7 +733,10 @@ pub(super) fn compile(
         if text.len() > 4096 {
             return Err("Правило длиннее 4096 байт");
         }
-        if rule.condition.kind == "IP-CIDR" && !rule.condition.value.contains(':') {
+        if rule.condition.kind == "IP-CIDR"
+            && !rule.condition.value.contains(':')
+            && rule.condition.value.trim() != "0.0.0.0/0"
+        {
             let prefix = Prefix::parse(rule.condition.value.trim())?;
             ordered.push((100, prefix, text, i as i32 + 1));
         } else {
@@ -875,6 +944,48 @@ mod service_tests {
           "rule-providers":{"news":{"behavior":"domain"},"nets":{"behavior":"ipcidr"}},
           "dns":{"enhanced-mode":"fake-ip","fake-ip-filter-mode":"rule",
                  "fake-ip-filter":["DOMAIN,previous.example,real-ip","MATCH,fake-ip"]}})
+    }
+
+    #[test]
+    fn core_rules_round_trip_without_router_exports() {
+        for (kind, val) in [
+            ("DOMAIN-WILDCARD", "*.example.org"),
+            ("DOMAIN-REGEX", "^a[0-9]{1,3}[.]test$"),
+            ("IP-SUFFIX", "192.0.2.1/8"),
+            ("DSCP", "0/10-12/63"),
+            ("IN-PORT", "7890"),
+            ("IN-NAME", "ingress"),
+            ("IN-USER", "a/b"),
+            ("IN-TYPE", "HTTP/SOCKS5"),
+            ("UID", "1000-1003"),
+            ("PROCESS-NAME", "example"),
+            ("IP-CIDR", "0.0.0.0/0"),
+            ("IP-CIDR6", "::/0"),
+        ] {
+            let mut row = rule(kind, val);
+            let mut cfg = config();
+            apply(&json!({"rules":[row]}), &mut cfg, &mut json!({})).unwrap();
+            assert_eq!(cfg["rules"][0], format!("{kind},{val},SELECTOR"));
+            assert_eq!(
+                crate::scenario::parse(&format!("{kind},{val}")).unwrap()["value"],
+                val
+            );
+            row["export"] = true.into();
+            assert!(rule_exports(&json!({"rules":[row]})).is_err());
+        }
+        for (kind, val) in [
+            ("DOMAIN", "a.org,DIRECT"),
+            ("DSCP", "64"),
+            ("IP-SUFFIX", "10.1.1.1/33"),
+            ("IN-TYPE", "BAD"),
+        ] {
+            assert!(apply(
+                &json!({"rules":[rule(kind,val)]}),
+                &mut config(),
+                &mut json!({})
+            )
+            .is_err());
+        }
     }
 
     #[test]
