@@ -98,7 +98,7 @@ const state = {active,channel:'BAL-warp',preferred:'BAL-warp',revision:4,pending
       window.testRoutes=[];
       window.clientSpeedTest=async(route,view,signal,emit)=>{
         window.testRoutes.push(route);
-        emit({phase:'ping',ip:'192.0.2.3',colo:'HEL',hops:[route]});
+        emit({phase:'ping',ip:route.endsWith('-1')?'2001:db8::3':'192.0.2.3',colo:'HEL',hops:[route,'LAB-SPEED-CHANNEL']});
         emit({phase:'down',rate:34.5,ping:40,jitter:5});
         if(route==='DIRECT')await new Promise((ok,no)=>signal.addEventListener('abort',()=>no(Error('stop'))));
         if(route==='CHANNEL-profile-2')throw Error('Cloudflare · HTTP 503');
@@ -116,6 +116,15 @@ const state = {active,channel:'BAL-warp',preferred:'BAL-warp',revision:4,pending
     await newest.locator('tbody tr').nth(4).waitFor();
     assert.equal(saved.length,2);
     assert.equal(saved[0].routes.length,5);
+    assert.equal(saved[0].routes[0].ip,'192.0.2.3');
+    assert(saved[0].routes[0].hops.includes('LAB-SPEED-CHANNEL'));
+    async function checkServer(table){
+      assert.equal(await table.locator('th').nth(1).innerText(),'Сервер измерения');
+      assert.deepEqual(await table.locator('tbody td:nth-child(2) small').allTextContents(),channels.map(()=>'speed.cloudflare.com'));
+      assert.match(await table.locator('tbody td:nth-child(2)').first().innerText(),/HEL · Helsinki/);
+      assert.doesNotMatch(await table.locator('tbody').textContent(),/192\.0\.2\.3|2001:db8::3|LAB-SPEED-CHANNEL|CHANNEL-profile-/)
+    }
+    await checkServer(newest);
     assert.deepEqual(saved[0].limits,{seconds:10,mib:40});
     assert.equal(await newest.locator('.sp-failed').count(),1);
     assert.match(await newest.locator('time').innerText(),/\d{2}\.\d{2}\.\d{4}.*\d{2}:\d{2}:\d{2}/);
@@ -135,6 +144,7 @@ const state = {active,channel:'BAL-warp',preferred:'BAL-warp',revision:4,pending
     assert.equal(await page.locator('#sp-records details[open]').count(),0);
     await newest.locator('summary').click();
     await newest.locator('tbody tr').nth(4).waitFor();
+    await checkServer(newest);
     await page.locator('#sp-router').click();
     await select.waitFor();
     assert(await box.getByText(/Измерение использует действующую конфигурацию/).isVisible());

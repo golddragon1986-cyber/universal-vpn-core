@@ -167,7 +167,6 @@ function display(row){
     c.value=row.route;current=row;phase=row.phase;budget();draw()
   },!!view.read_only||!choices().some(([k])=>k===row.route));
   pick.className='link';pick.title=tr('Показать результат канала');n.append(pick);
-  if(row.hops?.length)n.append(el('small','',row.hops.slice().reverse().join(' → ')));
   if(row.error)n.append(el('small','sp-failed',row.error));
   if(row.phase==='canceled')n.append(el('small','sp-failed',tr('Тест остановлен')));
   return n
@@ -177,11 +176,16 @@ function historyTable(){
   if(!results.length)return;
   drawRows('sp-history',results)
 }
+function siteLabel(code){
+  return [code,cities[code]].filter(Boolean).join(' · ')
+}
 function drawRows(id,rows){
-  table(id,['Канал теста','Узел','Загрузка','Отдача','Пинг','Джиттер'],
+  table(id,['Канал теста','Сервер измерения','Загрузка','Отдача','Пинг','Джиттер'],
     rows.map(r=>{
-      const location=el('span','',r.colo||'—');
-      if(r.ip)location.append(el('small','',r.ip));
+      // r.ip is the public client exit observed by Cloudflare, not its server.
+      const location=el('span','',siteLabel(r.colo)||'—');
+      location.translate=false;
+      location.append(el('small','','speed.cloudflare.com'));
       return [display(r),location,...['down','up','ping','jitter'].map(k=>Number.isFinite(r[k])?
         number(r[k])+' '+tr(['up','down'].includes(k)?'Мбит/с':'мс'):'—')]
     }))
@@ -191,7 +195,7 @@ function draw(){
   const r=current||{},rate=r.rate||0;
   for(const key of ['down','up','ping','jitter'])text('sp-'+key,number(key===phase&&rate?rate:r[key]));
   text('sp-ip',r.ip||'—');
-  text('sp-colo',r.colo?[r.colo,cities[r.colo]].filter(Boolean).join(' · '):'Авто');
+  text('sp-colo',siteLabel(r.colo)||'Авто');
   const ratio=angle(job?rate:(r.down||0));
   $('sp-arc').setAttribute('stroke-dasharray',(ratio*1000)+' 1000');
   $('sp-needle').style.transform='rotate('+(-131+ratio*262)+'deg)';
