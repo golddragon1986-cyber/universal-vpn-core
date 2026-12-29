@@ -108,7 +108,7 @@ impl Stream {
     fn state(&mut self, frame: &mut Value, accounting: bool) {
         let mut data = native::telemetry(accounting,self.reader);
         let mut delta = json!({"revision":data["revision"],"uptime":data["uptime"]});
-        for key in ["queue", "pool", "runtime", "clients", "subs", "traffic"] {
+        for key in ["queue", "pool", "runtime", "clients", "subs", "traffic", "router_pending", "router_retry"] {
             if let Some(field) = data.get_mut(key) {
                 self.changed(&mut delta, key, field.take(), false);
             }

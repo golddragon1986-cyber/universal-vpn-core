@@ -522,18 +522,30 @@ function logPanel(host,p,actions){
  }};
 }
 function routerCheck(v){
- const host=$('core-router-check');host.hidden=!v.router_configured;
- if(host.hidden||!stamp(host.id,[v.revision,v.active,v.pending,v.router_configured]))return;
+ const host=$('core-router-check');host.hidden=!v.router_configured&&!v.router_pending;
+ if(host.hidden||!stamp(host.id,[v.revision,v.active,v.pending,v.router_configured,!!v.router_pending,!!v.router_retry]))return;
  const version={id:v.active,revision:v.revision},report=el('div','stack'),status=note('Проверяются применённые настройки. Черновик и сторонние правила не меняются.');
  const audit=button('Проверить',()=>execute(false)),repair=button('Восстановить',()=>{
    if(!snapshot?.can_restore)return;
-   const d=window.conditionUI.modal('Восстановить правила и маршруты RouterOS?');
-   d.content.append(note('Будут восстановлены только перечисленные записи контейнера. Перехват трафика вернётся к применённым настройкам. Соединения могут переподключиться.'));
-   d.save('Восстановить',()=>execute(true));d.open();
+   const pending=snapshot.recovery,preview=snapshot;
+   const d=window.conditionUI.modal(pending?'Завершить восстановление RouterOS?':'Восстановить правила и маршруты RouterOS?');
+   d.content.append(note(pending?(snapshot.remaining?
+     'Панель повторно сверит состояние и отменит только незавершённые изменения. Черновик останется без изменений.':
+     'Изменений на роутере не требуется. После повторной сверки панель закроет журнал.'):
+     'Будут восстановлены только перечисленные записи контейнера. Перехват трафика вернётся к применённым настройкам. Соединения могут переподключиться.'));
+   d.save(pending?'Завершить восстановление':'Восстановить',()=>{
+     if(!report.isConnected||snapshot!==preview)throw Error('Состояние RouterOS изменилось. Повторите проверку');
+     return execute(true)
+   });d.open();
  });
  audit.id='router-audit';repair.id='router-repair';repair.className='primary';repair.disabled=true;
  status.setAttribute('role','status');
  const head=row(el('h2','','Правила и маршруты RouterOS'),row(audit,repair));head.className='spread';
+ if(v.router_pending){
+   status.className='warn';
+   status.textContent='Сначала сверьте журнал с роутером. Проверка не меняет правила.';
+   repair.textContent='Завершить восстановление'
+ }
  host.replaceChildren(head,status,report);
  const reasons={missing:'Отсутствует',disabled:'Отключено',changed:'Изменено',inactive:'Неактивно',conflict:'Конфликт',order:'Нарушен порядок'};
  let snapshot=null;
@@ -545,10 +557,27 @@ function routerCheck(v){
    try{
      const answer=write?await window.moduleEdit('network','router_restore',{token},version):
        await window.moduleRun('network','router_audit',{},version);
+     if(answer.recovered)toast('Восстановление RouterOS завершено');
      if(!report.isConnected||stale(version))return;
      snapshot=answer;
      const rows=list(answer.changes);
      report.replaceChildren();repair.disabled=!answer.can_restore;
+     repair.textContent=answer.recovery?'Завершить восстановление':'Восстановить';
+     if(answer.recovery){
+       const blocked=rows.some(r=>r.problem==='conflict');
+       status.className=blocked?'negative':'warn';
+       status.textContent=blocked?'Есть конфликты. Устраните их и повторите проверку.':
+         answer.remaining?'Осталось отменить шагов · '+answer.remaining:
+         'Состояние подтверждено. Можно закрыть журнал без записи в RouterOS.';
+       if(rows.length){
+         const grid=el('div');grid.id='core-router-diff';report.append(grid);
+         table(grid.id,['Шаг','Раздел','Состояние','Причина'],rows.map(r=>[
+           r.key,r.path,el('span',r.problem==='restored'?'positive':r.problem==='undo'?'warn':'negative',
+             r.problem==='restored'?'Уже восстановлено':r.problem==='undo'?'Требуется откат':'Конфликт'),
+           list(r.fields).join(', ')||'—']));
+       }
+       return
+     }
      status.className=rows.length?'warn':'positive';
      status.textContent=[answer.restored&&'Восстановлено · '+answer.restored,'Проверено · '+answer.checked,
        rows.length?'Расхождений · '+rows.length:'Всё соответствует',new Date().toLocaleTimeString()].filter(Boolean).join('   ·   ');
@@ -569,6 +598,20 @@ window.addEventListener('DOMContentLoaded',()=>window.panelI18n?.add({
  'Управление ручными маршрутами':'Manage manual routes',
  'Канал назначен клиенту. Сначала измените назначение в разделе «Клиенты»':'This channel is assigned to a client. Change the assignment under Clients first.',
  'Правила и маршруты RouterOS':'RouterOS rules and routes','Восстановить правила и маршруты RouterOS?':'Restore RouterOS rules and routes?',
+ 'Проверить состояние RouterOS':'Check RouterOS status',
+ 'Откат RouterOS не завершён. Панель повторит проверку автоматически.':'RouterOS rollback is incomplete. The panel will check again automatically.',
+ 'Остались незавершённые изменения RouterOS. Откройте сверку перед восстановлением.':'RouterOS changes are pending. Review the current state before recovery.',
+ 'Сначала сверьте журнал с роутером. Проверка не меняет правила.':'Check the journal against the router first. Checking leaves the rules unchanged.',
+ 'Завершить восстановление RouterOS?':'Complete RouterOS recovery?',
+ 'Завершить восстановление':'Complete recovery','Уже восстановлено':'Already restored','Требуется откат':'Rollback required',
+ 'Повторный откат RouterOS':'Retry RouterOS rollback','Осталось отменить шагов':'Steps left to undo',
+ 'Состояние RouterOS изменилось. Повторите проверку':'RouterOS state has changed. Check again.',
+ 'Состояние подтверждено. Можно закрыть журнал без записи в RouterOS.':'State confirmed. The journal can be closed without writing to RouterOS.',
+ 'Изменений на роутере не требуется. После повторной сверки панель закроет журнал.':'No router changes are needed. The panel will verify the state again and close the journal.',
+ 'Панель повторно сверит состояние и отменит только незавершённые изменения. Черновик останется без изменений.':'The panel will check again and undo only unfinished changes. The draft stays intact.',
+ 'Есть конфликты. Устраните их и повторите проверку.':'Resolve the conflicts and check again.',
+ 'Восстановление RouterOS завершено':'RouterOS recovery completed',
+ 'Соединения сохранены без изменения RouterOS':'Connections saved without changing RouterOS',
  'Проверяются применённые настройки. Черновик и сторонние правила не меняются.':'Checks use the applied settings. The draft and unrelated rules stay unchanged.',
  'Будут восстановлены только перечисленные записи контейнера. Перехват трафика вернётся к применённым настройкам. Соединения могут переподключиться.':'Only the listed container entries will be restored. Traffic capture will follow the applied settings. Connections may reconnect.',
  'Восстанавливаем и проверяем…':'Restoring and checking…','Проверяем RouterOS…':'Checking RouterOS…',
@@ -596,7 +639,7 @@ window.addEventListener('uvpnc-telemetry',({detail})=>{
 window.renderSystem=(v,p)=>{
  const changed=last!==p;last=p;
  if(changed)watchConnections();
- if(!changed&&!['logs','queue','quick-setup','components'].includes(p)&&$(p)._systemRev===v.revision)return;
+ if(!changed&&!['logs','queue','quick-setup','components','core'].includes(p)&&$(p)._systemRev===v.revision)return;
  $(p)._systemRev=v.revision;
  if(p==='scenarios')library(v);
  if(p==='core')routerCheck(v);

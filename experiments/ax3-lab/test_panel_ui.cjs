@@ -80,6 +80,10 @@ function installMocks(initial) {
       return reply({ok:true, scenario_capture:false});
     if (module === 'speed' && action === 'status') return reply({ok:true,running:false});
     if (module === 'vpn' && action === 'subscription') return reply({ok:true});
+    if (module === 'network' && action === 'router_audit' && status.router_pending) return reply({
+      ok:true,recovery:true,checked:2,remaining:1,token:'undo-preview',can_restore:!status.conflict,
+      changes:[{path:'Маршрут IPv4',key:'2/2',problem:'restored',fields:[],repairable:true},
+        {path:'Правила клиентов',key:'1/2',problem:status.conflict?'conflict':'undo',fields:[],repairable:!status.conflict}]});
     if (module === 'network' && action === 'router_audit') return reply({ok:true,checked:42,token:'preview',can_restore:true,
       changes:[{path:'ip/route',key:'198.18.0.0/16',problem:'disabled',fields:['disabled'],repairable:true}]});
     if (module === 'scenario' && action === 'inspect' && status.domainTest)
@@ -117,7 +121,8 @@ function installMocks(initial) {
         } else if (body.id !== status.active || body.revision !== status.revision) {
           result = {ok:false, message:'Настройки изменились в другой вкладке. Откройте редактор заново'};
         } else if (body.module === 'network' && body.action === 'router_restore') {
-          result = {ok:true,checked:42,restored:1,changes:[],can_restore:false};
+          result = {ok:true,recovered:!!status.router_pending,checked:42,restored:1,changes:[],can_restore:false};
+          status.router_pending=false;
         } else if (body.module === 'network' && body.action === 'upsert') {
           const rows = status.network[body.args.kind];
           const i = rows.findIndex(row => row.id === body.args.row.id);
@@ -403,6 +408,26 @@ async function auditRouter(browser,errors) {
   assert.equal(sent.length,1);
   assert.equal(sent[0].body.action,'router_restore');
   assert.deepEqual(sent[0].body.args,{token:'preview'});
+  for(const conflict of [true,false]){
+    const p=await openPanel(browser,'core',{...status(),router_configured:true,router_pending:true,conflict},errors);
+    await p.locator('#router-recovery').waitFor();
+    const fix=p.locator('#router-repair');
+    assert(await fix.isDisabled());
+    await p.locator('#router-audit').click();
+    await p.locator('#core-router-diff').getByText('Уже восстановлено',{exact:true}).waitFor();
+    assert.equal(await fix.isDisabled(),conflict);
+    assert.equal(await p.evaluate(()=>testAPI.submissions.length),0);
+    if(!conflict){
+      await fix.click();
+      const dialog=p.locator('dialog[open]');
+      await button(dialog,'Завершить восстановление').click();
+      await p.locator('#router-recovery').waitFor({state:'hidden'});
+      const edits=await p.evaluate(()=>testAPI.submissions);
+      assert.equal(edits.length,1);
+      assert.deepEqual(edits[0].body.args,{token:'undo-preview'});
+    }
+    await p.close()
+  }
   return {ok:true};
 }
 async function routes(browser, errors) {

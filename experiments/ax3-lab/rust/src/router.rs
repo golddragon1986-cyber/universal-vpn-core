@@ -17,6 +17,7 @@ use ureq::unversioned::{
 
 mod capture;
 pub(crate) mod transaction;
+pub(crate) mod recovery;
 pub(crate) use capture::audit::check as audit;
 pub(crate) mod image_update;
 mod clients;
@@ -151,6 +152,7 @@ fn credentials(endpoint: &RouterEndpoint) -> Checked<(String, String, String)> {
 struct Session {
     agent: ureq::Agent,
     auth: String,
+    user: String,
     base: String,
     status: std::cell::Cell<Option<u16>>,
 }
@@ -181,18 +183,51 @@ impl Session {
             base: endpoint.base(),
             agent: ureq::Agent::with_parts(config, DefaultConnector::default(), endpoint),
             auth: format!("Basic {}", STANDARD.encode(format!("{user}:{pass}"))),
+            user,
         })
     }
+}
+// Read the actual group of the authenticated account. Never request password
+// fields, accept a menu from the browser, or test permissions with a write.
+fn check_policy(api: &impl Rest, user: &str) -> Checked<()> {
+    let encode = |name: &str| url::form_urlencoded::byte_serialize(name.as_bytes()).collect::<String>();
+    let users = api.get(&format!("user?name={}&.proplist=name,group,disabled",encode(user)))?;
+    let mut matching = list(&users)?.iter().filter(|row|row["name"]==user);
+    let account = matching.next().ok_or("Учётная запись REST не найдена в RouterOS")?;
+    let group = s(account,"group");
+    if matching.next().is_some() || yes(&account["disabled"]) || group.is_empty() {
+        return Err("Не удалось подтвердить активную учётную запись RouterOS");
+    }
+    let groups = api.get(&format!("user/group?name={}&.proplist=name,policy",encode(group)))?;
+    let mut matches = list(&groups)?.iter().filter(|row|row["name"]==group);
+    let row = matches.next().ok_or("Не найдена группа прав REST в RouterOS")?;
+    if matches.next().is_some() || s(row,"policy").is_empty() {
+        return Err("RouterOS не подтвердил права группы REST");
+    }
+    let allowed = |key:&str| s(row,"policy").split(',').any(|p|p.trim()==key);
+    if !allowed("read") || !allowed("rest-api") {
+        return Err("В группе RouterOS необходимы права read и rest-api");
+    }
+    if !allowed("write") {
+        return Err("У группы REST нет права write. Изменения в RouterOS не отправлены");
+    }
+    Ok(())
+}
+pub(crate) fn check_access() -> Checked<()> {
+    let api = Session::new()?;
+    check_policy(&api,&api.user)
 }
 trait Rest {
     fn send(&self, path: &str, method: &str, body: &Value) -> Checked<Value>;
     fn status_code(&self) -> Option<u16> { None }
+    fn check_write(&self) -> Checked<()> { Ok(()) }
     fn phase(&self, _name: &'static str) {}
     fn get(&self, path: &str) -> Checked<Value> {
         self.send(path, "GET", &Value::Null)
     }
 }
 impl Rest for Session {
+    fn check_write(&self) -> Checked<()> { check_policy(self,&self.user) }
     fn status_code(&self) -> Option<u16> { self.status.get() }
     fn send(&self, path: &str, method: &str, body: &Value) -> Checked<Value> {
         self.status.set(None);
@@ -1723,11 +1758,13 @@ fn rollback(api: &impl Rest, journal: &Journal) -> Checked<()> {
     transaction::undo(api, journal).map_err(|_| transaction::FAILED)
 }
 fn clear() -> Checked<()> {
-    match std::fs::remove_file(JOURNAL) {
+    let result=match std::fs::remove_file(JOURNAL) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         _ => Err("Невозможно закрыть журнал RouterOS"),
-    }
+    };
+    if result.is_ok(){recovery::cancel();}
+    result
 }
 pub fn recover(state: &Value) -> Checked<()> {
     transaction::reset();
@@ -1737,13 +1774,17 @@ pub fn recover(state: &Value) -> Checked<()> {
     {
         return Ok(());
     }
-    transaction::recover(state, Session::new, &transaction::FileJournal)
+    transaction::recover(state, || Session::new().map(recovery::Authorized::new), &transaction::FileJournal)
 }
 
-pub fn commit<F>(old: &Value, next: &mut Value, cfg: &Value, allow_capture: bool, publish: F) -> Checked<()>
-where
-    F: FnOnce(&Value) -> Checked<()>,
-{
+pub(crate) struct Prepared {
+    api: Session,
+    changes: Vec<Change>,
+}
+
+// Plan and authorize while the previous routes and the previous core are
+// still running. Each write will also verify its own live preconditions.
+pub(crate) fn prepare(old: &Value, next: &mut Value, cfg: &Value, allow_capture: bool) -> Checked<Option<Prepared>> {
     recover(old)?;
     let before = &published(old)?;
     let mut input = proposed(&next["modules"]["network"], &next["view"])?;
@@ -1774,11 +1815,22 @@ where
         && exports(before)? == exports(data)?
         && !(configured() && capture::needed(before, data))
     {
-        return publish(next);
+        return Ok(None);
     }
     let api = match session { Some(api) => api, None => Session::new()? };
     let changes = plan(&api, before, data, cfg)?;
-    transact(api, old, next, changes, publish)
+    if !changes.is_empty() {
+        api.check_write()?;
+    }
+    Ok(Some(Prepared{api,changes}))
+}
+
+pub(crate) fn commit(plan: Option<Prepared>, old:&Value, next:&mut Value,
+    publish: impl FnOnce(&Value)->Checked<()>) -> Checked<()> {
+    match plan {
+        None => publish(next),
+        Some(Prepared{api,changes}) => transact(api,old,next,changes,publish),
+    }
 }
 
 pub(crate) fn needs_capture_restore(state: &Value) -> bool {
@@ -1828,6 +1880,7 @@ pub(crate) fn restore_capture(old: &Value, publish: impl FnOnce(&Value) -> Check
     store_scenario_routes(&mut next, old["published_scenario_routes"].clone(), added)?;
     let mut changes: Vec<_> = delta.into_iter().map(Change::Clients).collect();
     changes.extend(retired);
+    if !changes.is_empty() { api.check_write()?; }
     transact(api, old, &mut next, changes, publish)
 }
 
@@ -1841,6 +1894,7 @@ pub(crate) fn sync_clients(old: &Value, persist: impl FnOnce(&Value) -> Checked<
     let api = Session::new()?;
     let (plan, report) = clients::lan_sync::prepare(&api,old)?;
     if !plan.is_empty() {
+        api.check_write()?;
         let mut next = old.clone();
         let generation = old["generation"].as_u64().and_then(|n| n.checked_add(1))
             .ok_or("Недоступно поколение настроек RouterOS")?;
@@ -1894,6 +1948,7 @@ fn transact(
     {
         journal.changes.iter().rposition(|op| matches!(op, Change::Clients(_) | Change::Route {..} | Change::Return {..}))
     } else { None };
+    let _applying = recovery::Applying::begin();
     transaction::apply(&api, journal, recheck, next, publish, &transaction::FileJournal)
 }
 

@@ -815,6 +815,10 @@ main{padding-top:10px}
 <main>
 <div id="reader-notice" hidden role="status"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg><strong>Только чтение</strong><span>Изменения доступны пользователям с полным доступом.</span></div>
 <div id="health" role="status" class="warning" hidden></div>
+<div id="router-recovery" role="status" class="warning" hidden>
+  <span id="router-recovery-message"></span>
+  <a class="link" data-page="core" href="?tab=core#core-router-check">Проверить состояние RouterOS</a>
+</div>
 <div id="draft-bar" class="box spread" hidden>
   <div><h3>Есть неприменённые изменения</h3><small id="draft-for"></small></div>
   <div class="flex wrap"><button id="draft-open">Открыть черновик</button><button id="draft-discard">Отменить</button><button id="draft-apply" class="primary">Применить</button></div>
@@ -1238,6 +1242,11 @@ function ingest(frame){
   const configChanged=delta?.revision>state.revision;
   if(configChanged&&!pending)refresh(true);
   if(delta&&!configChanged&&delta.revision===state.revision){
+    if('router_pending' in delta||'router_retry' in delta){
+      for(const k of ['router_pending','router_retry'])if(k in delta)state[k]=delta[k];
+      renderRecovery();
+      if(page==='core')window.renderSystem?.(state,page)
+    }
     for(const key of ['uptime','queue','pool','subs','traffic'])if(key in delta)state[key]=delta[key];
     if(delta.runtime&&state.automation)state.automation.runtime=delta.runtime;
     if(delta.clients&&state.vpn)state.vpn.clients=delta.clients;
@@ -2126,7 +2135,14 @@ $('draft-submit').onclick=async()=>{
   finally{await refresh();busy='';render()}
 };
 
+function renderRecovery(){
+  $('router-recovery').hidden=!state.router_pending;
+  if(state.router_pending)text('router-recovery-message',state.router_retry?
+    'Откат RouterOS не завершён. Панель повторит проверку автоматически.':
+    'Остались незавершённые изменения RouterOS. Откройте сверку перед восстановлением.')
+}
 function renderHealth(){
+  renderRecovery();
   const online=page==='overview'&&dash.core_online!=null?dash.core_online:
     lab.status==='ready'||lab.status===undefined&&(lab.mihomo_count??dash.mihomo_count)>0;
   const alarm=apiErrors.has('конфигурация')||apiErrors.has('процессы');

@@ -245,6 +245,11 @@ fn main() -> io::Result<()> {
             #[cfg(target_os = "linux")]
             "native-supervise" => return upgrade::supervise().map_err(io::Error::other),
             "native-ram-abi" => {println!("UVPNC-RAM-1");return Ok(())},
+            "native-router-preflight" => {
+                router::check_access().map_err(io::Error::other)?;
+                println!("ROUTEROS-ACCESS-OK");
+                return Ok(());
+            }
             "native-abi" => {println!("{}",upgrade::abi());return Ok(())},
             "native-redirect-abi" => {
                 tcp_ingress::validate_mode().map_err(io::Error::other)?;

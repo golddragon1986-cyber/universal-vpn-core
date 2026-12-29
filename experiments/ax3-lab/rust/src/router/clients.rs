@@ -675,8 +675,13 @@ fn alter(
             }) {
                 return Ok(());
             }
-        } else if before.is_some_and(|r| expected(r).is_none()) {
-            return Ok(());
+        } else if let Some(old) = before {
+            if expected(old).is_none() {
+                if list.iter().any(|r| (!old.id.is_empty() && old.id==r.id) || old.address==r.address) {
+                    return Err(STALE);
+                }
+                return Ok(());
+            }
         }
     }
     if let Some(target) = after {
