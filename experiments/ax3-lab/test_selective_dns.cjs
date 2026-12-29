@@ -75,6 +75,21 @@ const initial={
   assert.equal(JSON.parse(await raw.inputValue()).dns_answer,undefined);
   await toggle('Параметры');
   assert.equal(await dns.inputValue(),'');
+  for(const [text,kind,value] of [
+    ['regexp:^a[0-9]{1,3}[.]test$','DOMAIN-REGEX','^a[0-9]{1,3}[.]test$'],
+    ['wildcard:*.example.org','DOMAIN-WILDCARD','*.example.org'],
+    ['0.0.0.0/0','IP-CIDR','0.0.0.0/0'],
+    ['::/0','IP-CIDR','::/0']
+  ]){
+    await input.fill(text);
+    if(value.endsWith('/0'))assert(await dialog.locator('[aria-label="Передача сетей в RouterOS"]').isDisabled());
+    await toggle('JSON');
+    const {condition}=JSON.parse(await raw.inputValue());
+    assert.equal(condition.kind,kind);assert.equal(condition.value,value);
+    await toggle('Параметры')
+  }
+  await input.fill('other.test');
+  await dns.selectOption('');
   await dialog.locator('input').first().fill('Manual');
   await dialog.getByText('Сохранить в черновик',{exact:true}).click();
   await dialog.waitFor({state:'hidden'});

@@ -457,7 +457,9 @@ fn same_endpoint(x: &Value, y: &Value) -> bool {
     }
     let (a, b) = (endpoints_of(x), endpoints_of(y));
     !a.is_empty() && a.len() == b.len() && a.iter().zip(b).all(|(left, right)| {
-        left["port"] == right["port"] && s(&left["server"]).eq_ignore_ascii_case(s(&right["server"]))
+        left["port"] == right["port"] && left["ports"] == right["ports"]
+            && left["port-range"] == right["port-range"] && left["transport"] == right["transport"]
+            && s(&left["server"]).eq_ignore_ascii_case(s(&right["server"]))
     })
 }
 

@@ -70,7 +70,7 @@ fn csv(v: &Value) -> Value {
             .collect(),
     )
 }
-fn compatible_uuid(v: &Value) -> bool {
+pub(super) fn compatible_uuid(v: &Value) -> bool {
     let id = s(v).replace('-', "");
     id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit()) && id.bytes().any(|c| c != b'0')
 }
@@ -201,12 +201,54 @@ fn overlay(mut p: Value) -> Checked<Value> {
     }
     Ok(p)
 }
-fn endpoint(p: &mut Value) -> Checked<()> {
-    let port = number(&p["port"])?;
-    if !(1..=65535).contains(&port) {
-        return Err("Порт должен быть от 1 до 65535");
+fn endpoint(p: &mut Value, wireguard_peer: bool) -> Checked<()> {
+    let kind = if wireguard_peer {
+        "wireguard"
+    } else {
+        s(&p["type"])
+    };
+    let range = match kind {
+        "mieru" => s(&p["port-range"]),
+        "hysteria" | "hysteria2" => s(&p["ports"]),
+        _ => "",
+    };
+    if !range.is_empty() {
+        if kind == "mieru" && !p["port"].is_null() {
+            return Err("Для Mieru задайте либо port, либо port-range");
+        }
+        let port = |x: &str| {
+            x.bytes()
+                .all(|b| b.is_ascii_digit())
+                .then(|| x.parse::<u16>().ok())
+                .flatten()
+                .filter(|n| *n != 0)
+        };
+        let mut total = 0u32;
+        for (index, item) in range.split([',', '/']).enumerate() {
+            let (a, b) = item.split_once('-').unwrap_or((item, item));
+            let Some((lo, hi)) = port(a).zip(port(b)) else {
+                return Err("Проверьте диапазон портов от 1 до 65535");
+            };
+            if lo > hi
+                || index >= 28
+                || kind == "mieru" && (index != 0 || !item.contains('-'))
+                || kind == "hysteria" && range.contains('/')
+            {
+                return Err("Неверный диапазон портов");
+            }
+            total += u32::from(hi - lo) + 1;
+            if total > 65535 {
+                return Err("Слишком много портов");
+            }
+        }
     }
-    p["port"] = port.into();
+    if range.is_empty() || !p["port"].is_null() {
+        let port = number(&p["port"])?;
+        if !(1..=65535).contains(&port) {
+            return Err("Порт должен быть от 1 до 65535");
+        }
+        p["port"] = port.into();
+    }
     let host = s(&p["server"]).trim_matches(['[', ']']);
     if host.is_empty()
         || host.len() > 253
@@ -265,7 +307,7 @@ fn wg_peers(p: &mut Value) -> Checked<()> {
     let peers = p["peers"].as_array_mut().filter(|v| !v.is_empty()).ok_or(PEER)?;
     let mut assigned = std::collections::BTreeSet::new();
     for peer in peers {
-        endpoint(peer).map_err(|_| PEER)?;
+        endpoint(peer, true).map_err(|_| PEER)?;
         if !wgkey(&peer["public-key"])
             || peer.get("pre-shared-key").is_some_and(|k| k != "" && !wgkey(k))
         {
@@ -319,16 +361,51 @@ pub(super) fn check(mut p: Value) -> Checked<Value> {
         _ => &p,
     };
     if !safe_tree(fields, 0) {
-        return Err(BAD);
+        return Err(
+            "Импорт отклонён. Проверьте ссылки на файлы, системные параметры и вложенные поля",
+        );
+    }
+    if matches!(s(&p["type"]), "direct" | "reject" | "dns" | "rematch") {
+        return Err(
+            "Служебное направление нельзя добавить в пул VPN. Настройте маршрут или DNS в сценарии",
+        );
     }
     if matches!(s(&p["type"]), "tailscale" | "zerotier" | "easytier") {
         return overlay(p);
+    }
+    if matches!(s(&p["type"]), "http" | "socks5") {
+        // Prior versions of the form wrote servername for HTTP and SOCKS.
+        if let Some(alias) = p.as_object_mut().unwrap().remove("servername") {
+            if s(&p["sni"]).is_empty() && !s(&alias).is_empty() {
+                p["sni"] = alias;
+            }
+        }
+        if p["type"] == "http" {
+            if !p["alpn"].is_null()
+                && !p["alpn"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().all(|v| v == "http/1.1"))
+            {
+                return Err("HTTP CONNECT поддерживает только ALPN http/1.1");
+            }
+            p.as_object_mut().unwrap().remove("udp");
+        }
+    }
+    if p["type"] == "hysteria" && p.get("disable_mtu_discovery").is_some() {
+        let alias = p
+            .as_object_mut()
+            .unwrap()
+            .remove("disable_mtu_discovery")
+            .unwrap();
+        if p["disable-mtu-discovery"].is_null() {
+            p["disable-mtu-discovery"] = alias;
+        }
     }
     let full_wg = p["type"] == "wireguard" && p.get("peers").is_some();
     if full_wg {
         wg_peers(&mut p)?;
     } else {
-        endpoint(&mut p)?;
+        endpoint(&mut p, false)?;
     }
     let need = |key: &str| !s(&p[key]).is_empty();
     let kind = s(&p["type"]);
@@ -338,11 +415,17 @@ pub(super) fn check(mut p: Value) -> Checked<Value> {
             let auth = if kind == "trojan" {
                 need("password")
             } else {
+                // Mihomo UUIDMap also accepts a non-empty user ID (VMess and VLESS only).
+                let id = s(&p["uuid"]);
                 compatible_uuid(&p["uuid"])
+                    || (!id.trim().is_empty()
+                        && id.len() <= 256
+                        && !id.bytes().all(|b| matches!(b, b'0' | b'-')))
             };
             let transport = match net {
                 "" | "tcp" | "ws" | "grpc" => true,
                 "h2" | "http" => kind != "trojan",
+                "mkcp" | "kcp" | "mekya" => kind == "vmess",
                 "xhttp" => {
                     kind == "vless"
                         && matches!(
@@ -354,7 +437,8 @@ pub(super) fn check(mut p: Value) -> Checked<Value> {
             };
             let ro = &p["reality-opts"];
             auth && transport
-                && (ro.is_null() || (p["tls"] == true && !s(&ro["public-key"]).is_empty()))
+                && (ro.is_null()
+                    || ((kind == "trojan" || p["tls"] == true) && !s(&ro["public-key"]).is_empty()))
         }
         "ss" | "ssr" => {
             if s(&p["cipher"]).starts_with("2022-") {
@@ -378,26 +462,97 @@ pub(super) fn check(mut p: Value) -> Checked<Value> {
                 && (need("ip") || need("ipv6"))
                 && (full_wg || !need("pre-shared-key") || wgkey(&p["pre-shared-key"]))
         }
-        "tuic" => need("token") || compatible_uuid(&p["uuid"]) && need("password"),
+        "tuic" => {
+            if need("token") && (need("uuid") || need("password")) {
+                return Err("Для TUIC выберите token для v4 либо UUID и пароль для v5");
+            }
+            if need("uuid") && !compatible_uuid(&p["uuid"]) {
+                return Err("Проверьте UUID для TUIC v5");
+            }
+            need("token") || compatible_uuid(&p["uuid"]) && need("password")
+        }
         "hysteria2" => {
+            let (lo, hi) = (&p["obfs-min-packet-size"], &p["obfs-max-packet-size"]);
+            if !lo.is_null() || !hi.is_null() {
+                let size = |v: &Value| if v.is_null() { Ok(0) } else { number(v) };
+                let (lo, hi) = (size(lo)?, size(hi)?);
+                if p["obfs"] != "gecko" || lo > 65535 || hi > 65535 || hi != 0 && lo > hi {
+                    return Err("Проверьте размеры пакетов Gecko и их порядок");
+                }
+            }
             need("password")
                 && match s(&p["obfs"]) {
                     "" => !need("obfs-password"),
-                    "salamander" => need("obfs-password"),
+                    "salamander" | "gecko" => need("obfs-password"),
                     _ => false,
                 }
         }
-        "anytls" | "mieru" => need("password"),
-        "snell" => need("psk"),
-        "ssh" => need("username") && (need("password") || need("private-key")),
-        "shadowquic" => need("password"),
-        "sudoku" => need("key"),
+        "anytls" => {
+            if !p["reality-opts"].is_null() {
+                return Err("AnyTLS не поддерживает REALITY");
+            }
+            need("password")
+        }
+        "mieru" => {
+            need("username") && need("password") && matches!(s(&p["transport"]), "TCP" | "UDP")
+        }
+        "snell" => {
+            if number(&p["version"]) == Ok(6) && !(12..=255).contains(&s(&p["psk"]).len()) {
+                return Err("Для Snell v6 длина PSK должна быть от 12 до 255 байт");
+            }
+            need("psk")
+        }
+        "ssh" => {
+            if need("private-key-passphrase") && !need("private-key") {
+                return Err("Пароль ключа SSH указан без самого ключа");
+            }
+            need("username") && (need("password") || need("private-key"))
+        }
+        "shadowquic" => {
+            if !need("username") {
+                return Err("Для ShadowQUIC укажите имя пользователя");
+            }
+            need("password")
+        }
+        "sudoku" => {
+            let legacy = p.get("padding-min").is_some() || p.get("padding-max").is_some();
+            if legacy {
+                let pct = |v: &Value| if v.is_null() { Ok(0) } else { number(v) };
+                let (min, max) = (pct(&p["padding-min"])?, pct(&p["padding-max"])?);
+                if min > max || max > 100 || need("server-key") || p.get("padding-rate").is_some() {
+                    return Err("Проверьте диапазон padding-min/max для Sudoku v1 или задайте только padding-rate");
+                }
+            }
+            if p.get("padding-rate")
+                .is_some_and(|v| !v.as_f64().is_some_and(|r| (0.0..=1.0).contains(&r)))
+            {
+                return Err("Значение padding-rate должно быть от 0 до 1");
+            }
+            need("key")
+        }
         "masque" => {
             need("private-key")
                 && need("public-key")
                 && (need("ip") || need("ipv6") || net == "h3-l4proxy")
         }
-        "gost-relay" | "trusttunnel" => true,
+        "naive" => {
+            if p["udp"] == true && p["udp-over-tcp"] != true {
+                return Err("Для UDP в Naive включите udp-over-tcp");
+            }
+            matches!(s(&p["protocol"]), "" | "https" | "quic" | "http")
+                && (p["udp-over-tcp-version"].is_null()
+                    || matches!(number(&p["udp-over-tcp-version"]), Ok(1 | 2)))
+        }
+        "trusttunnel" => {
+            if (number(&p["max-connections"]).unwrap_or(0) > 0
+                || number(&p["min-streams"]).unwrap_or(0) > 0)
+                && number(&p["max-streams"]).unwrap_or(0) > 0
+            {
+                return Err("Для TrustTunnel нельзя совмещать max-streams с max-connections или min-streams");
+            }
+            true
+        }
+        "gost-relay" => true,
         "socks5" | "http" | "hysteria" | "openvpn" => true,
         _ => false,
     };
@@ -563,7 +718,7 @@ fn tls(p: &mut Value, q: &Value, sec: &str) -> Checked<()> {
     }
     put(
         p,
-        if optional || p["type"] == "http" || p["type"] == "socks5" {
+        if optional {
             "servername"
         } else {
             "sni"
@@ -580,7 +735,7 @@ fn tls(p: &mut Value, q: &Value, sec: &str) -> Checked<()> {
         }
     }
     if sec == "reality" {
-        if p["type"] != "vless" || s(&q["pbk"]).is_empty() {
+        if !matches!(s(&p["type"]), "vless" | "trojan" | "vmess") || s(&q["pbk"]).is_empty() {
             return Err(BAD);
         }
         let mut ro = json!({"public-key":q["pbk"]});
@@ -733,6 +888,15 @@ fn vmess(text: &str) -> Checked<Value> {
     if q["tls"] == "tls" {
         tls(&mut p, &q, "tls")?
     }
+    if matches!(s(&q["net"]), "kcp" | "mkcp" | "mekya") {
+        p["network"] = q["net"].clone();
+        if q["net"] == "mekya" {
+            p["mekya-opts"] = json!({"url":s(&q["path"])});
+        } else {
+            p["mkcp-opts"] = json!({"header":s(&q["type"]),"seed":s(&q["path"])});
+        }
+        return Ok(p);
+    }
     if q["net"] == "grpc" {
         q["serviceName"] = q["path"].take();
         if !matches!(s(&q["type"]), "" | "none" | "gun" | "single") {
@@ -809,16 +973,16 @@ fn uri(line: &str) -> Checked<Value> {
             "path" | "host" | "serviceName" | "authority" | "mode" | "ed" | "eh" => {
                 matches!(kind, "vless" | "trojan")
             }
-            "encryption"
-            | "flow"
-            | "pbk"
-            | "sid"
-            | "spx"
-            | "packetEncoding"
-            | "support-x25519mlkem768"
-            | "extra"
-            | "x_padding_bytes" => kind == "vless",
-            "obfs" | "obfs-password" => kind == "hysteria2",
+            "pbk" | "sid" | "spx" | "support-x25519mlkem768" => matches!(kind, "vless" | "trojan"),
+            "encryption" | "flow" | "packetEncoding" | "extra" | "x_padding_bytes" => {
+                kind == "vless"
+            }
+            "obfs"
+            | "obfs-password"
+            | "obfs-min-packet-size"
+            | "obfs-max-packet-size"
+            | "mport"
+            | "ports" => kind == "hysteria2",
             "allow_insecure" | "congestion_control" | "udp_relay_mode" => kind == "tuic",
             "address" | "publickey" | "presharedkey" | "allowedips" | "mtu" | "dns"
             | "keepalive" => kind == "wireguard",
@@ -884,10 +1048,13 @@ fn uri(line: &str) -> Checked<Value> {
             tls(&mut p, &q, "tls")?;
         }
         _ => {
-            if !matches!(sec, "" | "tls") {
+            if sec == "reality" && kind == "trojan" {
+                tls(&mut p, &q, sec)?;
+            } else if matches!(sec, "" | "tls") {
+                tls(&mut p, &q, "tls")?;
+            } else {
                 return Err(BAD);
             }
-            tls(&mut p, &q, "tls")?;
             if kind == "tuic" {
                 let (user, pw) = creds.split_once(':').ok_or(BAD)?;
                 p["uuid"] = user.into();
@@ -900,6 +1067,17 @@ fn uri(line: &str) -> Checked<Value> {
                     transport(&mut p, &q)?
                 }
                 if kind == "hysteria2" {
+                    if !s(&q["ports"]).is_empty() && !s(&q["mport"]).is_empty() {
+                        return Err(BAD);
+                    }
+                    for k in ["ports", "mport"] {
+                        put(&mut p, "ports", &q[k]);
+                    }
+                    for k in ["obfs-min-packet-size", "obfs-max-packet-size"] {
+                        if !q[k].is_null() {
+                            p[k] = number(&q[k])?.into();
+                        }
+                    }
                     for k in ["obfs", "obfs-password"] {
                         put(&mut p, k, &q[k])
                     }
@@ -1039,7 +1217,7 @@ pub(super) struct Feed {
     pub documents: Vec<Value>,
     pub xray_json: bool,
     pub happ: Value,
-    wg_error: Option<&'static str>,
+    single_error: Option<&'static str>,
 }
 
 impl Feed {
@@ -1061,8 +1239,8 @@ impl Feed {
                 self.proxies.push(p)
             }
             Err(error) => {
-                if wg {
-                    self.wg_error = Some(if error == BAD {
+                if wg || error != BAD {
+                    self.single_error = Some(if error == BAD {
                         "Проверьте адрес интерфейса и ключи WireGuard"
                     } else {
                         error
@@ -1085,7 +1263,13 @@ impl Feed {
             return Err("Не более 200 соединений за один импорт");
         }
         for item in items {
-            if let Some(xs) = item["outbounds"].as_array() {
+            // protocol is also a native SSR / Hysteria / Naive option.
+            if item["type"].is_string()
+                && !item["outbounds"].is_array()
+                && !item["settings"].is_object()
+            {
+                self.add(Ok(item))?
+            } else if let Some(xs) = item["outbounds"].as_array() {
                 self.xray_json = true;
                 let mut candidates = xs.iter().filter(|v| {
                     !matches!(
@@ -1270,7 +1454,7 @@ pub(super) fn parse(text: &str, label: &str) -> Checked<Feed> {
     }
     if feed.proxies.is_empty() && feed.routed == 0 {
         if feed.skipped == 1 {
-            if let Some(reason) = feed.wg_error {
+            if let Some(reason) = feed.single_error {
                 return Err(reason);
             }
         }
@@ -1282,6 +1466,85 @@ pub(super) fn parse(text: &str, label: &str) -> Checked<Feed> {
 #[cfg(test)]
 mod import_tests {
     use super::*;
+    #[test]
+    fn native_protocols_and_ranges_are_preserved() {
+        let doc = json!({"proxies":[
+            {"type":"ssr","server":"one.test","port":443,"cipher":"aes-128-ctr","password":"demo","protocol":"origin","obfs":"plain"},
+            {"type":"hysteria","server":"one.test","ports":"1000-1100","protocol":"udp","disable_mtu_discovery":true},
+            {"type":"hysteria2","server":"one.test","ports":"5000-5010","password":"demo","obfs":"gecko","obfs-password":"test"},
+            {"type":"mieru","server":"one.test","port-range":"2000-2100","transport":"UDP","username":"u","password":"demo"},
+            {"type":"naive","server":"one.test","port":443,"protocol":"https"},
+            {"type":"vmess","server":"one.test","port":443,"uuid":"text-id","network":"mkcp","mkcp-opts":{"header":"none"}},
+            {"type":"vmess","server":"one.test","port":443,"uuid":"text-id","network":"mekya","mekya-opts":{"url":"https://one.test/a"}}
+        ]});
+        let feed = parse(&doc.to_string(), "vpn").unwrap();
+        assert_eq!(feed.skipped, 0);
+        assert_eq!(feed.proxies.len(), 7);
+        assert!(!feed.xray_json);
+        assert_eq!(feed.proxies[0]["protocol"], "origin");
+        assert_eq!(feed.proxies[1]["disable-mtu-discovery"], true);
+        assert!(feed.proxies[1..4].iter().all(|p| p.get("port").is_none()));
+        assert_eq!(feed.proxies[5]["mkcp-opts"]["header"], "none");
+        assert_eq!(feed.proxies[6]["mekya-opts"]["url"], "https://one.test/a");
+        for bad in ["0", "-1", "1-0", "1-65536", "1,,3", "3-2", "1.5", "x"] {
+            let mut p = feed.proxies[2].clone();
+            p["ports"] = bad.into();
+            assert!(check(p).is_err(), "{bad}");
+        }
+        let mut p = feed.proxies[3].clone();
+        p["port"] = 443.into();
+        assert!(check(p).is_err());
+        let mut peer = json!({"type":"hysteria2","server":"one.test","ports":"400-500"});
+        assert!(endpoint(&mut peer, true).is_err());
+    }
+
+    #[test]
+    fn tls_aliases_and_protocol_constraints_are_explicit() {
+        for kind in ["socks5", "http"] {
+            let p=check(json!({"type":kind,"server":"one.test","port":443,"tls":true,"servername":"cert.test"})).unwrap();
+            assert_eq!(p["sni"], "cert.test");
+            assert!(p.get("servername").is_none());
+        }
+        let p=parse("trojan://demo@one.test:443?security=reality&pbk=BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc&sid=0123","vpn").unwrap();
+        assert_eq!(p.proxies[0]["reality-opts"]["short-id"], "0123");
+        for mut p in [
+            json!({"type":"anytls","reality-opts":{}}),
+            json!({"type":"tuic","uuid":"00000000-0000-4000-8000-000000000001","token":"demo"}),
+            json!({"type":"trusttunnel","max-streams":20,"min-streams":2}),
+            json!({"type":"trusttunnel","max-streams":20,"max-connections":2}),
+            json!({"type":"shadowquic"}),
+            json!({"type":"naive","udp":true}),
+            json!({"type":"sudoku","key":"demo","padding-rate":0.1,"padding-max":10}),
+            json!({"type":"hysteria2","obfs":"gecko","obfs-password":"x","obfs-min-packet-size":500,"obfs-max-packet-size":20}),
+        ] {
+            p["server"] = "one.test".into();
+            p["port"] = 443.into();
+            p["password"] = "demo".into();
+            assert!(check(p.clone()).is_err(), "{}", p["type"]);
+        }
+    }
+
+    #[test]
+    fn imports_cannot_install_system_settings_or_service_exits() {
+        for field in [
+            "interface-name",
+            "routing-mark",
+            "dialer-proxy",
+            "ca-file",
+            "listeners",
+            "state-dir",
+            "command",
+            "script",
+        ] {
+            let mut p = json!({"type":"http","server":"one.test","port":8080});
+            p["headers"][field] = "demo".into();
+            assert!(check(p).is_err(), "{field}");
+        }
+        for kind in ["direct", "dns", "rematch", "reject"] {
+            assert!(check(json!({"type":kind,"name":"demo"})).is_err());
+        }
+    }
+
     #[test]
     fn mihomo_awg_yaml_import_and_editor_round_trip() {
         let raw = format!(r#"proxies:
@@ -1441,8 +1704,8 @@ rules: ["MATCH,DIRECT"]
             {"type":"ssh","server":"example.test","port":22,"username":"u","password":"p"},
             {"type":"gost-relay","server":"example.test","port":443},
             {"type":"sudoku","server":"example.test","port":443,"key":"test"},
-            {"type":"trusttunnel","server":"example.test","port":443},
-            {"type":"shadowquic","server":"example.test","port":443,"password":"test"},
+            {"type":"trusttunnel","server":"example.test","port":443,"username":"u","password":"test"},
+            {"type":"shadowquic","server":"example.test","port":443,"username":"u","password":"test"},
             {"type":"masque","server":"example.test","port":443,"private-key":key,"public-key":key,"ip":"192.0.2.2"},
             {"type":"tailscale","auth-key":"token"},
             {"type":"zerotier","network":"0123456789abcdef"},

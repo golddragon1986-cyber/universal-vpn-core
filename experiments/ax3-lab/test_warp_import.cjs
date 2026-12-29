@@ -16,7 +16,7 @@ const initial={active,revision:7,preferred:'DIRECT',channel:'DIRECT',nodes:[],su
   const awg={name:'vpn-peer',type:'wireguard',ip:'172.16.0.2','private-key':Buffer.alloc(32,17).toString('base64'),
     peers:[{server:'192.0.2.77',port:2408,'public-key':Buffer.alloc(32,23).toString('base64'),'allowed-ips':['0.0.0.0/0']}],
     'persistent-keepalive':25,'amnezia-wg-option':{jc:6,jmin:10,jmax:50}};
-  let ordinary=false;
+  let ordinary=false,connection=awg;
   p.setDefaultTimeout(6400);
   p.on('pageerror',err=>errors.push(err.message));
   await p.addInitScript(()=>{window.EventSource=class{close(){}}});
@@ -30,7 +30,7 @@ const initial={active,revision:7,preferred:'DIRECT',channel:'DIRECT',nodes:[],su
     if(k==='/api/dashboard')return reply({system:{},now:1});
     if(k==='/api/native/run'){
       const {action,module,args}=r.request().postDataJSON();
-      if(module==='vpn'&&action==='connection'&&args.name===awg.name)return reply({proxy:awg,client:'mihomo'});
+      if(module==='vpn'&&action==='connection'&&args.name===awg.name)return reply({proxy:connection,client:'mihomo'});
       if(module==='queue'&&action==='submit'){
         edits.push(args);
         initial.revision++;
@@ -114,7 +114,35 @@ const initial={active,revision:7,preferred:'DIRECT',channel:'DIRECT',nodes:[],su
   await editor.waitFor({state:'hidden'});
   assert.equal(edits.at(-1).body.action,'connection');
   assert.deepEqual(edits.at(-1).body.args.proxy,awg);
+  for(const sample of [
+    {type:'mieru','port-range':'9000-9010',transport:'TCP',username:'demo',password:'demo'},
+    {type:'hysteria',ports:'9000-9010',protocol:'udp',up:'10 Mbps',down:'10 Mbps'},
+    {type:'hysteria2',ports:'9000-9010',password:'demo',obfs:'gecko','obfs-password':'demo','obfs-min-packet-size':80},
+    {type:'http',port:443,tls:true,servername:'cert.example',headers:{Example:'demo'}},
+    {type:'socks5',port:443,tls:true,sni:'cert.example',alpn:['demo']},
+    {type:'naive',port:443,protocol:'https',username:'demo',password:'demo'},
+    {type:'sudoku',port:443,key:'demo','padding-rate':0.15,httpmask:{mode:'legacy'}},
+    {type:'vmess',port:443,uuid:'sample-id',network:'mkcp','mkcp-opts':{seed:'demo'}}
+  ]){
+    connection={...sample,name:awg.name,server:'example.org'};
+    await p.locator('button.v-link').filter({hasText:'AWG WARP'}).first().click();
+    await editor.waitFor();
+    assert.equal(await inputFor('Порт').evaluate(el=>el.required),!!sample.port);
+    if(sample.type==='hysteria2'){
+      assert(await inputFor('Пароль обфускации').isVisible());
+      assert.equal(await inputFor('obfs-min-packet-size').inputValue(),'80');
+    }
+    await editor.getByRole('button',{name:'JSON',exact:true}).click();
+    const expected={...connection};
+    if(expected.servername){expected.sni=expected.servername;delete expected.servername}
+    assert.deepEqual(JSON.parse(await editor.getByLabel('Полный JSON соединения').inputValue()),expected);
+    await editor.getByRole('button',{name:'Параметры',exact:true}).click();
+    await editor.getByRole('button',{name:'Сохранить и применить'}).click();
+    await editor.waitFor({state:'hidden'});
+    assert.deepEqual(edits.at(-1).body.args.proxy,expected)
+  }
   assert.deepEqual(errors,[]);
+  console.log('PASS Mihomo editor, port alternatives, Gecko, TLS names and JSON round trips');
   console.log('PASS WARP file detection, inactive profile, AWG peer import, editing and JSON round trip');
  }finally{await browser.close()}
 })().catch(err=>{console.error(err);process.exitCode=1});

@@ -11,6 +11,7 @@ const sets=new Map([['RU-BLOCKED','Заблокированные домены']
   ['RU-BLOCKED-LOCAL','Локальные дополнения'],['TELEGRAM-IP','Сети Telegram'],['CONTAINER-ROUTES','Маршруты контейнера']]);
 const isGroup=k=>Object.hasOwn(logic,k);
 const bad=()=>{throw Error('Проверьте структуру условия')};
+const isRegex=k=>['DOMAIN-REGEX','PROCESS-NAME-REGEX','PROCESS-PATH-REGEX'].includes(k);
 const flag=',no-resolve';
 const strip=s=>s.endsWith(flag)?s.slice(0,-flag.length):s;
 
@@ -24,7 +25,7 @@ function parse(match){
    if(pos<1||!value||!kinds.has(kind))bad();
    if(!isGroup(kind)){
      const v=strip(value);
-     if(!v||v.includes(','))bad();
+     if(!v||!isRegex(kind)&&v.includes(','))bad();
      return {kind,value:v,no_resolve:value!==v};
    }
    if(!value.startsWith('((')||!value.endsWith('))'))bad();
@@ -49,7 +50,7 @@ function compile(tree,depth=0,budget={left:128}){
    if(!Array.isArray(children)||(kind==='NOT'?children.length!==1:children.length<2))bad();
    return kind+',('+children.map(c=>'('+compile(c,depth+1,budget)+')').join(',')+')';
  }
- if(!kind||!value||typeof value!=='string'||/[\r\n,]/.test(value))throw Error('Заполните все значения условий без запятых.');
+ if(!kind||!value||typeof value!=='string'||/[\r\n]/.test(value)||!isRegex(kind)&&value.includes(','))throw Error('Заполните значения условий. Запятые допустимы только в регулярных выражениях.');
  return kind+','+value+(tree.no_resolve?flag:'');
 }
 function split(line){

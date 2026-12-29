@@ -194,10 +194,18 @@ function balancer(id='',source=null){
     const {area}=dialog(id?'Изменить балансировщик':'Добавить балансировщик',
         edit=>edit('save_balancer',{key:id,group}));
     const choices=[['enabled','Все включённые соединения'],...subs().map(([k,l])=>['sub:'+k,'Подписка · '+l]),...channelList().map(([k,l])=>['node:'+k,l])];
+    const hash=field('Ключ привязки',options([['','По умолчанию'],['in-user','Пользователь входа']],group['hash-key']||'',v=>{
+        if(v)group['hash-key']=v;else delete group['hash-key']
+    }));
+    const refreshHash=()=>{
+        hash.hidden=!['consistent-hashing','sticky-sessions'].includes(group.strategy);
+        if(hash.hidden){delete group['hash-key'];hash.querySelector('select').value=''}
+    };
+    refreshHash();
     const fallback=[['REJECT','Блокировать'],['DIRECT','Напрямую'],...id==='LOADBALANCE'?[]:entries(groups).filter(([k])=>k!==id).map(([k,g])=>[k,g.name])];
     area.append(grid(
         field('Название',editText(group.name,v=>group.name=v,{maxLength:64,disabled:id==='LOADBALANCE'})),
-        field('Стратегия',options(strategies,group.strategy,v=>group.strategy=v)),
+        field('Стратегия',options(strategies,group.strategy,v=>{group.strategy=v;refreshHash()})),hash,
         field('Если все недоступны',options(fallback,group.failure,v=>group.failure=v))),
         el('h3','','Участники'),chips(choices,group.members),el('h3','','Условия участия'),
         grid(field('Имя содержит',editText(c.include.join(', '),v=>c.include=asList(v))),

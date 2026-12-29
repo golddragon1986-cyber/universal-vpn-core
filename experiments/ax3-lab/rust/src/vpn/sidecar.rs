@@ -268,6 +268,11 @@ fn convert(p: &Value, engine: &str) -> Checked<Value> {
         _ => return Err(BAD),
     };
     let kind = s(&p["type"]);
+    if matches!(kind, "vmess" | "vless") && !super::parse::compatible_uuid(&p["uuid"])
+        || kind == "hysteria2" && p["obfs"] == "gecko"
+    {
+        return Err(BAD);
+    }
     match kind {
         "wireguard" => return wg(p, sb),
         "tuic" | "anytls" if sb => {}
@@ -613,6 +618,12 @@ fn port(db: &Value, n: &Value) -> Checked<u16> {
 pub(super) fn payload(db: &Value, n: &Value) -> Checked<Value> {
     if engine(n) == MI {
         let mut p = n["proxy"].clone();
+        if matches!(s(&p["type"]), "http" | "socks5")
+            && s(&p["sni"]).is_empty()
+            && !s(&p["servername"]).is_empty()
+        {
+            p["sni"] = p.as_object_mut().unwrap().remove("servername").unwrap();
+        }
         if p["type"] == "tailscale" {
             // The core uses one shared default otherwise.
             let id = format!("{:x}", Sha256::digest(node_name(n)));

@@ -113,7 +113,7 @@ fn respond(endpoint: &Endpoint, packet: &[u8], timeout: Duration) -> Option<Vec<
             bytes.get_mut(..2)?.copy_from_slice(&packet[..2]);
             Some(bytes)
         }
-        Endpoint::Tls(_) => None,
+        Endpoint::Tls(_) | Endpoint::Quic(_) | Endpoint::H3(_) => None,
     }
 }
 fn number(data: &[u8], at: usize) -> Option<usize> {
@@ -373,8 +373,8 @@ pub(super) fn lookup(args: &Value, net: &Network) -> Checked<Value> {
                     let index = args["index"].as_u64().unwrap_or_default() as usize;
                     let dest =
                         Endpoint::parse(group.addresses.get(index).ok_or("Не выбран DNS-сервер")?)?;
-                    if matches!(dest, Endpoint::Tls(_)) {
-                        return Err("Для DoT выберите проверку через ядро");
+                    if matches!(dest, Endpoint::Tls(_) | Endpoint::Quic(_) | Endpoint::H3(_)) {
+                        return Err("Для DoT, DoQ и HTTP/3 выберите проверку через ядро");
                     }
                     vec![dest]
                 }

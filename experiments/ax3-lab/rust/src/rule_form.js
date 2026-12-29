@@ -7,9 +7,9 @@ const box=(cls,...nodes)=>{const n=el('div',cls);n.append(...nodes);return n};
 const test=(kind,value)=>({kind,value});
 const join=(kind,items)=>items.length===1?items[0]:{kind,children:items};
 const input=(v='',hint='')=>{const n=el('input');n.value=v;n.placeholder=hint;return n};
-const prefixes={DOMAIN:'full:', 'DOMAIN-KEYWORD':'keyword:', 'DOMAIN-REGEX':'regexp:', 'DOMAIN-SUFFIX':'', 'IP-CIDR':''};
+const prefixes={'DOMAIN-WILDCARD':'wildcard:',DOMAIN:'full:', 'DOMAIN-KEYWORD':'keyword:', 'DOMAIN-REGEX':'regexp:', 'DOMAIN-SUFFIX':'', 'IP-CIDR':''};
 const leaves=t=>t.kind==='OR'?t.children:[t];
-const dom=k=>['DOMAIN','DOMAIN-SUFFIX','DOMAIN-KEYWORD','DOMAIN-REGEX','GEOSITE','RULE-SET'].includes(k);
+const dom=k=>['DOMAIN-WILDCARD','DOMAIN','DOMAIN-SUFFIX','DOMAIN-KEYWORD','DOMAIN-REGEX','GEOSITE','RULE-SET'].includes(k);
 const is4=c=>c.kind==='IP-CIDR'&&!c.value.includes(':');
 // Match network/policy.rs::destinations without flattening the editor's tree.
 const destinations=c=>c.kind==='OR'?c.children.flatMap(destinations):[c];
@@ -18,7 +18,7 @@ function flags(c,target,providers,ipSets){
  const allowed=terms.every(e=>is4(e)||dom(e.kind)||['IP-CIDR','IP-CIDR6','GEOIP'].includes(e.kind));
  const ip=terms.some(e=>is4(e)||e.kind==='RULE-SET'&&ipSets?.has(e.value));
  const domains=terms.some(e=>dom(e.kind)&&(e.kind!=='RULE-SET'||!(/ipcidr|geoip|^TELEGRAM-IP$|^CONTAINER-ROUTES$/i.test(e.value+' '+(providers.get(e.value)||'')))));
- return {export:allowed&&ip&&!['DIRECT','TRANSIT','PASS'].includes(target),dns:allowed&&domains};
+ return {export:allowed&&ip&&!terms.some(e=>is4(e)&&e.value.trim()==='0.0.0.0/0')&&!['DIRECT','TRANSIT','PASS'].includes(target),dns:allowed&&domains};
 }
 // A row is a conjunction. Distinct rows are alternatives, never separate
 // lists of protocols and ports (which would also match the crossed pairs).
@@ -90,7 +90,7 @@ function normalizedPorts(raw){
 function networkAddress(token){
  const [host,bits,...rest]=token.split('/'),v6=host.includes(':'),width=v6?128:32;
  const length=bits===undefined?width:Number(bits);
- if(rest.length||bits!==undefined&&!/^\d{1,3}$/.test(bits)||length<1||length>width)
+ if(rest.length||bits!==undefined&&!/^\d{1,3}$/.test(bits)||length<0||length>width)
    throw Error('Проверьте длину маски IPv'+(v6?'6.':'4.'));
  let address=host,number;
  if(v6){
@@ -110,17 +110,19 @@ function networkAddress(token){
  return test('IP-CIDR',address+'/'+length);
 }
 function parseAddress(s){
- const m=/^(full|keyword|regexp|domain):(.*)$/i.exec(s);
- const kind=m?({full:'DOMAIN',keyword:'DOMAIN-KEYWORD',regexp:'DOMAIN-REGEX',domain:'DOMAIN-SUFFIX'})[m[1].toLowerCase()]:'DOMAIN-SUFFIX';
+ const m=/^(full|keyword|regexp|domain|wildcard):(.*)$/i.exec(s);
+ const kind=m?({full:'DOMAIN',keyword:'DOMAIN-KEYWORD',regexp:'DOMAIN-REGEX',wildcard:'DOMAIN-WILDCARD',domain:'DOMAIN-SUFFIX'})[m[1].toLowerCase()]:'DOMAIN-SUFFIX';
  if(!m&&(/[/:]/.test(s)||/^\d+\.\d+\.\d+\.\d+$/.test(s)))return networkAddress(s);
  const raw=m?m[2].trim():s.replace(/^\*\./,'');
  if(kind==='DOMAIN-REGEX'){
-   if(!raw||/[\x00-\x1f\x7f-\x9f,]|\(\?[=!<]/.test(raw)||new TextEncoder().encode(raw).length>512)
-     throw Error('Укажите регулярное выражение до 512 байт без запятых, управляющих символов и проверок вперёд или назад.');
+   if(!raw||/[\x00-\x1f\x7f-\x9f]|\(\?[=!<]/.test(raw)||new TextEncoder().encode(raw).length>512)
+     throw Error('Укажите регулярное выражение до 512 байт без управляющих символов и проверок вперёд или назад.');
    return test(kind,raw);
  }
  const value=raw.toLowerCase().replace(/\.+$/,'');
- if(kind==='DOMAIN-KEYWORD'){
+ if(kind==='DOMAIN-WILDCARD'){
+   if(!/^[a-z0-9_.*?-]{1,253}$/.test(value))throw Error('Проверьте маску домена.');
+ }else if(kind==='DOMAIN-KEYWORD'){
    if(!/^[a-z0-9._-]{1,253}$/.test(value))throw Error('Проверьте ключевое слово.');
  }else if(value.length>253||!/[a-z]/.test(value.split('.').at(-1))||
    value.split('.').some(label=>!/^[a-z0-9_][a-z0-9_-]{0,62}$/.test(label)||label.endsWith('-'))){
@@ -209,7 +211,7 @@ function simpleForm(tree,providers,route,profile){
  }
  search.oninput=filter;caption();
  details.append(cap,search,opts);
- root.append(field('Домены и IP-сети',values),el('small','hint','Разделяйте адреса пробелами, запятыми, точками с запятой или переносами строк. Домен включает поддомены. Префикс full: задаёт точное имя, а keyword: ищет часть имени. Каждую запись regexp: указывайте отдельной строкой.'),details,
+ root.append(field('Домены и IP-сети',values),el('small','hint','Разделяйте адреса пробелами, запятыми, точками с запятой или переносами строк. Домен включает поддомены. Префикс full: задаёт точное имя, keyword: ищет часть имени, wildcard: задаёт маску. Каждую запись regexp: указывайте отдельной строкой.'),details,
    portRows,box('rule-port-actions',add,el('small','hint','Достаточно совпадения с одной строкой. Оставьте адреса пустыми, чтобы проверять только протокол и порты.')));
  const state=()=>JSON.stringify([values.value,rows.map(r=>[r.transport.value,r.ports.value]),[...sets]]);
  const initial=state(),initialAddresses=values.value;

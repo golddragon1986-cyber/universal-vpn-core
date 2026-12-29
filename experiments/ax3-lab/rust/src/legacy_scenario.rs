@@ -119,7 +119,13 @@ fn render(tree: &Value, depth: u8, limit: &mut usize) -> Checked<String> {
     }
     shape(tree, &["kind", "value", "no_resolve"], &[])?;
     let payload = text(&tree["value"], 2048)?;
-    if payload.contains(',') || kind.contains(',') {
+    if (payload.contains(',')
+        && !matches!(
+            kind,
+            "DOMAIN-REGEX" | "PROCESS-NAME-REGEX" | "PROCESS-PATH-REGEX"
+        ))
+        || kind.contains(',')
+    {
         return Err(RULE);
     }
     Ok(format!(
@@ -194,7 +200,7 @@ fn manual(row: &Value, remaining: usize) -> Checked<Vec<String>> {
     ] {
         for d in optional(row, f)? {
             let s = text(d, 1024)?;
-            if s.contains(',') {
+            if k != "DOMAIN-REGEX" && s.contains(',') {
                 return Err(RULE);
             }
             let value = if f == "networks" && !s.contains('/') {
@@ -390,7 +396,7 @@ impl ExportRule {
             }
             "IP-CIDR" if !v.contains(':') => self.addresses.push(v.to_owned()),
             "RULE-SET" => self.providers.push(v.to_owned()),
-            "DOMAIN" | "DOMAIN-SUFFIX" | "DOMAIN-KEYWORD" | "DOMAIN-REGEX" | "GEOSITE"
+            "DOMAIN" | "DOMAIN-SUFFIX" | "DOMAIN-KEYWORD" | "DOMAIN-WILDCARD" | "DOMAIN-REGEX" | "GEOSITE"
             | "IP-CIDR" | "IP-CIDR6" => (),
             _ => return Err("Для RouterOS нужны сети IPv4 без портов и дополнительных условий"),
         }

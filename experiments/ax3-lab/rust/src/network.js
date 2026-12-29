@@ -221,7 +221,7 @@ function validateSerialGroup(group){
   if(!group.enabled||group.mode!=='serial'||addresses.length<2)return;
   if(group.route!=='DIRECT')throw Error('Для последовательного опроса нескольких DNS выберите прямой маршрут (DIRECT)');
   if(addresses.some(a=>/^tls:\/\//i.test(a)))throw Error('Для DoT выберите параллельный режим или отдельную DNS-группу');
-  if(addresses.some(a=>a==='system'||a.startsWith('rcode://')))throw Error('Для последовательного опроса укажите адреса UDP, TCP или DoH.');
+  if(addresses.some(a=>/^(system$|system:|rcode:|quic:)|#h3(?:=true)?$/i.test(a)))throw Error('Для последовательного опроса укажите адреса UDP, TCP или DoH.');
 }
 const fakeModes=[['inherit','Наследовать'],['true','FakeIP'],['false','RealIP']];
 const baseRow=(kind)=>({id:uid(),name:'',enabled:true,...({
@@ -233,6 +233,11 @@ const baseRow=(kind)=>({id:uid(),name:'',enabled:true,...({
 })[kind]});
 const ruleTypes=[
   ['DOMAIN','Домен целиком'],['DOMAIN-SUFFIX','Домен с поддоменами'],['DOMAIN-KEYWORD','Часть домена'],['DOMAIN-REGEX','Регулярное выражение'],
+  ['DOMAIN-WILDCARD','Маска домена'],['IP-SUFFIX','Суффикс IP назначения'],['SRC-IP-SUFFIX','Суффикс IP источника'],
+  ['DSCP','Метка DSCP'],['IN-PORT','Входящий порт'],['IN-NAME','Имя входа'],['IN-USER','Пользователь входа'],['IN-TYPE','Тип входа'],
+  ['REMATCH-NAME','Имя повторного сопоставления'],['UID','UID процесса'],['PROCESS-NAME','Имя процесса'],['PROCESS-PATH','Путь процесса'],
+  ['PROCESS-NAME-REGEX','Имя процесса · RegExp'],['PROCESS-PATH-REGEX','Путь процесса · RegExp'],
+  ['PROCESS-NAME-WILDCARD','Маска имени процесса'],['PROCESS-PATH-WILDCARD','Маска пути процесса'],
   ['RULE-SET','Набор правил'],['IP-CIDR','Сеть назначения IPv4 или IPv6'],['IP-CIDR6','Сеть назначения IPv6 · IP-CIDR6'],['SRC-IP-CIDR','Сеть источника IPv4'],
   ['NETWORK','Транспорт'],['DST-PORT','Порт назначения'],['SRC-PORT','Порт источника'],['PROTOCOL','Протокол'],
   ['GEOIP','GeoIP назначения'],['SRC-GEOIP','GeoIP источника'],['GEOSITE','GeoSite'],['AND','И · все условия'],['OR','ИЛИ · любое'],['NOT','НЕ · исключить']
@@ -241,9 +246,9 @@ const logical=k=>['AND','OR','NOT'].includes(k);
 const shortCondition=c=>logical(c.kind)?c.kind+' ('+list(c.children).map(shortCondition).join(', ')+')':c.kind+' '+(c.value||'')+(c.no_resolve?' · без DNS':'');
 // The same tree is owned by the service and scenario editors. The compact
 // views are projections only. Opening, expanding and closing never rewrite it.
-const conditionLists=new Set(['DOMAIN','DOMAIN-SUFFIX','DOMAIN-KEYWORD','IP-CIDR','IP-CIDR6','SRC-IP-CIDR','GEOSITE','GEOIP','SRC-GEOIP']);
-const conditionDNS=new Set(['IP-CIDR','IP-CIDR6','GEOIP','RULE-SET']);
-const hints={'IP-CIDR':'192.0.2.0/24','IP-CIDR6':'2001:db8::/32','SRC-IP-CIDR':'10.0.0.35/32','SRC-PORT':'1024-65535','DST-PORT':'80, 443, 8000-8100',GEOSITE:'youtube',GEOIP:'ru','SRC-GEOIP':'ru','DOMAIN-REGEX':'^cdn[0-9]+[.]example[.]org$'};
+const conditionLists=new Set(['DOMAIN-WILDCARD','IP-SUFFIX','SRC-IP-SUFFIX','DOMAIN','DOMAIN-SUFFIX','DOMAIN-KEYWORD','IP-CIDR','IP-CIDR6','SRC-IP-CIDR','GEOSITE','GEOIP','SRC-GEOIP']);
+const conditionDNS=new Set(['IP-SUFFIX','IP-CIDR','IP-CIDR6','GEOIP','RULE-SET']);
+const hints={'DOMAIN-WILDCARD':'*.example.org','IP-SUFFIX':'192.0.2.1/8','SRC-IP-SUFFIX':'192.0.2.1/8',DSCP:'0/8-12/46','IN-TYPE':'HTTP/SOCKS5','IN-PORT':'7890',UID:'1000-1005','IP-CIDR':'192.0.2.0/24','IP-CIDR6':'2001:db8::/32','SRC-IP-CIDR':'10.0.0.35/32','SRC-PORT':'1024-65535','DST-PORT':'80, 443, 8000-8100',GEOSITE:'youtube',GEOIP:'ru','SRC-GEOIP':'ru','DOMAIN-REGEX':'^cdn[0-9]+[.]example[.]org$'};
 function uniformList(c){
   const first=c.children?.[0];
   return c.kind==='OR'&&conditionLists.has(first?.kind)&&c.children.every(child=>
@@ -400,6 +405,7 @@ function conditionEditor(c,providers=[],level=0){
         commit();repaint('.condition-value')
       };
       fields.append(field('Условие',type));
+      if(k==='UID'||k.startsWith('PROCESS-'))help.append(note('Mihomo определяет процессы внутри контейнера. Приложения на устройствах локальной сети ему недоступны.'));
       const placeholder=hints[k]||'example.org';
       const lines=value=>value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
       function fromLines(items){
@@ -700,7 +706,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
           addresses.placeholder='1.1.1.1\nhttps://dns.google/dns-query';zones.placeholder='example.org\nfull:cdn.example.org';
           form.append(field('Серверы · по одному в строке',addresses,true),grid(field('Порядок опроса',mode),field('Маршрут',route),
             field('Ответы',fake)),field('Домены · пусто для общей группы',zones,true));
-          fields.append(note('Для UDP и TCP укажите публичный IPv4 или IPv6. Пример с портом — [2606:4700:4700::1111]:53. Для DoT и DoH используйте адреса без ключей. Последовательный опрос нескольких серверов работает напрямую для UDP, TCP и DoH. Укажите по одной зоне в строке. Допустимы full:имя, geosite:тег и rule-set:имя. Несколько тегов одного типа можно разделить запятыми.'));
+          fields.append(note('Для UDP и TCP укажите публичный IPv4 или IPv6. Пример с портом — [2606:4700:4700::1111]:53. Поддерживаются tls://, quic://, https://сервер/путь и суффикс #h3 для HTTPS. Адреса видны в панели, не добавляйте ключи. Для system выберите DIRECT. Для блокировки укажите rcode://name_error отдельно и задайте домены. Последовательный опрос нескольких серверов работает напрямую для UDP, TCP и DoH. Укажите по одной зоне в строке. Допустимы full:имя, geosite:тег и rule-set:имя. Несколько тегов одного типа можно разделить запятыми.'));
           extra=()=>({route:route.value,mode:mode.value,addresses:split(addresses.value),zones:zones.value.split(/\r?\n/).flatMap(line=>/^(geosite|rule-set):/i.test(line.trim())?[line.trim()]:split(line)),fake_ip:fake.value==='inherit'?null:fake.value==='true'})
         }
       }else if(kind==='zones'){
@@ -1718,7 +1724,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false){
     net.groups.forEach((g,i)=>{
       if(g.route!=='DIRECT')return;
       g.addresses.forEach((a,j)=>{
-        if(a.startsWith('tls://'))return;
+        if(/^(tls:|quic:|system|rcode:)|#h3(?:=true)?$/i.test(a))return;
         const key='dns-'+i+'-'+j;addresses.push([key,g.name+' · '+a]);groups.set(key,{server:g.id,index:j})
       })
     });
