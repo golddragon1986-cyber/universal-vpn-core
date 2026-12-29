@@ -416,6 +416,26 @@ pub(crate) fn lookup(base: &Value, args: &Value) -> Checked<Value> {
     search(Path::new(ROOT), base, args)
 }
 
+pub(crate) fn guest_lookup(providers:&[(String,std::sync::Arc<Value>)],raw:&str,
+    visible:impl Fn(&str,&str)->bool)->Checked<Value>{
+    let query=Query::parse(raw)?;
+    let mut matches=Vec::new();
+    let mut unavailable=Vec::new();
+    let mut counts=json!({});
+    for (id,provider) in providers{
+        let kind=provider["behavior"].as_str().unwrap_or_default();
+        let mut result=ResultSet::default();
+        let ok=visit_entries(provider,|line|{
+            let line=line.trim();
+            if visible(line,kind){result.visit(&query,kind,line)}
+        });
+        if ok.is_none(){unavailable.push(id);continue}
+        counts[id]=result.count.into();
+        if result.matched{matches.push(id)}else if result.incomplete{unavailable.push(id)}
+    }
+    Ok(json!({"ok":true,"matches":matches,"counts":counts,"unavailable":unavailable}))
+}
+
 fn search(root: &Path, cfg: &Value, args: &Value) -> Checked<Value> {
     let query = Query::parse(
         args.get("query")

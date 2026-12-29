@@ -442,6 +442,9 @@ impl Access {
             "overview" if !self.pending() && req.target == "/api/auth/overview" => {
                 super::overview::dashboard(w, peer)
             }
+            "lookup" if !self.pending() => {
+                super::overview::lookup(w, peer, req.target.split_once('?').map_or("", |(_, q)| q))
+            }
             "entries" if !self.pending() => {
                 super::overview::entries(w, peer, req.target.split_once('?').map_or("", |(_, q)| q))
             }

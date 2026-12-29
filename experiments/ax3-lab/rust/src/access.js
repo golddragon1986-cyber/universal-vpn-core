@@ -214,30 +214,6 @@ function signIn(edit=false){
   if(edit)form.prepend(note(t('Для изменения правил войдите с полным доступом.','Sign in with full access to change rules.')));
   dialog(t('Вход в панель','Sign in to panel'),form)
 }
-function symbol(path){
-  const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),line=document.createElementNS(ns,'path');
-  svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');
-  svg.setAttribute('class','guest-icon');line.setAttribute('d',path);svg.append(line);return svg
-}
-const setTitle=id=>({__proto__:null,
-  'blocked-from-ru':t('Сайты, заблокированные в России','Sites blocked in Russia'),
-  'blocked-for-ru':t('Сайты, ограничивающие доступ из России','Sites restricting access from Russia'),
-  'telegram-ip':t('Сети Telegram','Telegram networks'),
-  'geoip-ru':t('Сети России','Russian networks')
-})[id]||id;
-function ruleTitle(condition){
-  const [kind,payload]=condition.split(',');
-  if(kind==='RULE-SET')return setTitle(payload);
-  const labels={
-    __proto__:null,'MATCH':t('Маршрут по умолчанию','Default route'),
-    'OR':t('Любое из условий','Any condition'),'AND':t('Все условия','All conditions'),'NOT':t('Исключение','Exception'),
-    'IP-CIDR':t('Сеть назначения','Destination network'),'IP-CIDR6':t('Сеть IPv6','IPv6 network'),
-    'DOMAIN':t('Домен','Domain'),'DOMAIN-SUFFIX':t('Домен и поддомены','Domain and subdomains'),
-    'DST-PORT':t('Порт назначения','Destination port'),'PROTOCOL':t('Протокол','Protocol')
-  };
-  if(['AND','OR','NOT','MATCH'].includes(kind))return labels[kind];
-  return labels[kind]&&payload?labels[kind]+' · '+payload:condition
-}
 function setEntries(key){
   const search=input('query','search','off',false);
   search.placeholder=t('Домен или сеть','Domain or network');
@@ -270,56 +246,67 @@ function setEntries(key){
   load(1,'');
   return box
 }
-function guestRule(r,index){
-  const summary=node('summary','',node('span','guest-number',String(index+1)),
-    node('span','guest-predicate',ruleTitle(r.condition)),node('span','guest-target',r.target),
-    symbol('M6 9l6 6 6-6'));
-  const details=node('details','guest-rule',summary);
-  details.addEventListener('toggle',()=>{
-    if(!details.open||details.childElementCount>1)return;
-    const content=node('div','guest-content',
-      title(note(t('Содержимое правила','Rule contents')),btn(t('Изменить','Edit'),()=>signIn(true),'access-link')),
-      node('code','guest-condition',r.condition+','+r.target+(r.no_resolve?',no-resolve':'')));
-    details.append(content);
-    for(const key of r.sets||[]){
-      if(r.sets.length===1){content.append(setEntries(key));break}
-      const child=node('details','access-details',node('summary','',setTitle(key)));
-      child.ontoggle=()=>{if(child.open&&child.childElementCount===1)child.append(setEntries(key))};
-      content.append(child)
+// The same rules page and condition editor run in the guest document.
+// Keep rendering controls (search, disclosure and simple/tree) interactive.
+function protectForm(root){
+  const guard=e=>{
+    const field=e.target.closest('button,input,textarea,select');
+    if(!field||field.matches('[data-view-only],.sr-link,input[type=search]')||field.closest('.guest-set'))return;
+    if(e.type==='keydown'){
+      if(e.key==='Escape'||e.key==='Tab'||e.ctrlKey||e.metaKey||e.altKey||field.tagName==='BUTTON')return;
+      if(field.matches('input:not([type=checkbox]),textarea')&&e.key.length!==1&&!['Enter','Backspace','Delete'].includes(e.key))return
     }
-  });
-  return details
-}
-async function guestRules(){
-  if(byId('guest-rules'))return;
-  const content=node('div','access-stack',note(t('Загрузка правил…','Loading rules…')));
-  const popup=dialog(t('Действующие правила','Applied rules'),content);
-  popup.id='guest-rules';
-  const load=async()=>{
-    try{
-      const v=await api('view');
-      if(!popup.open)return;
-      if(v.network){location.reload();return}
-      const search=input('filter','search','off',false);
-      search.placeholder=t('Поиск по правилам','Search rules');search.setAttribute('aria-label',search.placeholder);
-      const result=node('div','guest-rule-list');
-      const count=note('');
-      const render=()=>{
-        const q=search.value.trim().toLowerCase();
-        const items=[];
-        v.rules.forEach((r,i)=>{
-          if(!q||[r.condition,r.target,ruleTitle(r.condition)].join(' ').toLowerCase().includes(q))items.push(guestRule(r,i))
-        });
-        count.textContent=t('Правила','Rules')+' · '+items.length+(q?t(' из ',' of ')+v.rules.length:'');
-        result.replaceChildren(...(items.length?items:[note(t('Правил не найдено','No rules found'))]))
-      };
-      search.oninput=render;render();
-      const name=v.scenario||t('Без сценария','No scenario');
-      content.replaceChildren(title(node('strong','',name),node('span','guest-ip',t('Ваш IP','Your IP'),' · ',v.ip)),
-        title(search,count,btn(t('Изменить правила','Edit rules'),()=>signIn(true))),result)
-    }catch(e){content.replaceChildren(note(e.message),btn(t('Повторить','Retry'),load))}
+    if(e.type==='pointerdown'&&!field.matches('select'))return;
+    if(e.type==='click'&&field.matches('input:not([type=checkbox]),textarea')&&field.selectionStart!==field.selectionEnd)return;
+    e.preventDefault();e.stopImmediatePropagation();
+    if(field.matches('select'))field.value=field.dataset.original;
+    if(!document.querySelector('dialog.access-dialog[open]'))signIn(true)
   };
-  await load()
+  function lock(){
+    for(const n of root.querySelectorAll('input:not([type=search],[type=checkbox]),textarea'))n.readOnly=true;
+    for(const n of root.querySelectorAll('select:not([data-view-only])')){
+      if(n.dataset.original===undefined)n.dataset.original=n.value;
+      n.setAttribute('aria-readonly','true')
+    }
+  }
+  lock();
+  const observer=new MutationObserver(lock);
+  observer.observe(root,{childList:true,subtree:true});
+  const popup=root.closest('dialog');
+  if(popup?.id!=='scenario-editor')popup?.addEventListener('close',()=>observer.disconnect(),{once:true});
+  for(const name of ['pointerdown','click','keydown','beforeinput','input','change','paste','drop','cut'])
+    root.addEventListener(name,guard,true)
+}
+function attachEntries(host,sets,labels){
+  for(const key of sets){
+    const details=node('details','guest-set-details',node('summary','',t('Записи набора','Set entries')+' · '+(labels.get(key)||key)));
+    details.ontoggle=()=>{
+      if(details.open&&details.childElementCount===1)details.append(setEntries(key))
+    };
+    host.append(details)
+  }
+}
+let guestSerial=0;
+async function guestRules(){
+  const popup=byId('guest-rules'),status=byId('guest-rule-status');
+  if(popup.open)return;
+  const serial=++guestSerial;
+  const close=popup.querySelector('.guest-close');
+  close.onclick=()=>popup.close();
+  byId('rules').hidden=true;
+  status.hidden=false;status.textContent=t('Загрузка правил…','Loading rules…');
+  popup.showModal();
+  popup.scrollTop=0;
+  try{
+    const v=await api('view');
+    if(!popup.open||serial!==guestSerial)return;
+    if(v.network){location.reload();return}
+    window.scenarioRules.showScoped(v);
+    status.hidden=true;byId('rules').hidden=false
+  }catch(e){
+    if(serial!==guestSerial)return;
+    status.replaceChildren(note(e.message),btn(t('Повторить','Retry'),()=>{popup.close();guestRules()}))
+  }
 }
 function ruleList(rules){
   const search=input('filter','search','off',false);
@@ -426,6 +413,6 @@ async function start(){
 if(byId('guest-home')){
   english=window.panelI18n.language==='en';
   window.addEventListener('uvpnc:language',e=>{english=e.detail==='en'});
-  window.guestAccess={api,signIn,guestRules}
+  window.guestAccess={api,signIn,guestRules,attachEntries,protectForm}
 }else start()
 })();

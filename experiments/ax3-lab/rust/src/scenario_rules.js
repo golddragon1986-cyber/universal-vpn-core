@@ -3,6 +3,8 @@
 (()=>{
 'use strict';
 const {ruleTypes,conditionMatches,modal,field,select}=window.conditionUI;
+let scopedView=null;
+const requireLogin=()=>window.guestAccess.signIn(true);
 const join=(tag,cls,...nodes)=>{const n=el(tag,cls);n.append(...nodes);return n};
 const hint=s=>el('small','hint',s);
 const kinds=new Map(ruleTypes);
@@ -129,7 +131,7 @@ const providerDoc=legacy=>legacy?.document||null;
 const exportsToRouter=r=>(r.original||r.metadata)?.routeros_export===true;
 const treeSize=c=>c.children?c.children.reduce((sum,k)=>sum+treeSize(k),0):1;
 function context(data,key){
- const item=list(state.scenarios).find(s=>s.id===key)||{};
+ const item=scopedView?.item||list(state.scenarios).find(s=>s.id===key)||{};
  const labels=new Map(sets);
  for(const [id,title] of Object.entries(data.rule_labels||{}))if(title&&!sets.has(id))labels.set(id,title);
  const namesBySet={'blocked-from-ru':'Сайты, заблокированные в России','blocked-for-ru':'Сайты, ограничивающие доступ из России','telegram-ip':'Сети Telegram','geoip-ru':'Сети России','ru-available-only-inside':'Сайты, доступные только из России','ru-whitelist-domain':'Белый список доменов','ru-whitelist-ip':'Белый список сетей'};
@@ -217,6 +219,13 @@ function matchInfo(r){
 function documentRows(data,settings,source){
  const doc=providerDoc(settings.legacy);
  const rows=doc?(doc.profile?doc.rules.map(manualRow):dataRows(doc)):(settings.routing||source).slice(0,-1).map(split);
+ if(scopedView&&data===scopedView){
+   rows.forEach((row,i)=>{
+     const original=scopedView.applied[i];
+     row.name=original.name;
+     row.metadata=original;
+   })
+ }
  const before=[],after=[];
  const matches=(r,line)=>r?.enabled&&encode(r)===line&&(!r.original?.name||
    (/^legacy:\d+$/.test(r.original.id||'')&&/^Правило \d+$/.test(r.original.name)));
@@ -423,6 +432,7 @@ function profileFields(i,r,model,previous,next,apply){
 }
 function makeEditor(data,settings,version){
  const {key,source}=version;
+ const viewer=version.viewer;
  if(!source.length||settings.legacy&&!providerDoc(settings.legacy)){$('sr-geo').replaceChildren();return null}
  const model=ruleModel(data,settings,version);
  const {ctx,ordinary,parts,rows,complete,controls,removed,initialRows,restoreMetadata,identifyPresets}=model;
@@ -436,9 +446,10 @@ function makeEditor(data,settings,version){
  const refreshDefault=t=>defaultChoices(restored,model,t);
  refreshDefault(model.selected);
  let defaultEdited=false;
- restored.onchange=()=>{defaultEdited=true};
+ restored.onchange=()=>{if(viewer){refreshDefault(model.selected);requireLogin();return}defaultEdited=true};
  function edit(i,draftCopy){
    const copy=!!draftCopy,prior=draftCopy||rows[i],add=!prior||copy;
+   if(viewer&&add)return requireLogin();
    const r=prior||{match:'DOMAIN-SUFFIX,example.org',target:'SELECTOR',enabled:true};
    const tree=!prior?{kind:'DOMAIN-SUFFIX',value:''}:parse(r.match);
    const title=prior?rowName(r,tree,ctx,i):'';
@@ -460,6 +471,16 @@ function makeEditor(data,settings,version){
    if(ui)d.content.append(ui.root);
    else d.content.append(field('Маршрут',target));
    if(prior)d.content.append(matchInfo(r));
+   if(viewer){
+     // Keep the native rule form, including its alternate representations.
+     // No save, clone, draft or mutation callbacks are installed here.
+     window.ruleForm.prepareDialog(d);
+     d.buttons.append(button('Закрыть',d.close),button('Изменить',requireLogin));
+     viewer.attachEntries(d.content,providerIds(tree),ctx.labels);
+     viewer.protectForm(d.content);
+     d.open();
+     return
+   }
    function collect(){
      if(!valid())throw Error('Откройте сценарий повторно.');
      const result=ui?.read(),answer=ui?result.dns_answer||'auto':priorAnswer;
@@ -517,6 +538,7 @@ function makeEditor(data,settings,version){
    d.open();
  }
  async function applyAt(i,op,value){
+   if(viewer){requireLogin();return false}
    if(!valid())return editorError('Откройте сценарий повторно.');
    const host=$('scenario-editor');
    try{
@@ -556,7 +578,7 @@ function makeEditor(data,settings,version){
    });
    if(focus!=null)body.querySelector('.sr-link:focus')?.scrollIntoView({block:'nearest'});
  }
- const geo=window.scenarioGeo(data,settings,version,ctx,ordinary,()=>complete(),r=>{
+ const geo=window.scenarioGeo(data,settings,version,ctx,viewer?false:ordinary,()=>complete(),r=>{
    if(complete().length>=2047)throw Error('Достигнут предел правил.');
    rows.push(r);changed=true;render(rows.length-1);
  },()=>render());
@@ -565,6 +587,7 @@ function makeEditor(data,settings,version){
  $('sr-prev').onclick=()=>render((pageIndex-1)*limit);
  $('sr-next').onclick=()=>render((pageIndex+1)*limit);
  $('sr-reset').onclick=()=>{
+   if(viewer)return requireLogin();
    const original=documentRows(data,{},source);
    rows.splice(0,rows.length,...original.rows);
    parts.before=original.before;parts.after=original.after;
@@ -761,6 +784,7 @@ async function inspect(key){
  if(serial===requestId){loading.hidden=true;$('sr-lookup').disabled=false;rules()}
 }
 function setupPicker(){
+ if(scopedView)return true;
  const key=selectedKey(),picker=$('sr-choose');
  const client=$('sr-client');
  const members=window.ruleMembers.choices(state);
@@ -810,7 +834,8 @@ function setupLookup(key,version,q,ctx){
    b.disabled=true;status.classList.remove('negative');status.textContent='Проверяю локальные наборы…';
    searchView={id,pending:true};
    try{
-     const answer=await window.moduleRun('scenario','lookup',{key,query:q});
+     const answer=scopedView?await window.guestAccess.api('lookup?'+new URLSearchParams({q})):
+       await window.moduleRun('scenario','lookup',{key,query:q});
      if(token!==searchToken||version!==state.revision||key!==chosen)return;
      searchView={id,answer};
      const names=ids=>ids.map(k=>ctx.labels.get(k)||k).join(', ');
@@ -831,19 +856,19 @@ function providerIds(c){
 }
 function renderRules(q,offset,limit){
  if(!setupPicker())return;
- const key=chosen,personal=member!=='*',external=personal||key!==selectedKey();
- const data=external?preview:state;
+ const key=chosen,personal=member!=='*',external=!scopedView&&(personal||key!==selectedKey());
+ const data=scopedView||(external?preview:state);
  const version=state.revision;
  const settings=data.draft||data.settings||{};
  const source=list(data.source_rules),ctx=context({...data,settings},key),item=ctx.item;
- const participants=window.ruleMembers.choices(state);
- const services=list(state.network?.rules).map((row,index)=>({row,index}))
+ const participants=scopedView?null:window.ruleMembers.choices(state);
+ const services=scopedView?[]:list(state.network?.rules).map((row,index)=>({row,index}))
    .filter(({row})=>window.ruleMembers.list(row).includes(member));
  const lookup=setupLookup(key,version,q,ctx);
  const supported=source.length&&(!settings.legacy||providerDoc(settings.legacy));
  const raw=settings.routing||source;
  $('sr-rule-body').hidden=false;
- const serviceUI=state.network&&window.serviceRuleActions?.(state,personal?{id:member,data}:null);
+ const serviceUI=scopedView?{create:requireLogin,copy:requireLogin}:state.network&&window.serviceRuleActions?.(state,personal?{id:member,data}:null);
  $('sr-add-service').disabled=!serviceUI;
  $('sr-add-service').classList.toggle('primary',personal);
  $('sr-new').classList.toggle('primary',!personal);
@@ -851,6 +876,7 @@ function renderRules(q,offset,limit){
  const owner=member;
  const guard=()=>owner===member&&key===chosen&&state.revision===version&&!busy;
  const open=async(index,extra=false)=>{
+   if(scopedView)return openScopedEditor(index);
    if(!guard())return;
    await openSettings(item);
    if(!guard()||!$('scenario-editor').open||draftEdit?.key!==key)return;
@@ -859,7 +885,9 @@ function renderRules(q,offset,limit){
  $('sr-new').hidden=!supported;$('sr-new').disabled=false;
  $('sr-new').onclick=()=>open('add');
  $('sr-scope').classList.toggle('warning',personal);
- if(personal){
+ if(scopedView?.fixed){
+   text('sr-scope','Показаны правила общего сценария. Для этого IP задан фиксированный маршрут.');
+ }else if(personal){
    text('sr-scope',[state.pending&&'Показан черновик.',data.client_effective===false&&'Назначение отключено или полностью перекрыто.',warning(key)].filter(Boolean).join(' '));
  }else if(external||state.pending){
    const prefix=external?'Просмотр без переключения. Сейчас действует':'Показан черновик. Сейчас действует';
@@ -902,7 +930,7 @@ function renderRules(q,offset,limit){
  rulePage=Math.max(0,Math.min(pages-1,Math.floor(offset/limit)));
  const start=rulePage*limit;
  const content=document.createDocumentFragment();
- const labels={shared:personal?'Ручные правила клиента':'Общие правила',extra:'Дополнительные правила',profile:'Правила сценария'};
+ const labels={shared:personal||scopedView?.personal?'Ручные правила клиента':'Общие правила',extra:'Дополнительные правила',profile:'Правила сценария'};
  let section='';
  for(const r of found.slice(start,start+limit)){
    const {name,rule,origin,index,detail,fallback,tree,desc,route,count}=r;
@@ -919,9 +947,10 @@ function renderRules(q,offset,limit){
      content.append(join('div','sr-default',preview,dest));
      continue;
    }
-   if(section!==origin){
-     section=origin;
-     content.append(el('h3','sr-section',labels[origin]),ruleHead());
+   const group=scopedView?scopedGroup(rule):origin;
+   if(section!==group){
+     section=group;
+     content.append(el('h3','sr-section',labels[group]),ruleHead());
    }
    const title=link(common?detail.number+'. '+name:name,click);
    title.title=desc;title.dataset.origin=origin;
@@ -952,7 +981,7 @@ function renderRules(q,offset,limit){
      fields={order:el('span','sr-index',index+1),target:el('span','sr-route',route),status};
      if(exportsToRouter(rule))card.append(hint(rule.enabled?'RouterOS · IPv4':'RouterOS · отключено'));
      if(origin==='profile'&&view&&tree&&serviceUI){
-       const copy=button(personal?'В ручные':'В общие',()=>serviceUI.copy(tree,rule.target,name));
+       const copy=button(personal||scopedView?.personal?'В ручные':'В общие',()=>serviceUI.copy(tree,rule.target,name));
        copy.className='link';copy.title='Создать отключённое ручное правило по образцу';
        (card.querySelector('.sr-explain')||card).append(copy);
      }
@@ -960,7 +989,8 @@ function renderRules(q,offset,limit){
    content.append(ruleLine(card,count,rule.enabled,fields));
  }
  listHost.replaceChildren(found.length?content:empty(q?'По запросу ничего не найдено':'У сценария нет правил.'));
- text('rule-count',q?'Найдено '+fmt(found.length)+' из '+fmt(blocks.length):'Правил сценария · '+fmt(rows.length)+'   ·   '+(personal?'Ручных':'Общих')+' · '+fmt(services.length));
+ const manual=scopedView?rows.filter(r=>scopedGroup(r)==='shared').length:services.length;
+ text('rule-count',q?'Найдено '+fmt(found.length)+' из '+fmt(blocks.length):'Правил сценария · '+fmt(scopedView?rows.length-manual:rows.length)+'   ·   '+(personal||scopedView?.personal?'Ручных':'Общих')+' · '+fmt(manual));
  $('pager').hidden=pages===1;$('prev').disabled=!rulePage;$('next').disabled=rulePage>=pages-1;
  text('position','Страница '+(rulePage+1)+' из '+pages);
  if(stamp('sr-diagnostics',[member,key,version,data.rules,settings])){
@@ -973,6 +1003,7 @@ function renderRules(q,offset,limit){
 }
 
 window.addEventListener('DOMContentLoaded',()=>window.panelI18n?.add({
+ 'Показаны правила общего сценария. Для этого IP задан фиксированный маршрут.':'Showing shared scenario rules. This IP has a fixed route.',
  'Правила для':'Rules for','Общие':'Shared','Общее':'Shared','Участники':'Participants',
  'Маршрут клиента':'Client route','Убрать':'Remove','Ручных':'Manual','Общих':'Shared',
  'Ручные правила клиента':'Client rules','Общие правила':'Shared rules','Правил сценария':'Scenario rules',
@@ -1005,5 +1036,69 @@ window.addEventListener('DOMContentLoaded',()=>window.panelI18n?.add({
  'Открыть в сценарии':'Open in scenario','Любое из условий':'Any condition','Все условия':'All conditions',
  'Формат условия не поддерживает визуальную правку. Исходная строка сохранится без изменений.':'Visual editing is unavailable for this expression. Its source will be preserved.'
 }));
-window.scenarioRules={warning,keys:()=>editor?.keys(),matchesApplied,scenarioSet,fill,read:()=>editor?.read(),renderRules,openRule};
+// Adapt only the server-projected applied rows to the same page and editor.
+// The raw diagnostics include system guards. They are never editable rows.
+function scopedGroup(rule){
+ const origin=rule.metadata?.origin;
+ return origin==='rule'||origin==='route'?'shared':origin==='extra'?'extra':'profile'
+}
+function showScoped(v){
+ if(!window.guestAccess||!$('guest-rules')?.open)return;
+ const wire=list(v.rules);
+ const applied=wire.filter(r=>r.origin!=='system');
+ const last=applied.at(-1);
+ if(!last||last.condition!=='MATCH')throw Error('Не удалось определить маршрут по умолчанию');
+ const source=applied.map(r=>r.condition+','+r.target+(r.no_resolve?flag:''));
+ const name=v.scenario||'Без сценария';
+ const providers=Object.keys(v.providers||{});
+ const geo=providers.map(key=>({...v.providers[key],key,preset:true,available:true}));
+ const targets=[...new Set(applied.map(r=>r.target))].map(value=>({value}));
+ const settings={fallback:'inherit',rules:[]};
+ scopedView={applied,settings,source_rules:source,providers,targets,scenario_geo:geo,
+   personal:v.mode==='personal',fixed:v.fixed_route,item:{name,kind:v.kind},
+   rules:wire.map(r=>{
+     const [type,...rest]=r.condition.split(',');
+     return {type,payload:rest.join(','),target:r.target,no_resolve:r.no_resolve}
+   })};
+ chosen='current';member='*';editor=null;searchView=null;searchToken++;epoch=String(searchToken);
+ for(const [id,title] of [['sr-client',v.ip],['sr-choose',name]]){
+   const control=$(id);control.replaceChildren(new Option(title,'current'));control.disabled=true;control.title=title
+ }
+ $('sr-edit').onclick=()=>openScopedEditor();
+ $('rule-search').value='';rulePage=0;rules()
+}
+function openScopedEditor(index){
+ if(index==='add')return requireLogin();
+ const data=scopedView,host=$('scenario-editor');
+ if(!editor){
+   const version={key:chosen,source:data.source_rules,targets:data.targets,viewer:window.guestAccess};
+   editor=makeEditor(data,data.settings,version);
+   $('sr-panel').hidden=false;
+   $('sr-geo').hidden=!data.providers.length;
+   text('editor-name',data.item.name);
+   $('json-pane').value=JSON.stringify(data.applied,null,2);
+   $('json-pane').onkeydown=e=>{
+     if(!e.ctrlKey&&!e.metaKey&&(e.key.length===1||['Enter','Backspace','Delete'].includes(e.key))){
+       e.preventDefault();requireLogin()
+     }
+   };
+   $('editor-cancel').onclick=()=>host.close();
+   for(const id of ['options-view','json-view'])$(id).onclick=()=>{
+     const json=id==='json-view';
+     $('options-view').setAttribute('aria-pressed',String(!json));
+     $('json-view').setAttribute('aria-pressed',String(json));
+     $('options-pane').hidden=json;$('json-pane').hidden=!json
+   };
+ }
+ if(typeof index==='number')return editor.open(index);
+ if(!host.dataset.guestLocked){
+   host.dataset.guestLocked='1';
+   for(const id of ['sr-prev','sr-next'])$(id).dataset.viewOnly='1';
+   window.guestAccess.protectForm($('sr-panel'));
+ }
+ $('options-view').click();
+ host.showModal();host.scrollTop=0;
+ if(index==='default')$('sr-default').focus()
+}
+window.scenarioRules={warning,keys:()=>editor?.keys(),matchesApplied,scenarioSet,fill,read:()=>editor?.read(),renderRules,openRule,showScoped};
 })();

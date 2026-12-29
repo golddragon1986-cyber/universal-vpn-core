@@ -11,6 +11,7 @@ use std::{
 };
 
 static CURRENT: RwLock<Option<Snapshot>> = RwLock::new(None);
+static SCAN: Mutex<()> = Mutex::new(());
 struct Snapshot {
     assignments: Vec<(u32, u32, String)>,
     shared: Vec<Rule>,
@@ -21,6 +22,12 @@ struct Snapshot {
     quotas: Value,
     enabled: usize,
     reader: Value,
+}
+struct Scope<'a> {
+    id: &'a str,
+    branch: String,
+    rules: &'a [Rule],
+    fixed: Option<&'a str>,
 }
 fn list(v: &Value) -> &[Value] {
     v.as_array().map(Vec::as_slice).unwrap_or_default()
@@ -39,6 +46,10 @@ struct Rule {
     expr: String,
     target: String,
     no_resolve: bool,
+    origin: &'static str,
+    name: Option<String>,
+    dns: Option<String>,
+    export: bool,
 }
 
 // Evaluate source predicates before showing a rule. A disjoint OR branch
@@ -93,7 +104,44 @@ impl Rule {
             expr: expr.to_owned(),
             target: clean(target).to_owned(),
             no_resolve: false,
+            origin: "rows",
+            name: None,
+            dns: None,
+            export: false,
         })
+    }
+    fn annotate(&mut self, view: &Value, id: &Value) {
+        let Some(id) = id.as_str() else { return };
+        let meta = &view["rule_book"][id];
+        self.origin = match meta["origin"].as_str() {
+            Some("system") => "system",
+            Some("rule") => "rule",
+            Some("route") => "route",
+            Some("extra") => "extra",
+            Some("default") => "default",
+            _ => "rows",
+        };
+        if self.expr.contains("SRC-IP") {
+            return;
+        }
+        let index = meta["index"].as_u64().unwrap_or(u32::MAX as u64) as usize;
+        let original = match self.origin {
+            "rule" => &view["network"]["rules"][index],
+            "route" => &view["network"]["routes"][index],
+            "rows" if meta["scenario"] == view["active"] => {
+                &view["settings"]["legacy"]["document"]["rules"][index]
+            }
+            _ => &Value::Null,
+        };
+        let name = text(&original["name"]);
+        if !name.is_empty() && name != "…" {
+            self.name = Some(name.to_owned())
+        }
+        self.dns = original["dns_answer"]
+            .as_str()
+            .filter(|s| matches!(*s, "auto" | "fake-ip" | "real-ip"))
+            .map(str::to_owned);
+        self.export = original["routeros_export"] == true || original["export"] == true;
     }
     fn show(&self, ip: u32) -> Option<Value> {
         let expr = if self.expr.contains("SRC-IP") {
@@ -107,6 +155,16 @@ impl Rule {
         };
         let expr = clean(&expr);
         let mut row = json!({"condition":expr,"target":self.target,"no_resolve":self.no_resolve});
+        row["origin"] = self.origin.into();
+        if let Some(name) = &self.name {
+            row["name"] = name.as_str().into()
+        }
+        if let Some(mode) = &self.dns {
+            row["dns_answer"] = mode.as_str().into()
+        }
+        if self.export {
+            row["routeros_export"] = true.into()
+        }
         // Use the same parsed, source-filtered expression for both the UI
         // and the server-side set permission check.
         if expr.contains("RULE-SET,") {
@@ -163,7 +221,7 @@ fn reader_view(state: &Value) -> Value {
     }
     json!({
         "version":native::PANEL_VERSION,"active":text(&state["id"]),"channel":text(&state["channel"]),
-        "scenarios":records(list(&v["scenarios"]).iter(),&["id","name","builtin","custom"]),
+        "scenarios":records(list(&v["scenarios"]).iter(),&["id","name","builtin","custom","kind"]),
         "nodes":records(list(&v["nodes"]).iter(),&["label","name","channel","enabled"]),
         "clients":clients,
         "routes":records(list(&net["routes"]).iter(),&["name","network","metric","target","enabled"]),
@@ -213,6 +271,10 @@ impl Snapshot {
             }
             if let Some(mut item) = Rule::new(&expr, r["target"].as_str()?) {
                 item.no_resolve = r["no_resolve"] == true;
+                item.annotate(view, &r["rule_uid"]);
+                if i < start {
+                    item.origin = "system"
+                }
                 shared.push(item);
                 if (i as u64) < view["network"]["route_start"].as_u64().unwrap_or(0) {
                     guards += 1
@@ -225,15 +287,20 @@ impl Snapshot {
                 continue;
             }
             let mut rows = vec![];
-            for line in list(lines) {
+            for (index, line) in list(lines).iter().enumerate() {
                 let (expr, target, no_resolve) = crate::scenario::pieces(line.as_str()?).ok()?;
                 if let Some(mut item) = Rule::new(expr, target) {
                     item.no_resolve = no_resolve;
+                    item.annotate(view, &cfg["uvpnc-rule-ids"][name][index]);
                     rows.push(item)
                 }
             }
             tables.insert(name.clone(), rows);
         }
+        let sizes: HashMap<_, _> = list(&view["geodata"])
+            .iter()
+            .filter_map(|row| Some((row["key"].as_str()?, row["bytes"].as_u64()?)))
+            .collect();
         let providers = cfg["rule-providers"]
             .as_object()
             .into_iter()
@@ -242,7 +309,7 @@ impl Snapshot {
             .map(|(key, p)| {
                 (
                     key.clone(),
-                    Arc::new(json!({"behavior":p["behavior"],"type":p["type"],
+                    Arc::new(json!({"behavior":p["behavior"],"type":p["type"],"bytes":sizes.get(key.as_str()),
                 "format":p["format"],"path":p["path"],"payload":p["payload"]})),
                 )
             })
@@ -287,39 +354,45 @@ impl Snapshot {
                 .map_or("RULES", |(_, _, s)| s.as_str()),
         )
     }
-    fn scope(&self, ip: IpAddr) -> Option<(&str, &str, &[Rule])> {
+    // One resolution for the card, rules, DNS and permitted rule sets.
+    // A channel override by itself is not a personal scenario.
+    fn scope(&self, ip: IpAddr) -> Option<Scope<'_>> {
         let assignment = self.assignment(ip)?;
         let route = assignment.split('#').next()?;
         if personal::is_route(route) {
             let (id, _) = personal::parse(route).ok()?;
-            Some((
-                "personal",
-                scenario_name(&self.reader, id),
-                self.tables.get(&personal::branch(assignment))?,
-            ))
-        } else if route == "RULES" {
-            Some((
-                "shared",
-                scenario_name(&self.reader, text(&self.reader["active"])),
-                &self.shared[self.guards..],
-            ))
+            let branch = personal::branch(assignment);
+            Some(Scope {
+                id,
+                rules: self.tables.get(&branch)?,
+                branch,
+                fixed: None,
+            })
         } else {
-            let target = if route == "BYPASS" { "DIRECT" } else { route };
-            Some(("fixed", clean(target), &[]))
+            Some(Scope {
+                id: text(&self.reader["active"]),
+                branch: String::new(),
+                rules: &self.shared[self.guards..],
+                fixed: (route != "RULES").then(|| clean(route)),
+            })
         }
     }
+    fn card(&self, ip: IpAddr, scope: &Scope) -> Value {
+        let mut data = json!({"ok":true,"ip":ip,
+            "mode":if scope.branch.is_empty(){"shared"}else{"personal"},
+            "scenario":scenario_name(&self.reader,scope.id)});
+        if let Some(target) = scope.fixed {
+            data["fixed_route"] = target.into()
+        }
+        data
+    }
     fn home(&self, ip: IpAddr) -> Option<Value> {
-        let (mode, name, _) = self.scope(ip)?;
-        Some(json!({"ok":true,"ip":ip,"mode":mode,"scenario":name}))
+        Some(self.card(ip, &self.scope(ip)?))
     }
     fn summary(&self, ip: IpAddr) -> Option<Value> {
-        let mut data = self.home(ip)?;
-        let key = if data["mode"] == "personal" {
-            personal::branch(self.assignment(ip)?)
-        } else {
-            String::new()
-        };
-        data["dns"] = self.dns.get(&key).cloned().unwrap_or_default();
+        let scope = self.scope(ip)?;
+        let mut data = self.card(ip, &scope);
+        data["dns"] = self.dns.get(&scope.branch).cloned().unwrap_or_default();
         data["vpn_count"] = self.enabled.into();
         let mut quotas = self.quotas.clone();
         crate::vpn::usage(&mut quotas);
@@ -338,7 +411,7 @@ impl Snapshot {
     }
     fn provider(&self, ip: IpAddr, key: &str) -> Option<Arc<Value>> {
         let IpAddr::V4(addr) = ip else { return None };
-        let (_, _, rules) = self.scope(ip)?;
+        let rules = self.scope(ip)?.rules;
         self.shared[..self.guards]
             .iter()
             .chain(rules)
@@ -350,16 +423,33 @@ impl Snapshot {
     }
     fn view(&self, ip: IpAddr, reader: bool) -> Option<Value> {
         let IpAddr::V4(addr) = ip else { return None };
-        let (mode, name, rules) = self.scope(ip)?;
-        let mut rows: Vec<_> = self.shared[..self.guards]
+        let scope = self.scope(ip)?;
+        let rows: Vec<_> = self.shared[..self.guards]
             .iter()
-            .chain(rules)
+            .chain(scope.rules)
             .filter_map(|r| r.show(u32::from(addr)))
             .collect();
-        if mode == "fixed" {
-            rows.push(Rule::new("MATCH", name)?.show(u32::from(addr))?)
+        let mut result = self.card(ip, &scope);
+        if let Some(item) = list(&self.reader["scenarios"])
+            .iter()
+            .find(|r| r["id"] == scope.id)
+        {
+            result["kind"] = text(&item["kind"]).into()
         }
-        let mut result = json!({"ok":true,"ip":ip,"mode":mode,"scenario":name});
+        let mut providers = json!({});
+        for key in rows
+            .iter()
+            .flat_map(|r| list(&r["sets"]))
+            .filter_map(Value::as_str)
+        {
+            if let Some(p) = self.providers.get(key) {
+                let inline = p["type"] == "inline";
+                providers[key] = json!({"kind":text(&p["behavior"]),"bytes":p["bytes"].as_u64(),
+                    "format":if inline{"inline"}else{text(&p["format"])},
+                    "count":if inline{Some(list(&p["payload"]).len())}else{None}});
+            }
+        }
+        result["providers"] = providers;
         result["rules"] = Value::Array(rows);
         if reader {
             result["network"] = self.reader.clone()
@@ -499,8 +589,40 @@ fn entries_page(provider: &Value, page: usize, query: &str) -> Option<Value> {
     })?;
     Some(json!({"ok":true,"rows":rows,"page":page,"size":PAGE_SIZE,"total":total,"kind":kind}))
 }
+// Run normal domain/CIDR matching over the same local destinations as the
+// guest entry browser. Do not accept a scenario or list of sources from HTTP.
+pub(super) fn lookup(w: &mut impl Write, ip: IpAddr, query: &str) -> io::Result<()> {
+    let mut args = url::form_urlencoded::parse(query.as_bytes());
+    let Some((name, q)) = args.next() else {
+        return failure(w, "400 Bad Request");
+    };
+    if name != "q" || q.len() > 1024 || args.next().is_some() {
+        return failure(w, "400 Bad Request");
+    }
+    let Some(providers) = CURRENT.read().ok().and_then(|current| {
+        let snap = current.as_ref()?;
+        let view = snap.view(ip, false)?;
+        Some(
+            view["providers"]
+                .as_object()?
+                .keys()
+                .filter_map(|k| snap.providers.get(k).map(|p| (k.clone(), p.clone())))
+                .collect::<Vec<_>>(),
+        )
+    }) else {
+        return failure(w, "503 Service Unavailable");
+    };
+    let Ok(guard) = SCAN.try_lock() else {
+        return failure(w, "429 Too Many Requests");
+    };
+    let result = crate::rule_lookup::guest_lookup(&providers, &q, destination);
+    drop(guard);
+    match result {
+        Ok(v) => send_json(w, "200 OK", v),
+        Err(msg) => send_json(w, "400 Bad Request", json!({"ok":false,"message":msg})),
+    }
+}
 pub(super) fn entries(w: &mut impl Write, ip: IpAddr, query: &str) -> io::Result<()> {
-    static SCAN: Mutex<()> = Mutex::new(());
     const BAD: &str = "400 Bad Request";
     let mut key = None;
     let mut page = None;
@@ -543,6 +665,39 @@ pub(super) fn entries(w: &mut impl Write, ip: IpAddr, query: &str) -> io::Result
 }
 
 #[test]
+fn scoped_lookup_matches_domains_and_networks_without_disclosing_hidden_rows() {
+    let sources = vec![
+        (
+            "domains".into(),
+            Arc::new(
+                json!({"type":"inline","behavior":"domain","payload":["+.example.org","https://secret.test/token"]}),
+            ),
+        ),
+        (
+            "ranges".into(),
+            Arc::new(json!({"type":"inline","behavior":"ipcidr","payload":["192.0.2.0/24"]})),
+        ),
+        (
+            "mixed".into(),
+            Arc::new(
+                json!({"type":"inline","behavior":"classical","payload":["SRC-IP-CIDR,10.0.0.2/32","DOMAIN,allowed.test"]}),
+            ),
+        ),
+    ];
+    let lookup = |q| crate::rule_lookup::guest_lookup(&sources, q, destination).unwrap();
+    assert_eq!(
+        lookup("")["counts"],
+        json!({"domains":1,"ranges":1,"mixed":1})
+    );
+    assert_eq!(lookup("www.example.org")["matches"], json!(["domains"]));
+    assert_eq!(lookup("192.0.2.77")["matches"], json!(["ranges"]));
+    assert_eq!(lookup("10.0.0.2")["matches"], json!([]));
+    assert!(
+        crate::rule_lookup::guest_lookup(&sources, "https://secret.test", destination).is_err()
+    );
+}
+
+#[test]
 fn entries_are_local_paged_and_scoped_after_source_filtering() {
     let state = json!({"view":{"rules":[{"type":"AND","payload":"((SRC-IP-CIDR,10.0.0.2/32),(RULE-SET,allowed))","target":"DIRECT"},
         {"type":"DOMAIN-REGEX","payload":"RULE-SET,not-a-set","target":"DIRECT"}]}});
@@ -557,6 +712,12 @@ fn entries_are_local_paged_and_scoped_after_source_filtering() {
     assert!(snap.home(ip).unwrap().get("rules").is_none());
     assert!(snap.provider(ip, "unrelated").is_none());
     assert!(snap.provider(ip, "not-a-set").is_none());
+    let own = snap.view(ip, false).unwrap();
+    assert_eq!(own["providers"]["allowed"]["kind"], "domain");
+    assert!(!own.to_string().contains("secret.test"));
+    let other = snap.view("10.0.0.3".parse().unwrap(), false).unwrap();
+    assert_eq!(other["providers"], json!({}));
+    assert!(!other.to_string().contains("allowed"));
     assert!(snap
         .provider("10.0.0.3".parse().unwrap(), "allowed")
         .is_none());
@@ -623,7 +784,8 @@ fn peer_sees_only_the_applied_specific_branch_or_shared_policy() {
     let net = json!({"clients":[
         {"id":"range","address":"10.31.2.10-10.31.2.90","enabled":true,"route":route,"name":"Other devices"},
         {"id":"pc","address":"10.31.2.35","enabled":true,"route":route,"name":"Laptop"},
-        {"id":"direct","address":"10.31.2.40","enabled":true,"route":"BYPASS","name":"Fixed"}],
+        {"id":"direct","address":"10.31.2.40","enabled":true,"route":"BYPASS","name":"Fixed"},
+        {"id":"disabled","address":"10.31.2.99","enabled":false,"route":route,"name":"Disabled"}],
         "rules":[{"id":"r1","members":["pc"],"condition":{"kind":"DOMAIN","value":"laptop.org"},
             "target":"DIRECT","enabled":true,"name":"Laptop only"}]});
     let state = json!({"id":"0000000000000000","modules":{"network":net},
@@ -632,7 +794,7 @@ fn peer_sees_only_the_applied_specific_branch_or_shared_policy() {
             {"id":"0000000000000000","name":"Common"}],
             "rules":[{"type":"SRC-IP-CIDR","payload":"10.31.2.40/32","target":"DIRECT"},
                 {"type":"SUB-RULE","payload":"(SRC-IP-CIDR,10.31.2.35/32)","target":name},
-                {"type":"DOMAIN","payload":"shared.org","target":"DIRECT"}],
+                {"type":"DOMAIN","payload":"shared.org","target":"DIRECT"},{"type":"MATCH","payload":"","target":"SELECTOR"}],
             "nodes":[{"label":"VPN","url":"secret","password":"secret"}],"subs":[{"url":"secret"}]}});
     let cfg = json!({"sub-rules":{(name):["DOMAIN,laptop.org,DIRECT","MATCH,DIRECT"],
         (personal::branch(route)):["DOMAIN,other.org,REJECT","MATCH,DIRECT"]}});
@@ -652,9 +814,9 @@ fn peer_sees_only_the_applied_specific_branch_or_shared_policy() {
         ),
         (
             "10.31.2.40",
-            "fixed",
-            "DIRECT",
-            vec!["other.org", "laptop.org", "shared.org"],
+            "shared",
+            "shared.org",
+            vec!["other.org", "laptop.org"],
         ),
         (
             "10.31.2.99",
@@ -665,6 +827,19 @@ fn peer_sees_only_the_applied_specific_branch_or_shared_policy() {
     ] {
         let view = snapshot.view(ip.parse().unwrap(), false).unwrap();
         assert_eq!(view["mode"], mode);
+        let summary = snapshot.summary(ip.parse().unwrap()).unwrap();
+        assert_eq!(summary["mode"], mode);
+        assert_eq!(
+            summary["scenario"],
+            if mode == "personal" {
+                "Personal"
+            } else {
+                "Common"
+            }
+        );
+        assert_eq!(view["scenario"], summary["scenario"]);
+        assert_eq!(view["fixed_route"] == "BYPASS", ip == "10.31.2.40");
+        assert_eq!(view["fixed_route"], summary["fixed_route"]);
         assert!(view.to_string().contains(expected));
         for s in hidden.into_iter().chain([
             "secret",

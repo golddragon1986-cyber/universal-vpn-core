@@ -1,6 +1,21 @@
 // build.rs prefixes the shared rendering functions from native.html.
 // Public frames have a fixed shape and cannot request administrative scopes.
 const guest=window.guestAccess;
+function rules(){
+  const q=$('rule-search').value.trim().toLowerCase(),limit=50;
+  window.scenarioRules.renderRules(q,rulePage*limit,limit)
+}
+$('rule-search').oninput=()=>{rulePage=0;rules()};
+for(const [id,delta] of [['prev',-1],['next',1]])$(id).onclick=()=>{
+  rulePage+=delta;rules();$('guest-rules').scrollTop=0
+};
+for(const id of ['guest-rules','scenario-editor']){
+  const dialog=$(id);
+  dialog.onclick=e=>{if(e.target===dialog)dialog.close()}
+}
+document.addEventListener('click',e=>{
+  if(e.target.matches('dialog.sr-detail'))e.target.close()
+});
 const enter=()=>guest.signIn();
 const login=button('Войти',enter);
 login.id='guest-login';
@@ -18,7 +33,9 @@ const active=button('—',guest.guestRules);
 active.className='editor-link guest-scenario';
 active.translate=false;active.setAttribute('aria-haspopup','dialog');
 $('active').replaceChildren(active);
-const heading=$('active-card').querySelector('h2');
+const binding=el('small','dim');
+binding.id='guest-scope';
+$('active-card').querySelector('h2').parentElement.append(binding);
 const peerChannel={name:'peer',label:'Мой IP'};
 let source=null,prior=null,refreshId=0,reconnect=null;
 
@@ -37,10 +54,12 @@ function showSummary(v){
   state.settings={mode:v.dns?.scenario};
   state.dns={mode:v.dns?.effective};
   state.network={summary:{fake_default:v.dns?.fake_default}};
-  if(stamp('active',[v.scenario,v.mode,v.dns])){
-    heading.textContent=v.mode==='fixed'?'Фиксированный маршрут':'Текущий сценарий';
+  if(stamp('active',[v.ip,v.scenario,v.mode,v.dns,v.fixed_route])){
+    binding.replaceChildren(el('span','',v.mode==='personal'?'Персональный':'Общий'),' · ',v.ip);
     active.textContent=v.scenario||'Без сценария';
-    info('active-info',v.dns?.effective?activeDnsRows():[])
+    const rows=v.dns?.effective?activeDnsRows():[];
+    if(v.fixed_route)rows.push(['Фиксированный маршрут',v.fixed_route==='BYPASS'?'В обход ядра':v.fixed_route]);
+    info('active-info',rows)
   }
   text('vpn-total',v.vpn_count);
   $('queue-total').textContent=String(v.queue_count||'');

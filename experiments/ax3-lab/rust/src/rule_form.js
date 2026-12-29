@@ -249,6 +249,7 @@ function attach(data,providers,route,profile=false,defaults=null){
  let tree=structuredClone(data.condition);
  const root=box('stack rule-entry'),form=box('stack'),error=el('p','negative');
  const mode=select([['simple','Простые условия'],['tree','Составные условия']],decompose(tree)?'simple':'tree');
+ mode.dataset.viewOnly='1';
  const publish=select([['no','Только в контейнере'],['yes','Передать сети в RouterOS']],data.export?'yes':'no');
  const dns=select([['','Как в сценарии'],['auto','Автоматически'],['fake-ip','FakeIP'],['real-ip','Реальный IP']],data.dns_answer||'');
  let manual=!!data.dns_answer;

@@ -86,6 +86,7 @@ fn http_bootstrap_permissions_persistence_and_revocation() {
     assert!(!get("/api/auth/session", "").contains(&code));
     status(&get("/api/auth/view", ""), 403);
     status(&get("/api/auth/overview", ""), 403);
+    status(&get("/api/auth/lookup?q=", ""), 403);
     status(&get("/api/auth/live", ""), 403);
     status(
         &exchange(
@@ -186,6 +187,8 @@ fn http_bootstrap_permissions_persistence_and_revocation() {
             && !stats.contains("connections")
     );
     status(&get("/api/auth/home?ip=192.0.2.35", ""), 403);
+    status(&get("/api/auth/lookup?q=x&ip=192.0.2.35", ""), 400);
+    status(&get("/api/auth/lookup?set=unknown", ""), 400);
     status(&get("/api/auth/overview?ip=192.0.2.35", ""), 403);
     status(&get("/api/auth/live?tab=logs&monitor=1", ""), 403);
     let public = get("/", "");

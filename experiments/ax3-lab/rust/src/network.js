@@ -334,6 +334,7 @@ function conditionEditor(c,providers=[],level=0){
         },node.children.length>=127));
         if(depth+height(node)<12)actions.append(button('Исключить группу',()=>wrap('NOT')));
         const collapse=button('Списком',()=>{expanded.delete(node);repaint('.condition-value')});
+        collapse.dataset.viewOnly='1';
         header.append(collapse);
         const refresh=()=>{
           const bulk=uniformList(node);
@@ -377,6 +378,7 @@ function conditionEditor(c,providers=[],level=0){
         update(active.length===1?active[0]:{kind:'AND',children:active})
       };
       const detail=button('Подробно',()=>{lists.delete(node);expanded.add(node);repaint('.condition-kind')});
+      detail.dataset.viewOnly='1';
       const filter=(kind,value)=>{
         const part=parts.find(x=>x.kind===kind);
         if(part)part.value=value;else if(value)parts.push({kind,value});
@@ -431,7 +433,7 @@ function conditionEditor(c,providers=[],level=0){
         fields.append(field('Значение',value));
         if(canList){
           const showList=()=>{lists.add(node);repaint('.condition-list')};
-          actions.append(button('Списком',showList));
+          const asList=button('Списком',showList);asList.dataset.viewOnly='1';actions.append(asList);
           value.onpaste=e=>{
             const text=e.clipboardData?.getData('text/plain');
             if(!text||!text.includes('\n'))return;
