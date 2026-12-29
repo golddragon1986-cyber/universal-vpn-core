@@ -35,6 +35,21 @@ async function run(fresh){
       if(repeat)await p.locator('input[name=repeat]').fill(pw);
       await p.locator('.access-form button[type=submit]').click()
     }
+    async function checkHeader(p,name){
+      const id=name?'access-logout':'guest-login';
+      const control=p.locator('header :is(#language-toggle,#access-language) + #'+id+':last-child');
+      await control.waitFor();
+      assert.equal(await p.locator('#access-logout,#guest-login').count(),1);
+      if(name){
+        assert.equal(await control.locator('#access-user').textContent(),name);
+        assert.equal(await control.getAttribute('title'),name)
+      }
+      const fits=await control.evaluate(b=>{
+        const area=b.getBoundingClientRect(),h=b.closest('header').getBoundingClientRect();
+        return area.right<=innerWidth && area.bottom<=h.bottom && h.height<=64 && area.left>=b.previousElementSibling.getBoundingClientRect().right && b.scrollWidth<=b.clientWidth+1
+      });
+      assert(fits,'header overflow at '+p.viewportSize().width+' '+id)
+    }
     const a=await open(390);
     await a.locator((fresh?'#quick-setup':'#account-setup')+' input[name=code]').waitFor();
     assert.equal(new URL(a.url()).search,fresh?'?tab=quick-setup':'');
@@ -42,7 +57,8 @@ async function run(fresh){
     const code=fs.readFileSync(path.join(dir,'code'),'utf8').trim();
     const owner=randomUUID(),reader=randomUUID();
     await a.locator('input[name=code]').fill(code);
-    await fill(a,'owner',owner);
+    const account=fresh?'owner':'Administrator-'.padEnd(48,'w');
+    await fill(a,account,owner);
     await a.locator(fresh?'#wizard':'#overview').waitFor();
     assert.equal(new URL(a.url()).search,fresh?'?tab=quick-setup':'');
     assert.equal(fs.existsSync(path.join(dir,'.quick-setup-pending')),fresh);
@@ -53,13 +69,24 @@ async function run(fresh){
       await a.reload();
       await a.locator('#overview').waitFor();
       assert(await a.locator('#quick-setup').isHidden());
+      for(const width of [1242,926,821,736,621,520,446,390,360,320]){
+        await a.setViewportSize({width,height:890});
+        await checkHeader(a,account);
+      }
+      await a.locator('#language-toggle').click();
+      await checkHeader(a,account);
+      await a.locator('#access-logout').getByText('Sign out',{exact:true}).waitFor();
+      await a.locator('#access-logout').click();
+      await checkHeader(a,'');
       assert.deepEqual(errors,[]);
       console.log('PASS Existing installation: first administrator, then home, no wizard');
       return
     }
     await a.setViewportSize({width:1320,height:910});
-    assert.equal(await a.locator('#access-user').textContent(),'owner');
-    assert.equal(await a.locator('#access-logout').getAttribute('title'),'owner');
+    await checkHeader(a,'owner');
+    const signedEdge=await a.locator('#access-logout').evaluate(b=>b.getBoundingClientRect().right);
+    if(process.env.UVPNC_ACCESS_SCREENSHOTS)
+      await a.locator('header .toolbar').screenshot({path:path.join(process.env.UVPNC_ACCESS_SCREENSHOTS,'toolbar-owner.png')});
     await capture(a,'owner-overview');
     await a.locator('#sections [data-page=security]').click();
     await a.locator('#security .access-primary').click();
@@ -68,8 +95,10 @@ async function run(fresh){
     await a.locator('#security').getByText('viewer',{exact:true}).waitFor();
     await capture(a,'users');
     await a.setViewportSize({width:370,height:840});
+    await checkHeader(a,'owner');
     await capture(a,'users-phone');
     const b=await open(370);
+    await checkHeader(b,'');
     await b.locator('.guest-scenario').waitFor();
     const sent=[];
     b.on('request',req=>{if(req.method()!=='GET')sent.push(new URL(req.url()).pathname)});
@@ -188,6 +217,15 @@ async function run(fresh){
     await capture(b,'login');
     await fill(b,'viewer',reader,false);
     await b.getByText('Обзор сети').waitFor();
+    await checkHeader(b,'viewer');
+    await b.setViewportSize({width:320,height:780});
+    await checkHeader(b,'viewer');
+    await b.setViewportSize({width:370,height:900});
+    await b.locator('#access-logout').click();
+    await checkHeader(b,'');
+    await b.locator('#guest-login').click();
+    await fill(b,'viewer',reader,false);
+    await b.getByText('Обзор сети').waitFor();
     await b.getByText('Назначения клиентов').click();
     await b.getByText('Другой клиент').waitFor();
     await capture(b,'reader');
@@ -204,8 +242,13 @@ async function run(fresh){
     await a.getByText('Пользователь удалён',{exact:true}).waitFor();
     await b.reload();
     await b.getByText('Войти',{exact:true}).waitFor();
-    await a.locator('#security').getByText('Выйти из панели',{exact:true}).click();
+    await a.locator('#access-logout').click();
+    await checkHeader(a,'');
     await a.getByText('Войти',{exact:true}).waitFor();
+    await a.setViewportSize({width:1320,height:910});
+    assert.equal(await a.locator('#guest-login').evaluate(b=>b.getBoundingClientRect().right),signedEdge);
+    if(process.env.UVPNC_ACCESS_SCREENSHOTS)
+      await a.locator('header .toolbar').screenshot({path:path.join(process.env.UVPNC_ACCESS_SCREENSHOTS,'toolbar-guest.png')});
     assert.equal((await a.request.get(origin+'/api/native/status')).status(),401);
     assert.deepEqual(errors,[]);
     console.log('PASS Quick setup, administrator, guest, reader, revocation, sign out, desktop and mobile');

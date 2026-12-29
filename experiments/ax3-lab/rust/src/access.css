@@ -54,6 +54,7 @@ dialog.access-dialog:modal p {margin:0}
 .access-note {color:var(--muted); line-height:1.45; margin:0}
 .access-error,.access-danger {color:var(--red)}
 .access-success {color:var(--green)}
+.access-success:empty {display:none}
 .access-error:empty {display:none}
 .access-command {
   background:#0d1523; color:#c0d7ff; font:13px/1.6 ui-monospace,Consolas,monospace;
@@ -115,11 +116,30 @@ dialog.access-dialog:modal p {margin:0}
 .access-details {border-top:1px solid var(--line);padding-top:12px}
 .access-details summary {cursor:pointer;font-weight:600}
 .access-details[open] summary {margin-bottom:10px}
-#access-logout {margin-top:auto;overflow-wrap:anywhere;flex-shrink:0;gap:7px;min-width:0}
-#access-user {font-weight:500;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--blue)}
-@media(min-width:926px) {
-  nav#sections:has(#access-logout:not([hidden])) {max-height:calc(100dvh - var(--bar));overflow-y:auto;scrollbar-width:thin}
-  nav#sections:has(#access-logout:not([hidden])) a {padding-block:clamp(4px,calc(2.5dvh - 15px),9px)}
+#access-logout {display:inline-flex;align-items:center;justify-content:center;gap:6px;flex-shrink:0;white-space:nowrap}
+#access-user {font-weight:500;max-width:min(16vw,170px);overflow:hidden;text-overflow:ellipsis;color:var(--blue)}
+#access-logout .access-separator {color:var(--muted)}
+@media(min-width:926px){
+  nav#sections {max-height:calc(100dvh - var(--bar));overflow-y:auto;scrollbar-width:thin}
+}
+@media(max-width:820px){
+  header:has(#access-logout) .brand-title {display:none}
+}
+@media(max-width:620px){
+  .access-page header:has(#access-logout) .brand span {display:none}
+  .access-page header:has(#access-logout) {min-height:55px;padding-block:8px}
+  header #access-logout {flex-direction:column;gap:1px;line-height:1.12;padding-block:3px}
+  #access-user {font-size:11px;max-width:clamp(44px,13vw,78px)}
+  #access-logout .access-separator {display:none}
+}
+@media(max-width:445px){
+  header:has(#access-logout) #wiki-link span,header:has(#access-logout) #language-toggle svg {display:none}
+  header:has(#access-logout) #wiki-link svg {display:block}
+  header:has(#access-logout) #language-toggle {min-width:32px}
+}
+@media(max-width:350px){
+  header:has(#access-logout) .toolbar {gap:3px}
+  header:has(#access-logout) .toolbar>:is(button,.button) {padding-inline:3px}
 }
 #security .access-table td:first-child {width:32%;white-space:normal}
 #security .access-table td:last-child {width:35%}

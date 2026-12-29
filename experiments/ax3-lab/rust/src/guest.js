@@ -17,9 +17,6 @@ document.addEventListener('click',e=>{
   if(e.target.matches('dialog.sr-detail'))e.target.close()
 });
 const enter=()=>guest.signIn();
-const login=button('Войти',enter);
-login.id='guest-login';
-document.querySelector('.toolbar').append(login);
 for(const id of ['vpn-count','queue-count']){
   const trigger=$(id);
   trigger.removeAttribute('aria-expanded');trigger.removeAttribute('aria-controls');

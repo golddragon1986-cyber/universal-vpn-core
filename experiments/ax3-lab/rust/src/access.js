@@ -58,6 +58,23 @@ function leave(){
 async function logout(){
   try{await api('logout',{});leave()}catch(e){window.alert(e.message)}
 }
+// All three views put their session action immediately after the language switch.
+function accountButton(name=''){
+  const language=byId('language-toggle')||byId('access-language');
+  const action=btn('',name?logout:()=>signIn());
+  if(name){
+    action.id='access-logout';
+    const user=node('span','',name);
+    user.id='access-user';user.translate=false;
+    const separator=node('span','access-separator','·');separator.setAttribute('aria-hidden','true');
+    action.append(user,separator,node('span','',admin?'Выйти':t('Выйти','Sign out')));
+    action.title=name
+  }else{
+    action.id='guest-login';
+    action.textContent='Войти'
+  }
+  language.after(action)
+}
 async function checkSession(){
   if(!signedIn||checking)return;
   checking=true;
@@ -174,19 +191,17 @@ async function users(status=''){
         'Full access allows configuration and account management. Read only shows the network overview without passwords or keys.')),
       grid([t('Имя','Name'),t('Доступ','Access'),t('Действия','Actions')],list),
       note(t('Без входа видны общие показатели системы и подписок. Учёт трафика, сценарий и правила относятся к IP посетителя.','Guests see aggregate system and subscription statistics. Traffic accounting, scenario and rules are scoped to their IP.')),
-      title(node('span','access-success',status),btn(t('Выйти из панели','Sign out'),logout))));
+      node('span','access-success',status)));
   }catch(e){admin.replaceChildren(note(e.message),btn(t('Повторить','Retry'),()=>users()))}
 }
 if(admin){
   window.checkPanelSession=checkSession;
-  byId('access-logout').onclick=logout;
   let shown=false;
   window.renderAccess=(s,page)=>{
     if(!s.account)return;
     signedIn=s.account;
-    byId('access-user').textContent=signedIn;
-    byId('access-logout').title=signedIn;
-    byId('access-logout').hidden=false;
+    if(!byId('access-logout'))accountButton(signedIn);
+    else if(byId('access-user').textContent!==signedIn)location.reload();
     if(page==='security'&&!shown)users();
     shown=page==='security'
   };
@@ -395,7 +410,10 @@ async function start(){
     if(s.user?.role==='full'){location.reload();return}
     signedIn=s.user?.name||'';
     const actions=language.parentElement;
-    if(signedIn)actions.prepend(note(signedIn+' · '+roleTitle('read')),btn(t('Выйти','Sign out'),logout));
+    if(signedIn){
+      actions.prepend(note(roleTitle('read')));
+      accountButton(signedIn)
+    }
     else {location.reload();return}
     await show();
     setInterval(async()=>{
@@ -412,6 +430,7 @@ async function start(){
 }
 if(byId('guest-home')){
   english=window.panelI18n.language==='en';
+  accountButton();
   window.addEventListener('uvpnc:language',e=>{english=e.detail==='en'});
   window.guestAccess={api,signIn,guestRules,attachEntries,protectForm}
 }else start()
