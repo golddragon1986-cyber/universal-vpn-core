@@ -45,3 +45,5 @@ experiments/ax3-lab/test_mihomo_compat_guest.sh text eol=lf
 version/0.94b/universal-vpn/* text eol=lf
 
 version/0.95rc/universal-vpn/* text eol=lf
+
+version/0.95b/universal-vpn/* text eol=lf
