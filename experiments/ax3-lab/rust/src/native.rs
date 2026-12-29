@@ -980,7 +980,7 @@ pub(crate) fn personal_transition(view: &Value, owner: &str, target: &str, route
 pub(crate) fn switch(id: &str) -> Checked<Value> {
     activate(None, id, "", &Value::Null)
 }
-fn current_revision(old: &Value, request: &Value) -> Checked<String> {
+pub(crate) fn current_revision(old: &Value, request: &Value) -> Checked<String> {
     let id = old["id"].as_str().ok_or("Нет активного сценария")?;
     if request["id"] != id
         || request["revision"].as_u64().is_none()

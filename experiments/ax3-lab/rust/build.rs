@@ -132,5 +132,7 @@ fn main() -> io::Result<()> {
             .with_added_extension("gz");
         pack(&dest, &fs::read(path)?)?;
     }
+    println!("cargo:rerun-if-changed=../browser-tls/browser_tls.wasm");
+    pack(&output.join("browser_tls.wasm.gz"), &fs::read("../browser-tls/browser_tls.wasm")?)?;
     guest(&output)
 }

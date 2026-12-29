@@ -59,14 +59,58 @@ const state = {active,channel:'BAL-warp',preferred:'BAL-warp',revision:4,pending
     assert.equal(await page.locator('#quick-setup').getByText('Скорость соединения').count(),0);
     await page.locator('nav [data-page=diagnostics]').click();
     await page.locator('#diag-trace[aria-pressed=true]').waitFor();
-    const box=page.locator('#diag-speed-panel'),select=box.locator('select'),button=box.locator('button');
+    const box=page.locator('#speed-native'),select=box.locator('select'),button=box.locator('button');
     assert(await box.isHidden());
     await page.locator('#diag-speed').click();
+    await page.locator('#sp-launch').waitFor();
+    const client=page.locator('#speed-browser');
+    const start=client.locator('#sp-launch');
+    assert.equal(await page.locator('#sp-channel').inputValue(),'selected');
+    for(const width of [1180,390,320]){
+      await page.setViewportSize({width,height:950});
+      assert(await client.evaluate(e=>e.scrollWidth<=e.clientWidth+1),'client width '+width);
+      assert(await client.evaluate(e=>{
+        const dial=e.querySelector('.sp-gauge').getBoundingClientRect();
+        const [route,server]=[...e.querySelectorAll('.sp-side')].map(el=>el.getBoundingClientRect());
+        return route.top>=dial.bottom-1&&server.top>=dial.bottom-1&&
+          (e.clientWidth>460?Math.abs(route.top-server.top)<1:server.top>=route.bottom);
+      }),'route and server below the gauge '+width);
+      if(process.env.SPEED_SCREENSHOTS)await page.locator('#diagnostics').screenshot({path:path.join(process.env.SPEED_SCREENSHOTS,'client-'+width+'.png')});
+    }
+    await page.setViewportSize({width:1180,height:950});
+    await page.evaluate(()=>{
+      window.testRoutes=[];
+      window.clientSpeedTest=async(route,view,signal,emit)=>{
+        window.testRoutes.push(route);
+        emit({phase:'ping',ip:'192.0.2.3',colo:'HEL',hops:[route]});
+        emit({phase:'down',rate:34.5,ping:40,jitter:5});
+        if(route==='DIRECT')await new Promise((ok,no)=>signal.addEventListener('abort',()=>no(Error('stop'))));
+        if(route==='CHANNEL-profile-2')throw Error('Cloudflare · HTTP 503');
+        emit({phase:'done',down:108.4,up:35.8})
+      }
+    });
+    await page.locator('#sp-channel').selectOption('DIRECT');
+    await start.click();
+    await client.getByText('Остановить',{exact:true}).waitFor();
+    await start.click();
+    await page.locator('#sp-phase').getByText('Тест остановлен').waitFor();
+    await page.locator('#sp-channel').selectOption('channels');
+    await start.click();
+    await page.locator('#sp-history tbody tr').nth(4).waitFor();
+    assert.equal(await page.locator('#sp-history .sp-failed').count(),1);
+    assert.deepEqual(await page.evaluate(()=>window.testRoutes),['DIRECT',...channels.map(n=>n.channel)]);
+    assert.match(await client.innerText(),/HEL · Helsinki/);
+    await page.locator('#sp-history tbody button').first().click();
+    assert.equal(await page.locator('#sp-channel').inputValue(),channels[0].channel);
+    if(process.env.SPEED_SCREENSHOTS)await page.locator('#diagnostics').screenshot({path:path.join(process.env.SPEED_SCREENSHOTS,'results.png')});
+    assert.deepEqual(await page.locator('#sp-channel option[value^="CHANNEL-"]').allTextContents(),channels.map(n=>n.label));
+    await page.locator('#sp-router').click();
     await select.waitFor();
     assert(page.url().endsWith('?tab=diagnostics&view=speed'));
     assert(await page.locator('#diag-result').isHidden());
     assert.match(await page.evaluate(()=>window.stream.url),/diagnostics&speed=1/);
     await page.reload();
+    await page.locator('#sp-router').click();
     await select.waitFor();
     assert(await box.getByText(/Измерение использует действующую конфигурацию/).isVisible());
     assert.equal(await select.inputValue(),'basic');
@@ -105,7 +149,7 @@ const state = {active,channel:'BAL-warp',preferred:'BAL-warp',revision:4,pending
       if(process.env.SPEED_SCREENSHOTS)await box.screenshot({path:path.join(process.env.SPEED_SCREENSHOTS,width+'.png')});
     }
     await page.evaluate(()=>window.panelI18n.setLanguage('en'));
-    await box.getByText('Connection speed',{exact:true}).waitFor();
+    await page.locator('#diagnostics').getByText('Connection speed',{exact:true}).waitFor();
     assert.equal(await select.inputValue(),'channels');
     assert.equal(await select.locator('option[value=channels]').innerText(),'All enabled channels');
     await page.evaluate(v=>window.renderSpeed({...v,health_nodes:[],channel:'DIRECT'}),state);

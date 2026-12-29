@@ -4,7 +4,7 @@
   const choices = {basic:'Основные маршруты', channels:'Все включённые каналы', all:'Все маршруты и каналы',
     scenario:'По сценарию', DIRECT:'Напрямую', selected:'Основной маршрут'};
   let view, target='basic', data, issue='', busy=false, reading=false, serial=0, timer;
-  const visible = () => $('diag-speed-panel') && !$('diag-speed-panel').closest('[hidden]') && !document.hidden;
+  const visible = () => $('speed-native') && !$('speed-native').closest('[hidden]') && !document.hidden;
   const live = () => window.telemetryLive?.()===true;
   function routeLabel(report,key,savedLabel) {
     if(key.startsWith('CHANNEL-')){
@@ -37,13 +37,13 @@
   }
   function paint() {
     if(!visible()||!view)return;
-    const host=$('diag-speed-panel'), applied=view.channel||view.preferred;
+    const host=$('speed-native'), applied=view.channel||view.preferred;
     // health_nodes is the applied list, even when the editor shows a draft.
     const channels=new Map(list(view.health_nodes).filter(n=>n.channel?.startsWith('CHANNEL-'))
       .map(n=>[n.channel,n.label||n.name||n.channel]));
-    if(!stamp('diag-speed-panel',[data,issue,busy,view.pending,applied,view.active,view.revision,[...channels]]))return;
+    if(!stamp('speed-native',[data,issue,busy,view.pending,applied,view.active,view.revision,[...channels]]))return;
     const box=el('div','box stack'), controls=el('div','flex wrap'), running=!!data?.running;
-    const title=el('h2','','Скорость соединения');
+    const title=el('h3','','С роутера');
     const select=el('select'); select.setAttribute('aria-label','Маршруты измерения');
     for(const [key,name] of Object.entries(choices)){
       if(!channels.size&&(key==='channels'||key==='all'))continue;
@@ -113,7 +113,7 @@
     if(busy||poll&&(reading||live()||!visible()))return;
     const id=++serial,before=data;
     reading=poll;
-    if(!poll){busy=true;paint()}
+    if(!poll){busy=true;render()}
     try{
       const answer=await window.moduleRun('speed',action,args);
       if(id!==serial)return;
@@ -126,7 +126,7 @@
       issue=e.message||'Не удалось получить состояние измерения';
     }finally{
       if(id===serial){
-        busy=false;reading=false;paint();
+        busy=false;reading=false;render();
         fallback(issue?3000:data?.running?1250:20000);
       }
     }
@@ -135,11 +135,11 @@
     if(!live()){if(!timer)fallback();return}
     clearTimeout(timer);timer=null;
     // Keep the latest full result when switching diagnostic views.
-    if(detail?.speed){data=detail.speed;issue='';paint()}
+    if(detail?.speed){data=detail.speed;issue='';if(view)render()}
   });
-  window.renderSpeed=state=>{
-    view=state;
+  const render=()=>window.renderSpeedConsole(view,!!data?.running||busy,()=>{
     paint();
-    if(!timer&&!live())fallback();
-  };
+    if(!timer&&!live())fallback()
+  });
+  window.renderSpeed=state=>{view=state;render()};
 })();

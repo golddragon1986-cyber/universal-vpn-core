@@ -1,0 +1,19 @@
+[package]
+name = "browser-tls"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+rustls = {version = "=0.23.49", default-features = false, features = ["std", "ring", "tls12"]}
+webpki-roots = "=1.0.12"
+
+[profile.release]
+opt-level = "z"
+strip = "symbols"
+lto = true
+codegen-units = 1
+panic = "abort"

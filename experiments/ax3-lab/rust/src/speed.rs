@@ -1,6 +1,8 @@
 //! Fixed-destination, bounded HTTPS throughput probe. The same Mihomo that
 //! services LAN clients handles all paths. No temporary config, nested
 //! core, provider credentials, or caller-supplied URL is needed.
+#[path="speed_client.rs"]
+pub(crate) mod client;
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -762,7 +764,7 @@ pub fn run(action: &str, args: &Value, base: &Value) -> Checked<Value> {
         "start" => {
             static COUNTER: AtomicU64 = AtomicU64::new(1);
             let mut s = session();
-            if s.cancel.is_some() {
+            if s.cancel.is_some() || client::BUSY_CLIENT.load(Ordering::Acquire) {
                 return Err("Другой замер уже выполняется");
             }
             let current = active()?;

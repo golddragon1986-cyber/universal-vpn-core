@@ -89,6 +89,14 @@ async function run(fresh){
     fs.unlinkSync(path.join(dir,'.quick-setup-pending'));
     await a.reload();
     await a.locator('#sections').waitFor();
+    // The test listener has no real volume. An intentionally invalid
+    // revision lets us exercise WASI, TLS ClientHello, CSP and the HTTP guard
+    // without initiating an upstream connection even on a configured host.
+    const rejected=await a.evaluate(async()=>{
+      try{await window.clientSpeedTest('DIRECT',{active:'invalid',revision:-1},new AbortController().signal,()=>{});return 'unexpected'}
+      catch(e){return e.message}
+    });
+    assert.match(rejected,/Ошибка чтения конфигурации|Настройки изменились в другой вкладке/);
     const signedEdge=await a.locator('#access-logout').evaluate(b=>b.getBoundingClientRect().right);
     if(process.env.UVPNC_ACCESS_SCREENSHOTS)
       await a.locator('header .toolbar').screenshot({path:path.join(process.env.UVPNC_ACCESS_SCREENSHOTS,'toolbar-owner.png')});
@@ -292,9 +300,11 @@ async function run(fresh){
       if(id==='queue')assert(await b.getByRole('button',{name:'Очистить завершённые',exact:true}).isDisabled());
       if(id==='diagnostics'){
         await b.locator('#diag-speed').click();
-        await b.locator('#diag-speed-panel select').waitFor();
-        assert(await b.locator('#diag-speed-panel select').isDisabled());
-        assert(await b.locator('#diag-speed-panel button.primary').isDisabled());
+        await b.locator('#sp-channel').waitFor();
+        assert(await b.locator('#sp-channel').isDisabled());
+        assert(await b.locator('#sp-launch').isDisabled());
+        await b.locator('#sp-router').click();
+        assert(await b.locator('#speed-native button.primary').isDisabled());
       }
       if(id==='quick-setup'){
         await b.locator('#wizard [aria-label="Этапы настройки"] button').nth(2).click();
@@ -315,6 +325,7 @@ async function run(fresh){
       ['native/run',{module:'queue',action:'submit',args:{path:'native/discard'}}],
       ['native/run',{module:'system',action:'backup',args:{}}],
       ['native/run',{module:'vpn',action:'subscription_address',args:{}}],
+      ['speed/open',{}],['speed/send',{}],['speed/path',{}],['speed/close',{}],
       ['auth/update',{name:'viewer',role:'full'}]
     ]){
       const res=await b.request.post(origin+'/api/'+path,{data,headers:{'X-Uvpnc-Auth':'1'}});

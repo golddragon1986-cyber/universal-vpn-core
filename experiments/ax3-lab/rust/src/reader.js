@@ -9,7 +9,7 @@ const controls=[
   '#release-list','#release-more','#release-target','#image-check','#image-archive','#update-archive',
   '#component-catalog button.primary','#pkg-list button','#release-components button[data-operation]',
   '#backup input','#backup button','#backup select','#backup textarea',
-  '#diag-speed-panel button','#diag-speed-panel select','.health-row','.scenario-choice',
+  '#diag-speed-panel button:not([data-view-only])','#diag-speed-panel select','.health-row','.scenario-choice',
   '#sr-add','#sr-reset','#sr-new','#sr-add-service','.sr-delete','.sr-toggle','.sr-move button',
   '.sr-line>select','.sr-preview button.link','#sr-default','#extra-rules button','#add-rule',
   '#source-reset','#sr-geo button','#scenario-dns button:not([data-view-only])',

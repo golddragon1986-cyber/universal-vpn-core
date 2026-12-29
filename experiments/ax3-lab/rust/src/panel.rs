@@ -83,7 +83,7 @@ fn embedded_assets_match_source(){
     }
 }
 
-fn send_json(w: &mut impl Write, status: &str, value: Value) -> io::Result<()> {
+pub(crate) fn send_json(w: &mut impl Write, status: &str, value: Value) -> io::Result<()> {
     send(
         w,
         status,
@@ -142,6 +142,7 @@ struct Request<'a> {
 fn limit(path: &str) -> u64 {
     match path {
         "/api/native/edit" | "/api/native/run" => 12 * 1024 * 1024,
+        "/api/speed/send" => crate::speed::client::BODY_LIMIT,
         "/api/geodata" => 160 * 1024 * 1024 + 16384,
         "/api/backup/restore" => 32 * 1024 * 1024,
         _ => 512 * 1024,
@@ -922,6 +923,9 @@ fn handle(client: TcpStream, access: Option<&Access>) -> io::Result<()> {
                 "/assets/client_stats.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/client_stats.js.gz"))),
                 "/assets/diagnostics.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/diagnostics.js.gz"))),
                 "/assets/client_leases.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/client_leases.js.gz"))),
+                "/assets/browser_tls.wasm" if admin=>return send_asset(&mut w,"200 OK","application/wasm","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/browser_tls.wasm.gz"))),
+                "/assets/speed_client.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/speed_client.js.gz"))),
+                "/assets/speed_meter.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/speed_meter.js.gz"))),
                 "/assets/speed.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/speed.js.gz"))),
                 "/assets/home_routes.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/home_routes.js.gz"))),
                 "/assets/toolbar.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/toolbar.js.gz"))),
@@ -941,7 +945,7 @@ fn handle(client: TcpStream, access: Option<&Access>) -> io::Result<()> {
                 "/assets/scenario_rules.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/scenario_rules.js.gz"))),
                 "/assets/legacy_scenario.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/legacy_scenario.js.gz"))),
                 "/" => return send_asset(&mut w, "200 OK", "text/html; charset=utf-8",
-                  "Cache-Control: no-store\r\nReferrer-Policy: same-origin\r\nContent-Security-Policy: default-src 'self'; connect-src 'self' https://speed.cloudflare.com/__down; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'\r\n",
+                  "Cache-Control: no-store\r\nReferrer-Policy: same-origin\r\nContent-Security-Policy: default-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'\r\n",
                   include_bytes!(concat!(env!("OUT_DIR"), "/native.html.gz"))),
                 "/api/native/stream" => return telemetry::serve(&client,request.target,reader_session,
                     ||role.is_some() && session().map(|i|i.role)==role),
@@ -951,6 +955,16 @@ fn handle(client: TcpStream, access: Option<&Access>) -> io::Result<()> {
                 }
                 _ => {}
             }
+        }
+        if let Some(op)=path.strip_prefix("/api/speed/"){
+            if !admin || !request.post || !request.auth_header || request.target!=path
+                || !matches!(op,"open"|"send"|"close"|"path") || request.expect {
+                return failure(&mut w,"403 Forbidden");
+            }
+            client.set_nodelay(true)?;
+            client.set_write_timeout(Some(Duration::from_secs(8)))?;
+            return crate::speed::client::serve(&mut w,&mut reader,op,peer,request.cookie,request.length,
+                ||session().is_some_and(|u|u.role==Role::Full))
         }
         if reader_session && request.length>64*1024{
             return failure(&mut w,"413 Payload Too Large")

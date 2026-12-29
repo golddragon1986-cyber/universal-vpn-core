@@ -1,0 +1,180 @@
+// Client-side HTTPS. A single browser-owned TLS connection covers the
+// egress check, latency samples and both transfers of one route.
+(()=>{
+'use strict';
+const utf8=new TextEncoder(),text=new TextDecoder(),MiB=1048576;
+const error=msg=>{throw Error(window.uiText?.(msg)||msg)};
+let module;
+async function engine(signal){
+  if(!module){
+    const r=await fetch('/assets/browser_tls.wasm',{signal,cache:'no-store',redirect:'error'});
+    if(!r.ok)error('Не удалось загрузить модуль HTTPS');
+    module=await WebAssembly.compile(await r.arrayBuffer())
+  }
+  let api;
+  const bytes=(p,n)=>new Uint8Array(api.memory.buffer,p,n);
+  const fields=()=>new DataView(api.memory.buffer);
+  const wasi={
+    environ_get:()=>0,environ_sizes_get:(a,b)=>{fields().setUint32(a,0,true);fields().setUint32(b,0,true);return 0},
+    random_get:(p,n)=>{crypto.getRandomValues(bytes(p,n));return 0},
+    clock_time_get:(id,precision,p)=>{
+      const ms=id===0?Date.now():performance.now();
+      fields().setBigUint64(p,BigInt(Math.floor(ms*1e6)),true);return 0
+    },
+    fd_write:()=>8,proc_exit:()=>error('Ошибка HTTPS в браузере')
+  };
+  api=(await WebAssembly.instantiate(module,{wasi_snapshot_preview1:wasi})).exports;
+  api._initialize();
+  const addr=api.buffer();
+  function pump(op,n=0){
+    const result=api.tls(op,n);
+    if(result===-2)error('Ошибка TLS. Проверьте сертификат и время на устройстве.');
+    if(result<0)error('Ошибка HTTPS в браузере');
+    return result
+  }
+  pump(0);
+  const drain=op=>{
+    const parts=[];
+    for(let n;(n=pump(op));)parts.push(bytes(addr,n).slice());
+    return parts
+  };
+  function process(op,value){
+    const parts=[];
+    for(let i=0;i<value.length;){
+      const size=Math.min(32768,value.length-i);
+      bytes(addr,size).set(value.subarray(i,i+size));
+      const n=pump(op,size);
+      if(!n)error('Ошибка HTTPS в браузере');
+      i+=n;
+      parts.push(...drain(op===2?3:1))
+    }
+    return parts
+  }
+  return {ready:()=>pump(5),flush:()=>drain(1),receive:v=>process(2,v),send:v=>process(4,v)}
+}
+function concat(chunks){
+  const out=new Uint8Array(chunks.reduce((n,c)=>n+c.length,0));
+  let i=0;for(const c of chunks){out.set(c,i);i+=c.length}
+  return out
+}
+function parseHeader(value){
+  const i=value.indexOf('\r\n\r\n');
+  if(i<0){if(value.length>16384)error('Некорректный ответ Cloudflare');return}
+  const lines=value.slice(0,i).split('\r\n'),code=Number(lines.shift().split(' ')[1]);
+  if(code!==200)throw Error('Cloudflare · HTTP '+code);
+  const headers=new Map(lines.map(l=>[l.slice(0,l.indexOf(':')).toLowerCase(),l.slice(l.indexOf(':')+1).trim()]));
+  const length=Number(headers.get('content-length'));
+  if(!Number.isSafeInteger(length)||length<0||length>8*MiB||headers.has('transfer-encoding'))error('Некорректный ответ Cloudflare');
+  return {length,offset:i+4,headers}
+}
+async function one(route,view,signal,update){
+  const tls=await engine(signal),token=crypto.getRandomValues(new Uint8Array(16));
+  const timeout=new AbortController();
+  const cancel=()=>timeout.abort();
+  signal.addEventListener('abort',cancel,{once:true});
+  if(signal.aborted)cancel();
+  const clock=setTimeout(cancel,51000);
+  let reader,opened=false;
+  async function post(action,parts=[]){
+    const closing=action==='close';
+    const response=await fetch('/api/speed/'+action,{
+      method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',
+      headers:{'X-Uvpnc-Auth':'1','Content-Type':'application/octet-stream'},
+      signal:closing?AbortSignal.timeout(4000):timeout.signal,keepalive:closing,
+      body:new Blob([token,...parts])
+    });
+    if(!response.ok){
+      const msg=await response.json().catch(()=>({}));
+      error(msg.message||('HTTP '+response.status))
+    }
+    return response
+  }
+  async function read(){
+    const {value,done}=await reader.read();
+    if(done)error('Канал закрыл соединение с Cloudflare');
+    const parts=tls.receive(value);
+    const outgoing=tls.flush();
+    if(outgoing.length)await post('send',outgoing);
+    return parts
+  }
+  async function request(path,body,progress){
+    const verb=body?'POST':'GET',trace=path==='/cdn-cgi/trace';
+    const payload=body?'Content-Type: application/octet-stream\r\nContent-Length: '+body.length+'\r\n':'';
+    const head=verb+' '+path+' HTTP/1.1\r\nHost: speed.cloudflare.com\r\nAccept-Encoding: identity\r\nConnection: keep-alive\r\n'+payload+'\r\n';
+    const started=performance.now(),parts=tls.send(utf8.encode(head));
+    if(body)parts.push(...tls.send(body));
+    await post('send',parts);
+    let response,prelude=new Uint8Array(),received=0;
+    const captured=[];
+    do{
+      for(let chunk of await read()){
+        if(!response){
+          prelude=concat([prelude,chunk]);
+          response=parseHeader(new TextDecoder('latin1').decode(prelude));
+          if(!response)continue;
+          if(trace&&response.length>4096)error('Некорректный ответ Cloudflare');
+          chunk=prelude.subarray(response.offset)
+        }
+        received+=chunk.length;
+        if(trace)captured.push(chunk);
+        if(received>response.length)error('Некорректный ответ Cloudflare');
+        progress?.(received,performance.now()-started)
+      }
+    }while(!response||received<response.length);
+    return {ms:performance.now()-started,received,headers:response.headers,body:trace?text.decode(concat(captured)):''}
+  }
+  try{
+    const options=utf8.encode(JSON.stringify({id:view.active,revision:view.revision,route}));
+    const start=await post('open',[Uint8Array.of(options.length>>8,options.length&255),options,...tls.flush()]);
+    opened=true;reader=start.body.getReader();
+    while(!tls.ready())await read();
+    const probe=await request('/cdn-cgi/trace');
+    const ip=/^ip=([a-fA-F0-9.:]+)$/m.exec(probe.body)?.[1];
+    const colo=/^colo=([A-Z]{3})$/m.exec(probe.body)?.[1];
+    if(!ip||!colo)error('Не удалось определить узел Cloudflare');
+    const path=await (await post('path')).json();
+    if(!path.ok||path.route!==route)error('Mihomo не подтвердил канал теста');
+    update({ip,colo,hops:path.chains,phase:'ping'});
+    const check=r=>{
+      const observed=r.headers.get('cf-meta-colo')||r.headers.get('cf-ray')?.split('-').pop();
+      if(observed&&observed!==colo)error('Во время теста изменился узел Cloudflare')
+    };
+    const times=[];
+    for(let i=0;i<6;i++){
+      const r=await request('/__down?bytes=0');check(r);
+      if(i)times.push(r.ms)
+    }
+    const ping=times.slice().sort((a,b)=>a-b)[Math.floor(times.length/2)];
+    const jitter=times.slice(1).reduce((sum,t,i)=>sum+Math.abs(t-times[i]),0)/(times.length-1);
+    update({ping,jitter});
+    for(const phase of ['down','up']){
+      const up=phase==='up',limit=(up?12:32)*MiB;
+      let total=0,elapsed=0,n=65536;
+      update({phase,rate:0});
+      const report=(bytes,ms)=>update({phase,rate:bytes*8/Math.max(ms,1)/1000});
+      for(let k=0;k<16&&elapsed<4800&&total<limit;k++){
+        n=Math.min(n,limit-total);
+        const r=await request('/__'+phase+'?bytes='+n,up?new Uint8Array(n):null,
+          up?null:(bytes,dt)=>report(total+bytes,elapsed+dt));
+        check(r);
+        if(!up&&r.received!==n)error('Неполный ответ Cloudflare');
+        total+=n;elapsed+=r.ms;
+        report(total,elapsed);
+        n=Math.min(up?MiB:4*MiB,Math.max(16384,Math.round(n*850/Math.max(1,r.ms))),n*8)
+      }
+      update({[phase]:total*8/elapsed/1000,[phase+'Bytes']:total})
+    }
+    update({phase:'done'})
+  }catch(e){
+    if(signal.aborted)throw e;
+    if(timeout.signal.aborted)error('Превышено время измерения');
+    throw e
+  }finally{
+    clearTimeout(clock);
+    signal.removeEventListener('abort',cancel);
+    if(opened||timeout.signal.aborted)await post('close').catch(()=>{});
+    await reader?.cancel().catch(()=>{})
+  }
+}
+window.clientSpeedTest=one;
+})();
