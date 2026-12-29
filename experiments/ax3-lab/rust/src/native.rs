@@ -624,7 +624,7 @@ pub(crate) fn personal_config(id: &str, old: &Value) -> Checked<(Value,Value)> {
 }
 
 fn build_view(id: &str, old: &Value, preview_only: bool) -> Checked<Candidate> {
-    let Candidate {mut config, state, view:mut catalog} = assemble(id, old, preview_only, true)?;
+    let Candidate {mut config, mut state, view:mut catalog} = assemble(id, old, preview_only, true)?;
     let modules = &state["modules"];
     config["uvpnc-scenarios"] = json!({"":id});
     crate::personal::compile(old, &mut config, &mut catalog)?;
@@ -636,6 +636,7 @@ fn build_view(id: &str, old: &Value, preview_only: bool) -> Checked<Candidate> {
     )?;
     let capture = crate::scenario_capture::configure(&mut config, &mut catalog)?;
     catalog["network"]["scenario_capture"] = capture.into();
+    crate::vpn::endpoints::activate_used(&mut state, &config, &catalog)?;
     crate::vpn::endpoints::real_dns(&mut config, &state["vpn_endpoints"])?;
     catalog["network"]["ingress_version"] = 3.into();
     crate::speed::configure(&mut config, &catalog)?;
@@ -887,16 +888,36 @@ fn commit(next: Candidate, old: &Value) -> Checked<()> {
     commit_confirmed(next, old, true)
 }
 
-fn commit_confirmed(mut next: Candidate, old: &Value, allow_capture: bool) -> Checked<()> {
+fn commit_confirmed(next: Candidate, old: &Value, allow_capture: bool) -> Checked<()> {
+    commit_mode(next,old,allow_capture,false)
+}
+
+fn commit_mode(mut next: Candidate, old: &Value, allow_capture: bool, local_import:bool) -> Checked<()> {
     next.state["view"] = next.view.take();
     // Reconstruct from the actual previous pool, not the boot snapshot.
     let prev = old["id"].as_str().ok_or("Нет активного сценария")?;
     let previous = build(prev, old)?;
+    let plan = if local_import {
+        for field in ["published_scenario_routes","published_scenario_capture","published_vpn_endpoints"] {
+            next.state[field]=old[field].clone();
+        }
+        // A catalogue edit must never turn a pending journal's "from"
+        // generation into its "to" generation.
+        if crate::router::recovery::pending() {
+            next.state["generation"]=old["generation"].clone();
+            for (_,pool) in next.state["channel_pools"].as_object_mut().into_iter().flatten() {
+                pool["generation"]=old["generation"].clone();
+            }
+        }
+        None
+    } else {
+        crate::router::prepare(old,&mut next.state,&next.config,allow_capture)?
+    };
     crate::vpn::channels::seed(&next.state)?;
     let staging = crate::vpn::stage(&next.state)?;
     let _dns = crate::personal::DNS_CHANGE.write().map_err(|_| "Не удалось переключить DNS клиентов")?;
     if let Err(e) = reload(&next)
-        .and_then(|_| crate::router::commit(old, &mut next.state, &next.config, allow_capture, |state|{
+        .and_then(|_| crate::router::commit(plan,old, &mut next.state, |state|{
             publish(state)?;
             panel::overview::publish(state,&next.config);
             Ok(())
@@ -1883,6 +1904,8 @@ pub(crate) fn telemetry(accounting: bool, observer:bool) -> Value {
         data
     };
     data["uptime"] = uptime_seconds().into();
+    data["router_pending"]=crate::router::recovery::actionable().into();
+    data["router_retry"]=crate::router::recovery::scheduled().into();
     data["queue"] = if observer{crate::system::observed_summary()}else{crate::system::summary()};
     data["pool"] = current_pool(&data["active"]);
     data["runtime"] = crate::automation::reports();
@@ -1905,6 +1928,8 @@ fn current_pool(active: &Value) -> Value {
 
 pub(crate) fn status(observer:bool) -> Value {
     let mut v = VIEW.read().unwrap_or_else(|e| e.into_inner()).clone();
+    v["router_pending"]=crate::router::recovery::actionable().into();
+    v["router_retry"]=crate::router::recovery::scheduled().into();
     v["quick_setup_id"] = crate::bootstrap::quick_setup().into();
     if crate::tcp_ingress::enabled() {
         v["tcp_ingress"] = json!({"mode":"redirect","port":19077,"udp":"tun","gso":true});
@@ -2121,14 +2146,24 @@ fn migrate_live_view(state: &mut Value) -> Checked<()> {
 // REST can lag behind TUN after RouterOS boots. Leave the local panel
 // reachable, and always retry against the latest committed generation.
 fn reconcile_ingress(state: &Value) {
-    if !crate::router::configured() || !crate::router::needs_capture_restore(state) {
+    if !crate::router::recovery::pending()
+        && (!crate::router::configured() || !crate::router::needs_capture_restore(state)) {
         return;
     }
     std::thread::spawn(|| {
         for delay in [0, 3, 10, 30, 60] {
             std::thread::sleep(Duration::from_secs(delay));
             let Ok(_guard) = CHANGE.lock() else { return };
+            if crate::router::recovery::pending() {
+                // This is a separate transaction. Do not retry permanent
+                // conflicts in the ingress polling loop or publish a draft.
+                let ticket=crate::system::track(true,"/api/native/edit",&json!({"module":"network","action":"router_retry"}));
+                let result=read(ACTIVE).and_then(|current|crate::router::recover(&current));
+                if let Some(ticket)=ticket {crate::system::finish(ticket,result.err());}
+                if result.is_err() {break;}
+            }
             let result = read(ACTIVE).and_then(|current| crate::router::restore_capture(&current, persist));
+            if crate::router::recovery::pending() {break;}
             let mut view = VIEW.write().unwrap_or_else(|e| e.into_inner());
             match result {
                 Ok(()) => {
@@ -2149,7 +2184,8 @@ pub fn serve() -> Checked<()> {
     }
     let start = START.get_or_init(Instant::now);
     let mut state = read(ACTIVE)?;
-    crate::router::recover(&state)?;
+    // Keep the authenticated recovery UI reachable even if RouterOS is
+    // still starting. The recovery worker runs after setup and update gates.
     crate::vpn::stage(&state)?.commit();
     crate::vpn::start();
     loop {
@@ -2173,13 +2209,13 @@ pub fn serve() -> Checked<()> {
     *VIEW.write().map_err(|_| "Ошибка панели")? = published_view(&state);
     panel::overview::publish(&state,&config);
     let start_workers = move || {
+        crate::system::start();
         reconcile_ingress(&state);
         drop(state);
         crate::meter::start();
         dashboard::start();
         pool::start();
         crate::automation::start();
-        crate::system::start();
         crate::corelog::start();
     };
     if crate::migrate083::pending() || crate::upgrade::pending() {

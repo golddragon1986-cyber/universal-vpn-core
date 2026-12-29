@@ -1,5 +1,6 @@
 //! Derive server destinations from the private catalogue, never from TLS/SNI,
-//! subscription URLs, rule targets, or the enabled subset sent to Mihomo.
+//! subscription URLs or TLS options. Existing endpoint exclusions survive
+//! pool changes. Only newly imported, unused manual channels can wait.
 use super::*;
 use std::net::Ipv4Addr;
 
@@ -47,11 +48,74 @@ pub(crate) fn collect(data: &Value, view: &Value) -> Checked<Value> {
                 let (p, _) = profiles::effective(node, key, original)?;
                 add(&mut out, &p);
             }
-        } else {
+        } else if !deferred(node) {
             add(&mut out, &node["proxy"]);
         }
     }
     Ok(json!(out))
+}
+
+fn deferred(node: &Value) -> bool {
+    node["defer_router"] == true && node["balance"] == false && !profile(node)
+        && s(&node["subscription"]).is_empty() && sidecar::engine(node) == "mihomo"
+}
+
+// Only an append to the existing manual catalogue is eligible. A feed that
+// also installs a scenario, replaces another channel or selects a sidecar
+// follows the ordinary deployment path.
+pub(crate) fn defer_import(old: &Value, next: &mut Value, view: &Value) -> Checked<bool> {
+    let before = catalogue(old,view)?;
+    let previous = list(&before["nodes"]);
+    let rows = next["nodes"].as_array_mut().ok_or(DB_ERROR)?;
+    if rows.len() <= previous.len() || !rows.starts_with(previous) { return Ok(false); }
+    let added = &mut rows[previous.len()..];
+    if added.iter().any(|n| profile(n) || n["balance"] != false ||
+        !s(&n["subscription"]).is_empty() || sidecar::engine(n) != "mihomo") {
+        return Ok(false);
+    }
+    for row in added { row["defer_router"] = true.into(); }
+    Ok(true)
+}
+
+// SELECTOR advertises every channel, even inactive ones. Inspect the selected
+// route and the compiled consumers before speed-test groups are generated.
+pub(crate) fn activate_used(state: &mut Value, cfg:&Value, view:&Value) -> Checked<()> {
+    if !list(&state["modules"]["vpn"]["nodes"]).iter().any(|n|n["defer_router"]==true) {
+        return Ok(());
+    }
+    fn references(v:&Value, used:&mut BTreeSet<String>) {
+        match v {
+            Value::String(s) => {
+                for token in s.split([',','(',')','#','&',' ']) {
+                    if let Some(name) = token.strip_prefix("CHANNEL-") { used.insert(name.to_owned()); }
+                }
+            }
+            Value::Array(a) => for v in a { references(v,used); },
+            Value::Object(o) => for v in o.values() { references(v,used); },
+            _ => {}
+        }
+    }
+    let mut used=BTreeSet::new();
+    for value in [&state["channel"], &state["modules"]["network"]["clients"],
+        &cfg["rules"], &cfg["sub-rules"], &cfg["dns"], &cfg[crate::personal::DNS]] {
+        references(value,&mut used);
+    }
+    for group in list(&cfg["proxy-groups"]) {
+        if group["name"]!="SELECTOR" { references(&group["proxies"], &mut used); }
+    }
+    for n in list(&view["nodes"]) {
+        if n["assigned"]==true || n["enabled"]==true { used.insert(s(&n["name"]).to_owned()); }
+    }
+    let db=&mut state["modules"]["vpn"];
+    let mut changed=false;
+    for n in db["nodes"].as_array_mut().ok_or(DB_ERROR)? {
+        if n["defer_router"]==true && (!deferred(n) || used.contains(node_name(n))) {
+            n.as_object_mut().ok_or(DB_ERROR)?.remove("defer_router");
+            changed=true;
+        }
+    }
+    if changed { state["vpn_endpoints"]=collect(db,view)?; }
+    Ok(())
 }
 
 pub(crate) fn check(items: &Servers) -> Checked<()> {
@@ -98,6 +162,43 @@ pub(crate) fn real_dns(config: &mut Value, value: &Value) -> Checked<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn inactive_manual_servers_wait_for_real_consumers() {
+        let old=json!({"nodes":[{"balance":false,"proxy":{"name":"first","server":"one.example.org"}}]});
+        let mut next=old.clone();
+        next["nodes"].as_array_mut().unwrap().push(json!({"balance":false,"proxy":{"type":"vless","name":"second","server":"two.example.org"}}));
+        assert!(defer_import(&old,&mut next,&json!({})).unwrap());
+        let prior=collect(&next,&json!({})).unwrap();
+        assert_eq!(prior,json!(["one.example.org"]));
+        let mut state=json!({"channel":"DIRECT","modules":{"vpn":next},"vpn_endpoints":prior});
+        let selector=json!({"name":"SELECTOR","proxies":["DIRECT","CHANNEL-second"]});
+        activate_used(&mut state,&json!({"proxy-groups":[selector]}),&json!({})).unwrap();
+        assert_eq!(state["vpn_endpoints"],prior);
+        for config in [json!({"rules":["DOMAIN,a.example,CHANNEL-second"]}),
+            json!({"proxy-groups":[{"name":"my-group","proxies":["CHANNEL-second"]}]}),
+            json!({"dns":{"nameserver":["1.1.1.1#CHANNEL-second"]}})] {
+            let mut used=state.clone();
+            activate_used(&mut used,&config,&json!({})).unwrap();
+            assert_eq!(used["vpn_endpoints"],json!(["one.example.org","two.example.org"]));
+            assert!(used["modules"]["vpn"]["nodes"][1].get("defer_router").is_none());
+        }
+        state["channel"]="CHANNEL-second".into();
+        activate_used(&mut state,&json!({}),&json!({})).unwrap();
+        assert_eq!(state["vpn_endpoints"], json!(["one.example.org","two.example.org"]));
+    }
+
+    #[test]
+    fn mixed_import_or_mutation_cannot_bypass_router_preflight(){
+        let old=json!({"nodes":[{"balance":false,"proxy":{"name":"first"}}]});
+        for extra in [json!({"balance":true,"proxy":{"name":"p"}}),
+            json!({"balance":false,"proxy":{"name":"profile-p"}}),
+            json!({"balance":false,"proxy":{"name":"p"},"subscription":"s"}),
+            json!({"balance":false,"proxy":{"name":"p"},"client":"xray"})] {
+            let mut next=old.clone();
+            next["nodes"].as_array_mut().unwrap().push(extra);
+            assert!(!defer_import(&old,&mut next,&json!({})).unwrap());
+        }
+    }
     #[test]
     fn disabled_members_standalone_peers_and_exact_domain_are_included() {
         let n = "profile-test";

@@ -269,6 +269,10 @@ fn apply_one(api:&impl Rest,change:&Fix)->Checked<()>{
 }
 
 pub(crate) fn check(state:&Value,token:Option<&str>)->Checked<Value>{
+    if super::super::recovery::pending() {
+        return super::super::recovery::audit(state,token);
+    }
+    if token.is_some_and(|s|s.starts_with("undo-")) {return Err(STALE)}
     if !configured(){return Err("Нет подключения к RouterOS")}
     if Path::new(JOURNAL).try_exists().map_err(|_|STALE)?||crate::veth::moving(){
         return Err("Дождитесь завершения изменений RouterOS")
@@ -278,6 +282,7 @@ pub(crate) fn check(state:&Value,token:Option<&str>)->Checked<Value>{
     let Some(token)=token else{return Ok(before.public())};
     if token!=before.fingerprint {return Err(STALE)}
     if before.blocked(){return Err(BLOCK)}
+    if !before.changes.is_empty() { api.check_write()?; }
     let mut count=0;
     for change in &before.changes{
         if apply_one(&api,change).is_err(){

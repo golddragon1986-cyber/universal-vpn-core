@@ -89,10 +89,27 @@ if test "${1:-}" = rollback; then
  gen=$(grep -o '"generation":[0-9]*' native/active.json|head -1|cut -d : -f2)
  rev=$(grep -o '"revision":[0-9]*' /tmp/status | head -1 | cut -d : -f2)
  test -n "$gen" && test -n "$rev"
- sha256sum native/active.json native/.panel-users.json >/tmp/before
  first='шаг 1/1, маршрут IPv4, добавление (PUT ip/route, HTTP 400) — RouterOS отклонил запрос'
  printf '{"from":%s,"to":%s,"started":1,"changes":[{"Route":{"network":"203.0.113.44/32","before":null,"after":100}}],"diagnostic":{"initial":"%s"}}' "$gen" "$((gen+1))" "$first" >native/router-pending.json
  body='{"module":"vpn","action":"import","args":{"name":"","enabled":false,"client":"mihomo","text":"vless://00000000-0000-4000-8000-000000000001@hidden-one.example.org:443\nvless://00000000-0000-4000-8000-000000000002@hidden-two.example.org:443"},"id":"0000000000000000","revision":'$rev'}'
+ sha256sum native/router-pending.json native/.panel-users.json >/tmp/pending-proof
+ request native/edit "$body"
+ grep -q '^HTTP/1.1 200' /tmp/response && grep -q '"local_import":true' /tmp/response || exit 40
+ sha256sum -c /tmp/pending-proof
+ status
+ grep -q '"router_pending":true' /tmp/status
+ grep -q '"defer_router":true' native/active.json
+ test "$(grep -o '"generation":[0-9]*' native/active.json|head -1|cut -d : -f2)" = "$gen"
+ echo PASS_LOCAL_VLESS
+ stop
+ boot
+ grep -q '"router_pending":true' /tmp/status
+ grep -q '"defer_router":true' native/active.json
+ grep -q 'hidden-one.example.org' native/run.json
+ echo PASS_PANEL_WITH_PENDING
+ rev=$(grep -o '"revision":[0-9]*' /tmp/status | head -1 | cut -d : -f2)
+ body=$(printf %s "$body" | sed 's/"enabled":false/"enabled":true/;s/"revision":[0-9]*}/"revision":'$rev'}/')
+ sha256sum native/active.json native/.panel-users.json >/tmp/before
  for mode in sync queued; do
   if test "$mode" = sync; then
     request native/edit "$body"
@@ -120,6 +137,19 @@ if test "${1:-}" = rollback; then
   grep -Fq "$first" native/router-pending.json
   echo PASS "$mode"
  done
+ # Emulate an interruption just after publishing a committed generation.
+ # Cleanup still requires a fresh review token, even with no REST writes.
+ printf '{"from":%s,"to":%s,"started":0,"changes":[]}' "$((gen-1))" "$gen" >native/router-pending.json
+ request native/run '{"module":"network","action":"router_audit","args":{},"id":"0000000000000000","revision":'$rev'}'
+ grep -q '"recovery":true' /tmp/response
+ token=$(grep -o 'undo-[a-f0-9]\{64\}' /tmp/response|head -1)
+ test -n "$token"
+ request native/edit '{"module":"network","action":"router_restore","args":{"token":"undo-expired"},"id":"0000000000000000","revision":'$rev'}'
+ grep -q '^HTTP/1.1 400' /tmp/response && test -f native/router-pending.json || exit 41
+ request native/edit '{"module":"network","action":"router_restore","args":{"token":"'$token'"},"id":"0000000000000000","revision":'$rev'}'
+ grep -q '"recovered":true' /tmp/response && test ! -e native/router-pending.json || exit 42
+ sha256sum -c /tmp/before
+ echo PASS_REVIEW_AND_CONFIRM
  stop
  echo PASS config
  exit 0

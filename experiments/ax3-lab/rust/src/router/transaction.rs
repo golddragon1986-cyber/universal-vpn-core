@@ -15,6 +15,7 @@ const NO_ORIGIN: &str = "Причина первого сбоя в журнал�
 // action log are formatted on the calling thread, sometimes in that order.
 thread_local! {
     static REPORT: RefCell<Option<(&'static str, String)>> = const { RefCell::new(None) };
+    static TRANSIENT: Cell<bool> = const { Cell::new(false) };
 }
 
 fn report(code: &'static str, message: String) -> &'static str {
@@ -24,6 +25,11 @@ fn report(code: &'static str, message: String) -> &'static str {
 
 pub(crate) fn reset() {
     REPORT.set(None);
+    TRANSIENT.set(false);
+}
+
+pub(super) fn retryable() -> bool {
+    TRANSIENT.get()
 }
 
 pub(crate) fn message(code: &str) -> std::borrow::Cow<'_, str> {
@@ -49,10 +55,18 @@ pub(super) trait Store {
     fn read(&self) -> Checked<Value>;
     fn write(&self, value: &Value) -> Checked<()>;
     fn clear(&self) -> Checked<()>;
+    fn retry(&self, _journal: &Journal) {}
+    fn stop_retry(&self) {}
 }
 
 pub(super) struct FileJournal;
 impl Store for FileJournal {
+    fn stop_retry(&self) {
+        super::recovery::cancel();
+    }
+    fn retry(&self, journal: &Journal) {
+        super::recovery::schedule(journal);
+    }
     fn read(&self) -> Checked<Value> {
         crate::native::read(JOURNAL)
     }
@@ -64,7 +78,7 @@ impl Store for FileJournal {
     }
 }
 
-fn operation(change: &Change) -> &'static str {
+pub(super) fn operation(change: &Change) -> &'static str {
     match change {
         Change::Clients(_) => "правила перехвата LAN",
         Change::Captured(_) => "список клиентов",
@@ -124,6 +138,7 @@ struct Trace<'a, R> {
     api: &'a R,
     phase: Cell<&'static str>,
     failed: Cell<Option<String>>,
+    temporary: Cell<bool>,
 }
 impl<'a, R: Rest> Trace<'a, R> {
     fn new(api: &'a R) -> Self {
@@ -131,6 +146,7 @@ impl<'a, R: Rest> Trace<'a, R> {
             api,
             phase: Cell::new(""),
             failed: Cell::new(None),
+            temporary: Cell::new(false),
         }
     }
     fn describe(&self, mut stage: String, reason: &'static str) -> String {
@@ -148,9 +164,15 @@ impl<R: Rest> Rest for Trace<'_, R> {
     fn phase(&self, name: &'static str) {
         self.phase.set(name);
         self.failed.set(None);
+        self.temporary.set(false);
     }
     fn send(&self, path: &str, method: &str, body: &Value) -> Checked<Value> {
         let response = self.api.send(path, method, body);
+        self.temporary.set(
+            response
+                .as_ref()
+                .is_err_and(|e| super::recovery::temporary(e, self.api.status_code())),
+        );
         self.failed.set(
             response
                 .is_err()
@@ -165,9 +187,11 @@ impl<R: Rest> Rest for Trace<'_, R> {
 pub(super) fn undo(api: &impl Rest, journal: &Journal) -> Result<(), String> {
     let mut failures = Vec::new();
     let mut count = 0;
+    let mut temporary = true;
     for i in (0..journal.started).rev() {
         let trace = Trace::new(api);
         if let Err(reason) = execute(&trace, &journal.changes[i], true) {
+            temporary &= trace.temporary.get();
             count += 1;
             if failures.len() < 3 {
                 failures.push(trace.describe(step(journal, i), reason));
@@ -183,6 +207,7 @@ pub(super) fn undo(api: &impl Rest, journal: &Journal) -> Result<(), String> {
             count - failures.len()
         ));
     }
+    TRANSIENT.set(temporary);
     Err(failures.join("\n"))
 }
 
@@ -213,10 +238,16 @@ fn incomplete(
     } else {
         FAILED
     };
-    let saved = match annotate(store, journal, initial, inverse) {
+    let mut saved = match annotate(store, journal, initial, inverse) {
         Ok(()) => "Журнал сохранён".to_owned(),
         Err(e) => format!("Не удалось дополнить журнал — {e}"),
     };
+    if retryable() {
+        store.retry(journal);
+        saved.push_str(". Временная ошибка связи, повторная проверка в фоне");
+    } else {
+        store.stop_retry();
+    }
     report(
         FAILED,
         format!("{PREFIX}{initial}\n{title} · {inverse}\n{saved}"),
@@ -240,6 +271,9 @@ pub(super) fn recover<R: Rest>(
     }
     if state["generation"] != journal.from {
         return Err("Не совпадает поколение журнала RouterOS");
+    }
+    if journal.started == 0 {
+        return store.clear();
     }
     let initial = diagnostic
         .as_ref()

@@ -97,12 +97,27 @@ fn preserve(old: &Value, next: &mut Value, edited: Option<&str>) -> Checked<()> 
     prepare_preview(next, &id).map_err(|_| INVALID_DRAFT)
 }
 
-fn install(old: &Value, mut candidate: Candidate, edited: Option<&str>) -> Checked<Value> {
+fn install(old: &Value, candidate: Candidate, edited: Option<&str>) -> Checked<Value> {
+    install_checked(old,candidate,edited,false)
+}
+
+fn install_checked(old:&Value,mut candidate:Candidate,edited:Option<&str>,append:bool)->Checked<Value>{
+    let isolated=append
+        && ["id","profile","channel","vpn_endpoints"].iter().all(|k|candidate.state[*k]==old[*k])
+        && candidate.state["modules"]["network"]==old["modules"]["network"]
+        && ["scenario_capture","scenario_exports","check_ipv4"].iter().all(|k|
+            candidate.view["network"][*k]==old["view"]["network"][*k]);
     candidate.state["view"] = candidate.view.take();
     preserve(old, &mut candidate.state, edited)?;
-    let result = reply(&candidate.state, true, true);
+    let mut result = reply(&candidate.state, true, true);
     candidate.view = candidate.state["view"].take();
-    commit(candidate, old)?;
+    if isolated {
+        commit_mode(candidate,old,true,true)?;
+        result["local_import"]=true.into();
+        result["message"]="Соединения сохранены без изменения RouterOS".into();
+    } else {
+        commit(candidate, old)?;
+    }
     Ok(result)
 }
 
@@ -176,6 +191,8 @@ pub(super) fn vpn(base: &Value, req: &Value, action: &str) -> Checked<Value> {
     } else {
         edit?;
     }
+    let append = action=="import" && args["enabled"]!=true
+        && crate::vpn::endpoints::defer_import(&base["modules"]["vpn"],&mut db,view)?;
     let report = if action == "profile_channel" { Value::Null } else { db["report"].clone() };
     modules["vpn"] = db;
     detach_channel(&mut modules, &mut planned, view, action, args)?;
@@ -210,7 +227,7 @@ pub(super) fn vpn(base: &Value, req: &Value, action: &str) -> Checked<Value> {
             if key != selected { scenario_candidate(&input, key, None)?; }
         }
         let candidate = build(selected, &input)?;
-        install(&old, candidate, None)?
+        install_checked(&old, candidate, None,append)?
     };
     out["report"] = report;
     Ok(out)

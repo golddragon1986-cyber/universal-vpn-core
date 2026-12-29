@@ -517,6 +517,9 @@ impl Snapshot {
         self.check_ready(p).is_ok()
     }
     fn check_ready(&self, p: &Policy) -> Checked<()> {
+        self.ready_after(p,None)
+    }
+    fn ready_after(&self,p:&Policy,retiring:Option<&Policy>)->Checked<()> {
         if self.count(p) != p.entries.len() {
             return Err("Не совпадает количество установленных правил клиентов");
         }
@@ -525,7 +528,8 @@ impl Snapshot {
         }
         for path in [FILTER, NAT, MANGLE] {
             let mut actual = self.rows(path).iter()
-                .filter(|r| !yes(&r["dynamic"]) && !yes(&r["disabled"]));
+                .filter(|r| !yes(&r["dynamic"]) && !yes(&r["disabled"])
+                    && !retiring.is_some_and(|old|s(r,"comment").starts_with(&old.tag)));
             for entry in p.entries.iter().filter(|e| e.path == path) {
                 if !actual.next().is_some_and(|r| r["comment"] == entry.fields["comment"]) {
                     return Err(match path {
@@ -553,14 +557,23 @@ impl Snapshot {
         }
         Ok(())
     }
-    fn add(&self, api: &impl Rest, p: &Policy) -> Checked<()> {
-        for entry in &p.entries {
+    // validate() has checked the owner, tag, fields and uniqueness. During
+    // recovery leave matching rows in place and fill holes in original order.
+    fn add(&self, api: &impl Rest, p: &Policy, retiring:Option<&Policy>) -> Checked<()> {
+        let present:BTreeSet<_>=PATHS.into_iter().flat_map(|path|self.rows(path).iter())
+            .filter(|r|!yes(&r["dynamic"])).map(|r|s(r,"comment")).collect();
+        for (index,entry) in p.entries.iter().enumerate() {
+            if present.contains(s(&entry.fields,"comment")) {continue;}
             let mut row = entry.fields.clone();
             if matches!(entry.path, FILTER | NAT | MANGLE) {
                 if let Some(first) = self
                     .rows(entry.path)
                     .iter()
-                    .find(|r| !yes(&r["dynamic"]) && !s(r, "comment").starts_with(&p.tag))
+                    .find(|r| {
+                        let tag=s(r,"comment");
+                        !yes(&r["dynamic"]) && !retiring.is_some_and(|old|tag.starts_with(&old.tag))
+                            && tag.strip_prefix(&p.tag).is_none_or(|n|n.parse::<usize>().is_ok_and(|pos|pos>index))
+                    })
                 {
                     row["place-before"] = rid(first)?.into();
                 }
@@ -593,6 +606,7 @@ pub(super) fn plan(api: &impl Rest, old: &Value, data: &Value) -> Checked<Option
 pub(super) fn restore(api: &impl Rest, old: &Value, data: &Value) -> Checked<Option<Delta>> {
     let (delta, ids) = inspect(api, old, data)?;
     if !ids.is_empty() {
+        api.check_write()?;
         for id in ids {
             api.send(&format!("{MANGLE}/{id}"), "PATCH", &json!({"connection-nat-state":"!dstnat"}))?;
         }
@@ -714,16 +728,8 @@ pub(super) fn execute(api: &impl Rest, d: &Delta, undo: bool) -> Checked<()> {
     if !live.complete(&target) {
         api.phase("проверка условий перехвата");
         live.prerequisites(api, b.0, b.1, b.2, b.3)?;
-        if live.count(&target) > 0 {
-            // The old generation may have been partly removed before power loss.
-            api.phase("удаление неполного набора правил");
-            live.remove(api, &target)?;
-            api.phase("проверка удаления неполного набора");
-            live = Snapshot::read(api)?;
-            live.validate(&old, &target)?;
-        }
         api.phase("добавление правил");
-        live.add(api, &target)?;
+        live.add(api, &target,undo.then_some(&old))?;
         api.phase("проверка добавленных правил");
         for retry in 0..5 {
             if retry > 0 {
@@ -735,12 +741,13 @@ pub(super) fn execute(api: &impl Rest, d: &Delta, undo: bool) -> Checked<()> {
                 break;
             }
         }
-        live.check_ready(&target)?;
+        live.ready_after(&target,undo.then_some(&old))?;
         if live.legacy_jumps(&target).next().is_some() {
             return Err("В новых правилах остался переход без исключения dstnat");
         }
     }
     if live.count(&old) > 0 {
+        if undo { live.ready_after(&target,Some(&old))?; }
         api.phase("удаление заменённых правил");
         live.remove(api, &old)?;
         api.phase("проверка удаления правил");
@@ -750,6 +757,10 @@ pub(super) fn execute(api: &impl Rest, d: &Delta, undo: bool) -> Checked<()> {
             return Err("RouterOS не удалил все заменённые правила клиентов");
         }
         done.check_ready(&target)?;
+    } else if undo {
+        // Even when the other generation has disappeared, an inactive
+        // route or a misplaced restored chain is not a successful undo.
+        live.check_ready(&target)?;
     }
     Ok(())
 }

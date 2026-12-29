@@ -246,6 +246,33 @@ fn endpoint_failure_and_inverse_have_distinct_stages_and_no_private_data() {
 }
 
 #[test]
+fn rollback_fills_missing_rows_without_replacing_surviving_identifiers() {
+    let api=Router::new();
+    let before=json!({"scenario_capture":true,"vpn_endpoints":["one.example.org","two.example.org"]});
+    let after=json!({"scenario_capture":true,"vpn_endpoints":["three.example.org"]});
+    apply(&api,&json!({}),&before);
+    let baseline=api.snapshot();
+    let delta=plan(&api,&before,&after).unwrap().unwrap();
+    let missing={
+        let mut db=api.db.borrow_mut();
+        let rows=db[MANGLE].as_array_mut().unwrap();
+        let pos=rows.iter().enumerate().filter(|(_,r)|owned(r)).nth(1).unwrap().0;
+        rows.remove(pos)
+    };
+    let writes=api.writes.get();
+    execute(&api,&delta,true).unwrap();
+    assert_eq!(api.writes.get(),writes+1);
+    let now=api.snapshot();
+    for path in PATHS {
+        for row in list(&baseline[path]).unwrap().iter().filter(|r|owned(r) && **r!=missing) {
+            assert!(list(&now[path]).unwrap().contains(row));
+        }
+    }
+    execute(&api,&delta,true).unwrap();
+    assert_eq!(api.writes.get(),writes+1);
+}
+
+#[test]
 fn endpoints_recover_after_an_interrupted_change() {
     let from = json!({"scenario_capture":true});
     let to = json!({"scenario_capture":true, "vpn_endpoints":["9.9.9.9"]});
