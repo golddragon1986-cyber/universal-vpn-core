@@ -1,4 +1,4 @@
-// Reuse the panel editors and their normal save behavior on every step.
+// First run keeps one server-side draft until the final review.
 (()=>{
 'use strict';
 const pages=['RouterOS','VPN','Основной маршрут','Сценарии','DNS','Клиенты','Проверка и применение'];
@@ -235,7 +235,7 @@ window.renderVethCard=(host,v)=>{
   if(host._veth===key)return;
   host._veth=key;
   const label=heading('Сеть контейнера VETH'),head=spread(label);
-  if(v?.managed)head.append(writeButton('Изменить сеть',()=>editVeth(v),!!waiting));
+  if(v?.managed&&!window.inFirstSetup?.())head.append(writeButton('Изменить сеть',()=>editVeth(v),!!waiting));
   const cell=(key,value)=>make('div','',hint(key),el('b','',value||'—'));
   host.replaceChildren(head,make('div','veth-info',cell('IPv4 контейнера / маска',v?.cidr),
     cell('Шлюз RouterOS (IPv4)',v?.gateway),cell('Подсеть VETH',v?.network)));
@@ -346,7 +346,7 @@ function vpn(v){
     const panel=stack(spread(heading('VPN и подписки'),controls),...sections);
     const busy=new Set();
     function sync(){
-      next.hidden=!list(fresh().health_nodes).length||dash.core_online===false;
+      next.hidden=fresh().quick_setup_id?!list(fresh().nodes).some(n=>n.enabled):!list(fresh().health_nodes).length||dash.core_online===false;
       next.disabled=busy.size>0;
       sections.forEach(section=>{section.inert=busy.size>0&&!busy.has(section)})
     }
@@ -376,12 +376,28 @@ function vpn(v){
   }
   return [vpnStep.panel,()=>vpnStep.refresh(v)]
 }
+async function locked(task){
+  if(host().inert)return;
+  host().inert=true;
+  try{await task()}finally{host().inert=false}
+}
+function selectOnChange(v,control,saveChoice){
+  if(!v.quick_setup_id)return;
+  control.onchange=()=>locked(async()=>{
+    try{await saveChoice()}
+    catch(e){paint(true);toast(e.message,true)}
+  })
+}
 async function choose(v,id,keep){
   if(!id){deferred=true;return}
   deferred=false;
-  const previous=forced;
-  if((v.planned||v.active)!==id)await save('scenario','select',{key:id,keep_channel:!!keep});
-  if(keep && previous && fresh().preferred!==previous && list(fresh().channels).includes(previous)){
+  const previous=forced||(v.quick_setup_id&&list(v.changes?.sections).includes('main_channel')?v.preferred:'');
+  if((v.planned||v.active)!==id){
+    const args={key:id,keep_channel:!!keep};
+    if(v.quick_setup_id&&keep&&previous&&previous===v.preferred&&!previous.startsWith('CHANNEL-profile-'))args.channel=previous;
+    await save('scenario','select',args)
+  }
+  if(!v.quick_setup_id && keep && previous && fresh().preferred!==previous && list(fresh().channels).includes(previous)){
     await save('channel','select',{name:previous})
   }else if(!keep)forced=''
 }
@@ -403,7 +419,9 @@ function route(v){
       forced=c.value.startsWith('CHANNEL-profile-')?'':c.value
     }
   };
-  return [card('Основной маршрут',next,field('Канал или балансировщик',c),status,line(mutate('Сохранить выбор',next)))]
+  selectOnChange(v,c,next);
+  return [card('Основной маршрут',v.quick_setup_id?null:next,field('Канал или балансировщик',c),status,
+    ...(v.quick_setup_id?[]:[line(mutate('Сохранить выбор',next))]))]
 }
 
 let preparingScenario='';
@@ -412,7 +430,7 @@ function scenario(v){
   const options=entries.map(r=>[r.id,[r.builtin?'Встроенный':r.custom?'Мой сценарий':r.subscription||'Подписка',caption(r)].join(' · ')]);
   const blank=entries.find(r=>r.id==='0000000000000000');
   if(blank)options.find(([key])=>key===blank.id)[1]='Базовый сценарий';
-  options.push(['','Настроить позже']);
+  if(!v.quick_setup_id)options.push(['','Настроить позже']);
   const c=writeControl(pick(options,preparingScenario||(deferred?'':v.planned||v.active)));
   const note=hint(''),tools=line();
   const status=()=>{
@@ -435,8 +453,9 @@ function scenario(v){
   };
   c.onchange=status;status();
   const next=()=>choose(v,c.value,true);
-  return [card('Сценарии маршрутизации',next,field('Сценарий',c),note,tools,
-    line(mutate('Сохранить выбор',next)),hint('Сценарий и канал можно менять независимо, если новый профиль содержит выбранный канал.'))]
+  selectOnChange(v,c,next);
+  return [card('Сценарии маршрутизации',v.quick_setup_id?null:next,field('Сценарий',c),note,tools,
+    ...(v.quick_setup_id?[]:[line(mutate('Сохранить выбор',next))]),hint('Сценарий и канал можно менять независимо, если новый профиль содержит выбранный канал.'))]
 }
 function network(v,page){
   const n=v.network||{},dns=page==='dns';
@@ -446,11 +465,14 @@ function network(v,page){
   if(dns){
     const settings=v.draft||v.settings;
     const mode=writeControl(pick([['fake-ip','FakeIP'],['redir-host','RealIP']],settings?.mode));
-    const saveMode=mutate(window.subscriptionScenario?.(v,v.planned||v.active)?'Применить режим':'Сохранить режим',async()=>{
+    const storeMode=async()=>{
       const out=await request('native/draft',{id:v.active,revision:v.revision,settings:{...settings,mode:mode.value}});
       await refresh(true);toast(out.message||(out.applied?'Изменения применены':'Режим DNS сохранён в черновике'))
-    },!settings);
-    box.append(spread(field('Режим DNS сценария',mode),line(saveMode,button('Параметры и JSON',()=>openSettings()))),
+    };
+    if(!settings)mode.disabled=true;
+    selectOnChange(v,mode,storeMode);
+    const saveMode=v.quick_setup_id?[]:[mutate(window.subscriptionScenario?.(v,v.planned||v.active)?'Применить режим':'Сохранить режим',storeMode,!settings)];
+    box.append(spread(field('Режим DNS сценария',mode),line(...saveMode,button('Параметры и JSON',()=>openSettings()))),
       hint('Серверы сценария · '+(list(v.dns?.upstreams).join(', ')||'Определяются профилем')),
       hint('Режим DNS · '+(v.dns?.mode==='fake-ip'?'FakeIP':'RealIP')+' · политик '+(n.summary?.policies||0)))
   }else{
@@ -468,29 +490,53 @@ function network(v,page){
   }
   return [stack(box,extra),()=>window.renderNetwork?.(v,page,extra)]
 }
-async function checkDevice(out){
-  const ctl=new AbortController(),timeout=setTimeout(()=>ctl.abort(),10000);
-  const start=performance.now();
-  out.textContent='Проверяем HTTPS с этого устройства…';
+const verificationHint='Тестовое ядро проверит маршрут этого устройства к speed.cloudflare.com по черновику и загрузит 1024 байта по HTTPS. Рабочая сеть не изменится.';
+async function checkDevice(v,out){
+  out.textContent='Проверяем черновик в отдельном ядре Mihomo…';
   try{
-    const res=await fetch('https://speed.cloudflare.com/__down?bytes=1024',{
-      cache:'no-store',signal:ctl.signal,credentials:'omit',referrerPolicy:'no-referrer',redirect:'error'
-    });
-    if(!res.ok||(await res.arrayBuffer()).byteLength!==1024)throw new Error('Некорректный ответ HTTPS');
-    device='HTTPS доступен · '+Math.round(performance.now()-start)+' мс'
-  }catch(error){device=error.name==='AbortError'?'Проверка HTTPS превысила 10 секунд':'Ошибка HTTPS · '+error.message}
-  finally{clearTimeout(timeout);out.textContent=device}
+    const r=await window.moduleRun('network','setup_probe',{}, {id:v.active,revision:v.revision});
+    if(r.revision!==v.revision||r.bytes!==1024)throw Error('Не удалось подтвердить результат проверки');
+    const scene=list(v.scenarios).find(i=>i.id===r.scenario);
+    const hops=list(r.path?.chains).slice().reverse().join(' → ');
+    device=[r.peer,window.clientPolicyLabel?.(v,r.policy)||r.policy,scene&&caption(scene),r.path?.rule,hops,
+      'HTTPS 200',r.bytes+' Б',r.ms+' мс'].filter(Boolean).join(' · ')
+  }catch(error){device='Ошибка проверки · '+error.message}
+  if(stateKey(v)===stateKey(fresh()))out.textContent=device;
+  else device=''
 }
+async function finish(v){
+  let allow=false;
+  if(v.pending){
+    let capture=v.network?.scenario_capture;
+    if(Array.isArray(v.network?.check_ipv4)){
+      try{capture=(await run('scenario','capture')).scenario_capture}catch{capture=undefined}
+    }
+    allow=capture!==false;
+    if(allow&&!confirm(window.uiText('Весь интернет-трафик LAN может пройти через контейнер. Завершить настройку?')))return
+  }
+  if(stateKey(v)!==stateKey(fresh()))throw Error('Черновик изменился. Проверьте его перед продолжением.');
+  try{
+    const out=await request('native/apply',{id:v.active,revision:v.revision,allow_capture:allow,finish_setup:v.quick_setup_id});
+    if(out.setup_finished===true)window.leaveSetup();
+    toast(out.message||'Настройка завершена')
+  }finally{await refresh(true)}
+}
+let checkingReport='';
 async function refreshReport(v){
+  const key=stateKey(v);
+  if(checkingReport===key)return;
+  checkingReport=key;
   const result={key:stateKey(v),errors:[]};
   const fetchPart=async(key,task)=>{
     try{result[key]=await task()}catch(e){result.errors.push(e.message)}
   };
+  if(v.quick_setup_id)await fetchPart('review',()=>run('network','setup_review'));
   await fetchPart('router',inspect);
   if(result.router)await fetchPart('diff',()=>run('network','router_diff'));
-  await fetchPart('sets',()=>run('network','rule_counts'));
+  if(!v.quick_setup_id)await fetchPart('sets',()=>run('network','rule_counts'));
   await fetchPart('domains',()=>run('network','domains',{page:0}));
-  if(result.key===stateKey(fresh())){report=result;paint(true)}
+  if(checkingReport===key)checkingReport='';
+  if(result.key===stateKey(fresh())){report=result;if(step===6)paint(true)}
 }
 window.leaveSetup=()=>{
   step=0;last='';report=null;vpnStep=null;router=null;
@@ -499,29 +545,31 @@ window.leaveSetup=()=>{
     sessionStorage.removeItem(installStore);
     sessionStorage.removeItem('uvpn-lab-wizard-vpn')
   }catch{}
-  state.quick_setup_id=null;
+  state.quick_setup_id=null;state.quick_setup_pending=false;device='';forced='';deferred=false;
   if(page==='quick-setup'){
     history.replaceState(null,'','?tab=overview');
     window.route()
   }
 };
 async function leave(v,action){
-  if(v.quick_setup_id)await request('native/quick-setup',{
+  if(v.quick_setup_id&&action==='later')await request('native/quick-setup',{
     id:v.active,revision:v.revision,installation:v.quick_setup_id,action
   });
   window.leaveSetup()
 }
 function summary(v){
-  const box=tableBox('report'),changes=tableBox('edits'),output=hint(device||'Проверка HTTPS загрузит 1024 байта с speed.cloudflare.com через действующий маршрут устройства.');
+  const box=tableBox('report'),changes=tableBox('edits'),output=hint(device||verificationHint);
+  output.id='setup-result';output.setAttribute('role','status');
   const reportNow=report?.key===stateKey(v)?report:null;
-  const refresh=act('Обновить отчёт',()=>refreshReport(v));
-  const buttons=line(refresh,mutate('Проверить это устройство',()=>checkDevice(output)),
+  const refresh=act('Обновить отчёт',()=>locked(()=>refreshReport(v)));
+  const ready=!v.quick_setup_id||reportNow?.review?.revision===v.revision;
+  const buttons=line(refresh,mutate('Проверить это устройство',()=>locked(()=>checkDevice(v,output)),!ready),
     writeButton('Отменить черновик',()=>askDraft('discard'),!v.pending),
-    v.pending?mutate(v.quick_setup_id?'Применить и завершить':'Применить конфигурацию',
-      ()=>askDraft('apply',v.quick_setup_id),false,true):
-      mutate('Завершить настройку',()=>leave(v,'finish'),false,true));
+    v.quick_setup_id?mutate('Завершить настройку',()=>locked(()=>finish(v)),!ready,true):
+      v.pending?mutate('Применить конфигурацию',()=>askDraft('apply'),false,true):
+        mutate('Завершить настройку',()=>leave(v,'finish'),false,true));
   const result=card('Проверка и применение',null,buttons,output,box,changes);
-  if(!reportNow)result.append(hint('Обновите отчёт для сравнения с RouterOS и проверки действующих наборов правил.'));
+  if(!reportNow)result.append(hint(v.quick_setup_id?'Проверяем итоговую конфигурацию…':'Обновите отчёт для сравнения с RouterOS и проверки действующих наборов правил.'));
   else if(reportNow.errors.length)result.append(el('div','warn',Array.from(new Set(reportNow.errors)).join(' · ')));
   result.append(hint('Доменов в наборе и записей в кеше может быть разное количество. Кеш заполняется при фактических запросах.'));
   const draw=()=>{
@@ -534,18 +582,18 @@ function summary(v){
     const domainsCount=known.reduce((sum,key)=>sum+sets[key],0);
     const finite=fake.length&&known.length===fake.length?fmt(domainsCount)+' · наборов '+known.length:fake.length?'Наборов '+fake.length+' · требуется отчёт':'Нет наборов с явным FakeIP';
     const items=[
-      ['Состояние',v.pending?'Общий черновик':'Изменения применены'],
+      ['Состояние',v.quick_setup_id?(ready?'Конфигурация проверена':'Ожидает проверки'):v.pending?'Общий черновик':'Изменения применены'],
       ['Сценарий',plannedLink(v)],
       ['Основной маршрут',selected(v)],
       ['Подписки / соединения / включено',[list(v.subs).length,list(v.nodes).length,list(v.nodes).filter(n=>n.enabled).length].join(' / ')],
-      ['Правила ядра / наборы',rules.length+' / '+providers.length],
+      ['Правила ядра / наборы',(reportNow?.review?.rules??rules.length)+' / '+(reportNow?.review?.sets??providers.length)],
       ['Ручные маршруты в черновике',rows.length+' · включено '+rows.filter(r=>r.enabled).length],
       ['Из них для RouterOS',rows.filter(r=>r.enabled&&r.export).length],
       ['Действующие маршруты через контейнер',cache?list(cache.routes).length:'Нет данных'],
       ['Ожидают применения в RouterOS',diff?edits.length+' · маршруты +'+cnt('Добавить')+' / изменить '+cnt('Изменить')+' / удалить '+cnt('Удалить'):'Сравнение не выполнено'],
       ['DNS · режим и серверы',(v.dns?.mode==='fake-ip'?'FakeIP':'RealIP')+' · серверов '+(stat.upstreams||0)+' · политик '+(stat.policies||0)],
       ['FakeIP сценария',v.dns?.mode!=='fake-ip'?'Используется RealIP':stat.fake_default?'По умолчанию для всех доменов, кроме исключений':'Явных доменных условий '+(stat.fake_names||0)],
-      ['Доменные правила FakeIP в активном ядре',v.dns?.mode==='fake-ip'?finite:'Используется RealIP'],
+      ...(v.quick_setup_id?[]:[['Доменные правила FakeIP в активном ядре',v.dns?.mode==='fake-ip'?finite:'Используется RealIP']]),
       ['Список доменов',domains?domains.total+' · включено '+domains.enabled:'Нет данных'],
       ['Кеш DNS RouterOS · занято / лимит',cache?.cache_used!=null&&cache?.cache_limit!=null?cache.cache_used+' / '+cache.cache_limit+' КиБ':'Нет данных'],
       ['Политики клиентов / действия DHCP',list(net.clients).length+' / '+list(net.dhcp).length],
@@ -560,7 +608,7 @@ function summary(v){
 function paint(force=false){
   const v=fresh(),root=host(),speed=$('quick-speed');
   if(!root||!v.active)return;
-  if(speed)speed.hidden=step!==6;
+  if(speed)speed.hidden=step!==6||!!v.quick_setup_id||!!v.pending;
   const key=stateKey(v)+':'+step;
   if(step===1&&vpnStep&&root.contains(vpnStep.panel)&&!force){
     vpnStep.refresh(v);last=key;return
@@ -578,11 +626,13 @@ function paint(force=false){
     for(const d of root.querySelectorAll('details[open]'))opened.add(d.querySelector('summary')?.textContent)
   }
   const progress=line(hint('Шаг '+(step+1)+' из '+pages.length));
-  if(v.quick_setup_id)progress.append(mutate('Настроить позже',()=>leave(v,'later')));
-  root.replaceChildren(spread(heading('Быстрая настройка'),progress),tabs,content);
+  if(v.quick_setup_id)progress.append(mutate('Настроить позже',()=>locked(()=>leave(v,'later'))));
+  root.replaceChildren(spread(heading('Быстрая настройка'),progress),tabs,
+    ...(v.quick_setup_id?[hint('Изменения сохраняются в черновике. На последнем шаге нажмите «Завершить настройку», чтобы применить их вместе.')]:[]),content);
   draw?.();
   if(opened.size)for(const d of root.querySelectorAll('details'))if(opened.has(d.querySelector('summary')?.textContent))d.open=true;
-  last=key
+  last=key;
+  if(step===6&&v.quick_setup_id&&report?.key!==stateKey(v))void refreshReport(v)
 }
 window.renderWizard=(v,entered=false)=>{
   if(v.quick_setup_id&&latest?.quick_setup_id!==v.quick_setup_id){
@@ -596,6 +646,7 @@ window.renderWizard=(v,entered=false)=>{
     }catch{step=0}
   }
   if(entered||latest&&(latest.router_configured!==v.router_configured||latest.veth?.cidr!==v.veth?.cidr))router=null;
+  if(latest&&stateKey(latest)!==stateKey(v))device='';
   latest=v;paint(entered&&step===0)
 };
 if(typeof page!=='undefined'&&page==='quick-setup'&&typeof state!=='undefined')window.renderWizard(state);

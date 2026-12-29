@@ -115,7 +115,6 @@ const running=new Set(),probeLimit=10;
 const root=section?el('div','vpn-panel stack'):$('vpn-extra');
 const profileOpen=new Set(),marks=new Set(),expanded=new Set();
 const clientLabels={'mihomo':'Mihomo','sing-box':'sing-box','xray':'Xray'};
-const modes=[['standard','Обычный'],['happ','Happ'],['happ-hwid','Happ + HWID']];
 const row=(cls,...parts)=>{const div=el('div',cls);div.append(...parts);return div};
 const act=(msg,fn,cls='',off=false)=>{
   const b=button(msg,e=>{
@@ -250,7 +249,7 @@ function confirmDisable(snapshot,args,active=false){
   const channel=snapshot.preferred||snapshot.channel;
   const primary=list(snapshot.nodes).some(n=>(n.channel||'CHANNEL-'+n.name)===channel&&
     (args.name?n.name===args.name:!n.profile&&(args.subscription?n.subscription_id===args.subscription:args.names?.includes(n.name))));
-  const message=primary?'Основным маршрутом станет DIRECT. Сценарий будет отключён. Изменения применятся сразу. Продолжить?':
+  const message=window.inFirstSetup?.()?'Отключить выбранные соединения в черновике мастера?':primary?'Основным маршрутом станет DIRECT. Сценарий будет отключён. Изменения применятся сразу. Продолжить?':
     active?'Сценарий будет отключён. Основной маршрут сохранится. Изменения применятся сразу. Продолжить?':
     'Отключить выбранные соединения? Изменения применятся сразу.';
   if(!confirmChange(message))return false;
@@ -312,7 +311,7 @@ async function remove(args,prompt,parent){
     route.required=true;
     form.content.append(field('Перенести привязки на',route));
   }
-  form.content.append(el('small','hint',links.length?'Панель сразу перенесёт привязки и удалит соединения одной операцией.':'Панель сразу выполнит удаление через очередь.'));
+  form.content.append(el('small','hint',window.inFirstSetup?.()?'Удаление вступит в силу после завершения настройки.':links.length?'Панель сразу перенесёт привязки и удалит соединения одной операцией.':'Панель сразу выполнит удаление через очередь.'));
   form.submit.className='negative';
   form.submit.textContent=links.length?'Перенести и удалить':'Удалить';
   if(parent)form.d.addEventListener('close',()=>{if(form.d.returnValue==='saved'&&parent.open)parent.close()},{once:true});
@@ -451,7 +450,7 @@ function subscription(sub,members){
     else details.open?expanded.add(sub.id):expanded.delete(sub.id)
   };
   const count=members.length===sub.count?sub.count:members.length+' из '+sub.count;
-  const meta=[clientLabels[sub.client||'mihomo'],modes.find(([k])=>k===sub.profile)?.[1],sub.balance_paused?'Автобалансировка приостановлена':sub.automation?.enabled?'Автобалансировка':''].filter(Boolean).join(' · ');
+  const meta=[clientLabels[sub.client||'mihomo'],'Happ + HWID',sub.balance_paused?'Автобалансировка приостановлена':sub.automation?.enabled?'Автобалансировка':''].filter(Boolean).join(' · ');
   const info=quota(sub),usage=el('small','v-quota'+(info.expired?' negative':''),info.label);usage.title=info.info;
   title.append(el('b',sub.enabled?'positive':'',sub.name+' ('+count+')'),el('small','',meta),usage);
   const loading=!!task||checking;
@@ -628,7 +627,7 @@ function dialog(title,small=false,context=null){
   f.autocomplete='off';d.setAttribute('aria-label',title);
   const close=()=>d.close();
   const cancel=act('Отмена',close);
-  const submit=el('button','primary','Сохранить и применить');
+  const submit=el('button','primary',window.inFirstSetup?.()?'Сохранить в мастере':'Сохранить и применить');
   submit.type='submit';
   const error=el('div','negative v-error');error.setAttribute('role','alert');
   const footer=row('v-buttons',error,cancel,submit);
@@ -822,16 +821,17 @@ async function subscriptionEditor(sub){
   const savedURL=source.configured&&!window.readerMode?.active?(await window.moduleRun('vpn','subscription_address',{subscription:sub.id})).url:'';
   if(data.revision!==revision)throw new Error('Данные подписки изменились. Откройте редактор заново.');
   const form=dialog(sub?'Изменить подписку':'Добавить подписку',true);
-  const name=input(sub?.name||''),url=input(savedURL,'url','https://…'),profile=selector(modes,sub?.profile||'standard','Профиль запроса');
+  const name=input(sub?.name||''),url=input(savedURL,'url','https://…');
   url.autocomplete='off';url.spellcheck=false;url.autocapitalize='none';
   form.d.addEventListener('close',()=>{url.value=''},{once:true});
   name.required=!!sub;url.required=true;url.pattern='https://.+';url.maxLength=4096;name.maxLength=160;
   if(window.readerMode?.active){url.placeholder=window.uiText('Секретные параметры скрыты');url.required=false}
   if(!sub)name.placeholder='Из ответа сервера';
-  const options=row('v-grid',field(sub?'Название':'Название (необязательно)',name),field('Профиль запроса',profile),field('HTTPS-адрес подписки',url,true));
+  const options=row('v-grid',field(sub?'Название':'Название (необязательно)',name,true),field('HTTPS-адрес подписки',url,true));
   const interval=input(source.usage_interval??(sub?0:5),'number'),client=chooseClient(source.client||'mihomo');
   interval.min=0;interval.max=10080;interval.step=1;interval.required=true;
   options.append(field('Клиент для новых соединений',client),field('Обновлять трафик и срок, мин',interval),
+    el('small','v-wide','Запросы к серверу подписки используют Happ и постоянный идентификатор установки (HWID).'),
     el('small','v-wide','0 отключает обновление статистики. Список соединений и настройки изменяются только по вашей команде. Сценарии и несовместимые с выбранным клиентом подключения работают через Mihomo.'));
   form.content.append(options);
   const geo=el('details','v-sub'),sources=row('box v-grid'),geoValues={};
@@ -847,7 +847,7 @@ async function subscriptionEditor(sub){
   form.content.append(geo);
   const update=box(false,'Обновить соединения');
   if(sub){
-    const hint=el('small','hint','Панель загрузит серверы, сценарии и балансировщики и сразу применит изменения через очередь. Снимите флажок, чтобы обновить только параметры подписки.');
+    const hint=el('small','hint',window.inFirstSetup?.()?'Новые серверы попадут в черновик мастера.':'Панель загрузит серверы, сценарии и балансировщики и сразу применит изменения через очередь. Снимите флажок, чтобы обновить только параметры подписки.');
     hint.id='sub-refresh-hint';update.setAttribute('aria-describedby',hint.id);
     form.content.append(checkbox('Загрузить обновлённый список серверов',update),hint);
     const info=quota(sub);
@@ -862,8 +862,8 @@ async function subscriptionEditor(sub){
     form.content.append(disclosure('Сценарии подписки · '+scenarios.length,...(scenarios.length?
       scenarios.map(scenarioView):[el('small','hint','В подписке нет сохранённых сценариев.')])))
   }
-  if(!sub)form.content.append(el('small','','Панель загрузит соединения, поддерживаемые сценарии и балансировщики Xray и сразу применит изменения через очередь.'));
-  form.show(()=>['subscription',{subscription:sub?.id||'',name:name.value.trim(),url:url.value.trim()===savedURL?'':url.value.trim(),profile:profile.value,client:client.value,usage_interval:Number(interval.value),geo_sources:{domain:geoValues.domain(),ipcidr:geoValues.ipcidr()},refresh:!sub||update.checked}])
+  if(!sub)form.content.append(el('small','',window.inFirstSetup?.()?'Подписка начнёт действовать после завершения настройки.':'Панель загрузит соединения, поддерживаемые сценарии и балансировщики Xray и сразу применит изменения через очередь.'));
+  form.show(()=>['subscription',{subscription:sub?.id||'',name:name.value.trim(),url:url.value.trim()===savedURL?'':url.value.trim(),client:client.value,usage_interval:Number(interval.value),geo_sources:{domain:geoValues.domain(),ipcidr:geoValues.ipcidr()},refresh:!sub||update.checked}])
 }
 function importEditor(){
   const form=dialog('Импорт соединений'),body=el('textarea','v-source');
@@ -881,7 +881,7 @@ function importEditor(){
       /^\s*\[Interface\]/i.test(raw)&&/^\s*Jc\s*=\s*6\s*$/im.test(raw)&&/^\s*I1\s*=/im.test(raw)&&/(?:172\.16\.0\.2\b|cloudflareclient\.com|llimonix\.pw|Endpoint\s*=\s*(?:162\.159\.|188\.114\.|8\.(?:6|34|35|39|47)\.))/i.test(raw);
     enabled.disabled=client.disabled=warp;
     if(warp){enabled.checked=false;client.value='mihomo'}
-    form.submit.textContent=warp?'Создать сценарий WARP':'Сохранить и применить';
+    form.submit.textContent=warp?'Создать сценарий WARP':window.inFirstSetup?.()?'Сохранить в мастере':'Сохранить и применить';
     notice.hidden=!warp;
     notice.replaceChildren(el('strong','','WARP · Mihomo'),el('div','','Сценарий останется выключенным. Основной маршрут и общие правила сохранятся.'));
     if(wire||xray)notice.append(el('div','',wire?'WireSock будет преобразован в AmneziaWG с QUIC и указанным именем сервера. Отпечаток TLS может отличаться.':'Шумовые пакеты Xray будут преобразованы в параметры AmneziaWG. Интервалы отправки могут отличаться.'))

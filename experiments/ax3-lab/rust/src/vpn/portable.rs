@@ -390,9 +390,9 @@ pub(crate) fn backup(data: &Value, view: &Value) -> Checked<Value> {
     if !db["hwid"].is_string()
         && db["subscriptions"]
             .as_object()
-            .is_some_and(|o| o.values().any(|sub| sub["profile"] == "happ-hwid"))
+            .is_some_and(|o| !o.is_empty())
     {
-        if let Ok(id) = fs::read_to_string("/etc/mihomo/.subscription-hwid") {
+        if let Ok(id) = fs::read_to_string(HWID_FILE) {
             db["hwid"] = id.trim().into()
         }
     }

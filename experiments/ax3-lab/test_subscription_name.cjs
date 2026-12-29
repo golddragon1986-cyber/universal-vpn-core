@@ -20,7 +20,14 @@ async function main(){
     if(u==='/'||/^\/assets\/[\w-]+\.(js|css)$/.test(u))
       return r.fulfill({path:path.join(source,u==='/'?'native.html':path.basename(u))});
     const reply=json=>r.fulfill({json});
-    if(u==='/api/native/status')return reply(initial);
+    if(u==='/api/native/status')return reply(new URL(p.url()).search.includes('quick-setup')?
+      {...initial,quick_setup_id:'77'}:initial);
+    if(u==='/api/native/edit'){
+      const body=r.request().postDataJSON();
+      if(body.setup_draft==='77'&&body.module==='vpn'&&body.action==='subscription'){
+        saved.push(body.args);return reply({ok:true,pending:true})
+      }
+    }
     if(u==='/api/lab/status')return reply({status:'ready',mihomo_count:1});
     if(u==='/api/dashboard')return reply({system:{},now:1});
     if(u==='/api/native/run'){
@@ -42,6 +49,7 @@ async function main(){
     if(tab==='quick-setup')await p.locator('#wizard').getByRole('button',{name:'VPN',exact:true}).click();
     await p.getByRole('button',{name:'Добавить подписку',exact:true}).click();
     const title=form.getByPlaceholder('Из ответа сервера');
+    assert.equal(await form.getByLabel('Профиль запроса').count(),0);
     await title.fill(name);
     assert.equal(await title.evaluate(e=>e.required),false);
     assert.equal(await form.evaluate(f=>f.checkValidity()),false);
@@ -52,6 +60,7 @@ async function main(){
     await form.waitFor({state:'hidden'});
     assert.equal(saved.length,count+1);
     assert.equal(saved.at(-1).name,name.trim());
+    assert(!Object.hasOwn(saved.at(-1),'profile'));
     assert.equal(saved.at(-1).refresh,true);
   }
   assert.deepEqual(errors,[]);

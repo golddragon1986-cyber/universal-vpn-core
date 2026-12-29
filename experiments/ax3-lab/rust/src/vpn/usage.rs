@@ -1,6 +1,6 @@
 //! Quota monitoring is read-only with regard to VPN configuration. Only the
 //! applied DB is polled and no credential is part of the persisted samples.
-use super::{download, load, now, s, validate_url, Checked};
+use super::{download, load, now, s, validate_url, Checked, REQUEST_PROFILE};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -30,7 +30,7 @@ pub(crate) fn refresh_quota(id: &str, revision: u64) -> Checked<()> {
         let db = load(&state["modules"]["vpn"], &state["view"])?;
         let sub = &db["subscriptions"][id];
         let mut mini = json!({"hwid":db["hwid"],"subscriptions":{}});
-        mini["subscriptions"][id] = json!({"url":sub["url"],"profile":sub["profile"]});
+        mini["subscriptions"][id] = json!({"url":sub["url"],"profile":REQUEST_PROFILE});
         mini
     };
     download(&mut db, id, true)?;
@@ -125,17 +125,7 @@ fn sources(state: &Value) -> Checked<Vec<Source>> {
         let Ok(url) = validate_url(s(&sub["url"])) else {
             continue;
         };
-        let mode = sub["profile"].as_str().unwrap_or("standard");
-        if !matches!(mode, "standard" | "happ" | "happ-hwid") {
-            continue;
-        }
-        // Never enrol a new device in a provider subscription in the background.
-        if mode == "happ-hwid"
-            && !v["hwid"].is_string()
-            && !std::path::Path::new("/etc/mihomo/.subscription-hwid").is_file()
-        {
-            continue;
-        }
+        let mode=REQUEST_PROFILE;
         let mut mini = json!({"hwid":v["hwid"],"subscriptions":{}});
         mini["subscriptions"][sid] = json!({"url":url,"profile":mode});
         let key = format!("{:x}", Sha256::digest(format!("{sid}\n{url}\n{mode}")));

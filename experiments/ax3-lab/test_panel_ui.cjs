@@ -59,6 +59,23 @@ function installMocks(initial) {
     if (url === '/api/lab/status') return reply({status:'ready'});
     if (url === '/api/dashboard') return reply({core_online:true, system:{}, now:1});
     const {module, action, args} = JSON.parse(opts.body || '{}');
+    if (status.quick_setup_id && (url==='/api/native/edit'||url==='/api/native/draft')) {
+      const body=JSON.parse(opts.body);
+      if(body.setup_draft!==status.quick_setup_id||body.revision!==status.revision)return reply({ok:false,message:'stale'});
+      if(module==='channel')status.preferred=args.name;
+      if(module==='scenario')status.planned=args.key;
+      if(body.settings)status.draft=body.settings;
+      status.revision++;status.pending=true;
+      return reply({ok:true,pending:true});
+    }
+    if(status.quick_setup_id && module==='router' && action==='inspect')return reply({ok:true,routes:[]});
+    if(status.quick_setup_id && module==='network' && (action==='domains'||action==='router_diff'))return reply({ok:true,total:0,enabled:0,changes:[]});
+    if(module==='network'&&action==='setup_review')return reply({ok:true,revision:status.revision});
+    if(module==='network'&&action==='setup_probe'){
+      api.checked=status.revision;
+      return reply({ok:true,peer:status.peer,revision:status.revision,scenario:status.planned,
+        policy:'RULES',path:{chains:['example','SELECTOR'],rule:'Match'},bytes:1024,ms:123});
+    }
     if (module === 'scenario' && action === 'capture' && status.scenarios.some(x => x.id === args.key))
       return reply({ok:true, scenario_capture:false});
     if (module === 'speed' && action === 'status') return reply({ok:true,running:false});
@@ -162,21 +179,43 @@ const button = (root, name) => root.getByRole('button', {name, exact:true});
 const navigate = (page, tab) => page.locator('nav a[data-page="' + tab + '"]').click();
 
 async function setupStart(browser,errors){
-  const fresh={...status(),quick_setup_id:'12345',router_configured:false};
+  const fresh={...status(),quick_setup_id:'12345',router_configured:false,peer:'192.0.2.35',preferred:'DIRECT',channels:['DIRECT','LOADBALANCE']};
   for(const action of ['later','finish','apply']){
     const page=await openPanel(browser,'quick-setup',{...fresh,pending:action==='apply',failFirst:action==='apply'},errors);
     const wizard=page.locator('#wizard');
     await button(wizard,'Настроить позже').waitFor();
+    assert(await page.locator('#sections').isHidden());
+    assert(await page.locator('#draft-bar').isHidden());
+    if(action==='apply'){
+      await button(wizard,'Основной маршрут').click();
+      assert.equal(await button(wizard,'Сохранить выбор').count(),0);
+      await wizard.locator('select').first().selectOption('LOADBALANCE');
+      await page.waitForFunction(()=>state.preferred==='LOADBALANCE');
+      await button(wizard,'Сценарии').click();
+      assert.equal(await button(wizard,'Сохранить выбор').count(),0);
+      await wizard.locator('select').first().selectOption(B);
+      await page.waitForFunction(()=>state.planned==='0000000000000002');
+      await button(wizard,'DNS').click();
+      await wizard.locator('select').first().selectOption('redir-host');
+      await page.waitForFunction(()=>state.draft?.mode==='redir-host');
+      assert(await page.locator('#draft-bar').isHidden());
+      await page.setViewportSize({width:360,height:720});
+      assert(await page.locator('#menu-toggle').isHidden());
+      await page.setViewportSize({width:1440,height:900});
+    }
     if(action==='later'){
       await button(wizard,'Настроить позже').click();
     }else{
       await button(wizard,'Проверка и применение').click();
       if(action==='finish')await button(wizard,'Завершить настройку').click();
       else{
+        await button(wizard,'Проверить это устройство').click();
+        await page.waitForFunction(()=>document.querySelector('#setup-result').textContent.includes('HTTPS 200'));
+        assert.equal(await page.evaluate(()=>testAPI.checked),7);
+        assert.equal(await page.evaluate(()=>testAPI.submissions.length),0);
         for(let attempt=0;attempt<2;attempt++){
-          await button(wizard,'Применить и завершить').click();
-          await page.locator('#draft-submit').click();
-          await page.waitForFunction(()=>!busy&&!pending);
+          await button(wizard,'Завершить настройку').click();
+          await page.waitForFunction(()=>!document.querySelector('#wizard').inert&&!pending);
           if(!attempt){
             assert(await wizard.isVisible());
             assert(await button(wizard,'Настроить позже').isVisible());
@@ -187,7 +226,11 @@ async function setupStart(browser,errors){
     await page.locator('#overview').waitFor();
     assert(page.url().endsWith('?tab=overview'));
     assert.equal(await page.evaluate(()=>testAPI.status.quick_setup_id),null);
-    if(action!=='apply')assert.equal(await page.evaluate(()=>testAPI.dismissed),action);
+    assert(await page.locator('#sections').isVisible());
+    if(action==='later')assert.equal(await page.evaluate(()=>testAPI.dismissed),action);
+    const jobs=await page.evaluate(()=>testAPI.submissions);
+    assert.deepEqual(jobs.map(j=>j.path),Array(action==='apply'?2:action==='later'?0:1).fill('native/apply'));
+    if(action==='apply')assert(jobs.every(j=>j.body.revision===7&&j.body.finish_setup==='12345'));
     await navigate(page,'quick-setup');
     assert.equal(await button(wizard,'Настроить позже').count(),0);
     assert.equal(await wizard.locator('[aria-current=step]').textContent(),'RouterOS');

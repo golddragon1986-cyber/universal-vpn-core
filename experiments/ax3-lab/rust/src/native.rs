@@ -19,6 +19,8 @@ mod active_channels;
 
 #[path = "native_draft.rs"]
 mod draft;
+#[path = "setup_probe.rs"]
+mod setup_probe;
 #[path = "native_immediate.rs"]
 mod immediate;
 #[path = "native_reader.rs"]
@@ -1138,7 +1140,7 @@ fn prepare_preview(old: &mut Value, id: &str) -> Checked<()> {
         return Ok(());
     }
     let input = as_candidate(old);
-    let c = build(plan_id(old, id), &input)?;
+    let c = build_view(plan_id(old, id), &input, crate::bootstrap::quick_setup().is_some())?;
     old["preview"] = c.view;
     Ok(())
 }
@@ -1150,14 +1152,23 @@ fn clear_draft(state: &mut Value) {
     }
 }
 
+fn setup_draft(req: &Value) -> Checked<bool> {
+    let Some(token) = req.get("setup_draft") else { return Ok(false) };
+    if !token.is_string() || token.as_str() != crate::bootstrap::quick_setup().as_deref() {
+        return Err("Обновите страницу быстрой настройки");
+    }
+    Ok(true)
+}
+
 fn modify(path: &str, request: Value) -> Checked<Value> {
     let _guard = CHANGE.try_lock().map_err(|_| "Уже выполняется операция")?;
     let mut old = read(ACTIVE)?;
     let id = current_revision(&old, &request)?;
+    let staging = setup_draft(&request)?;
     let message = match path {
         "/api/native/draft" => {
             let key = plan_id(&old, &id);
-            if immediate::subscription(&old["view"], key) {
+            if !staging && immediate::subscription(&old["view"], key) {
                 return immediate::settings(&old, key, &request["settings"]);
             }
             if !request["settings"].is_object() {
@@ -1178,17 +1189,22 @@ fn modify(path: &str, request: Value) -> Checked<Value> {
             "Черновик отменён"
         }
         "/api/native/apply" => {
-            if ensure_clean(&old).is_ok() {
-                return Err("Нет сохранённого черновика");
-            }
             let setup=request.get("finish_setup");
             if let Some(value)=setup {
                 if !value.is_string() || value.as_str()!=crate::bootstrap::quick_setup().as_deref(){
                     return Err("Обновите страницу быстрой настройки")
                 }
             }
-            let next = build(plan_id(&old, &id), &as_candidate(&old))?;
-            commit_confirmed(next, &old, request["allow_capture"] != false)?;
+            if ensure_clean(&old).is_err() {
+                let next = build(plan_id(&old, &id), &as_candidate(&old))?;
+                let allow = if setup.is_some() { request["allow_capture"] == true } else { request["allow_capture"] != false };
+                commit_confirmed(next, &old, allow)?;
+            } else if setup.is_none() {
+                return Err("Нет сохранённого черновика");
+            } else {
+                // Even an unchanged selection must be valid before finishing.
+                build(&id, &old)?;
+            }
             if let Some(key)=setup.and_then(Value::as_str) {
                 // Publication succeeded even if dismissal needs to be retried.
                 return Ok(match crate::bootstrap::dismiss_setup(key){
@@ -1496,10 +1512,11 @@ fn operation(edit: bool, req: Value, log: &mut Option<crate::system::Ticket>) ->
     if !edit && module=="system" && matches!(action, "veth-check" | "veth-apply" | "veth-cancel") {
         return crate::veth::action(action, args, &base);
     }
-    if edit && module == "vpn" {
+    let staging = setup_draft(&req)?;
+    if edit && !staging && module == "vpn" {
         return immediate::vpn(&base, &req, action);
     }
-    if edit && module == "scenario" && action == "settings" {
+    if edit && !staging && module == "scenario" && action == "settings" {
         if let Some(key) = args["key"].as_str().filter(|key| immediate::subscription(&base["view"], key)) {
             let _guard = CHANGE.lock().map_err(|_| "Занят контроллер")?;
             let old = read(ACTIVE)?;
@@ -1581,6 +1598,18 @@ fn operation(edit: bool, req: Value, log: &mut Option<crate::system::Ticket>) ->
     // Never hold the generation lock while fetching subscriptions or geodata.
     // Validate the revision again after a slow operation.
     match module {
+        "vpn" if staging => {
+            if action == "delete" {
+                let transfer = crate::vpn::transfer::prepare(&mut db, &mut settings, &base, &view, args, true)?;
+                for key in transfer["affected"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                    if settings[key].is_object() { overrides[key] = settings[key].clone(); }
+                }
+                part = db["vpn"].take();
+            }
+            crate::vpn::edit(&mut part, action, args, &view)?;
+            db["vpn"] = part.take();
+            detach_channel(&mut db, &mut planned, &view, action, args)?;
+        }
         "network" => crate::network::edit(&mut part, action, args, &view)?,
         "automation" => crate::automation::edit(&mut part, action, args, &view)?,
         "geo" => crate::geo::edit(&mut part, action, args, &view)?,
@@ -1604,7 +1633,7 @@ fn operation(edit: bool, req: Value, log: &mut Option<crate::system::Ticket>) ->
         "scenario" if action == "select" => {
             let key = args["key"].as_str().ok_or("Выберите сценарий")?;
             let row = scenario(&view, key)?;
-            if !base["view"]["draft"].is_null() {
+            if !staging && !base["view"]["draft"].is_null() {
                 return Err("Сначала примените настройки текущего сценария");
             }
             let from = if base["staged"].is_object() { &base["staged"] } else { &base["modules"] };
@@ -1644,7 +1673,7 @@ fn operation(edit: bool, req: Value, log: &mut Option<crate::system::Ticket>) ->
                             r["profile"] == name && r["custom"] != true && r["builtin"] != true
                         })
                         .ok_or("Нет сценария для выбранного соединения")?;
-                    if !base["view"]["draft"].is_null() {
+                    if !staging && !base["view"]["draft"].is_null() {
                         return Err("Сначала примените настройки текущего сценария");
                     }
                     planned = source["id"].clone();
@@ -1659,7 +1688,7 @@ fn operation(edit: bool, req: Value, log: &mut Option<crate::system::Ticket>) ->
         }
         _ => return Err("Неизвестная операция"),
     }
-    if !matches!(module, "system" | "channel" | "scenario") {
+    if !matches!(module, "system" | "channel" | "scenario" | "vpn") {
         db[module] = part;
     }
     if module == "network" && (matches!(action, "client_change" | "client_lease") || args["kind"] == "clients") {
@@ -1670,6 +1699,14 @@ fn operation(edit: bool, req: Value, log: &mut Option<crate::system::Ticket>) ->
     let _guard = CHANGE.lock().map_err(|_| "Занят контроллер")?;
     let mut old = read(ACTIVE)?;
     current_revision(&old, &req)?;
+    if staging {
+        setup_draft(&req)?; // Skip / finish could have raced a subscription download.
+        if old["generation"] != base["generation"] { return Err("Конфигурация изменилась. Обновите страницу"); }
+        let previous = plan_id(&base, &id);
+        if planned.as_str().unwrap_or(&id) != previous && old["view"]["draft"].is_object() {
+            overrides[previous] = old["view"]["draft"].take();
+        }
+    }
     old["restore"] = restore;
     old["planned"] = planned;
     old["auto_geo"] = auto_geo;
@@ -1679,6 +1716,11 @@ fn operation(edit: bool, req: Value, log: &mut Option<crate::system::Ticket>) ->
     old["view"]["revision"] = next_revision(&old["view"]);
     persist(&old)?;
     let pending = ensure_clean(&old).is_err();
+    if staging {
+        let mut reply = json!({"ok":true,"pending":pending,"message":"Выбор сохранён в мастере"});
+        if module == "vpn" { reply["report"] = old["staged"]["vpn"]["report"].clone(); }
+        return Ok(reply);
+    }
     Ok(
         json!({"ok":true,"pending":pending,"message":if pending{"Изменения сохранены в общем черновике"}else{"Нет неприменённых изменений"}}),
     )
@@ -1908,6 +1950,10 @@ fn update_denied(code:&str)->(&'static str, Value){
 }
 
 pub fn dispatch(path: &str, post: bool, body: &[u8]) -> (&'static str, Value) {
+    dispatch_from(path, post, body, None)
+}
+
+pub(crate) fn dispatch_from(path:&str, post:bool, body:&[u8], peer:Option<std::net::IpAddr>) -> (&'static str, Value) {
     const BAD: &str = "400 Bad Request";
     let args = if post {
         match serde_json::from_slice::<Value>(body) {
@@ -1939,9 +1985,26 @@ pub fn dispatch(path: &str, post: bool, body: &[u8]) -> (&'static str, Value) {
             Err(e) => (BAD, json!({"ok":false,"message":e,"error":e})),
         };
     }
+    if post && path == "/api/native/run" && args["module"] == "network"
+        && matches!(args["action"].as_str(),Some("setup_probe" | "setup_review")) {
+        return match setup_probe::run(&args, peer) {
+            Ok(value) => ("200 OK",value),
+            Err(error) => (BAD,json!({"ok":false,"message":error})),
+        };
+    }
+    let staging = args.get("setup_draft").is_some();
+    if staging {
+        let allowed = matches!(path, "/api/native/draft" | "/api/native/discard")
+            || (path == "/api/native/edit" && matches!(args["module"].as_str(),
+                Some("vpn"|"network"|"geo"|"automation"|"library"|"channel"|"scenario"))
+                && !matches!(args["action"].as_str(), Some("client_sync"|"router_restore")));
+        if !allowed || setup_draft(&args).is_err() {
+            return (BAD,json!({"ok":false,"message":"Обновите страницу быстрой настройки"}));
+        }
+    }
     // Older clients POST edits directly and expect a synchronous receipt.
     // Send them through the same single consumer as the browser and scheduler.
-    if post && !crate::queue::in_worker() && immediate_request(path, &args) {
+    if post && !staging && !crate::queue::in_worker() && immediate_request(path, &args) {
         return match crate::queue::synchronous(path, &args) {
             Ok(v) if v["ok"] != false => ("200 OK", v),
             Ok(v) => (BAD, v),
@@ -1950,7 +2013,7 @@ pub fn dispatch(path: &str, post: bool, body: &[u8]) -> (&'static str, Value) {
     }
     let update_request=post && path=="/api/native/run" && (args["module"]=="image" ||
         (args["module"]=="upgrade" && matches!(args["action"].as_str(),Some("versions"|"preview"))));
-    let mut log = crate::system::track(post, path, &args);
+    let mut log = crate::system::track(post && !staging, path, &args);
     let result = match (post, path) {
         (true, "/api/native/run") if args["module"] == "diagnostics" => {
             crate::diagnostics::run(&args)

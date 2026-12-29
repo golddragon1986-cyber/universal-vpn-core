@@ -336,15 +336,74 @@ impl Write for Connection {
     }
 }
 
+pub(crate) const SETUP_CONNECT:&str="Не удалось подключиться по TLS через маршрут черновика";
+pub(crate) fn setup_https(port:u16, host:&'static str, inspect:impl FnOnce()->Checked<Value>)->Checked<Value>{
+    const FAILED:&str="Ошибка HTTPS при проверке черновика";
+    let socket=TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST,port).into(),Duration::from_secs(1))
+        .map_err(|_|"Недоступен тестовый вход Mihomo")?;
+    let mut tcp=Arc::new(Stop::default()).register(socket)?;
+    tcp.deadline=Instant::now()+Duration::from_secs(15);
+    tcp.idle=Duration::from_secs(8);
+    socks_host(&mut tcp,host).map_err(|_|"Тестовое ядро не смогло установить соединение")?;
+    let mut session=ClientConnection::new(tls_config()?,host.try_into().map_err(|_|FAILED)?).map_err(|_|FAILED)?;
+    session.complete_io(&mut tcp).map_err(|e|{
+        if e.kind()==io::ErrorKind::InvalidData {"Не удалось подтвердить сертификат TLS. Проверьте дату и время роутера"}
+        else {SETUP_CONNECT}
+    })?;
+    // Inspect while this exact authenticated TLS connection is still open.
+    let path=inspect()?;
+    let mut stream=StreamOwned::new(session,tcp);
+    write!(stream,"GET /__down?bytes=1024 HTTP/1.1\r\nHost: {host}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n")
+        .and_then(|_|stream.flush()).map_err(|_|FAILED)?;
+    let mut response=BufReader::new(stream.take(16*1024));
+    let mut line=String::new();
+    response.read_line(&mut line).map_err(|_|FAILED)?;
+    if !line.starts_with("HTTP/1.1 200 "){return Err("Сервер проверки не вернул HTTP 200");}
+    let mut chunked=false;
+    let mut expected=None;
+    loop{
+        line.clear();
+        response.read_line(&mut line).map_err(|_|FAILED)?;
+        if line=="\r\n"{break;}
+        let (header,value)=line.split_once(':').ok_or(FAILED)?;
+        if header.eq_ignore_ascii_case("transfer-encoding"){chunked=value.trim().eq_ignore_ascii_case("chunked");}
+        if header.eq_ignore_ascii_case("content-length"){expected=Some(value.trim().parse::<usize>().map_err(|_|FAILED)?);}
+    }
+    let mut body=[0;1024];
+    if chunked {
+        let mut offset=0;
+        loop {
+            line.clear();
+            response.read_line(&mut line).map_err(|_|FAILED)?;
+            let n=usize::from_str_radix(line.trim(),16).map_err(|_|FAILED)?;
+            if n==0{break;}
+            if n>body.len()-offset{return Err(FAILED)}
+            response.read_exact(&mut body[offset..offset+n]).map_err(|_|FAILED)?;
+            let mut end=[0;2];
+            response.read_exact(&mut end).map_err(|_|FAILED)?;
+            if end!=*b"\r\n"{return Err(FAILED)}
+            offset+=n;
+        }
+        if offset!=1024{return Err(FAILED)}
+    }else{
+        if expected.is_some_and(|n|n!=1024){return Err(FAILED)}
+        response.read_exact(&mut body).map_err(|_|FAILED)?;
+    }
+    Ok(path)
+}
+
 fn socks(s: &mut (impl Read + Write)) -> io::Result<()> {
+    socks_host(s,HOST)
+}
+fn socks_host(s:&mut (impl Read+Write),host:&str)->io::Result<()> {
     s.write_all(&[5, 1, 0])?;
     let mut greeting = [0; 2];
     s.read_exact(&mut greeting)?;
     if greeting != [5, 0] {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    let mut request = vec![5, 1, 0, 3, HOST.len() as u8];
-    request.extend(HOST.as_bytes());
+    let mut request = vec![5, 1, 0, 3, host.len() as u8];
+    request.extend(host.as_bytes());
     request.extend([1, 187]);
     s.write_all(&request)?;
     let mut reply = [0; 4];

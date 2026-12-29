@@ -209,7 +209,7 @@ function make(root,embedded){
  const refresh=button('Обновить',()=>syncLan()),bulk=button('Списком',()=>context.bulk('clients',editorOptions())),
        add=button('Добавить клиента',()=>context.editor('clients',null,editorOptions()));add.className='primary';
  refresh.title='Сверить сети LAN и пробросы панели с RouterOS и сразу применить изменения через очередь';
- tools.append(refresh,bulk,add);
+ tools.append(...(embedded&&window.inFirstSetup?.()?[]:[refresh]),bulk,add);
  const search=dom('form','cp-tools',field('Поиск клиентов',query),field('Список RouterOS',origin),field('Состояние',status));
  const submit=el('button','','Найти');submit.type='submit';
  search.append(submit,button('Сбросить поиск',()=>{query.value='';status.value=origin.value='';filter()}));

@@ -12,7 +12,9 @@ pub(super) fn toggle(db: &mut Value, args: &Value, view: &Value) -> Checked<()> 
         .ok_or(NOT_FOUND)?;
     let detach = !enable && args["detach"] == true;
     if !enable && row["assigned"] == true {
-        return Err("Профиль используется персональным сценарием. Сначала измените назначения клиентов");
+        return Err(
+            "Профиль используется персональным сценарием. Сначала измените назначения клиентов",
+        );
     }
     if row["active_profile"] == true && !detach {
         return Err("Канал используется текущим сценарием");
@@ -99,6 +101,52 @@ pub(crate) fn configure(data: &Value, core: &mut Value, state: &mut Value) -> Ch
             .map_err(|_| "Не удалось подключить дополнительный канал профиля")?;
         state["channel_pools"][&id] = json!({"id":id,"profile":name,"home":home,"model":model,
             "generation":state["generation"],"managed":transport.get("pool").is_some()});
+    }
+    Ok(())
+}
+
+// Give an isolated check a private snapshot of the same pool the
+// transaction will seed. Never ask the temporary core to open live files.
+pub(crate) fn snapshot_pools(core: &mut Value, state: &Value) -> Checked<()> {
+    for provider in core["proxy-providers"]
+        .as_object_mut()
+        .into_iter()
+        .flatten()
+        .map(|(_, v)| v)
+    {
+        if provider["type"] != "file" {
+            continue;
+        }
+        let path = provider["path"].as_str().ok_or(DB_ERROR)?;
+        let info = std::iter::once(state)
+            .chain(
+                state["channel_pools"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .map(|(_, v)| v),
+            )
+            .find(|row| {
+                row["home"].as_str().is_some_and(|home| {
+                    let Some(tail) = home.strip_prefix("/etc/mihomo/profile-runtime/") else {
+                        return false;
+                    };
+                    let Some((id, _)) = tail.split_once('/') else {
+                        return false;
+                    };
+                    pool_file(id, home).is_ok_and(|file| file == path)
+                })
+            })
+            .ok_or(DB_ERROR)?;
+        let mut pool = if std::path::Path::new(path).exists() {
+            crate::native::read(path)?
+        } else {
+            profiles::initial(&info["model"])?
+        };
+        if !pool["proxies"].is_array() {
+            return Err(DB_ERROR);
+        }
+        *provider = json!({"type":"inline","payload":pool["proxies"].take()});
     }
     Ok(())
 }

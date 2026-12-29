@@ -1000,13 +1000,14 @@ fn handle(client: TcpStream, access: Option<&Access>) -> io::Result<()> {
             let (code,mut value)=match (reader_session,path){
                 (true,"/api/native/status")=>("200 OK",crate::native::status(true)),
                 (true,"/api/native/events")=>("200 OK",crate::system::observed_events()),
-                _=>crate::native::dispatch(path,request.post,&body),
+                _=>crate::native::dispatch_from(path,request.post,&body,Some(peer)),
             };
             if reader_session{crate::native::reader::sanitize(&mut value)}
             (code,value)
         };
         if path == "/api/native/status" && !request.post && value.is_object() {
             value["peer"] = peer.to_string().into();
+            value["quick_setup_pending"]=access.wizard_pending().into();
             value["account"] = user.name.into();
             value["read_only"]=reader_session.into();
             if reader_session{value["read_actions"]=crate::native::reader::capabilities()}

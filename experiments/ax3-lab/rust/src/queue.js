@@ -180,7 +180,20 @@
        }
     }
   }
-  window.request=(path,data)=>!window.readerMode?.active&&queueable(path,data)?wait(path,data):transport(path,data);
+  window.inFirstSetup=()=>typeof page!=='undefined'&&page==='quick-setup'&&!!state.quick_setup_id&&!window.readerMode?.active;
+  window.request=(path,data)=>{
+    if(!window.readerMode?.active&&queueable(path,data)){
+      if(window.inFirstSetup()){
+        if(['native/edit','native/draft','native/discard'].includes(path))
+          return transport(path,{...data,setup_draft:state.quick_setup_id});
+        if(path==='native/apply'&&data.finish_setup===state.quick_setup_id)return wait(path,data);
+        if(path==='native/run'&&data.module==='geo'&&data.action==='categories')return transport(path,data);
+        throw Error('Эта операция доступна после завершения настройки')
+      }
+      return wait(path,data)
+    }
+    return transport(path,data)
+  };
   const full=()=>$('queue')&&!$('queue').closest('[hidden]');
   const visible=()=>!document.hidden&&(preview||full());
   const live=()=>window.telemetryLive?.()===true;

@@ -100,7 +100,7 @@ fn fallback(view: &Value, managed: &Value) -> Checked<Value> {
     let mut db = json!({"nodes":[],"subscriptions":{}});
     for sub in list(&view["subs"]) {
         let key = format!("local-{:x}", Sha256::digest(s(&sub["name"])));
-        db["subscriptions"][key] = json!({"name":sub["name"],"profile":"standard","usage":{"download":sub["used_bytes"],"total":sub["total_bytes"],"expire":sub["expire"]}});
+        db["subscriptions"][key] = json!({"name":sub["name"],"profile":REQUEST_PROFILE,"usage":{"download":sub["used_bytes"],"total":sub["total_bytes"],"expire":sub["expire"]}});
     }
     for p in list(&managed["proxies"]) {
         let row = list(&view["nodes"])
@@ -319,36 +319,67 @@ fn meta(sub: &mut Value, body: &str, mut headers: BTreeMap<String, String>) -> S
     sub["updated"] = now().into();
     clean
 }
-fn download(db: &mut Value, sid: &str, stats: bool) -> Checked<()> {
-    let mode = s(&db["subscriptions"][sid]["profile"]);
-    let mut headers = vec![(
-        "User-Agent",
-        if matches!(mode, "happ" | "happ-hwid") {
-            "Happ/4.1.1/Windows/2608211947607"
-        } else {
-            "Mihomo-Control/1.0"
-        },
-    )];
-    if mode == "happ-hwid" {
-        if !db["hwid"].is_string() {
-            let hwid = match fs::read_to_string("/etc/mihomo/.subscription-hwid") {
-                Ok(v) => v.trim().to_owned(),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound && !stats => fresh()?,
-                _ => return Err("Не удалось прочитать HWID"),
-            };
-            if hwid.len() != 36 || !hwid.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
-                return Err("Некорректный HWID");
-            }
-            db["hwid"] = hwid.into();
-        }
-        headers.push(("X-Hwid", s(&db["hwid"])));
-    }
-    let url = validate_url(s(&db["subscriptions"][sid]["url"]))?;
-    let (body, headers) = if stats {
-        crate::fetch::usage(url, &headers, LIMIT)?
+const REQUEST_PROFILE:&str="happ-hwid";
+const HWID_FILE:&str="/etc/mihomo/.subscription-hwid";
+const HWID_ERROR:&str="Не удалось сохранить идентификатор установки";
+const HAPP_AGENT:&str="Happ/4.1.1/Windows/2608211947607";
+
+fn valid_hwid(id:&str)->Checked<&str>{
+    if id.len()==36 && id.bytes().all(|b| b.is_ascii_hexdigit()||b==b'-') {
+        Ok(id)
     } else {
-        crate::fetch::get(url, &headers, LIMIT)?
+        Err("Некорректный HWID")
+    }
+}
+
+// Quota probes use a short-lived copy of the subscription database. Keep a
+// single stable ID on the volume even if the very first HTTP request fails.
+fn installation_hwid(path:&std::path::Path,generate:impl FnOnce()->Checked<String>)->Checked<String>{
+    use std::io::Write;
+    static LOCK:std::sync::Mutex<()>=std::sync::Mutex::new(());
+    let _guard=LOCK.lock().map_err(|_|HWID_ERROR)?;
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() && meta.len()<=128=>{
+            let value=fs::read_to_string(path).map_err(|_|HWID_ERROR)?;
+            return Ok(valid_hwid(value.trim())?.to_owned())
+        }
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>(),
+        _=>return Err(HWID_ERROR),
+    }
+    let id=generate()?;
+    valid_hwid(&id)?;
+    let tmp=path.with_extension(format!("tmp-{}",std::process::id()));
+    let mut options=fs::OpenOptions::new();
+    #[cfg(unix)]{
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file=options.write(true).create_new(true).open(&tmp).map_err(|_|HWID_ERROR)?;
+    let result=file.write_all(id.as_bytes()).and_then(|_|file.sync_all());
+    drop(file);
+    if result.and_then(|_|fs::rename(&tmp,path)).is_err(){
+        let _=fs::remove_file(tmp);
+        return Err(HWID_ERROR)
+    }
+    Ok(id)
+}
+
+fn subscription_headers(db:&mut Value)->Checked<[(&'static str,&str);2]>{
+    if db["hwid"].is_null() {
+        db["hwid"]=installation_hwid(std::path::Path::new(HWID_FILE),fresh)?.into();
+    }
+    Ok([("User-Agent",HAPP_AGENT),("X-Hwid",valid_hwid(s(&db["hwid"]))?)])
+}
+
+fn download(db: &mut Value, sid: &str, stats: bool) -> Checked<()> {
+    let url = validate_url(s(&db["subscriptions"][sid]["url"]))?.to_owned();
+    let headers=subscription_headers(db)?;
+    let (body, headers) = if stats {
+        crate::fetch::usage(&url, &headers, LIMIT)?
+    } else {
+        crate::fetch::get(&url, &headers, LIMIT)?
     };
+    db["subscriptions"][sid]["profile"]=REQUEST_PROFILE.into();
     let raw = std::str::from_utf8(&body).map_err(|_| "Подписка должна быть в UTF-8")?;
     if stats {
         let mut sample = json!({});
@@ -678,10 +709,6 @@ fn edit_sub(db: &mut Value, args: &Value) -> Checked<()> {
         Value::String(value) if create && value.trim().is_empty() => "",
         value => label(s(value))?,
     };
-    let profile = s(&args["profile"]);
-    if !matches!(profile, "standard" | "happ" | "happ-hwid") {
-        return Err("Выберите профиль запроса");
-    }
     let id = if create { fresh()? } else { key.to_string() };
     let subs = db["subscriptions"].as_object_mut().ok_or(DB_ERROR)?;
     if !create && !subs.contains_key(&id) {
@@ -712,9 +739,7 @@ fn edit_sub(db: &mut Value, args: &Value) -> Checked<()> {
             sub["client"] = checked_client(client)?.into();
         }
     }
-    if sub["profile"].as_str().unwrap_or("standard") != profile
-        || url.is_some_and(|value| sub["url"] != value)
-    {
+    if url.is_some_and(|value| sub["url"] != value) {
         for key in [
             "provider_geo",
             "title",
@@ -756,7 +781,7 @@ fn edit_sub(db: &mut Value, args: &Value) -> Checked<()> {
         sub["usage_interval"] = minutes.into();
     }
     sub["name"] = name.into();
-    sub["profile"] = profile.into();
+    sub["profile"] = REQUEST_PROFILE.into();
     if create || args["refresh"] == true {
         download(db, &id, false)?
     }
@@ -1117,7 +1142,7 @@ pub(crate) fn render(db: &Value, view: &mut Value) -> Checked<()> {
             .saturating_add(usage["download"].as_u64().unwrap_or(0));
         let (count, enabled, profiles) = totals.get(id.as_str()).copied().unwrap_or_default();
         subs.push(json!({"id":id,"name":clean(s(&sub["name"])),"count":count,"enabled":enabled,"profiles":profiles,
-        "profile":sub["profile"].as_str().unwrap_or("standard"),"configured":!s(&sub["url"]).is_empty(),
+        "profile":REQUEST_PROFILE,"configured":!s(&sub["url"]).is_empty(),
         "client":sidecar::engine(sub),"automation":autobalance::settings(sub),"balance_paused":sub["balance_paused"]==true,
         "upload":usage["upload"].as_u64(),"download":usage["download"].as_u64(),
         "usage_updated":sub["usage_updated"].as_u64().or_else(||usage.is_object().then(||sub["updated"].as_u64()).flatten()),
@@ -1544,8 +1569,13 @@ mod tests {
             &json!({"name":"Test","subscription":"s","url":"","profile":"happ"}),
         )
         .unwrap();
-        assert!(d["subscriptions"]["s"]["usage"].is_null());
-        assert!(d["subscriptions"]["s"]["provider_geo"].is_null());
+        assert_eq!(d["subscriptions"]["s"]["profile"],REQUEST_PROFILE);
+        assert_eq!(d["subscriptions"]["s"]["usage"]["total"],500);
+        assert_eq!(d["subscriptions"]["s"]["provider_geo"]["domain"],"old");
+        let mut changed=d.clone();
+        edit_sub(&mut changed,&json!({"subscription":"s","name":"Test","url":"https://example.test/NEW"})).unwrap();
+        assert!(changed["subscriptions"]["s"]["usage"].is_null());
+        assert!(changed["subscriptions"]["s"]["provider_geo"].is_null());
         assert_eq!(d["subscriptions"]["s"]["url"], other["url"]);
     }
     #[test]
@@ -1571,6 +1601,21 @@ mod tests {
         assert!(list(&view["subs"]).iter().any(|r| r["name"] == "My choice"));
     }
 
+    #[test]
+    fn wizard_and_polls_share_the_same_identity() {
+        let path = std::env::temp_dir().join(format!("uvpnc-hwid-test-{}",std::process::id()));
+        let id = "86d959e9-5113-4595-974d-11e7e68103df";
+        let initial = installation_hwid(&path, || Ok(id.into())).unwrap();
+        assert_eq!(initial, id);
+        assert_eq!(installation_hwid(&path, || panic!("duplicate HWID")).unwrap(), id);
+        for profile in ["standard", "happ", "happ-hwid", ""] {
+            let mut db=json!({"hwid":initial,"subscriptions":{"s":{"profile":profile}}});
+            assert_eq!(subscription_headers(&mut db).unwrap(),[("User-Agent",HAPP_AGENT),("X-Hwid",id)]);
+        }
+        fs::write(&path,"invalid").unwrap();
+        assert!(installation_hwid(&path,|| panic!("invalid HWID must not rotate")).is_err());
+        fs::remove_file(path).unwrap();
+    }
     #[test]
     fn subscription_names_are_unique_and_never_derived_from_private_urls() {
         let mut d = db();

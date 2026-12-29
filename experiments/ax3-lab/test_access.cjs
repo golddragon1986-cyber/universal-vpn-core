@@ -84,6 +84,11 @@ async function run(fresh){
     }
     await a.setViewportSize({width:1320,height:910});
     await checkHeader(a,'owner');
+    assert(await a.locator('#sections').isHidden());
+    // Simulate dismissal in the disposable access fixture (no live controller).
+    fs.unlinkSync(path.join(dir,'.quick-setup-pending'));
+    await a.reload();
+    await a.locator('#sections').waitFor();
     const signedEdge=await a.locator('#access-logout').evaluate(b=>b.getBoundingClientRect().right);
     if(process.env.UVPNC_ACCESS_SCREENSHOTS)
       await a.locator('header .toolbar').screenshot({path:path.join(process.env.UVPNC_ACCESS_SCREENSHOTS,'toolbar-owner.png')});
