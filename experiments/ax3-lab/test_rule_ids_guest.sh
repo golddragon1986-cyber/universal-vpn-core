@@ -42,7 +42,10 @@ grep -q '192.0.2.9' native/active.json
  wget -qO /tmp/guest http://127.0.0.1:9091/api/auth/view
  grep -q '"ip":"127.0.0.1"' /tmp/guest
  grep -q '192.0.2.9/32' /tmp/guest
- if grep -Eq '192.0.2.35|123456789|quick_setup_id|rule_book' /tmp/guest; then exit 86; fi
+ if grep -Eq '192.0.2.35|123456789|quick_setup_id|rule_book|connections' /tmp/guest; then exit 86; fi
+ wget -qO /tmp/home http://127.0.0.1:9091/api/auth/home
+ grep -q '"scenario":' /tmp/home
+ if grep -Eq '192.0.2.35|123456789|"rules"|connections|clients' /tmp/home; then exit 87; fi
  echo 'PASS local access'
  report run native/run.json
  get_status /tmp/status

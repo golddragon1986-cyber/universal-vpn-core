@@ -346,9 +346,15 @@ fn scan_text(bytes: &[u8], query: &Query, kind: &str, yaml: bool) -> Option<Resu
 
 // Enumerate only installed, path-checked providers from the compiled rule table.
 // A domain refresh must never fetch data or follow a browser-provided path.
-pub(crate) fn visit_domains(provider:&Value, mut emit:impl FnMut(&str))->Option<()> {
+pub(crate) fn visit_domains(provider:&Value, emit:impl FnMut(&str))->Option<()> {
     let kind=provider["behavior"].as_str()?;
     if !matches!(kind,"domain"|"classical"){return None}
+    visit_entries(provider,emit)
+}
+
+pub(crate) fn visit_entries(provider:&Value, mut emit:impl FnMut(&str))->Option<()> {
+    let kind=provider["behavior"].as_str()?;
+    if !matches!(kind,"domain"|"ipcidr"|"classical"){return None}
     match provider["type"].as_str()? {
         "inline"=>{
             for item in provider["payload"].as_array()? {emit(item.as_str()?)}
@@ -359,9 +365,9 @@ pub(crate) fn visit_domains(provider:&Value, mut emit:impl FnMut(&str))->Option<
             let ext=file.extension()?.to_str()?;
             let format=provider["format"].as_str().unwrap_or(ext);
             match (format,ext) {
-                ("mrs","mrs") if kind=="domain"=>{
+                ("mrs","mrs") if matches!(kind,"domain"|"ipcidr")=>{
                     let bytes=read_file(&file,MAX_FILE)?;
-                    crate::geo::visit_mrs(&bytes,"domain",emit).ok()
+                    crate::geo::visit_mrs(&bytes,kind,emit).ok()
                 }
                 ("yaml"|"yml","yaml"|"yml")=>visit_text(&read_file(&file,MAX_YAML)?,true,emit),
                 ("text"|"txt"|"list","txt"|"text"|"list")=>visit_text(&read_file(&file,MAX_YAML)?,false,emit),

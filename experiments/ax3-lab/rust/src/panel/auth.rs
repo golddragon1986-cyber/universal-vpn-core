@@ -439,7 +439,10 @@ impl Access {
                     json!({"ok":true,"users":a.users.iter().map(User::public).collect::<Vec<_>>()}),
                 )
             }
-            "view" | "stats" if !self.pending() => {
+            "entries" if !self.pending() => {
+                super::overview::entries(w, peer, req.target.split_once('?').map_or("", |(_, q)| q))
+            }
+            "home" | "view" | "stats" if !self.pending() => {
                 let query = req.target.split_once('?').map_or("", |(_, q)| q);
                 let ip = if query.is_empty() {
                     peer
@@ -454,7 +457,7 @@ impl Access {
                 } else {
                     return failure(w, FORBIDDEN);
                 };
-                super::overview::respond(w, ip, user.is_some(), op == "stats")
+                super::overview::respond(w, ip, user.is_some(), op)
             }
             _ => failure(w, FORBIDDEN),
         }

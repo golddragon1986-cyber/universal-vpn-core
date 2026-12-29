@@ -46,7 +46,7 @@ async function api(op,data){
   if(!res.ok||!v?.ok){
     if(admin&&[401,403].includes(res.status))checkSession();
     const msg=v?.message;
-    throw Error((english?messages[msg]:msg)||t('Запрос не выполнен. Повторите попытку.','Request failed. Please try again.'))
+    throw Object.assign(Error((english?messages[msg]:msg)||t('Запрос не выполнен. Повторите попытку.','Request failed. Please try again.')),{status:res.status})
   }
   return v
 }
@@ -204,7 +204,147 @@ function metric(name,id){
 function updateTraffic(traffic){
   byId('access-down').textContent=bytes(traffic.download);
   byId('access-up').textContent=bytes(traffic.upload);
-  byId('access-live').textContent=traffic.connections??'—'
+  if(byId('access-live'))byId('access-live').textContent=traffic.connections??'—'
+}
+function signIn(edit=false){
+  const form=credentials('login');
+  if(edit)form.prepend(note(t('Для изменения правил войдите с полным доступом.','Sign in with full access to change rules.')));
+  dialog(t('Вход в панель','Sign in to panel'),form)
+}
+function symbol(path){
+  const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),line=document.createElementNS(ns,'path');
+  svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');
+  svg.setAttribute('class','guest-icon');line.setAttribute('d',path);svg.append(line);return svg
+}
+function guestHome(v){
+  const name=v.scenario||t('Без сценария','No scenario');
+  const caption=v.mode==='fixed'?t('Текущий маршрут','Current route'):t('Текущий сценарий','Current scenario');
+  const current=node('a','guest-scenario',node('div','',note(caption),node('h2','',name)),
+    row(t('Правила','Rules'),symbol('M9 5l7 7-7 7')));
+  current.href='?tab=rules';
+  const down=metric(t('Получено','Received'),'access-down'),up=metric(t('Отправлено','Sent'),'access-up');
+  down.prepend(symbol('M12 3v13m-5-5 5 5 5-5M4 17v4h16v-4'));
+  up.prepend(symbol('M12 16V3m-5 5 5-5 5 5M4 17v4h16v-4'));
+  const refresh=btn(t('Обновить','Refresh'),()=>guestRefresh(refresh),'guest-refresh');
+  refresh.prepend(symbol('M20 5v6h-6M4 19v-6h6M5 8a8 8 0 0 1 14 0l1 3M4 13l1 3a8 8 0 0 0 14 0'));
+  const traffic=node('div','guest-traffic',title(node('h2','',t('Учёт трафика','Traffic usage')),refresh),
+    node('div','access-metrics',down,up));
+  const panel=node('section','guest-home',current,traffic);
+  main.replaceChildren(error,title(node('h1','',t('Главная','Home')),node('span','guest-ip',t('Ваш IP','Your IP'),' · ',v.ip)),panel);
+  updateTraffic(v.traffic);
+  document.title=t('Главная','Home')+' · Universal VPN Core'
+}
+let updating=false;
+async function guestRefresh(button){
+  if(updating||document.hidden)return;
+  updating=true;
+  if(button)button.disabled=true;
+  try{
+    const v=await api('home');
+    error.textContent='';
+    if(main.querySelector('.guest-scenario h2')?.textContent!==v.scenario||main.dataset.ip!==v.ip||main.dataset.mode!==v.mode){
+      main.dataset.ip=v.ip;main.dataset.mode=v.mode;guestHome(v)
+    }else updateTraffic(v.traffic)
+  }catch{
+    error.textContent=t('Не удалось обновить данные.','Could not refresh data.');
+    if(!byId('access-down'))main.replaceChildren(error,btn(t('Повторить','Retry'),()=>guestRefresh()))
+  }finally{updating=false;if(button)button.disabled=false}
+}
+const setTitle=id=>({__proto__:null,
+  'blocked-from-ru':t('Сайты, заблокированные в России','Sites blocked in Russia'),
+  'blocked-for-ru':t('Сайты, ограничивающие доступ из России','Sites restricting access from Russia'),
+  'telegram-ip':t('Сети Telegram','Telegram networks'),
+  'geoip-ru':t('Сети России','Russian networks')
+})[id]||id;
+function ruleTitle(condition){
+  const [kind,payload]=condition.split(',');
+  if(kind==='RULE-SET')return setTitle(payload);
+  const labels={
+    __proto__:null,'MATCH':t('Маршрут по умолчанию','Default route'),
+    'OR':t('Любое из условий','Any condition'),'AND':t('Все условия','All conditions'),'NOT':t('Исключение','Exception'),
+    'IP-CIDR':t('Сеть назначения','Destination network'),'IP-CIDR6':t('Сеть IPv6','IPv6 network'),
+    'DOMAIN':t('Домен','Domain'),'DOMAIN-SUFFIX':t('Домен и поддомены','Domain and subdomains'),
+    'DST-PORT':t('Порт назначения','Destination port'),'PROTOCOL':t('Протокол','Protocol')
+  };
+  if(['AND','OR','NOT','MATCH'].includes(kind))return labels[kind];
+  return labels[kind]&&payload?labels[kind]+' · '+payload:condition
+}
+function setEntries(key){
+  const search=input('query','search','off',false);
+  search.placeholder=t('Домен или сеть','Domain or network');
+  search.setAttribute('aria-label',search.placeholder);
+  search.maxLength=128;
+  const submit=node('button','',t('Найти','Search'));submit.type='submit';
+  const form=node('form','access-row',search,submit);
+  const area=node('div','guest-records');
+  const box=node('div','guest-set',node('h3','',t('Записи набора','Set entries')),form,area);
+  let busy=false;
+  async function load(page,q){
+    if(busy)return;
+    busy=submit.disabled=true;
+    area.replaceChildren(note(t('Загрузка записей…','Loading entries…')));
+    try{
+      const data=await api('entries?'+new URLSearchParams({set:key,page,q}));
+      const total=data.total, start=(page-1)*data.size;
+      const prev=btn(t('Назад','Previous'),()=>load(page-1,q));
+      const next=btn(t('Далее','Next'),()=>load(page+1,q));
+      prev.disabled=page<=1;next.disabled=start+data.rows.length>=total;
+      const range=total?(start+1)+'–'+(start+data.rows.length)+t(' из ',' of ')+total:t('Нет записей','No entries');
+      area.replaceChildren(total>data.size?title(prev,note(range),next):note(range));
+      if(data.rows.length)area.append(node('ul','guest-entries',...data.rows.map(line=>node('li','',line))))
+    }catch(e){
+      area.replaceChildren(note(e.status===404?t('Содержимое набора недоступно локально.','Set contents are unavailable locally.'):
+        t('Не удалось прочитать набор. Повторите попытку.','Could not read the set. Try again.')))
+    }finally{busy=submit.disabled=false}
+  }
+  form.onsubmit=e=>{e.preventDefault();load(1,search.value.trim())};
+  load(1,'');
+  return box
+}
+function guestRule(r,index){
+  const summary=node('summary','',node('span','guest-number',String(index+1)),
+    node('span','guest-predicate',ruleTitle(r.condition)),node('span','guest-target',r.target),
+    symbol('M6 9l6 6 6-6'));
+  const details=node('details','guest-rule',summary);
+  details.addEventListener('toggle',()=>{
+    if(!details.open||details.childElementCount>1)return;
+    const content=node('div','guest-content',
+      title(note(t('Содержимое правила','Rule contents')),btn(t('Изменить','Edit'),()=>signIn(true),'access-link')),
+      node('code','guest-condition',r.condition+','+r.target+(r.no_resolve?',no-resolve':'')));
+    details.append(content);
+    for(const key of r.sets||[]){
+      if(r.sets.length===1){content.append(setEntries(key));break}
+      const child=node('details','access-details',node('summary','',setTitle(key)));
+      child.ontoggle=()=>{if(child.open&&child.childElementCount===1)child.append(setEntries(key))};
+      content.append(child)
+    }
+  });
+  return details
+}
+async function guestRules(){
+  const back=node('a','guest-back',symbol('M15 5l-7 7 7 7'),t('Главная','Home'));back.href='/';
+  const heading=title(back,btn(t('Изменить правила','Edit rules'),()=>signIn(true)));
+  main.replaceChildren(heading,note(t('Загрузка правил…','Loading rules…')));
+  try{
+    const v=await api('view');
+    if(v.network){location.reload();return}
+    const search=input('filter','search','off',false);
+    search.placeholder=t('Поиск по правилам','Search rules');search.setAttribute('aria-label',search.placeholder);
+    const result=node('div','guest-rule-list');
+    const render=()=>{
+      const q=search.value.trim().toLowerCase();
+      const items=[];
+      v.rules.forEach((r,i)=>{
+        if(!q||[r.condition,r.target,ruleTitle(r.condition)].join(' ').toLowerCase().includes(q))items.push(guestRule(r,i))
+      });
+      result.replaceChildren(...(items.length?items:[note(t('Правил не найдено','No rules found'))]))
+    };
+    search.oninput=render;render();
+    const name=v.scenario||t('Без сценария','No scenario');
+    main.replaceChildren(heading,title(node('h1','',name),node('span','guest-ip',t('Ваш IP','Your IP'),' · ',v.ip)),
+      node('section','access-stack',title(node('h2','',t('Действующие правила','Applied rules')+' · '+v.rules.length),search),result));
+    document.title=name+' · '+t('Правила','Rules')
+  }catch(e){main.replaceChildren(heading,note(e.message),btn(t('Повторить','Retry'),guestRules))}
 }
 function ruleList(rules){
   const search=input('filter','search','off',false);
@@ -294,7 +434,17 @@ async function start(){
     signedIn=s.user?.name||'';
     const actions=language.parentElement;
     if(signedIn)actions.prepend(note(signedIn+' · '+roleTitle('read')),btn(t('Выйти','Sign out'),logout));
-    else actions.prepend(btn(t('Войти','Sign in'),()=>dialog(t('Вход в панель','Sign in to panel'),credentials('login')),'access-primary'));
+    else {
+      actions.prepend(btn(t('Войти','Sign in'),()=>signIn(),'access-primary'));
+      main.className='guest';
+      if(new URLSearchParams(location.search).get('tab')==='rules')await guestRules();
+      else{
+        await guestRefresh();
+        setInterval(()=>guestRefresh(),10000);
+        document.addEventListener('visibilitychange',()=>guestRefresh())
+      }
+      return
+    }
     await show();
     setInterval(async()=>{
       if(document.hidden||!byId('access-down'))return;

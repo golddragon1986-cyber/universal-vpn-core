@@ -7,7 +7,7 @@ use std::{
     collections::HashMap,
     io::{self, Write},
     net::IpAddr,
-    sync::RwLock,
+    sync::{Arc, Mutex, RwLock},
 };
 
 static CURRENT: RwLock<Option<Snapshot>> = RwLock::new(None);
@@ -16,6 +16,7 @@ struct Snapshot {
     shared: Vec<Rule>,
     guards: usize,
     tables: HashMap<String, Vec<Rule>>,
+    providers: HashMap<String, Arc<Value>>,
     reader: Value,
 }
 fn list(v: &Value) -> &[Value] {
@@ -34,6 +35,7 @@ fn text(v: &Value) -> &str {
 struct Rule {
     expr: String,
     target: String,
+    no_resolve: bool,
 }
 
 // Evaluate source predicates before showing a rule. A disjoint OR branch
@@ -87,6 +89,7 @@ impl Rule {
         Some(Self {
             expr: expr.to_owned(),
             target: clean(target).to_owned(),
+            no_resolve: false,
         })
     }
     fn show(&self, ip: u32) -> Option<Value> {
@@ -99,7 +102,29 @@ impl Rule {
         } else {
             self.expr.clone()
         };
-        Some(json!({"condition":clean(&expr),"target":self.target}))
+        let expr = clean(&expr);
+        let mut row = json!({"condition":expr,"target":self.target,"no_resolve":self.no_resolve});
+        // Use the same parsed, source-filtered expression for both the UI
+        // and the server-side set permission check.
+        if expr.contains("RULE-SET,") {
+            if let Ok(tree) = crate::scenario::parse(expr) {
+                let mut sets = Vec::new();
+                collect_sets(&tree, &mut sets);
+                row["sets"] = json!(sets);
+            }
+        }
+        Some(row)
+    }
+}
+fn collect_sets<'a>(tree: &'a Value, sets: &mut Vec<&'a str>) {
+    if tree["kind"] == "RULE-SET" {
+        let key = text(&tree["value"]);
+        if key != "" && key != "…" && !sets.contains(&key) {
+            sets.push(key)
+        }
+    }
+    for child in list(&tree["children"]) {
+        collect_sets(child, sets)
     }
 }
 fn records<'a>(values: impl Iterator<Item = &'a Value>, fields: &[&str]) -> Value {
@@ -172,7 +197,8 @@ impl Snapshot {
             if i >= start && view["network"]["route_owners"][i - start] == 0 {
                 continue;
             }
-            if let Some(item) = Rule::new(&expr, r["target"].as_str()?) {
+            if let Some(mut item) = Rule::new(&expr, r["target"].as_str()?) {
+                item.no_resolve = r["no_resolve"] == true;
                 shared.push(item);
                 if (i as u64) < view["network"]["route_start"].as_u64().unwrap_or(0) {
                     guards += 1
@@ -186,22 +212,37 @@ impl Snapshot {
             }
             let mut rows = vec![];
             for line in list(lines) {
-                let (expr, target, _) = crate::scenario::pieces(line.as_str()?).ok()?;
-                if let Some(item) = Rule::new(expr, target) {
+                let (expr, target, no_resolve) = crate::scenario::pieces(line.as_str()?).ok()?;
+                if let Some(mut item) = Rule::new(expr, target) {
+                    item.no_resolve = no_resolve;
                     rows.push(item)
                 }
             }
             tables.insert(name.clone(), rows);
         }
+        let providers = cfg["rule-providers"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(_, p)| matches!(p["type"].as_str(), Some("inline" | "file")))
+            .map(|(key, p)| {
+                (
+                    key.clone(),
+                    Arc::new(json!({"behavior":p["behavior"],"type":p["type"],
+                "format":p["format"],"path":p["path"],"payload":p["payload"]})),
+                )
+            })
+            .collect();
         Some(Self {
             assignments,
             shared,
             guards,
             tables,
+            providers,
             reader: reader_view(state),
         })
     }
-    fn view(&self, ip: IpAddr, reader: bool) -> Option<Value> {
+    fn scope(&self, ip: IpAddr) -> Option<(&str, &str, &[Rule])> {
         let IpAddr::V4(addr) = ip else { return None };
         let n = u32::from(addr);
         let assignment = self
@@ -210,31 +251,51 @@ impl Snapshot {
             .find(|(lo, hi, _)| *lo <= n && n <= *hi)
             .map_or("RULES", |(_, _, s)| s.as_str());
         let route = assignment.split('#').next()?;
-        let visible = |r: &Rule| r.show(n);
-        let mut rows: Vec<_> = self.shared[..self.guards]
-            .iter()
-            .filter_map(visible)
-            .collect();
-        let (mode, name) = if personal::is_route(route) {
+        if personal::is_route(route) {
             let (id, _) = personal::parse(route).ok()?;
-            rows.extend(
-                self.tables
-                    .get(&personal::branch(assignment))?
-                    .iter()
-                    .filter_map(visible),
-            );
-            ("personal", scenario_name(&self.reader, id))
+            Some((
+                "personal",
+                scenario_name(&self.reader, id),
+                self.tables.get(&personal::branch(assignment))?,
+            ))
         } else if route == "RULES" {
-            rows.extend(self.shared[self.guards..].iter().filter_map(visible));
-            (
+            Some((
                 "shared",
                 scenario_name(&self.reader, text(&self.reader["active"])),
-            )
+                &self.shared[self.guards..],
+            ))
         } else {
             let target = if route == "BYPASS" { "DIRECT" } else { route };
-            rows.push(Rule::new("MATCH", target)?.show(n)?);
-            ("fixed", clean(target))
-        };
+            Some(("fixed", clean(target), &[]))
+        }
+    }
+    fn home(&self, ip: IpAddr) -> Option<Value> {
+        let (mode, name, _) = self.scope(ip)?;
+        Some(json!({"ok":true,"ip":ip,"mode":mode,"scenario":name}))
+    }
+    fn provider(&self, ip: IpAddr, key: &str) -> Option<Arc<Value>> {
+        let IpAddr::V4(addr) = ip else { return None };
+        let (_, _, rules) = self.scope(ip)?;
+        self.shared[..self.guards]
+            .iter()
+            .chain(rules)
+            .filter(|r| r.expr.contains("RULE-SET,"))
+            .filter_map(|r| r.show(u32::from(addr)))
+            .any(|v| list(&v["sets"]).iter().any(|id| id == key))
+            .then(|| self.providers.get(key).cloned())
+            .flatten()
+    }
+    fn view(&self, ip: IpAddr, reader: bool) -> Option<Value> {
+        let IpAddr::V4(addr) = ip else { return None };
+        let (mode, name, rules) = self.scope(ip)?;
+        let mut rows: Vec<_> = self.shared[..self.guards]
+            .iter()
+            .chain(rules)
+            .filter_map(|r| r.show(u32::from(addr)))
+            .collect();
+        if mode == "fixed" {
+            rows.push(Rule::new("MATCH", name)?.show(u32::from(addr))?)
+        }
         let mut result = json!({"ok":true,"ip":ip,"mode":mode,"scenario":name});
         result["rules"] = Value::Array(rows);
         if reader {
@@ -247,21 +308,157 @@ pub(crate) fn publish(state: &Value, cfg: &Value) {
     let snapshot = Snapshot::new(state, cfg);
     *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = snapshot;
 }
-pub(super) fn respond(w: &mut impl Write, ip: IpAddr, reader: bool, stats: bool) -> io::Result<()> {
-    let mut data = if stats {
+pub(super) fn respond(w: &mut impl Write, ip: IpAddr, reader: bool, op: &str) -> io::Result<()> {
+    let mut data = if op == "stats" {
         json!({"ok":true,"ip":ip})
     } else {
-        let Some(v) = CURRENT
-            .read()
-            .ok()
-            .and_then(|s| s.as_ref()?.view(ip, reader))
-        else {
+        let Some(v) = CURRENT.read().ok().and_then(|s| {
+            if op == "home" {
+                s.as_ref()?.home(ip)
+            } else {
+                s.as_ref()?.view(ip, reader)
+            }
+        }) else {
             return failure(w, "503 Service Unavailable");
         };
         v
     };
-    data["traffic"] = crate::meter::client_usage(&ip.to_string(), reader);
+    data["traffic"] = crate::meter::client_usage(&ip.to_string(), reader && op != "home");
     send_json(w, "200 OK", data)
+}
+
+const PAGE_SIZE: usize = 40;
+// Scan only a local provider referenced by this peer's applied rule. Hold
+// neither CURRENT nor the meter lock while decoding a potentially large MRS.
+fn destination(line: &str, kind: &str) -> bool {
+    if line.is_empty() || line.len() > 512 {
+        return false;
+    }
+    let (kind, payload) = if kind == "classical" {
+        let Some((kind, value)) = line.split_once(',') else {
+            return false;
+        };
+        (kind, value.trim_end_matches(",no-resolve"))
+    } else {
+        (kind, line)
+    };
+    match kind {
+        "domain" | "DOMAIN" | "DOMAIN-SUFFIX" | "DOMAIN-KEYWORD" => {
+            !payload.is_empty()
+                && payload
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b".+*_-".contains(&c))
+        }
+        "ipcidr" | "IP-CIDR" | "IP-CIDR6" => {
+            let (addr, bits) = payload
+                .split_once('/')
+                .map_or((payload, None), |(a, b)| (a, Some(b)));
+            let Ok(addr) = addr.parse::<IpAddr>() else {
+                return false;
+            };
+            bits.is_none_or(|b| {
+                b.parse::<u8>()
+                    .is_ok_and(|n| n <= if addr.is_ipv4() { 32 } else { 128 })
+            })
+        }
+        _ => false,
+    }
+}
+fn entries_page(provider: &Value, page: usize, query: &str) -> Option<Value> {
+    let kind = provider["behavior"].as_str()?;
+    let start = page.checked_sub(1)?.checked_mul(PAGE_SIZE)?;
+    let mut total = 0usize;
+    let mut rows = Vec::new();
+    let query = query.to_ascii_lowercase();
+    crate::rule_lookup::visit_entries(provider, |raw| {
+        let line = raw.trim();
+        if !destination(line, kind)
+            || (!query.is_empty() && !line.to_ascii_lowercase().contains(&query))
+        {
+            return;
+        }
+        if total >= start && rows.len() < PAGE_SIZE {
+            rows.push(line.to_owned())
+        }
+        total += 1;
+    })?;
+    Some(json!({"ok":true,"rows":rows,"page":page,"size":PAGE_SIZE,"total":total,"kind":kind}))
+}
+pub(super) fn entries(w: &mut impl Write, ip: IpAddr, query: &str) -> io::Result<()> {
+    static SCAN: Mutex<()> = Mutex::new(());
+    const BAD: &str = "400 Bad Request";
+    let mut key = None;
+    let mut page = None;
+    let mut term = None;
+    if query.len() > 1536 {
+        return failure(w, BAD);
+    }
+    for (name, value) in url::form_urlencoded::parse(query.as_bytes()) {
+        match name.as_ref() {
+            "set" if key.is_none() && !value.is_empty() && value.len() <= 256 => key = Some(value),
+            "page" if page.is_none() => {
+                let Ok(n @ 1..=1_000_000) = value.parse::<usize>() else {
+                    return failure(w, BAD);
+                };
+                page = Some(n)
+            }
+            "q" if term.is_none() && value.len() <= 128 => term = Some(value),
+            _ => return failure(w, BAD),
+        }
+    }
+    let Some(key) = key else {
+        return failure(w, BAD);
+    };
+    let Some(provider) = CURRENT
+        .read()
+        .ok()
+        .and_then(|v| v.as_ref()?.provider(ip, &key))
+    else {
+        return failure(w, "404 Not Found");
+    };
+    let Ok(guard) = SCAN.try_lock() else {
+        return failure(w, "429 Too Many Requests");
+    };
+    let data = entries_page(&provider, page.unwrap_or(1), term.as_deref().unwrap_or(""));
+    drop(guard);
+    match data {
+        Some(data) => send_json(w, "200 OK", data),
+        None => failure(w, "404 Not Found"),
+    }
+}
+
+#[test]
+fn entries_are_local_paged_and_scoped_after_source_filtering() {
+    let state = json!({"view":{"rules":[{"type":"AND","payload":"((SRC-IP-CIDR,10.0.0.2/32),(RULE-SET,allowed))","target":"DIRECT"},
+        {"type":"DOMAIN-REGEX","payload":"RULE-SET,not-a-set","target":"DIRECT"}]}});
+    let mut rows: Vec<_> = (0..51).map(|i| format!("site{i}.example")).collect();
+    rows.push("https://secret.test/token".into());
+    let cfg = json!({"rule-providers":{
+        "allowed":{"type":"inline","behavior":"domain","payload":rows},
+        "not-a-set":{"type":"inline","behavior":"domain","payload":["other.example"]},
+        "unrelated":{"type":"inline","behavior":"domain","payload":["unrelated.example"]}}});
+    let snap = Snapshot::new(&state, &cfg).unwrap();
+    let ip = "10.0.0.2".parse().unwrap();
+    assert!(snap.home(ip).unwrap().get("rules").is_none());
+    assert!(snap.provider(ip, "unrelated").is_none());
+    assert!(snap.provider(ip, "not-a-set").is_none());
+    assert!(snap
+        .provider("10.0.0.3".parse().unwrap(), "allowed")
+        .is_none());
+    let allowed = snap.provider(ip, "allowed").unwrap();
+    let page = entries_page(&allowed, 2, "").unwrap();
+    assert_eq!(page["total"], 51);
+    assert_eq!(list(&page["rows"]).len(), 11);
+    assert_eq!(
+        entries_page(&allowed, 1, "SITE50").unwrap()["rows"],
+        json!(["site50.example"])
+    );
+    assert!(destination("192.0.2.0/24", "ipcidr"));
+    assert!(!destination("SRC-IP-CIDR,10.0.0.2/32", "classical"));
+    assert!(!destination(
+        "DOMAIN,one.test,no-resolve,no-resolve",
+        "domain"
+    ));
 }
 
 #[test]

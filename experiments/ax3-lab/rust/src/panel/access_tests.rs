@@ -178,8 +178,16 @@ fn http_bootstrap_permissions_persistence_and_revocation() {
     }
     let stats = get("/api/auth/stats", "");
     assert!(
-        stats.contains("127.0.0.1") && !stats.contains("192.0.2.35") && !stats.contains("clients")
+        stats.contains("127.0.0.1")
+            && !stats.contains("192.0.2.35")
+            && !stats.contains("clients")
+            && !stats.contains("connections")
     );
+    status(&get("/api/auth/home?ip=192.0.2.35", ""), 403);
+    status(&get("/api/auth/entries?set=test&ip=192.0.2.35", ""), 400);
+    status(&get("/api/auth/entries?set=test&path=file", ""), 400);
+    status(&get("/api/auth/entries?set=test&page=0", ""), 400);
+    status(&get("/api/auth/entries?set=test&set=other", ""), 400);
     status(&get("/api/auth/view?ip=192.0.2.35", ""), 403);
     status(&get("/api/auth/stats?ip=192.0.2.35", reader), 200);
     status(
@@ -301,10 +309,16 @@ fn browser_listener() {
         "settings":{"mode":"redir-host","rules":[],"upstreams":[],"fallback":"inherit"},
         "network":{"clients":[{"name":"Другой клиент","address":"192.0.2.34","route":"DIRECT","enabled":true}],
             "rules":[],"routes":[],"providers":[],"targets":[],"groups":[],"zones":[],"hosts":[]},
-        "rules":[{"type":"DOMAIN-SUFFIX","payload":"example.org","target":"DIRECT"},{"type":"MATCH","payload":"","target":"SELECTOR"}],
+        "rules":[{"type":"DOMAIN-SUFFIX","payload":"example.org","target":"DIRECT"},
+            {"type":"RULE-SET","payload":"blocked-from-ru","target":"SELECTOR"},
+            {"type":"MATCH","payload":"","target":"SELECTOR"}],
         "nodes":[],"subs":[],"automation":{},"vpn":{},"traffic":{}});
     crate::native::browser_fixture(view.clone());
-    overview::publish(&json!({"id":"0000000000000000","view":view}), &json!({}));
+    let records: Vec<_> = (0..47).map(|i| format!("domain{i}.example.org")).collect();
+    overview::publish(
+        &json!({"id":"0000000000000000","view":view}),
+        &json!({"rule-providers":{"blocked-from-ru":{"type":"inline","behavior":"domain","payload":records}}}),
+    );
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     fs::write(
         dir.join("port"),
