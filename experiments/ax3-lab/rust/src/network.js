@@ -590,11 +590,47 @@ networkStyle.textContent=`
   .dns-servers-table td::before{content:attr(data-label);font-size:12px;color:var(--muted)}
   .dns-servers-table td>*{max-width:100%;min-width:0}
 }
-.box.list.dns-fold{padding:var(--inset,16px)}
-.dns-fold>summary{cursor:pointer;font-size:16px;font-weight:650}
-.dns-fold>summary>h2{display:inline;font:inherit}
-.dns-fold>.stack{margin-top:16px}
-.dns-fold>.stack>.flex:first-child{justify-content:flex-end;gap:8px}
+#dns-workspace{container-type:inline-size;padding-block:0;min-width:0}
+.dns-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:14px 0}
+.dns-toolbar button{min-width:0;font-size:13px;padding:7px 11px;gap:8px}
+.dns-toolbar svg{width:17px;height:17px;flex:none;color:#a6c5ff}
+.dns-toolbar .dns-check{margin-inline-start:auto}
+.dns-tool-count{display:inline-grid;place-items:center;min-width:21px;padding-inline:5px;height:20px;border-radius:6px;color:#c5dafa;background:#132035;font-variant-numeric:tabular-nums}
+#dns-workspace>details{border-top:1px solid var(--line);min-width:0}
+#dns-workspace>details>summary{display:flex;align-items:center;font-size:16px;font-weight:650;gap:11px;list-style:none;padding:15px 2px;cursor:pointer}
+#dns-workspace>details>summary::-webkit-details-marker{display:none}
+#dns-workspace>details>summary::before{content:"";width:7px;height:7px;margin:0 3px;border:solid #a6c5ff;border-width:0 2px 2px 0;transform:rotate(-45deg)}
+#dns-workspace>details[open]>summary::before{transform:translateY(-2px) rotate(45deg)}
+#dns-workspace>details>summary:hover{color:#a6c5ff}
+#dns-workspace>details>summary:focus-visible{outline:2px solid var(--blue);outline-offset:-2px;border-radius:6px}
+#dns-workspace>details>.stack{margin:0;padding:0 0 16px}
+#dns-workspace .hint:empty,.dns-tool-dialog .hint:empty{display:none}
+.dns-tool-dialog{--dialog-width:1040px;--dialog-padding:18px}
+.dns-tool-dialog .dns-heading{position:sticky;top:0;z-index:2;background:var(--surface);padding:10px 0;gap:10px;border-bottom:1px solid var(--line);flex-wrap:nowrap}
+.dns-tool-dialog>.dialog-card{padding-top:6px}
+.dns-tool-dialog .dns-heading button{flex:none;padding:4px 10px;min-height:32px}
+.dns-tool-dialog .dns-heading h2{overflow-wrap:anywhere}
+.dns-tool-dialog .dns-window-content>.flex:first-child{justify-content:flex-start}
+.dns-tool-dialog .dns-window-content>.spread:has(>input[hidden]){display:none}
+.dns-tool-dialog .table{min-width:0}
+.dns-tool-dialog :is(.table,.form-field){max-width:100%}
+.dns-tool-dialog .hint{overflow-wrap:anywhere}
+.dns-tool-dialog .dns-error{color:#ffa197;overflow-wrap:anywhere}
+@container (max-width:665px){
+  .dns-toolbar{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .dns-toolbar .dns-check{margin:0;grid-column:1/-1}
+  .dns-toolbar>small{grid-column:1/-1}
+}
+@container (max-width:470px){
+  .dns-toolbar{grid-template-columns:minmax(0,1fr)}
+  .dns-toolbar button{justify-content:flex-start}
+  .dns-toolbar .dns-tool-count{margin-left:auto}
+}
+@media(max-width:620px){
+  .dns-tool-dialog{--dialog-padding:12px}
+  .dns-tool-dialog .flex{justify-content:flex-start}
+  .dns-tool-dialog .dns-zone-tools button{white-space:normal}
+}
 .dns-zone-tools button{white-space:nowrap}
 .cp-personal-fields[hidden]{display:none}
 .cp-personal-fields select{width:100%;min-width:0;text-overflow:ellipsis}
@@ -1254,9 +1290,9 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
     table.setAttribute('aria-label','DNS-группы');
     const actions=line(primary('Добавить локальную группу',()=>editor('groups')));
     const content=stack(table,actions);
-    const section=define('details','box dns-table-panel',el('summary','','DNS-группы'),content);
+    const section=define('details',prefix?'box dns-table-panel':'dns-table-panel',el('summary','','DNS-группы'),content);
     section.id=prefix+'dns-groups';
-    section.open=byId(section.id)?.open??!!prefix;
+    section.open=byId(section.id)?.open??true;
 
     // RouterOS is shown between scenario and local entries. It is not a
     // mutable group and must never enter a local up/down or save operation.
@@ -1317,20 +1353,72 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
     dnsScenario(scope,numberRows);
     return {section,updateRouter,actions}
   }
-  function dnsFold(id,title,tools,...body){
+  // Keep the host dialog mounted when a nested editor commits a draft.
+  // Only its contents need to be rebound to the new revision.
+  const dnsDialogs=new Map();
+  function dnsTool(id,title,tools,...body){
     if(prefix)return block(spread(title,tools),...body);
-    const section=define('details','box list dns-fold',define('summary','',title),stack(tools,...body));
-    section.id='dns-'+id;
-    // The old panel is still mounted while rendering a new draft revision.
-    section.open=!!byId(section.id)?.open;
-    return section
+    const key='dns-'+id;
+    const dialog=byId(key)||el('dialog','dns-tool-dialog');
+    dialog.id=key;title.id=key+'-title';
+    dialog.setAttribute('aria-labelledby',title.id);
+    const label=title.textContent.split(' · ')[0];
+    const trigger=button(label,()=>{
+      dialog.showModal();
+      dialog.scrollTop=0;
+      if(id==='diagnostics')dialog.querySelector('input')?.focus({preventScroll:true});
+    });
+    trigger.id=key+'-open';
+    trigger.setAttribute('aria-haspopup','dialog');
+    trigger.setAttribute('aria-controls',key);
+    const paths={
+      hosts:'M5 5h14v5H5z M5 14h14v5H5z M8 7.5h.1 M8 16.5h.1',
+      zones:'M9 3h6v5H9z M3 16h6v5H3z M15 16h6v5h-6z M12 8v4 M6 16v-4h12v4',
+      diagnostics:'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0z M15 15l6 6 M7 10l2 2 4-4'
+    };
+    const ns='http://www.w3.org/2000/svg',icon=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path');
+    icon.setAttribute('aria-hidden','true');icon.setAttribute('viewBox','0 0 24 24');
+    path.setAttribute('d',paths[id]);path.setAttribute('stroke','currentColor');path.setAttribute('fill','none');
+    path.setAttribute('stroke-width','1.75');path.setAttribute('stroke-linecap','round');path.setAttribute('stroke-linejoin','round');
+    icon.append(path);trigger.prepend(icon);
+    if(id==='diagnostics')trigger.classList.add('dns-check');
+    else trigger.append(el('span','dns-tool-count',title.textContent.split(' · ')[1]||'0'));
+    const close=button('Закрыть',()=>dialog.close());
+    const head=spread(title,close);head.classList.add('dns-heading');
+    const content=stack(tools,...body);content.classList.add('dns-window-content');
+    dialog.replaceChildren(define('div','dialog-card stack',head,content));
+    dialog.onclose=()=>{if(trigger.isConnected&&!byId('dns').hidden)trigger.focus({preventScroll:true})};
+    dnsDialogs.set(key,dialog);
+    return trigger
+  }
+  function dnsWorkspace(root,page){
+    const groups=dnsGroups(),domains=domainList(page);
+    const test=diagnostics(groups.actions);
+    const tools=el('div','dns-toolbar');
+    const fill=[];
+    if(dnsMember()==='*'){
+      const [hosts,fillHosts]=collection('hosts'),[zones,fillZones]=zoneTable(groups.updateRouter);
+      tools.append(hosts,zones);
+      fill.push(fillHosts,fillZones)
+    }else{
+      tools.append(el('small','hint',participants(s).get(dnsMember())))
+    }
+    tools.append(test);
+    const card=define('div','box',tools,groups.section,domains);card.id='dns-workspace';
+    const old=root.querySelector('#dns-workspace');
+    if(old)old.replaceWith(card);else root.prepend(card);
+    for(const dialog of root.querySelectorAll('dialog.dns-tool-dialog')){
+      if(!dnsDialogs.has(dialog.id)){if(dialog.open)dialog.close();dialog.remove()}
+    }
+    for(const dialog of dnsDialogs.values())if(!dialog.isConnected)root.append(dialog);
+    for(const populate of fill)populate();
   }
   function zoneTable(updateRouter){
-    const id=prefix+'network-table-zones',host=el('div'),title=el('h2'),status=note(''),tools=line();
+    const id=prefix+'network-table-zones',host=el('div'),title=el('h2','','Локальные зоны RouterOS'),status=note(''),tools=line();
     const filter=input('','Домен, тип или адрес','search'),pager=line(),info=note('');
     host.id=id;status.setAttribute('role','status');filter.setAttribute('aria-label','Поиск локальных зон RouterOS');
     tools.classList.add('dns-zone-tools');
-    const section=dnsFold('zones',title,tools,note(help.zones),status,spread(filter,pager),host);
+    const section=dnsTool('zones',title,tools,note(help.zones),status,spread(filter,pager),host);
     const key=row=>(row.subdomains===false?'':'+.')+row.name.toLowerCase();
     const inherited=new Set(list(net.inherited_zones)),manual=list(net.zones);
     const custom=new Map(manual.map(r=>[key(r),r])),overridden=new Set(manual.map(r=>r.original).filter(Boolean));
@@ -1354,6 +1442,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
         check();return edit('zones','replace',{rows:[...manual,...pending.map(make)]})
       },manual.length+pending.length>256));
       title.textContent='Локальные зоны RouterOS · '+keys.size;
+      if(!prefix)section.querySelector('.dns-tool-count').textContent=String(keys.size);
       const q=filter.value.toLowerCase().trim();
       const matches=[...keys].sort().filter(k=>!q||k.includes(q)||JSON.stringify(live.get(k)||[]).toLowerCase().includes(q));
       const size=40,count=Math.max(1,Math.ceil(matches.length/size));at=Math.max(0,Math.min(at,count-1));
@@ -1432,7 +1521,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
     tools.append(primary(names[kind][2],()=>editor(kind)));
     if(manual)tools.hidden=true;
     const body=[...(help[kind]?[note(help[kind])]:[]),pager,host];
-    const section=kind==='hosts'?dnsFold(kind,name,tools,...body):block(spread(name,tools),...body);
+    const section=kind==='hosts'?dnsTool(kind,name,tools,...body):block(spread(name,tools),...body);
     let at=prefs.at||0;
     filter.oninput=()=>{at=0;fill()};
     const total=note(''),prev=button('Назад',()=>{at--;fill()}),next=button('Далее',()=>{at++;fill()});
@@ -1813,8 +1902,9 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
     const submit=action('Найти',()=>load(0));
     const bottom=line(),footer=spread(action('Найти',()=>load(0)),bottom);
     footer.hidden=true;
-    const details=define('details','box',summary);
-    summary.style.cssText='font-size:16px;font-weight:650;cursor:pointer';
+    const details=define('details',prefix?'box':'dns-domain-panel',summary);
+    details.id=prefix+'dns-domains';
+    if(prefix)summary.style.cssText='font-size:16px;font-weight:650;cursor:pointer';
     let response=null,pending=false;
     const update=async(op,args={})=>{
       check();if(!editable)throw Error('Для изменений откройте правило или сценарий');
@@ -1908,7 +1998,8 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
     search.onkeydown=e=>{if(e.key==='Enter')submit.click()};
     origin.onchange=status.onchange=()=>load(0);
     const content=stack(spread(context,tools),count,grid(field('Домен или часть имени',search),field('Источник',origin),field('Состояние',status)),spread(submit,navigation),statusText,output,footer);
-    content.style.marginTop='16px';details.append(content);
+    if(prefix)content.style.marginTop='16px';
+    details.append(content);
     details.ontoggle=()=>{prefs.opened=details.open;if(details.open&&!response)load(prefs.page)};
     details.open=prefs.opened;
     return details
@@ -1928,7 +2019,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
     const output=el('div');output.id=prefix+'network-dns-results';
     const test=action('Проверить DNS',async()=>{
       const name=domain.value.trim(),type=kind.value;
-      if(!name){domain.focus();throw Error('Введите доменное имя.')}
+      if(!name){domain.focus();output.replaceChildren(el('div','dns-error','Введите доменное имя.'));return}
       const items=addresses.map(([,label])=>[name,label,'Проверяем…','—','—','—']);
       const show=()=>{if(output.isConnected)table(output.id,['Домен','Источник','Статус','Адреса','Режим','Время'],items)};
       show();
@@ -1947,7 +2038,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
       }
       await Promise.all(Array.from({length:Math.min(4,addresses.length)},worker));
     });
-    const counts=note('');
+    const counts=el('div','hint');
     const showCache=async()=>{
       const snapshot=await run('cache');
       counts.textContent='Последовательные DNS-группы · '+snapshot.entries+' / '+snapshot.limit+' записей · '+
@@ -1957,9 +2048,9 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
     const clear=action('Очистить кеш DNS',async()=>{await run('flush');await showCache();toast('Кеш DNS ядра и групп очищен')});
     groupActions.append(clear);
     domain.onkeydown=e=>{if(e.key==='Enter')test.click()};
-    if(client!=='*')return dnsFold('diagnostics',el('h2','','Проверка DNS'),note('Проверяется действующий DNS выбранного клиента без учёта черновика.'),
+    if(client!=='*')return dnsTool('diagnostics',el('h2','','Проверка DNS'),note('Проверяется действующий DNS выбранного клиента без учёта черновика.'),
       grid(field('Домен',domain),field('Тип записи',kind)),line(test),output);
-    return dnsFold('diagnostics',el('h2','','Проверка DNS'),line(stats),counts,note('Запрос отправляется сразу во все доступные источники по действующей конфигурации. Ответ клиенту с учётом FakeIP показан в строке Mihomo · DNS.'),
+    return dnsTool('diagnostics',el('h2','','Проверка DNS'),line(stats),counts,note('Запрос отправляется сразу во все доступные источники по действующей конфигурации. Ответ клиенту с учётом FakeIP показан в строке Mihomo · DNS.'),
       grid(field('Домен',domain),field('Тип записи',kind)),line(test),output)
   }
   return (page,root)=>{
@@ -1970,8 +2061,8 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
       find:findClient,changes:()=>changes(true),policyExport
     });
     if(page==='dns'){
+      if(!prefix)return dnsWorkspace(root,page);
       const groups=dnsGroups();
-      if(dnsMember()!=='*'){root.replaceChildren(stack(groups.section,diagnostics(groups.actions),domainList(page)));return}
       const [hosts,fillHosts]=collection('hosts'),[zones,fillZones]=zoneTable(groups.updateRouter);
       root.replaceChildren(stack(groups.section,hosts,zones,diagnostics(groups.actions),domainList(page)));
       fillHosts();fillZones();return

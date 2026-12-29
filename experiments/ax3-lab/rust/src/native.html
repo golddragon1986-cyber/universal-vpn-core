@@ -1351,6 +1351,7 @@ function route(){
   const url=new URL(location.href),raw=url.searchParams.get('tab'),target=({home:'overview',domains:'dns',services:'rules',proxies:'vpn',jobs:'templates'})[raw]||raw;
   const chosen=pages.find(a=>a.dataset.page===target)||pages[0];
   page=chosen.dataset.page;
+  if(page!=='dns')document.querySelectorAll('#dns-extra dialog[open]').forEach(d=>d.close());
   for(const a of pages){
     if(a===chosen)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');
     $(a.dataset.page).hidden=!loaded||a!==chosen

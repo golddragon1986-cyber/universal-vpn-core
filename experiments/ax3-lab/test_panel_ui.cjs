@@ -171,24 +171,45 @@ async function scenarios(browser, errors) {
 
 async function dns(browser, errors) {
   const page = await openPanel(browser, 'dns', status(), errors);
+  const scope=page.locator('#dns-workspace');
+  const dialog=page.locator('dialog[open]:not(.dns-tool-dialog)');
+  const hosts=page.locator('#dns-hosts');
+  async function openHosts(){
+    if(!await hosts.isVisible())await page.locator('#dns-hosts-open').click();
+    await hosts.waitFor();
+  }
   async function add(name) {
-    const fold = page.locator('#dns-hosts');
-    if (!(await fold.evaluate(node => node.open))) await fold.locator('summary').click();
+    await openHosts();
     const before = await page.evaluate(() => testAPI.submissions.length);
-    await button(fold, 'Добавить запись').click();
-    const dialog = page.locator('dialog[open]');
+    await button(hosts, 'Добавить запись').click();
     await dialog.locator('input').first().fill(name);
     await dialog.locator('textarea:visible').fill('192.0.2.1');
     await button(dialog, saveLabel).click();
-    await page.waitForFunction(() => !document.querySelector('dialog[open]') ||
-      !!document.querySelector('dialog[open] [role=alert]')?.textContent);
+    await dialog.waitFor({state:'hidden'});
+    assert(await hosts.isVisible());
+    assert(await hosts.getByText(name,{exact:true}).isVisible());
+    await button(hosts,'Закрыть').click();
     return page.evaluate(({before,name}) => {
       const row = testAPI.submissions[before]?.body.args.row;
-      return {
-        saved:row?.name === name && state.network.hosts.some(h => h.name === name),
-        error:document.querySelector('dialog[open] [role=alert]')?.textContent || ''
-      };
+      return {saved:row?.name === name && state.network.hosts.some(h => h.name === name)};
     }, {before,name});
+  }
+  assert.equal(await page.locator('#dns .box:visible').count(),2);
+  assert.equal(await scope.locator(':scope > details').count(),2);
+  assert.equal(await scope.locator('.dns-toolbar button').count(),3);
+  await page.locator('#dns-groups > summary').click();
+  assert(!await page.locator('#dns-groups').evaluate(d=>d.open));
+  for (const id of ['zones','diagnostics']) {
+    await page.locator('#dns-'+id+'-open').click();
+    const popup=page.locator('#dns-'+id);
+    assert(await popup.evaluate(d=>d.matches(':modal')));
+    if(id==='diagnostics'){
+      await button(popup,'Проверить DNS').click();
+      await popup.getByText('Введите доменное имя.').waitFor();
+    }
+    await page.keyboard.press('Escape');
+    await popup.waitFor({state:'hidden'});
+    assert(!await page.locator('#dns-groups').evaluate(d=>d.open));
   }
   const control = await add('control.example.org');
   if (!control.saved) throw Error('DNS control failed: ' + JSON.stringify(control));
@@ -198,11 +219,13 @@ async function dns(browser, errors) {
   if (!back.saved) return {ok:false, control:control.saved, afterReturn:false, error:back.error};
   await navigate(page, 'rules');
   await navigate(page, 'dns');
-  await button(page.locator('#dns-hosts'), 'Изменить').first().click();
-  const dialog = page.locator('dialog[open]');
+  await openHosts();
+  await button(hosts, 'Изменить').first().click();
   await dialog.locator('textarea:visible').fill('192.0.2.2');
   await button(dialog, saveLabel).click();
   await dialog.waitFor({state:'hidden'});
+  assert(await hosts.isVisible());
+  assert.equal(await page.locator('#dns-hosts-open .dns-tool-count').innerText(),'2');
   const edited = await page.evaluate(() => testAPI.submissions.length === 3 &&
     state.network.hosts.length === 2 && state.network.hosts[0].addresses[0] === '192.0.2.2');
   await button(page.locator('#dns-hosts'), 'Изменить').first().click();
@@ -249,6 +272,11 @@ async function domainScope(browser,errors) {
   await page.locator('#dns-scenario').selectOption(B);
   await panel.getByText('preview.example.org').waitFor();
   await page.locator('#dns-client').selectOption('pc');
+  assert.equal(await page.locator('#dns-workspace .dns-toolbar button').count(),1);
+  assert.equal(await page.locator('#dns-hosts,#dns-zones').count(),0);
+  await page.locator('#dns-diagnostics-open').click();
+  await page.locator('#dns-diagnostics[open]').waitFor();
+  await page.keyboard.press('Escape');
   await panel.getByText('laptop.example.org').waitFor();
   assert.equal(await panel.getByText('Добавить домены').count(),0);
   assert.equal(await panel.getByText('Обновить источник').count(),0);
