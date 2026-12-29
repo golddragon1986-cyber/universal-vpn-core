@@ -332,6 +332,7 @@ fn snapshot(name: &str) -> bool {
             | "site"
             | "colo"
             | "cleanup"
+            | "recovery"
             | "rollback-diag"
             | "import"
     ) && hex(hash, 12)
@@ -517,7 +518,7 @@ impl Scan {
             || crate::queue::busy()
             || image_update::busy()
             || crate::veth::moving()
-            || Path::new("/etc/mihomo/native/router-pending.json").exists()
+            || crate::router::recovery::pending()
             || Path::new(UPDATES).join("transaction").exists()
         {
             return Err(BUSY);
@@ -756,6 +757,8 @@ mod tests {
     }
     #[test]
     fn newest_private_backup_survives() {
+        assert!(snapshot(".uvpnc-before-recovery-421a096cb89b"));
+        assert!(!snapshot(".uvpnc-before-recovery-manual"));
         let d = Dir::new();
         for (i, key) in ["111111111111", "222222222222", "333333333333"]
             .iter()
