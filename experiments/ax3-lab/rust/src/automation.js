@@ -67,14 +67,20 @@ css.textContent=`
 #scheduler,#balancers-extra,.au-wizard-balancers{container-type:inline-size}
 :is(#scheduler,#balancers-extra,.au-wizard-balancers) .au-card>.spread:first-child{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center}
 :is(#scheduler,#balancers-extra) .au-card .au-actions{display:grid}
-#scheduler .au-card .au-actions{grid-template-columns:94px 124px 114px 112px 86px}
+#scheduler .au-card .au-actions{
+  grid-template-columns:94px 124px 114px minmax(112px,max-content);
+  grid-auto-flow:column;grid-auto-columns:86px;justify-content:end
+}
 #balancers-extra .au-card .au-actions{grid-template-columns:148px 116px 88px}
 @container (max-width:810px){
   #scheduler .au-card>.spread:first-child{grid-template-columns:minmax(0,1fr)}
 }
 @container (max-width:650px){
   :is(#balancers-extra,.au-wizard-balancers) .au-card>.spread:first-child{grid-template-columns:minmax(0,1fr)}
-  #scheduler .au-card .au-actions,#balancers-extra .au-card .au-actions{grid-template-columns:repeat(3,minmax(0,1fr))}
+  #balancers-extra .au-card .au-actions{grid-template-columns:repeat(3,minmax(0,1fr))}
+  #scheduler .au-card .au-actions{grid-auto-flow:row;grid-template-columns:repeat(2,minmax(0,1fr))}
+  #scheduler .au-card .au-actions>button:nth-child(5){grid-column:1/-1}
+  #scheduler .au-card .au-actions>button{overflow-wrap:anywhere}
 }
 @container (max-width:455px){
   #scheduler .au-card .au-actions,#balancers-extra .au-card .au-actions{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -99,6 +105,7 @@ const stack=(...children)=>element('div','stack au-tight',...children);
 const bar=(...children)=>element('div','spread',...children);
 const actions=(...children)=>element('div','au-actions',...children);
 const hint=t=>el('div','au-sub',t);
+const changeButton=(...args)=>writeControl(btn(...args));
 const btn=(label,fn,cls='',disabled=false)=>{const x=button(label,fn,disabled);x.className=cls;return x};
 const field=(label,control,wide=false)=>element('label','au-field'+(wide?' au-wide':''),element('span','',label),control);
 function fold(label,child,key='',opened=false){
@@ -194,10 +201,18 @@ function balancer(id='',source=null){
     const {area}=dialog(id?'Изменить балансировщик':'Добавить балансировщик',
         edit=>edit('save_balancer',{key:id,group}));
     const choices=[['enabled','Все включённые соединения'],...subs().map(([k,l])=>['sub:'+k,'Подписка · '+l]),...channelList().map(([k,l])=>['node:'+k,l])];
+    const hash=field('Ключ привязки',options([['','По умолчанию'],['in-user','Пользователь входа']],group['hash-key']||'',v=>{
+        if(v)group['hash-key']=v;else delete group['hash-key']
+    }));
+    const refreshHash=()=>{
+        hash.hidden=!['consistent-hashing','sticky-sessions'].includes(group.strategy);
+        if(hash.hidden){delete group['hash-key'];hash.querySelector('select').value=''}
+    };
+    refreshHash();
     const fallback=[['REJECT','Блокировать'],['DIRECT','Напрямую'],...id==='LOADBALANCE'?[]:entries(groups).filter(([k])=>k!==id).map(([k,g])=>[k,g.name])];
     area.append(grid(
         field('Название',editText(group.name,v=>group.name=v,{maxLength:64,disabled:id==='LOADBALANCE'})),
-        field('Стратегия',options(strategies,group.strategy,v=>group.strategy=v)),
+        field('Стратегия',options(strategies,group.strategy,v=>{group.strategy=v;refreshHash()})),hash,
         field('Если все недоступны',options(fallback,group.failure,v=>group.failure=v))),
         el('h3','','Участники'),chips(choices,group.members),el('h3','','Условия участия'),
         grid(field('Имя содержит',editText(c.include.join(', '),v=>c.include=asList(v))),
@@ -440,8 +455,8 @@ function showGroup(id,g){
     const fallback=groups[g.failure]?.name||({DIRECT:'Напрямую',REJECT:'Блокировать'})[g.failure];
     const label=namesOf(strategies).get(g.strategy)||g.strategy;
     const tools=actions(btn('Изменить',()=>balancer(id,g)),
-        btn('Клонировать',()=>balancer('',{...g,name:g.name+' · копия'})),
-        !g.default&&btn(id==='LOADBALANCE'?'Сбросить':'Удалить',()=>confirmDelete(id==='LOADBALANCE'?'Вернуть общий пул включённых соединений?':'Удалить балансировщик «'+g.name+'»?', 'delete_balancer',id),'negative'));
+        changeButton('Клонировать',()=>balancer('',{...g,name:g.name+' · копия'})),
+        !g.default&&changeButton(id==='LOADBALANCE'?'Сбросить':'Удалить',()=>confirmDelete(id==='LOADBALANCE'?'Вернуть общий пул включённых соединений?':'Удалить балансировщик «'+g.name+'»?', 'delete_balancer',id),'negative'));
     const channels=namesOf(channelList());
     const details=stack(hint('Если всё недоступно · '+(fallback||'По умолчанию')),
         hint('Проверка каждые '+c.interval+' с · таймаут '+(c.timeout/1000)+' с'+(c.enabled_only?' · только включённые':'')));
@@ -527,7 +542,7 @@ const checkingPools=new Set();
 function poolMonitor(p,pool,mode,showTasks){
     const rank=p.task.steps[1].inputs;
     const running=isRunning(pool)||checkingPools.has(p.id);
-    const check=showTasks&&!mode&&btn(running?'Идёт проверка…':'Проверить сейчас',async e=>{
+    const check=showTasks&&!mode&&changeButton(running?'Идёт проверка…':'Проверить сейчас',async e=>{
         if(checkingPools.has(p.id))return;
         const button=e.currentTarget;
         checkingPools.add(p.id);button.disabled=true;
@@ -640,13 +655,13 @@ function profileGroup(p,profileCount,showTasks,updates){
     return box(bar(stack(title,hint(summary.filter(Boolean).join(' · '))),
           actions(showTasks&&btn('Настроить задачу',()=>window.editProfileTask(view,p.id),'',mode),
               btn('Стратегия',()=>strategyEditor(p),'',!showStrategy),
-              showTasks&&btn('Клонировать',()=>cloneProfile(p),'',mode||profileCount<2))),
+              showTasks&&changeButton('Клонировать',()=>cloneProfile(p),'',mode||profileCount<2))),
           mode&&hint('Задача отбора приостановлена. Серверы выбирает Mihomo.'),
           p.suspended_strategy&&hint('В группе меньше двух серверов. Выбранная стратегия временно не используется.'),
           p.issue&&el('div','warn',p.issue),disclosure)
 }
 function balancerPage({showTasks=true,updates}={}){
-    const add=btn('Добавить балансировщик',()=>balancer(),'primary');
+    const add=changeButton('Добавить балансировщик',()=>balancer(),'primary');
     const out=[showTasks?bar(el('h2','','Балансировщики'),add):actions(add)];
     const profiles=profileRows();
     if(profiles.length)out.push(el('h3','','Балансировщики подписок'),...profiles.map(p=>profileGroup(p,profiles.length,showTasks,updates)));
@@ -708,15 +723,15 @@ function taskRow(id,task,owner=null){
     const src=profile?element('h3','',(task.name==='Отбор серверов профиля'?'Отбор серверов':task.name)+' · ',
         owner?profileTitle(owner):meta.group||'Текущий профиль'):el('h3','',task.name);
     const control=actions(
-        btn(task.enabled?'Отключить':'Включить',()=>submit('save_task',{key:id,scenario:owner?.id,task:{...task,enabled:!task.enabled}})),
+        changeButton(task.enabled?'Отключить':'Включить',()=>submit('save_task',{key:id,scenario:owner?.id,task:{...task,enabled:!task.enabled}})),
         btn('Редактировать',()=>taskEditor(id,task,false,owner)),
-        btn('Клонировать',()=>owner?cloneProfile(owner):taskEditor('',task,true)),
-        btn(running?'Выполняется…':'Запустить',async e=>{
+        changeButton('Клонировать',()=>owner?cloneProfile(owner):taskEditor('',task,true)),
+        changeButton(running?'Выполняется…':'Запустить',async e=>{
             const elem=e.currentTarget;elem.disabled=true;
             try{await window.moduleRun('automation','run_task',{key:id,scenario:owner?.id});toast('Проверка поставлена в очередь')}
             catch(err){toast(err.message,true)}finally{elem.disabled=false}
         },'',running||inactive||view.pending||!!view.draft),
-        !health&&(!profile||owner?.modified)&&btn(profile?'Сбросить':'Удалить',()=>confirmDelete(profile?'Восстановить настройки отбора провайдера?':'Удалить задачу «'+task.name+'»?', 'delete_task',id,owner?.id),'negative'));
+        !health&&(!profile||owner?.modified)&&changeButton(profile?'Сбросить':'Удалить',()=>confirmDelete(profile?'Восстановить настройки отбора провайдера?':'Удалить задачу «'+task.name+'»?', 'delete_task',id,owner?.id),'negative'));
     const times=[status,owner?.independent?'Дополнительный канал':'',profile&&pool.state==='error'?'Ошибка проверки':'',inactive&&profile?(task.enabled?'Ожидает активации':'Выключено'):'','каждые '+task.interval+' с',when?'Последнее выполнение '+timestamp(when):'',task.enabled&&next?'Следующее '+timestamp(next):''].filter(Boolean).join(' · ');
     const details=profile?[owner?.issue&&el('div','warn',owner.issue),!inactive&&hint('В пуле · '+(list(pool.selected).join(', ')||'—'))]:traceView(id,report);
     const scene=list(view.scenarios).find(s=>s.id===task.owner_scenario);
@@ -761,7 +776,7 @@ function failover(){
 }
 
 function schedulerPage(){
-    return [bar(el('h2','','Расписание'),actions(btn('Автопереключение',failover),btn('Создать задачу',()=>taskEditor(),'primary'))),
+    return [bar(el('h2','','Расписание'),actions(changeButton('Автопереключение',failover),changeButton('Создать задачу',()=>taskEditor(),'primary'))),
         tasks['vpn-health']&&taskRow('vpn-health',tasks['vpn-health']),
         ...profileRows().filter(p=>!manualProfile(p)).map(p=>taskRow('profile',p.task,p)),
         ...entries(tasks).filter(([k])=>k!=='vpn-health').map(([k,t])=>taskRow(k,t))].filter(Boolean)

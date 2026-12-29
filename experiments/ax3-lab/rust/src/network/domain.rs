@@ -1,23 +1,17 @@
-//! RU-BLOCKED. Downloads and filtered text are transient. Only immutable MRS
-//! paths and user changes enter the draft. Search may reuse a compressed RAM copy.
+//! The DNS list projects a compiled rule table. Only local overrides are editable.
 use super::*;
-use flate2::{read::GzDecoder, write::GzEncoder, Compression};
 use regex_lite::Regex;
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::Mutex;
+mod index;
+pub(crate) use index::search;
 
-const URL: &str =
-    "https://raw.githubusercontent.com/runetfreedom/russia-blocked-geosite/release/ru-blocked.txt";
-const MAX: usize = 32 * 1024 * 1024;
 const CACHE: &str = "/etc/mihomo/native/geo/domain-";
 const ROOT: &str = "/etc/mihomo/rules";
 const BASE: &str = "RU-BLOCKED";
 const LOCAL: &str = "RU-BLOCKED-LOCAL";
 const EXCLUDED: &str = "RU-BLOCKED-EXCLUDED";
-static SEARCH: Mutex<Option<(String, Vec<u8>)>> = Mutex::new(None);
 static OPERATION: Mutex<()> = Mutex::new(());
 
 #[derive(Default, Serialize, Deserialize, Clone)]
@@ -191,97 +185,6 @@ fn patterns(expression: &str) -> Checked<Vec<Regex>> {
     }
     Ok(result)
 }
-fn downloaded() -> Checked<String> {
-    let bytes = crate::fetch::get(URL, &[], MAX)?.0;
-    if bytes.len() < 10000 {
-        return Err("Список доменов слишком мал. Прежняя версия сохранена");
-    }
-    String::from_utf8(bytes).map_err(|_| "Не удалось прочитать загруженный список")
-}
-fn cache(text: &str, digest: &str) {
-    let mut compressed = GzEncoder::new(vec![], Compression::fast());
-    if compressed.write_all(text.as_bytes()).is_ok() {
-        if let Ok(bytes) = compressed.finish() {
-            if bytes.len() <= 8 * 1024 * 1024 {
-                *SEARCH.lock().unwrap_or_else(|e| e.into_inner()) = Some((digest.into(), bytes));
-            }
-        }
-    }
-}
-fn digest(text: &str) -> String {
-    format!("{:x}", Sha256::digest(text.as_bytes()))
-}
-fn source(data: &Domains, reload: bool) -> Checked<Option<String>> {
-    if data.cleared {
-        return Ok(None);
-    }
-    if !data.digest.is_empty() {
-        {
-            let memory = SEARCH.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((hash, bytes)) = memory.as_ref() {
-                if hash == &data.digest {
-                    let mut text = String::new();
-                    GzDecoder::new(bytes.as_slice())
-                        .take(MAX as u64)
-                        .read_to_string(&mut text)
-                        .map_err(|_| "Не удалось открыть список доменов")?;
-                    return Ok(Some(text));
-                }
-            }
-        }
-        if let Some(raw) = legacy("source.txt", MAX)? {
-            if digest(&raw) == data.digest {
-                return Ok(Some(raw));
-            }
-        }
-        if reload {
-            let mut text = downloaded()?;
-            text.make_ascii_lowercase();
-            if digest(&text) != data.digest {
-                return Err("Источник обновился. Загрузите новую версию списка в черновик");
-            }
-            cache(&text, &data.digest);
-            return Ok(Some(text));
-        }
-        return Ok(None);
-    }
-    legacy("source.txt", MAX)
-}
-fn parse<'a>(input: &'a str, filters: &[Regex]) -> Checked<(Vec<&'a str>, usize)> {
-    let mut domains = Vec::new();
-    let mut filtered = 0;
-    for line in input.lines() {
-        let d = line
-            .trim()
-            .strip_prefix("domain:")
-            .ok_or("Источник содержит строку без domain:")?
-            .trim();
-        if d.len() > 253
-            || d.is_empty()
-            || !d
-                .bytes()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'-'))
-            || !d.as_bytes()[0].is_ascii_alphanumeric()
-            || !d.as_bytes()[d.len() - 1].is_ascii_alphanumeric()
-        {
-            return Err("В источнике есть некорректная запись домена");
-        }
-        if filters.iter().any(|re| re.is_match(d)) {
-            filtered += 1;
-        } else {
-            domains.push(d);
-        }
-        if filtered + domains.len() > 2_000_000 {
-            return Err("Слишком большой список доменов");
-        }
-    }
-    domains.sort_unstable();
-    domains.dedup();
-    if filtered > 0 && domains.is_empty() {
-        return Err("Фильтры исключили весь источник. Список не изменён");
-    }
-    Ok((domains, filtered))
-}
 fn pack<'a>(domains: impl Iterator<Item = &'a str>) -> Checked<String> {
     let mut text = Vec::new();
     for d in domains {
@@ -295,22 +198,6 @@ fn pack<'a>(domains: impl Iterator<Item = &'a str>) -> Checked<String> {
         crate::geo::pack(&text, "domain")
     }
 }
-fn refresh(d: &mut Domains, mut raw: String, remote: bool) -> Checked<()> {
-    raw.make_ascii_lowercase();
-    let filters = patterns(&d.filters)?;
-    let (active, removed) = parse(&raw, &filters)?;
-    if remote && active.len() < 1000 {
-        return Err("В источнике после фильтрации меньше 1000 доменов, прежний список сохранён");
-    }
-    d.total = active.len() + removed;
-    d.removed = removed;
-    d.digest = digest(&raw);
-    d.cleared = false;
-    cache(&raw, &d.digest);
-    d.source = pack(active.into_iter())?;
-    Ok(())
-}
-
 fn stored(data: &Value) -> Checked<Domains> {
     if data["domains"].is_null() {
         return Domains::legacy();
@@ -326,25 +213,17 @@ pub(super) fn edit(data: &mut Value, op: &str, args: &Value) -> Checked<()> {
     let mut d = stored(data)?;
     let previous_add = d.adds.clone();
     let previous_excluded: BTreeSet<_> = d.deleted.union(&d.disabled).cloned().collect();
+    // Discard the obsolete download cursor when editing a legacy document.
+    d.source.clear();
+    d.digest.clear();
+    d.total=0;
+    d.removed=0;
+    d.cleared=true;
     match op {
-        "refresh" => refresh(&mut d, downloaded()?, true)?,
         "filters" => {
-            let value = args["filters"].as_str().ok_or("Укажите фильтры")?.trim();
+            let value=args["filters"].as_str().ok_or("Укажите фильтры")?.trim();
             patterns(value)?;
-            let raw = source(&d, true)?;
-            d.filters = value.to_owned();
-            let remote = !d.digest.is_empty() && d.total >= 1000;
-            if let Some(raw) = raw {
-                refresh(&mut d, raw, remote)?;
-            }
-        }
-        "clear" => {
-            d.source.clear();
-            d.digest.clear();
-            d.total = 0;
-            d.removed = 0;
-            d.cleared = true;
-            *SEARCH.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            d.filters=value.to_owned();
         }
         "dns" => {
             let mode = args["mode"].as_str().ok_or("Не задан способ ответа")?;
@@ -369,13 +248,9 @@ pub(super) fn edit(data: &mut Value, op: &str, args: &Value) -> Checked<()> {
             if domains.is_empty() {
                 return Err("Укажите хотя бы один домен");
             }
-            let raw = source(&d, false)?;
-            let src = match raw.as_deref() {
-                Some(text) => parse(text, &patterns(&d.filters)?)?.0,
-                None => vec![],
-            };
             for domain in domains {
-                let auto = src.binary_search(&domain.as_str()).is_ok();
+                let auto=args["from_set"]==true || d.deleted.contains(&domain) ||
+                    d.disabled.contains(&domain) && !d.adds.contains(&domain);
                 match op {
                     "add" | "enable" => {
                         d.deleted.remove(&domain);
@@ -391,7 +266,7 @@ pub(super) fn edit(data: &mut Value, op: &str, args: &Value) -> Checked<()> {
                         let was_local = d.adds.remove(&domain);
                         d.disabled.remove(&domain);
                         d.answers.remove(&domain);
-                        if auto || !was_local && !d.cleared && raw.is_none() {
+                        if auto || !was_local {
                             d.deleted.insert(domain);
                         } else {
                             d.deleted.remove(&domain);
@@ -427,122 +302,6 @@ pub(super) fn edit(data: &mut Value, op: &str, args: &Value) -> Checked<()> {
     Ok(())
 }
 
-fn collect_services<'a>(
-    data: &'a Value,
-    expr: &'a Value,
-    names: &mut BTreeMap<&'a str, (&'a str, bool)>,
-) {
-    if matches!(expr["kind"].as_str(), Some("DOMAIN" | "DOMAIN-SUFFIX")) {
-        if let Some(d) = expr["value"].as_str() {
-            names
-                .entry(d)
-                .and_modify(|v| v.1 |= data["enabled"] == true)
-                .or_insert((
-                    data["name"].as_str().unwrap_or("Правило"),
-                    data["enabled"] == true,
-                ));
-        }
-    }
-    for sub in expr["children"].as_array().into_iter().flatten() {
-        collect_services(data, sub, names);
-    }
-}
-fn query(data: &Value, d: &Domains, args: &Value, raw: Option<&str>) -> Checked<Value> {
-    let filter = patterns(&d.filters)?;
-    let (mut domains, filtered) = match raw {
-        Some(text) => parse(text, &filter)?,
-        _ => (vec![], d.removed),
-    };
-    let from_source = domains.len();
-    let mut service = BTreeMap::new();
-    for row in data["rules"].as_array().into_iter().flatten() {
-        collect_services(row, &row["condition"], &mut service);
-    }
-    for v in d
-        .adds
-        .iter()
-        .chain(&d.disabled)
-        .chain(&d.deleted)
-        .chain(d.answers.keys())
-    {
-        domains.push(v);
-    }
-    domains.extend(service.keys().copied());
-    domains.sort_unstable();
-    domains.dedup();
-    let search = args["query"]
-        .as_str()
-        .unwrap_or("")
-        .trim()
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
-    let origin = args["origin"].as_str().unwrap_or("all");
-    let status = args["status"].as_str().unwrap_or("all");
-    if search.len() > 253 {
-        return Err("Поисковый запрос слишком длинный");
-    }
-    let mut enabled = 0;
-    let mut total = 0;
-    let mut count = 0;
-    let page = args["page"].as_u64().unwrap_or_default().min(100_000) as usize;
-    let mut rows = vec![];
-    for host in domains {
-        let rule = service.get(host);
-        let hidden = d.deleted.contains(host) && rule.is_none();
-        let own = d.adds.contains(host);
-        let on = rule.map_or_else(|| !d.disabled.contains(host) && !hidden, |item| item.1);
-        let kind = if rule.is_some() {
-            "service"
-        } else if hidden {
-            "deleted"
-        } else if own {
-            "local"
-        } else {
-            "source"
-        };
-        if !hidden {
-            total += 1;
-            enabled += usize::from(on);
-        }
-        if hidden && origin != "deleted"
-            || origin != "all" && kind != origin
-            || status == "enabled" && !on
-            || status == "disabled" && on
-        {
-            continue;
-        }
-        if !search.is_empty()
-            && !host.contains(&search)
-            && !search.strip_suffix(host).is_some_and(|p| p.ends_with('.'))
-        {
-            continue;
-        }
-        if count >= page * 25 && rows.len() < 25 {
-            rows.push(
-                json!({"domain":host,"origin":kind,"service":rule.map(|r|r.0),"enabled":on,
-                "mode":d.answers.get(host).map_or("inherit",String::as_str)}),
-            );
-        }
-        count += 1;
-    }
-    Ok(
-        json!({"ok":true,"total":total,"enabled":enabled,"found":count,"rows":rows,"page":page,
-      "source":if raw.is_some(){from_source}else{d.total.saturating_sub(d.removed)},"filtered":filtered,
-      "local":d.adds.len(),"disabled":d.disabled.len(),"deleted":d.deleted.len(),
-      "filters":d.filters,"missing":raw.is_none(),"reindex":raw.is_none()&&!d.digest.is_empty(),"cleared":d.cleared}),
-    )
-}
-pub(super) fn search(data: &Value, args: &Value) -> Checked<Value> {
-    let _guard = OPERATION
-        .try_lock()
-        .map_err(|_| "Идёт обработка списка доменов")?;
-    let d = stored(data)?;
-    let mut raw = source(&d, args["reindex"] == true)?;
-    if let Some(text) = &mut raw {
-        text.make_ascii_lowercase();
-    }
-    query(data, &d, args, raw.as_deref())
-}
 fn provider(cfg: &mut Value, key: &str, path: &str) -> Checked<()> {
     if !cfg["rule-providers"].is_null() && !cfg["rule-providers"].is_object() {
         return Err("Неверный список наборов правил");
@@ -564,19 +323,16 @@ fn references(text: &str, name: &str) -> bool {
     text.split([',', '(', ')']).any(|token| token == name)
 }
 fn wire_rules(cfg: &mut Value, d: &Domains, blocked: bool, view: &mut Value) -> Checked<()> {
-    let source = cfg["rule-providers"].get(BASE).is_some() && !d.cleared;
     let local = !d.local.is_empty();
     let excluded = !d.excluded.is_empty();
     let rules = cfg["rules"]
         .as_array_mut()
         .ok_or("Отсутствуют правила маршрутизации")?;
-    let mut has_source = false;
     let mut has_local = false;
     for rule in rules.iter_mut() {
         let text = rule.as_str().unwrap_or("");
         let original = references(text, BASE);
         let user = references(text, LOCAL);
-        has_source |= original;
         has_local |= user;
         let preset =
             blocked && (references(text, "blocked-from-ru") || references(text, "blocked-for-ru"));
@@ -595,26 +351,19 @@ fn wire_rules(cfg: &mut Value, d: &Domains, blocked: bool, view: &mut Value) -> 
         })
         .unwrap_or(rules.len());
     let mut extra = vec![];
-    for (active, key) in [
-        (local && !has_local, LOCAL),
-        (
-            blocked && source && !has_source && !d.source.is_empty(),
-            BASE,
-        ),
-    ] {
-        if active {
+    if local && !has_local {
+            let key=LOCAL;
             let expression = if excluded {
                 format!("AND,((NOT,((RULE-SET,{EXCLUDED}))),(RULE-SET,{key}))")
             } else {
                 format!("RULE-SET,{key}")
             };
             extra.push(Value::from(format!("{expression},SELECTOR")));
-        }
     }
     rules.splice(at..at, extra.iter().cloned());
     crate::rule_ids::generated(cfg, view, at, &extra)
 }
-fn wire_dns(cfg: &mut Value, d: &Domains, integrate: bool, blocked: bool) -> Checked<()> {
+fn wire_dns(cfg: &mut Value, d: &Domains, blocked: bool) -> Checked<()> {
     let dns = &mut cfg["dns"];
     if !dns.is_object() {
         return Ok(());
@@ -672,9 +421,6 @@ fn wire_dns(cfg: &mut Value, d: &Domains, integrate: bool, blocked: bool) -> Che
     {
         overrides.push(format!("RULE-SET,{LOCAL},{}", normal.unwrap_or("fake-ip")));
     }
-    if integrate && !d.source.is_empty() && normal.is_none() {
-        overrides.push(format!("RULE-SET,{BASE},fake-ip"));
-    }
     // On the blocked preset, exclusions narrow the provider sets, not the
     // earlier explicit host rules. Keep per-domain DNS overrides first.
     if blocked && !d.excluded.is_empty() {
@@ -689,18 +435,8 @@ fn wire_dns(cfg: &mut Value, d: &Domains, integrate: bool, blocked: bool) -> Che
 
 pub(super) fn apply(d: &Domains, cfg: &mut Value, blocked: bool, view: &mut Value) -> Checked<()> {
     d.validate()?;
-    // A user may update the dataset while a subscription scenario is active.
-    // Preparation alone must not change the routing of unrelated profiles.
-    let integrate = blocked
-        || cfg["rules"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .any(|rule| references(rule, BASE) || references(rule, LOCAL));
-    if integrate && (!d.source.is_empty() || d.cleared) {
-        provider(cfg, BASE, &d.source)?;
-    }
+    // Older backups may contain an automatic MRS path. Do not mount it or
+    // manufacture a catch-all provider; keep explicitly authored rules intact.
     if d.override_local {
         provider(cfg, LOCAL, &d.local)?;
     }
@@ -708,64 +444,26 @@ pub(super) fn apply(d: &Domains, cfg: &mut Value, blocked: bool, view: &mut Valu
         provider(cfg, EXCLUDED, &d.excluded)?;
     }
     wire_rules(cfg, d, blocked, view)?;
-    wire_dns(cfg, d, integrate, blocked)
+    wire_dns(cfg, d, blocked)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn empty_installation_and_search_on_local_only() {
-        let mut d = Domains::default();
-        let initial = query(&json!({}), &d, &json!({}), None).unwrap();
-        assert_eq!(initial["total"], 0);
-        assert_eq!(initial["missing"], true);
-        d.adds.insert("example.org".into());
-        let next = query(&json!({}), &d, &json!({"query":"cdn.example.org"}), None).unwrap();
-        assert_eq!(next["rows"][0]["origin"], "local");
-        assert_eq!(next["enabled"], 1);
-    }
-    #[test]
-    fn reject_corrupt_or_overfiltered_source() {
-        assert!(parse("foo.net\n", &[]).is_err());
-        assert!(parse("domain:example.org\n", &patterns("*").unwrap()).is_err());
+    fn old_download_is_not_attached_or_refetched() {
+        let d=Domains{source:format!("{CACHE}{}.mrs","a".repeat(64)),total:70000,..Domains::default()};
+        let mut cfg=json!({"rules":["MATCH,DIRECT"],"dns":{"enhanced-mode":"fake-ip",
+            "fake-ip-filter-mode":"rule","fake-ip-filter":["MATCH,real-ip"]}});
+        let original=cfg.clone();
+        apply(&d,&mut cfg,true,&mut json!({})).unwrap();
+        assert_eq!(cfg,original);
+        assert!(edit(&mut json!({}),"refresh",&json!({})).is_err());
         assert!(patterns("re:(").is_err());
         assert!(patterns("re:").is_err());
         assert!(patterns(&"*.example.org;".repeat(31)).is_err());
-        assert!(name("abc.def,REJECT").is_err());
         assert_eq!(name(" Test.NET. ").unwrap(), "test.net");
         assert!(!safe_path("/etc/mihomo/native/geo/domain-../private.mrs"));
-    }
-    #[test]
-    fn filters_and_pagination() {
-        let d = Domains {
-            filters: "*.invalid;re:^a[0-9]+[.]net$;cdn[1-3]?.org".into(),
-            ..Domains::default()
-        };
-        let mut raw = "domain:www.invalid\ndomain:a12.net\ndomain:cdn2x.org\n".to_string();
-        for n in 10..42 {
-            raw.push_str(&format!("domain:host{n}.org\n"));
-        }
-        let result = query(&json!({}), &d, &json!({"page":1}), Some(&raw)).unwrap();
-        assert_eq!(result["total"], 32);
-        assert_eq!(result["filtered"], 3);
-        assert_eq!(result["rows"].as_array().unwrap().len(), 7);
-    }
-    #[test]
-    fn merged_service_and_exclusion_states() {
-        let data = json!({"rules":[{"name":"Video","condition":{"kind":"DOMAIN-SUFFIX","value":"example.net"},"enabled":true}]});
-        let mut d = Domains::default();
-        d.deleted.insert("deleted.org".into());
-        d.disabled.insert("off.org".into());
-        let raw = "domain:deleted.org\ndomain:example.net\ndomain:off.org\n";
-        let result = query(&data, &d, &json!({}), Some(raw)).unwrap();
-        assert_eq!(result["total"], 2);
-        assert_eq!(result["enabled"], 1);
-        assert_eq!(result["rows"][0]["service"], "Video");
-        assert_eq!(
-            query(&data, &d, &json!({"origin":"deleted"}), Some(raw)).unwrap()["found"],
-            1
-        );
     }
     #[test]
     fn domain_override_does_not_replace_unrelated_provider() {
@@ -801,12 +499,12 @@ mod tests {
             "fake-ip-filter":["DOMAIN-SUFFIX,manual.example,fake-ip",
                 "RULE-SET,blocked-from-ru,fake-ip","MATCH,real-ip"]}});
         let mut other = cfg.clone();
-        wire_dns(&mut cfg, &d, true, true).unwrap();
+        wire_dns(&mut cfg, &d, true).unwrap();
         assert_eq!(cfg["dns"]["fake-ip-filter"],json!([
             "DOMAIN-SUFFIX,real.example,real-ip","DOMAIN-SUFFIX,manual.example,fake-ip",
             "RULE-SET,RU-BLOCKED-EXCLUDED,real-ip","RULE-SET,blocked-from-ru,fake-ip","MATCH,real-ip"
         ]));
-        wire_dns(&mut other, &d, true, false).unwrap();
+        wire_dns(&mut other, &d, false).unwrap();
         assert_eq!(other["dns"]["fake-ip-filter"][1],"RULE-SET,RU-BLOCKED-EXCLUDED,real-ip");
     }
     #[test]

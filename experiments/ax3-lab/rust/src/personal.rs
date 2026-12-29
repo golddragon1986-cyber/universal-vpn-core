@@ -255,12 +255,13 @@ pub(crate) fn compile(old: &Value, core: &mut Value, view: &mut Value) -> Checke
         return Err("Более 512 сетей после учёта исключений клиентов");
     }
     let mut by_scenario = BTreeMap::<&str, Vec<_>>::new();
-    for (route, cidrs) in &sources {
+    for (assignment, cidrs) in &sources {
+        let (route, suffix) = assignment.split_once('#').unwrap_or((assignment, ""));
         let (id, channel) = parse(route)?;
         by_scenario
             .entry(id)
             .or_default()
-            .push((route, cidrs, channel));
+            .push((assignment, suffix, cidrs, channel));
     }
     let mut dns = Vec::new();
     for (id, targets) in by_scenario {
@@ -270,7 +271,8 @@ pub(crate) fn compile(old: &Value, core: &mut Value, view: &mut Value) -> Checke
         let (child, local) = crate::native::personal_config(id, old)?;
         group["mode"] = child["dns"]["enhanced-mode"].clone();
         let mut channels = BTreeSet::new();
-        for (route, cidrs, explicit) in targets {
+        let mut branches = Vec::new();
+        for (assignment, suffix, cidrs, explicit) in targets {
             let channel = explicit.unwrap_or(text(&local["preferred"]));
             if channel.starts_with("CHANNEL-")
                 && !list(&view["nodes"])
@@ -290,11 +292,15 @@ pub(crate) fn compile(old: &Value, core: &mut Value, view: &mut Value) -> Checke
             {
                 return Err(UNAVAILABLE);
             }
-            let name = branch(route);
+            let name = branch(assignment);
+            branches.push(name.clone());
             core["uvpnc-scenarios"][&name] = id.into();
             install_rules(core, &child, &name, profile, channel)?;
             crate::rule_ids::personal(core, view, &child, &local, &name)?;
-            let mut cfg = child["dns"].clone();
+            let mut cfg = crate::network::personal_rules(
+                net, suffix, &child, &local, core, view, &name, channel,
+            )?;
+            group["dns_modes"][&name] = cfg["enhanced-mode"].clone();
             bind_dns(&mut cfg, profile, channel);
             crate::network::personal_serial(core, &mut cfg, &local["settings"])?;
             let relay = format!("127.77.0.{}", dns.len() + 1);
@@ -302,6 +308,7 @@ pub(crate) fn compile(old: &Value, core: &mut Value, view: &mut Value) -> Checke
             channels.insert(channel.to_owned());
         }
         group["channels"] = json!(channels);
+        group["branches"] = branches.into();
         view["personal"][id] = group;
     }
     if !dns.is_empty() {

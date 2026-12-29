@@ -16,6 +16,10 @@ struct Inventory {
     hosts: BTreeSet<Ipv4Addr>,
 }
 
+pub(in crate::router) fn panel_hosts(api: &impl Rest) -> Checked<BTreeSet<Ipv4Addr>> {
+    Ok(inventory(api)?.hosts)
+}
+
 fn inventory(api: &impl Rest) -> Checked<Inventory> {
     let membership = api.get(MEMBERS)?;
     let mut lan = BTreeSet::new();

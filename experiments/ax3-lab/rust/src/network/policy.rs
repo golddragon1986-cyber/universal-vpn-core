@@ -26,6 +26,8 @@ pub(super) struct Route {
     name: String,
     network: String,
     metric: u16,
+    #[serde(default = "common", skip_serializing_if = "only_common")]
+    members: Vec<String>,
     target: String,
     enabled: bool,
     #[serde(default)]
@@ -37,6 +39,8 @@ pub(super) struct Rule {
     id: String,
     name: String,
     condition: Condition,
+    #[serde(default = "common", skip_serializing_if = "only_common")]
+    members: Vec<String>,
     target: String,
     enabled: bool,
     #[serde(default)]
@@ -44,6 +48,59 @@ pub(super) struct Rule {
     // Existing rules inherit the original scenario filters until explicitly edited.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     dns_answer: Option<DnsAnswer>,
+}
+
+fn common() -> Vec<String> {
+    vec!["*".into()]
+}
+fn only_common(members: &[String]) -> bool {
+    members.len() == 1 && members[0] == "*"
+}
+impl Rule {
+    fn shared(&self) -> bool {
+        self.members.iter().any(|id| id == "*")
+    }
+}
+
+// Members are stable client row IDs, never addresses or scenario IDs.
+// A disabled assignment retains its rules but emits no source prefixes.
+pub(super) fn index_members(net: &mut Network) -> Checked<()> {
+    let clients: BTreeSet<_> = net.clients.iter()
+        .filter(|c| crate::personal::is_route(&c.route))
+        .map(|c| c.id.as_str()).collect();
+    let rules = net.rules.iter().map(|r| (&r.members,r.enabled,r.export,r.id.clone()));
+    let routes = net.routes.iter().map(|r| (&r.members,r.enabled,r.export,format!("route:{}",r.id)));
+    for (members, enabled, export, key) in rules.chain(routes) {
+        let mut seen = BTreeSet::new();
+        if members.is_empty() || members.len() > 513 {
+            return Err("Выберите хотя бы одного участника правила");
+        }
+        for id in members {
+            if !seen.insert(id) {
+                return Err("Участник правила указан дважды");
+            }
+            if id == "*" { continue; }
+            if !clients.contains(id.as_str()) {
+                return Err("Клиент указан в правиле или маршруте. Измените состав участников перед удалением клиента или снятием сценария");
+            }
+            if enabled {
+                net.participants.entry(id.clone()).or_default().push(key.clone());
+            }
+        }
+        if export && !members.iter().any(|id| id == "*") {
+            return Err("Передача сетей в RouterOS доступна только при участнике «Общее»");
+        }
+    }
+    Ok(())
+}
+
+// The suffix is internal. Neither '#' nor ',' is legal in an assignment
+// or a row ID. Equal ordered rule lists share a DNS relay and a sub-table.
+fn assignment(net: &Network, row: &Client) -> String {
+    match net.participants.get(&row.id) {
+        Some(ids) => format!("{}#{}",row.route,ids.join(",")),
+        None => row.route.clone(),
+    }
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -119,6 +176,10 @@ impl Prefix {
         }
         Ok(())
     }
+}
+
+pub(crate) fn source_contains(cidr:&str,ip:u32)->bool{
+    Prefix::parse(cidr).is_ok_and(|p|p.matches(u64::from(ip)))
 }
 
 fn summarize(mut start: u64, end: u64, mut emit: impl FnMut(Prefix) -> Checked<()>) -> Checked<()> {
@@ -213,8 +274,9 @@ fn clients<'a>(
                 && group[..i].iter().any(|&(a, b, other)| {
                     b > start
                         && b - a == end - start
-                        && row.route != other.route
                         && (personal || crate::personal::is_route(&other.route))
+                        && (row.route != other.route
+                            || net.participants.get(&row.id) != net.participants.get(&other.id))
                 })
             {
                 return Err("Конфликт политик одинакового приоритета. Уточните адрес или сеть клиента");
@@ -274,8 +336,25 @@ fn clients<'a>(
 pub(super) fn client_policies(net: &Network) -> Checked<Vec<(u32, u32, String)>> {
     Ok(clients(net, None)?
         .into_iter()
-        .map(|(p, row)| (p.start as u32, (p.end() - 1) as u32, row.route.clone()))
+        .map(|(p, row)| (p.start as u32, (p.end() - 1) as u32, assignment(net, row)))
         .collect())
+}
+
+pub(crate) fn client_table(data: &Value, id: &str, scenario: &str) -> Checked<Option<String>> {
+    let net = super::read(data)?;
+    let row = net.clients.iter().find(|r| r.id == id).ok_or("Клиент больше не существует")?;
+    if crate::personal::parse(&row.route)?.0 != scenario {
+        return Err("Сценарий клиента изменился. Обновите список правил");
+    }
+    let effective = clients(&net, None)?.iter().any(|(_, r)| r.id == id);
+    Ok(effective.then(|| crate::personal::branch(&assignment(&net, row))))
+}
+
+pub(super) fn dns_source(net:&Network, id:&str) -> Checked<(Ipv4Addr,String)> {
+    let (prefix, row)=clients(net,None)?.into_iter()
+        .find(|(_,r)| r.id==id && crate::personal::is_route(&r.route))
+        .ok_or("Для проверки DNS нужен действующий клиент с персональным сценарием")?;
+    Ok((Ipv4Addr::from(prefix.start as u32),assignment(net,row)))
 }
 
 pub(crate) fn assigned_ids(data: &Value) -> Checked<BTreeSet<String>> {
@@ -292,7 +371,7 @@ pub(crate) fn scenario_sources(data: &Value) -> Checked<BTreeMap<String, Vec<Str
     let mut groups = BTreeMap::<String, Vec<String>>::new();
     for (p, row) in clients(&net, None)? {
         if crate::personal::is_route(&row.route) {
-            groups.entry(row.route.clone()).or_default().push(p.text());
+            groups.entry(assignment(&net, row)).or_default().push(p.text());
         }
     }
     Ok(groups)
@@ -333,6 +412,18 @@ fn ipv6_network(s: &str) -> bool {
         _ => false,
     }
 }
+fn ranges(value: &str, max: u32) -> bool {
+    let parse = |s: &str| {
+        s.parse::<u32>()
+            .ok()
+            .filter(|n| *n <= max && s.bytes().all(|b| b.is_ascii_digit()))
+    };
+    value.split('/').count() <= 28
+        && value.split('/').all(|part| {
+            let (lo, hi) = part.split_once('-').unwrap_or((part, part));
+            parse(lo).zip(parse(hi)).is_some_and(|(lo, hi)| lo <= hi)
+        })
+}
 fn condition(
     c: &Condition,
     depth: u8,
@@ -367,19 +458,70 @@ fn condition(
         return Ok(format!("{kind},({}){suffix}", parts.join(",")));
     }
     let val = c.value.trim();
+    let regex = matches!(
+        kind,
+        "DOMAIN-REGEX" | "PROCESS-NAME-REGEX" | "PROCESS-PATH-REGEX"
+    );
     if !c.children.is_empty()
         || val.is_empty()
         || val.len() > 512
         || val.chars().any(char::is_control)
-        || val.contains(',')
-        || ((depth > 0 || kind != "DOMAIN-REGEX") && val.contains(['(', ')']))
+        || (!regex && val.contains(','))
+        || (regex && val.ends_with(",no-resolve"))
+        || ((depth > 0 || !regex) && val.contains(['(', ')']))
     {
         return Err("Недопустимое значение условия");
     }
     let valid = match kind {
         "DOMAIN" | "DOMAIN-SUFFIX" => dns::domain(val),
         "DOMAIN-KEYWORD" => !val.chars().any(char::is_whitespace),
-        "DOMAIN-REGEX" => !val.contains("(?=") && !val.contains("(?<"),
+        "DOMAIN-WILDCARD" => {
+            val.len() <= 253
+                && val
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.?*".contains(&b))
+        }
+        _ if regex => !val.contains("(?=") && !val.contains("(?<") && !val.contains("(?!"),
+        "DSCP" => ranges(val, 63),
+        "UID" => ranges(val, u32::MAX),
+        "IN-TYPE" => val.split('/').all(|t| {
+            matches!(
+                t.to_ascii_uppercase().as_str(),
+                "HTTP"
+                    | "HTTPS"
+                    | "SOCKS4"
+                    | "SOCKS5"
+                    | "SHADOWSOCKS"
+                    | "SNELL"
+                    | "VMESS"
+                    | "VLESS"
+                    | "REDIR"
+                    | "TPROXY"
+                    | "TROJAN"
+                    | "TUNNEL"
+                    | "TUN"
+                    | "TUIC"
+                    | "HYSTERIA2"
+                    | "ANYTLS"
+                    | "MIERU"
+                    | "SUDOKU"
+                    | "TRUSTTUNNEL"
+                    | "NAIVE"
+                    | "SHADOWQUIC"
+                    | "INNER"
+            )
+        }),
+        "IN-NAME" | "IN-USER" | "REMATCH-NAME" => val.split('/').all(|s| !s.trim().is_empty()),
+        "PROCESS-NAME" | "PROCESS-PATH" | "PROCESS-NAME-WILDCARD" | "PROCESS-PATH-WILDCARD" => true,
+        "IP-SUFFIX" | "SRC-IP-SUFFIX" => val.split_once('/').is_some_and(|(ip, bits)| {
+            ip.parse::<std::net::IpAddr>()
+                .ok()
+                .zip(bits.parse::<u8>().ok())
+                .is_some_and(|(addr, len)| len > 0 && len <= if addr.is_ipv4() { 32 } else { 128 })
+        }),
+        // A catch-all is only a rule. RouterOS exports still require Prefix::parse.
+        "IP-CIDR" | "SRC-IP-CIDR" if val == "0.0.0.0/0" => true,
+        "IP-CIDR" | "SRC-IP-CIDR" | "IP-CIDR6" if val == "::/0" => true,
         "GEOIP" | "SRC-GEOIP" | "GEOSITE" => val
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_.!@".contains(&b)),
@@ -389,7 +531,7 @@ fn condition(
         "IP-CIDR" | "SRC-IP-CIDR" => Prefix::parse(val).is_ok(),
         "IP-CIDR6" => ipv6_network(val),
         "NETWORK" => matches!(val, "tcp" | "udp"),
-        "SRC-PORT" | "DST-PORT" => ports(val),
+        "SRC-PORT" | "DST-PORT" | "IN-PORT" => ports(val),
         "PROTOCOL" => depth == 0 && val == "bittorrent",
         _ => false,
     };
@@ -397,7 +539,10 @@ fn condition(
         return Err("Условие некорректно или набор правил отсутствует в сценарии");
     }
     let extra = if c.no_resolve {
-        if !matches!(kind, "IP-CIDR" | "IP-CIDR6" | "GEOIP" | "RULE-SET") {
+        if !matches!(
+            kind,
+            "IP-CIDR" | "IP-CIDR6" | "IP-SUFFIX" | "GEOIP" | "RULE-SET"
+        ) {
             return Err("Здесь нельзя отключать разрешение имён");
         }
         ",no-resolve"
@@ -413,7 +558,7 @@ fn destinations<'a>(c: &'a Condition, out: &mut Vec<&'a Condition>) -> bool {
     match c.kind.as_str() {
         "OR" => c.children.iter().all(|child| destinations(child, out)),
         "IP-CIDR" | "IP-CIDR6" | "GEOIP" | "RULE-SET" | "GEOSITE" | "DOMAIN" | "DOMAIN-SUFFIX"
-        | "DOMAIN-KEYWORD" | "DOMAIN-REGEX" => {
+        | "DOMAIN-KEYWORD" | "DOMAIN-WILDCARD" | "DOMAIN-REGEX" => {
             out.push(c);
             true
         }
@@ -425,7 +570,7 @@ pub(super) fn has_domain_destination(value: &Value, domain_providers: &Value) ->
     let Ok(condition) = serde_json::from_value::<Condition>(value.clone()) else { return false };
     let mut leaves = Vec::new();
     destinations(&condition, &mut leaves) && leaves.iter().any(|c| match c.kind.as_str() {
-        "DOMAIN" | "DOMAIN-SUFFIX" | "DOMAIN-KEYWORD" | "DOMAIN-REGEX" | "GEOSITE" => true,
+        "DOMAIN" | "DOMAIN-SUFFIX" | "DOMAIN-KEYWORD" | "DOMAIN-WILDCARD" | "DOMAIN-REGEX" | "GEOSITE" => true,
         "RULE-SET" => domain_providers.as_array().is_some_and(|p| p.iter().any(|k| k == &c.value)),
         _ => false,
     })
@@ -437,7 +582,7 @@ pub(super) fn rule_answers(
     manual_auto_fake: Option<bool>,
 ) -> Checked<Vec<Value>> {
     let mut answers = vec![];
-    for rule in net.rules.iter().filter(|r| r.enabled) {
+    for rule in net.rules.iter().filter(|r| r.enabled && r.shared()) {
         if rule.target == "PASS" {
             continue;
         }
@@ -460,7 +605,7 @@ pub(super) fn rule_answers(
             for c in leaves {
                 let value = c.value.trim();
                 let domain = match c.kind.as_str() {
-                    "GEOSITE" | "DOMAIN" | "DOMAIN-SUFFIX" | "DOMAIN-KEYWORD" | "DOMAIN-REGEX" => {
+                    "GEOSITE" | "DOMAIN" | "DOMAIN-SUFFIX" | "DOMAIN-KEYWORD" | "DOMAIN-WILDCARD" | "DOMAIN-REGEX" => {
                         true
                     }
                     "RULE-SET" => matches!(
@@ -494,6 +639,9 @@ pub(crate) fn rule_exports(data: &Value) -> Checked<Vec<String>> {
         .filter(|r| r["enabled"] == true && r["export"] == true)
     {
         let rule = Rule::deserialize(row).map_err(|_| "Проверьте поля правила для RouterOS")?;
+        if !rule.shared() {
+            return Err("Личное правило нельзя экспортировать на весь роутер");
+        }
         if matches!(rule.target.as_str(), "DIRECT" | "TRANSIT" | "PASS") {
             return Err("Через RouterOS экспортируют только VPN-маршруты и блокировки");
         }
@@ -526,7 +674,7 @@ fn ordered_routes(net: &Network) -> Checked<Vec<(u16, Prefix, &Route)>> {
         if route.export && matches!(route.target.as_str(), "DIRECT" | "TRANSIT") {
             return Err("Через RouterOS экспортируют только VPN-маршруты и блокировки");
         }
-        if route.enabled {
+        if route.enabled && route.members.iter().any(|id| id == "*") {
             result.push((route.metric, prefix, route));
         }
     }
@@ -547,7 +695,7 @@ pub(super) fn compile(
             "RULES" => continue,
             "BYPASS" => "DIRECT",
             route if crate::personal::is_route(route) => {
-                let key = crate::personal::branch(route);
+                let key = crate::personal::branch(&assignment(net, row));
                 if !cfg["sub-rules"][key.as_str()]
                     .as_array()
                     .is_some_and(|r| !r.is_empty())
@@ -574,7 +722,7 @@ pub(super) fn compile(
     sources.resize(result.len(), 0);
     let mut ordered = Vec::new();
     let mut rest = Vec::new();
-    for (i, rule) in net.rules.iter().enumerate().filter(|(_, r)| r.enabled) {
+    for (i, rule) in net.rules.iter().enumerate().filter(|(_, r)| r.enabled && r.shared()) {
         if rule.target == "PASS" {
             // Validate like any other rule, but continue to the following one.
             condition(&rule.condition, 0, cfg, None, &mut 128)?;
@@ -585,7 +733,10 @@ pub(super) fn compile(
         if text.len() > 4096 {
             return Err("Правило длиннее 4096 байт");
         }
-        if rule.condition.kind == "IP-CIDR" && !rule.condition.value.contains(':') {
+        if rule.condition.kind == "IP-CIDR"
+            && !rule.condition.value.contains(':')
+            && rule.condition.value.trim() != "0.0.0.0/0"
+        {
             let prefix = Prefix::parse(rule.condition.value.trim())?;
             ordered.push((100, prefix, text, i as i32 + 1));
         } else {
@@ -627,7 +778,13 @@ pub(super) fn lookup(net: &Network, address: &str) -> Checked<Value> {
     let owner = clients(net, None)?
         .into_iter()
         .find(|(p, _)| p.matches(ip))
-        .map(|(_, c)| json!({"name":c.name,"address":c.address,"route":c.route}));
+        .map(|(_, c)| {
+            let mut selected = json!({"name":c.name,"address":c.address,"route":c.route});
+            if crate::personal::is_route(&c.route) {
+                selected["table"] = crate::personal::branch(&assignment(net, c)).into();
+            }
+            selected
+        });
     let routes:Vec<_>=ordered_routes(net)?.into_iter().filter(|(_,p,_)|p.matches(ip))
         .map(|(_,_,route)|json!({"network":route.network,"metric":route.metric,"target":route.target,"name":route.name})).collect();
     Ok(json!({"ok":true,"client":owner,"routes":routes}))
@@ -787,6 +944,48 @@ mod service_tests {
           "rule-providers":{"news":{"behavior":"domain"},"nets":{"behavior":"ipcidr"}},
           "dns":{"enhanced-mode":"fake-ip","fake-ip-filter-mode":"rule",
                  "fake-ip-filter":["DOMAIN,previous.example,real-ip","MATCH,fake-ip"]}})
+    }
+
+    #[test]
+    fn core_rules_round_trip_without_router_exports() {
+        for (kind, val) in [
+            ("DOMAIN-WILDCARD", "*.example.org"),
+            ("DOMAIN-REGEX", "^a[0-9]{1,3}[.]test$"),
+            ("IP-SUFFIX", "192.0.2.1/8"),
+            ("DSCP", "0/10-12/63"),
+            ("IN-PORT", "7890"),
+            ("IN-NAME", "ingress"),
+            ("IN-USER", "a/b"),
+            ("IN-TYPE", "HTTP/SOCKS5"),
+            ("UID", "1000-1003"),
+            ("PROCESS-NAME", "example"),
+            ("IP-CIDR", "0.0.0.0/0"),
+            ("IP-CIDR6", "::/0"),
+        ] {
+            let mut row = rule(kind, val);
+            let mut cfg = config();
+            apply(&json!({"rules":[row]}), &mut cfg, &mut json!({})).unwrap();
+            assert_eq!(cfg["rules"][0], format!("{kind},{val},SELECTOR"));
+            assert_eq!(
+                crate::scenario::parse(&format!("{kind},{val}")).unwrap()["value"],
+                val
+            );
+            row["export"] = true.into();
+            assert!(rule_exports(&json!({"rules":[row]})).is_err());
+        }
+        for (kind, val) in [
+            ("DOMAIN", "a.org,DIRECT"),
+            ("DSCP", "64"),
+            ("IP-SUFFIX", "10.1.1.1/33"),
+            ("IN-TYPE", "BAD"),
+        ] {
+            assert!(apply(
+                &json!({"rules":[rule(kind,val)]}),
+                &mut config(),
+                &mut json!({})
+            )
+            .is_err());
+        }
     }
 
     #[test]

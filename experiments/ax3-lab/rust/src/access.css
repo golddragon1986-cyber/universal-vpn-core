@@ -1,0 +1,180 @@
+/* Same palette and compact controls as the native configuration panel. */
+.access-page {
+  --bg:#0e1420; --surface:#171f2d; --alt:#1c2636; --raised:#232f41; --line:#303e52;
+  --ink:#eff4ff; --muted:#a9b9cf; --blue:#729fff; --green:#57dfaf; --red:#ff929d;
+  margin:0 auto; max-width:1290px; min-height:100vh; color:var(--ink); background:var(--bg);
+  font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif; font-variant-numeric:tabular-nums;
+  overflow-wrap:anywhere
+}
+.access-page *, .access-dialog * {box-sizing:border-box}
+.access-page :is(h1,h2,p), .access-dialog :is(h2,p) {margin:0}
+.access-page h1 {font-size:clamp(23px,3vw,28px); letter-spacing:-.7px; line-height:1.2}
+.access-page h2,.access-dialog h2 {font-size:17px; line-height:1.35}
+.access-page header,.access-page .brand,.access-actions,.access-title,.access-row {
+  display:flex; align-items:center; gap:10px; min-width:0; flex-wrap:wrap
+}
+.access-page header,.access-title {justify-content:space-between}
+.access-page header {padding:11px 20px; min-height:62px; background:var(--surface); border-bottom:1px solid var(--line)}
+.access-page .brand {font-size:16px; font-weight:740; letter-spacing:-.3px; flex-wrap:nowrap}
+.access-page .brand svg {width:35px;height:35px;flex-shrink:0}
+.access-page :is(button,input,select),.access-dialog :is(button,input,select) {
+  font:inherit; color:inherit; min-width:0; max-width:100%; border:1px solid #3b4a60;
+  border-radius:8px; background:#101927; padding:7px 12px; min-height:38px; line-height:1.35
+}
+.access-page button,.access-dialog button {background:var(--raised); cursor:pointer; font-weight:600}
+.access-page button:hover,.access-dialog button:hover {border-color:var(--blue)}
+.access-page button:disabled,.access-dialog button:disabled {opacity:.55;cursor:wait}
+.access-page :focus-visible,.access-dialog :focus-visible {outline:2px solid var(--blue);outline-offset:2px}
+.access-page .access-primary,.access-dialog .access-primary,#security .access-primary {
+  background:#305fc7; border-color:#4979df; color:#fff; font-weight:650
+}
+.access-page .access-primary:hover,.access-dialog .access-primary:hover,#security .access-primary:hover {background:#386ddf}
+.access-page .access-link {background:none;border:0;padding:0;min-height:28px;color:var(--blue)}
+#access-main {max-width:970px; margin:auto; padding:clamp(14px,3vw,32px);display:grid;grid-template-columns:minmax(0,1fr);gap:22px}
+#access-main>section,.access-dialog {
+  box-sizing:border-box; padding:clamp(15px,2.4vw,25px); border-radius:13px;
+  min-width:0; border:1px solid var(--line); background:var(--surface); color:var(--ink)
+}
+#access-main :is(#quick-setup,#account-setup) {width:min(100%,490px); margin:clamp(0px,4vh,40px) auto; gap:12px}
+:is(#quick-setup,#account-setup).access-stack>p:first-child {color:var(--blue);font-weight:620}
+dialog.access-dialog:modal {
+  display:block;position:fixed;inset:0;margin:auto;box-sizing:border-box;
+  width:min(420px,calc(100vw - 24px));height:fit-content;max-height:90dvh;overflow:auto;
+  padding:clamp(15px,2.4vw,25px);background:var(--surface);border:1px solid var(--line);border-radius:13px
+}
+dialog.access-dialog:modal::before,dialog.access-dialog:modal::after {display:none}
+dialog.access-dialog:modal p {margin:0}
+.access-dialog::backdrop {background:#070c16bf}
+.access-dialog .access-close {font-size:22px; background:none; border-color:transparent; min-width:36px; padding:0}
+.access-stack,.access-form,.access-label {display:grid;grid-template-columns:minmax(0,1fr);gap:15px;min-width:0}
+.access-form {margin-top:8px}
+.access-label {gap:5px;font-weight:550}
+.access-label :is(input,select) {font-weight:400;width:100%;height:40px}
+.access-form .access-primary {min-height:42px}
+.access-note {color:var(--muted); line-height:1.45; margin:0}
+.access-error,.access-danger {color:var(--red)}
+.access-success {color:var(--green)}
+.access-success:empty {display:none}
+#reader-notice {display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px;color:var(--muted);margin:2px 0 12px}
+#reader-notice :is(svg,strong) {color:#a6c4ff}
+html[data-read-only] :is(#draft-save,#draft-apply,#draft-discard,#editor-submit,#draft-submit) {display:none}
+html[data-read-only] :is(input,textarea)[readonly] {cursor:text}
+html[data-read-only] :is(input,select,button)[data-locked] {cursor:default}
+html[data-read-only] select[data-locked] {opacity:1;color:var(--ink);appearance:none}
+html[data-read-only] #security .access-table td:last-child {width:auto; text-align:right}
+@media(max-width:600px){
+  #reader-notice span {display:none}
+  html[data-read-only] #security .access-table td:last-child {grid-column:2;grid-row:1}
+}
+.access-error:empty {display:none}
+.access-command {
+  background:#0d1523; color:#c0d7ff; font:13px/1.6 ui-monospace,Consolas,monospace;
+  border-left:3px solid var(--blue); padding:9px 12px; overflow-wrap:anywhere; user-select:all
+}
+.access-metrics {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-block:1px solid var(--line);padding:16px 0}
+.access-metric:not(:first-child) {border-left:1px solid var(--line);padding-left:clamp(8px,2.5vw,25px)}
+.access-metric strong {font-size:clamp(17px,2.3vw,23px);font-weight:650;letter-spacing:-.4px}
+#access-down {color:var(--green)}
+#access-up {color:#8ab1ff}
+#guest-home #active button {text-align:left}
+#guest-home #guest-login {color:#eef5ff;background:#305fc7;border-color:#4979df}
+#guest-home #guest-login:hover {background:#386ddf}
+#guest-home #usage-table th:first-child {width:27%}
+#guest-home #usage-table td {min-width:0}
+#guest-home #usage-table td:first-child {color:#a6c4ff}
+#guest-home #usage-table:has(table) {min-height:84px}
+#guest-rules {--dialog-width:1110px;--dialog-padding:16px}
+#guest-rules .guest-heading {position:sticky;top:0;background:var(--surface);z-index:3;gap:12px;padding:8px 0}
+#guest-rules>.dialog-card {padding-top:6px;gap:6px}
+#guest-rules .guest-close {font-size:21px;padding:0;width:36px;border-color:transparent;background:transparent}
+#guest-rules .guest-close:hover {background:var(--raised)}
+#guest-rules #sr-main {border:0}
+#guest-rules #sr-main .list-head {padding:8px 0 15px}
+#guest-rules #sr-main :is(#rule-table,.sr-appendix) {padding-inline:0}
+#guest-rules #sr-main p {margin:0}
+#guest-rules #sr-choose:disabled,#guest-rules #sr-client:disabled {color:var(--ink);opacity:1;cursor:default;text-overflow:ellipsis}
+#guest-home #scenario-editor .rule-footer {position:sticky;bottom:0;background:var(--surface);padding:10px 0}
+#guest-home :is(.sr-detail,#scenario-editor) :is(input,textarea)[readonly] {cursor:text}
+#guest-home .guest-set-details {min-width:0;border-top:1px solid var(--line);padding-top:12px}
+#guest-home .guest-set-details summary {cursor:pointer;color:var(--blue)}
+#guest-home .guest-set {margin-top:10px}
+#guest-home .guest-set form input {width:0}
+#guest-home .guest-set .access-title {gap:6px}
+@media(max-width:600px){
+  #guest-rules {--dialog-padding:12px}
+  #guest-rules #sr-main .list-head .spread {display:grid;grid-template-columns:minmax(0,1fr)}
+  #guest-rules #sr-main .list-head .flex button {flex-grow:1}
+}
+@media(max-width:365px){
+  #guest-home .toolbar {gap:3px}
+  #guest-home .toolbar>:is(button,.button) {padding-inline:4px;font-size:12px}
+  #guest-home #wiki-link span {display:none}
+  #guest-home #wiki-link svg {display:block}
+}
+.guest-set,.guest-records {display:grid;grid-template-columns:minmax(0,1fr);gap:10px;min-width:0}
+.guest-set h3 {font-size:14px;margin:6px 0 0}
+.guest-set input {flex:1}
+.guest-entries {list-style:none;padding:0 12px;margin:0;max-height:300px;overflow:auto;overscroll-behavior:contain;background:#111a28;border-radius:6px}
+.guest-entries li {padding:7px 0;font:13px/1.5 ui-monospace,Consolas,monospace}
+.guest-entries li+li {border-top:1px solid #263449}
+.access-scroll {min-width:0;overflow:auto;max-height:60vh}
+.access-table {width:100%;border-spacing:0;border-collapse:collapse;table-layout:auto;font-size:14px}
+.access-table :is(th,td) {text-align:left;padding:10px 8px;overflow-wrap:anywhere;border-bottom:1px solid var(--line)}
+.access-table th {position:sticky;top:0;background:var(--alt);color:var(--muted);font-weight:550;z-index:1}
+.access-table tr:last-child td {border-bottom:0}
+.access-table tbody tr:hover {background:var(--alt)}
+.access-table td:first-child {width:1%;white-space:nowrap;max-width:38vw;overflow:hidden;text-overflow:ellipsis}
+.access-details {border-top:1px solid var(--line);padding-top:12px}
+.access-details summary {cursor:pointer;font-weight:600}
+.access-details[open] summary {margin-bottom:10px}
+#access-logout {display:inline-flex;align-items:center;justify-content:center;gap:6px;flex-shrink:0;white-space:nowrap}
+#access-user {font-weight:500;max-width:min(16vw,170px);overflow:hidden;text-overflow:ellipsis;color:var(--blue)}
+#access-logout .access-separator {color:var(--muted)}
+@media(min-width:926px){
+  nav#sections {max-height:calc(100dvh - var(--bar));overflow-y:auto;scrollbar-width:thin}
+}
+@media(max-width:820px){
+  header:has(#access-logout) .brand-title {display:none}
+}
+@media(max-width:620px){
+  .access-page header:has(#access-logout) .brand span {display:none}
+  .access-page header:has(#access-logout) {min-height:55px;padding-block:8px}
+  header #access-logout {flex-direction:column;gap:1px;line-height:1.12;padding-block:3px}
+  #access-user {font-size:11px;max-width:clamp(44px,13vw,78px)}
+  #access-logout .access-separator {display:none}
+}
+@media(max-width:445px){
+  header:has(#access-logout) #wiki-link span,header:has(#access-logout) #language-toggle svg {display:none}
+  header:has(#access-logout) #wiki-link svg {display:block}
+  header:has(#access-logout) #language-toggle {min-width:32px}
+}
+@media(max-width:350px){
+  header:has(#access-logout) .toolbar {gap:3px}
+  header:has(#access-logout) .toolbar>:is(button,.button) {padding-inline:3px}
+}
+#security .access-table td:first-child {width:32%;white-space:normal}
+#security .access-table td:last-child {width:35%}
+#security .access-table td:last-child .access-row {justify-content:flex-end}
+#security .access-table :is(th,td) {padding:10px 8px}
+#security .access-danger {color:var(--red)}
+@media(max-width:600px){
+  .access-page header {padding:10px 12px;gap:8px}
+  .access-page .brand {font-size:14px;gap:5px}
+  .access-page .brand svg {width:26px;height:26px}
+  .access-actions {margin-left:auto;justify-content:flex-end;gap:6px}
+  .access-page button {padding-inline:9px}
+  .access-table :is(th,td) {padding:9px 5px;font-size:13px}
+  .access-metric .access-note {font-size:12px}
+  .access-metric strong {font-size:15px}
+  .access-title input[type=search] {width:100%}
+  .access-title form input {flex:1}
+  #security .access-table thead {display:none}
+  #security .access-table tbody {display:block}
+  #security .access-table tr {display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:12px 0;border-top:1px solid var(--line)}
+  #security .access-table td {display:block;border:0;padding:0;width:100%;min-width:0;max-width:none}
+  #security .access-table td:first-child {font-weight:600;width:100%}
+  #security .access-table td:last-child {grid-column:1/-1;width:100%}
+  #security .access-table td:last-child .access-row {justify-content:flex-start}
+  #security .access-table td::before {display:none}
+  #security .access-table button {padding-inline:10px;font-size:13px}
+}

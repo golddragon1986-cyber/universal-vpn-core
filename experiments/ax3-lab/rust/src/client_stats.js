@@ -12,7 +12,7 @@ window.showClientStats=ip=>{
 const words={
  'Список клиентов':'Client list','Статистика':'Statistics','Статистика клиентов':'Client statistics',
  'Найти клиента':'Find client','IP, сеть, имя или MAC':'IP, subnet, name or MAC',
- 'Только с соединениями':'With connections only','По трафику':'Most traffic',
+ 'Активные':'Active','Все':'All','Фильтр по соединениям':'Filter by connections','По трафику':'Most traffic',
  'По приёму':'Most received','По передаче':'Most sent','По соединениям':'Most connections',
  'По IP-адресу':'IP address','Сортировка клиентов':'Sort clients','Поиск по статистике':'Search statistics',
  'Учёт с':'Accounting since','Последний замер':'Last sample','Адресов':'Addresses',
@@ -42,8 +42,10 @@ style.textContent=`
 .cs-tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .cs-tools input[type=search]{flex:1 1 200px;min-width:0}
 .cs-tools select{width:auto;max-width:100%}
-.cs-check{display:flex;align-items:center;gap:7px;cursor:pointer;font-size:13px}
-.cs-check input{width:16px;height:16px;margin:0}
+.cs-view{display:flex;align-items:stretch;gap:3px;padding:3px;border:1px solid var(--line);border-radius:8px;background:#121b29}
+.cs-view button{background:transparent;border:0;border-radius:6px;color:var(--muted);padding:4px 11px;font-size:13px;min-height:calc(var(--control-height) - 8px)}
+.cs-view button[aria-pressed=true]{color:white;background:#2c456e}
+@container client-stats (max-width:440px){.cs-tools .cs-view{flex:1}.cs-view button{flex:1}}
 .cs-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border:1px solid var(--line);border-radius:10px;overflow:hidden}
 .cs-summary>div{padding:10px 14px;min-width:0}
 .cs-summary>div+div{border-left:1px solid var(--line)}
@@ -101,11 +103,21 @@ window.createClientStats=({ipRange,raw,dom,input,menu})=>{
  if(!style.isConnected)document.head.append(style);
  const host=el('div','box stack');host.id='client-stats';
  const query=input('','Поиск по статистике');query.type='search';query.placeholder='IP, сеть, имя или MAC';
- const active=el('input');active.type='checkbox';
+ let activeOnly=false;
+ const active=button('Активные',()=>{choose(true);filter()});
+ const allClients=button('Все',()=>{choose(false);filter()});
+ const group=dom('div','cs-view',active,allClients);
+ group.setAttribute('role','group');group.setAttribute('aria-label','Фильтр по соединениям');
+ function choose(value){
+   activeOnly=value;
+   active.setAttribute('aria-pressed',String(value));
+   allClients.setAttribute('aria-pressed',String(!value));
+ }
+ choose(false);
  const sort=menu([['total','По трафику'],['download','По приёму'],['upload','По передаче'],
    ['live','По соединениям'],['ip','По IP-адресу']],'total','Сортировка клиентов');
- const reset=button('Сбросить фильтры',()=>{query.value='';active.checked=false;sort.value='total';filter();query.focus()});
- const tools=dom('div','cs-tools',query,sort,dom('label','cs-check',active,el('span','','Только с соединениями')),reset);
+ const reset=button('Сбросить фильтры',()=>{query.value='';choose(false);sort.value='total';filter();query.focus()});
+ const tools=dom('div','cs-tools',query,sort,group,reset);
  const meta=el('div','cp-meta'),summary=el('div','cs-summary'),warning=el('small','warn');
  const table=el('table','wide'),head=table.createTHead().insertRow(),body=table.createTBody();
  const columns=['IP-адрес','Соединений','Принято','Отправлено','Суммарно','Доля трафика'];
@@ -122,14 +134,14 @@ window.createClientStats=({ipRange,raw,dom,input,menu})=>{
    {day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'});
  const metric=(caption,value,cls='')=>dom('div','',el('small','',caption),el('b',cls,value));
  function filter(){pageNo=0;selected='';draw()}
- query.oninput=active.onchange=sort.onchange=filter;
+ query.oninput=sort.onchange=filter;
  function update(context,leases,snapshot,liveDHCP){
    ctx=context;
    const s=ctx.s,t=s.traffic||{},counts=t.clients||{};
    liveOK=!!(t.online&&t.live);
    partial=!!(t.live_capped||t.source==='sampled'&&t.capped);
    active.disabled=!liveOK;
-   if(!liveOK)active.checked=false;
+   if(!liveOK&&activeOnly){choose(false);pageNo=0}
    const live=liveOK?t.live:{};
    // A subnet policy is not a traffic record. Use only individual IPs here.
    const byIP=new Map(),all=new Set([...Object.keys(counts),...Object.keys(live)]);
@@ -172,7 +184,7 @@ window.createClientStats=({ipRange,raw,dom,input,menu})=>{
    if(t.save_error)alerts.push('Ошибка сохранения счётчиков.');
    warning.hidden=!alerts.length;warning.replaceChildren(...alerts.map(x=>dom('span','',x,' ')));
    if(requested!==undefined){
-     selected=query.value=requested;requested=undefined;active.checked=false;pageNo=0;sort.value='total'
+     selected=query.value=requested;requested=undefined;choose(false);pageNo=0;sort.value='total'
    }
    draw()
  }
@@ -211,7 +223,7 @@ window.createClientStats=({ipRange,raw,dom,input,menu})=>{
  function draw(){
    const q=query.value.trim().toLowerCase(),range=ipRange(q);
    const filtered=rows.filter(r=>{
-     if(active.checked&&!r.live)return false;
+     if(activeOnly&&!r.live)return false;
      if(!q)return true;
      if(range){
        const point=ipRange(r.ip)?.[0];

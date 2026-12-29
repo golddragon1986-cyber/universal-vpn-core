@@ -260,7 +260,7 @@
     summary.append(note('Панель · '+(data.installed?.panel||'Rust')),note(github.platform||'Linux'));
     if(cache.checked)summary.append(note('Проверено · '+new Date(cache.checked*1000).toLocaleString('ru-RU')),note('Версий · '+total));
     else summary.append(note('Каталог ещё не загружен'));
-    top.append(refresh,summary);wrapper.append(top);
+    top.append(summary,refresh);$('component-catalog').replaceChildren(top);
     if(readError)wrapper.append(retryMessage());
     if(data.updaterError)wrapper.append(el('div','warn',data.updaterError));
     const issues={...cache.errors};
@@ -277,7 +277,7 @@
     }
     if(!github.supported)wrapper.append(note('Установка доступна в образах Linux ARMv7, ARM64, x86 и x86-64.'));
     wrapper.append(status,transfer);
-    host.replaceChildren(wrapper,grid);
+    wrapper.className='stack';host.replaceChildren(wrapper,grid);
     table(grid.id,['Компонент','Текущая версия','Доступные версии','Управление'],rows.map(r=>r.row));
     const why='Панель и Mihomo обновляются из выпусков Universal VPN Core. Версии Mihomo из MetaCubeX доступны только для просмотра.';
     noteBox.prepend(note('Если для двух версий не хватает места, обновление выполняется в ОЗУ с автоматическим откатом при ошибке. Не отключайте питание.'),note(why),note('Для установки из GitHub нужен архив для этой архитектуры с опубликованной суммой SHA-256.'));

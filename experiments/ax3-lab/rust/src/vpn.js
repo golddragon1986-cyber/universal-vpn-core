@@ -156,6 +156,7 @@ const flag=selector([['','Все статусы'],['yes','Включены'],['n
 const top=row('spread v-heading'),items=row('stack v-index'),tools=row('v-tools'),summary=row('v-info');
 const flash=el('div','warning');flash.hidden=true;flash.setAttribute('role','status');
 const bar=row('box stack',row('v-search',field('Подписка',group),field('Тип соединения',kind),field('Клиент',clientFilter),field('Статус',flag)),tools);
+const mutate=(...args)=>writeControl(act(...args));
 const bulkMenu=(name,fn,cls='')=>act(name,fn,cls,!marks.size||!!task||checking);
 let total=0,done=0,passed=0,failures=0;
 const progress=()=> 'Проверено '+done+' из '+total+' · доступно '+passed+(failures?' · ошибок проверки '+failures:'');
@@ -177,9 +178,9 @@ function updateTools(){
     return
   }
   const chosen=()=>batchNames(selected,n=>marks.has(n.name));
-  const check=act('Проверить и выбрать доступные',()=>checks(ordinary,true),'primary',!ordinary.length||!!task);
+  const check=mutate('Проверить и выбрать доступные',()=>checks(ordinary,true),'primary',!ordinary.length||!!task);
   tools.replaceChildren(check,
-      act('Выбрать неактивные',()=>{marks.clear();ordinary.filter(n=>!n.enabled).forEach(n=>marks.add(n.name));draw()},'',!ordinary.length||!!task),
+      mutate('Выбрать неактивные',()=>{marks.clear();ordinary.filter(n=>!n.enabled).forEach(n=>marks.add(n.name));draw()},'',!ordinary.length||!!task),
       act('Совместимость и клиент',()=>compatibility(selected.length?selected:visible),'',!visible.length||!!task));
   if(filtered()||tab()&&group.value!=='-')tools.append(act('Сбросить фильтры',resetFilters));
   if(selected.length)tools.append(row('v-bulk',
@@ -240,7 +241,12 @@ async function checks(entries,select=false){
 }
 let lastReport=null;
 const confirmChange=message=>confirm(window.uiText?.(message)??message);
+const assigned=(n,snapshot=data)=>!!n.assigned||list(snapshot.assigned_channels).includes(n.name);
 function confirmDisable(snapshot,args,active=false){
+  if(list(snapshot.nodes).some(n=>assigned(n,snapshot)&&(n.name===args.name||args.names?.includes(n.name)||
+    !n.profile&&args.subscription&&n.subscription_id===args.subscription))){
+    toast('Канал назначен клиенту. Сначала измените назначение в разделе «Клиенты»',true);return false
+  }
   const channel=snapshot.preferred||snapshot.channel;
   const primary=list(snapshot.nodes).some(n=>(n.channel||'CHANNEL-'+n.name)===channel&&
     (args.name?n.name===args.name:!n.profile&&(args.subscription?n.subscription_id===args.subscription:args.names?.includes(n.name))));
@@ -365,9 +371,9 @@ function item(n){
   },'v-toggle'+(enabled?' positive':''),disabled);
   if(n.profile)state.title=enabled?(primary?'Отключить сценарий и перейти на DIRECT':active?'Отключить сценарий':'Отключить отдельный канал'):
     'Сделать доступным для выбора маршрута, сети и клиента без смены сценария';
-  if(n.assigned){
-    state.disabled=true;
-    state.title='Профиль используется персональным сценарием. Сначала измените назначения клиентов';
+  if(assigned(n)){
+    state.disabled=true;state.textContent='У клиентов';state.classList.add('positive');
+    state.title='Канал назначен клиенту. Сначала измените назначение в разделе «Клиенты»';
   }
   const r=row('v-row v-entry'+(selected?' v-picked':''),expand,flagIcon(n),identity,meter,probeButton(n),state);
   marked.onchange=()=>{
@@ -450,14 +456,14 @@ function subscription(sub,members){
   title.append(el('b',sub.enabled?'positive':'',sub.name+' ('+count+')'),el('small','',meta),usage);
   const loading=!!task||checking;
   const eligible=visibleChecks(members);
-  const probe=act('Проверка серверов',()=>checks(members),'',loading||!eligible.length);
+  const probe=mutate('Проверка серверов',()=>checks(members),'',loading||!eligible.length);
   probe.title='Будет проверено '+eligible.length+' из '+members.length+' показанных соединений без смены сценария. До '+probeLimit+' одновременно, таймаут 5 с';
-  const refresh=act('Обновить',()=>save('refresh',{subscription:sub.id}),'',loading||!sub.configured);
+  const refresh=mutate('Обновить',()=>save('refresh',{subscription:sub.id}),'',loading||!sub.configured);
   refresh.title=sub.configured?'Обновить список серверов и сценарии':'Укажите адрес подписки в редакторе';
   const buttons=row('flex wrap v-subtools',refresh,
       act('Изменить',()=>subscriptionEditor(sub),'',loading),
       act('Балансировка',()=>balanceEditor(sub),sub.automation?.enabled?'positive':'',loading),probe,
-      act('Удалить',()=>remove({subscription:sub.id},window.uiText('Удалить подписку «')+sub.name+window.uiText('» вместе с её соединениями, сценариями и балансировщиками?')),'negative',loading));
+      mutate('Удалить',()=>remove({subscription:sub.id},window.uiText('Удалить подписку «')+sub.name+window.uiText('» вместе с её соединениями, сценариями и балансировщиками?')),'negative',loading));
   head.append(title,buttons);details.append(head);
   const ordinary=members.filter(n=>!n.profile),actions=row('flex');
   const line=row('spread v-subline');
@@ -473,7 +479,7 @@ function subscription(sub,members){
       return save('set_enabled',full?{subscription:sub.id,enabled}:{names,enabled})
     };
     actions.append(act(full?'Включить все':'Включить показанные',()=>choose(true),'',loading||ordinary.every(n=>n.enabled)&&!(auto&&sub.balance_paused)),
-      act(full?'Отключить все':'Отключить показанные',()=>choose(false),'',loading||ordinary.every(n=>!n.enabled)&&!(auto&&!sub.balance_paused)))
+      act(full?'Отключить все':'Отключить показанные',()=>choose(false),'',loading||ordinary.some(n=>assigned(n))||ordinary.every(n=>!n.enabled)&&!(auto&&!sub.balance_paused)))
   }
   actions.append(act('Обновить трафик',()=>save('usage',{subscription:sub.id}),'',loading||!sub.configured));
   line.append(el('small','hint','Включено '+sub.enabled+' из '+sub.count),actions);
@@ -525,7 +531,7 @@ function draw(){
   if(!initialized)return;
   const flat=tab(),loading=!!task||checking;
   if(top.dataset.mode!==flat+':'+loading){
-    const controls=row('flex wrap',search,flat?act('Импорт соединений',importEditor,'primary',loading):act('Добавить подписку',()=>subscriptionEditor(),'primary',loading));
+    const controls=row('flex wrap',search,flat?mutate('Импорт соединений',importEditor,'primary',loading):mutate('Добавить подписку',()=>subscriptionEditor(),'primary',loading));
     if(section){
       top.replaceChildren(controls);
       onBusy?.(loading)
@@ -813,13 +819,14 @@ function scenarioView(scenario){
 async function subscriptionEditor(sub){
   const revision=data.revision;
   const source=sub?await window.moduleRun('vpn','subscription',{subscription:sub.id}):{};
-  const savedURL=source.configured?(await window.moduleRun('vpn','subscription_address',{subscription:sub.id})).url:'';
+  const savedURL=source.configured&&!window.readerMode?.active?(await window.moduleRun('vpn','subscription_address',{subscription:sub.id})).url:'';
   if(data.revision!==revision)throw new Error('Данные подписки изменились. Откройте редактор заново.');
   const form=dialog(sub?'Изменить подписку':'Добавить подписку',true);
   const name=input(sub?.name||''),url=input(savedURL,'url','https://…'),profile=selector(modes,sub?.profile||'standard','Профиль запроса');
   url.autocomplete='off';url.spellcheck=false;url.autocapitalize='none';
   form.d.addEventListener('close',()=>{url.value=''},{once:true});
   name.required=!!sub;url.required=true;url.pattern='https://.+';url.maxLength=4096;name.maxLength=160;
+  if(window.readerMode?.active){url.placeholder=window.uiText('Секретные параметры скрыты');url.required=false}
   if(!sub)name.placeholder='Из ответа сервера';
   const options=row('v-grid',field(sub?'Название':'Название (необязательно)',name),field('Профиль запроса',profile),field('HTTPS-адрес подписки',url,true));
   const interval=input(source.usage_interval??(sub?0:5),'number'),client=chooseClient(source.client||'mihomo');
@@ -916,22 +923,43 @@ function write(obj,path,value){
   }else cur[key]=value
 }
 function proxyFields(host,proxy){
+  if(['socks5','http'].includes(proxy.type)&&proxy.servername){
+    proxy.sni ||= proxy.servername;
+    delete proxy.servername
+  }
   const groups=Object.hasOwn(schema,proxy.type)?schema[proxy.type]:[{label:'Подключение',fields:[{path:['server'],label:'Адрес'},{path:['port'],label:'Порт',kind:'number'}]}];
   const fields=[],sets=[];host.replaceChildren();
-  function visible(f){return (f.when||[]).every(([path,values])=>values.includes(read(proxy,path)))}
+  const peerFields=new Set(['server','port','public-key','pre-shared-key','reserved','allowed-ips']);
+  function valueOf(path){
+    const value=read(proxy,path);
+    if(value==null&&path[0]==='amnezia-wg-option'&&path[1]==='version'&&proxy['amnezia-wg-option'])return 2;
+    return value
+  }
+  function visible(f){
+    if(proxy.type==='wireguard'&&list(proxy.peers).length&&peerFields.has(f.path[0]))return false;
+    return (f.when||[]).every(([path,values])=>values.includes(valueOf(path)))
+  }
   function refreshFields(){
-    for(const [f,l] of fields)l.hidden=!visible(f);
+    for(const [f,l,c] of fields){
+      l.hidden=!visible(f);
+      if(f.path[0]==='port'){
+        const range=proxy.type==='mieru'?proxy['port-range']:['hysteria','hysteria2'].includes(proxy.type)?proxy.ports:null;
+        c.required=!l.hidden&&!String(range||'').trim();
+        c.setCustomValidity(!l.hidden&&proxy.type==='mieru'&&range&&c.value?'Укажите порт или диапазон портов':'')
+      }
+    }
     for(const [block,grid] of sets)block.hidden=Array.from(grid.children).every(l=>l.hidden)
   }
   for(const group of groups){
     const block=el('fieldset','v-group'),grid=row('v-grid');
     sets.push([block,grid]);block.append(el('legend','',group.label),grid);
     for(const f of group.fields){
-      const v=read(proxy,f.path)??f.default??null;
+      const v=valueOf(f.path)??f.default??null;
       let c,get;
       switch(f.kind){
         case 'number':
           c=input(v,'number');get=()=>c.value?Number(c.value):null;
+          if(f.path[0]==='padding-rate'){c.step='any';c.min=0;c.max=1}
           if(f.path[0]==='port'){c.min=1;c.max=65535;c.required=true}
           break;
         case 'select':{
@@ -1003,7 +1031,7 @@ async function editor(n,context=null){
   function set(value){
     if(value===asJson)return;
     try{
-      if(value){validate();code.value=JSON.stringify(proxy,null,2)}
+      if(value){if(!source.masked)validate();code.value=JSON.stringify(proxy,null,2)}
       else{proxy=parse();validate=proxyFields(host,proxy)}
       asJson=value;form.error.textContent='';show()
     }catch(e){form.warn(e)}
@@ -1021,6 +1049,10 @@ async function editor(n,context=null){
     clientHint.textContent='Участник работает в ядре Mihomo вместе со сценарием. Локальные изменения сохранятся при обновлении подписки.'
   }
   const warn=el('small','warn','JSON содержит ключи доступа. Не публикуйте его. Системное имя канала закреплено за соединением.');
+  if(source.masked){
+    warn.textContent='Секретные параметры скрыты';
+    form.content.append(el('small','hint','Секретные параметры скрыты'))
+  }
   function show(){
     host.hidden=about.hidden=asJson;code.hidden=warn.hidden=!asJson;
     params.setAttribute('aria-pressed',String(!asJson));json.setAttribute('aria-pressed',String(asJson));
@@ -1051,8 +1083,8 @@ async function editor(n,context=null){
       compareProvider()
     }
   }
-  if(n.modified)form.footer.append(act('Вернуть настройки провайдера',()=>{if(confirmChange('Сразу применить настройки провайдера?'))form.send('reset',identity)}));
-  if(!n.member&&!n.profile)form.footer.insertBefore(act('Удалить',()=>remove({names:[n.name]},'Удалить соединение «'+n.label+'»?',form.d),'negative'),form.error.nextSibling);
+  if(n.modified)form.footer.append(mutate('Вернуть настройки провайдера',()=>{if(confirmChange('Сразу применить настройки провайдера?'))form.send('reset',identity)}));
+  if(!n.member&&!n.profile)form.footer.insertBefore(mutate('Удалить',()=>remove({names:[n.name]},'Удалить соединение «'+n.label+'»?',form.d),'negative'),form.error.nextSibling);
   show();
   form.show(()=>{
     if(asJson)proxy=parse();else validate();
@@ -1150,6 +1182,86 @@ schema.openvpn=[
    {path:['remote-dns-resolve'],label:'Удалённое разрешение имён',kind:'boolean'},
    {path:['dns'],label:'Серверы DNS',kind:'list'}]}
 ];
+
+// The imported object remains the source of truth. Optional fields have no
+// implicit defaults and are written only after an explicit user edit.
+schema.naive=[{label:'Naive',fields:[...endpoint,...identity,
+  {...parameter('protocol','Протокол','select'),options:[['https','HTTPS'],['http','HTTP'],['quic','QUIC']]},
+  parameter('sni','SNI'),parameter('udp','UDP','boolean'),parameter('udp-over-tcp','UDP поверх TCP','boolean'),
+  parameter('udp-over-tcp-version','Версия UoT','number'),parameter('extra-headers','Дополнительные заголовки'),
+  parameter('idle-timeout','Таймаут простоя, с','number'),parameter('tunnel-timeout','Время жизни туннеля, с','number'),
+  parameter('insecure-concurrency','Параллельные туннели (снижает приватность)','number'),parameter('ech-opts','ECH','json')]}];
+const proxyOption=(type,key)=>schema[type].flatMap(g=>g.fields).find(f=>f.path.length===1&&f.path[0]===key);
+for(const type of ['http','socks5'])proxyOption(type,'servername').path=['sni'];
+for(const type of ['http','hysteria'])for(const group of schema[type])group.fields=group.fields.filter(f=>f.path[0]!=='udp');
+proxyOption('http','alpn').placeholder='http/1.1';
+proxyOption('socks5','alpn').placeholder='';
+proxyOption('mieru','port-range').placeholder='10000-20000';
+const gecko=proxyOption('hysteria2','obfs');
+gecko.options.push(['gecko','Gecko']);
+gecko.clear.push([[null,'','salamander'],[['obfs-min-packet-size'],['obfs-max-packet-size']]]);
+proxyOption('hysteria2','obfs-password').when[0][1].push('gecko');
+for(const cipher of ('aes-128-ctr aes-192-ctr aes-256-ctr aes-128-cfb aes-192-cfb aes-256-cfb aes-128-ccm aes-192-ccm aes-256-ccm '+
+  'aes-128-gcm-siv aes-256-gcm-siv chacha20-ietf chacha20 xchacha20 chacha8-ietf-poly1305 xchacha8-ietf-poly1305 '+
+  'lea-128-gcm lea-192-gcm lea-256-gcm rabbit128-poly1305 aegis-128l aegis-256 aez-384 deoxys-ii-256-128 rc4-md5 none').split(' '))
+  proxyOption('ss','cipher').options.push([cipher,cipher]);
+function moreOptions(types,kind,keys){
+  for(const type of types.split(' ')){
+    let group=schema[type].find(g=>g.label==='Дополнительно · Mihomo');
+    if(!group){group={label:'Дополнительно · Mihomo',fields:[]};schema[type].push(group)}
+    for(const key of keys.split(' ')){
+      const opt=parameter(key,key,kind);
+      if(key.startsWith('obfs-'))opt.when=[[['obfs'],['gecko']]];
+      group.fields.push(opt)
+    }
+  }
+}
+moreOptions('http socks5 ss tailscale zerotier easytier naive','text','ip-version');
+moreOptions('http socks5 vless vmess trojan hysteria hysteria2 tuic anytls trusttunnel','text','name-cert-verify');
+moreOptions('vless vmess trojan anytls','json','jls-opts restls-opts shadow-tls-opts');
+moreOptions('http','json','headers');
+moreOptions('vmess','json','tlsmirror-opts');
+moreOptions('vmess','boolean','global-padding authenticated-length');
+moreOptions('hysteria2 tuic shadowquic masque trusttunnel','text','bbr-profile');
+moreOptions('hysteria2 masque','number','handshake-timeout');
+moreOptions('hysteria2','number','obfs-min-packet-size obfs-max-packet-size');
+moreOptions('hysteria2','json','realm-opts');
+moreOptions('hysteria tuic','boolean','fast-open');
+moreOptions('hysteria shadowquic','number','recv-window recv-window-conn');
+moreOptions('hysteria','text','ports');
+moreOptions('hysteria','number','hop-interval');
+moreOptions('hysteria','boolean','disable-mtu-discovery');
+moreOptions('tuic','boolean','disable-sni');
+moreOptions('tuic','text','ip');
+moreOptions('tuic','number','max-open-streams max-udp-relay-packet-size');
+moreOptions('wireguard masque zerotier openvpn','json','ip-stack');
+moreOptions('anytls snell','text','client-fingerprint');
+moreOptions('anytls','text','client-metadata');
+moreOptions('anytls','number','idle-session-check-interval idle-session-timeout min-idle-session');
+moreOptions('snell','text','mode');
+moreOptions('snell','boolean','reuse');
+moreOptions('snell','secret','userkey');
+moreOptions('mieru','text','handshake-mode traffic-pattern');
+moreOptions('shadowquic','number','cwnd max-datagram-frame-size');
+moreOptions('shadowquic','boolean','disable-mtu-discovery');
+moreOptions('sudoku','text','custom-table server-key udp-mode');
+moreOptions('sudoku','list','custom-tables');
+moreOptions('sudoku','number','padding-rate conns');
+moreOptions('sudoku','boolean','enable-pure-downlink');
+moreOptions('sudoku','json','httpmask');
+moreOptions('masque trusttunnel','text','congestion-controller');
+moreOptions('masque','boolean','remote-dns-resolve');
+moreOptions('trusttunnel','boolean','health-check');
+moreOptions('tailscale','list','advertise-tags');
+moreOptions('zerotier','boolean','encrypted-hello');
+moreOptions('zerotier','text','tcp-fallback-mode tcp-fallback-relay');
+moreOptions('zerotier','json','orbit');
+moreOptions('easytier','text','instance-name encryption-algorithm local-public-key tld-dns-zone');
+moreOptions('easytier','secret','local-private-key');
+moreOptions('easytier','boolean','disable-kcp-input disable-p2p disable-quic-input enable-kcp-proxy enable-quic-proxy latency-first secure-mode');
+moreOptions('openvpn','text','dev');
+moreOptions('openvpn','json','peer-info');
+moreOptions('openvpn','boolean','udp');
 
 const main=createPanel();
 window.renderVPN=main.render;

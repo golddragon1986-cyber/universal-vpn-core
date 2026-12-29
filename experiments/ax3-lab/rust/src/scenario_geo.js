@@ -99,7 +99,13 @@ window.scenarioGeo=(data,settings,version,ctx,ordinary,rows,append,rerender)=>{
  function addSource(){
    const d=modal('Добавить GeoDAT');
    const ready=sources.filter(r=>!r.key.startsWith('meta:')&&!aliases.has(r.key)&&!bound(r)&&(r.preset||providerKeys.has(r.key)));
-   const pick=select([...ready.map(r=>[r.key,title(r)+(r.available?'':' · загрузить')]),['','Новый источник HTTPS'],['meta:catalog','Каталог MetaCubeX']]);
+   const pick=select(ready.map(r=>[r.key,title(r)+(r.available?'':' · загрузить')]));
+   const existing=field('Источник',pick),modes=el('div','segments geo-modes');
+   let mode=ready.length?'existing':'new';
+   for(const [key,title] of [['existing','Существующий'],['new','Новый источник HTTPS'],['catalog','Каталог MetaCubeX']]){
+     const b=button(title,()=>{mode=key;change()},key==='existing'&&!ready.length);
+     b.dataset.source=key;modes.append(b);
+   }
    const form=el('div','stack'),name=input('','Имя набора'),address=input('','https://…'),mirror=el('textarea');
    const family=select([['domain','GeoSite · домены'],['ipcidr','GeoIP · сети']]),route=downloadVia();
    const fmt=select([['dat','GeoDAT'],['mrs','MRS']]),category=input('','Например, ru');
@@ -121,26 +127,28 @@ window.scenarioGeo=(data,settings,version,ctx,ordinary,rows,append,rerender)=>{
    const catalog=window.metaCubePicker(route);
    catalog.selected.append(probe(catalog.args));
    function change(){
-     catalog.root.hidden=pick.value!=='meta:catalog';
-     form.hidden=!!pick.value;
-     via.hidden=!!pick.value&&!!known(pick.value)?.available;
+     for(const b of modes.children)b.setAttribute('aria-pressed',String(b.dataset.source===mode));
+     existing.hidden=mode!=='existing';
+     catalog.root.hidden=mode!=='catalog';
+     form.hidden=mode!=='new';
+     via.hidden=mode==='existing'&&!!known(pick.value)?.available;
      cat.hidden=tags.hidden=fmt.value==='mrs';
-     note.textContent=known(pick.value)?.available?'Набор станет доступен для правил сценария.':
+     note.textContent=mode==='existing'&&known(pick.value)?.available?'Набор станет доступен для правил сценария.':
        'Загрузка добавит набор в общий черновик GeoDAT. Для маршрутизации добавьте правило.';
    }
    const via=field('Маршрут загрузки',route);
    form.append(probe(args));
    fmt.onchange=pick.onchange=change;change();
-   d.content.append(field('Источник',pick),via,catalog.root,form,note);
+   d.content.append(modes,existing,via,catalog.root,form,note);
    let saving=false;
    d.save('Добавить в сценарий',async()=>{
      if(saving)throw Error('Загрузка уже начата.');
      saving=true;d.dialog.inert=true;
      try{
-       const meta=pick.value==='meta:catalog'?catalog.args():null;
-       const key=meta?.key||pick.value||name.value.trim();
+       const meta=mode==='catalog'?catalog.args():null;
+       const key=mode==='existing'?pick.value:meta?.key||name.value.trim();
        if(!key)throw Error('Укажите название набора.');
-       if(meta||!pick.value)await stage('add',meta||args());
+       if(mode!=='existing')await stage('add',meta||args());
        else if(!known(key)?.available)await stage('builtin',{key,download_route:route.value});
        if(!providerKeys.has(key))throw Error('Набор недоступен. Проверьте раздел GeoDAT.');
        aliases.set(key,'');sync();rerender();

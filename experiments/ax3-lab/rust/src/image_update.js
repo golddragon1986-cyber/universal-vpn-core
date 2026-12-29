@@ -189,7 +189,7 @@ document.querySelector('#image-update h3').textContent=tr('Образ конте
 listButton.textContent=tr('Выбрать версию','Choose version');
 picker.setAttribute('aria-label',tr('Целевая версия UvpnC','Target UvpnC version'));
 more.textContent=tr('Ещё','Load more');
-summary.textContent=tr('Выберите выпуск для всего образа или отдельных компонентов.','Select a release for the full image or individual components.');
+summary.textContent='';
 window.lockVersions=lock=>{
  picker.disabled=listButton.disabled=more.disabled=lock;
  archive.disabled=lock||blocked||!!archive.dataset.required;

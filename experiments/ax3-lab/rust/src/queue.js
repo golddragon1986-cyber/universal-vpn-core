@@ -16,7 +16,7 @@
   const names={
     'memory-apply':'Изменение лимитов ОЗУ',
     legacy:'Проверка сценария 0.7.3',up:'Перемещение вверх',down:'Перемещение вниз',reorder:'Изменение порядка',
-    client_change:'Изменение клиента',client_lease:'Настройки DHCP-клиента',client_sync:'Синхронизация сетей LAN',
+    client_change:'Изменение клиента',client_lease:'Настройки DHCP-клиента',client_sync:'Синхронизация сетей LAN',router_restore:'Восстановление правил и маршрутов RouterOS',
     catalog:'Каталог GeoDAT',routes_page:'Список маршрутов',browse:'Содержимое набора',automation:'Настройки балансировки',
     subscription:'Параметры подписки',usage:'Обновление трафика',upsert:'Изменение настроек',remove:'Удаление',toggle:'Состояние',
     inspect:'Просмотр',connection:'Параметры соединения',reset:'Сброс параметров',assign_client:'Выбор клиента',
@@ -180,7 +180,7 @@
        }
     }
   }
-  window.request=(path,data)=>queueable(path,data)?wait(path,data):transport(path,data);
+  window.request=(path,data)=>!window.readerMode?.active&&queueable(path,data)?wait(path,data):transport(path,data);
   const full=()=>$('queue')&&!$('queue').closest('[hidden]');
   const visible=()=>!document.hidden&&(preview||full());
   const live=()=>window.telemetryLive?.()===true;
@@ -207,7 +207,7 @@
        const title=el('div');title.append(el('strong','','№'+r.key+' · '+operationName(r)));
        title.append(details(r,expanded));
        const elapsed=active(r)?Math.max(0,time-(r.started||r.at))*1000:r.ms;
-       const cancel=r.state==='queued'&&r.queued?button('Отменить',async e=>{
+       const cancel=r.state==='queued'&&r.queued?writeButton('Отменить',async e=>{
           const b=e.currentTarget;b.disabled=true;
           try{await call('cancel',{key:r.key});toast('Операция отменена')}
           catch(error){toast(error.message,true)}finally{b.disabled=false;schedule(50)}
@@ -253,7 +253,7 @@
     for(const [key,value] of [['','Все состояния'],['active','В работе и ожидают'],['error','Ошибки и прерванные'],['partial','Частично'],['done','Успешные'],['canceled','Отменённые']])filter.add(new Option(value,key));
     find=el('input');find.type='search';find.placeholder='Номер, операция или ошибка';find.setAttribute('aria-label','Найти операцию');
     filter.onchange=find.oninput=draw;
-    clear=button('Очистить завершённые',async()=>{
+    clear=writeButton('Очистить завершённые',async()=>{
        if(!confirm('Очистить историю завершённых операций?'))return;
        clear.disabled=true;
        try{await window.moduleRun('system','clear',{})}

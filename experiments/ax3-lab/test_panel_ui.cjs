@@ -4,6 +4,7 @@
 'use strict';
 
 const fs = require('node:fs');
+const assert = require('node:assert/strict');
 const path = require('node:path');
 const {chromium} = require('playwright');
 const {isDeepStrictEqual} = require('node:util');
@@ -47,12 +48,32 @@ function installMocks(initial) {
   window.fetch = async (url, opts={}) => {
     const {status} = api;
     if (url === '/api/native/status') return reply(status);
+    if(url==='/api/native/quick-setup'){
+      const body=JSON.parse(opts.body);
+      if(body.installation!==status.quick_setup_id||body.revision!==status.revision)
+        return reply({ok:false,message:'stale'});
+      api.dismissed=body.action;
+      status.quick_setup_id=null;
+      return reply({ok:true});
+    }
     if (url === '/api/lab/status') return reply({status:'ready'});
     if (url === '/api/dashboard') return reply({core_online:true, system:{}, now:1});
     const {module, action, args} = JSON.parse(opts.body || '{}');
     if (module === 'scenario' && action === 'capture' && status.scenarios.some(x => x.id === args.key))
       return reply({ok:true, scenario_capture:false});
+    if (module === 'speed' && action === 'status') return reply({ok:true,running:false});
     if (module === 'vpn' && action === 'subscription') return reply({ok:true});
+    if (module === 'network' && action === 'router_audit') return reply({ok:true,checked:42,token:'preview',can_restore:true,
+      changes:[{path:'ip/route',key:'198.18.0.0/16',problem:'disabled',fields:['disabled'],repairable:true}]});
+    if (module === 'scenario' && action === 'inspect' && status.domainTest)
+      return reply({settings:status.settings,targets:status.network.targets,client_effective:true});
+    if (module === 'network' && action === 'domains' && status.domainTest) {
+      (api.domains??=[]).push(args);
+      const domain=(args.client!=='*'?'laptop':args.key===status.active?'common':'preview')+'.example.org';
+      return reply({ok:true,total:1,source:1,direct:0,filtered:0,local:0,deleted:0,found:1,rows:[
+        {domain,origin:'source',from_set:true,service:'test-mrs',mode:'inherit',enabled:true,valid:true,editable:true}
+      ]});
+    }
     if (module === 'network' && action === 'routes_page') return reply({ok:true, page:1, size:40, count:0, rows:[]});
     if (module === 'router' && action === 'inspect' && status.fixtureRoutes)
       return reply({ok:true, routes:status.fixtureRoutes});
@@ -61,7 +82,14 @@ function installMocks(initial) {
         const {path, body, nonce} = args;
         api.submissions.push({path, body});
         let result = {ok:true};
-        if (path === 'native/switch') {
+        if(path==='native/apply'&&status.quick_setup_id&&body.finish_setup===status.quick_setup_id){
+          if(status.failFirst){
+            status.failFirst=false;result={ok:false,message:'Apply failed'};
+          }else{
+            status.pending=false;status.revision++;status.quick_setup_id=null;
+            result={ok:true,setup_finished:true};
+          }
+        } else if (path === 'native/switch') {
           api.switchLocked = [...document.querySelectorAll('#scenarios-list .scenario-choice')]
             .filter(row => row.tagName === 'BUTTON').every(row => row.disabled);
           status.active = body.id;
@@ -71,6 +99,8 @@ function installMocks(initial) {
           api.unexpected.push(path);
         } else if (body.id !== status.active || body.revision !== status.revision) {
           result = {ok:false, message:'Настройки изменились в другой вкладке. Откройте редактор заново'};
+        } else if (body.module === 'network' && body.action === 'router_restore') {
+          result = {ok:true,checked:42,restored:1,changes:[],can_restore:false};
         } else if (body.module === 'network' && body.action === 'upsert') {
           const rows = status.network[body.args.kind];
           const i = rows.findIndex(row => row.id === body.args.row.id);
@@ -131,6 +161,43 @@ async function openPanel(browser, tab, initial, errors) {
 const button = (root, name) => root.getByRole('button', {name, exact:true});
 const navigate = (page, tab) => page.locator('nav a[data-page="' + tab + '"]').click();
 
+async function setupStart(browser,errors){
+  const fresh={...status(),quick_setup_id:'12345',router_configured:false};
+  for(const action of ['later','finish','apply']){
+    const page=await openPanel(browser,'quick-setup',{...fresh,pending:action==='apply',failFirst:action==='apply'},errors);
+    const wizard=page.locator('#wizard');
+    await button(wizard,'Настроить позже').waitFor();
+    if(action==='later'){
+      await button(wizard,'Настроить позже').click();
+    }else{
+      await button(wizard,'Проверка и применение').click();
+      if(action==='finish')await button(wizard,'Завершить настройку').click();
+      else{
+        for(let attempt=0;attempt<2;attempt++){
+          await button(wizard,'Применить и завершить').click();
+          await page.locator('#draft-submit').click();
+          await page.waitForFunction(()=>!busy&&!pending);
+          if(!attempt){
+            assert(await wizard.isVisible());
+            assert(await button(wizard,'Настроить позже').isVisible());
+          }
+        }
+      }
+    }
+    await page.locator('#overview').waitFor();
+    assert(page.url().endsWith('?tab=overview'));
+    assert.equal(await page.evaluate(()=>testAPI.status.quick_setup_id),null);
+    if(action!=='apply')assert.equal(await page.evaluate(()=>testAPI.dismissed),action);
+    await navigate(page,'quick-setup');
+    assert.equal(await button(wizard,'Настроить позже').count(),0);
+    assert.equal(await wizard.locator('[aria-current=step]').textContent(),'RouterOS');
+  }
+  const upgraded=await openPanel(browser,'overview',status(),errors);
+  assert(await upgraded.locator('#overview').isVisible());
+  await navigate(upgraded,'quick-setup');
+  assert.equal(await button(upgraded.locator('#wizard'),'Настроить позже').count(),0);
+  return {ok:true};
+}
 async function scenarios(browser, errors) {
   const page = await openPanel(browser, 'scenarios', status(), errors);
   const choice = button(page.locator('#scenarios-list'), 'Выбрать');
@@ -157,24 +224,45 @@ async function scenarios(browser, errors) {
 
 async function dns(browser, errors) {
   const page = await openPanel(browser, 'dns', status(), errors);
+  const scope=page.locator('#dns-workspace');
+  const dialog=page.locator('dialog[open]:not(.dns-tool-dialog)');
+  const hosts=page.locator('#dns-hosts');
+  async function openHosts(){
+    if(!await hosts.isVisible())await page.locator('#dns-hosts-open').click();
+    await hosts.waitFor();
+  }
   async function add(name) {
-    const fold = page.locator('#dns-hosts');
-    if (!(await fold.evaluate(node => node.open))) await fold.locator('summary').click();
+    await openHosts();
     const before = await page.evaluate(() => testAPI.submissions.length);
-    await button(fold, 'Добавить запись').click();
-    const dialog = page.locator('dialog[open]');
+    await button(hosts, 'Добавить запись').click();
     await dialog.locator('input').first().fill(name);
     await dialog.locator('textarea:visible').fill('192.0.2.1');
     await button(dialog, saveLabel).click();
-    await page.waitForFunction(() => !document.querySelector('dialog[open]') ||
-      !!document.querySelector('dialog[open] [role=alert]')?.textContent);
+    await dialog.waitFor({state:'hidden'});
+    assert(await hosts.isVisible());
+    assert(await hosts.getByText(name,{exact:true}).isVisible());
+    await button(hosts,'Закрыть').click();
     return page.evaluate(({before,name}) => {
       const row = testAPI.submissions[before]?.body.args.row;
-      return {
-        saved:row?.name === name && state.network.hosts.some(h => h.name === name),
-        error:document.querySelector('dialog[open] [role=alert]')?.textContent || ''
-      };
+      return {saved:row?.name === name && state.network.hosts.some(h => h.name === name)};
     }, {before,name});
+  }
+  assert.equal(await page.locator('#dns .box:visible').count(),2);
+  assert.equal(await scope.locator(':scope > details').count(),2);
+  assert.equal(await scope.locator('.dns-toolbar button').count(),3);
+  await page.locator('#dns-groups > summary').click();
+  assert(!await page.locator('#dns-groups').evaluate(d=>d.open));
+  for (const id of ['zones','diagnostics']) {
+    await page.locator('#dns-'+id+'-open').click();
+    const popup=page.locator('#dns-'+id);
+    assert(await popup.evaluate(d=>d.matches(':modal')));
+    if(id==='diagnostics'){
+      await button(popup,'Проверить DNS').click();
+      await popup.getByText('Введите доменное имя.').waitFor();
+    }
+    await page.keyboard.press('Escape');
+    await popup.waitFor({state:'hidden'});
+    assert(!await page.locator('#dns-groups').evaluate(d=>d.open));
   }
   const control = await add('control.example.org');
   if (!control.saved) throw Error('DNS control failed: ' + JSON.stringify(control));
@@ -184,11 +272,13 @@ async function dns(browser, errors) {
   if (!back.saved) return {ok:false, control:control.saved, afterReturn:false, error:back.error};
   await navigate(page, 'rules');
   await navigate(page, 'dns');
-  await button(page.locator('#dns-hosts'), 'Изменить').first().click();
-  const dialog = page.locator('dialog[open]');
+  await openHosts();
+  await button(hosts, 'Изменить').first().click();
   await dialog.locator('textarea:visible').fill('192.0.2.2');
   await button(dialog, saveLabel).click();
   await dialog.waitFor({state:'hidden'});
+  assert(await hosts.isVisible());
+  assert.equal(await page.locator('#dns-hosts-open .dns-tool-count').innerText(),'2');
   const edited = await page.evaluate(() => testAPI.submissions.length === 3 &&
     state.network.hosts.length === 2 && state.network.hosts[0].addresses[0] === '192.0.2.2');
   await button(page.locator('#dns-hosts'), 'Изменить').first().click();
@@ -224,9 +314,58 @@ async function routeScope(browser, errors) {
   return {ok:exact&&filtered.includes('192.168.88.0/24')&&!filtered.includes('10.0.0.35/32'),exact};
 }
 
+async function domainScope(browser,errors) {
+  const snapshot=status();
+  snapshot.domainTest=true;
+  snapshot.network.clients=[{id:'pc',address:'10.0.0.35',route:'SCENARIO:'+B+':DIRECT',enabled:true,name:'Laptop'}];
+  const page=await openPanel(browser,'dns',snapshot,errors);
+  const panel=page.locator('#dns details').filter({has:page.locator('#network-domains-dns')});
+  await panel.locator('summary').first().click();
+  await panel.getByText('common.example.org').waitFor();
+  await page.locator('#dns-scenario').selectOption(B);
+  await panel.getByText('preview.example.org').waitFor();
+  await page.locator('#dns-client').selectOption('pc');
+  assert.equal(await page.locator('#dns-workspace .dns-toolbar button').count(),1);
+  assert.equal(await page.locator('#dns-hosts,#dns-zones').count(),0);
+  await page.locator('#dns-diagnostics-open').click();
+  await page.locator('#dns-diagnostics[open]').waitFor();
+  await page.keyboard.press('Escape');
+  await panel.getByText('laptop.example.org').waitFor();
+  assert.equal(await panel.getByText('Добавить домены').count(),0);
+  assert.equal(await panel.getByText('Обновить источник').count(),0);
+  assert.equal(await panel.getByText('Очистить источник').count(),0);
+  await button(panel,'Обновить').click();
+  await panel.getByText('Список обновлён из правил и локальных наборов.').waitFor();
+  const last=await page.evaluate(()=>testAPI.domains.at(-1));
+  assert.equal(last.key,B);
+  assert.equal(last.client,'pc');
+  assert.equal(last.refresh,true);
+  await page.locator('#dns-client').selectOption('*');
+  await panel.getByText('common.example.org').waitFor();
+  assert.equal(await page.evaluate(()=>testAPI.submissions.length),0);
+  return {ok:true};
+}
+async function auditRouter(browser,errors) {
+  const page=await openPanel(browser,'core',{...status(),router_configured:true},errors);
+  const repair=page.locator('#router-repair');
+  assert(await repair.isDisabled());
+  await page.locator('#router-audit').click();
+  await page.locator('#core-router-diff tbody tr').first().waitFor();
+  assert.equal(await page.evaluate(()=>testAPI.submissions.length),0);
+  await repair.click();
+  await button(page.locator('dialog[open]'),'Восстановить').click();
+  await page.locator('#core-router-check .positive').waitFor();
+  assert(await repair.isDisabled());
+  const sent=await page.evaluate(()=>testAPI.submissions);
+  assert.equal(sent.length,1);
+  assert.equal(sent[0].body.action,'router_restore');
+  assert.deepEqual(sent[0].body.args,{token:'preview'});
+  return {ok:true};
+}
 async function routes(browser, errors) {
   const page = await openPanel(browser, 'routes', status(), errors);
-  await button(page.locator('#routes'), 'Ручные · 0').click();
+  assert.equal(await page.locator('#routes .segments button').filter({hasText:/Ручные/}).count(),0);
+  await page.locator('#route-client').waitFor();
   await navigate(page, 'clients');
   await navigate(page, 'routes');
   await button(page.locator('#routes'), 'Добавить маршрут').click();
@@ -386,7 +525,7 @@ async function main() {
     '--disable-background-networking', '--disable-sync', '--no-first-run',
     '--disable-component-update', '--host-resolver-rules=MAP * ~NOTFOUND'
   ]});
-  const tests = [scenarios, dns, routes, routeScope, staleTask, availability, nestedOr];
+  const tests = [setupStart, scenarios, dns, domainScope, routes, auditRouter, routeScope, staleTask, availability, nestedOr];
   let failed = 0, broken = 0;
   try {
     for (const test of tests) {

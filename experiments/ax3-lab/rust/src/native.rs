@@ -21,6 +21,8 @@ mod active_channels;
 mod draft;
 #[path = "native_immediate.rs"]
 mod immediate;
+#[path = "native_reader.rs"]
+pub(crate) mod reader;
 pub(crate) use immediate::immediate_request;
 
 pub(crate) const PANEL_VERSION: &str = match option_env!("UVPNC_BUILD_VERSION"){Some(v)=>v,None=>"0.93b"};
@@ -33,6 +35,10 @@ const CATALOG: &str = "/etc/mihomo/native/catalog.json";
 type Checked<T> = Result<T, &'static str>;
 pub static CHANGE: Mutex<()> = Mutex::new(());
 static VIEW: RwLock<Value> = RwLock::new(Value::Null);
+#[cfg(test)]
+pub(crate) fn browser_fixture(view:Value){
+    *VIEW.write().unwrap()=view;
+}
 pub(crate) fn diagnostic_labels() -> crate::diagnostics::Labels {
     let view = VIEW.read().unwrap_or_else(|e| e.into_inner());
     if view["pending"] == true {
@@ -41,6 +47,9 @@ pub(crate) fn diagnostic_labels() -> crate::diagnostics::Labels {
     crate::diagnostics::Labels::from_view(&view)
 }
 static START: OnceLock<Instant> = OnceLock::new();
+pub(crate) fn uptime_seconds()->u64{
+    START.get_or_init(Instant::now).elapsed().as_secs()
+}
 pub(crate) const PROBE_LIMIT: usize = 10;
 
 // The toolbar and background callers can also reach the core without
@@ -631,6 +640,7 @@ fn build_view(id: &str, old: &Value, preview_only: bool) -> Checked<Candidate> {
     crate::corelog::configure(&mut config)?;
     crate::tcp_ingress::configure(&mut config)?;
     crate::rule_ids::verify(&config)?;
+    catalog["geo_rule_links"] = crate::geo::rule_links(&config);
     catalog["router_configured"] = crate::router::configured().into();
     let rules: Vec<_> = config["rules"]
         .as_array()
@@ -884,7 +894,11 @@ fn commit_confirmed(mut next: Candidate, old: &Value, allow_capture: bool) -> Ch
     let staging = crate::vpn::stage(&next.state)?;
     let _dns = crate::personal::DNS_CHANGE.write().map_err(|_| "Не удалось переключить DNS клиентов")?;
     if let Err(e) = reload(&next)
-        .and_then(|_| crate::router::commit(old, &mut next.state, &next.config, allow_capture, publish))
+        .and_then(|_| crate::router::commit(old, &mut next.state, &next.config, allow_capture, |state|{
+            publish(state)?;
+            panel::overview::publish(state,&next.config);
+            Ok(())
+        }))
     {
         if reload(&previous).is_err() {
             return Err("Не удалось восстановить маршрут. Перезапустите контейнер");
@@ -1034,6 +1048,9 @@ fn presented(state: &Value) -> Value {
         state["view"].clone()
     };
     // A cached view or draft may predate the running panel binary.
+    let mut locked = crate::vpn::assigned_channels(&state["view"]);
+    locked.extend(crate::vpn::assigned_channels(&v));
+    v["assigned_channels"] = json!(locked);
     v["version"] = PANEL_VERSION.into();
     v["fixpack"] = FIXPACK.into();
     v["revision"] = state["view"]["revision"].clone();
@@ -1164,8 +1181,21 @@ fn modify(path: &str, request: Value) -> Checked<Value> {
             if ensure_clean(&old).is_ok() {
                 return Err("Нет сохранённого черновика");
             }
+            let setup=request.get("finish_setup");
+            if let Some(value)=setup {
+                if !value.is_string() || value.as_str()!=crate::bootstrap::quick_setup().as_deref(){
+                    return Err("Обновите страницу быстрой настройки")
+                }
+            }
             let next = build(plan_id(&old, &id), &as_candidate(&old))?;
             commit_confirmed(next, &old, request["allow_capture"] != false)?;
+            if let Some(key)=setup.and_then(Value::as_str) {
+                // Publication succeeded even if dismissal needs to be retried.
+                return Ok(match crate::bootstrap::dismiss_setup(key){
+                    Ok(())=>json!({"ok":true,"setup_finished":true,"message":"Настройка завершена"}),
+                    Err(_)=>json!({"ok":true,"setup_finished":false,"message":"Изменения применены. Повторите завершение мастера."}),
+                })
+            }
             return Ok(json!({"ok":true,"message":"Изменения применены"}));
         }
         _ => return Err("Неизвестная операция"),
@@ -1267,10 +1297,30 @@ fn scenario_candidate(base: &Value, key: &str, settings: Option<&Value>) -> Chec
 }
 
 fn inspect_scenario(base: &Value, key: &str, settings: Option<&Value>) -> Checked<Value> {
-    let mut preview = scenario_candidate(base, key, settings)?.view;
+    inspect_rules(base, key, settings, None)
+}
+
+fn inspect_rules(base: &Value, key: &str, settings: Option<&Value>, client: Option<&str>) -> Checked<Value> {
+    let mut candidate = scenario_candidate(base, key, settings)?;
+    let mut preview = candidate.view;
+    if let Some(client) = client {
+        let table = crate::network::client_table(&candidate.state["modules"]["network"], client, key)?;
+        let mut rows = vec![];
+        if let Some(table) = table.as_deref() {
+            let cfg = &mut candidate.config;
+            for (i, line) in cfg["sub-rules"][table].as_array().ok_or("Нет таблицы клиента")?.iter().enumerate() {
+                if let Some(mut item) = line.as_str().and_then(public_rule) {
+                    item["rule_uid"] = cfg["uvpnc-rule-ids"][table][i].clone();
+                    rows.push(item);
+                }
+            }
+        }
+        preview["client_effective"] = table.is_some().into();
+        preview["rules"] = rows.into();
+    }
     let selective = crate::network::selective_dns(&preview);
     Ok(
-        json!({"selective_dns":selective,"preferred":preview["preferred"],"domain_providers":preview["network"]["domain_providers"],
+        json!({"client_effective":preview["client_effective"],"selective_dns":selective,"preferred":preview["preferred"],"domain_providers":preview["network"]["domain_providers"],
         "rule_keys":preview["rule_keys"].take(),"rule_book":preview["rule_book"].take(),
         "source_rules":preview["source_rules"].take(),"settings":preview["settings"].take(),"targets":preview["targets"].take(),
         "rules":preview["rules"].take(),"dns":preview["dns"].take(),"dns_scope":preview["dns_scope"].take(),
@@ -1325,9 +1375,66 @@ fn operation(edit: bool, req: Value, log: &mut Option<crate::system::Ticket>) ->
     let module = req["module"].as_str().ok_or("Нет раздела")?;
     let action = req["action"].as_str().ok_or("Нет действия")?;
     let args = &req["args"];
+    if !edit && module=="network" && action=="dns" && args["client"].is_string() {
+        return crate::network::run(&base["modules"]["network"],action,args,&base["view"]);
+    }
     // Traffic belongs to the applied policy even while the user edits a draft.
     if !edit && module == "network" && action == "lookup" && args["applied"] == true {
         return crate::network::run(&base["modules"]["network"], action, args, &base["view"]);
+    }
+    if !edit && module=="network" && action=="domains" {
+        let plan=plan_id(&base,&id);
+        let scenario=args["key"].as_str().unwrap_or(plan);
+        let client=args["client"].as_str().unwrap_or("*");
+        let revision=base["view"]["revision"].as_u64().ok_or("Нет ревизии")?;
+        return crate::network::domain_page(args,revision,scenario,client,||{
+            let input=as_candidate(&base);
+            let net=&input["modules"]["network"];
+            let table=if client=="*" {String::new()} else {
+                crate::network::client_table(net,client,scenario)?
+                    .ok_or("Назначение отключено или полностью перекрыто")?
+            };
+            let candidate=if client=="*" && scenario!=plan {
+                scenario_candidate(&base,scenario,None)?
+            } else {
+                build_view(plan,&input,true)?
+            };
+            Ok((candidate.config,candidate.view,table,
+                if client=="*" {net.clone()} else {Value::Null}))
+        });
+    }
+    if !edit && module=="network" && action=="routes_page" {
+        if let Some(client) = args["client"].as_str().filter(|v| !v.is_empty() && *v!="*") {
+            let input = as_candidate(&base);
+            let plan = plan_id(&base, &id);
+            let net = &input["modules"]["network"];
+            let route = net["clients"].as_array().into_iter().flatten()
+                .find(|c| c["id"]==client).and_then(|c|c["route"].as_str()).ok_or("Клиент не найден")?;
+            let (scenario,_) = crate::personal::parse(route)?;
+            let table = crate::network::client_table(net,client,scenario)?
+                .ok_or("Назначение отключено или полностью перекрыто")?;
+            let candidate = build_view(plan, &input, true)?;
+            let mut view = candidate.view;
+            let cfg = candidate.config;
+            let mut rows = vec![];
+            let mut owners = vec![];
+            for (i,line) in cfg["sub-rules"][&table].as_array().ok_or("Нет таблицы клиента")?.iter().enumerate() {
+                let Some(mut item) = line.as_str().and_then(public_rule) else { continue };
+                let uid = &cfg["uvpnc-rule-ids"][&table][i];
+                let info = &view["rule_book"][uid.as_str().unwrap_or_default()];
+                let sign = match info["origin"].as_str() { Some("route")=>-1, Some("rule")=>1, _=>0 };
+                owners.push(sign*(info["index"].as_i64().unwrap_or_default()+1));
+                item["rule_uid"] = uid.clone();
+                rows.push(item);
+            }
+            view["rules"] = rows.into();
+            view["active"] = scenario.into();
+            view["network"]["route_start"] = 0.into();
+            view["network"]["route_owners"] = owners.into();
+            view["network"]["scenario_exports"] = json!([]);
+            view["network"]["personal_table"] = table.into();
+            return crate::network::run(net, action,args,&view);
+        }
     }
     if !edit && module=="image" {
         if action=="check" {
@@ -1354,6 +1461,15 @@ fn operation(edit: bool, req: Value, log: &mut Option<crate::system::Ticket>) ->
     }
     if !edit && module == "speed" {
         return crate::speed::run(action, args, &base);
+    }
+    if module=="network" && matches!((edit,action),(false,"router_audit")|(true,"router_restore")) {
+        let _guard = CHANGE.try_lock().map_err(|_| "Панель занята")?;
+        let current=read(ACTIVE)?;
+        current_revision(&current,&req)?;
+        let token=if edit {
+            Some(args["token"].as_str().ok_or("Сначала проверьте состояние RouterOS")?)
+        }else{None};
+        return crate::router::audit(&current,token);
     }
     if edit && module == "network" && action == "client_sync" {
         let _guard = CHANGE.lock().map_err(|_| "Занят контроллер")?;
@@ -1438,7 +1554,7 @@ fn operation(edit: bool, req: Value, log: &mut Option<crate::system::Ticket>) ->
                 Ok(json!({"scenario_capture":capture}))
             }
             "scenario" if action == "inspect" => {
-                inspect_scenario(&base, args["key"].as_str().ok_or("Нет сценария")?, None)
+                inspect_rules(&base, args["key"].as_str().ok_or("Нет сценария")?, None, args["client"].as_str())
             }
             "vpn" if action == "delete_preview" => {
                 crate::vpn::transfer::prepare(&mut db, &mut settings, &base, &view, args, false)
@@ -1715,7 +1831,7 @@ pub(crate) fn active_profile() -> String {
 }
 // Stream only changing public fields. Editors fetch their full configuration
 // on initial load and when its revision changes.
-pub(crate) fn telemetry(accounting: bool) -> Value {
+pub(crate) fn telemetry(accounting: bool, observer:bool) -> Value {
     let mut data = {
         let v = VIEW.read().unwrap_or_else(|e| e.into_inner());
         let mut data = json!({"revision":v["revision"],"active":v["active"],"pending":v["pending"]});
@@ -1724,8 +1840,8 @@ pub(crate) fn telemetry(accounting: bool) -> Value {
         }
         data
     };
-    data["uptime"] = START.get_or_init(Instant::now).elapsed().as_secs().into();
-    data["queue"] = crate::system::summary();
+    data["uptime"] = uptime_seconds().into();
+    data["queue"] = if observer{crate::system::observed_summary()}else{crate::system::summary()};
     data["pool"] = current_pool(&data["active"]);
     data["runtime"] = crate::automation::reports();
     if accounting {
@@ -1745,14 +1861,15 @@ fn current_pool(active: &Value) -> Value {
     }
 }
 
-pub(crate) fn status() -> Value {
+pub(crate) fn status(observer:bool) -> Value {
     let mut v = VIEW.read().unwrap_or_else(|e| e.into_inner()).clone();
+    v["quick_setup_id"] = crate::bootstrap::quick_setup().into();
     if crate::tcp_ingress::enabled() {
         v["tcp_ingress"] = json!({"mode":"redirect","port":19077,"udp":"tun","gso":true});
     }
     v["veth"] = crate::veth::status();
-    v["uptime"] = START.get_or_init(Instant::now).elapsed().as_secs().into();
-    v["queue"] = crate::system::summary();
+    v["uptime"] = uptime_seconds().into();
+    v["queue"] = if observer{crate::system::observed_summary()}else{crate::system::summary()};
     v["traffic"] = crate::meter::snapshot();
     crate::vpn::usage(&mut v);
     if v["vpn"].is_object() {
@@ -1763,6 +1880,20 @@ pub(crate) fn status() -> Value {
     }
     v["pool"] = current_pool(&v["active"]);
     v
+}
+
+fn dismiss_setup(args:&Value)->Checked<Value>{
+    let _guard=CHANGE.try_lock().map_err(|_|"Панель занята")?;
+    let old=read(ACTIVE)?;
+    current_revision(&old,args)?;
+    match args["action"].as_str(){
+        Some("later")=>{},
+        Some("finish")=>ensure_clean(&old)?,
+        _=>return Err("Нет такой операции мастера"),
+    }
+    let id=args["installation"].as_str().ok_or("Обновите страницу быстрой настройки")?;
+    crate::bootstrap::dismiss_setup(id)?;
+    Ok(json!({"ok":true}))
 }
 
 fn update_read(path:&str, req:&Value) -> bool {
@@ -1831,7 +1962,8 @@ pub fn dispatch(path: &str, post: bool, body: &[u8]) -> (&'static str, Value) {
             }
             Ok(view)
         }
-        (false, "/api/native/status") => Ok(status()),
+        (false, "/api/native/status") => Ok(status(false)),
+        (true, "/api/native/quick-setup") => dismiss_setup(&args),
         (true, "/api/native/edit") => operation(true, args, &mut log),
         (true, "/api/native/run") => operation(false, args, &mut log),
         (false, "/api/native/events") => Ok(crate::system::events()),
@@ -1885,6 +2017,14 @@ fn migrate_live_view(state: &mut Value) -> Checked<()> {
     let previous = &state["view"]["network"]["scenario_capture"];
     let needs_rule_ids = !state["view"]["rule_book"].is_object();
     if !needs_rule_ids && previous.is_boolean() && state["view"]["network"]["ingress_version"] == 3 {
+        // Old hot updates may leave run.json behind the live policy. Recreate
+        // only the missing catalogue from committed settings, without a reload.
+        if !state["view"]["geo_rule_links"].is_object() {
+            let id=state["id"].as_str().ok_or("Нет активного сценария")?;
+            let mut active=build(id,state)?;
+            state["view"]["geo_rule_links"]=active.view["geo_rule_links"].take();
+            save(ACTIVE,state)?;
+        }
         return Ok(());
     }
     let id = state["id"].as_str().ok_or("Нет активного сценария")?;
@@ -1958,6 +2098,7 @@ pub fn serve() -> Checked<()> {
         &state["view"]["settings"],
     )?;
     *VIEW.write().map_err(|_| "Ошибка панели")? = published_view(&state);
+    panel::overview::publish(&state,&config);
     let start_workers = move || {
         reconcile_ingress(&state);
         drop(state);

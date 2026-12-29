@@ -289,6 +289,10 @@ pub(crate) fn generated(
     }
     insert(cfg, at, ids)
 }
+pub(crate) fn network_uid(origin: &str, row: &str) -> String {
+    key(&[origin, row])
+}
+
 pub(crate) fn policy(
     cfg: &mut Value,
     view: &mut Value,
@@ -305,7 +309,7 @@ pub(crate) fn policy(
             if row.is_empty() {
                 return Err(BAD);
             }
-            let uid = key(&[origin, row]);
+            let uid = network_uid(origin,row);
             let name = if text(&r["name"]).is_empty() {
                 text(&r["network"])
             } else {

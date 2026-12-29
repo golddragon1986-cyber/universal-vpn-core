@@ -176,6 +176,13 @@ struct Plan {
 }
 
 fn upstream(raw: &str, serial: &[(u16, Vec<Endpoint>)]) -> Vec<Endpoint> {
+    // A TCP-only client relay must never downgrade HTTP/3 or use a direct resolver.
+    if raw
+        .split_once('#')
+        .is_some_and(|(_, flags)| flags.split('&').any(|f| matches!(f, "h3" | "h3=true")))
+    {
+        return Vec::new();
+    }
     let s = raw.split('#').next().unwrap_or("");
     if let Some(port) = s
         .strip_prefix("udp://127.0.0.1:")
@@ -187,7 +194,10 @@ fn upstream(raw: &str, serial: &[(u16, Vec<Endpoint>)]) -> Vec<Endpoint> {
             .map(|f| f.1.clone())
             .unwrap_or_default();
     }
-    Endpoint::parse(s).into_iter().collect()
+    Endpoint::parse(s)
+        .into_iter()
+        .filter(|v| !matches!(v, Endpoint::Quic(_) | Endpoint::H3(_)))
+        .collect()
 }
 
 impl Plan {
@@ -645,6 +655,7 @@ fn exchange(port: u16, server: &Endpoint, packet: &[u8], deadline: Instant) -> O
             send(&mut raw, packet)?;
             return frame(&mut raw);
         }
+        Endpoint::Quic(_) | Endpoint::H3(_) => return None,
         Endpoint::Doh(url) | Endpoint::Tls(url) => url::Url::parse(url).ok()?,
     };
     let host = url.host_str()?;
@@ -710,6 +721,22 @@ struct Service {
     thread: JoinHandle<()>,
 }
 static SERVICE: Mutex<Option<Service>> = Mutex::new(None);
+
+// Use the very same relay as the applied client, never a browser-supplied server.
+pub(super) fn probe_client(net:&Network,id:&str,packet:&[u8])->Checked<Vec<u8>> {
+    let (ip,key)=policy::dns_source(net,id)?;
+    let plan={
+        let service=SERVICE.lock().map_err(|_|"Служба DNS недоступна")?;
+        let current=&service.as_ref().ok_or("Не запущен DNS клиентов")?.current;
+        let snapshot=current.read().map_err(|_|"DNS переключается")?;
+        Arc::clone(&snapshot)
+    };
+    let peer=SocketAddr::from((ip,0));
+    if plan.route(peer)!=Some(key.as_str()) || !plan.relays.contains_key(&key) {
+        return Err("Политика DNS изменилась. Повторите проверку");
+    }
+    plan.answer(peer,packet).ok_or("Нет ответа DNS клиента")
+}
 
 fn serve(current: Current, udp: UdpSocket, tcp: TcpListener) {
     let udp = Arc::new(udp);
@@ -843,6 +870,26 @@ mod tests {
         assert_eq!(p.route("10.0.0.120:1234".parse().unwrap()),Some("CHANNEL-vpn"));
         cfg[crate::personal::DNS][0]["relay"]="192.168.1.1".into();
         assert!(Plan::new(ranges(&net).unwrap(),&net,&cfg).is_err());
+    }
+
+    #[test]
+    fn scoped_manual_rule_uses_a_separate_dns_relay_for_the_same_route() {
+        let route="SCENARIO:1111111111111111:DIRECT";
+        let data=json!({"clients":[row("net","10.0.0.0/24",route),row("pc","10.0.0.35",route)],
+            "rules":[{"id":"x","name":"scope","members":["pc"],"enabled":true,
+            "condition":{"kind":"DOMAIN","value":"test.example.org"},"target":"DIRECT"}]});
+        let net=super::super::read(&data).unwrap();
+        let mut cfg=config();
+        let table=super::super::client_table(&data,"pc","1111111111111111").unwrap().unwrap();
+        cfg[crate::personal::DNS]=json!([
+            {"name":table,"relay":"127.77.0.1"},
+            {"name":crate::personal::branch(route),"relay":"127.77.0.2"}
+        ]);
+        let plan=Plan::new(ranges(&net).unwrap(),&net,&cfg).unwrap();
+        for (ip,last) in [("10.0.0.35:1234",1),("10.0.0.36:1234",2)] {
+            let assignment=plan.route(ip.parse().unwrap()).unwrap();
+            assert_eq!(plan.relays[assignment],Ipv4Addr::new(127,77,0,last));
+        }
     }
 
     #[test]

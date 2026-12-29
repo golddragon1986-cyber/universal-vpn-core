@@ -16,7 +16,7 @@ pub(super) fn valid_host(ip: Ipv4Addr) -> bool {
         && net_parts(&crate::veth::current().network, true).is_ok_and(|(lo, hi)| n < lo || n > hi)
 }
 
-fn payload(host: Ipv4Addr) -> Value {
+pub(in crate::router) fn payload(host: Ipv4Addr) -> Value {
     json!({"chain":"dstnat","action":"dst-nat","in-interface-list":"LAN",
         "dst-address":host,"protocol":"tcp","dst-port":"19091",
         "to-addresses":veth_ip(),"to-ports":"9091","comment":TAG})
@@ -72,7 +72,7 @@ fn includes_port(value: &Value) -> bool {
     })
 }
 
-fn overlaps_panel(row: &Value, host: Ipv4Addr) -> bool {
+pub(in crate::router) fn overlaps_panel(row: &Value, host: Ipv4Addr) -> bool {
     if row["chain"] != "dstnat"
         || row["in-interface-list"] == "WAN"
         || matches!(s(row, "protocol"), "udp" | "icmp" | "icmpv6" | "17")
@@ -94,7 +94,7 @@ fn matching(rows: &[Value], host: Ipv4Addr) -> impl Iterator<Item = &Value> {
     rows.iter().filter(move |r| owned(r) == Some(host))
 }
 
-fn port_busy(api: &impl Rest) -> Checked<bool> {
+pub(in crate::router) fn port_busy(api: &impl Rest) -> Checked<bool> {
     let services = api.get("ip/service")?;
     Ok(list(&services)?.iter().any(|r| {
         !yes(&r["disabled"])

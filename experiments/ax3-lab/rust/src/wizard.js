@@ -13,6 +13,7 @@ const field=(label,control)=>make('label','form-field',hint(label),control);
 function pick(rows,value){
   const c=el('select');c.append(...rows.map(([key,name])=>new Option(name,key)));if(value!=null)c.value=value;return c
 }
+const mutate=(...args)=>writeControl(act(...args));
 function act(text,fn,disabled=false,main=false){
   const ctl=button(text,async()=>{
     if(ctl.disabled)return;
@@ -50,8 +51,8 @@ const selected=v=>channels(v).find(([k])=>k===v.preferred)?.[1]||v.preferred||'�
 const host=()=>$('wizard');
 const tableBox=id=>{const box=el('div');box.id='wizard-'+id;return box};
 const fresh=()=>latest||{};
-const stateKey=v=>JSON.stringify([v.revision,v.active,v.planned,v.pending,v.channel,v.router_configured,v.published_scenario_capture,v.veth,!!waiting]);
-const stateStore='uvpn-lab-wizard-step';
+const stateKey=v=>JSON.stringify([v.revision,v.active,v.planned,v.pending,v.quick_setup_id,v.channel,v.router_configured,v.published_scenario_capture,v.veth,!!waiting]);
+const stateStore='uvpn-lab-wizard-step',installStore='uvpnc-wizard-installation';
 let step=0;
 try{const saved=Number(sessionStorage.getItem(stateStore));if(Number.isInteger(saved)&&saved>=0&&saved<pages.length)step=saved}catch{}
 let latest=null,router=null,report=null,last='',forced='',deferred=false,device='',vpnStep=null;
@@ -82,7 +83,7 @@ function followVeth(disconnected=false){
   clearTimeout(pollVeth);
   if(waiting?.manual&&!disconnected){
     const id=waiting.id;
-    const cancel=button('Отменить заявку',async()=>{
+    const cancel=writeButton('Отменить заявку',async()=>{
       if(!waiting||waiting.id!==id)return;
       cancel.disabled=true;
       try{
@@ -234,7 +235,7 @@ window.renderVethCard=(host,v)=>{
   if(host._veth===key)return;
   host._veth=key;
   const label=heading('Сеть контейнера VETH'),head=spread(label);
-  if(v?.managed)head.append(button('Изменить сеть',()=>editVeth(v),!!waiting));
+  if(v?.managed)head.append(writeButton('Изменить сеть',()=>editVeth(v),!!waiting));
   const cell=(key,value)=>make('div','',hint(key),el('b','',value||'—'));
   host.replaceChildren(head,make('div','veth-info',cell('IPv4 контейнера / маска',v?.cidr),
     cell('Шлюз RouterOS (IPv4)',v?.gateway),cell('Подсеть VETH',v?.network)));
@@ -254,7 +255,7 @@ function navButtons(next){
   if(step>0)box.append(button('Назад',()=>navigate(step-1)));
   if(step<6)box.append(act('Далее',async()=>{
     const activeStep=step;
-    if(next)await next();
+    if(next&&!window.readerMode?.active)await next();
     if(step===activeStep)navigate(activeStep+1)
   },false,true));
   return box
@@ -385,7 +386,7 @@ async function choose(v,id,keep){
   }else if(!keep)forced=''
 }
 function route(v){
-  const c=pick(channels(v),v.preferred);
+  const c=writeControl(pick(channels(v),v.preferred));
   const status=hint('');
   const describe=()=>{
     const item=list(v.nodes).find(n=>c.value===(n.channel||'CHANNEL-'+n.name));
@@ -402,7 +403,7 @@ function route(v){
       forced=c.value.startsWith('CHANNEL-profile-')?'':c.value
     }
   };
-  return [card('Основной маршрут',next,field('Канал или балансировщик',c),status,line(act('Сохранить выбор',next)))]
+  return [card('Основной маршрут',next,field('Канал или балансировщик',c),status,line(mutate('Сохранить выбор',next)))]
 }
 
 let preparingScenario='';
@@ -412,7 +413,7 @@ function scenario(v){
   const blank=entries.find(r=>r.id==='0000000000000000');
   if(blank)options.find(([key])=>key===blank.id)[1]='Базовый сценарий';
   options.push(['','Настроить позже']);
-  const c=pick(options,preparingScenario||(deferred?'':v.planned||v.active));
+  const c=writeControl(pick(options,preparingScenario||(deferred?'':v.planned||v.active)));
   const note=hint(''),tools=line();
   const status=()=>{
     const r=entries.find(x=>x.id===c.value);
@@ -424,18 +425,18 @@ function scenario(v){
     if(['outside-ru','whitelist','blocked'].includes(r?.kind)){
       const ready=r.kind==='blocked'&&v.network?.blocked_ready;
       if(r.kind==='blocked')note.textContent+=ready?' Наборы доменов и сети Telegram готовы.':' Сначала загрузите два списка доменов и сети Telegram.';
-      tools.append(act(ready?'Обновить GeoDAT':'Подготовить GeoDAT',async()=>{
+      tools.append(mutate(ready?'Обновить GeoDAT':'Подготовить GeoDAT',async()=>{
         preparingScenario=r.id;
         try{await save('geo','preset',{key:r.kind})}finally{preparingScenario=''}
       }))
     }
     if(r&&(v.planned||v.active)===r.id)tools.append(button('Параметры и JSON',()=>openSettings()));
-    if(window.wizardFailover)tools.append(act('Автопереключение',()=>window.wizardFailover(fresh())))
+    if(window.wizardFailover)tools.append(mutate('Автопереключение',()=>window.wizardFailover(fresh())))
   };
   c.onchange=status;status();
   const next=()=>choose(v,c.value,true);
   return [card('Сценарии маршрутизации',next,field('Сценарий',c),note,tools,
-    line(act('Сохранить выбор',next)),hint('Сценарий и канал можно менять независимо, если новый профиль содержит выбранный канал.'))]
+    line(mutate('Сохранить выбор',next)),hint('Сценарий и канал можно менять независимо, если новый профиль содержит выбранный канал.'))]
 }
 function network(v,page){
   const n=v.network||{},dns=page==='dns';
@@ -444,8 +445,8 @@ function network(v,page){
   const box=card(title,null);
   if(dns){
     const settings=v.draft||v.settings;
-    const mode=pick([['fake-ip','FakeIP'],['redir-host','RealIP']],settings?.mode);
-    const saveMode=act(window.subscriptionScenario?.(v,v.planned||v.active)?'Применить режим':'Сохранить режим',async()=>{
+    const mode=writeControl(pick([['fake-ip','FakeIP'],['redir-host','RealIP']],settings?.mode));
+    const saveMode=mutate(window.subscriptionScenario?.(v,v.planned||v.active)?'Применить режим':'Сохранить режим',async()=>{
       const out=await request('native/draft',{id:v.active,revision:v.revision,settings:{...settings,mode:mode.value}});
       await refresh(true);toast(out.message||(out.applied?'Изменения применены':'Режим DNS сохранён в черновике'))
     },!settings);
@@ -462,7 +463,7 @@ function network(v,page){
       status.textContent=c?[c.address,c.name||'',window.clientPolicyLabel(v,c.route)].filter(Boolean).join(' · '):
         'Отдельной политики нет. Используются правила сценария.'
     },!valid);
-    const add=act('Добавить это устройство',()=>save('network','upsert',{kind:'clients',row:{id:'wizard-'+peer.replaceAll('.','-'),name:'Устройство настройки',address:peer,route:'RULES',list:'',enabled:true}}),!valid||!!existing);
+    const add=mutate('Добавить это устройство',()=>save('network','upsert',{kind:'clients',row:{id:'wizard-'+peer.replaceAll('.','-'),name:'Устройство настройки',address:peer,route:'RULES',list:'',enabled:true}}),!valid||!!existing);
     box.append(spread(el('b','',peer||'Адрес устройства не определён'),line(check,add)),status)
   }
   return [stack(box,extra),()=>window.renderNetwork?.(v,page,extra)]
@@ -491,13 +492,34 @@ async function refreshReport(v){
   await fetchPart('domains',()=>run('network','domains',{page:0}));
   if(result.key===stateKey(fresh())){report=result;paint(true)}
 }
+window.leaveSetup=()=>{
+  step=0;last='';report=null;vpnStep=null;router=null;
+  try{
+    sessionStorage.removeItem(stateStore);
+    sessionStorage.removeItem(installStore);
+    sessionStorage.removeItem('uvpn-lab-wizard-vpn')
+  }catch{}
+  state.quick_setup_id=null;
+  if(page==='quick-setup'){
+    history.replaceState(null,'','?tab=overview');
+    window.route()
+  }
+};
+async function leave(v,action){
+  if(v.quick_setup_id)await request('native/quick-setup',{
+    id:v.active,revision:v.revision,installation:v.quick_setup_id,action
+  });
+  window.leaveSetup()
+}
 function summary(v){
   const box=tableBox('report'),changes=tableBox('edits'),output=hint(device||'Проверка HTTPS загрузит 1024 байта с speed.cloudflare.com через действующий маршрут устройства.');
   const reportNow=report?.key===stateKey(v)?report:null;
   const refresh=act('Обновить отчёт',()=>refreshReport(v));
-  const buttons=line(refresh,act('Проверить это устройство',()=>checkDevice(output)),
-    button('Отменить черновик',()=>askDraft('discard'),!v.pending),
-    act('Применить конфигурацию',()=>askDraft('apply'),!v.pending,true));
+  const buttons=line(refresh,mutate('Проверить это устройство',()=>checkDevice(output)),
+    writeButton('Отменить черновик',()=>askDraft('discard'),!v.pending),
+    v.pending?mutate(v.quick_setup_id?'Применить и завершить':'Применить конфигурацию',
+      ()=>askDraft('apply',v.quick_setup_id),false,true):
+      mutate('Завершить настройку',()=>leave(v,'finish'),false,true));
   const result=card('Проверка и применение',null,buttons,output,box,changes);
   if(!reportNow)result.append(hint('Обновите отчёт для сравнения с RouterOS и проверки действующих наборов правил.'));
   else if(reportNow.errors.length)result.append(el('div','warn',Array.from(new Set(reportNow.errors)).join(' · ')));
@@ -524,7 +546,7 @@ function summary(v){
       ['DNS · режим и серверы',(v.dns?.mode==='fake-ip'?'FakeIP':'RealIP')+' · серверов '+(stat.upstreams||0)+' · политик '+(stat.policies||0)],
       ['FakeIP сценария',v.dns?.mode!=='fake-ip'?'Используется RealIP':stat.fake_default?'По умолчанию для всех доменов, кроме исключений':'Явных доменных условий '+(stat.fake_names||0)],
       ['Доменные правила FakeIP в активном ядре',v.dns?.mode==='fake-ip'?finite:'Используется RealIP'],
-      ['Индекс RU-BLOCKED',domains?(domains.reindex?'Требуется восстановить индекс':domains.total+' · включено '+domains.enabled):'Нет данных'],
+      ['Список доменов',domains?domains.total+' · включено '+domains.enabled:'Нет данных'],
       ['Кеш DNS RouterOS · занято / лимит',cache?.cache_used!=null&&cache?.cache_limit!=null?cache.cache_used+' / '+cache.cache_limit+' КиБ':'Нет данных'],
       ['Политики клиентов / действия DHCP',list(net.clients).length+' / '+list(net.dhcp).length],
       ['Применение политик клиентов',v.router_configured?'Mihomo и RouterOS через REST':'Только Mihomo · RSC для ручного импорта'],
@@ -555,12 +577,24 @@ function paint(force=false){
   if(step!==1&&!(vpnStep&&root.contains(vpnStep.panel))){
     for(const d of root.querySelectorAll('details[open]'))opened.add(d.querySelector('summary')?.textContent)
   }
-  root.replaceChildren(spread(heading('Быстрая настройка'),hint('Шаг '+(step+1)+' из '+pages.length)),tabs,content);
+  const progress=line(hint('Шаг '+(step+1)+' из '+pages.length));
+  if(v.quick_setup_id)progress.append(mutate('Настроить позже',()=>leave(v,'later')));
+  root.replaceChildren(spread(heading('Быстрая настройка'),progress),tabs,content);
   draw?.();
   if(opened.size)for(const d of root.querySelectorAll('details'))if(opened.has(d.querySelector('summary')?.textContent))d.open=true;
   last=key
 }
 window.renderWizard=(v,entered=false)=>{
+  if(v.quick_setup_id&&latest?.quick_setup_id!==v.quick_setup_id){
+    try{
+      if(sessionStorage.getItem(installStore)!==v.quick_setup_id){
+        step=0;
+        sessionStorage.removeItem(stateStore);
+        sessionStorage.removeItem('uvpn-lab-wizard-vpn');
+        sessionStorage.setItem(installStore,v.quick_setup_id);
+      }
+    }catch{step=0}
+  }
   if(entered||latest&&(latest.router_configured!==v.router_configured||latest.veth?.cidr!==v.veth?.cidr))router=null;
   latest=v;paint(entered&&step===0)
 };

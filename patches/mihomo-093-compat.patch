@@ -1,0 +1,279 @@
+--- a/adapter/outbound/socks5.go
++++ b/adapter/outbound/socks5.go
+@@ -28,6 +28,8 @@
+ }
+ 
+ type Socks5Option struct {
++	SNI  string   `proxy:"sni,omitempty"`
++	ALPN []string `proxy:"alpn,omitempty"`
+ 	BasicOption
+ 	Name           string `proxy:"name"`
+ 	Server         string `proxy:"server"`
+@@ -173,11 +175,16 @@
+ func NewSocks5(option Socks5Option) (*Socks5, error) {
+ 	var tlsConfig *tls.Config
+ 	if option.TLS {
++		name := option.SNI
++		if name == "" {
++			name = option.Server
++		}
+ 		var err error
+ 		tlsConfig, err = ca.GetTLSConfig(ca.Option{
+ 			TLSConfig: &tls.Config{
+ 				InsecureSkipVerify: option.SkipCertVerify,
+-				ServerName:         option.Server,
++				ServerName:         name,
++				NextProtos:         option.ALPN,
+ 			},
+ 			Fingerprint:    option.Fingerprint,
+ 			NameCertVerify: option.NameCertVerify,
+--- a/adapter/outbound/http.go
++++ b/adapter/outbound/http.go
+@@ -26,6 +26,7 @@
+ }
+ 
+ type HttpOption struct {
++	ALPN []string `proxy:"alpn,omitempty"`
+ 	BasicOption
+ 	Name           string            `proxy:"name"`
+ 	Server         string            `proxy:"server"`
+@@ -151,6 +152,11 @@
+ func NewHttp(option HttpOption) (*Http, error) {
+ 	var tlsConfig *tls.Config
+ 	if option.TLS {
++		for _, proto := range option.ALPN {
++			if proto != "http/1.1" {
++				return nil, errors.New("HTTP CONNECT supports only http/1.1 ALPN")
++			}
++		}
+ 		sni := option.Server
+ 		if option.SNI != "" {
+ 			sni = option.SNI
+@@ -160,6 +166,7 @@
+ 			TLSConfig: &tls.Config{
+ 				InsecureSkipVerify: option.SkipCertVerify,
+ 				ServerName:         sni,
++				NextProtos:         option.ALPN,
+ 			},
+ 			Fingerprint:    option.Fingerprint,
+ 			NameCertVerify: option.NameCertVerify,
+--- a/adapter/outbound/sudoku.go
++++ b/adapter/outbound/sudoku.go
+@@ -43,6 +43,8 @@
+ }
+ 
+ type SudokuOption struct {
++	PaddingMin int `proxy:"padding-min,omitempty"`
++	PaddingMax int `proxy:"padding-max,omitempty"`
+ 	BasicOption
+ 	Name               string                 `proxy:"name"`
+ 	Server             string                 `proxy:"server"`
+@@ -182,6 +184,12 @@
+ 	if option.Key == "" {
+ 		return nil, fmt.Errorf("key is required")
+ 	}
++	if option.PaddingMin != 0 || option.PaddingMax != 0 {
++		if option.ServerKey != "" || option.PaddingRate != 0 || option.PaddingMin < 0 || option.PaddingMax > 100 || option.PaddingMin > option.PaddingMax {
++			return nil, errors.New("invalid Sudoku v1 padding interval or conflicting padding-rate")
++		}
++		option.PaddingRate = float64(option.PaddingMax) / 100
++	}
+ 	if option.ServerKey != "" {
+ 		return newSudokuV2(option)
+ 	}
+@@ -239,6 +247,7 @@
+ 		Key:                     option.Key,
+ 		AEADMethod:              defaultConf.AEADMethod,
+ 		PaddingRate:             paddingRate,
++		PaddingMin:              option.PaddingMin,
+ 		EnablePureDownlink:      enablePureDownlink,
+ 		HandshakeTimeoutSeconds: defaultConf.HandshakeTimeoutSeconds,
+ 		DisableHTTPMask:         disableHTTPMask,
+--- a/transport/sudoku/config.go
++++ b/transport/sudoku/config.go
+@@ -30,8 +30,9 @@
+ 
+ 	// PaddingRate is the upper bound of the per-slot padding
+ 	// probability: each write pads with a rate drawn at random from
+-	// [0, PaddingRate].
++	// [PaddingMin / 100, PaddingRate].
+ 	PaddingRate float64
++	PaddingMin  int // legacy v1 minimum in percent
+ 
+ 	// EnablePureDownlink enables the pure Sudoku downlink mode.
+ 	// When false, the connection uses the bandwidth-optimized packed downlink.
+@@ -96,6 +97,9 @@
+ 		return fmt.Errorf("invalid aead-method: %s, must be one of: aes-128-gcm, chacha20-poly1305, none", c.AEADMethod)
+ 	}
+ 
++	if c.PaddingMin < 0 || c.PaddingMin > c.paddingMax() {
++		return fmt.Errorf("invalid padding-min: %d", c.PaddingMin)
++	}
+ 	if c.PaddingRate < 0 || c.PaddingRate > 1 {
+ 		return fmt.Errorf("padding-rate must be between 0 and 1, got %v", c.PaddingRate)
+ 	}
+@@ -162,7 +166,7 @@
+ }
+ 
+ // paddingMax is the upper bound of the per-slot padding probability in
+-// percent; the obfs layer draws its own rate from [0, paddingMax].
++// percent; the obfs layer draws its own rate from [PaddingMin, paddingMax].
+ func (c *ProtocolConfig) paddingMax() int {
+ 	rate := c.PaddingRate
+ 	if rate < 0 {
+--- a/transport/sudoku/handshake.go
++++ b/transport/sudoku/handshake.go
+@@ -298,8 +298,8 @@
+ }
+ 
+ func buildClientObfsConn(raw net.Conn, cfg *ProtocolConfig, table *sudoku.Table) net.Conn {
+-	baseSudoku := sudoku.NewConn(raw, table, 0, cfg.paddingMax(), false)
+-	downlinkReader := newClientDownlinkReader(raw, table, 0, cfg.paddingMax(), cfg.EnablePureDownlink)
++	baseSudoku := sudoku.NewConn(raw, table, cfg.PaddingMin, cfg.paddingMax(), false)
++	downlinkReader := newClientDownlinkReader(raw, table, cfg.PaddingMin, cfg.paddingMax(), cfg.EnablePureDownlink)
+ 	if downlinkReader == nil {
+ 		return baseSudoku
+ 	}
+@@ -307,8 +307,8 @@
+ }
+ 
+ func buildServerObfsConn(raw net.Conn, cfg *ProtocolConfig, table *sudoku.Table, record bool) (*sudoku.Conn, net.Conn) {
+-	uplinkSudoku := sudoku.NewConn(raw, table, 0, cfg.paddingMax(), record)
+-	downlinkWriter, closers := newServerDownlinkWriter(raw, table, 0, cfg.paddingMax(), cfg.EnablePureDownlink)
++	uplinkSudoku := sudoku.NewConn(raw, table, cfg.PaddingMin, cfg.paddingMax(), record)
++	downlinkWriter, closers := newServerDownlinkWriter(raw, table, cfg.PaddingMin, cfg.paddingMax(), cfg.EnablePureDownlink)
+ 	return uplinkSudoku, newDirectionalConn(raw, uplinkSudoku, downlinkWriter, closers...)
+ }
+ 
+@@ -465,7 +465,7 @@
+ 		return nil, nil, &SuspiciousError{Err: fmt.Errorf("resolve table hint failed: %w", err), Conn: &prefixedRecorderConn{Conn: sConn, prefix: httpHeaderData}}
+ 	}
+ 	if resolvedTable != selectedTable {
+-		downlinkWriter, closers := sudoku.NewServerDownlinkWriter(baseConn, resolvedTable.OppositeDirection(), 0, cfg.paddingMax(), cfg.EnablePureDownlink)
++		downlinkWriter, closers := sudoku.NewServerDownlinkWriter(baseConn, resolvedTable.OppositeDirection(), cfg.PaddingMin, cfg.paddingMax(), cfg.EnablePureDownlink)
+ 		switchable, ok := obfsConn.(*directionalConn)
+ 		if !ok {
+ 			return nil, nil, &SuspiciousError{Err: fmt.Errorf("switch downlink writer failed"), Conn: &prefixedRecorderConn{Conn: sConn, prefix: httpHeaderData}}
+--- a/transport/sudoku/early_handshake.go
++++ b/transport/sudoku/early_handshake.go
+@@ -20,7 +20,8 @@
+ 	PSK                string
+ 	AEAD               string
+ 	EnablePureDownlink bool
+-	PaddingMax         int // percent; the obfs layer draws its rate from [0, PaddingMax]
++	PaddingMin         int
++	PaddingMax         int // interval in percent
+ }
+ 
+ type EarlyClientState struct {
+@@ -84,8 +85,8 @@
+ func (a earlyDummyAddr) String() string  { return string(a) }
+ 
+ func buildEarlyClientObfsConn(raw net.Conn, cfg EarlyCodecConfig, table *sudokuobfs.Table) net.Conn {
+-	base := sudokuobfs.NewConn(raw, table, 0, cfg.PaddingMax, false)
+-	downlinkReader := newClientDownlinkReader(raw, table, 0, cfg.PaddingMax, cfg.EnablePureDownlink)
++	base := sudokuobfs.NewConn(raw, table, cfg.PaddingMin, cfg.PaddingMax, false)
++	downlinkReader := newClientDownlinkReader(raw, table, cfg.PaddingMin, cfg.PaddingMax, cfg.EnablePureDownlink)
+ 	if downlinkReader == nil {
+ 		return base
+ 	}
+@@ -93,8 +94,8 @@
+ }
+ 
+ func buildEarlyServerObfsConn(raw net.Conn, cfg EarlyCodecConfig, table *sudokuobfs.Table) net.Conn {
+-	uplink := sudokuobfs.NewConn(raw, table, 0, cfg.PaddingMax, false)
+-	downlinkWriter, closers := newServerDownlinkWriter(raw, table, 0, cfg.PaddingMax, cfg.EnablePureDownlink)
++	uplink := sudokuobfs.NewConn(raw, table, cfg.PaddingMin, cfg.PaddingMax, false)
++	downlinkWriter, closers := newServerDownlinkWriter(raw, table, cfg.PaddingMin, cfg.PaddingMax, cfg.EnablePureDownlink)
+ 	return newDirectionalConn(raw, uplink, downlinkWriter, closers...)
+ }
+ 
+--- a/transport/sudoku/httpmask_tunnel.go
++++ b/transport/sudoku/httpmask_tunnel.go
+@@ -19,6 +19,7 @@
+ 		PSK:                psk,
+ 		AEAD:               cfg.AEADMethod,
+ 		EnablePureDownlink: cfg.EnablePureDownlink,
++		PaddingMin:         cfg.PaddingMin,
+ 		PaddingMax:         cfg.paddingMax(),
+ 	}
+ }
+--- /dev/null
++++ b/adapter/outbound/uvpnc_compat_test.go
+@@ -0,0 +1,76 @@
++package outbound
++
++import (
++	"context"
++	"crypto/tls"
++	"errors"
++	"net"
++	"testing"
++	"time"
++
++	C "github.com/metacubex/mihomo/constant"
++)
++
++// Inspect the actual ClientHello on a private pipe. The server stops before
++// authentication, so no certificate or network access is needed.
++func checkClientHello(t *testing.T, stream func(context.Context, net.Conn, *C.Metadata) (net.Conn, error), name, alpn string) {
++	t.Helper()
++	client, server := net.Pipe()
++	defer client.Close()
++	defer server.Close()
++	client.SetDeadline(time.Now().Add(5 * time.Second))
++	server.SetDeadline(time.Now().Add(5 * time.Second))
++	done := make(chan error, 1)
++	go func() {
++		_, err := stream(context.Background(), client, &C.Metadata{})
++		done <- err
++	}()
++	seen := false
++	peer := tls.Server(server, &tls.Config{GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
++		seen = hello.ServerName == name && len(hello.SupportedProtos) == 1 && hello.SupportedProtos[0] == alpn
++		return nil, errors.New("end of ClientHello test")
++	}})
++	err := peer.Handshake()
++	if clientErr := <-done; err == nil || clientErr == nil || !seen {
++		t.Fatalf("missing SNI or ALPN for %s / %s", name, alpn)
++	}
++}
++
++func TestUvpncProxyNames(t *testing.T) {
++	for _, name := range []string{"", "edge.test"} {
++		h, e := NewHttp(HttpOption{Name: "h", Server: "node.test", Port: 443, TLS: true, SNI: name, ALPN: []string{"http/1.1"}})
++		if e != nil {
++			t.Fatal(e)
++		}
++		s, e := NewSocks5(Socks5Option{Name: "s", Server: "node.test", Port: 443, TLS: true, SNI: name, ALPN: []string{"demo"}})
++		if e != nil {
++			t.Fatal(e)
++		}
++		expected := name
++		if expected == "" {
++			expected = "node.test"
++		}
++		checkClientHello(t, h.StreamConnContext, expected, "http/1.1")
++		checkClientHello(t, s.StreamConnContext, expected, "demo")
++		if h.tlsConfig.ServerName != expected || s.tlsConfig.ServerName != expected || h.tlsConfig.NextProtos[0] != "http/1.1" || s.tlsConfig.NextProtos[0] != "demo" || h.tlsConfig.InsecureSkipVerify || s.tlsConfig.InsecureSkipVerify {
++			t.Fatal("TLS options")
++		}
++	}
++	if _, e := NewHttp(HttpOption{TLS: true, ALPN: []string{"h2"}}); e == nil {
++		t.Fatal("unexpected ALPN accepted")
++	}
++}
++func TestUvpncSudokuPadding(t *testing.T) {
++	v := SudokuOption{Name: "s", Server: "node.test", Port: 443, Key: "synthetic", PaddingMin: 2, PaddingMax: 7}
++	s, e := NewSudoku(v)
++	if e != nil {
++		t.Fatal(e)
++	}
++	if s.baseConf.PaddingMin != 2 || s.baseConf.PaddingRate != 0.07 {
++		t.Fatal("padding bounds")
++	}
++	v.PaddingMax = 1
++	if _, e := NewSudoku(v); e == nil {
++		t.Fatal("inverted range")
++	}
++}

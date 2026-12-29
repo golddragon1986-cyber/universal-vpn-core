@@ -37,7 +37,11 @@ pub(super) fn restore(rows: &mut Vec<Value>, key: &Value, view: &Value) -> Check
         .map(|r| text(&r["id"]))
         .collect();
     if rows.iter().any(|r| {
+        let participants = |v:&Value| v["members"].as_array()
+            .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect::<HashSet<_>>())
+            .unwrap_or_else(||HashSet::from(["*".to_string()]));
         !previous.contains(text(&r["id"])) && Prefix::parse(text(&r["network"])) == Some(prefix)
+            && !participants(r).is_disjoint(&participants(original))
     }) {
         return Err("Для этой сети уже добавлен другой маршрут. Сначала измените или удалите его");
     }
@@ -346,7 +350,9 @@ pub(super) fn page(view: &Value, args: &Value) -> Checked<Value> {
     let sets = &net["route_sets"];
     // The configured exact-prefix exports are distinct from the live RouterOS
     // table. Avoid cloning rule providers or reading the router for each page.
-    let mut exports = crate::router::exports(net)?;
+    let mut exports = if net["personal_table"].is_string() {
+        std::collections::BTreeMap::new()
+    } else { crate::router::exports(net)? };
     for prefix in list(&net["scenario_exports"]).iter().filter_map(Value::as_str) {
         exports.insert(prefix.to_owned(), 100);
     }
@@ -454,7 +460,8 @@ pub(super) fn page(view: &Value, args: &Value) -> Checked<Value> {
             if count >= first && result.len() < PAGE {
                 let network = p.cidr();
                 result.push(json!({"network":network,"target":target,"pool":pool,"key":key,
-                    "source":title,"metric":metric,"router_metric":exports.get(&network),"order":i+1}))
+                    "source":title,"metric":metric,"router_metric":exports.get(&network),"order":i+1,
+                    "rule_uid":rule["rule_uid"]}))
             }
             count += 1;
             Ok(())
@@ -483,7 +490,7 @@ pub(super) fn page(view: &Value, args: &Value) -> Checked<Value> {
         }
     }
     Ok(
-        json!({"ok":true,"scenario":scenario,"sources":sources,"rows":result,"count":count,"page":page,"size":PAGE,"warnings":warnings}),
+        json!({"ok":true,"scenario":scenario,"scenario_id":view["active"],"sources":sources,"rows":result,"count":count,"page":page,"size":PAGE,"warnings":warnings}),
     )
 }
 

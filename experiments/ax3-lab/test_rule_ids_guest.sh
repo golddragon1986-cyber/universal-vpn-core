@@ -17,13 +17,80 @@ grep -q '192.0.2.9' native/active.json
  api=http://127.0.0.1:9091/api/native
  core=http://127.0.0.1:9090
  i=0
- until test -s /run/uvpnc-ready && wget -qO /tmp/ready "$api/upgrade-check" && grep -q '"ready":true' /tmp/ready; do
+ until test -s /run/uvpnc-ready && test -s /tmp/uvpnc-setup-code; do
    i=$((i+1));test $i -lt 65 || exit 81;sleep 1
  done
  report(){ printf "REPORT $1 ";base64 "$2" | tr -d '\n';echo; }
- request(){ data=$4; printf '%s %s HTTP/1.1\r\nHost: 127.0.0.1:%s\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: %s\r\n\r\n%s' "$1" "$2" "$3" "${#data}" "$data" | /bin/busybox nc 127.0.0.1 "$3" >/tmp/res; head -1 /tmp/res; tail -n 1 /tmp/res >/tmp/result; }
+ cookie=''
+ request(){
+   data=$4; auth=''
+   if test "$3" = 9091; then auth=$cookie; fi
+   printf '%s %s HTTP/1.1\r\nHost: 127.0.0.1:%s\r\nConnection: close\r\nContent-Type: application/json\r\nX-Uvpnc-Auth: 1\r\nCookie: %s\r\nContent-Length: %s\r\n\r\n%s' "$1" "$2" "$3" "$auth" "${#data}" "$data" | /bin/busybox nc 127.0.0.1 "$3" >/tmp/res
+   head -1 /tmp/res; tail -n 1 /tmp/res >/tmp/result
+ }
+ get_status(){ wget -qO "$1" --header="Cookie: $cookie" "$api/status"; }
+ request GET /api/native/status 9091 ''
+ grep -q '^HTTP/1.1 401' /tmp/res
+ code=$(/bin/cat /tmp/uvpnc-setup-code)
+ request POST /api/auth/setup 9091 '{"code":"'$code'","name":"owner","password":"isolated-guest-'$code'"}'
+ cookie=$(sed -n 's/^Set-Cookie: \([^;]*\);.*/\1/p' /tmp/res)
+ test -n "$cookie" && test ! -e /tmp/uvpnc-setup-code || exit 84
+ test "$(stat -c %a native/.panel-users.json)" = 600
+ if grep -q "$code" native/.panel-users.json; then exit 85; fi
+ wget -qO /tmp/ready --header="Cookie: $cookie" "$api/upgrade-check"
+ grep -q '"ready":true' /tmp/ready
+ wget -qO /tmp/guest http://127.0.0.1:9091/api/auth/view
+ grep -q '"ip":"127.0.0.1"' /tmp/guest
+ grep -q '192.0.2.9/32' /tmp/guest
+ if grep -Eq '192.0.2.35|123456789|quick_setup_id|rule_book|connections' /tmp/guest; then exit 86; fi
+ wget -qO /tmp/home http://127.0.0.1:9091/api/auth/home
+ grep -q '"scenario":' /tmp/home
+ if grep -Eq '192.0.2.35|123456789|"rules"|connections|clients' /tmp/home; then exit 87; fi
+ wget -qO /tmp/overview http://127.0.0.1:9091/api/auth/overview
+ grep -q '"system":' /tmp/overview
+ grep -q '"connections":' /tmp/overview
+ if grep -Eq '192.0.2.35|"channels"|"clients"|rule_book|quick_setup_id' /tmp/overview; then exit 88; fi
+ wget -qO /tmp/public http://127.0.0.1:9091/
+ grep -q 'id="guest-home"' /tmp/public
+ grep -q 'id="sr-main"' /tmp/public
+ grep -q 'id="scenario-editor"' /tmp/public
+ if grep -Eq 'id="draft-save"|id="draft-apply"' /tmp/public; then exit 90; fi
+ if grep -Eq 'id="sections"|id="usage-kind"|id="home-routes"' /tmp/public; then exit 89; fi
+ wget -qO /tmp/guest-js http://127.0.0.1:9091/assets/guest.js
+ grep -q 'function charts(' /tmp/guest-js
+ grep -q 'function renderRules(' /tmp/guest-js
+ grep -q 'function conditionEditor(' /tmp/guest-js
+ echo 'PASS local access'
+ owner=$cookie
+ request POST /api/auth/create 9091 '{"name":"viewer","password":"reader-'$code'","role":"read"}'
+ grep -q '^HTTP/1.1 200' /tmp/res
+ cookie=''
+ request POST /api/auth/login 9091 '{"name":"viewer","password":"reader-'$code'"}'
+ cookie=$(sed -n 's/^Set-Cookie: \([^;]*\);.*/\1/p' /tmp/res)
+ test -n "$cookie" || exit 91
+ wget -qO /tmp/reader --header="Cookie: $cookie" http://127.0.0.1:9091/
+ grep -q 'id="sections"' /tmp/reader
+ wget -qO /tmp/read-controls --header="Cookie: $cookie" http://127.0.0.1:9091/assets/reader.js
+ get_status /tmp/read-status
+ grep -q '"read_only":true' /tmp/read-status
+ if grep -Eq 'quick_setup_id|pbkdf2_sha256' /tmp/read-status; then exit 92; fi
+ rev=$(grep -o '"revision":[0-9]*' /tmp/read-status|head -1|cut -d : -f2)
+ sha256sum native/active.json native/run.json native/.panel-users.json >/tmp/unchanged
+ for choice in network/routes_page scenario/inspect corelog/logs system/components diagnostics/connections queue/events speed/status; do
+   request POST /api/native/run 9091 '{"module":"'${choice%/*}'","action":"'${choice#*/}'","args":{"key":"0000000000000000","page":1,"query":"","source":""},"id":"0000000000000000","revision":'$rev'}'
+   grep -q '^HTTP/1.1 200' /tmp/res || { echo "read failed $choice"; exit 93; }
+ done
+ for choice in network/flush queue/submit corelog/settings system/backup system/clear upgrade/install vpn/subscription_address speed/start; do
+   request POST /api/native/run 9091 '{"module":"'${choice%/*}'","action":"'${choice#*/}'","args":{},"id":"0000000000000000","revision":'$rev'}'
+   grep -q '^HTTP/1.1 403' /tmp/res || exit 94
+ done
+ request POST /api/native/apply 9091 '{"id":"0000000000000000","revision":'$rev'}'
+ grep -q '^HTTP/1.1 403' /tmp/res
+ sha256sum -c /tmp/unchanged
+ cookie=$owner
+ echo 'PASS read-only native panel'
  report run native/run.json
- wget -qO /tmp/status "$api/status"
+ get_status /tmp/status
  report before /tmp/status
  grep -q '"rule_book"' /tmp/status
  wget -qO /tmp/trace --header="Content-Type: application/json" --post-data='{"ip":"192.0.2.9","port":18080,"network":"tcp"}' "$core/connections/uvpnc-trace"
@@ -45,13 +112,13 @@ grep -q '192.0.2.9' native/active.json
  report rows /tmp/result
  request POST /api/native/draft 9091 '{"id":"0000000000000000","revision":'$rev',"settings":{"mode":"redir-host","upstreams":["https://1.1.1.1/dns-query","https://8.8.8.8/dns-query"],"rules":[],"routing":["IP-CIDR,192.0.2.9/32,DIRECT,no-resolve","IP-CIDR,192.0.2.8/32,DIRECT,no-resolve","MATCH,DIRECT"],"fallback":"inherit","rule_keys":{"rows":["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],"extra":[]}}}'
  cat /tmp/result; echo
- wget -qO /tmp/preview "$api/status"
+ get_status /tmp/preview
  report draft /tmp/preview
  rev=$(grep -o '"revision":[0-9]*' /tmp/preview|head -1|cut -d : -f2)
  request POST /api/native/apply 9091 '{"id":"0000000000000000","revision":'$rev'}'
  cat /tmp/result; echo
  sleep 1
- wget -qO /tmp/next "$api/status"
+ get_status /tmp/next
  report next /tmp/next
  wget -qO /tmp/trace2 --header="Content-Type: application/json" --post-data='{"ip":"192.0.2.9","port":18080,"network":"tcp"}' "$core/connections/uvpnc-trace"
  report trace2 /tmp/trace2
@@ -60,7 +127,7 @@ grep -q '192.0.2.9' native/active.json
  sleep 3
  wc -c /tmp/download /tmp/received
  i=0
- until wget -qO /tmp/status "$api/status" && grep -q '"rule_ids":{' /tmp/status; do
+ until get_status /tmp/status && grep -q '"rule_ids":{' /tmp/status; do
    i=$((i+1));test $i -lt 65 || exit 83;sleep 1
  done
  report saved native/traffic.json

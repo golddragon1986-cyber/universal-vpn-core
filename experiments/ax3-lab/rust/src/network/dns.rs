@@ -200,9 +200,18 @@ pub(super) enum Endpoint {
     Tcp(SocketAddr),
     Doh(String),
     Tls(String),
+    Quic(String),
+    H3(String),
 }
 impl Endpoint {
     pub fn parse(address: &str) -> Checked<Self> {
+        let h3 = address
+            .strip_suffix("#h3")
+            .or_else(|| address.strip_suffix("#h3=true"));
+        let address = h3.unwrap_or(address);
+        if h3.is_some() && !address.starts_with("https://") {
+            return Err("HTTP/3 доступен только для DNS через HTTPS");
+        }
         if address.len() > 320
             || address.contains(['#', '@', '?', '&', '\\'])
             || address.chars().any(|c| c.is_control() || c.is_whitespace())
@@ -249,10 +258,26 @@ impl Endpoint {
             return Err("Укажите общедоступный DNS-сервер");
         }
         match scheme {
-            "https" if matches!(path, "" | "dns-query" | "resolve") => Ok(Self::Doh(format!(
-                "https://{authority}/{}",
-                if path.is_empty() { "dns-query" } else { path }
-            ))),
+            "https"
+                if path.is_empty()
+                    || path.split('/').all(|segment| {
+                        !matches!(segment, "" | "." | "..")
+                            && segment
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b"-_.~".contains(&b))
+                    }) =>
+            {
+                let url = format!(
+                    "https://{authority}/{}",
+                    if path.is_empty() { "dns-query" } else { path }
+                );
+                Ok(if h3.is_some() {
+                    Self::H3(url)
+                } else {
+                    Self::Doh(url)
+                })
+            }
+            "quic" if path.is_empty() => Ok(Self::Quic(format!("quic://{authority}"))),
             "tls" if path.is_empty() => Ok(Self::Tls(format!("tls://{authority}"))),
             "tcp" | "udp" if path.is_empty() => {
                 let socket = SocketAddr::new(
@@ -265,16 +290,22 @@ impl Endpoint {
                     Self::Tcp(socket)
                 })
             }
-            _ => Err("Укажите IP-адрес, udp://, tcp://, tls:// или https://сервер/dns-query"),
+            _ => Err("Укажите IP-адрес, udp://, tcp://, tls:// quic:// или https://сервер/путь"),
         }
     }
     fn upstream(&self, route: &str) -> String {
         let text = match self {
             Self::Udp(a) => format!("udp://{a}"),
             Self::Tcp(a) => format!("tcp://{a}"),
-            Self::Doh(s) | Self::Tls(s) => s.clone(),
+            Self::Doh(s) | Self::Tls(s) | Self::Quic(s) => s.clone(),
+            Self::H3(s) if route == "INHERIT" => return format!("{s}#h3=true"),
+            Self::H3(s) => return format!("{s}#{route}&h3=true"),
         };
-        format!("{text}#{route}")
+        if route == "INHERIT" {
+            text
+        } else {
+            format!("{text}#{route}")
+        }
     }
 }
 
@@ -317,8 +348,10 @@ fn serial_groups(groups: &[Group], base: u16) -> Checked<Forwarders> {
         let mut endpoints = Vec::new();
         for addr in &g.addresses {
             let dest = Endpoint::parse(addr)?;
-            if matches!(dest, Endpoint::Tls(_)) {
-                return Err("Для DoT выберите параллельный режим или отдельную DNS-группу");
+            if matches!(dest, Endpoint::Tls(_) | Endpoint::Quic(_) | Endpoint::H3(_)) {
+                return Err(
+                    "Для DoT, DoQ и HTTP/3 выберите параллельный режим или отдельную DNS-группу",
+                );
             }
             endpoints.push(dest);
         }
@@ -460,18 +493,40 @@ fn profile_endpoints(raw: &Value, options: &[Value]) -> Option<Vec<(String, Vec<
     for item in list {
         let raw = item.as_str()?;
         let (addr, route) = raw.split_once('#').unwrap_or((raw, "INHERIT"));
+        let (route, h3) = match route {
+            "h3" | "h3=true" => ("INHERIT", true),
+            _ => route
+                .strip_suffix("&h3=true")
+                .map_or((route, false), |r| (r, true)),
+        };
+        // Do not surface arbitrary DoH paths from a subscription in the panel.
+        if addr
+            .strip_prefix("https://")
+            .and_then(|a| a.split_once('/'))
+            .is_some_and(|(_, path)| !matches!(path, "" | "dns-query" | "resolve"))
+        {
+            return None;
+        }
+        let addr = if addr == "system://" { "system" } else { addr };
+        let addr = if h3 {
+            format!("{addr}#h3")
+        } else {
+            addr.to_owned()
+        };
         if !matches!(route, "INHERIT" | "DIRECT" | "TRANSIT" | "LOADBALANCE")
             && !options.iter().any(|o| o["value"] == route)
         {
             return None;
         }
-        if !matches!(addr, "system" | "rcode://name_error") && Endpoint::parse(addr).is_err() {
+        if !matches!(addr.as_str(), "system" | "rcode://name_error")
+            && Endpoint::parse(&addr).is_err()
+        {
             return None;
         }
         if groups.last().is_none_or(|(r, _)| r != route) {
             groups.push((route.into(), vec![]));
         }
-        groups.last_mut()?.1.push(addr.to_owned());
+        groups.last_mut()?.1.push(addr);
     }
     Some(groups)
 }
@@ -667,28 +722,26 @@ pub(super) fn compile(
             return Err("Нужен режим опроса, от 1 до 32 адресов DNS и до 512 доменов");
         }
         let mut servers = Vec::new();
+        let negative = g.addresses.iter().any(|a| a == "rcode://name_error");
+        if negative && (g.zones.is_empty() || g.addresses.len() != 1 || g.fake_ip == Some(true)) {
+            return Err("Для NXDOMAIN укажите отдельную группу с доменами без FakeIP");
+        }
         for s in &g.addresses {
-            // INHERIT is reserved for scenario DNS with no route suffix in Mihomo.
-            if scenario {
-                if s == "rcode://name_error" && !g.zones.is_empty() {
-                    servers.push(s.clone());
-                    continue;
-                }
-                if s != "system" {
-                    let parsed = Endpoint::parse(s)?;
-                    if g.route != "INHERIT" {
-                        servers.push(parsed.upstream(&g.route));
-                        continue;
-                    }
-                } else if g.route == "DIRECT" {
-                    servers.push("system#DIRECT".to_owned());
-                    continue;
-                } else if g.route != "INHERIT" {
-                    return Err("Для системного DNS выберите прямой маршрут");
-                }
+            if s == "rcode://name_error" {
                 servers.push(s.clone());
+            } else if s == "system" || s == "system://" {
+                match g.route.as_str() {
+                    "DIRECT" => servers.push("system://#DIRECT".to_owned()),
+                    "INHERIT" if scenario => servers.push("system".to_owned()),
+                    _ => return Err("Для системного DNS выберите прямой маршрут"),
+                }
             } else {
-                servers.push(Endpoint::parse(s)?.upstream(&g.route));
+                let parsed = Endpoint::parse(s)?;
+                if g.route == "INHERIT" && !matches!(parsed, Endpoint::H3(_)) {
+                    servers.push(s.clone());
+                } else {
+                    servers.push(parsed.upstream(&g.route));
+                }
             }
         }
         let mut zones = Vec::new();
@@ -740,7 +793,13 @@ pub(super) fn compile(
                 {
                     continue;
                 }
-                if !first_general && scoped.insert(key.clone()) {
+                if negative {
+                    if policy.contains_key(&key) {
+                        return Err("Для NXDOMAIN нужна отдельная зона без других серверов");
+                    }
+                    filters.insert(0, format!("{kind},{payload},real-ip").into());
+                }
+                if !first_general && scoped.insert(key.clone()) && !negative {
                     if let Some(mode) = g.fake_ip {
                         fake |= mode;
                         filters.push(
@@ -758,6 +817,9 @@ pub(super) fn compile(
                     .or_insert_with(|| json!([]))
                     .as_array_mut()
                 {
+                    if arr.iter().any(|a| a == "rcode://name_error") {
+                        return Err("Не смешивайте NXDOMAIN с другими серверами зоны");
+                    }
                     for s in &servers {
                         if !arr.iter().any(|v| v == s) {
                             arr.push(s.clone().into());
@@ -876,6 +938,42 @@ mod tests {
         let serial = scenario_forwarders(&json!({"dns_groups":groups})).unwrap();
         assert_eq!(serial[0].1.len(),4);
         assert!(matches!(serial[0].1[3], Endpoint::Udp(a) if a.is_ipv6() && a.port()==53));
+    }
+
+    #[test]
+    fn core_dns_transports_keep_the_route_and_do_not_expose_subscription_paths() {
+        let h3 = Endpoint::parse("https://dns.example.org/dns-query#h3").unwrap();
+        assert_eq!(
+            h3.upstream("DIRECT"),
+            "https://dns.example.org/dns-query#DIRECT&h3=true"
+        );
+        assert_eq!(
+            h3.upstream("INHERIT"),
+            "https://dns.example.org/dns-query#h3=true"
+        );
+        assert_eq!(
+            profile_endpoints(&json!(h3.upstream("DIRECT")), &[]).unwrap()[0].1[0],
+            "https://dns.example.org/dns-query#h3"
+        );
+        assert_eq!(
+            Endpoint::parse("quic://dns.example.org")
+                .unwrap()
+                .upstream("VPN"),
+            "quic://dns.example.org#VPN"
+        );
+        let custom = "https://dns.example.org/public/path";
+        assert!(Endpoint::parse(custom).is_ok());
+        assert!(profile_endpoints(&json!(custom), &[]).is_none());
+        for v in [
+            "https://dns.example.org/a/../b",
+            "https://dns.example.org/#DIRECT",
+            "quic://127.0.0.1",
+            "https://192.168.0.1/custom",
+            "https://dns.example.org/#h3&proxy=x",
+            "tcp://1.1.1.1#h3",
+        ] {
+            assert!(Endpoint::parse(v).is_err(), "{v}");
+        }
     }
 
     #[test]
