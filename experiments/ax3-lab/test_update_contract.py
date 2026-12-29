@@ -30,9 +30,9 @@ class UpdateContractTests(unittest.TestCase):
         self.assertIn(b'"v0.94b"', self.verify(self.doc)["install-latest.rsc"])
 
     def test_release_candidate_keeps_the_channel_separate(self):
-        self.assertLess(version_key("0.94b"),version_key("0.95b"))
-        self.assertLess(version_key("0.95b"),version_key("0.95rc"))
-        self.assertLess(version_key("0.95rc"),version_key("0.96b"))
+        self.assertLess(version_key("0.94b"), version_key("0.95rc"))
+        self.assertLess(version_key("0.95rc"), version_key("0.95b"))
+        self.assertLess(version_key("0.95b"), version_key("0.96b"))
         for value in ["0.95rc1", "0.95b/rc","v0.95rc","0.95rc;"]:
             with self.assertRaises(ContractError):
                 version_key(value)
@@ -44,6 +44,11 @@ class UpdateContractTests(unittest.TestCase):
         self.assertIn(b'"v0.95rc"',scripts["install-latest.rsc"])
         self.assertIn(b'uvpn095rc',scripts["01-install.rsc"])
         check_github(dict(tag_name="v0.95rc",draft=False,prerelease=True,assets=[]),"0.95rc",{})
+        normal = dict(tag_name="v0.95b", draft=False, prerelease=False, assets=[])
+        check_github(normal, "0.95b", {})
+        for bad in (dict(tag_name="v0.95rc", prerelease=True), dict(prerelease=True)):
+            with self.assertRaisesRegex(ContractError, "RELEASE_GITHUB"):
+                check_github({**normal, **bad}, "0.95b", {})
 
     def test_dual_identity(self):
         doc=copy.deepcopy(self.doc)

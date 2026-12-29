@@ -57,7 +57,10 @@ struct Release {
     mihomo: Asset,
 }
 
+// At equal numeric versions a release candidate sorts before the regular b build.
 type Version = (u32,u32,bool);
+const MIN_VERSION: Version = (0, 800000, true);
+const REDIRECT: Version = (0, 900000, true);
 fn version(raw: &str) -> Option<Version> {
     // Project versions 0.75b, 0.77b, 0.8b, 0.81b use a decimal fraction.
     let (a, b) = raw.strip_suffix('b').or_else(||raw.strip_suffix("rc"))?.split_once('.')?;
@@ -72,7 +75,7 @@ fn version(raw: &str) -> Option<Version> {
     Some((
         a.parse().ok()?,
         b.parse::<u32>().ok()? * 10u32.pow(6 - b.len() as u32),
-        raw.ends_with("rc"),
+        raw.ends_with('b'),
     ))
 }
 fn normal_version(text: &str) -> bool {
@@ -133,8 +136,8 @@ fn asset(meta: &Value, tag: &str, name: &str, cap: u64) -> Checked<Asset> {
 fn release_tag(meta: &Value) -> Checked<&str> {
     let tag = meta["tag_name"].as_str().ok_or(GH_RESPONSE)?;
     let ver = tag.strip_prefix('v').and_then(version).ok_or(GH_RESPONSE)?;
-    if ver < (0, 800000,false) || meta["draft"] != false
-        || !(meta["prerelease"] == false || (ver.2 && meta["prerelease"]==true)) {
+    if ver < MIN_VERSION || meta["draft"] != false
+        || !(meta["prerelease"] == false || (tag.ends_with("rc") && meta["prerelease"]==true)) {
         return Err(GH_RESPONSE);
     }
     Ok(tag)
@@ -148,7 +151,7 @@ fn parse(meta: &Value, manifest: &[u8], armv7: bool, upx: bool) -> Checked<Relea
 // startup. A dual-mode panel advertises both contracts separately.
 fn update_policy(doc: &Value, rev: &str) -> Checked<(bool, Option<Version>)> {
     let release = version(rev).ok_or(INVALID)?;
-    let legacy = release < (0, 900000,false);
+    let legacy = release < REDIRECT;
     let abi = match doc.get("component_abi") {
         None if rev == "0.8b" => ABI,
         Some(Value::String(s)) if s == ABI || s == REDIRECT_ABI => s,
@@ -164,7 +167,7 @@ fn update_policy(doc: &Value, rev: &str) -> Checked<(bool, Option<Version>)> {
         .transpose()?;
     let redirect = doc.get("redirect_abi");
     if redirect.is_some_and(|s| s != REDIRECT_ABI)
-        || (enabled && !legacy && (minimum < Some((0, 900000,false))
+        || (enabled && !legacy && (minimum < Some(REDIRECT)
             || (abi != REDIRECT_ABI && redirect.is_none())))
     {
         return Err(INVALID);
@@ -311,7 +314,7 @@ fn fetch_release(base: &str, cpu: &str, upx: bool, selected: Option<&ReleaseRef>
     let tag = release_tag(&meta)?;
     // A pre-release can only be installed from an explicitly selected,
     // fingerprinted entry. Never promote it through the latest channel.
-    if selected.is_none() && meta["prerelease"] == true {return Err(GH_RESPONSE)}
+    if selected.is_none() && tag.ends_with("rc") {return Err(GH_RESPONSE)}
     let build = asset(&meta, tag, "BUILD-INFO.json", 128 * 1024)?;
     if let Some(key) = selected {
         key.verify(tag, &build.hash)?;
@@ -862,9 +865,9 @@ mod tests {
 
     #[test]
     fn beta_bridge_and_explicit_release_candidate_have_distinct_order() {
-        assert!(version("0.94b") < version("0.95b"));
-        assert!(version("0.95b") < version("0.95rc"));
-        assert!(version("0.95rc") < version("0.96b"));
+        assert!(version("0.94b") < version("0.95rc"));
+        assert!(version("0.95rc") < version("0.95b"));
+        assert!(version("0.95b") < version("0.96rc"));
         assert_eq!(version("0.95rc1"),None);
         assert_eq!(version("0.95rc/other"),None);
         let mut candidate=json!({"tag_name":"v0.95rc","draft":false,"prerelease":true});
@@ -875,26 +878,27 @@ mod tests {
 
     #[test]
     fn dual_source_uses_the_matching_id_and_archive() {
-        let raw=include_bytes!("../../../../../version/0.93b/universal-vpn/BUILD-INFO.json");
-        let mut doc:Value=serde_json::from_slice(raw).unwrap();
+        let raw=include_str!("../../../../../version/0.94b/universal-vpn/BUILD-INFO.json");
+        let mut doc:Value=serde_json::from_str(&raw.replace("0.94b", "0.95b")).unwrap();
         let name="universal-vpn-core-arm64.tar";
         let id=doc["images"][name]["image_id"].clone();
         let bytes=doc["images"][name]["bytes"].clone();
-        let registry_id="7".repeat(64);
-        doc["images"][name]["registry"]=json!({"image_id":registry_id,"bytes":27000000,
-            "sha256":"8".repeat(64),"layers":[{},{},{}]});
+        let registry=doc["images"][name]["registry"].clone();
         let plan=|doc:&Value,archive| {
             let body=serde_json::to_vec(doc).unwrap();
-            let meta=release_meta("v0.93b",&body);
-            let r=parse_target(&meta,&body,"arm64",false)?;
-            image_plan_for(r,"0.92b",false,archive)
+            let meta=release_meta("v0.95b",&body);
+            let mut r=parse_target(&meta,&body,"arm64",false)?;
+            r.restrict("0.95rc");
+            assert!(r.component_updates);
+            image_plan_for(r,"0.95rc",false,archive)
         };
         let a=plan(&doc,true).unwrap().unwrap();
         let b=plan(&doc,false).unwrap().unwrap();
         assert_eq!(a["id"],id);assert_eq!(a["size"],bytes);
         assert!(a["layers"].is_null() && a["archive"]==true);
-        assert_eq!(b["id"],registry_id);assert_eq!(b["size"],27000000);
-        assert_eq!(b["layers"].as_array().unwrap().len(),3);
+        assert_eq!(b["id"],registry["image_id"]);assert_eq!(b["size"],registry["bytes"]);
+        assert_eq!(b["layers"],registry["layers"]);
+        assert_eq!(b["downgrade"],false);
         doc["images"][name]["registry"]["image_id"]=id;
         assert!(plan(&doc,false).is_err());
     }

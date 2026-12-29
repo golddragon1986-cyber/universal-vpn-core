@@ -2,7 +2,6 @@
 //! the manifest fingerprint at preview and again at execution.
 use super::*;
 
-const REDIRECT: Version = (0, 900000,false);
 const PAGE: usize = 20;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -15,7 +14,7 @@ pub(crate) struct ReleaseRef {
 impl ReleaseRef {
     pub(super) fn endpoint(&self) -> Checked<String> {
         let v = self.tag.strip_prefix('v').and_then(version).ok_or(INVALID)?;
-        if v < (0, 800000,false) || !valid(&self.manifest) {
+        if v < MIN_VERSION || !valid(&self.manifest) {
             return Err(INVALID);
         }
         Ok(format!("tags/{}", self.tag))
@@ -231,6 +230,11 @@ mod tests {
         rc.prerelease=true;
         rows.push(rc);
         assert_eq!(menu(&rows,name,"0.94b")[0]["release"]["tag"],"v0.95rc");
+        rows.remove(7); // Leave just one eligible v0.95b.
+        let out=menu(&rows,name,"0.95rc");
+        assert_eq!(out[0]["release"]["tag"],"v0.95b");
+        assert_eq!(out[0]["lower"],false);
+        assert_eq!(out[1]["current"],true);
         assert!(menu(&rows,"universal-vpn-core-386.tar","0.9b").is_empty());
     }
 }

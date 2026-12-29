@@ -27,7 +27,7 @@ const snapshot=page=>page.evaluate(k=>({
   op:JSON.parse(sessionStorage.getItem(k)),receipt:sessionStorage.getItem(k+'.result')
 }),key);
 
-async function scenario(browser,setup){
+async function scenario(browser,setup,build){
   const page=await browser.newPage({offline:true,serviceWorkers:'block'});
   page.setDefaultTimeout(5000);
   let signedIn=false,op,stateReply=unauthorized,sessionReply={json:session(setup)};
@@ -51,7 +51,7 @@ async function scenario(browser,setup){
         calls.push(module+'/'+action);
         if(module==='image'&&action==='check')return respond({json:{
           ok:true,current:'0.94b',previous,mode:'internal',source:'Docker Hub',disk_mib:101,
-          location:'internal|/universal-vpn/rootfs-usb-b',candidate:{id:target,build:'0.95rc',size:29122560}
+          location:'internal|/universal-vpn/rootfs-usb-b',candidate:{id:target,build,size:29122560}
         }});
         if(module==='image'&&action==='install'){
           op=args;
@@ -76,7 +76,7 @@ async function scenario(browser,setup){
     assert.equal(before.op.id,op.id);
     assert.equal(before.op.target,target);
     assert.equal(before.op.from,'0.94b');
-    assert.equal(before.op.to,'0.95rc');
+    assert.equal(before.op.to,build);
     assert.equal(before.receipt,null);
     assert.deepEqual(calls,['image/check','image/install']);
     const history=await page.evaluate(()=>window.history.length);
@@ -158,9 +158,11 @@ async function main(){
   const browser=await chromium.launch({executablePath:process.env.CHROME_BIN||undefined,headless:true,
     args:['--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND']});
   try{
-    await scenario(browser,true);
-    await scenario(browser,false);
-    console.log('PASS image auth handoff, first administrator, login, rejected probes, verified resume and no replay');
+    for (const build of ['0.95rc','0.95b']) {
+      await scenario(browser,true,build);
+      await scenario(browser,false,build);
+      console.log('PASS',build,'image auth handoff, first administrator, login, rejected probes, verified resume and no replay');
+    }
   } finally {await browser.close()}
 }
 main().catch(e=>{console.error(e);process.exitCode=1});

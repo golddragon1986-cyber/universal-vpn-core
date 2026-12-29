@@ -30,7 +30,19 @@ def encode(value):
     return (json.dumps(value, indent=2, ensure_ascii=False) + "\n").encode()
 
 
-def core_assets(base, pins, inputs, core_source=None):
+def core_assets(base, pins, inputs, core_source=None, release=VERSION):
+    if release == "0.95b":
+        # Reuse the published, fully patched RC core and its exact source archive.
+        check(core_source is not None, "Use --core-source with the published 0.95rc Mihomo source ZIP")
+        kit = Path(__file__).resolve().parents[2] / "version/0.95rc/universal-vpn"
+        refs = sums(regular(kit / "SHA256SUMS"))
+        sources = verified(core_source, refs[SOURCE])
+        info = verified(kit / CORE_INFO, refs[CORE_INFO])
+        with zipfile.ZipFile(io.BytesIO(sources)) as z:
+            check(z.read("BUILD-INFO.json") == info and
+                  z.read("LICENSE") == verified(base / "LICENSE.mihomo", pins["LICENSE.mihomo"]),
+                  "Mihomo source metadata mismatch")
+        return json.loads(info), sources
     if core_source is not None:
         # Do not silently attach pre-Fix-1 sources to the rule-ID binaries.
         assets=Path(__file__).resolve().parents[2]/"version/0.93b/fix1/uvpnc-0.93b-fix1-SHA256SUMS"
@@ -160,7 +172,7 @@ def build(base, inputs, output, revision, upx, release=VERSION, core_source=None
     upx = upx.resolve(strict=True)
     check(subprocess.check_output([upx, "--version"], text=True).splitlines()[0] == "upx 5.3.1",
           "Expected UPX 5.3.1")
-    core, sources = core_assets(base, pins, inputs, core_source)
+    core, sources = core_assets(base, pins, inputs, core_source, release)
     if release == "0.95rc":
         check(core_source is not None, "Use --core-source with the published Fix 1 source archive")
         core, sources = compat_sources(sources, core, inputs)
@@ -168,7 +180,7 @@ def build(base, inputs, output, revision, upx, release=VERSION, core_source=None
                base_version=prior["version"], upgrade_from="0.9b",
                tested_upgrade_from=["0.9b", "0.91b"] + (["0.92b"] if release == "0.93b" else []), mihomo_source_sha256=sha(sources),
                rust_release_opt_level="z", images={})
-    if release == "0.95rc":
+    if release in ("0.95rc", "0.95b"):
         doc["mihomo_tags"] = core["tags"]
         doc["extra_patches"] = {
             arch: doc["extra_patches"].get(arch, []) +
@@ -222,7 +234,7 @@ if __name__ == "__main__":
         cli.add_argument("--" + key, type=Path, required=True)
     cli.add_argument("--revision", required=True)
     cli.add_argument("--release", default=VERSION)
-    cli.add_argument("--core-source", type=Path, help="Pinned 0.93b Fix 1 source ZIP for rule-ID cores")
+    cli.add_argument("--core-source", type=Path, help="Published 0.95rc Mihomo source ZIP for 0.95b, or the 0.93b Fix 1 ZIP for 0.94b and 0.95rc")
     try:
         build(**vars(cli.parse_args()))
     except ContractError as error:

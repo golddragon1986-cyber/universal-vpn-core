@@ -26,7 +26,8 @@ def version_key(version):
     require(isinstance(version, str) and re.fullmatch(r"[0-9]{1,4}\.[0-9]{1,6}(?:b|rc)", version),
             "RELEASE_VERSION", "version", "Укажите номер выпуска в формате 0.94b или 0.95rc без префикса v.")
     a, b = version.removesuffix("rc").removesuffix("b").split(".")
-    return int(a), int(b.ljust(6, "0")), int(version.endswith("rc"))
+    # For equal numeric versions the ordinary release follows its candidate.
+    return int(a), int(b.ljust(6, "0")), int(version.endswith("b"))
 
 
 def _unique(items):
