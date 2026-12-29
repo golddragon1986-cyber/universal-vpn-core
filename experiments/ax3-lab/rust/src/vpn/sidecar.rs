@@ -84,10 +84,7 @@ fn wg(p: &Value, sb: bool) -> Checked<Value> {
             "ForceIPv6"
         }
     }
-    let peers = p["peers"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_else(|| std::slice::from_ref(p));
+    let peers = endpoints_of(p);
     if peers.is_empty() || addrs.is_empty() {
         return Err(BAD);
     }
@@ -502,22 +499,23 @@ pub(super) fn compatibility(db: &Value, args: &Value) -> Checked<Value> {
     for n in list(&db["nodes"]) {
         // No resolution and no address disclosure. The caller must know the
         // exact IP. Hostnames and profile loopback ports never match.
-        let matched = !profile(n)
-            && server.is_some_and(|ip| {
-                s(&n["proxy"]["server"])
+        let matched = server.filter(|_| !profile(n)).and_then(|ip| {
+            endpoints_of(&n["proxy"]).iter().find(|peer| {
+                s(&peer["server"])
                     .trim_matches(['[', ']'])
                     .parse::<IpAddr>()
                     .is_ok_and(|v| v.to_canonical() == ip)
-            });
+            })
+        });
         for client in [MI, SB, XR] {
             let result = compatible(n, client);
             let mut row = json!({"name":node_name(n),"client":client,"supported":result.is_ok(),
                 "reason":result.err().unwrap_or("")});
             if server.is_some() {
-                row["matched"] = matched.into()
+                row["matched"] = matched.is_some().into()
             }
-            if matched {
-                if let Ok(p) = u16::try_from(n["proxy"]["port"].as_u64().unwrap_or(0)) {
+            if let Some(peer) = matched {
+                if let Ok(p) = u16::try_from(peer["port"].as_u64().unwrap_or(0)) {
                     if p > 0 {
                         row["port"] = p.into()
                     }

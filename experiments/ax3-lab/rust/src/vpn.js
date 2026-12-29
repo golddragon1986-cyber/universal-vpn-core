@@ -918,16 +918,28 @@ function write(obj,path,value){
 function proxyFields(host,proxy){
   const groups=Object.hasOwn(schema,proxy.type)?schema[proxy.type]:[{label:'Подключение',fields:[{path:['server'],label:'Адрес'},{path:['port'],label:'Порт',kind:'number'}]}];
   const fields=[],sets=[];host.replaceChildren();
-  function visible(f){return (f.when||[]).every(([path,values])=>values.includes(read(proxy,path)))}
+  const peerFields=new Set(['server','port','public-key','pre-shared-key','reserved','allowed-ips']);
+  function valueOf(path){
+    const value=read(proxy,path);
+    if(value==null&&path[0]==='amnezia-wg-option'&&path[1]==='version'&&proxy['amnezia-wg-option'])return 2;
+    return value
+  }
+  function visible(f){
+    if(proxy.type==='wireguard'&&list(proxy.peers).length&&peerFields.has(f.path[0]))return false;
+    return (f.when||[]).every(([path,values])=>values.includes(valueOf(path)))
+  }
   function refreshFields(){
-    for(const [f,l] of fields)l.hidden=!visible(f);
+    for(const [f,l,c] of fields){
+      l.hidden=!visible(f);
+      if(f.path[0]==='port')c.required=!l.hidden
+    }
     for(const [block,grid] of sets)block.hidden=Array.from(grid.children).every(l=>l.hidden)
   }
   for(const group of groups){
     const block=el('fieldset','v-group'),grid=row('v-grid');
     sets.push([block,grid]);block.append(el('legend','',group.label),grid);
     for(const f of group.fields){
-      const v=read(proxy,f.path)??f.default??null;
+      const v=valueOf(f.path)??f.default??null;
       let c,get;
       switch(f.kind){
         case 'number':

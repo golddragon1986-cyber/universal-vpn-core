@@ -8,7 +8,6 @@ mod wiresock;
 
 const INVALID: &str = "Проверьте конфигурацию WARP, адреса и ключи";
 const ROUTES: &str = "Не удалось перенести правила WARP. Импорт отменён";
-const PREFIX: &str = "Проверьте сети AllowedIPs в файле WARP";
 
 struct Profile {
     kind: &'static str,
@@ -52,38 +51,6 @@ impl Routes {
             }
         }
     }
-}
-
-fn networks(raw: &Value) -> Checked<Vec<String>> {
-    let rows = raw
-        .as_array()
-        .filter(|v| !v.is_empty() && v.len() <= 4096)
-        .ok_or(PREFIX)?;
-    let mut seen = BTreeSet::new();
-    let mut out = Vec::new();
-    for row in rows {
-        let v = s(row).trim();
-        let (ip, width) = v.split_once('/').map_or((v, None), |(a, b)| (a, Some(b)));
-        let ip = ip.parse::<IpAddr>().map_err(|_| PREFIX)?;
-        let bits = if ip.is_ipv4() { 32 } else { 128 };
-        let prefix = match width {
-            None => bits,
-            Some(n) => n.parse::<u32>().ok().filter(|n| *n <= bits).ok_or(PREFIX)?,
-        };
-        let addr = match ip {
-            IpAddr::V4(a) => {
-                IpAddr::V4((u32::from(a) & u32::MAX.checked_shl(32 - prefix).unwrap_or(0)).into())
-            }
-            IpAddr::V6(a) => IpAddr::V6(
-                (u128::from(a) & u128::MAX.checked_shl(128 - prefix).unwrap_or(0)).into(),
-            ),
-        };
-        let key = format!("{addr}/{prefix}");
-        if seen.insert(key.clone()) {
-            out.push(key)
-        }
-    }
-    Ok(out)
 }
 
 fn dns_ips(raw: &Value) -> Checked<Vec<String>> {
@@ -167,7 +134,7 @@ fn wireguard(text: &str) -> Checked<Profile> {
     };
     // Mihomo's single-peer adapter always sends all address families into the
     // selected tunnel. Apply the source split at the scenario routing layer.
-    let allowed = networks(&p["allowed-ips"])?;
+    let allowed = parse::wg_networks(&p["allowed-ips"])?;
     p.as_object_mut().ok_or(INVALID)?.remove("allowed-ips");
     let dns = dns_ips(&p["dns"])?;
     Ok(Profile {
@@ -209,7 +176,7 @@ fn xray(doc: &Value) -> Checked<Profile> {
         .filter(|v| v.len() == 1)
         .ok_or(INVALID)?;
     let peer = &peers[0];
-    let ips = networks(&peer["allowedIPs"])?;
+    let ips = parse::wg_networks(&peer["allowedIPs"])?;
     if !ips.iter().any(|n| n == "0.0.0.0/0")
         || ips
             .iter()

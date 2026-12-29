@@ -13,6 +13,10 @@ const initial={active,revision:7,preferred:'DIRECT',channel:'DIRECT',nodes:[],su
  try{
   const p=await browser.newPage({offline:true,serviceWorkers:'block',viewport:{width:1170,height:934}});
   const errors=[],edits=[];
+  const awg={name:'vpn-peer',type:'wireguard',ip:'172.16.0.2','private-key':Buffer.alloc(32,17).toString('base64'),
+    peers:[{server:'192.0.2.77',port:2408,'public-key':Buffer.alloc(32,23).toString('base64'),'allowed-ips':['0.0.0.0/0']}],
+    'persistent-keepalive':25,'amnezia-wg-option':{jc:6,jmin:10,jmax:50}};
+  let ordinary=false;
   p.setDefaultTimeout(6400);
   p.on('pageerror',err=>errors.push(err.message));
   await p.addInitScript(()=>{window.EventSource=class{close(){}}});
@@ -26,14 +30,19 @@ const initial={active,revision:7,preferred:'DIRECT',channel:'DIRECT',nodes:[],su
     if(k==='/api/dashboard')return reply({system:{},now:1});
     if(k==='/api/native/run'){
       const {action,module,args}=r.request().postDataJSON();
+      if(module==='vpn'&&action==='connection'&&args.name===awg.name)return reply({proxy:awg,client:'mihomo'});
       if(module==='queue'&&action==='submit'){
         edits.push(args);
         initial.revision++;
+        if(ordinary){
+          initial.nodes=[{name:awg.name,label:'AWG WARP',client:'mihomo',protocol:'AmneziaWG 2',enabled:false}];
+          return reply({ok:true,key:edits.length})
+        }
         initial.nodes=[{name:'profile-warp',label:'WARP group',scenario_id:id,profile:true,warp:true,dynamic:true,client:'mihomo',protocol:'AmneziaWG 3',enabled:false}];
         initial.scenarios.push({id,name:'WARP group',profile:'profile-warp',native:true});
         return reply({ok:true,key:1})
       }
-      if(module==='queue'&&action==='result')return reply({ok:true,state:'finished',result:{ok:true,report:{compiled:1,warp:'Clash',members:3,rules:1,scenario:id}}});
+      if(module==='queue'&&action==='result')return reply({ok:true,state:'finished',result:{ok:true,report:ordinary?{added:1}:{compiled:1,warp:'Clash',members:3,rules:1,scenario:id}}});
       if(module==='queue'&&action==='ack')return reply({ok:true});
       if(module==='vpn'&&action==='profile')return reply({members:[{tag:'Test member',in_pool:true,editable:true,protocol:'WireGuard'}]});
     }
@@ -82,7 +91,30 @@ const initial={active,revision:7,preferred:'DIRECT',channel:'DIRECT',nodes:[],su
   await p.getByRole('button',{name:'Состав профиля WARP group'}).click();
   assert.equal(await p.locator('#vpn-extra .v-members').isVisible(),false);
   await layout();
+  ordinary=true;
+  await p.setViewportSize({width:1170,height:934});
+  await p.getByText('Импорт соединений',{exact:true}).click();
+  const text='proxies:\n  - '+JSON.stringify({...awg,name:'AWG WARP'});
+  await input('awg-warp.conf',text);
+  await p.waitForFunction(()=>document.querySelector('dialog[open] textarea')?.value.startsWith('proxies:'));
+  await dialog.getByText('Сохранить и применить',{exact:true}).click();
+  await dialog.waitFor({state:'hidden'});
+  assert.equal(edits.at(-1).body.args.text,text);
+  assert.equal(edits.at(-1).body.args.warp_file,undefined);
+  await p.locator('button.v-link').filter({hasText:'AWG WARP'}).first().click();
+  const editor=p.getByRole('dialog',{name:'Изменить соединение'});
+  await editor.waitFor();
+  const inputFor=title=>editor.locator('label').filter({has: p.getByText(title,{exact:true})}).locator('input').first();
+  assert(await inputFor('Порт').isHidden());
+  assert.equal(await inputFor('Jc').inputValue(),'6');
+  await editor.getByRole('button',{name:'JSON',exact:true}).click();
+  assert.deepEqual(JSON.parse(await editor.getByLabel('Полный JSON соединения').inputValue()),awg);
+  await editor.getByRole('button',{name:'Параметры',exact:true}).click();
+  await editor.getByRole('button',{name:'Сохранить и применить'}).click();
+  await editor.waitFor({state:'hidden'});
+  assert.equal(edits.at(-1).body.action,'connection');
+  assert.deepEqual(edits.at(-1).body.args.proxy,awg);
   assert.deepEqual(errors,[]);
-  console.log('PASS WARP file detection, inactive import, client, scenario link, member list and delete');
+  console.log('PASS WARP file detection, inactive profile, AWG peer import, editing and JSON round trip');
  }finally{await browser.close()}
 })().catch(err=>{console.error(err);process.exitCode=1});

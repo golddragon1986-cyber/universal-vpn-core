@@ -437,6 +437,14 @@ fn reconcile(base: &Value, local: &Value, new: &mut Value, conflict: &mut Vec<St
         conflict.push(path.to_owned())
     }
 }
+fn endpoints_of(proxy: &Value) -> &[Value] {
+    if proxy["type"] == "wireguard" {
+        if let Some(peers) = proxy["peers"].as_array() {
+            return peers;
+        }
+    }
+    std::slice::from_ref(proxy)
+}
 fn same_endpoint(x: &Value, y: &Value) -> bool {
     if x["type"] != y["type"] {
         return false;
@@ -447,7 +455,10 @@ fn same_endpoint(x: &Value, y: &Value) -> bool {
         "easytier" => return x["network-name"] == y["network-name"] && x["peers"] == y["peers"],
         _ => {}
     }
-    x["port"] == y["port"] && s(&x["server"]).eq_ignore_ascii_case(s(&y["server"]))
+    let (a, b) = (endpoints_of(x), endpoints_of(y));
+    !a.is_empty() && a.len() == b.len() && a.iter().zip(b).all(|(left, right)| {
+        left["port"] == right["port"] && s(&left["server"]).eq_ignore_ascii_case(s(&right["server"]))
+    })
 }
 
 // Reserve strong matches across the entire feed before reusing a channel on

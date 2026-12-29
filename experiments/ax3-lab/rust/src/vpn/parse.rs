@@ -201,6 +201,107 @@ fn overlay(mut p: Value) -> Checked<Value> {
     }
     Ok(p)
 }
+fn endpoint(p: &mut Value) -> Checked<()> {
+    let port = number(&p["port"])?;
+    if !(1..=65535).contains(&port) {
+        return Err("Порт должен быть от 1 до 65535");
+    }
+    p["port"] = port.into();
+    let host = s(&p["server"]).trim_matches(['[', ']']);
+    if host.is_empty()
+        || host.len() > 253
+        || host
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || "/@?#,\\".contains(c))
+        || host.parse::<IpAddr>().is_ok_and(|a| a.is_unspecified())
+        || (host.contains(':') && host.parse::<IpAddr>().is_err())
+    {
+        return Err("Неверный адрес VPN-сервера");
+    }
+    p["server"] = host.to_string().into();
+    Ok(())
+}
+
+pub(super) fn wg_networks(raw: &Value) -> Checked<Vec<String>> {
+    const PREFIX: &str = "Проверьте сети AllowedIPs в файле WireGuard";
+    let rows = raw
+        .as_array()
+        .filter(|v| !v.is_empty() && v.len() <= 4096)
+        .ok_or(PREFIX)?;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    for row in rows {
+        let v = s(row).trim();
+        let (ip, width) = v.split_once('/').map_or((v, None), |(a, b)| (a, Some(b)));
+        let ip = ip.parse::<IpAddr>().map_err(|_| PREFIX)?;
+        let bits = if ip.is_ipv4() { 32 } else { 128 };
+        let prefix = match width {
+            None => bits,
+            Some(n) => n.parse::<u32>().ok().filter(|n| *n <= bits).ok_or(PREFIX)?,
+        };
+        let addr = match ip {
+            IpAddr::V4(a) => {
+                IpAddr::V4((u32::from(a) & u32::MAX.checked_shl(32 - prefix).unwrap_or(0)).into())
+            }
+            IpAddr::V6(a) => IpAddr::V6(
+                (u128::from(a) & u128::MAX.checked_shl(128 - prefix).unwrap_or(0)).into(),
+            ),
+        };
+        let key = format!("{addr}/{prefix}");
+        if seen.insert(key.clone()) {
+            out.push(key)
+        }
+    }
+    Ok(out)
+}
+
+// In the full Mihomo form the endpoint and keys live in each peer.
+// Keep the list intact: flattening it changes AllowedIPs semantics.
+fn wg_peers(p: &mut Value) -> Checked<()> {
+    const PEER: &str = "Проверьте адрес, порт и ключи каждого пира WireGuard";
+    const KEEP: &str = "Для пиров WireGuard укажите общий persistent-keepalive от 0 до 65535";
+    let interval = |v: &Value| number(v).ok().filter(|n| *n <= 65535).ok_or(KEEP);
+    let mut keep = p.get("persistent-keepalive").map(interval).transpose()?;
+    let peers = p["peers"].as_array_mut().filter(|v| !v.is_empty()).ok_or(PEER)?;
+    let mut assigned = std::collections::BTreeSet::new();
+    for peer in peers {
+        endpoint(peer).map_err(|_| PEER)?;
+        if !wgkey(&peer["public-key"])
+            || peer.get("pre-shared-key").is_some_and(|k| k != "" && !wgkey(k))
+        {
+            return Err(PEER);
+        }
+        let valid_reserved = match &peer["reserved"] {
+            Value::Null => true,
+            Value::String(v) => STANDARD.decode(v).is_ok_and(|b| b.len() == 3),
+            Value::Array(a) => a.len() == 3 && a.iter().all(|n| n.as_u64().is_some_and(|i| i <= 255)),
+            _ => false,
+        };
+        if !valid_reserved {
+            return Err("Поле reserved пира WireGuard должно содержать три байта");
+        }
+        let routes = wg_networks(&peer["allowed-ips"])?;
+        for route in &routes {
+            if !assigned.insert(route.clone()) {
+                return Err("Одинаковые сети AllowedIPs указаны у разных пиров WireGuard");
+            }
+        }
+        peer["allowed-ips"] = routes.into();
+        // Mihomo 1.19.36 has only one keepalive interval for all peers.
+        if let Some(value) = peer.as_object_mut().ok_or(PEER)?.remove("persistent-keepalive") {
+            let secs = interval(&value)?;
+            if keep.is_some_and(|prior| prior != secs) {
+                return Err(KEEP);
+            }
+            keep = Some(secs);
+        }
+    }
+    if let Some(secs) = keep {
+        p["persistent-keepalive"] = secs.into();
+    }
+    Ok(())
+}
+
 pub(super) fn check(mut p: Value) -> Checked<Value> {
     if !p.is_object() || p.to_string().len() > 65536 {
         return Err(BAD);
@@ -223,23 +324,12 @@ pub(super) fn check(mut p: Value) -> Checked<Value> {
     if matches!(s(&p["type"]), "tailscale" | "zerotier" | "easytier") {
         return overlay(p);
     }
-    let port = number(&p["port"])?;
-    if !(1..=65535).contains(&port) {
-        return Err("Порт должен быть от 1 до 65535");
+    let full_wg = p["type"] == "wireguard" && p.get("peers").is_some();
+    if full_wg {
+        wg_peers(&mut p)?;
+    } else {
+        endpoint(&mut p)?;
     }
-    p["port"] = port.into();
-    let host = s(&p["server"]).trim_matches(['[', ']']);
-    if host.is_empty()
-        || host.len() > 253
-        || host
-            .chars()
-            .any(|c| c.is_control() || c.is_whitespace() || "/@?#,\\".contains(c))
-        || host.parse::<IpAddr>().is_ok_and(|a| a.is_unspecified())
-        || (host.contains(':') && host.parse::<IpAddr>().is_err())
-    {
-        return Err("Неверный адрес VPN-сервера");
-    }
-    p["server"] = host.to_string().into();
     let need = |key: &str| !s(&p[key]).is_empty();
     let kind = s(&p["type"]);
     let net = s(&p["network"]);
@@ -284,12 +374,9 @@ pub(super) fn check(mut p: Value) -> Checked<Value> {
         }
         "wireguard" => {
             wgkey(&p["private-key"])
-                && (wgkey(&p["public-key"])
-                    || p["peers"].as_array().is_some_and(|a| {
-                        !a.is_empty() && a.iter().all(|v| wgkey(&v["public-key"]))
-                    }))
+                && (full_wg || wgkey(&p["public-key"]))
                 && (need("ip") || need("ipv6"))
-                && (!need("pre-shared-key") || wgkey(&p["pre-shared-key"]))
+                && (full_wg || !need("pre-shared-key") || wgkey(&p["pre-shared-key"]))
         }
         "tuic" => need("token") || compatible_uuid(&p["uuid"]) && need("password"),
         "hysteria2" => {
@@ -318,7 +405,7 @@ pub(super) fn check(mut p: Value) -> Checked<Value> {
         return Err(BAD);
     }
     if p["name"].is_null() {
-        p["name"] = p["server"].clone()
+        p["name"] = if full_wg { "wireguard".into() } else { p["server"].clone() }
     }
     if s(&p["name"]).trim().is_empty() || s(&p["name"]).chars().count() > 220 {
         return Err(BAD);
@@ -952,6 +1039,7 @@ pub(super) struct Feed {
     pub documents: Vec<Value>,
     pub xray_json: bool,
     pub happ: Value,
+    wg_error: Option<&'static str>,
 }
 
 impl Feed {
@@ -959,6 +1047,7 @@ impl Feed {
         if self.proxies.len() + self.skipped + self.routed >= MAX {
             return Err("Не более 200 соединений за один импорт");
         }
+        let wg = candidate.as_ref().is_ok_and(|p| p["type"] == "wireguard");
         match candidate.and_then(check) {
             Ok(mut p) => {
                 if p["name"] == p["server"] || p["name"] == p["type"] {
@@ -971,7 +1060,16 @@ impl Feed {
                 }
                 self.proxies.push(p)
             }
-            Err(_) => self.skipped += 1,
+            Err(error) => {
+                if wg {
+                    self.wg_error = Some(if error == BAD {
+                        "Проверьте адрес интерфейса и ключи WireGuard"
+                    } else {
+                        error
+                    });
+                }
+                self.skipped += 1;
+            }
         }
         Ok(())
     }
@@ -1171,6 +1269,11 @@ pub(super) fn parse(text: &str, label: &str) -> Checked<Feed> {
         }
     }
     if feed.proxies.is_empty() && feed.routed == 0 {
+        if feed.skipped == 1 {
+            if let Some(reason) = feed.wg_error {
+                return Err(reason);
+            }
+        }
         return Err("Нет поддерживаемых соединений. Проверьте формат и параметры транспорта.");
     }
     Ok(feed)
@@ -1179,6 +1282,82 @@ pub(super) fn parse(text: &str, label: &str) -> Checked<Feed> {
 #[cfg(test)]
 mod import_tests {
     use super::*;
+    #[test]
+    fn mihomo_awg_yaml_import_and_editor_round_trip() {
+        let raw = format!(r#"proxies:
+  - name: AWG WARP
+    type: wireguard
+    ip: 172.16.0.2
+    private-key: {}
+    peers:
+      - server: 192.0.2.77
+        port: '2408'
+        public-key: {}
+        allowed-ips: ['0.0.0.0/0']
+        persistent-keepalive: 25
+        reserved: [1, 2, 3]
+    amnezia-wg-option:
+      jc: 6
+      jmin: 10
+      jmax: 50
+      h1: 12346
+    udp: true"#, STANDARD.encode([17;32]), STANDARD.encode([23;32]));
+        let mut db = json!({"nodes":[],"subscriptions":{}});
+        super::super::edit(&mut db, "import", &json!({"text":raw,"client":"mihomo"}), &json!({})).unwrap();
+        let n = &db["nodes"][0];
+        let p = &n["proxy"];
+        assert_eq!(n["source_label"], "AWG WARP");
+        assert_eq!(n["balance"], false);
+        assert!(p.get("server").is_none() && p.get("port").is_none());
+        assert_eq!(p["peers"][0]["port"], 2408);
+        assert_eq!(p["persistent-keepalive"], 25);
+        assert_eq!(p["amnezia-wg-option"]["jc"], 6);
+        assert_eq!(p["peers"][0]["reserved"], json!([1,2,3]));
+        assert_eq!(check(p.clone()).unwrap(), *p);
+        assert_eq!(super::super::sidecar::payload(&db,n).unwrap(), *p);
+        assert_eq!(super::super::endpoints::collect(&db,&json!({})).unwrap(), json!(["192.0.2.77"]));
+        let mut restored = db.clone();
+        super::super::validate_backup(&mut restored).unwrap();
+        assert_eq!(restored["nodes"][0]["proxy"], *p);
+    }
+
+    #[test]
+    fn wireguard_checks_each_peer_even_with_a_flat_endpoint() {
+        let key = |n| STANDARD.encode([n;32]);
+        let mut p = json!({"name":"Multi","type":"wireguard","private-key":key(1),"ip":"172.16.0.2",
+            "peers":[{"server":"relay.test","port":2408,"public-key":key(2),"allowed-ips":["0.0.0.0/0"]},
+                     {"server":"[2001:db8::3]","port":"443","public-key":key(3),"pre-shared-key":key(4),
+                      "allowed-ips":["::/0"],"reserved":"AQID"}]});
+        let checked = parse(&json!({"proxies":[p]}).to_string(),"VPN").unwrap().proxies.remove(0);
+        assert_eq!(checked["peers"][1]["server"],"2001:db8::3");
+        assert_eq!(checked["peers"][1]["port"],443);
+        let mut other = checked.clone();
+        other["peers"][1]["server"] = "elsewhere.test".into();
+        assert!(!super::super::same_endpoint(&checked,&other));
+        assert!(super::super::same_endpoint(&checked,&checked));
+        p["public-key"] = key(8).into();
+        p["server"] = "decoy.test".into();
+        p["port"] = 443.into();
+        for (field, invalid) in [
+            ("public-key",json!("invalid")), ("pre-shared-key",json!(false)),
+            ("port",json!(0)), ("port",json!(65536)), ("server",json!("bad/path")),
+            ("allowed-ips",json!([])), ("allowed-ips",json!(["0.0.0.0/0"])),
+            ("allowed-ips",json!(["::/129"])), ("reserved",json!([1,2,500])),
+            ("private-key",json!(key(9))), ("interface-name",json!("test"))
+        ] {
+            let mut bad = p.clone();
+            bad["peers"][1][field] = invalid;
+            assert!(check(bad).is_err(), "{field}");
+        }
+        p["peers"][0]["persistent-keepalive"] = 25.into();
+        p["peers"][1]["persistent-keepalive"] = 30.into();
+        assert!(check(p.clone()).is_err());
+        for bad in [json!([]), json!([null]), json!("not a list")] {
+            p["peers"] = bad;
+            assert!(check(p.clone()).is_err());
+        }
+    }
+
     #[test]
     fn yaml_proxies_ignore_unrelated_template_syntax_and_literal_punctuation() {
         let list = r#"
