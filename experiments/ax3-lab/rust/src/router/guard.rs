@@ -2,8 +2,28 @@
 //! precede our generated policy. They are never adopted or deleted by it.
 use super::select::{FILTER, MANGLE, NAT, RAW};
 use super::*;
+mod policy;
+mod rules;
+#[cfg(test)]
+mod tests;
+
+const LOCK: &str = "uvpn-guard-lock";
+const ALL: &str = "0.0.0.0/0";
+const INVALID: &str = "Проверьте установку и состояние аварийного режима RouterOS";
 const OWNER: &str = "uvpn-guard/v1";
-const PROBE:&str="tool/netwatch?name=uvpn-guard&.proplist=name,comment,type,disabled,status,dns-server,src-address";
+const PROBE: &str = concat!(
+    "tool/netwatch?name=uvpn-guard&.proplist=.id,name,comment,type,disabled,invalid,status,",
+    "dns-server,src-address,host,record-type,timeout,interval,test-script,up-script,down-script"
+);
+
+// The v1 monitor body is fixed. RouterOS normalizes line endings on import.
+// Never return script contents or evaluate any router-supplied source.
+fn monitor_body() -> &'static str {
+    let source = include_str!("../../../veth/guard.rsc");
+    let Some((_, script)) = source.split_once("test-script={") else { return "" };
+    let Some((body, _)) = script.split_once("\n} do={") else { return "" };
+    body.trim_end().strip_suffix('}').unwrap_or("").trim()
+}
 const SCOPE: &str = "uvpn-main-lan";
 const LIVE: &str = "!uvpn-guard-ok";
 
@@ -89,104 +109,176 @@ pub(crate) fn installed() -> Checked<bool> {
     )
 }
 
-fn inspect(api: &impl Rest) -> Checked<Value> {
+pub(crate) fn check_dns(dns: &str) -> Checked<()> {
+    let address = policy::resolver(dns)?;
+    if dns == "router" {
+        policy::check_resolver(&Session::new()?, dns)?;
+    }
+    crate::network::guard_dns_test(address)
+}
+
+pub(crate) fn update(args: &Value) -> Checked<Value> {
+    update_with(&Session::new()?, args, crate::network::guard_dns_test)
+}
+pub(super) fn update_with(
+    api: &impl Rest,
+    args: &Value,
+    check_dns: impl FnOnce(Ipv4Addr) -> Checked<()>,
+) -> Checked<Value> {
+    policy::apply(api, args, check_dns)
+}
+pub(super) fn inspect(api: &impl Rest) -> Checked<Value> {
+    let mut status = read(api, false)?.status;
+    if matches!(s(&status, "state"), "normal" | "emergency") {
+        if let Err(reason) = policy::prerequisites(api, s(&status, "mode")) {
+            status["prerequisite"] = reason.into();
+            status["token"] = Value::Null;
+        }
+    }
+    Ok(status)
+}
+
+#[derive(Default)]
+struct Snapshot {
+    status: Value,
+    identity: String,
+    locks: BTreeMap<String, String>, // canonical address -> validated RouterOS id
+    dns: String,
+    redirects: [String; 2],
+    dns_return: String,
+}
+impl Snapshot {
+    fn editable(&self) -> Checked<&str> {
+        self.status["token"].as_str().ok_or(INVALID)
+    }
+}
+
+fn snapshot_name(comment: &str) -> bool {
+    let Some((key, flag)) = comment
+        .strip_prefix("uvpn-guard/v1 scope ")
+        .and_then(|v| v.rsplit_once('-'))
+    else {
+        return false;
+    };
+    matches!(flag, "true" | "false")
+        && (key == "none"
+            || key
+                .strip_prefix("uvpn-rc-")
+                .is_some_and(|id| id.len() == 12 && id.bytes().all(|c| c.is_ascii_hexdigit())))
+}
+
+fn read(api: &impl Rest, staging: bool) -> Checked<Snapshot> {
     let probes = api.get(PROBE)?;
     let probes = list(&probes)?;
     let entries = select::guard_addresses(api)?;
     let entries = list(&entries)?;
-    let owned = |v: &Value| v["comment"] == OWNER && !yes(&v["disabled"]);
-    let mut locks = Vec::new();
+    let mut guard = Snapshot::default();
+    let mut identity = Sha256::new();
     let mut live = false;
     let mut damaged = false;
     let mut snapshot = false;
     let mut bound = 0;
     let mut full = false;
     let mut known = 0;
-    for row in entries
-        .iter()
-        .filter(|v| s(v, "list").starts_with("uvpn-guard-"))
-    {
-        if row["list"] == "uvpn-guard-drive"
+    let mut miss = false;
+    let mut keys = BTreeSet::new();
+    let mut ids = BTreeSet::new();
+    for row in entries {
+        let name = s(row, "list");
+        let address = s(row, "address");
+        let Ok(id) = rid(row) else {
+            damaged = true;
+            continue;
+        };
+        if !ids.insert(id) || !keys.insert((name, address)) || yes(&row["invalid"]) {
+            damaged = true;
+            continue;
+        }
+        let dynamic = yes(&row["dynamic"]);
+        let comment = s(row, "comment");
+        if !dynamic && name != LOCK {
+            // Leases, visit counters and remaining lifetimes are volatile.
+            // Never disclose administrative records (including disk UUIDs).
+            identity.update(json!([name, id, address, comment]).to_string());
+        }
+        if name == "uvpn-guard-drive"
+            && !dynamic
             && yes(&row["disabled"])
-            && s(row, "comment").starts_with("uvpn-guard/v1 disk,")
+            && matches!(address, "127.0.0.11" | "127.0.0.12" | "127.0.0.13")
+            && comment.starts_with("uvpn-guard/v1 disk,")
         {
             bound += 1;
             continue;
         }
-        if row["list"] == "uvpn-guard-meta"
-            && yes(&row["disabled"])
-            && row["address"] == "127.0.0.1"
-            && s(row, "comment").starts_with("uvpn-guard/v1 scope ")
+        if name == "uvpn-guard-meta" && !dynamic && yes(&row["disabled"]) && address == "127.0.0.1"
         {
-            snapshot = !s(row, "comment").ends_with("initial");
+            snapshot = snapshot_name(comment);
             continue;
         }
-        if !owned(row) {
+        if comment != OWNER || yes(&row["disabled"]) {
             damaged = true;
             continue;
         }
-        match s(row, "list") {
-            "uvpn-guard-ok" if yes(&row["dynamic"]) && row["address"] == "0.0.0.0/0" => live = true,
-            "uvpn-guard-lock" if !yes(&row["dynamic"]) => {
-                let address = s(row, "address");
-                if address == "0.0.0.0/0" || net_parts(address, true).is_ok() {
-                    locks.push(address)
-                } else {
-                    damaged = true
+        match name {
+            "uvpn-guard-ok" if dynamic && address == ALL => live = true,
+            LOCK => match policy::binding(row) {
+                Ok((key, value)) if !guard.locks.contains_key(&key) => {
+                    guard.locks.insert(key, value);
                 }
+                _ => damaged = true,
+            },
+            "uvpn-guard-full" if !dynamic => full |= address == ALL,
+            "uvpn-guard-prefix" if !dynamic => known += 1,
+            "uvpn-guard-bypass" if !dynamic => {}
+            "uvpn-guard-proof" | "uvpn-guard-miss" if dynamic && address == "127.0.0.1" => {
+                miss = true
             }
-            "uvpn-guard-full" if !yes(&row["dynamic"]) => full |= row["address"] == "0.0.0.0/0",
-            "uvpn-guard-prefix" if !yes(&row["dynamic"]) => known += 1,
-            "uvpn-guard-bypass" if !yes(&row["dynamic"]) => {}
-            "uvpn-guard-proof" | "uvpn-guard-miss" if yes(&row["dynamic"]) => {}
             _ => damaged = true,
         }
     }
     let mut hooks = 0;
     for path in [MANGLE, NAT, FILTER, RAW] {
         let rows = select::guard_firewall(api, path)?;
-        let rows = list(&rows)?;
-        if rows
-            .iter()
-            .any(|r| s(r, "comment").starts_with("uvpn-guard/"))
-        {
-            let count = match path {
-                FILTER => 7,
-                NAT => 3,
-                RAW => 13,
-                _ => 0,
-            };
-            let children = rows
-                .iter()
-                .filter(|r| owned(r) && s(r, "chain").starts_with("uvpn-guard-"))
-                .count();
-            if children == count
-                && rows
-                    .iter()
-                    .find(|r| !yes(&r["dynamic"]))
-                    .is_some_and(|r| head(path, r))
-            {
-                hooks += 1
-            } else {
-                damaged = true
-            }
+        match rules::inspect(path, list(&rows)?, &mut guard, &mut identity) {
+            Ok(true) => hooks += 1,
+            Ok(false) => {}
+            Err(_) => damaged = true,
         }
     }
-    if hooks == 0 && probes.is_empty() && locks.is_empty() && !live && !damaged {
-        return Ok(json!({"ok":true,"state":"off"}));
+    if hooks == 0 && probes.is_empty() && entries.is_empty() && !damaged {
+        guard.status = json!({"ok":true,"state":"off"});
+        return Ok(guard);
     }
     let healthy_probe = probes.len() == 1
-        && owned(&probes[0])
+        && probes[0]["name"] == "uvpn-guard"
+        && probes[0]["comment"] == OWNER
+        && !yes(&probes[0]["disabled"])
+        && !yes(&probes[0]["invalid"])
         && probes[0]["type"] == "dns"
+        && probes[0]["host"] == "example.org"
+        && probes[0]["record-type"] == "A"
+        && probes[0]["interval"] == "5s"
+        && probes[0]["timeout"] == "2s"
+        && s(&probes[0], "up-script").is_empty()
+        && s(&probes[0], "down-script").is_empty()
+        && !monitor_body().is_empty()
+        && s(&probes[0], "test-script").trim().lines().eq(monitor_body().lines())
         && probes[0]["dns-server"] == veth_ip()
-        && probes[0]["src-address"] == crate::veth::current().gateway;
-    let mode = if locks.is_empty() {
+        && probes[0]["src-address"] == crate::veth::current().gateway
+        && rid(&probes[0]).is_ok();
+    let dns_up = healthy_probe && probes[0]["status"] == "up";
+    let mode = if guard.locks.is_empty() {
         "open"
-    } else if locks.contains(&"0.0.0.0/0") {
+    } else if guard.locks.contains_key(ALL) {
         "closed"
     } else {
         "individual"
     };
+    // During a change we briefly keep both complete policies. Refuse such
+    // mixed states on every public read and before starting another change.
+    if !staging && (guard.locks.len() > 128 || mode == "closed" && guard.locks.len() != 1) {
+        damaged = true;
+    }
     let state = if damaged || hooks != 4 || !healthy_probe || !snapshot {
         "check"
     } else if live {
@@ -194,70 +286,15 @@ fn inspect(api: &impl Rest) -> Checked<Value> {
     } else {
         "emergency"
     };
-    Ok(
-        json!({"ok":true,"state":state,"mode":mode,"locks":locks,"volumes":bound,"full":full,"prefixes":known,
-        "dns_up":healthy_probe && probes[0]["status"]=="up"}),
-    )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    struct Fake(Value);
-    impl Rest for Fake {
-        fn send(&self, path: &str, method: &str, body: &Value) -> Checked<Value> {
-            if select::is_print(path, method, body) {
-                return select::mock_print(self, path, body);
-            }
-            assert_eq!(method, "GET");
-            let key = path.split('?').next().unwrap();
-            Ok(self.0.get(key).cloned().unwrap_or_else(|| json!([])))
-        }
+    guard.status = json!({"ok":true,"state":state,"mode":mode,"locks":guard.locks.keys().collect::<Vec<_>>(),
+        "volumes":bound,"full":full,"prefixes":known,"dns_up":dns_up,"dns":guard.dns});
+    if state == "normal" && dns_up && !miss {
+        identity.update(
+            json!([rid(&probes[0])?, veth_ip(), crate::veth::current().gateway]).to_string(),
+        );
+        guard.identity = format!("{:x}", identity.finalize());
+        let policy = json!([guard.identity, guard.locks, guard.dns, guard.redirects]);
+        guard.status["token"] = format!("{:x}", Sha256::digest(policy.to_string())).into();
     }
-
-    #[test]
-    fn observed_mode_requires_matching_hooks_and_never_exports_volume_ids() {
-        let mut api = Fake(json!({}));
-        assert_eq!(inspect(&api).unwrap()["state"], "off");
-        api.0["tool/netwatch"] = json!([{"name":"uvpn-guard","type":"dns","comment":OWNER,
-            "status":"up","dns-server":veth_ip(),"src-address":crate::veth::current().gateway}]);
-        api.0[ACL] = json!([
-            {"list":"uvpn-guard-meta","disabled":true,"address":"127.0.0.1","comment":"uvpn-guard/v1 scope none-false"},
-            {"list":"uvpn-guard-drive","disabled":true,"address":"127.0.0.12","comment":"uvpn-guard/v1 disk,private-id,usb1-part1"},
-            {"list":"uvpn-guard-lock","address":"10.77.0.2","comment":OWNER},
-            {"list":"uvpn-guard-ok","address":"0.0.0.0/0","dynamic":true,"comment":OWNER}
-        ]);
-        for (path, chain, tag, target, count) in [
-            (MANGLE, "prerouting", "route", "", 0),
-            (NAT, "dstnat", "dns", "uvpn-guard-dns", 3),
-            (RAW, "prerouting", "raw", "uvpn-guard-down", 13),
-            (FILTER, "forward", "wan", "uvpn-guard-wan", 7),
-        ] {
-            let mut r = json!({".id":"*1","chain":chain,"in-interface-list":"LAN","src-address-list":SCOPE,"comment":format!("{OWNER} {tag}"),
-                "action":if target.is_empty(){"accept"}else{"jump"},"jump-target":target});
-            if path == FILTER {
-                r["out-interface-list"] = "WAN".into();
-            } else {
-                r["dst-address-list"] = LIVE.into();
-            }
-            let mut rows = vec![r];
-            rows.extend((0..count).map(|i| json!({".id":format!("*{:X}", i+2),"comment":OWNER,"chain":target})));
-            api.0[path] = rows.into();
-        }
-        let state = inspect(&api).unwrap();
-        assert_eq!(state["state"], "normal");
-        assert_eq!(state["mode"], "individual");
-        assert_eq!(state["volumes"], 1);
-        assert!(!state.to_string().contains("private-id"));
-        let rules = api.0[RAW].as_array_mut().unwrap();
-        rules.insert(0, json!({".id":"*FE","dynamic":true,"comment":"counter"}));
-        assert_eq!(inspect(&api).unwrap()["state"], "normal");
-        api.0[RAW][0]["dynamic"] = false.into();
-        assert_eq!(inspect(&api).unwrap()["state"], "check");
-        api.0[RAW].as_array_mut().unwrap().remove(0);
-        api.0[ACL].as_array_mut().unwrap().pop();
-        assert_eq!(inspect(&api).unwrap()["state"], "emergency");
-        api.0[NAT][0]["disabled"] = true.into();
-        assert_eq!(inspect(&api).unwrap()["state"], "check");
-    }
+    Ok(guard)
 }

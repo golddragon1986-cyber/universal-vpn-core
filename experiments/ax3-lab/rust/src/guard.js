@@ -1,5 +1,5 @@
-// The generated file is imported by a RouterOS administrator. The panel
-// cannot grant itself script permissions or schedule an arbitrary command.
+// Only change verified emergency policy data over REST. Legacy installation,
+// removal and USB repair remain explicit RouterOS administrator operations.
 (()=>{
 'use strict';
 const modes=[['open','Fail-open · Общий маршрут'],['closed','Fail-closed · Защита от прямого выхода'],['individual','Индивидуально по IP']];
@@ -13,7 +13,7 @@ const copy={
  'В режиме Fail-open весь перехватываемый интернет-трафик пойдёт напрямую через провайдера.':'In fail-open mode, all captured internet traffic goes directly to your ISP.',
  'Проверить режим':'Check mode','Проверяем RouterOS…':'Checking RouterOS…',
  'Настроить контроль':'Configure monitoring','Действие':'Action','Установить контроль':'Install monitor',
- 'Сменить режим':'Change mode','Удалить контроль':'Remove monitor',
+ 'Загрузить настройки RouterOS и сбросить несохранённые изменения?':'Reload RouterOS settings and discard unsaved changes?','Удалить контроль':'Remove monitor',
  'Поведение при отказе':'On failure','Fail-open · Общий маршрут':'Fail-open · Main routing table',
  'Fail-closed · Защита от прямого выхода':'Fail-closed · Block direct WAN access',
  'Индивидуально по IP':'Per client IP','Защищённые IPv4 или сети /24–/32':'Protected IPv4 addresses or /24–/32 prefixes',
@@ -28,7 +28,26 @@ const copy={
  'Нужно проверить правила и Netwatch':'Check rules and Netwatch','Сценарий не загружен':'Script download failed',
  'Укажите частные IPv4 или сети /24–/32, до 128 записей.':'Enter up to 128 private IPv4 addresses or /24–/32 prefixes.',
  'Нужен IPv4 независимого DNS-сервера.':'Enter an independent DNS server IPv4.',
- 'Изменится только политика. Резервный DNS останется прежним.':'Only the policy will change. Fallback DNS stays the same.',
+ 'Укажите 1–128 разных частных IPv4-адресов или сетей /24–/32':'Enter 1–128 distinct private IPv4 addresses or /24–/32 networks',
+ 'Проверьте параметры аварийного режима':'Check the emergency settings',
+ 'Изменение аварийного режима RouterOS':'Change RouterOS emergency policy',
+ 'Изменить параметры':'Change settings','Применить изменения':'Apply changes',
+ 'Изменения вступят в силу сразу. Общий черновик не применяется.':'Changes take effect immediately. The shared draft will stay untouched.',
+ 'Применить параметры аварийного режима в RouterOS?':'Apply emergency settings to RouterOS?',
+ 'Параметры аварийного режима сохранены.':'Emergency settings saved.',
+ 'Дождитесь штатного режима и нажмите «Проверить режим».':'Wait for normal operation and select Check mode.',
+ 'Контроль ещё не установлен. Для этой установки нужен однократный импорт в RouterOS.':'Monitoring is absent. This installation needs a one-time import into RouterOS.',
+ 'Резервный DNS не вернул реальный IPv4 для example.org':'The fallback DNS server did not return a real IPv4 address for example.org',
+ 'DNS роутера должен принимать запросы из LAN и работать без контейнера':'Router DNS must accept LAN requests and work independently of the container',
+ 'Укажите независимый IPv4-адрес резервного DNS или выберите DNS роутера':'Use an independent fallback DNS IPv4 address or select router DNS',
+ 'Состояние аварийного режима изменилось. Нажмите «Проверить режим»':'Emergency settings changed. Select Check mode.',
+ 'Проверьте установку и состояние аварийного режима RouterOS':'Check RouterOS emergency mode installation and status',
+ 'Проверьте списки LAN, WAN и uvpn-main-lan':'Check the LAN, WAN and uvpn-main-lan lists',
+ 'Проверьте перехват DNS по TCP и UDP в RouterOS':'Check RouterOS TCP and UDP DNS interception',
+ 'Сначала защитите IPv6. На роутере есть активный маршрут IPv6 по умолчанию':'Secure IPv6 first. The router has an active IPv6 default route',
+ 'Для работы контроля включите Fetch в RouterOS':'Enable Fetch in RouterOS for monitoring',
+ 'Не удалось подтвердить смену DNS. Проверьте цепочку uvpn-guard-dns в RouterOS. Список защиты не менялся':'Could not verify the DNS change. Check uvpn-guard-dns in RouterOS. Client protection was unchanged.',
+ 'Изменения подтверждены не полностью. Проверьте резервный DNS и список uvpn-guard-lock в RouterOS':'Some changes could not be verified. Check the fallback DNS and uvpn-guard-lock list in RouterOS.',
  'После удаления восстановится поведение без аварийного режима. Если контейнер уже недоступен, возможен прямой выход или потеря связи.':'Removing monitoring restores the previous behavior. If the container is down this may allow direct traffic or interrupt connectivity.',
  'Необходимы обновлённая панель с поддержкой контроля и RouterOS с Netwatch и Fetch.':'Requires a guard-aware panel and RouterOS with Netwatch and Fetch.'
 };
@@ -71,36 +90,50 @@ window.renderRouterGuard=v=>{
  const host=$('router-guard');
  if(!host)return;
  host.hidden=!!v.read_only||!v.router_configured;
+ host.guardRevision={id:v.active,revision:v.revision};
  if(host.hidden||host.childElementCount)return;
+ let current=null,version=null,dirty=false;
  const title=el('div','ros-info'),info=el('div','hint'),form=el('div','stack');
  form.id='guard-options';form.hidden=true;
  const controls=el('div','ros-actions');
  const toggle=button('Настроить контроль',()=>{
-   form.hidden=!form.hidden;toggle.setAttribute('aria-expanded',String(!form.hidden))
+   form.hidden=!form.hidden;toggle.setAttribute('aria-expanded',String(!form.hidden));
+   if(!form.hidden&&!current&&!check.disabled)refresh()
  });
  toggle.id='guard-toggle';toggle.setAttribute('aria-controls',form.id);toggle.setAttribute('aria-expanded','false');
- const check=button('Проверить режим',async()=>{
-   check.disabled=true;info.textContent=tr('Проверяем RouterOS…');
+ function populate(r){
+   current=r;dirty=false;
+   const state={normal:'Штатный режим',emergency:'Аварийный режим',check:'Нужно проверить правила и Netwatch',off:'Контроль не установлен'}[r.state];
+   info.className=r.state==='normal'&&r.token?'positive':r.state==='off'?'hint':'warn';
+   info.textContent=[tr(state),r.prerequisite&&tr(r.prerequisite),r.mode&&tr(new Map(modes).get(r.mode)),r.mode==='individual'&&r.locks?.join(', '),
+     r.dns&&(r.dns==='router'?tr('DNS роутера'):tr('Резервный DNS')+' '+r.dns),
+     r.state==='normal'&&tr(r.full?'Полный перехват':'Выборочный перехват'),
+     r.prefixes>0&&tr('Известные VPN-сети')+' '+r.prefixes,r.volumes>0&&tr('Пути на диске с UUID')+' '+r.volumes].filter(Boolean).join(' · ');
+   const legacy=r.state==='off';
+   task.options[0]=new Option(tr(legacy?'Установить контроль':'Изменить параметры'),legacy?'install':'policy');
+   task.selectedIndex=0;
+   mode.value=r.mode||'open';
+   locks.value=r.mode==='individual'?r.locks.join('\n'):'';
+   server.value=r.dns&&r.dns!=='router'?r.dns:'';
+   dns.value=server.value?'custom':'router';
+   update()
+ }
+ async function refresh(){
+   if(check.disabled)return;
+   if(dirty&&!confirm(tr('Загрузить настройки RouterOS и сбросить несохранённые изменения?')))return;
+   busy(true);info.textContent=tr('Проверяем RouterOS…');
    try{
-     const r=await window.moduleRun('network','guard_status',{});
-     const state={normal:'Штатный режим',emergency:'Аварийный режим',check:'Нужно проверить правила и Netwatch',off:'Контроль не установлен'}[r.state];
-     info.className=r.state==='normal'?'positive':r.state==='off'?'hint':'warn';
-     info.textContent=[tr(state),r.mode&&tr(new Map(modes).get(r.mode)),r.mode==='individual'&&r.locks?.join(', '),
-       r.state==='normal'&&tr(r.full?'Полный перехват':'Выборочный перехват'),
-       r.prefixes>0&&tr('Известные VPN-сети')+' '+r.prefixes,r.volumes>0&&tr('Пути на диске с UUID')+' '+r.volumes].filter(Boolean).join(' · ');
-     if(form.hidden&&r.mode&&r.state!=='check'){
-       task.value='policy';mode.value=r.mode;
-       locks.value=r.mode==='individual'?r.locks.join('\n'):'';
-       update()
-     }
-   }catch(e){info.className='negative';info.textContent=e.message}
-   finally{check.disabled=false}
- });
+     version=host.guardRevision;
+     populate(await window.moduleRun('network','guard_status',{},version))
+   }catch(e){current=null;info.className='negative';info.textContent=tr(e.message)}
+   finally{busy(false)}
+ }
+ const check=button('Проверить режим',refresh);
  check.id='guard-status';info.setAttribute('role','status');
  title.append(el('h3','','Аварийный режим'),
    hint('Работает на роутере даже при остановке контейнера. Для IPv4 из списка uvpn-main-lan на интерфейсах LAN.'),info);
  controls.append(check,toggle);
- const task=choice('guard-task',[['install','Установить контроль'],['policy','Сменить режим'],['usb','Проверить и вернуть путь USB'],['remove','Удалить контроль']]);
+ const task=choice('guard-task',[['policy','Изменить параметры'],['usb','Проверить и вернуть путь USB'],['remove','Удалить контроль']]);
  const mode=choice('guard-mode',modes);
  const locks=el('textarea');locks.id='guard-locks';locks.rows=3;locks.placeholder='192.168.88.10\n192.168.88.64/26';
  const dns=choice('guard-dns',[['router','DNS роутера'],['custom','Другой IPv4']]);
@@ -109,27 +142,57 @@ window.renderRouterGuard=v=>{
  const resolverField=field('Резервный DNS',dns),hostField=field('IPv4',server);
  const explanation=el('div','stack guard-notes'),result=el('div','stack');
  result.setAttribute('role','status');
+ const editable=()=>current?.state==='normal'&&!!current.token;
+ function busy(value){
+    check.disabled=value;
+    form.setAttribute('aria-busy',String(value));
+    for(const input of [task,mode,locks,dns,server,save])input.disabled=value;
+    apply.disabled=value||!editable()
+ }
  const update=()=>{
+    apply.hidden=task.value!=='policy';save.hidden=!apply.hidden;
+    apply.disabled=!editable();
     const off=task.value==='remove'||task.value==='usb';
     policy.hidden=off;ips.hidden=off||mode.value!=='individual';
-    resolverField.hidden=task.value!=='install';
+    resolverField.hidden=off;
     hostField.hidden=resolverField.hidden||dns.value!=='custom';
     result.replaceChildren();explanation.replaceChildren();
     if(task.value==='usb'){explanation.append(hint('При смене имени USB сначала сравните UUID. Файл напечатает команду подтверждения. Она меняет точку монтирования диска и требует остановленного контейнера.'));return}
     if(off){explanation.append(hint('После удаления восстановится поведение без аварийного режима. Если контейнер уже недоступен, возможен прямой выход или потеря связи.'));return}
     explanation.append(hint('При выборочной маршрутизации новые DNS-запросы получат реальные IP и пойдут по общему маршруту. Старые FakeIP через WAN блокируются.'));
     if(mode.value==='open')explanation.append(hint('В режиме Fail-open весь перехватываемый интернет-трафик пойдёт напрямую через провайдера.'));
-    if(task.value==='install')explanation.append(hint('Для резервного DNS выберите независимый резолвер. DNS роутера должен принимать запросы из LAN и работать без контейнера.'));
+    if(task.value==='install')explanation.append(hint('Контроль ещё не установлен. Для этой установки нужен однократный импорт в RouterOS.'));
+    explanation.append(hint('Для резервного DNS выберите независимый резолвер. DNS роутера должен принимать запросы из LAN и работать без контейнера.'));
     if(mode.value!=='open')explanation.append(hint('Для защищённых клиентов блокируются известные VPN-сети. При полном перехвате останутся локальные адреса и управление роутером.'));
     if(mode.value==='individual')explanation.append(hint('Остальные клиенты используют общий маршрут. Закрепите IP защищённых устройств в DHCP.'));
-    if(task.value==='policy')explanation.append(hint('Изменится только политика. Резервный DNS останется прежним.'))
+    if(task.value==='policy')explanation.append(hint(editable()?'Изменения вступят в силу сразу. Общий черновик не применяется.':'Дождитесь штатного режима и нажмите «Проверить режим».'))
  };
  for(const selector of [task,mode,dns])selector.onchange=update;
+ form.addEventListener('input',e=>{if(e.target!==task)dirty=true});
+ const apply=writeButton('Применить изменения',async()=>{
+    if(!editable()||task.value!=='policy'||check.disabled)return;
+    result.replaceChildren();
+    try{
+       const list=mode.value==='individual'?protectedList(locks.value).split(','):[];
+       const addr=dns.value==='router'?'router':resolver(server.value);
+       const selected=tr(new Map(modes).get(mode.value));
+       const target=addr==='router'?tr('DNS роутера'):addr;
+       if(!confirm([tr('Применить параметры аварийного режима в RouterOS?'),selected,list.join(', '),target,
+          mode.value==='open'&&tr('В режиме Fail-open весь перехватываемый интернет-трафик пойдёт напрямую через провайдера.')].filter(Boolean).join('\n')))return;
+       busy(true);
+       const args={mode:mode.value,locks:list,dns:addr,token:current.token,confirm:true};
+       current=null;
+       populate(await window.moduleEdit('network','guard_update',args,version));
+       result.append(el('div','positive',tr('Параметры аварийного режима сохранены.')))
+    }catch(e){result.append(el('div','negative',tr(e.message)))}
+    finally{busy(false)}
+ });
+ apply.id='guard-apply';apply.className='primary';
  const save=button('Скачать сценарий RouterOS',async()=>{
     save.disabled=true;result.replaceChildren();
     try{
        const op=task.value,selected=mode.value,standalone=op==='remove'||op==='usb';
-       if(!modes.some(([k])=>k===selected)||!['install','policy','usb','remove'].includes(op))throw Error('RouterOS');
+       if(!modes.some(([k])=>k===selected)||!['install','usb','remove'].includes(op)||op==='install'&&current?.state!=='off')throw Error('RouterOS');
        const list=!ips.hidden?protectedList(locks.value):'';
        const addr=hostField.hidden?'router':resolver(server.value);
        const response=await fetch(standalone?'/assets/guard-'+op+'.rsc':'/assets/guard.rsc',{cache:'no-store'});
@@ -138,8 +201,7 @@ window.renderRouterGuard=v=>{
        if(!source.includes('uvpn-guard/v1')||!source.startsWith('{'))throw Error(tr('Сценарий не загружен'));
        if(!standalone)source=source.replace(':local ugMode "open"',':local ugMode "'+selected+'"')
            .replace(':local ugLocks ""',':local ugLocks "'+list+'"')
-           .replace(':local ugDNS "router"',':local ugDNS "'+addr+'"')
-           .replace(':local ugPolicyOnly false',':local ugPolicyOnly '+String(op==='policy'));
+           .replace(':local ugDNS "router"',':local ugDNS "'+addr+'"');
        const file='uvpn-guard-'+(standalone?op:op+'-'+selected)+'.rsc';
        const a=el('a'),url=URL.createObjectURL(new Blob([source],{type:'text/plain'}));
        a.href=url;a.download=file;a.click();setTimeout(()=>URL.revokeObjectURL(url),1200);
@@ -154,7 +216,7 @@ window.renderRouterGuard=v=>{
  notes.append(explanation,
    hint('Необходимы обновлённая панель с поддержкой контроля и RouterOS с Netwatch и Fetch.'),
    hint('Заранее сохраните файл удаления на компьютере. Снимите контроль перед переносом VETH или удалением контейнера.'));
- form.append(fields,ips,notes,save,result);
+ form.append(fields,ips,notes,apply,save,result);
  host.append(title,controls,form);update()
 }
 })();

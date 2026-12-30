@@ -1,6 +1,8 @@
 """Offline contracts for the public RouterOS installer."""
 import hashlib
 import json
+from pathlib import Path
+import tempfile
 import unittest
 
 if __package__:
@@ -25,6 +27,28 @@ class DockerHubTest(unittest.TestCase):
         self.assertNotIn("\r", self.script)
         old = hub.PROJECT / "scripts/install-latest.rsc"
         self.assertEqual(old.read_bytes(), hub.render.render(self.info, hub.VERSION)["install-latest.rsc"])
+
+    def test_guarded_hub_pins_same_steps_with_preflight_and_size_limit(self):
+        info = dict(self.info, routeros_guard=True)
+        scripts = hub.render.render(info, info["version"])
+        with tempfile.TemporaryDirectory() as folder:
+            kit = Path(folder)
+            (kit / "BUILD-INFO.json").write_text(json.dumps(info), encoding="utf-8")
+            for name in hub.STEPS:
+                (kit / name).write_bytes(scripts[name])
+            data = hub.build(REPO, kit)
+        self.assertLess(len(data), 60 * 1024)
+        script = data.decode("ascii")
+        self.assertNotIn("/ip dns set", script)
+        self.assertNotIn("/tool netwatch add", script)
+        seq = ["Existing UvpnC guard", "get allow-remote-requests", "real IPv4 answer for example.org",
+               "Invalid installation step", "/file add name=$base", "/container start $instance",
+               "/import file-name=$enableFile"]
+        pos = [script.index(token) for token in seq]
+        self.assertEqual(pos, sorted(pos))
+        for name in hub.STEPS:
+            self.assertIn(f'"{name}"={len(scripts[name])}', script)
+            self.assertIn(hashlib.sha512(scripts[name]).hexdigest(), script)
 
     def test_all_platforms_and_both_variants(self):
         for arch in ("armv7", "arm64", "386", "amd64"):

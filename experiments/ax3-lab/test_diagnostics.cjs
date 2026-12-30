@@ -44,6 +44,7 @@ async function main(){
     const records=Array.from({length:40},(_,i)=>({path:'ip/firewall/filter',fields:['chain=forward','dst-port='+(4000+i)],problems:[]}));
     const sample={
       router:[{...ok('checked',40,'RouterOS'),records}],
+      guard:[ok('guardNormal','','Netwatch'),ok('guardOpen','','Fail-open'),ok('guardDns','','RouterOS')],
       dns:[ok('resolver',22,'example.com'),ok('listener','FakeIP','example.com')],
       vpn:[ok('vpnOk',38,'Helsinki')],
       pools:[ok('poolOk',52,'Europe')],
@@ -80,6 +81,7 @@ async function main(){
           steps.push([stage,offset]);
           if(health==='pause')await new Promise(resolve=>{release=resolve;started()});
           if(health==='issues'){
+            if(stage==='guard')return send([{level:'warn',code:'guardOff'}]);
             if(stage==='vpn'&&offset===0)return send(sample.vpn,{next:1,total:2});
             if(stage==='vpn')return send([{level:'error',code:'vpnError',name:failedLabel,detail:'Сервер не ответил'}]);
             if(stage==='route')return send([{level:'warn',code:'noFlow'}]);
@@ -112,14 +114,17 @@ async function main(){
     const check=ui('check'),report=ui('check-panel');
     assert.equal(steps.length,0);
     await check.click();await text('Обнаружены ошибки');
-    assert.deepEqual(steps.map(([stage])=>stage),['router','dns','vpn','vpn','pools','clients','route','config']);
-    assert.equal(steps[3][1],1);
-    assert.equal(await report.locator('details[open]').count(),2);
+    assert.deepEqual(steps.map(([stage])=>stage),['router','guard','dns','vpn','vpn','pools','clients','route','config']);
+    assert.equal(steps[4][1],1);
+    assert.equal(await report.locator('details[open]').count(),3);
+    await text('Контроль отказа контейнера не установлен');
+    assert.match(await report.locator('[data-step=guard] .dg-tip').innerText(),/Настроить контроль/);
     assert.equal(await report.locator('img').count(),0);
     await text(fakeLabel);
     await page.reload();await text('Последняя проверка');await text('Проверить снова');
     assert.equal(await report.locator('time').getAttribute('datetime'),new Date(at).toISOString());
-    assert.equal(steps.length,8);
+    assert.equal(steps.length,9);
+    await text('8 / 8');
     await report.locator('[data-step=router] summary').click();
     const recordsLink=report.getByRole('link',{name:/Проверено записей/});
     await recordsLink.click();
@@ -145,7 +150,8 @@ async function main(){
     await ui('records').waitFor({state:'detached'});
     if(process.env.HEALTH_SHOTS)await page.screenshot({path:path.join(process.env.HEALTH_SHOTS,'health-mobile.png'),fullPage:true});
     await page.locator('#language-toggle').click();
-    await text('Errors found');await noOverflow();
+    await text('Errors found');await text('RouterOS emergency mode');
+    await text('Container failure monitoring is not installed');await noOverflow();
     await page.locator('#language-toggle').click();await text('Обнаружены ошибки');
     health='pause';steps.length=0;await check.click();await text('Выполняется проверка');
     await paused;
@@ -154,8 +160,15 @@ async function main(){
     await ui('trace').click();assert.ok(await check.isHidden());
     await ui('health').click();await text('Последняя проверка');await text('Обнаружены ошибки');
     await check.click();await text('Проверки пройдены');
-    assert.equal(steps.length,8);
+    assert.equal(steps.length,9);
+    await report.locator('[data-step=guard] summary').click();
+    await text('Netwatch');await text('Fail-open');await text('Резервный DNS вернул реальный IPv4-адрес');
+    delete last.steps.guard;
+    await page.reload();await text('7 / 7');
+    await text('Этот отчёт не включает аварийный режим RouterOS. Нажмите «Проверить снова».');
+    assert.equal(await report.locator('[data-step=guard]').count(),0);
     health='offline';await check.click();await text('Обнаружены ошибки');await text('Lab failure');
+    await text('8 / 8');
     assert.equal(steps.at(-1)[0],'config');
     await page.evaluate(s=>window.renderDiagnostics({...s,revision:s.revision+1},'diagnostics'),status);
     await text('Конфигурация изменилась. Повторите проверку.');

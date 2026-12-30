@@ -825,10 +825,11 @@ fn isolated_chr(expected: &str) -> Checked<Session> {
     let port: u16 = std::env::var("UVPNC_CHR_TEST_PORT").unwrap().parse().unwrap();
     let pass = std::env::var("UVPNC_CHR_TEST_PASSWORD").unwrap();
     assert!(port > 1024 && !pass.is_empty());
+    let user = if expected == "uvpnc-guard-lab" { "guard-lab" } else { "admin" };
     let api = Session {
         base: format!("http://127.0.0.1:{port}/rest"),
-        auth: format!("Basic {}", STANDARD.encode(format!("admin:{pass}"))),
-        user: "admin".into(),
+        auth: format!("Basic {}", STANDARD.encode(format!("{user}:{pass}"))),
+        user: user.into(),
         agent: ureq::Agent::config_builder().proxy(None).max_redirects(0)
             .timeout_global(Some(Duration::from_secs(8))).build().new_agent(),
         status: std::cell::Cell::new(None),
@@ -901,5 +902,47 @@ fn chr_compat_policy() -> Checked<()> {
     execute(&api, &delta, false)?;
     verified(&api, next)?;
     assert!(plan(&api,next,next)?.is_none());
+    Ok(())
+}
+
+// Requires a disposable VM with a guard-lab account in the panel REST group.
+// DNS is supplied by the isolated guest. The host cannot reach the VETH.
+#[test]
+#[ignore = "only for the isolated RouterOS guard fixture"]
+fn chr_guard_policy() -> Checked<()> {
+    let api = isolated_chr("uvpnc-guard-lab")?;
+    let hooks = || -> Checked<Vec<Value>> {
+        let mut ids = Vec::new();
+        for path in [select::RAW, select::NAT, select::FILTER, select::MANGLE] {
+            let rows = select::guard_firewall(&api, path)?;
+            ids.push(list(&rows)?.iter().find(|r| guard::head(path, r)).ok_or(CONFLICT)?[".id"].clone());
+        }
+        let watch = api.get("tool/netwatch?name=uvpn-guard&.proplist=.id")?;
+        ids.push(list(&watch)?[0][".id"].clone());
+        Ok(ids)
+    };
+    let before = hooks()?;
+    let mut status = guard::inspect(&api)?;
+    assert_eq!(status["state"], "normal", "{status}");
+    assert_eq!(status["mode"], "open");
+    assert_eq!(status["dns"], "router");
+    assert!(status["token"].is_string());
+    for (mode, dns, locks) in [
+        ("individual", "192.168.53.1", json!(["192.168.53.7", "192.168.53.64/26"])),
+        ("closed", "router", json!([])),
+        ("open", "router", json!([])),
+    ] {
+        let edit = json!({"confirm":true, "token":status["token"], "mode":mode, "dns":dns, "locks":locks});
+        let expected = if dns == "router" { "172.31.41.1" } else { dns };
+        status = guard::update_with(&api, &edit, |address| {
+            assert_eq!(address.to_string(), expected);
+            Ok(())
+        })?;
+        assert_eq!(status["mode"], mode);
+        assert_eq!(status["dns"], dns);
+        assert_ne!(status["token"], edit["token"]);
+        assert!(guard::update_with(&api, &edit, |_| panic!("stale edit")).is_err());
+        assert_eq!(hooks()?, before);
+    }
     Ok(())
 }

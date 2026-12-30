@@ -16,6 +16,54 @@ fn audit_has_no_repair_token_and_distinguishes_recovery() {
 }
 
 #[test]
+fn guard_reports_active_policy_without_edit_token_or_client_addresses() {
+    let mut status = json!({"state":"normal","mode":"open","dns":"router","dns_up":true,
+        "token":"private","locks":[]});
+    let rows = guard_report(&status, |dns| {
+        assert_eq!(dns, "router");
+        Ok(())
+    });
+    assert_eq!(rows[0]["code"], "guardNormal");
+    assert_eq!(rows[1]["code"], "guardOpen");
+    assert_eq!(rows[2]["name"], "RouterOS");
+    assert!(rows.iter().all(|row| row["level"] == "pass"));
+    assert!(!json!(rows).to_string().contains("private"));
+
+    status["token"] = Value::Null;
+    status["mode"] = "individual".into();
+    status["locks"] = json!(["10.0.0.8", "192.168.10.0/24"]);
+    status["dns"] = "192.0.2.1".into();
+    let rows = guard_report(&status, |dns| {
+        assert_eq!(dns, "192.0.2.1");
+        Err("timeout")
+    });
+    assert_eq!(rows[0]["code"], "guardUnstable");
+    assert_eq!(rows[1]["code"], "guardIndividual");
+    assert_eq!(rows[1]["detail"], 2);
+    assert!(!json!(rows).to_string().contains("10.0.0.8"));
+    assert_eq!(rows[2]["code"], "guardDnsError");
+    assert_eq!(rows[2]["level"], "error");
+}
+
+#[test]
+fn guard_marks_emergency_as_failure_and_skips_untrusted_dns() {
+    let rows = guard_report(
+        &json!({"state":"emergency","mode":"closed","dns":"router"}),
+        |_| Ok(()),
+    );
+    assert_eq!(rows[0]["code"], "guardEmergency");
+    assert_eq!(rows[0]["level"], "error");
+    assert_eq!(rows[1]["code"], "guardClosed");
+    let no_dns = |_: &str| -> Checked<()> { panic!("unexpected DNS request") };
+    let off = guard_report(&json!({"state":"off"}), no_dns);
+    assert_eq!(off[0]["code"], "guardOff");
+    assert_eq!(off[0]["level"], "warn");
+    let damaged = guard_report(&json!({"state":"check","dns":"192.0.2.1"}), no_dns);
+    assert_eq!(damaged[0]["code"], "guardDamaged");
+    assert_eq!(damaged[0]["level"], "error");
+}
+
+#[test]
 fn real_exceptions_do_not_prove_fakeip_is_broken_or_working() {
     let state =
         json!({"view":{"dns":{"mode":"fake-ip"},"network":{"summary":{"fake_sets":["list"]}}}});
@@ -232,6 +280,16 @@ fn report_requires_a_complete_run_and_preserves_previous_result() {
     assert!(!r.to_string().contains(&token));
     assert!(Pending::new(&state).finish(file, &state).is_err());
     assert_eq!(last(file).unwrap(), r);
+    let mut saved = r["report"].clone();
+    saved["steps"].as_object_mut().unwrap().remove("guard");
+    native::save(file, &saved).unwrap();
+    assert!(last(file).is_err());
+    saved.as_object_mut().unwrap().remove("format");
+    native::save(file, &saved).unwrap();
+    assert_eq!(last(file).unwrap()["report"], saved);
+    saved["steps"].as_object_mut().unwrap().remove("dns");
+    native::save(file, &saved).unwrap();
+    assert!(last(file).is_err());
     std::fs::write(file, b"{}").unwrap();
     assert!(last(file).is_err());
     std::fs::remove_file(file).unwrap();

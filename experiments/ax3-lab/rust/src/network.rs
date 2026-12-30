@@ -13,6 +13,7 @@ pub(crate) use domain::search as domain_page;
 mod policy;
 pub(crate) use policy::{assigned_ids, client_table, router_clients, rule_exports, scenario_sources};
 mod probe;
+pub(crate) use probe::guard_dns_test;
 mod routes;
 pub(crate) use routes::provider_ipv4;
 

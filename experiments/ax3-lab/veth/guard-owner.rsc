@@ -1,0 +1,3 @@
+# The standalone v1 remover checks its own hooks and chains. Also bind it to this installation.
+:if ([:len $vIp]=0 || [:len [/tool netwatch find where name="uvpn-guard" or comment~"^uvpn-guard/"]]!=1 || [:len [/tool netwatch find where name="uvpn-guard" and type=dns and comment="uvpn-guard/v1" and dns-server=[:toip $vIp]]]!=1) do={:error "Unrecognized UvpnC guard or VETH. Check ownership before removal"}
+:if ([:len [/ip firewall raw find where jump-target="uvpn-guard-down"]]!=1 || [:len [/ip firewall filter find where jump-target="uvpn-guard-wan"]]!=1 || [:len [/ip firewall nat find where jump-target="uvpn-guard-dns"]]!=1) do={:error "Missing or shared UvpnC guard chains"}

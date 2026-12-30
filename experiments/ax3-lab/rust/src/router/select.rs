@@ -155,7 +155,11 @@ fn guard_comments() -> Query {
 // Only the guard's own rows need full matcher and ownership checks.
 pub(super) fn guard_firewall(api: &impl Rest, path: &str) -> Checked<Value> {
     let order = fields(api, path, ".id,dynamic")?;
-    let details = rows(api, path, "", guard_comments())?;
+    let details = rows(api, path, "", any([
+        guard_comments(),
+        range("chain", "uvpn-guard-", "uvpn-guard."),
+        range("jump-target", "uvpn-guard-", "uvpn-guard."),
+    ]))?;
     merge(order, details)
 }
 

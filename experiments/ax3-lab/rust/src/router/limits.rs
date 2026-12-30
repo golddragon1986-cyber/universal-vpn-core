@@ -60,7 +60,7 @@ fn off(v: &Value) -> bool {
     v.is_null() || v == false || v == "false" || v == "no"
 }
 
-fn owner(api: &impl Rest) -> Checked<(String, Value)> {
+pub(super) fn owner(api: &impl Rest) -> Checked<(String, Value)> {
     let network = crate::veth::current();
     let ports = api.get(PORT)?;
     let [port] = list(&ports)?.as_slice() else {

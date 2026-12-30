@@ -81,7 +81,8 @@ function installMocks(initial) {
       return reply({ok:true, scenario_capture:false});
     if (module === 'speed' && action === 'status') return reply({ok:true,running:false});
     if (module === 'vpn' && action === 'subscription') return reply({ok:true});
-    if (module==='network' && action==='guard_status')return reply({ok:true,state:'normal',mode:'individual',locks:['10.0.0.35']});
+    if (module==='network' && action==='guard_status')
+      return reply(api.guard??={ok:true,state:'normal',mode:'individual',locks:['10.0.0.35'],dns:'router',token:'guard-id'});
     if (module === 'network' && action === 'router_audit' && status.router_pending) return reply({
       ok:true,recovery:true,checked:2,remaining:1,token:'undo-preview',can_restore:!status.conflict,
       changes:[{path:'Маршрут IPv4',key:'2/2',problem:'restored',fields:[],repairable:true},
@@ -126,6 +127,10 @@ function installMocks(initial) {
           api.unexpected.push(path);
         } else if (body.id !== status.active || body.revision !== status.revision) {
           result = {ok:false, message:'Настройки изменились в другой вкладке. Откройте редактор заново'};
+        } else if (body.module === 'network' && body.action === 'guard_update') {
+          const {confirm,token,mode,locks,dns}=body.args;
+          if(confirm!==true||token!==api.guard.token)throw Error('Missing guard confirmation');
+          result=api.guard={ok:true,state:'normal',mode,locks,dns,token:'next-id'};
         } else if (body.module === 'network' && body.action === 'router_restore') {
           result = {ok:true,recovered:!!status.router_pending,checked:42,restored:1,changes:[],can_restore:false};
           status.router_pending=false;
@@ -583,11 +588,40 @@ async function emergencyRouter(browser,errors){
     const pending=page.waitForEvent('download');await save.click();
     return fs.readFileSync(await (await pending).path(),'utf8')
   };
-  const policy=await download();
-  assert(policy.includes(':local ugPolicyOnly true')&&policy.includes(':local ugLocks "10.0.0.35"'));
-  await host.locator('#guard-task').selectOption('install');
+  const apply=host.locator('#guard-apply');
+  assert(await save.isHidden());
+  assert(await apply.isEnabled());
   await host.locator('#guard-locks').fill('10.0.0.1";:error "bad');
-  await save.click();await host.locator('.negative').waitFor();
+  await apply.click();await host.locator('.negative').waitFor();
+  assert.equal(await page.evaluate(()=>testAPI.submissions.length),0);
+  await host.locator('#guard-locks').fill('192.168.88.10\n192.168.88.64/26');
+  await host.locator('#guard-dns').selectOption('custom');
+  await host.locator('#guard-server').fill('1.1.1.1');
+  await apply.click();
+  await host.getByText('Параметры аварийного режима сохранены.').waitFor();
+  const [submitted]=await page.evaluate(()=>testAPI.submissions);
+  assert.equal(submitted.path,'native/edit');
+  assert.equal(submitted.body.action,'guard_update');
+  assert.deepEqual(submitted.body.args,{confirm:true,mode:'individual',dns:'1.1.1.1',
+    locks:['192.168.88.10','192.168.88.64/26'],token:'guard-id'});
+  assert.equal(await host.locator('#guard-server').inputValue(),'1.1.1.1');
+  assert(await page.locator('#draft-bar').isHidden());
+  await host.locator('#guard-mode').selectOption('closed');
+  await apply.click();
+  await page.waitForFunction(()=>testAPI.submissions.length===2);
+  assert.deepEqual(await page.evaluate(()=>testAPI.submissions[1].body.args),{
+    mode:'closed',token:'next-id',locks:[],dns:'1.1.1.1',confirm:true});
+  await host.getByText('Параметры аварийного режима сохранены.').waitFor();
+  await page.evaluate(()=>{testAPI.guard={ok:true,state:'emergency',mode:'closed',dns:'router'}});
+  await host.locator('#guard-status').click();
+  await host.getByText(/Аварийный режим · Fail-closed/).waitFor();
+  assert(await apply.isDisabled());
+  await page.evaluate(()=>{testAPI.guard={ok:true,state:'off'}});
+  await host.locator('#guard-status').click();
+  await host.getByText('Контроль не установлен',{exact:true}).waitFor();
+  assert(await apply.isHidden());
+  assert.equal(await host.locator('#guard-task').inputValue(),'install');
+  await host.locator('#guard-mode').selectOption('individual');
   await host.locator('#guard-locks').fill('192.168.88.10\n192.168.88.64/26');
   await host.locator('#guard-dns').selectOption('custom');
   await host.locator('#guard-server').fill('1.1.1.1');
@@ -608,7 +642,7 @@ async function emergencyRouter(browser,errors){
   assert.equal(await download(),guardFiles['/assets/guard-remove.rsc']);
   await host.locator('#guard-task').selectOption('usb');
   assert.equal(await download(),guardFiles['/assets/guard-usb.rsc']);
-  assert.equal(await page.evaluate(()=>testAPI.submissions.length),0);
+  assert.equal(await page.evaluate(()=>testAPI.submissions.length),2);
   assert(await host.evaluate(e=>e.scrollWidth<=e.clientWidth+1));
   await page.close();
   const reader=await openPanel(browser,'core',{...status(),router_configured:true,read_only:true},errors);

@@ -181,6 +181,78 @@ class UnifiedInstaller(unittest.TestCase):
             self.assertEqual(payload, (folder/name).read_bytes(), name)
 
 
+class RouterOSGuardInstaller(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        path = HERE.parents[2] / "version/0.95b/universal-vpn/BUILD-INFO.json"
+        cls.info = json.loads(path.read_bytes())
+        cls.scripts = render(dict(cls.info, routeros_guard=True), "0.95b")
+
+    def test_future_kits_default_to_guard_without_changing_pinned_versions(self):
+        for version in ("0.95b", "0.95rc", "0.951b", "0.96rc", "1.0b"):
+            with self.subTest(version=version):
+                images = {name: dict(row, version=row["version"].replace("0.95b", version))
+                          for name, row in self.info["images"].items()}
+                scripts = render(dict(self.info, version=version, images=images), version)
+                self.assertEqual(b"/tool netwatch add name=uvpn-guard" in scripts["02-enable-routing.rsc"],
+                                 version not in ("0.95b", "0.95rc"))
+        with self.assertRaises(ValueError):
+            render(dict(self.info, routeros_guard="true"), "0.95b")
+        with self.assertRaises(ValueError):
+            render(dict(data(), routeros_guard=True))
+
+    def test_preflight_before_download_and_mutations_without_new_privileges(self):
+        for name, first in (("install-latest.rsc", "/tool fetch"),
+                            ("01-install.rsc", "/file add name=$marker"),
+                            ("02-enable-routing.rsc", "/ip route add")):
+            script = self.scripts[name].decode("ascii")
+            for check in ("Existing UvpnC guard", "active WAN list member", "get allow-remote-requests",
+                          "must not use the UvpnC container", "real IPv4 answer for example.org"):
+                self.assertLess(script.index(check), script.index(first))
+            self.assertIn('{"servers";"dynamic-servers";"use-doh-server"}', script)
+            self.assertIn('in={"@";"/";":"}', script)
+            self.assertNotIn("/ip dns set", script)
+            self.assertNotIn("/system device-mode update", script)
+        setup = self.scripts["01-install.rsc"]
+        self.assertIn(b"/user group add name=uvpn-main-rest policy=read,write,api,rest-api\n", setup)
+        self.assertNotIn(b"/tool netwatch add", setup)
+        loader = self.scripts["install-latest.rsc"]
+        self.assertLess(loader.index(b"/container start $instance"), loader.index(b'/import file-name=($target . "/02-'))
+        for name, raw in self.scripts.items():
+            if name != "install-latest.rsc":
+                self.assertLess(len(raw), 60 * 1024)
+                self.assertIn(hashlib.sha512(raw).hexdigest().encode(), loader)
+        self.assertIn(hashlib.sha512(self.scripts["04-uninstall.rsc"]).hexdigest().encode(), setup)
+
+    def test_guard_after_readiness_and_dns_rules_inside_activation_rollback(self):
+        script = self.scripts["02-enable-routing.rsc"].decode("ascii")
+        original = (HERE / "guard.rsc").read_text(encoding="ascii").strip()
+        self.assertIn(original.removeprefix("{\n").removesuffix("\n}"), script)
+        self.assertEqual(script.count("/tool netwatch add name=uvpn-guard"), 1)
+        seq = ["Container DNS did not answer", "VETH changed while waiting", ":onerror ugActivation in={",
+               "/ip route add", "/ip firewall nat add chain=dstnat", "destination=$firstNat",
+               ':local ugMode "open"', ':local ugDNS "router"', ":local ugPolicyOnly false",
+               "/api/native/upgrade-check", "/tool netwatch add name=uvpn-guard",
+               "UvpnC guard installation failed", "/ip firewall nat remove $id",
+               "/ip firewall filter remove $id", "/ip route remove $id",
+               "activation rules removed: \" . $ugActivation", "Client IPv4 DNS interception"]
+        pos = [script.index(token) for token in seq]
+        self.assertEqual(pos, sorted(pos))
+
+    def test_remove_owned_guard_only_and_before_other_mutations(self):
+        for name, first in (("03-disable-routing.rsc", "/ip firewall nat remove $id"),
+                            ("04-uninstall.rsc", "/container stop $instance")):
+            script = self.scripts[name].decode("ascii")
+            seq = ["Unrecognized Fake-IP route", ":local ugPresent", ":if ($ugPresent) do={",
+                   "Unrecognized UvpnC guard or VETH", "Missing or shared UvpnC guard chains",
+                   "Guard hooks changed", "Foreign rules in the guard chains",
+                   "/tool netwatch disable $ugWatch", "/tool netwatch remove $ugWatch", first]
+            pos = [script.index(token) for token in seq]
+            self.assertEqual(pos, sorted(pos))
+            self.assertIn('comment="uvpn-guard/v1" and dns-server=[:toip $vIp]', script)
+            self.assertNotIn("/tool netwatch remove [find", script)
+
+
 class Installer(unittest.TestCase):
     def test_pc_is_distinct_from_arm_bootstrap(self):
         images = {}

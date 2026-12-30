@@ -61,6 +61,42 @@ def short_version(release):
     return release.removesuffix("b").replace(".","")
 
 
+def install_guard(info, release):
+    # Keep all published script hashes through 0.95b. Local test kits can
+    # exercise the new installer with existing image metadata.
+    if "routeros_guard" in info:
+        if type(info["routeros_guard"]) is not bool:
+            raise ValueError("routeros_guard must be a boolean")
+        if info["routeros_guard"] and not unified_release(release):
+            raise ValueError("RouterOS guard requires a unified installer")
+        return info["routeros_guard"]
+    major, minor = release.removesuffix("rc").removesuffix("b").split(".")
+    return (int(major), int(minor.ljust(6, "0"))) > (0, 950000)
+
+
+def guarded_activation(script, preflight):
+    # Both bootstraps import 02 after starting the container. Run the same
+    # checks again on manual activation, before the first routing change.
+    start = ":do {\n    /ip route add dst-address=198.18.0.0/16"
+    script = swap(script, start, preflight + "\n" + start.replace(":do {", ":onerror ugActivation in={"))
+    # v1 rolls back its own writes on failure. Extend the outer rollback to
+    # cover routing too, keeping the original failure visible on the console.
+    guard = read("guard.rsc").removeprefix("{\n").removesuffix("\n}")
+    rollback = "} on-error={\n    :foreach id in=[/ip firewall nat find where comment=$tag"
+    script = swap(script, rollback, guard + "\n" + rollback.replace("on-error=", "do="))
+    return swap(script, ':error "Activation failed; activation rules removed"',
+                ':error ("Activation failed; activation rules removed: " . $ugActivation)')
+
+
+def guard_removal(script, before):
+    # 04 can also run after 03 or a failed activation. A missing guard is
+    # normal only when none of its resources remain.
+    remove = read("guard-remove.rsc")
+    remove = swap(remove, ":local ugOwner ", read("guard-owner.rsc") + "\n:local ugOwner ")
+    cleanup = read("guard-present.rsc") + "\n:if ($ugPresent) do=" + remove
+    return swap(script, before, cleanup + "\n" + before)
+
+
 def layered(info):
     flags = {"layers" in row or "registry" in row for row in info["images"].values()}
     if len(flags) != 1:
@@ -195,12 +231,18 @@ def render(info, release=VERSION, pc=False):
     # because the same address may have been taken during the download.
     validate = read("validate.rsc")
     prompt = validate + "\n" + read("prompt.rsc")
+    guarded = install_guard(info, release)
+    if guarded:
+        preflight = read("guard-present.rsc") + "\n" + read("guard-preflight.rsc")
+        prompt += "\n" + preflight
     worker = swap(read("worker.rsc.in"), "#@VALIDATOR@", validate)
     check = read("check-owned.rsc")
     rest = read("check-rest.rsc")
     removal = swap(template("04-uninstall.rsc.in"), "#@VETH_CHECK@", check)
     if layered(info):
         removal = uninstall_layers(removal)
+    if guarded:
+        removal = guard_removal(removal, ":if ([:len $instance] = 1) do={\n    :if ([/container get $instance running]")
     remove_bytes = encode("04-uninstall.rsc", removal, release)
     setup = swap(template("01-install.rsc.in"), "#@VETH_PROMPT@", prompt)
     historical = release in (VERSION, "0.9b", UNIFIED)
@@ -242,7 +284,13 @@ def render(info, release=VERSION, pc=False):
                      '{"rootfs";"layers";"data";"universal-vpn.install-marker"}')
     result = {"01-install.rsc": encode("01-install.rsc", setup, release)}
     for name in ("02-enable-routing.rsc", "03-disable-routing.rsc"):
-        result[name] = encode(name, swap(template(name + ".in"), "#@VETH_CHECK@", check), release)
+        body = swap(template(name + ".in"), "#@VETH_CHECK@", check)
+        if guarded:
+            if name == "02-enable-routing.rsc":
+                body = guarded_activation(body, preflight)
+            else:
+                body = guard_removal(body, ":foreach id in=[/ip firewall nat find where comment=$tag and chain=dstnat")
+        result[name] = encode(name, body, release)
     result["04-uninstall.rsc"] = remove_bytes
     if pc:
         return result  # Offline kit. The published v0.9b loader only has ARM assets.

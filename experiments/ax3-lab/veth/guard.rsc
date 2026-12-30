@@ -148,7 +148,8 @@
     /ip firewall nat add chain=uvpn-guard-dns action=return comment=$ugOwner
     /ip firewall filter add chain=forward in-interface-list=LAN out-interface-list=WAN src-address-list=uvpn-main-lan action=jump jump-target=uvpn-guard-wan comment="uvpn-guard/v1 wan" place-before=$ugFail
     :local ugRawID [/ip firewall raw add chain=prerouting in-interface-list=LAN src-address-list=uvpn-main-lan dst-address-list=!uvpn-guard-ok action=jump jump-target=uvpn-guard-down comment="uvpn-guard/v1 raw"]
-    :if ([:len $ugRaw]>0) do={/ip firewall raw move $ugRawID destination=$ugRaw}
+    :if ([:len $ugRaw]=0) do={:set ugRaw [:pick [/ip firewall raw find where chain="uvpn-guard-down" and comment=$ugOwner] 0]}
+    /ip firewall raw move $ugRawID destination=$ugRaw
     /ip firewall nat add chain=dstnat in-interface-list=LAN src-address-list=uvpn-main-lan dst-address-list=!uvpn-guard-ok action=jump jump-target=uvpn-guard-dns comment="uvpn-guard/v1 dns" place-before=$ugNat
     :local ugMarkID [/ip firewall mangle add chain=prerouting in-interface-list=LAN src-address-list=uvpn-main-lan dst-address-list=!uvpn-guard-ok action=accept comment="uvpn-guard/v1 route"]
     :if ([:len $ugMark]>0) do={/ip firewall mangle move $ugMarkID destination=$ugMark}

@@ -92,6 +92,7 @@ const words={
 // in text nodes so local names never become HTML or translation keys.
 const checks=[
   ['router','Связь и правила RouterOS','RouterOS connectivity and rules'],
+  ['guard','Аварийный режим RouterOS','RouterOS emergency mode'],
   ['dns','DNS и FakeIP','DNS and FakeIP'],
   ['vpn','VPN-соединения','VPN connections'],
   ['pools','Балансировщики','Load balancers'],
@@ -110,6 +111,18 @@ const messages={
   recovery:['Остались операции отката','Rollback operations pending'],
   noRouter:['Подключение к RouterOS не настроено','RouterOS access is not configured'],
   routerError:['Не удалось сверить правила RouterOS','Could not check RouterOS rules'],
+  guardOff:['Контроль отказа контейнера не установлен','Container failure monitoring is not installed'],
+  guardNormal:['Контейнер работает в штатном режиме','Container is running normally'],
+  guardUnstable:['Проверка контейнера нестабильна','Container health checks are unstable'],
+  guardEmergency:['Включён аварийный режим','Emergency routing is active'],
+  guardDamaged:['Нарушена конфигурация Netwatch или аварийных правил','Netwatch or emergency rules are incomplete or inconsistent'],
+  guardPrerequisite:['Не выполнены условия аварийного режима','Emergency mode prerequisites are not met'],
+  guardError:['Не удалось проверить аварийный режим RouterOS','Could not check RouterOS emergency mode'],
+  guardOpen:['При отказе трафик пойдёт напрямую через провайдера','During an outage, traffic goes directly to the ISP'],
+  guardClosed:['При отказе прямой выход для защищённого трафика блокируется','During an outage, direct access is blocked for protected traffic'],
+  guardIndividual:['Защищённых IPv4-адресов и сетей','Protected IPv4 addresses and networks'],
+  guardDns:['Резервный DNS вернул реальный IPv4-адрес','Fallback DNS returned a real IPv4 address'],
+  guardDnsError:['Сбой проверки резервного DNS','Fallback DNS check failed'],
   resolver:['Ответ DNS через API Mihomo','Mihomo DNS API response'],
   listener:['Ответ клиенту','Client response'],
   resolverError:['Не удалось получить адрес через Mihomo','Mihomo could not resolve the domain'],
@@ -152,6 +165,12 @@ const advice={
   router:['Откройте «Состояние ядра» и сверьте правила RouterOS перед восстановлением.','Open Core status and review RouterOS rules before restoring them.'],
   routerError:['Проверьте доступ к REST, сертификат и права учётной записи RouterOS.','Check REST access, the certificate and RouterOS account permissions.'],
   noRouter:['Укажите параметры подключения в быстрой настройке.','Enter RouterOS connection settings in Quick setup.'],
+  guard:['Проверьте Netwatch uvpn-guard и правила аварийного режима в RouterOS.','Review the uvpn-guard Netwatch entry and emergency rules in RouterOS.'],
+  guardOff:['В разделе «Состояние ядра» откройте «Аварийный режим» и выберите «Настроить контроль».','In Core status, open Emergency routing and choose Configure monitoring.'],
+  guardUnstable:['Проверьте ответы DNS контейнера и повторите проверку через минуту.','Check container DNS responses and retry in a minute.'],
+  guardEmergency:['Проверьте контейнер, его диск, сеть VETH и DNS. После восстановления повторите проверку.','Check the container, storage, VETH network and DNS. Run the check again after recovery.'],
+  guardError:['Проверьте доступ панели к Netwatch и правилам через REST RouterOS.','Check panel access to Netwatch and firewall rules over RouterOS REST.'],
+  guardDnsError:['Проверьте доступ к резервному DNS. Он должен работать независимо от контейнера.','Check access to fallback DNS. It must work independently of the container.'],
   recovery:['Проверьте незавершённый откат в разделе «Состояние ядра».','Review pending rollback in Core status.'],
   dns:['В разделе DNS проверьте ответы серверов и режим действующего сценария.','Check server responses and the active scenario mode under DNS.'],
   fakeUnknown:['В «Проверке DNS» запросите домен, который точно попадает под правило FakeIP.','In DNS check, query a domain covered by a FakeIP rule.'],
@@ -173,7 +192,8 @@ Object.assign(words,{
   'Проверено':'Checked','Изменения не применялись':'No changes were applied',
   'Проверить конфигурацию':'Check configuration','Проверить снова':'Check again',
   'Конфигурация':'Configuration','Последняя проверка':'Last check',
-  'Проверка ещё не выполнялась. Будут проверены RouterOS, DNS, VPN, балансировщики, клиенты, маршруты и конфликты.':'No checks yet. Review RouterOS, DNS, VPN, load balancers, clients, routes and conflicts.',
+  'Проверка ещё не выполнялась. Будут проверены RouterOS, аварийный режим, DNS, VPN, балансировщики, клиенты, маршруты и конфликты.':'No checks yet. Review RouterOS, emergency mode, DNS, VPN, load balancers, clients, routes and conflicts.',
+  'Этот отчёт не включает аварийный режим RouterOS. Нажмите «Проверить снова».':'This report does not include RouterOS emergency mode. Click Check again.',
   'Не удалось прочитать отчёт проверки':'Could not load the last report',
   'Отчёт не сохранён. Предыдущий отчёт остался на роутере.':'Could not save this report. The previous report remains on the router.',
   'Записи RouterOS':'RouterOS entries','Поиск по таблице или параметрам':'Search by table or parameters',
@@ -643,14 +663,14 @@ function configurationCheck(){
     const errors=items.filter(i=>i.level==='error').length,warnings=items.filter(i=>i.level==='warn').length;
     title.textContent=running?'Выполняется проверка':errors?'Обнаружены ошибки':warnings?'Есть замечания':'Проверки пройдены';
     title.className=running?'':errors?'negative':warnings?'warn':'positive';
-    stats.replaceChildren(raw(finished+' / '+checks.length,'dim'),count('Ошибок',errors),count('Замечаний',warnings));
+    stats.replaceChildren(raw(finished+' / '+entries.length,'dim'),count('Ошибок',errors),count('Замечаний',warnings));
     progress.value=finished;progress.hidden=!running;
     trigger.textContent=running?'Остановить':'Проверить снова';
     trigger.className=running?'negative':'primary'
   }
-  function newRows(){
+  function newRows(stages=checks){
     finished=0;
-    entries=checks.map(([id,label],index)=>{
+    entries=stages.map(([id,label],index)=>{
       const status=el('span','dim','В ожидании'),total=el('small');
       const header=wrap('summary','',raw(index+1,'dg-number'),el('b','',label),total,status);
       const node=wrap('details','',header);node.dataset.step=id;
@@ -664,11 +684,13 @@ function configurationCheck(){
       version=null;entries=[];rows.replaceChildren();stats.replaceChildren();
       title.textContent='Проверка конфигурации';title.className='';
       trigger.textContent='Проверить конфигурацию';
-      hint.textContent='Проверка ещё не выполнялась. Будут проверены RouterOS, DNS, VPN, балансировщики, клиенты, маршруты и конфликты.';
+      hint.textContent='Проверка ещё не выполнялась. Будут проверены RouterOS, аварийный режим, DNS, VPN, балансировщики, клиенты, маршруты и конфликты.';
       return
     }
     version={id:report.id,revision:report.revision};
-    newRows();
+    const legacy=!report.steps.guard;
+    newRows(legacy?checks.filter(([id])=>id!=='guard'):checks);
+    if(legacy)warn('Этот отчёт не включает аварийный режим RouterOS. Нажмите «Проверить снова».');
     for(const entry of entries){
       entry.items=report.steps[entry.id];result(entry)
     }

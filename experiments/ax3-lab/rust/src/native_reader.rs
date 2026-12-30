@@ -245,6 +245,8 @@ mod tests {
             ("speed", "stop"),
             ("network", "flush"),
             ("network", "router_restore"),
+            ("network", "guard_update"),
+            ("network", "guard_status"),
             ("network", "client_sync"),
             ("corelog", "clear"),
             ("corelog", "settings"),

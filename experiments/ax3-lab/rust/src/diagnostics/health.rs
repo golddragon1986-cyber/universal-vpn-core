@@ -8,8 +8,8 @@ mod tests;
 
 // The browser requests individual steps, but only server-generated results
 // from a single, complete revision can replace the last report.
-const STAGES: [&str; 7] = [
-    "router", "dns", "vpn", "pools", "clients", "route", "config",
+const STAGES: [&str; 8] = [
+    "router", "guard", "dns", "vpn", "pools", "clients", "route", "config",
 ];
 const REPORT: &str = "/etc/mihomo/native/diagnostics-last.json";
 const MAX_REPORT: usize = 1024 * 1024;
@@ -78,7 +78,7 @@ impl Pending {
             return Err(INCOMPLETE);
         }
         let at = (crate::dashboard::timestamp() * 1000.) as u64;
-        let mut report = json!({"at":at,"revision":self.revision,"id":state["id"],
+        let mut report = json!({"format":2,"at":at,"revision":self.revision,"id":state["id"],
             "pending":state["staged"].is_object()||!state["view"]["draft"].is_null()});
         report["steps"] = self.steps;
         if serde_json::to_vec(&report).map_err(|_| INVALID)?.len() > MAX_REPORT {
@@ -95,11 +95,17 @@ fn last(path: &str) -> Checked<Value> {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(json!({"ok":true,"report":null})),
         Ok(meta) if meta.is_file() && meta.len() <= MAX_REPORT as u64 => {
             let mut r = native::read(path).map_err(|_| DAMAGED)?;
+            // Older reports predate the guard check. Show their original results
+            // and timestamp without treating a missing step in a new run as valid.
+            let legacy = r.get("format").is_none() && r["steps"].get("guard").is_none();
             if !r["at"].is_u64()
                 || !r["revision"].is_u64()
                 || !r["id"].is_string()
                 || !r["pending"].is_boolean()
                 || STAGES.iter().any(|key| {
+                    if legacy && *key == "guard" {
+                        return false;
+                    }
                     let rows = list(&r["steps"][*key]);
                     rows.is_empty()
                         || rows.iter().any(|v| {
@@ -163,6 +169,38 @@ fn router_report(report: &Value) -> Vec<Value> {
         out.push(finding("error", code, &subject, safe(&fields)));
     }
     out
+}
+
+// Read the active policy only. Never copy the edit token, client addresses
+// or storage metadata to the saved report, or simulate a real outage.
+fn guard_report(status: &Value, check_dns: impl FnOnce(&str) -> Checked<()>) -> Vec<Value> {
+    let netwatch = match text(&status["state"]) {
+        "off" => return vec![finding("warn", "guardOff", "", "")],
+        // The live lease can outlast a missed probe. Only a stable, healthy
+        // status includes the edit token.
+        "normal" if status["dns_up"] == true && status["token"].is_string() => {
+            finding("pass", "guardNormal", "Netwatch", "")
+        }
+        "normal" if status["prerequisite"].is_string() => {
+            failure("guardPrerequisite", text(&status["prerequisite"]))
+        }
+        "normal" => finding("warn", "guardUnstable", "Netwatch", ""),
+        "emergency" => finding("error", "guardEmergency", "Netwatch", ""),
+        _ => return vec![failure("guardDamaged", "")],
+    };
+    let mode = match text(&status["mode"]) {
+        "open" => finding("pass", "guardOpen", "Fail-open", ""),
+        "closed" => finding("pass", "guardClosed", "Fail-closed", ""),
+        "individual" => finding("pass", "guardIndividual", "", list(&status["locks"]).len()),
+        _ => return vec![failure("guardDamaged", "")],
+    };
+    let dns = text(&status["dns"]);
+    let server = if dns == "router" { "RouterOS" } else { dns };
+    let fallback = match check_dns(dns) {
+        Ok(()) => finding("pass", "guardDns", server, ""),
+        Err(e) => finding("error", "guardDnsError", server, safe(e)),
+    };
+    vec![netwatch, mode, fallback]
 }
 
 fn dns(state: &Value, mut ask: impl FnMut(&str, &str) -> Checked<Value>) -> Vec<Value> {
@@ -655,6 +693,17 @@ pub(super) fn run(req: &Value) -> Checked<Value> {
                 match crate::router::diagnostic_audit(&state) {
                     Ok(report) => router_report(&report),
                     Err(e) => vec![failure("routerError", e)],
+                }
+            }
+        }
+        "guard" => {
+            if !crate::router::configured() {
+                vec![finding("skip", "noRouter", "", "")]
+            } else {
+                let _lock = native::CHANGE.try_lock().map_err(|_| CHANGED)?;
+                match crate::router::guard::status() {
+                    Ok(status) => guard_report(&status, crate::router::guard::check_dns),
+                    Err(e) => vec![failure("guardError", e)],
                 }
             }
         }

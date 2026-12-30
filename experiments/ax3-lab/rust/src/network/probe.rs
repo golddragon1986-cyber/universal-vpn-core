@@ -333,6 +333,32 @@ fn addresses(data: &[u8]) -> Option<Vec<IpAddr>> {
     Some(result)
 }
 
+// Probe the proposed fallback directly. A cached core answer, SERVFAIL,
+// or a synthetic address cannot demonstrate usable DNS during an outage.
+fn real_answer(reply: &[u8]) -> bool {
+    if !reply.get(2).is_some_and(|b| b & 0x82 == 0x80)
+        || !reply.get(3).is_some_and(|b| b & 15 == 0)
+    {
+        return false;
+    }
+    addresses(reply).is_some_and(|records| {
+        !records.is_empty() && records.iter().all(|ip| match ip {
+            IpAddr::V4(addr) => !matches!(addr.octets(), [0 | 127 | 224..=255, ..]
+                | [169, 254, ..] | [198, 18 | 19, ..]),
+            _ => false,
+        })
+    })
+}
+
+pub(crate) fn guard_dns_test(server: Ipv4Addr) -> Checked<()> {
+    let endpoint = Endpoint::Udp(std::net::SocketAddr::from((server, 53)));
+    if deliver(&packet("example.org", "A"), &[endpoint]).as_deref().is_some_and(real_answer) {
+        Ok(())
+    } else {
+        Err("Резервный DNS не вернул реальный IPv4 для example.org")
+    }
+}
+
 pub(super) fn lookup(args: &Value, net: &Network) -> Checked<Value> {
     let name = args["domain"]
         .as_str()
@@ -411,6 +437,20 @@ mod tests {
         for i in 0..reply.len() {
             assert!(addresses(&reply[..i]).is_none());
         }
+    }
+    #[test]
+    fn fallback_needs_a_complete_real_answer() {
+        let mut reply = empty_reply(&packet("example.org", "A"), 0);
+        assert!(!real_answer(&reply));
+        reply[7] = 1;
+        reply.extend([192, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 198, 19, 1, 5]);
+        assert!(!real_answer(&reply));
+        let end = reply.len();
+        reply[end - 4] = 93;
+        assert!(real_answer(&reply));
+        assert!(!real_answer(&reply[..end - 1]));
+        reply[3] |= 2;
+        assert!(!real_answer(&reply));
     }
     #[test]
     fn empty_pool_returns_servfail() {
