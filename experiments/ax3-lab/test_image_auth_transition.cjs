@@ -154,10 +154,72 @@ async function scenario(browser,setup,build){
   } finally {await page.close()}
 }
 
+async function restartLogin(browser){
+  const page=await browser.newPage({offline:true,serviceWorkers:'block'});
+  page.setDefaultTimeout(5000);
+  const errors=[],calls=[],documents=[];
+  let signedIn=true,confirmed=0;
+  const core=panel.replace('<body>','<body><button id="container-restart">Restart</button><output id="result"></output>'+
+    '<script>window.state={router_configured:true,container_start:20};window.toast=t=>document.getElementById("result").textContent=t;</script>');
+  page.on('pageerror',err=>errors.push(err.message));
+  page.on('dialog',dlg=>{confirmed++;return dlg.accept()});
+  await page.addInitScript(()=>{
+    const show=HTMLDialogElement.prototype.showModal;
+    window.shown=0;
+    HTMLDialogElement.prototype.showModal=function(){window.shown++;return show.call(this)}
+  });
+  await page.route('**/*',async r=>{
+    const req=r.request(),url=new URL(req.url()),p=url.pathname;
+    if(url.origin!==origin)return r.abort();
+    if(p==='/'){
+      documents.push(signedIn?'panel':'guest');
+      return r.fulfill({contentType:'text/html',body:signedIn?core:guest})
+    }
+    if(p==='/assets/image_update.js'||p==='/assets/access.js')return r.fulfill({path:path.join(src,path.basename(p))});
+    if(p==='/api/native/run'&&req.method()==='POST'){
+      const data=req.postDataJSON();
+      calls.push(data.action);
+      assert.deepEqual(data.args,{confirm:true,before:20});
+      signedIn=false;
+      return r.fulfill({json:{ok:true,submitted:true}})
+    }
+    if(p==='/api/native/upgrade-check'&&req.method()==='GET'){
+      calls.push('status');
+      return r.fulfill(signedIn?{json:{ready:true,trial:false,container_start:21}}:unauthorized)
+    }
+    if(p==='/api/auth/session')return r.fulfill({json:session(false)});
+    if(p==='/api/auth/login'&&req.method()==='POST'){
+      calls.push('login');signedIn=true;return r.fulfill({json:{ok:true}})
+    }
+    errors.push(p);return r.abort()
+  });
+  try {
+    await page.goto(origin+'/?tab=core');
+    await Promise.all([page.waitForResponse(r=>r.url().endsWith('/api/native/run')),page.locator('#container-restart').click()]);
+    await page.getByText('Проверить сейчас').click();
+    await page.locator('#guest-login').click();
+    await page.locator('dialog input[name=name]').fill('lab');
+    await page.locator('dialog input[name=password]').fill('Synthetic1');
+    await page.locator('dialog button[type=submit]').click();
+    await page.locator('#result').waitFor({state:'attached'});
+    assert.equal(await page.evaluate(()=>window.shown),0,'login reopened the restart dialog');
+    await page.locator('#result').getByText(/Контейнер перезапущен/).waitFor();
+    assert.equal(await page.evaluate(()=>sessionStorage.getItem('uvpnc.container.restart')),null);
+    await page.reload();await page.locator('#container-restart').waitFor();
+    assert.equal(await page.evaluate(()=>window.shown),0);
+    assert.deepEqual(calls,['container-restart','status','login','status']);
+    assert.equal(confirmed,1);
+    assert.deepEqual(documents,['panel','guest','panel','panel']);
+    assert.deepEqual(errors,[]);
+  }finally{await page.close()}
+}
+
 async function main(){
   const browser=await chromium.launch({executablePath:process.env.CHROME_BIN||undefined,headless:true,
     args:['--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND']});
   try{
+    await restartLogin(browser);
+    console.log('PASS container restart, login, silent readiness check and no replay');
     for (const build of ['0.95rc','0.95b']) {
       await scenario(browser,true,build);
       await scenario(browser,false,build);

@@ -565,12 +565,25 @@ button.onclick=async()=>{
 };
 const saved=read(key);
 if(valid(saved))wait(saved);else store(key,null);
+// A saved restart is a one-shot receipt, never an instruction to reopen
+// the progress dialog or navigate away from the newly authenticated page.
 const restarting=read(restartKey);
+store(restartKey,null);
 if(!watcher&&restartButton&&restarting?.restart===true&&Number.isSafeInteger(restarting.before)
   &&Number.isFinite(restarting.started)&&Date.now()-restarting.started<300000&&restarting.started<=Date.now()){
+ const op={restart:true,before:restarting.before,started:restarting.started};
  window.containerRestartWaiting=true;
- wait({restart:true,before:restarting.before,started:restarting.started,accessAt:restarting.accessAt});
-}else store(restartKey,null);
+ const verification=waitForContainer({
+  op, probe:signal=>details(signal,op),render:()=>{},
+  done(result){
+   window.containerRestartWaiting=false;
+   if(restartButton.closest('#core:not([hidden])'))window.render?.();
+   if(result==='restarted')toast(tr('Контейнер перезапущен. Панель и ядро готовы.','Container restarted. Panel and core are ready.'));
+   else toast(tr('Перезапуск не подтверждён. Проверьте контейнер в WinBox.','Restart unconfirmed. Check the container in WinBox.'),true)
+  }
+ });
+ verification.check()
+}
 let loaded=false;
 window.renderImageUpdate=()=>{
  if(loaded)return;

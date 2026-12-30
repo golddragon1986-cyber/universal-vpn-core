@@ -21,7 +21,8 @@ const bytes=n=>n===0?'max':n*MB;
   page.setDefaultTimeout(7500);
   const el=id=>page.locator('#'+id);
   await page.addInitScript(()=>{window.EventSource=class{constructor(url){this.url=url;window.feed=this}close(){}}});
-  let values={high:0,max:0},writes=0,stale=false,restarts=0,checks=0;
+  let values={high:0,max:0},writes=0,stale=false,restarts=0,checks=0,resume;
+  const verification=new Promise(resolve=>resume=resolve);
   await page.route('**/*',async r=>{
     const url=new URL(r.request().url()),p=url.pathname;
     if(url.host!=='core.test')return r.abort();
@@ -29,6 +30,7 @@ const bytes=n=>n===0?'max':n*MB;
     if(/^\/assets\/[\w-]+\.(js|css)$/.test(p))return r.fulfill({path:path.join(src,path.basename(p)),contentType:p.endsWith('.js')?'application/javascript; charset=utf-8':'text/css'});
     if(p==='/api/native/upgrade-check'){
       checks++;
+      if(checks===2)await verification;
       return r.fulfill({json:{ready:true,trial:false,container_start:checks>1?21:20}});
     }
     if(p==='/api/native/run'){
@@ -113,8 +115,14 @@ const bytes=n=>n===0?'max':n*MB;
   await check.click();await waiting.getByText('Проверка через 10 с').waitFor();
   assert.equal(checks,1);
   assert.equal(restarts,1);
-  await page.reload();await waiting.waitFor();
-  await check.click();await waiting.getByText('Контейнер перезапущен').waitFor();
+  await page.reload();
+  await restart.waitFor();assert(await restart.isDisabled());
+  assert.equal(await waiting.count(),0);
+  resume();
+  await el('toast').getByText(/Контейнер перезапущен/).waitFor();
+  assert(await restart.isEnabled());
+  assert.equal(await waiting.count(),0);
+  assert.equal(checks,2);
   assert.equal(restarts,1);
   assert.equal(await page.evaluate(()=>sessionStorage.getItem('uvpnc.container.restart')),null);
   await page.evaluate(()=>localStorage.setItem('uvpnc.language','en'));
