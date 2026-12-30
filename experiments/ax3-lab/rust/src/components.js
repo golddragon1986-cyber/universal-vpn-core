@@ -54,6 +54,27 @@
     for(let i=0;i<3;i++)if((x[i]||0)!==(y[i]||0))return (x[i]||0)>(y[i]||0);
     return false;
   }
+  // Compare Alpine's dotted numeric releases and their package revisions
+  // separately. Do not guess the order of unknown upstream suffixes.
+  function newerApk(a,b){
+    const parse=v=>/^(.+)-r(\d+)$/.exec(v);
+    const x=parse(a),y=parse(b);
+    if(!x||!y)return false;
+    if(x[1]===y[1])return Number(x[2])>Number(y[2]);
+    if(![x,y].every(v=>/^\d+(?:\.\d+)*$/.test(v[1])))return false;
+    const left=x[1].split('.').map(Number),right=y[1].split('.').map(Number);
+    for(let i=0;i<Math.max(left.length,right.length);i++){
+      const difference=(left[i]||0)-(right[i]||0);
+      if(difference)return difference>0
+    }
+    return false
+  }
+  function versionLabel(installed,target,compare){
+    if(!installed)return 'Установить';
+    if(installed===target)return 'Переустановить';
+    if(compare(target,installed))return 'Обновиться';
+    return compare(installed,target)?'Понизить версию':'Изменить версию'
+  }
   function fallback(ms=0){
     clearTimeout(timer);timer=null;
     if(!live()&&visible()&&!reading&&!sending)timer=setTimeout(()=>{timer=null;if(!live())read()},ms);
@@ -175,7 +196,9 @@
       picker.add(new Option(label,r.id));
     }
     const saved=choices.find(r=>r.id===selected.get(key));
-    const preferred=choices.find(r=>r.op||r.release)||choices.find(r=>r.entry&&newer(r.tag,local))||
+    const apkUpdate=apk&&!side?.present&&choices.filter(r=>r.apk&&newerApk(r.tag,apk))
+      .reduce((best,r)=>!best||newerApk(r.tag,best.tag)?r:best,null);
+    const preferred=choices.find(r=>r.op||r.release)||choices.find(r=>r.entry&&newer(r.tag,local))||apkUpdate||
       choices.find(r=>r.installed||r.tag===local)||choices.find(r=>r.apk&&r.tag===apk)||
       choices.find(r=>r.entry)||choices[0];
     if(choices.length)picker.value=(saved||preferred).id;
@@ -196,16 +219,17 @@
         description.textContent=e?[e.asset,size(e.size),'SHA-256 '+e.sha256].join(' · '):'';
       }
       const add=(label,action,version,disabled=false)=>{
-        const b=button(label,()=>run(action,key,version),busy||disabled);
+        const b=button(tr(label),()=>run(action,key,version),busy||disabled);
+        if(label==='Обновиться')b.classList.add('primary');
         if(action.endsWith('delete'))b.className='negative';
         actions.append(b);
       };
       if(choice?.apk){
-        const label=apk===choice.tag?'Переустановить':apk?'Изменить версию':'Установить';
+        const label=versionLabel(apk,choice.tag,newerApk);
         add(label,'apk-install',choice.tag,!data.apk);
         if(optional.includes(key)&&apk)add('Удалить','apk-delete',apk,!data.apk);
       }else if(choice?.entry){
-        const label=local===choice.tag?'Переустановить':newer(choice.tag,local)?'Обновить':'Установить';
+        const label=versionLabel(local,choice.tag,newer);
         add(label,'install',choice.tag,external||!github.supported);
       }else if(choice&&repos[key]&&stable(choice.tag)){
         const link=el('a','button','Описание релиза');
@@ -309,7 +333,7 @@
     'Для установки из GitHub нужен архив для этой архитектуры с опубликованной суммой SHA-256.':'Installation from GitHub requires an archive for this architecture with a published SHA-256 checksum.',
     'Проверьте доступные версии':'Check available versions','Нет версий':'No versions','Сохранённые данные':'Cached data',
     'Текущая версия':'Current version','Доступные версии':'Available versions','Описание релиза':'Release notes',
-    'Изменить версию':'Change version','Установить выбранную версию?':'Install the selected version?',
+    'Обновиться':'Update','Изменить версию':'Change version','Установить выбранную версию?':'Install the selected version?',
     'Удалить компонент?':'Remove this component?','Перезапустить активный клиент?':'Restart the active client?',
     'Вернуть предыдущую версию?':'Revert to the previous version?','Только просмотр':'Read only',
     'Автоматический откат выполнен':'Automatic rollback complete',

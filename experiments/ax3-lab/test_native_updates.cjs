@@ -104,8 +104,34 @@ async function main(){
   const row=key=>p.locator('#pkg-list tbody tr').filter({has:p.locator('select[data-component="'+key+'"]')});
   const op=(key,id)=>row(key).locator('[data-operation="'+id+'"]');
   const panel=row('panel'),core=row('mihomo');
+  Object.assign(catalog,{apk:true,names:['busybox','apk-tools','ca-certificates']});
+  Object.assign(catalog.installed,{busybox:'1.38.0-r9','apk-tools':'3.0.12-r0','ca-certificates':'20261020-r0'});
+  catalog.cache.apk={busybox:['1.38.0-r9','1.38.0-r13','1.38.0-r8','1.38.0-r10'],
+    'apk-tools':['3.0.15-r0','3.0.9-r0'],'ca-certificates':['20261020-r0'],openvpn:['2.7.10-r0']};
+  catalog.github.clients.xray={installed:'v26.9.2',present:true,
+    entries:[{version:'v26.12.2',asset:'xray.zip',size:1200,sha256:d}]};
+  const actionLabel=async(key,label,primary=false)=>{
+    const b=row(key).getByRole('button',{name:label,exact:true});
+    await b.waitFor();
+    assert.equal(await b.evaluate(el=>el.classList.contains('primary')),primary);
+    if(primary)assert.equal(await b.evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(49, 95, 227)')
+  };
   await p.goto('https://panel.test/?tab=components');
   await panel.waitFor();await core.waitFor();
+  assert.equal(await row('busybox').locator('select').inputValue(),'apk:1.38.0-r13');
+  for(const key of ['busybox','apk-tools','xray'])await actionLabel(key,'Обновиться',true);
+  await actionLabel('ca-certificates','Переустановить');
+  await actionLabel('openvpn','Установить');
+  await row('busybox').locator('select').selectOption('apk:1.38.0-r9');
+  await actionLabel('busybox','Переустановить');
+  await row('busybox').locator('select').selectOption('apk:1.38.0-r8');
+  await actionLabel('busybox','Понизить версию');
+  await row('busybox').locator('select').selectOption('apk:1.38.0-r13');
+  await actionLabel('busybox','Обновиться',true);
+  await p.locator('#language-toggle').click();
+  await actionLabel('apk-tools','Update',true);
+  await p.locator('#language-toggle').click();
+  await actionLabel('apk-tools','Обновиться',true);
   await p.locator('#update-diagnose').click();
   await p.locator('[data-update-code="ROS_REGISTRY"]').waitFor();
   const report=decodeURIComponent((await p.locator('#update-report').getAttribute('href')).split(',')[1]);
@@ -133,6 +159,7 @@ async function main(){
   await choose.selectOption('v0.92b');
   await p.locator('#image-check').filter({hasText:'Откатить образ до 0.92b'}).waitFor();
   assert.match(await op('panel','github').innerText(),/Понизить версию/);
+  await actionLabel('panel','Понизить версию');
   hubRejected=true;
   await p.locator('#image-check').click();
   await p.locator('[data-update-code="IMG_HUB_RANGE"]').waitFor();
@@ -188,6 +215,8 @@ async function main(){
   await p.reload();
   await op('panel','github').waitFor();
   assert.doesNotMatch(await panel.locator('select option:checked').innerText(),/Сохранённые данные/);
+  await actionLabel('panel','Обновиться',true);
+  await actionLabel('mihomo','Обновиться',true);
   await core.locator('select').selectOption('git:v1.19.36');
   assert.equal(await op('mihomo','github').count(),0);
   await core.locator('select').selectOption('uvpnc:v0.81b');
@@ -281,6 +310,7 @@ async function main(){
   await op('panel','github').waitFor();
   assert.match(await panel.innerText(),/Локальная сборка.*SHA-256 отличается/);
   assert.match(await op('panel','github').innerText(),/Вернуть официальную/);
+  await actionLabel('panel','Вернуть официальную');
   fail=true;
   await op('panel','github').click();
   await p.getByText('Invalid checksum',{exact:true}).waitFor();

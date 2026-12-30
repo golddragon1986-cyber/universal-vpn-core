@@ -156,6 +156,7 @@
     const add=(label,opt,blocked=false)=>{
       const b=button(tr(label),()=>run(row,opt),disabled||blocked);
       b.dataset.operation=opt.op;
+      if(label==='Обновиться')b.classList.add('primary');
       host.append(b)
     };
     if(choice?.release){
@@ -167,7 +168,7 @@
     }
     if(choice?.op==='install')add('Установить',choice,blocked);
     if(choice?.op==='github'){
-      add(choice.restoreBase?'Вернуть исходное ядро':choice.localPanel?'Вернуть официальную':choice.downgrade?'Понизить версию':'Обновить',choice,!!row.next||blocked);
+      add(choice.restoreBase?'Вернуть исходное ядро':choice.localPanel?'Вернуть официальную':choice.downgrade?'Понизить версию':'Обновиться',choice,!!row.next||blocked);
       if(row.next)host.append(el('small','warn',tr(conflict)));
     }
     if(valid(row.previous))add('Вернуть',{op:'rollback',digest:row.previous});
