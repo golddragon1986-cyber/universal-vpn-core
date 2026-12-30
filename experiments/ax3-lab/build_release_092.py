@@ -31,9 +31,9 @@ def encode(value):
 
 
 def core_assets(base, pins, inputs, core_source=None, release=VERSION):
-    if release in ("0.95b", "0.96b"):
+    if release in ("0.95b", "0.96b", "0.97b"):
         # Pin the complete source archive and metadata to the preceding build.
-        prior = {"0.95b": "0.95rc", "0.96b": "0.95b"}[release]
+        prior = {"0.95b": "0.95rc", "0.96b": "0.95b", "0.97b": "0.96b"}[release]
         check(core_source is not None, f"Use --core-source with the published {prior} Mihomo source ZIP")
         kit = Path(__file__).resolve().parents[2] / "version" / prior / "universal-vpn"
         refs = sums(regular(kit / "SHA256SUMS"))
@@ -181,7 +181,7 @@ def build(base, inputs, output, revision, upx, release=VERSION, core_source=None
                base_version=prior["version"], upgrade_from="0.9b",
                tested_upgrade_from=["0.9b", "0.91b"] + (["0.92b"] if release == "0.93b" else []), mihomo_source_sha256=sha(sources),
                rust_release_opt_level="z", images={})
-    if release in ("0.95rc", "0.95b", "0.96b"):
+    if release in ("0.95rc", "0.95b", "0.96b", "0.97b"):
         doc["mihomo_tags"] = core["tags"]
         doc["extra_patches"] = {
             arch: doc["extra_patches"].get(arch, []) +
@@ -235,7 +235,7 @@ if __name__ == "__main__":
         cli.add_argument("--" + key, type=Path, required=True)
     cli.add_argument("--revision", required=True)
     cli.add_argument("--release", default=VERSION)
-    cli.add_argument("--core-source", type=Path, help="0.95b source ZIP for 0.96b, 0.95rc source ZIP for 0.95b, or the 0.93b Fix 1 ZIP for 0.94b and 0.95rc")
+    cli.add_argument("--core-source", type=Path, help="0.96b source ZIP for 0.97b, 0.95b source ZIP for 0.96b, 0.95rc source ZIP for 0.95b, or the 0.93b Fix 1 ZIP for 0.94b and 0.95rc")
     try:
         build(**vars(cli.parse_args()))
     except ContractError as error:

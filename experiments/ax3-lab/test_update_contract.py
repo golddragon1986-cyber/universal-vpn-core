@@ -33,6 +33,7 @@ class UpdateContractTests(unittest.TestCase):
         self.assertLess(version_key("0.94b"), version_key("0.95rc"))
         self.assertLess(version_key("0.95rc"), version_key("0.95b"))
         self.assertLess(version_key("0.95b"), version_key("0.96b"))
+        self.assertLess(version_key("0.96b"), version_key("0.97b"))
         for value in ["0.95rc1", "0.95b/rc","v0.95rc","0.95rc;"]:
             with self.assertRaises(ContractError):
                 version_key(value)

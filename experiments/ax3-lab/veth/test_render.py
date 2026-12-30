@@ -203,7 +203,11 @@ class RouterOSGuardInstaller(unittest.TestCase):
             render(dict(data(), routeros_guard=True))
 
     def test_exact_staging_slots_for_routing_and_removal(self):
-        release = "0.96b"
+        for release in ("0.96b", "0.97b"):
+            with self.subTest(version=release):
+                self.check_staging_slots(release)
+
+    def check_staging_slots(self, release):
         images = {name: dict(row, version=row["version"].replace("0.95b", release))
                   for name, row in self.info["images"].items()}
         scripts = render(dict(self.info, version=release, images=images), release)
@@ -211,7 +215,7 @@ class RouterOSGuardInstaller(unittest.TestCase):
             script = scripts[name].decode("ascii")
             start = script.index(':local rootPath [:tostr [/container get $instance root-dir]]')
             end = script.index(':if ($rootPath != $root && $rootPath != ("/" . $root)) do={ :error "Unexpected container root directory" }')
-            self.assertLess(script.index('contents] != "uvpnc-0.96b"'), start)
+            self.assertLess(script.index(f'contents] != "uvpnc-{release}"'), start)
             gate = script[start:end]
             slots = re.findall(r':foreach suffix in=\{([^}]+)\}', gate)
             self.assertEqual(slots, ['"-usb-a";"-usb-b"'])
