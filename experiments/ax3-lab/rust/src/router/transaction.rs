@@ -136,7 +136,7 @@ fn step(journal: &Journal, i: usize) -> String {
 
 // Resolve an endpoint to an allow-listed table. Never interpolate a path
 // argument, including a RouterOS .id, into a message.
-fn request(path: &str, method: &str, status: Option<u16>) -> String {
+pub(super) fn request(path: &str, method: &str, status: Option<u16>) -> String {
     let verb = match method {
         "GET" | "POST" | "PATCH" | "PUT" | "DELETE" => method,
         _ => "REST",
@@ -193,6 +193,7 @@ impl<'a, R: Rest> Trace<'a, R> {
 }
 impl<R: Rest> Rest for Trace<'_, R> {
     fn phase(&self, name: &'static str) {
+        crate::system::command::step(name);
         self.phase.set(name);
         self.failed.set(None);
         self.temporary.set(false);
@@ -220,6 +221,7 @@ pub(super) fn undo(api: &impl Rest, journal: &Journal) -> Result<(), String> {
     let mut count = 0;
     let mut temporary = true;
     for i in (0..journal.started).rev() {
+        crate::system::command::record(||format!("Откат RouterOS · {}",step(journal,i)));
         let trace = Trace::new(api);
         if let Err(reason) = execute(&trace, &journal.changes[i], true) {
             temporary &= trace.temporary.get();
@@ -343,8 +345,10 @@ pub(super) fn apply(
     let result = (|| -> Checked<()> {
         for i in 0..journal.changes.len() {
             stage = step(&journal, i);
+            crate::system::command::record(||format!("RouterOS · {stage}"));
             trace.phase("");
             journal.apply_step(&trace, i, |state| {
+                crate::system::command::step("Запись журнала отката");
                 let checkpoint = serde_json::to_value(state)
                     .map_err(|_| "Ошибка журнала RouterOS")
                     .and_then(|value| store.write(&value));

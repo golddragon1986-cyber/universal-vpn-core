@@ -130,6 +130,7 @@ pub(super) fn schedule(journal: &Journal) {
                     "/api/native/edit",
                     &json!({"module":"network","action":"router_retry"}),
                 );
+                let _command=log.as_ref().map(|(key,_)|crate::system::command::begin(*key));
                 let result = recover(&state);
                 if let Some(ticket) = log {
                     crate::system::finish(ticket, result.err());

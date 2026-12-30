@@ -63,6 +63,7 @@ const state = {active,channel:'BAL-warp',preferred:'BAL-warp',revision:4,pending
       if(k==='/api/lab/status')return reply({status:'ready',mihomo_count:1});
       if(k==='/api/native/run'){
         const {module,action,args}=r.request().postDataJSON();
+        if(module==='diagnostics'&&args.stage==='last')return reply({report:null});
         if(module==='speed'){
           if(action==='history')return reply({ok:true,history:saved,version:saved.length});
           if(action==='record'){
@@ -91,7 +92,7 @@ const state = {active,channel:'BAL-warp',preferred:'BAL-warp',revision:4,pending
     await page.locator('#wizard [aria-current=step]').waitFor();
     assert.equal(await page.locator('#quick-setup').getByText('Скорость соединения').count(),0);
     await page.locator('nav [data-page=diagnostics]').click();
-    await page.locator('#diag-trace[aria-pressed=true]').waitFor();
+    await page.locator('#diag-health[aria-pressed=true]').waitFor();
     const box=page.locator('#speed-native'),select=box.locator('.flex select'),button=box.locator('.flex button');
     assert(await box.isHidden());
     const modes=page.locator('#diag-speed-modes');
@@ -99,6 +100,7 @@ const state = {active,channel:'BAL-warp',preferred:'BAL-warp',revision:4,pending
     await page.locator('#diag-speed').click();
     await page.locator('#sp-launch').waitFor();
     assert(await modes.isVisible());
+    assert(await page.locator('#diag-check').isHidden());
     assert.equal(await page.locator('#diagnostics').getByText('Скорость соединения',{exact:true}).count(),0);
     const client=page.locator('#speed-browser');
     const start=client.locator('#sp-launch');
@@ -123,7 +125,7 @@ const state = {active,channel:'BAL-warp',preferred:'BAL-warp',revision:4,pending
     await seconds.selectOption('5');assert(await start.isEnabled());
     await mib.selectOption('80');assert.match(await client.innerText(),/48 МиБ.*32 МиБ/);
     await seconds.selectOption('10');await mib.selectOption('40');
-    for(const width of [1422,1180,735,640,390,320]){
+    for(const width of [1422,1325,1180,960,840,735,640,540,390,320]){
       await page.setViewportSize({width,height:950});
       assert(await page.locator('#diag-trace').evaluate(e=>{
         const range=document.createRange();range.selectNodeContents(e);
@@ -132,7 +134,7 @@ const state = {active,channel:'BAL-warp',preferred:'BAL-warp',revision:4,pending
       assert(await page.locator('.dg-toolbar').evaluate(e=>{
         const [tabs,mode]=[...e.children].map(c=>c.getBoundingClientRect());
         const fits=e.scrollWidth<=e.clientWidth+1&&mode.right<=e.getBoundingClientRect().right+1;
-        return fits&&(e.clientWidth>640?Math.abs(tabs.y-mode.y)<1&&tabs.right<mode.left:
+        return fits&&(e.clientWidth>640?Math.abs(tabs.y-mode.y)<1&&tabs.right<mode.left&&Math.abs(mode.right-e.getBoundingClientRect().right)<1:
           mode.top>=tabs.bottom&&Math.abs(tabs.width-mode.width)<1)
       }),'diagnostics controls aligned '+width);
       assert(await client.evaluate(e=>{
@@ -250,7 +252,7 @@ const state = {active,channel:'BAL-warp',preferred:'BAL-warp',revision:4,pending
     await button.click();
     await box.getByText(/Завершённые проходы сохранены/).waitFor();
     assert.deepEqual(calls,['CHANNEL-profile-0',42,'channels',42]);
-    for(const width of [1422,1180,735,640,390,320]){
+    for(const width of [1422,1325,1180,960,840,735,640,540,390,320]){
       await page.setViewportSize({width,height:900});
       assert(await box.evaluate(e=>e.scrollWidth<=e.clientWidth+1),'width '+width);
       assert(await page.locator('#diagnostics').evaluate(e=>e.scrollWidth<=e.clientWidth+1),'diagnostics '+width);
@@ -284,7 +286,7 @@ const state = {active,channel:'BAL-warp',preferred:'BAL-warp',revision:4,pending
     assert(await box.isHidden());
     assert(await page.locator('#diag-result').isVisible());
     assert(await modes.isHidden());
-    assert.equal(new URL(page.url()).search,'?tab=diagnostics');
+    assert.equal(new URL(page.url()).search,'?tab=diagnostics&view=trace');
     await page.locator('#diag-speed').click();
     await page.reload();
     await start.waitFor();

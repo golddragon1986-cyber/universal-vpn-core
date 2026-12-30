@@ -154,14 +154,19 @@ fn live_check() -> Checked<()> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let base = native::read(native::ACTIVE)?;
     let mut req = json!({"module":"diagnostics","action":"health","id":base["id"],"revision":base["view"]["revision"]});
-    for stage in [
-        "router", "dns", "vpn", "pools", "clients", "route", "config",
-    ] {
+    let collect = std::env::var("UVPNC_SAVE_REPORT").as_deref() == Ok("1");
+    let mut run = Value::Null;
+    for stage in STAGES {
         let mut offset = 0;
         loop {
-            req["args"] = json!({"stage":stage,"offset":offset});
+            req["args"] = json!({"stage":stage,"offset":offset,"run":run,"collect":collect && stage=="router"});
             let report = crate::diagnostics::run(&req)?;
+            run = report["run"].clone();
             let rows = list(&report["items"]);
+            if stage=="router" && rows[0]["code"]=="checked" {
+                assert_eq!(rows[0]["detail"],list(&rows[0]["records"]).len());
+                println!("router records {}",rows[0]["detail"]);
+            }
             assert!(!rows.is_empty());
             println!(
                 "{stage} {}",
@@ -177,6 +182,57 @@ fn live_check() -> Checked<()> {
             offset = next;
         }
     }
+    if collect {
+        req["args"] = json!({"stage":"finish","run":run});
+        let saved = crate::diagnostics::run(&req)?;
+        let last = last(REPORT)?;
+        assert_eq!(saved["at"], last["report"]["at"]);
+        println!("saved report at {}", saved["at"]);
+    }
     assert!(native::read(native::ACTIVE)? == base);
     Ok(())
+}
+
+#[test]
+fn report_requires_a_complete_run_and_preserves_previous_result() {
+    let file = std::env::temp_dir().join(format!(
+        "uvpnc-health-test-{}-{}.json",
+        std::process::id(),
+        crate::dashboard::timestamp()
+    ));
+    let file = file.to_str().unwrap();
+    let state = json!({"id":"profile","view":{"revision":3},"generation":8});
+    assert_eq!(last(file).unwrap()["report"], Value::Null);
+    let mut run = Pending::new(&state);
+    let token = run.token.clone();
+    assert!(run.accepts(&state, &token, "router", 0));
+    assert!(!run.accepts(&state, "other", "router", 0));
+    assert!(!run.accepts(&state, &token, "finish", 0));
+    let mut changed = state.clone();
+    changed["view"]["revision"] = 4.into();
+    assert!(!run.accepts(&changed, &token, "router", 0));
+    for stage in STAGES {
+        assert!(run.accepts(&state, &token, stage, 0));
+        if stage == "vpn" {
+            run.append(&[finding("pass", "vpnOk", "x", 1)], Some(1))
+                .unwrap();
+            assert!(!run.accepts(&state, &token, stage, 0));
+            assert!(run.accepts(&state, &token, stage, 1));
+        }
+        run.append(&[finding("error", "unavailable", "lab", "")], None)
+            .unwrap();
+    }
+    assert!(run.accepts(&state, &token, "finish", 0));
+    let time = run.finish(file, &state).unwrap()["at"].clone();
+    assert!(time.as_u64().unwrap() > 0);
+    let r = last(file).unwrap();
+    assert_eq!(r["report"]["at"], time);
+    assert_eq!(r["report"]["revision"], 3);
+    assert_eq!(r["report"]["steps"]["vpn"].as_array().unwrap().len(), 2);
+    assert!(!r.to_string().contains(&token));
+    assert!(Pending::new(&state).finish(file, &state).is_err());
+    assert_eq!(last(file).unwrap(), r);
+    std::fs::write(file, b"{}").unwrap();
+    assert!(last(file).is_err());
+    std::fs::remove_file(file).unwrap();
 }

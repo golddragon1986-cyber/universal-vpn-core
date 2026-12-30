@@ -39,8 +39,11 @@ async function main(){
     let health='issues',release,started,failedLabel=fakeLabel;
     const paused=new Promise(resolve=>started=resolve);
     const ok=(code,detail='',name='')=>({level:'pass',code,detail,name});
+    let last=null,cache={};
+    const at=1798623304000;
+    const records=Array.from({length:40},(_,i)=>({path:'ip/firewall/filter',fields:['chain=forward','dst-port='+(4000+i)],problems:[]}));
     const sample={
-      router:[ok('checked',40,'RouterOS')],
+      router:[{...ok('checked',40,'RouterOS'),records}],
       dns:[ok('resolver',22,'example.com'),ok('listener','FakeIP','example.com')],
       vpn:[ok('vpnOk',38,'Helsinki')],
       pools:[ok('poolOk',52,'Europe')],
@@ -63,15 +66,26 @@ async function main(){
         const {action,module,args}=r.request().postDataJSON();
         if(module==='diagnostics'&&action==='health'){
           const {stage,offset}=args;
+          if(stage==='last')return reply({report:last});
+          if(stage==='finish'){
+            assert.equal(args.run,'local');
+            last={id:status.active,revision:status.revision,pending:false,at,steps:cache};
+            return reply({at})
+          }
+          if(args.collect)cache={};
+          const send=(items,rest={})=>{
+            (cache[stage]??=[]).push(...items);
+            return reply({items,run:'local',...rest})
+          };
           steps.push([stage,offset]);
           if(health==='pause')await new Promise(resolve=>{release=resolve;started()});
           if(health==='issues'){
-            if(stage==='vpn'&&offset===0)return reply({items:sample.vpn,next:1,total:2});
-            if(stage==='vpn')return reply({items:[{level:'error',code:'vpnError',name:failedLabel,detail:'Сервер не ответил'}]});
-            if(stage==='route')return reply({items:[{level:'warn',code:'noFlow'}]});
+            if(stage==='vpn'&&offset===0)return send(sample.vpn,{next:1,total:2});
+            if(stage==='vpn')return send([{level:'error',code:'vpnError',name:failedLabel,detail:'Сервер не ответил'}]);
+            if(stage==='route')return send([{level:'warn',code:'noFlow'}]);
           }
           if(health==='offline'&&stage==='router')return r.fulfill({status:503,json:{ok:false,message:'Lab failure'}});
-          return reply({items:sample[stage]})
+          return send(sample[stage])
         }
         if(module==='diagnostics'&&action==='connections')return reply(snapshot);
         if(module==='diagnostics'&&action==='trace'){queries.push(args);return reply(trace(args))}
@@ -92,7 +106,9 @@ async function main(){
     }),[]);
     const push=frame=>page.evaluate(data=>window.stream.onmessage({data:JSON.stringify({now:Date.now()/1000,monitor:data})}),frame);
     await page.goto('https://panel.test/?tab=diagnostics');
-    await ui('run').waitFor();
+    await ui('health').waitFor();
+    assert.equal(await ui('health').getAttribute('aria-pressed'),'true');
+    assert.deepEqual(await root.locator('.dg-tabs button').allTextContents(),['Конфигурация','Трассировщик','Активные соединения','Скорость']);
     const check=ui('check'),report=ui('check-panel');
     assert.equal(steps.length,0);
     await check.click();await text('Обнаружены ошибки');
@@ -101,6 +117,18 @@ async function main(){
     assert.equal(await report.locator('details[open]').count(),2);
     assert.equal(await report.locator('img').count(),0);
     await text(fakeLabel);
+    await page.reload();await text('Последняя проверка');await text('Проверить снова');
+    assert.equal(await report.locator('time').getAttribute('datetime'),new Date(at).toISOString());
+    assert.equal(steps.length,8);
+    await report.locator('[data-step=router] summary').click();
+    const recordsLink=report.getByRole('link',{name:/Проверено записей/});
+    await recordsLink.click();
+    assert.equal(await ui('records').locator('.dg-record').count(),40);
+    await ui('records').locator('input').fill('dst-port=4029');
+    assert.equal(await ui('records').locator('.dg-record').count(),1);
+    await page.keyboard.press('Escape');
+    await ui('records').waitFor({state:'detached'});
+    await report.locator('[data-step=router] summary').click();
     assert.match(await report.innerText(),/Откройте сайт/);
     await noOverflow();
     if(process.env.HEALTH_SHOTS){
@@ -110,6 +138,11 @@ async function main(){
     }
     if(process.env.HEALTH_SHOTS)await page.screenshot({path:path.join(process.env.HEALTH_SHOTS,'health-desktop.png')});
     await page.setViewportSize({width:360,height:800});await noOverflow();
+    await report.locator('[data-step=router] summary').click();
+    await recordsLink.click();
+    assert.ok(await ui('records').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    await page.mouse.click(2,2);
+    await ui('records').waitFor({state:'detached'});
     if(process.env.HEALTH_SHOTS)await page.screenshot({path:path.join(process.env.HEALTH_SHOTS,'health-mobile.png'),fullPage:true});
     await page.locator('#language-toggle').click();
     await text('Errors found');await noOverflow();
@@ -118,6 +151,8 @@ async function main(){
     await paused;
     await check.click();await text('Проверка остановлена');
     release();health='ok';
+    await ui('trace').click();assert.ok(await check.isHidden());
+    await ui('health').click();await text('Последняя проверка');await text('Обнаружены ошибки');
     await check.click();await text('Проверки пройдены');
     assert.equal(steps.length,8);
     health='offline';await check.click();await text('Обнаружены ошибки');await text('Lab failure');

@@ -20,7 +20,7 @@ mod capture;
 pub(crate) mod guard;
 pub(crate) mod transaction;
 pub(crate) mod recovery;
-pub(crate) use capture::audit::check as audit;
+pub(crate) use capture::audit::{check as audit, diagnostics as diagnostic_audit};
 pub(crate) mod image_update;
 mod clients;
 mod diagnose;
@@ -234,6 +234,18 @@ impl Rest for Session {
     fn check_write(&self) -> Checked<()> { check_policy(self,&self.user) }
     fn status_code(&self) -> Option<u16> { self.status.get() }
     fn send(&self, path: &str, method: &str, body: &Value) -> Checked<Value> {
+        let result=self.send_inner(path,method,body);
+        crate::system::command::record(||{
+            let target=path.split('?').next().unwrap_or("");
+            let command=transaction::request(target,method,self.status.get());
+            let suffix=if result.is_err() {" · ошибка"} else {" · успешно"};
+            format!("{command}{suffix}")
+        });
+        result
+    }
+}
+impl Session {
+    fn send_inner(&self,path:&str,method:&str,body:&Value)->Checked<Value>{
         self.status.set(None);
         let url = format!("{}/{path}", self.base);
         let limits_patch = method == "PATCH" && path.starts_with("container/");

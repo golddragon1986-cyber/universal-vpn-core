@@ -35,6 +35,10 @@ const entries=[{key:55,at:1700000000,ms:312,queued:true,edit:true,immediate:true
         const {action,module}=r.request().postDataJSON();
         if(module==='queue'&&action==='submit')return reply({ok:true,key:55});
         if(module==='queue'&&action==='result')return reply({ok:true,state:'finished',result:{ok:false,error:message,message}});
+        if(module==='queue'&&action==='report'){
+          assert.equal(r.request().postDataJSON().args.key,55);
+          return reply({ok:true,entry:entries[0],log:'+1 мс   Запись журнала отката\n+2 мс   PUT ip/firewall/mangle, HTTP 400\n+50 мс   DELETE ip/route, HTTP 403\n'})
+        }
         if(module==='queue'&&action==='ack')return reply({ok:true});
         if(module==='system'&&action==='events')return reply({entries});
         if(module==='corelog')return reply({ok:true,rows:[]});
@@ -59,6 +63,17 @@ const entries=[{key:55,at:1700000000,ms:312,queued:true,edit:true,immediate:true
       await p.goto('https://panel.test/?tab=queue');
       await p.locator('.job-details[data-key="55"] summary').click();
       await check(p.locator('.job-details[data-key="55"] p.negative'));
+      await p.getByRole('button',{name:'Отчёт',exact:true}).click();
+      const report=p.locator('#command-report');
+      const log=report.locator('pre');
+      await log.waitFor();
+      assert.match(await log.innerText(),/Запись журнала отката/);
+      assert((await log.innerText()).includes(message));
+      assert(await log.evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+      const [download]=await Promise.all([p.waitForEvent('download'),report.getByText('Скачать журнал').click()]);
+      assert.equal(download.suggestedFilename(),'uvpnc-command-55.txt');
+      await p.keyboard.press('Escape');
+      await report.waitFor({state:'detached'});
       await p.goto('https://panel.test/?tab=logs');
       await p.locator('#action-log-fold summary').click();
       await check(p.locator('#action-log div.negative').filter({hasText:'HTTP 403'}));

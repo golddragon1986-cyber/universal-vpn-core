@@ -171,7 +171,12 @@ for(const [ru,en] of [...Object.values(messages),...Object.values(advice)])words
 Object.assign(words,{
   'Действующие настройки':'Applied settings','Действующие настройки и черновик':'Applied settings and draft',
   'Проверено':'Checked','Изменения не применялись':'No changes were applied',
-  'Проверить конфигурацию':'Check configuration','Проверить повторно':'Run again',
+  'Проверить конфигурацию':'Check configuration','Проверить снова':'Check again',
+  'Конфигурация':'Configuration','Последняя проверка':'Last check',
+  'Проверка ещё не выполнялась. Будут проверены RouterOS, DNS, VPN, балансировщики, клиенты, маршруты и конфликты.':'No checks yet. Review RouterOS, DNS, VPN, load balancers, clients, routes and conflicts.',
+  'Не удалось прочитать отчёт проверки':'Could not load the last report',
+  'Отчёт не сохранён. Предыдущий отчёт остался на роутере.':'Could not save this report. The previous report remains on the router.',
+  'Записи RouterOS':'RouterOS entries','Поиск по таблице или параметрам':'Search by table or parameters',
   'Проверка конфигурации':'Configuration check','Проверка остановлена':'Check stopped',
   'Выполняется проверка':'Checking configuration','Конфигурация изменилась. Повторите проверку.':'Configuration changed. Run the check again.',
   'Обнаружены ошибки':'Errors found','Есть замечания':'Needs attention','Проверки пройдены':'Checks passed',
@@ -184,6 +189,26 @@ Object.assign(words,{
 });
 
 const styleText=[
+  '#diagnostics .dg-record-link{font-weight:500;color:var(--blue);text-decoration:underline;text-underline-offset:3px;cursor:pointer}',
+  '#diag-records{--dialog-width:960px;--dialog-padding:0}',
+  '#diag-records .dg-record-controls{padding:16px;display:grid;gap:12px}',
+  '#diag-records .dg-record-controls input{width:100%}',
+  '#diag-records .dg-record-list{max-height:calc(100dvh - 180px);overflow:auto;border-top:1px solid var(--line);overscroll-behavior:contain}',
+  '#diag-records .dg-record{display:grid;grid-template-columns:30px minmax(125px,1fr) minmax(0,3fr) minmax(95px,.75fr);gap:10px;padding:12px 16px;font-size:13px;border-bottom:1px solid var(--line)}',
+  '#diag-records .dg-record>*{overflow-wrap:anywhere;min-width:0}',
+  '#diag-records .dg-record .dg-expr{font-size:12px}',
+  '@media(max-width:720px){',
+  '  #diag-records .dg-record{grid-template-columns:25px minmax(0,1fr) auto;gap:5px}',
+  '  #diag-records .dg-record .dg-expr{grid-column:2/-1;grid-row:2}',
+  '  #diag-records .dg-record>div{max-width:100px}',
+  '}',
+  '@container diagnostics (min-width:641px) and (max-width:795px){',
+  '  #diagnostics .dg-toolbar button{padding-inline:6px}',
+  '}',
+  '@container diagnostics (max-width:540px){',
+  '  #diagnostics .dg-toolbar .segments.dg-tabs{grid-template-columns:repeat(2,minmax(0,1fr))}',
+  '  #diagnostics .dg-toolbar .segments.dg-tabs:has(#diag-health[hidden]){grid-template-columns:1.16fr 1.15fr .85fr}',
+  '}',
   '#diagnostics .dg-check{padding:0;overflow-wrap:anywhere}',
   '#diagnostics .dg-check>.dg-head{padding:var(--inset) var(--inset) 8px}',
   '#diagnostics .dg-check>small{display:block;margin:0 var(--inset) var(--inset)}',
@@ -571,42 +596,117 @@ function traceList(steps){
 }
 
 
-function configurationCheck(open){
+function showRouterRecords(records){
+  const dialog=el('dialog');dialog.id='diag-records';
+  const title=el('h2','','Записи RouterOS');title.id='diag-records-title';
+  dialog.setAttribute('aria-labelledby',title.id);
+  const close=button('Закрыть',()=>dialog.close());
+  const search=el('input');search.type='text';search.placeholder='Поиск по таблице или параметрам';
+  search.setAttribute('aria-label',search.placeholder);
+  const found=el('small'),body=box('dg-record-list');
+  const controls=box('dg-record-controls',box('dg-head',group(title,found),close),search);
+  const lines=records.map((r,i)=>{
+    const issues=list(r.problems),state=box(issues.length?'negative':'positive');
+    for(const code of issues)state.append(el('div','',messages[code]?.[0]||messages.conflict[0]));
+    if(!issues.length)state.append(el('span','','В порядке'));
+    const fields=list(r.fields).join(' · ');
+    const row=box('dg-record',raw(i+1,'dim'),raw(r.path,'','b'),raw(fields,'dg-expr'),state);
+    return {row,key:(r.path+' '+fields).toLowerCase()}
+  });
+  const filter=()=>{
+    const q=search.value.toLowerCase().trim();
+    const visible=lines.filter(x=>x.key.includes(q));
+    body.replaceChildren(...visible.map(x=>x.row));
+    if(!visible.length)body.append(el('div','empty','Совпадений нет'));
+    found.textContent=visible.length+' / '+lines.length;
+    body.scrollTop=0
+  };
+  search.oninput=filter;filter();
+  dialog.append(box('dialog-card',controls,body));
+  dialog.onclose=()=>dialog.remove();
+  $('diagnostics').append(dialog);dialog.showModal();close.focus()
+}
+
+function configurationCheck(){
   const panel=box('box dg-check');panel.id='diag-check-panel';panel.hidden=true;
   const trigger=btn('diag-check','Проверить конфигурацию',()=>running?stop():start());
   trigger.className='primary';
-  trigger.setAttribute('aria-controls',panel.id);
   const title=el('h2'),stats=group(),progress=el('progress'),rows=box('dg-check-list');
-  const summary=box('dg-head',title,stats);summary.setAttribute('role','status');
+  const summary=box('dg-group',title,stats);summary.setAttribute('role','status');
   progress.max=checks.length;progress.setAttribute('aria-label','Проверка конфигурации');
-  const hint=el('small');
-  panel.append(summary,progress,hint,rows);
-  let running=false,ticket=0,version,entries=[],finished=0,invalid=false;
-  const counts=()=>entries.flatMap(r=>r.items);
-  const totals=level=>counts().filter(i=>i.level===level).length;
-  function headline(message){
-    const errors=totals('error'),warn=totals('warn');
-    title.textContent=message||(running?'Выполняется проверка':errors?'Обнаружены ошибки':warn?'Есть замечания':'Проверки пройдены');
-    title.className=message?'warn':running?'':errors?'negative':warn?'warn':'positive';
-    stats.replaceChildren(raw(finished+' / '+checks.length,'dim'),count('Ошибок',errors),count('Замечаний',warn));
+  const hint=el('small'),note=el('small','warn');note.hidden=true;
+  panel.append(box('dg-head',summary,trigger),progress,hint,note,rows);
+  let running=false,ticket=0,version,entries=[],finished=0,previous=null;
+  function warn(message=''){note.textContent=message;note.hidden=!message}
+  function headline(){
+    const items=entries.flatMap(r=>r.items);
+    const errors=items.filter(i=>i.level==='error').length,warnings=items.filter(i=>i.level==='warn').length;
+    title.textContent=running?'Выполняется проверка':errors?'Обнаружены ошибки':warnings?'Есть замечания':'Проверки пройдены';
+    title.className=running?'':errors?'negative':warnings?'warn':'positive';
+    stats.replaceChildren(raw(finished+' / '+checks.length,'dim'),count('Ошибок',errors),count('Замечаний',warnings));
     progress.value=finished;progress.hidden=!running;
-    trigger.textContent=running?'Остановить':'Проверить повторно';
+    trigger.textContent=running?'Остановить':'Проверить снова';
     trigger.className=running?'negative':'primary'
   }
-  function completedHint(){
-    hint.replaceChildren(el('span','',catalog.pending?'Действующие настройки и черновик':'Действующие настройки'),
-      raw(' · '+clock(Date.now(),true)+' · '),el('span','','Изменения не применялись'));
+  function newRows(){
+    finished=0;
+    entries=checks.map(([id,label],index)=>{
+      const status=el('span','dim','В ожидании'),total=el('small');
+      const header=wrap('summary','',raw(index+1,'dg-number'),el('b','',label),total,status);
+      const node=wrap('details','',header);node.dataset.step=id;
+      return {id,status,total,node,items:[]}
+    });
+    rows.replaceChildren(...entries.map(r=>r.node))
+  }
+  function display(report){
+    running=false;trigger.disabled=false;trigger.className='primary';progress.hidden=true;warn();
+    if(!report){
+      version=null;entries=[];rows.replaceChildren();stats.replaceChildren();
+      title.textContent='Проверка конфигурации';title.className='';
+      trigger.textContent='Проверить конфигурацию';
+      hint.textContent='Проверка ещё не выполнялась. Будут проверены RouterOS, DNS, VPN, балансировщики, клиенты, маршруты и конфликты.';
+      return
+    }
+    version={id:report.id,revision:report.revision};
+    newRows();
+    for(const entry of entries){
+      entry.items=report.steps[entry.id];result(entry)
+    }
+    headline();
+    const time=raw(clock(report.at,true),'','time');time.dateTime=new Date(report.at).toISOString();
+    hint.replaceChildren(el('span','','Последняя проверка'),raw(' · '),time,raw(' · '),
+      el('span','',report.pending?'Действующие настройки и черновик':'Действующие настройки'));
+    sync()
   }
   function stop(message='Проверка остановлена'){
-    ticket++;running=false;
-    for(const entry of entries)if(!entry.done){
-      entry.status.textContent='Пропущено';entry.status.className='dim'
+    ticket++;display(previous);warn(message)
+  }
+  function sync(){
+    if(!version||panel.hidden)return;
+    if(version.id!==catalog.active||version.revision!==catalog.revision){
+      const changed='Конфигурация изменилась. Повторите проверку.';
+      if(running)stop(changed);else warn(changed)
     }
-    hint.replaceChildren();headline(message)
+  }
+  async function enter(){
+    const token=++ticket;
+    display(previous);
+    try{
+      const data=await window.moduleRun('diagnostics','health',{stage:'last'});
+      if(ticket!==token)return;
+      previous=data.report||null;display(previous)
+    }catch(e){if(token===ticket)warn('Не удалось прочитать отчёт проверки')}
   }
   function itemLine(item){
     const detail=item.detail, timed=['vpnOk','poolOk','resolver'].includes(item.code);
     const line=box('dg-finding');
+    if(item.code==='checked'&&list(item.records).length){
+      const link=wrap('a','dg-record-link',el('span','','Проверено записей'),raw(' · '+item.records.length));
+      link.href='#diag-records';link.setAttribute('aria-haspopup','dialog');
+      link.onclick=e=>{e.preventDefault();showRouterRecords(item.records)};
+      line.append(raw('RouterOS','','b'),link);
+      return line
+    }
     const label=el('span',item.level==='error'?'negative':item.level==='warn'?'warn':'',
       messages[item.code]?.[0]||messages.unavailable[0]);
     if(item.name)line.append(raw(item.name,'','b'));
@@ -635,36 +735,27 @@ function configurationCheck(open){
     node.append(body);
     node.open=!!problems.length;
     if(['vpn','pools'].includes(id)&&!skip)entry.total.replaceChildren(el('span','','Проверено'),raw(' '+items.length));
-    finished++;headline()
-  }
-  function sync(){
-    trigger.hidden=!!catalog.read_only;
-    if(version&&!invalid&&(version.id!==catalog.active||version.revision!==catalog.revision)){
-      invalid=true;stop('Конфигурация изменилась. Повторите проверку.')
-    }
+    finished++
   }
   async function start(){
     if(catalog.read_only||running)return;
     const token=++ticket;
     version={id:catalog.active,revision:catalog.revision};
-    running=true;invalid=false;finished=0;
-    entries=checks.map(([id,label],index)=>{
-      const status=el('span','dim','В ожидании'),total=el('small');
-      const header=wrap('summary','',raw(index+1,'dg-number'),el('b','',label),total,status);
-      const node=wrap('details','',header);node.dataset.step=id;
-      return {id,status,total,node,items:[]}
-    });
+    const scope={...version,pending:!!catalog.pending};
+    running=true;warn();newRows();headline();
     hint.textContent=catalog.pending?'Проверяется действующая конфигурация. Черновик проверяется отдельно на последнем этапе.':
       'Проверяется действующая конфигурация. Изменения не применяются.';
-    rows.replaceChildren(...entries.map(r=>r.node));headline();open();
+    let run=null,complete=true;
     for(const entry of entries){
       entry.status.textContent='Проверяется';entry.status.className='dg-accent';
       let offset=0;
       try{
         for(;;){
-          const res=await window.moduleRun('diagnostics','health',{stage:entry.id,offset},version);
+          const res=await window.moduleRun('diagnostics','health',
+            {stage:entry.id,offset,collect:entry.id==='router',run},version);
           if(token!==ticket)return;
           if(!Array.isArray(res.items)||!res.items.length)throw Error('Не удалось получить данные');
+          run=res.run;
           entry.items.push(...res.items);
           if(res.next==null)break;
           if(res.next<=offset||res.next>=res.total)throw Error('Не удалось получить данные');
@@ -675,18 +766,31 @@ function configurationCheck(open){
         if(e.status===401||e.status===403||e.message?.includes('Конфигурация меняется')||e.message?.includes('Конфигурация изменилась')){
           stop(e.message);return
         }
+        complete=false;run=null;
         entry.items.push({level:'error',code:'unavailable',detail:e.message})
       }
-      result(entry)
+      result(entry);headline()
     }
-    running=false;completedHint();headline()
+    const report={...scope,at:Date.now(),steps:Object.fromEntries(entries.map(e=>[e.id,e.items]))};
+    if(complete&&run)try{
+      trigger.disabled=true;
+      const saved=await window.moduleRun('diagnostics','health',{stage:'finish',run},version);
+      if(token!==ticket)return;
+      report.at=saved.at;previous=report;display(report);return
+    }catch(e){if(token!==ticket)return}
+    display(report);warn('Отчёт не сохранён. Предыдущий отчёт остался на роутере.')
   }
-  return {trigger,panel,sync,leave(){if(running)stop();version=null;trigger.textContent='Проверить конфигурацию'}}
+  return {panel,sync,enter,leave(){
+    ticket++;running=false;version=null;
+    document.getElementById('diag-records')?.close()
+  }}
 }
 
 function mount(root){
   window.panelI18n?.add(words);
   const style=el('style');style.textContent=styleText;document.head.append(style);
+  const healthTab=btn('diag-health','Конфигурация',()=>selectMode('health'));
+  healthTab.setAttribute('aria-controls','diag-check-panel');
   const traceTab=btn('diag-trace','Трассировщик',()=>selectMode('trace'));
   const monitorTab=btn('diag-monitor','Активные соединения',()=>selectMode('monitor'));
   const speedTab=btn('diag-speed','Скорость',()=>selectMode('speed'));
@@ -720,12 +824,12 @@ function mount(root){
   const changed=el('p','warn','Правила изменились после расчёта. Повторите проверку.');changed.hidden=true;
   const monitorOut=box('dg-wrap');monitorOut.hidden=true;
   stage.append(changed,traceOut,monitorOut);
-  const tabs=box('segments',traceTab,monitorTab,speedTab);
+  const tabs=box('segments dg-tabs',healthTab,traceTab,monitorTab,speedTab);
   const modes=box('segments sp-mode');
   modes.id='diag-speed-modes';modes.hidden=true;
   modes.setAttribute('role','group');modes.setAttribute('aria-labelledby',speedTab.id);
-  const health=configurationCheck(()=>selectMode('health'));
-  root.replaceChildren(box('dg-wrap',box('dg-toolbar',tabs,modes,health.trigger),health.panel,form,stage,speedPanel));
+  const health=configurationCheck();
+  root.replaceChildren(box('dg-wrap',box('dg-toolbar',tabs,modes),health.panel,form,stage,speedPanel));
 
   let mode='',active=false,monitor=false,paused=false,watching=false,revision,traceRevision;
   let flight=0,request=0,sequence=0,returnTo=null,backupPoll;
@@ -793,7 +897,7 @@ function mount(root){
         port:row.port,source_port:row.source_port,network:['tcp','udp'].includes(net)?net:'',
         protocol:protocol==='bittorrent'?protocol:''};
       setValues(q);extras.open=!!(q.source_port||q.ip||q.protocol);
-      switchMode('trace',true);trace(true);form.scrollIntoView({block:'start'})
+      selectMode('trace',true);trace(true);form.scrollIntoView({block:'start'})
     });
     traceFlow.className='primary';
     const actions=group(traceFlow,close);
@@ -981,19 +1085,21 @@ function mount(root){
     flight++;traceRevision=undefined;run.disabled=false;
     traceOut.replaceChildren(initial);changed.hidden=true;
   }
-  function selectMode(next){
+  function selectMode(next,fromFlow=false){
     if(mode===next)return;
     const url=new URL(location.href);
-    if(next==='speed')url.searchParams.set('view','speed');
-    else if(mode==='speed')url.searchParams.delete('view');
+    if(next==='health')url.searchParams.delete('view');
+    else url.searchParams.set('view',next);
     history.replaceState(history.state,'',url);
-    switchMode(next);
+    switchMode(next,fromFlow);
     if(next==='speed')window.renderSpeed?.(catalog)
   }
   function switchMode(next,fromFlow=false){
     if(mode==='health'&&next!==mode)health.leave();
     mode=next;monitor=mode==='monitor';showError();
+    healthTab.setAttribute('aria-pressed',String(mode==='health'));
     health.panel.hidden=mode!=='health';
+    if(mode==='health')health.enter();
     form.hidden=stage.hidden=mode==='speed'||mode==='health';
     modes.hidden=speedPanel.hidden=mode!=='speed';
     speedTab.setAttribute('aria-pressed',String(mode==='speed'));
@@ -1033,6 +1139,7 @@ function mount(root){
     if(!active&&page!=='diagnostics')return;
     active=page==='diagnostics';
     revision=state.revision;
+    healthTab.hidden=!!state.read_only;
     health.sync();
     changed.hidden=!active||mode!=='trace'||traceRevision==null||traceRevision===revision;
     if(!active){
@@ -1047,10 +1154,10 @@ function mount(root){
       switchMode('monitor');return
     }
     if(active){
-      const speed=new URLSearchParams(location.search).get('view')==='speed';
-      if(speed&&mode!=='speed')switchMode('speed');
-      else if(!speed&&(!mode||mode==='speed'))switchMode('trace');
-      if(speed)window.renderSpeed?.(state)
+      const view=new URLSearchParams(location.search).get('view');
+      const target=['speed','trace','monitor'].includes(view)?view:state.read_only?'trace':'health';
+      if(mode!==target)switchMode(target);
+      if(target==='speed')window.renderSpeed?.(state)
     }
     if(active&&monitor&&!snapshot)draw();
     subscribe()
@@ -1061,7 +1168,7 @@ window.showClientConnections=address=>{
   if(!ipBytes(address))return;
   // Do not put a device address or any existing monitor filters in history.
   requestedClient=address;
-  history.pushState(null,'','?tab=diagnostics');route()
+  history.pushState(null,'','?tab=diagnostics&view=monitor');route()
 };
 window.renderDiagnostics=(state,page)=>{
   catalog=state;

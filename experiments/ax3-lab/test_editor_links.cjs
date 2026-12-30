@@ -44,6 +44,7 @@ async function main(){
       const {action,module,args}=r.request().postDataJSON();
       if(module==='scenario'&&action==='inspect'&&args.key===B)
         return reply({targets,settings,source_rules:['DOMAIN,personal.test,DIRECT','MATCH,DIRECT']});
+      if(module==='diagnostics'&&args.stage==='last')return reply({report:null});
       if(module==='diagnostics'&&action==='trace')return reply(trace);
       if(module==='diagnostics'&&action==='connections')return reply(snapshot);
     }
@@ -64,6 +65,7 @@ async function main(){
   await link.click();await check(B);
   await p.goto(new URL(deep,p.url()).href);await check(B);
   await p.locator('nav [data-page=diagnostics]').click();
+  await p.locator('#diag-trace').click();
   await p.locator('#diag-run').click();
   const root=p.locator('#diagnostics');
   await root.locator('.dg-sources .editor-link').click();await check(B);

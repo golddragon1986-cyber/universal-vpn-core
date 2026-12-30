@@ -423,6 +423,7 @@ fn transport_source(
 }
 
 fn build(id: &str, old: &Value) -> Checked<Candidate> {
+    crate::system::command::step("Сборка конфигурации");
     build_view(id, old, false)
 }
 
@@ -923,9 +924,13 @@ fn verify(state: &Value) -> Checked<()> {
     route()
 }
 fn reload(c: &Candidate) -> Checked<()> {
+    crate::system::command::step("Проверка совместимости ядра");
     crate::personal::check_core(&c.config)?;
+    crate::system::command::step("Загрузка настроек в Mihomo");
     apply::reload(&c.config).map_err(|_| "Ядро отклонило изменения")?;
+    crate::system::command::step("Проверка канала и маршрутов Mihomo");
     verify(&c.state)?;
+    crate::system::command::step("Активация DNS и сетевых настроек");
     crate::network::activate(
         &c.state["modules"]
             .get("network")
@@ -941,7 +946,9 @@ fn reload(c: &Candidate) -> Checked<()> {
 }
 
 fn persist(state: &Value) -> Checked<()> {
+    crate::system::command::step("Сохранение настроек панели");
     save(ACTIVE, state)?;
+    crate::system::command::record(||format!("Сохранена версия {}",state["view"]["revision"].as_u64().unwrap_or_default()));
     *VIEW.write().unwrap_or_else(|e| e.into_inner()) = published_view(state);
     Ok(())
 }
@@ -978,9 +985,11 @@ fn commit_mode(mut next: Candidate, old: &Value, allow_capture: bool, local_impo
         }
         None
     } else {
+        crate::system::command::step("Планирование изменений RouterOS");
         crate::router::prepare(old,&mut next.state,&next.config,allow_capture)?
     };
     crate::vpn::channels::seed(&next.state)?;
+    crate::system::command::step("Подготовка подключений VPN");
     let staging = crate::vpn::stage(&next.state)?;
     let _dns = crate::personal::DNS_CHANGE.write().map_err(|_| "Не удалось переключить DNS клиентов")?;
     if let Err(e) = reload(&next)
@@ -990,12 +999,14 @@ fn commit_mode(mut next: Candidate, old: &Value, allow_capture: bool, local_impo
             Ok(())
         }))
     {
+        crate::system::command::step("Восстановление предыдущей конфигурации Mihomo");
         if let Err(restore) = reload(&previous) {
             return Err(crate::router::transaction::local_restore_failed(e, restore));
         }
         return Err(e);
     }
     staging.commit();
+    crate::system::command::step("Конфигурация применена");
     Ok(())
 }
 
@@ -1223,6 +1234,7 @@ fn plan_id<'a>(old: &'a Value, id: &'a str) -> &'a str {
         .unwrap_or(id)
 }
 fn prepare_preview(old: &mut Value, id: &str) -> Checked<()> {
+    crate::system::command::step("Проверка изменений общего черновика");
     draft::compact(old, id);
     if ensure_clean(old).is_ok() {
         return Ok(());
@@ -1476,6 +1488,7 @@ fn operation(edit: bool, req: Value, log: &mut Option<crate::system::Ticket>) ->
     }
     let base = read(ACTIVE)?;
     let id = current_revision(&base, &req)?;
+    crate::system::command::step("Версия настроек подтверждена");
     let module = req["module"].as_str().ok_or("Нет раздела")?;
     let action = req["action"].as_str().ok_or("Нет действия")?;
     let args = &req["args"];
@@ -2137,6 +2150,7 @@ pub(crate) fn dispatch_from(path:&str, post:bool, body:&[u8], peer:Option<std::n
     let update_request=post && path=="/api/native/run" && (args["module"]=="image" ||
         (args["module"]=="upgrade" && matches!(args["action"].as_str(),Some("versions"|"preview"))));
     let mut log = crate::system::track(post && !staging, path, &args);
+    let _command = log.as_ref().map(|(key,_)|crate::system::command::begin(*key));
     let result = match (post, path) {
         (true, "/api/native/run") if args["module"] == "diagnostics" => {
             crate::diagnostics::run(&args)
@@ -2246,6 +2260,7 @@ fn reconcile_ingress(state: &Value) {
                 // This is a separate transaction. Do not retry permanent
                 // conflicts in the ingress polling loop or publish a draft.
                 let ticket=crate::system::track(true,"/api/native/edit",&json!({"module":"network","action":"router_retry"}));
+                let _command=ticket.as_ref().map(|(key,_)|crate::system::command::begin(*key));
                 let result=read(ACTIVE).and_then(|current|crate::router::recover(&current));
                 if let Some(ticket)=ticket {crate::system::finish(ticket,result.err());}
                 if result.is_err() {break;}

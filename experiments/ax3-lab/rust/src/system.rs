@@ -1,6 +1,7 @@
 //! Local and transferable configuration backups, action history and live diagnostics.
 #[cfg(target_os = "linux")]
 mod apk_ram;
+pub(crate) mod command;
 mod legacy;
 mod portable;
 pub(crate) mod supervised;
@@ -70,13 +71,15 @@ fn token(key: &str) -> &str {
 fn active(item: &Value) -> bool {
     matches!(s(&item["state"]), "running" | "queued")
 }
+const HISTORY:usize=100;
 fn trim(q: &mut VecDeque<Value>) {
-    while q.len() > 160 {
-        let Some(i) = q.iter().rposition(|r| !active(r)) else {
-            break;
-        };
-        q.remove(i);
-    }
+    // Active commands never displace completed commands, even on restart.
+    let mut kept=0;
+    q.retain(|row| {
+        if active(row) {return true}
+        kept+=1;
+        kept<=HISTORY
+    });
 }
 // Keep only bounded, non-secret facts. A receipt can contain provider credentials.
 fn event(key: u64, module: &str, action: &str, path: &str, args: &Value, queued: bool) -> Value {
@@ -182,6 +185,9 @@ pub fn stage_result(id: u64, state: &str, elapsed: Option<Duration>, error: Opti
         }
     }
     if state != "running" {
+        item["finished"]=now().into();
+        command::attach(item);
+        trim(&mut q);
         persist(&q);
     }
     false
@@ -301,6 +307,7 @@ pub(crate) fn checkpoint_component(id: u64, client: &str) -> Checked<()> {
         item["component"] = client.into();
         item["message"] = client.into();
     }
+    command::attach(item);
     native::save(LOG, &json!(&*q))
 }
 
@@ -326,7 +333,7 @@ pub(crate) fn observed_summary()->Value{
 }
 pub(crate) fn observed_entries()->Value{
     let q=EVENTS.lock().unwrap_or_else(|e|e.into_inner());
-    json!(q.iter().filter(|v|visible(v)).collect::<Vec<_>>())
+    json!(q.iter().filter(|v|visible(v)).map(command::brief).collect::<Vec<_>>())
 }
 pub(crate) fn observed_events()->Value{
     json!({"entries":observed_entries(),"pool":crate::pool::status(),"tasks":crate::automation::reports()})
@@ -347,7 +354,7 @@ fn summarize(q: &VecDeque<Value>) -> Value {
 pub(crate) fn entries() -> Value {
     let mut q = EVENTS.lock().unwrap_or_else(|e| e.into_inner());
     supervised::reconcile(&mut q);
-    let entries: Vec<_> = q.iter().filter(|v| visible(v)).collect();
+    let entries: Vec<_> = q.iter().filter(|v| visible(v)).map(command::brief).collect();
     json!(entries)
 }
 pub fn events() -> Value {
@@ -356,7 +363,7 @@ pub fn events() -> Value {
 pub fn start() {
     if let Ok(old) = native::read(LOG) {
         let mut q = EVENTS.lock().unwrap_or_else(|e| e.into_inner());
-        for mut row in old.as_array().into_iter().flatten().take(160).cloned() {
+        for mut row in old.as_array().into_iter().flatten().cloned() {
             if active(&row) && !supervised::awaiting(&row) {
                 row["state"] = "interrupted".into();
                 row["message"] =
@@ -370,6 +377,7 @@ pub fn start() {
                 q.push_back(row);
             }
         }
+        trim(&mut q);
         supervised::reconcile(&mut q);
     }
 }
@@ -894,6 +902,22 @@ mod tests {
             &json!({"module":"vpn","action":"probe"})
         )
         .is_none());
+    }
+
+    #[test]
+    fn keep_a_hundred_commands_in_addition_to_active_jobs() {
+        let mut rows:VecDeque<_>=(1..=140).rev().map(|n|json!({"state":"done","key":n})).collect();
+        rows[0]["state"]="queued".into();
+        rows[139]["state"]="running".into();
+        trim(&mut rows);
+        assert_eq!(rows.len(),102);
+        assert_eq!(rows[100]["key"],40);
+        assert_eq!(rows[101]["key"],1);
+        rows[0]["state"]="done".into();
+        trim(&mut rows);
+        assert_eq!(rows.len(),101);
+        assert_eq!(rows[99]["key"],41);
+        assert_eq!(rows[100]["key"],1);
     }
 
     #[test]

@@ -62,6 +62,7 @@ async function main(){
       if(p==='/api/dashboard')return reply({system:{},now:1});
       if(p==='/api/native/run'){
         const {action,module,args}=r.request().postDataJSON();
+        if(module==='diagnostics'&&args.stage==='last')return reply({report:null});
         if(module==='diagnostics'&&action==='connections')return reply(flows);
         if(module==='scenario'&&action==='inspect'&&args.key===B)return reply(preview);
       }

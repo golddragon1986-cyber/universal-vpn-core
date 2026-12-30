@@ -125,6 +125,59 @@
     }
     return d;
   }
+  window.panelI18n?.add({
+    'Отчёт':'Report','Отчёт по команде':'Command report','Скачать журнал':'Download log',
+    'Журнал выполнения':'Execution log','Завершение':'Finished','Команда':'Command',
+    'Подробный журнал для этой операции не записан.':'No detailed log was recorded for this operation.',
+    'Журнал превышает лимит хранения.':'The execution log exceeds the storage limit.',
+    'Загрузка отчёта…':'Loading report…','Не удалось получить отчёт':'Could not load report',
+    'Хранятся последние 100 завершённых команд. Отменить можно только ожидающую команду.':'The last 100 completed commands are kept. Only waiting commands can be cancelled.'
+  });
+  async function report(key){
+    const dialog=el('dialog');dialog.id='command-report';
+    const card=el('div','dialog-card stack'),head=el('div','spread wrap');
+    const title=el('h2','','Отчёт по команде');title.id='command-title';
+    dialog.setAttribute('aria-labelledby',title.id);
+    const close=button('Закрыть',()=>dialog.close());
+    const download=button('Скачать журнал',()=>{});download.hidden=true;
+    const tools=el('div','flex wrap');tools.append(download,close);
+    head.append(title,tools);
+    const info=el('div','hint','Загрузка отчёта…');
+    const trace=el('pre');trace.hidden=true;trace.translate=false;
+    trace.tabIndex=0;trace.setAttribute('aria-label',msg('Журнал выполнения'));
+    card.append(head,info,trace);dialog.append(card);
+    dialog.onclose=()=>dialog.remove();
+    document.body.append(dialog);dialog.showModal();close.focus();
+    try{
+      const data=await call('report',{key});
+      if(!dialog.open)return;
+      const r=data.entry;
+      if(!r||r.key!==key)throw Error(msg('Не удалось получить отчёт'));
+      const date=t=>timestamp(t,true)+' '+timestamp(t);
+      const event=msg(operationName(r));
+      const section=[msg(sectionName(r)),msg(kinds[r.kind]||'')].filter(Boolean).join(' → ');
+      info.textContent='№'+r.key+' · '+section+' · '+event;
+      const lines=[msg('Команда')+' · '+[r.module,r.action].filter(Boolean).join(' / ')];
+      if(description(r))lines.push(msg(description(r)));
+      if(r.revision!=null)lines.push(msg('Версия настроек')+' · '+r.revision);
+      if(r.queued)lines.push(msg('В очереди с')+' · '+date(r.at));
+      if(!r.queued||r.started)lines.push(msg('Начало')+' · '+date(r.started||r.at));
+      if(r.queued&&r.started)lines.push(msg('Ожидание')+' · '+renderTime(Math.max(0,r.started-r.at)*1000));
+      if(data.log)lines.push('',msg('Журнал выполнения'),data.log.trimEnd());
+      else if(r.state!=='canceled')lines.push('',msg(r.execution_limited?'Журнал превышает лимит хранения.':'Подробный журнал для этой операции не записан.'));
+      lines.push('');
+      if(r.finished)lines.push(msg('Завершение')+' · '+date(r.finished));
+      if(r.ms!=null)lines.push(msg('Выполнение')+' · '+renderTime(r.ms));
+      lines.push(msg('Результат')+' · '+msg(labels[r.state]||r.state));
+      if(r.message)lines.push(String(r.message));
+      trace.textContent=lines.join('\n');trace.hidden=false;
+      download.onclick=()=>{
+        const a=el('a'),url=URL.createObjectURL(new Blob([info.textContent+'\n'+trace.textContent+'\n'],{type:'text/plain;charset=utf-8'}));
+        a.href=url;a.download='uvpnc-command-'+r.key+'.txt';a.click();setTimeout(()=>URL.revokeObjectURL(url),2000)
+      };
+      download.hidden=false
+    }catch(e){info.className='negative';info.textContent=e.message||msg('Не удалось получить отчёт')}
+  }
   function recent(pending){
     const host=$('recent-jobs');
     const running=pending.filter(r=>r.state==='running').length;
@@ -229,7 +282,7 @@
           const b=e.currentTarget;b.disabled=true;
           try{await call('cancel',{key:r.key});toast('Операция отменена')}
           catch(error){toast(error.message,true)}finally{b.disabled=false;schedule(50)}
-       }):'—';
+       }):!active(r)&&!window.readerMode?.active?button('Отчёт',()=>report(r.key)):'—';
        return [title,timestamp(r.at,true),sectionName(r),
           badge(labels[r.state]||r.state,failure(r)?'negative':r.state==='done'?'positive':active(r)||r.state==='partial'?'warn':'dim'),
           elapsed==null?'—':renderTime(elapsed),cancel]
@@ -281,7 +334,7 @@
     status=el('div','dim','Проверяем состояние…');status.setAttribute('role','status');
     tableHost=el('div');tableHost.id='action-queue-grid';
     tools.append(filter,find,button('Обновить',()=>poll(true)),clear);
-    panel.append(el('h2','','Очередь операций'),tools,status,tableHost,el('p','hint','Изменения выполняются по очереди. Отменить можно операции, которые ещё не начались. После перезапуска панели проверьте прерванные операции перед повтором.'));
+    panel.append(el('h2','','Очередь операций'),tools,status,tableHost,el('p','hint','Хранятся последние 100 завершённых команд. Отменить можно только ожидающую команду.'));
     $('queue').replaceChildren(panel);
   }
   window.queuePreview=open=>{

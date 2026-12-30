@@ -44,6 +44,8 @@ pub(crate) fn publish(
     row["message"] = format!("{component} · Ожидается подтверждение запуска").into();
     row["supervisor"] = json!({"before":before,"digest":request["digest"],
         "rollback":request["rollback"],"request":request["restart"]});
+    command::step("Передача обновления супервизору");
+    command::attach(row);
     // Keep the lock until the request is visible. On failure dispatch still
     // owns the ticket and will record the submission error.
     if let Err(error) = native::save(LOG, &json!(&*q)).and_then(|_| send()) {
@@ -91,6 +93,7 @@ pub(super) fn reconcile(q: &mut VecDeque<Value>) {
         return;
     };
     if resolve(row, upgrade::pending(), &upgrade::result_path()) {
+        trim(q);
         persist(q);
     }
 }
@@ -112,6 +115,7 @@ fn resolve(row: &mut Value, pending: bool, path: &Path) -> bool {
     let (stamp, result) = report.unwrap_or_default();
     let (state, message) = outcome(row, &stamp, &result);
     row["state"] = state.into();
+    row["finished"]=now().into();
     row["message"] = format!("{} · {message}", s(&row["component"])).into();
     row.as_object_mut().unwrap().remove("supervisor");
     true

@@ -265,6 +265,7 @@ fn worker() {
 fn execute(task: &Task) {
     let start = Instant::now();
     system::stage(task.key, "running", None, None);
+    let _command=(!task.probe).then(||system::command::begin(task.key));
     let (code, mut result) = native::dispatch(task.path, true, &task.body);
     let success = code.starts_with("200") && result["ok"] != false;
     // The native dispatcher returns static string errors. Do not copy
@@ -406,6 +407,7 @@ pub fn run(action: &str, args: &Value) -> Checked<Value> {
             system::stage(key, "canceled", None, None);
             Ok(json!({"ok":true}))
         }
+        "report" => system::command::report(args),
         "events" => Ok(system::events()),
         _ => Err("Нет такого действия очереди"),
     }

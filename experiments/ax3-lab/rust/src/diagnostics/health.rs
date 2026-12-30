@@ -6,7 +6,118 @@ use std::collections::BTreeMap;
 #[cfg(test)]
 mod tests;
 
-static CHECK: Mutex<()> = Mutex::new(());
+// The browser requests individual steps, but only server-generated results
+// from a single, complete revision can replace the last report.
+const STAGES: [&str; 7] = [
+    "router", "dns", "vpn", "pools", "clients", "route", "config",
+];
+const REPORT: &str = "/etc/mihomo/native/diagnostics-last.json";
+const MAX_REPORT: usize = 1024 * 1024;
+const DAMAGED: &str = "Не удалось прочитать отчёт проверки";
+const INCOMPLETE: &str = "Проверка прервана. Запустите её снова.";
+static CHECK: Mutex<Option<Pending>> = Mutex::new(None);
+
+struct Pending {
+    token: String,
+    generation: Value,
+    revision: Value,
+    index: usize,
+    offset: usize,
+    steps: Value,
+    bytes: usize,
+}
+
+impl Pending {
+    fn new(state: &Value) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self {
+            token: format!("{}-{seq}", crate::dashboard::timestamp()),
+            generation: state["generation"].clone(),
+            revision: state["view"]["revision"].clone(),
+            index: 0,
+            offset: 0,
+            steps: json!({}),
+            bytes: 0,
+        }
+    }
+
+    fn accepts(&self, state: &Value, token: &str, stage: &str, offset: usize) -> bool {
+        self.token == token
+            && self.generation == state["generation"]
+            && self.revision == state["view"]["revision"]
+            && self.offset == offset
+            && STAGES.get(self.index).copied().unwrap_or("finish") == stage
+    }
+
+    fn append(&mut self, items: &[Value], next: Option<usize>) -> Checked<()> {
+        let stage = *STAGES.get(self.index).ok_or(INCOMPLETE)?;
+        if items.is_empty() || next.is_some_and(|n| n != self.offset + items.len()) {
+            return Err(INCOMPLETE);
+        }
+        self.bytes += serde_json::to_vec(items).map_err(|_| INVALID)?.len();
+        if self.bytes > MAX_REPORT {
+            return Err("Отчёт проверки слишком большой");
+        }
+        if self.offset == 0 {
+            self.steps[stage] = json!([])
+        }
+        self.steps[stage]
+            .as_array_mut()
+            .ok_or(INCOMPLETE)?
+            .extend_from_slice(items);
+        if next.is_none() {
+            self.index += 1
+        }
+        self.offset = next.unwrap_or(0);
+        Ok(())
+    }
+
+    fn finish(self, path: &str, state: &Value) -> Checked<Value> {
+        if self.index != STAGES.len() {
+            return Err(INCOMPLETE);
+        }
+        let at = (crate::dashboard::timestamp() * 1000.) as u64;
+        let mut report = json!({"at":at,"revision":self.revision,"id":state["id"],
+            "pending":state["staged"].is_object()||!state["view"]["draft"].is_null()});
+        report["steps"] = self.steps;
+        if serde_json::to_vec(&report).map_err(|_| INVALID)?.len() > MAX_REPORT {
+            return Err("Отчёт проверки слишком большой");
+        }
+        native::save(path, &report)?;
+        Ok(json!({"ok":true,"at":at}))
+    }
+}
+
+fn last(path: &str) -> Checked<Value> {
+    use std::io::ErrorKind;
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(json!({"ok":true,"report":null})),
+        Ok(meta) if meta.is_file() && meta.len() <= MAX_REPORT as u64 => {
+            let mut r = native::read(path).map_err(|_| DAMAGED)?;
+            if !r["at"].is_u64()
+                || !r["revision"].is_u64()
+                || !r["id"].is_string()
+                || !r["pending"].is_boolean()
+                || STAGES.iter().any(|key| {
+                    let rows = list(&r["steps"][*key]);
+                    rows.is_empty()
+                        || rows.iter().any(|v| {
+                            !matches!(text(&v["level"]), "pass" | "error" | "warn" | "skip")
+                                || !v["code"].is_string()
+                        })
+                })
+            {
+                return Err(DAMAGED);
+            }
+            let mut reply = json!({"ok":true});
+            reply["report"] = r.take();
+            Ok(reply)
+        }
+        _ => Err(DAMAGED),
+    }
+}
+
 const BATCH: usize = 6;
 const BUSY: &str = "Проверка конфигурации уже выполняется";
 
@@ -33,6 +144,7 @@ fn router_report(report: &Value) -> Vec<Value> {
         "RouterOS",
         report["checked"].clone(),
     )];
+    out[0]["records"] = report["records"].clone();
     for change in changes {
         let subject = format!("{} · {}", text(&change["path"]), text(&change["key"]));
         let fields = list(&change["fields"])
@@ -504,10 +616,34 @@ fn snapshot(req: &Value) -> Checked<Value> {
 }
 
 pub(super) fn run(req: &Value) -> Checked<Value> {
-    let _only = CHECK.try_lock().map_err(|_| BUSY)?;
-    let stage = text(&req["args"]["stage"]);
-    let offset = req["args"]["offset"].as_u64().unwrap_or_default();
+    let args = &req["args"];
+    let stage = text(&args["stage"]);
+    if stage == "last" {
+        return last(REPORT);
+    }
+    let mut pending = CHECK.try_lock().map_err(|_| BUSY)?;
+    let offset = args["offset"]
+        .as_u64()
+        .unwrap_or_default()
+        .try_into()
+        .map_err(|_| INVALID)?;
     let state = snapshot(req)?;
+    let start = stage == "router" && offset == 0 && args["collect"] == true;
+    let token = text(&args["run"]);
+    if !token.is_empty() || stage == "finish" {
+        if !pending
+            .as_ref()
+            .is_some_and(|p| p.accepts(&state, token, stage, offset))
+        {
+            return Err(INCOMPLETE);
+        }
+        if stage == "finish" {
+            return pending.take().ok_or(INCOMPLETE)?.finish(REPORT, &state);
+        }
+    }
+    if start {
+        *pending = Some(Pending::new(&state))
+    }
     let mut next = None;
     let mut total = 0;
     let items = match stage {
@@ -516,7 +652,7 @@ pub(super) fn run(req: &Value) -> Checked<Value> {
                 vec![finding("warn", "noRouter", "", "")]
             } else {
                 let _lock = native::CHANGE.try_lock().map_err(|_| CHANGED)?;
-                match crate::router::audit(&state, None) {
+                match crate::router::diagnostic_audit(&state) {
                     Ok(report) => router_report(&report),
                     Err(e) => vec![failure("routerError", e)],
                 }
@@ -531,11 +667,7 @@ pub(super) fn run(req: &Value) -> Checked<Value> {
             )
         }),
         "vpn" | "pools" => {
-            let (items, cursor, count) = probes(
-                &state["view"],
-                stage == "pools",
-                offset.try_into().map_err(|_| INVALID)?,
-            )?;
+            let (items, cursor, count) = probes(&state["view"], stage == "pools", offset)?;
             next = cursor;
             total = count;
             items
@@ -550,5 +682,12 @@ pub(super) fn run(req: &Value) -> Checked<Value> {
     if snapshot(req)?["generation"] != generation {
         return Err(CHANGED);
     }
-    Ok(json!({"ok":true,"items":items,"next":next,"total":total}))
+    let run = if start || !token.is_empty() {
+        let p = pending.as_mut().ok_or(INCOMPLETE)?;
+        p.append(&items, next)?;
+        Some(p.token.as_str())
+    } else {
+        None
+    };
+    Ok(json!({"ok":true,"items":items,"next":next,"total":total,"run":run}))
 }
