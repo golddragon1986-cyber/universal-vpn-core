@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::sync::{Mutex, MutexGuard};
 
 pub const MIB: u64 = 1024 * 1024;
-const RESERVE: u64 = 8 * MIB;
+pub(crate) const RESERVE: u64 = 8 * MIB;
 const LOW: &str = "Недостаточно места на носителе";
 const UNKNOWN: &str = "Не удалось проверить свободное место на носителе";
 const BUSY: &str = "Дождитесь завершения записи пакетов или GeoDAT";

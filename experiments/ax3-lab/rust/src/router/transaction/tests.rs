@@ -154,6 +154,44 @@ fn original_failure_survives_reconnect_and_repeated_rollback() {
 }
 
 #[test]
+fn operator_reaching_target_before_write_is_not_part_of_the_undo() {
+    for i in [0, 1] {
+        let store = Memory::default();
+        let api = Routes::default();
+        let network = format!("192.0.2.{}/32", i + 1);
+        let manual = json!({".id":"*C","dst-address":network,"routing-table":"main",
+            "gateway":veth_ip(),"comment":ROUTE_TAG,"distance":"1"});
+        api.entries.borrow_mut().push(manual.clone());
+        let error = apply(&api, routes(2), None, &json!({}), |_| panic!(), &store).unwrap_err();
+        assert!(message(error).contains("Маршрут изменился"));
+        assert_eq!(*api.entries.borrow(), vec![manual]);
+        assert_eq!(store.writes.get(), i);
+        assert_eq!(api.calls.borrow().len(), i);
+        assert!(store.value.borrow().is_null());
+    }
+}
+
+#[test]
+fn operator_edit_during_publish_blocks_undo_and_replay_until_resolved() {
+    let api = Routes::default();
+    let store = Memory::default();
+    let error = apply(&api, routes(1), None, &json!({}), |_| {
+        api.entries.borrow_mut()[0]["distance"] = "33".into();
+        Err("Публикация отменена")
+    }, &store).unwrap_err();
+    assert_eq!(error, FAILED);
+    let state = json!({"generation":11});
+    assert_eq!(recover(&state, || Ok(&api), &store), Err(FAILED));
+    assert_eq!(api.entries.borrow()[0]["distance"], "33");
+    assert!(api.calls.borrow().is_empty());
+    assert_eq!(store.read().unwrap()["started"], 1);
+    assert!(message(FAILED).contains("Публикация отменена"));
+    api.entries.borrow_mut()[0]["distance"] = "1".into();
+    recover(&state, || Ok(&api), &store).unwrap();
+    assert!(store.value.borrow().is_null() && api.entries.borrow().is_empty());
+}
+
+#[test]
 fn publication_and_checkpoint_failures_are_distinct() {
     let store = Memory::default();
     let api = Routes::default();

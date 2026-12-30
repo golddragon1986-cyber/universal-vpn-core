@@ -21,6 +21,8 @@ mod active_channels;
 mod draft;
 #[path = "setup_probe.rs"]
 mod setup_probe;
+#[cfg(target_os = "linux")]
+mod boot_space;
 #[path = "native_immediate.rs"]
 mod immediate;
 #[path = "native_reader.rs"]
@@ -132,7 +134,25 @@ pub(crate) fn sync_config(file: &fs::File, path: &Path) -> std::io::Result<()> {
     file.sync_all()
 }
 
+const NO_SPACE: &str = "Недостаточно места для записи конфигурации. Освободите место на накопителе";
+
+fn write_error(e: std::io::Error, fallback: &'static str) -> &'static str {
+    if matches!(e.kind(), std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded) {
+        NO_SPACE
+    } else {
+        fallback
+    }
+}
+
 pub(crate) fn save(path: &str, data: &Value) -> Checked<()> {
+    save_json(path, data, false)
+}
+
+pub(crate) fn save_journal(path: &str, data: &Value) -> Checked<()> {
+    save_json(path, data, true)
+}
+
+fn save_json(path: &str, data: &Value, _journal: bool) -> Checked<()> {
     let tmp = format!("{path}.next");
     let mut options = OpenOptions::new();
     #[cfg(unix)]
@@ -155,20 +175,26 @@ pub(crate) fn save(path: &str, data: &Value) -> Checked<()> {
         .create_new(true)
         .write(true)
         .open(&tmp)
-        .map_err(|_| "Не удалось создать временный файл конфигурации")?;
+        .map_err(|e| write_error(e, "Не удалось создать временный файл конфигурации"))?;
     let staged = f.write_all(&bytes).and_then(|_| sync_config(&f, Path::new(path)));
     drop(f);
     let result = staged.and_then(|_| fs::rename(&tmp, path));
-    if result.is_err() {
+    if let Err(e) = result {
         let _ = fs::remove_file(tmp);
-        if result.is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied) {
+        if e.kind() == std::io::ErrorKind::PermissionDenied {
             return Err("Не удалось сохранить конфигурацию. Проверьте владельца файлов и режим privileged");
         }
-        return Err("Не удалось сохранить изменения");
+        return Err(write_error(e, "Не удалось сохранить изменения"));
     }
     #[cfg(unix)]
     if let Some(dir) = Path::new(path).parent() {
-        let _ = fs::File::open(dir).and_then(|d| d.sync_all());
+        // A journal must be durable before the corresponding REST mutation.
+        // ACTIVE, in contrast, is committed once renamed. Returning an error
+        // there would roll back the router under the new visible generation.
+        let synced = fs::File::open(dir).and_then(|d| d.sync_all());
+        if _journal {
+            synced.map_err(|e| write_error(e, "Не удалось синхронизировать каталог журнала RouterOS"))?;
+        }
     }
     Ok(())
 }
@@ -700,6 +726,47 @@ pub fn prepare() -> Checked<()> {
         return Err("Native mode disabled");
     }
     crate::bootstrap::ensure()?;
+    let result = prepare_files();
+    #[cfg(target_os = "linux")]
+    {
+        if result == Err(NO_SPACE) && boot_space::release() {
+            prepare_files()?;
+        } else {
+            result?;
+        }
+        boot_space::provision();
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    result
+}
+
+// Falling back to an old run.json after hot reload can resurrect stale rules.
+// Only an exact match may stand in for a failed boot-time rewrite.
+fn save_boot(path: &str, value: &Value) -> Checked<()> {
+    match save(path, value) {
+        Err(NO_SPACE) if unchanged_boot_file(path, value) => Ok(()),
+        result => result,
+    }
+}
+
+fn unchanged_boot_file(path: &str, value: &Value) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else { return false };
+    if !meta.is_file() || meta.len() > crate::MAX_CONFIG { return false; }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.nlink() != 1 || meta.mode() & 0o077 != 0 { return false; }
+    }
+    if path == ACTIVE {
+        read(path).as_ref() == Ok(value)
+    } else {
+        crate::read_snapshot(Path::new(path)).is_ok_and(|bytes|
+            serde_json::to_vec(value).is_ok_and(|expected| bytes == expected))
+    }
+}
+
+fn prepare_files() -> Checked<()> {
     let old = if Path::new(ACTIVE)
         .try_exists()
         .map_err(|_| "Не удалось прочитать состояние")?
@@ -725,7 +792,7 @@ pub fn prepare() -> Checked<()> {
     }
     crate::vpn::channels::seed(&candidate.state)?;
     crate::tcp_ingress::install()?;
-    save(RUN, &candidate.config)?;
+    save_boot(RUN, &candidate.config)?;
     candidate.state["view"] = candidate.view;
     if old["staged"].is_object() || !old["view"]["draft"].is_null() {
         candidate.state["staged"] = old["staged"].clone();
@@ -740,7 +807,7 @@ pub fn prepare() -> Checked<()> {
             let _ = prepare_preview(&mut candidate.state, id);
         }
     }
-    save(ACTIVE, &candidate.state)
+    save_boot(ACTIVE, &candidate.state)
 }
 
 fn agent() -> ureq::Agent {
@@ -2239,6 +2306,28 @@ pub fn serve() -> Checked<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn full_volume_may_reuse_only_the_current_startup_file() {
+        let dir = std::env::temp_dir().join(format!("uvpnc-boot-space-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let run = dir.join("run.json");
+        let path = run.to_str().unwrap();
+        let config = json!({"rules":["MATCH,DIRECT"],"dns":{"enable":true}});
+        assert!(!unchanged_boot_file(path, &config));
+        save(path, &config).unwrap();
+        assert!(unchanged_boot_file(path, &config));
+        assert!(!unchanged_boot_file(path, &json!({"rules":["MATCH,REJECT"]})));
+        fs::write(&run, b"{").unwrap();
+        assert!(!unchanged_boot_file(path, &config));
+        fs::remove_file(run).unwrap();
+        fs::remove_dir(dir).unwrap();
+        use std::io::ErrorKind;
+        for kind in [ErrorKind::StorageFull, ErrorKind::QuotaExceeded] {
+            assert_eq!(write_error(kind.into(), "other"), NO_SPACE);
+        }
+        assert_eq!(write_error(ErrorKind::PermissionDenied.into(), "other"), "other");
+    }
+
     #[test]
     fn probe_limit_releases_a_slot_as_soon_as_one_finishes() {
         let pool = ProbePool::default();

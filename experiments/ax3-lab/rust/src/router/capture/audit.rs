@@ -87,7 +87,7 @@ fn conflict(e:&Entry,row:&Value)->bool{
         _=>different(e,row).iter().all(|k| k=="comment"),
     }
 }
-fn additional(e:&Entry,r:&Value)->bool{
+pub(super) fn additional(e:&Entry,r:&Value)->bool{
     const MATCHERS:&[&str]=&["src-address","dst-address","src-address-list","dst-address-list",
         "src-port","dst-port","protocol","connection-state","connection-nat-state","connection-mark",
         "routing-mark","in-interface","in-interface-list","out-interface","out-interface-list",
