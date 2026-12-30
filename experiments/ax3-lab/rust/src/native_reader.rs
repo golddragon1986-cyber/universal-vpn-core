@@ -278,6 +278,7 @@ mod tests {
         assert!(paths("/api/native/stream", false));
         assert!(allowed("network", "routes_page"));
         assert!(allowed("diagnostics", "connections"));
+        assert!(!allowed("diagnostics", "health"));
         assert!(allowed("scenario", "inspect"));
     }
     #[test]

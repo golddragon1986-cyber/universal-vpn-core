@@ -1870,6 +1870,24 @@ fn vpn_probe(args: &Value, request: Option<&Value>) -> Checked<Value> {
     Ok(reply)
 }
 
+// Only applied channel/group IDs selected by the panel reach this function.
+pub(crate) fn health_delay(channel: &str) -> Checked<u64> {
+    let _permit = PROBES.acquire();
+    let result = probe_delay(&format!("/proxies/{}/delay", pool::encode(channel)))?;
+    result["delay_ms"].as_u64().ok_or("Сервер не ответил")
+}
+
+// Use normal compilation and validation without publication, reload or repair.
+pub(crate) fn review_config(state: &Value, draft: bool) -> Checked<()> {
+    let id = state["id"].as_str().ok_or("Нет активного сценария")?;
+    let candidate = if draft {
+        build(plan_id(state, id), &as_candidate(state))?
+    } else {
+        build(id, state)?
+    };
+    crate::personal::check_core(&candidate.config)
+}
+
 fn probe_delay(path: &str) -> Checked<Value> {
     let answer = query(&format!(
         "{path}?url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204&timeout=5000&expected=204"

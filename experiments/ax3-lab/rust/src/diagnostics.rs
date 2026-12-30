@@ -1,5 +1,6 @@
 //! Read-only diagnostics. Only the local controller evaluates rules. Nothing
 //! from the request is used to construct an outbound URL or resolve a host.
+mod health;
 use crate::{native, personal};
 use serde::de::{SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -554,6 +555,20 @@ fn ingress(q: &Query, state: &Value, labels: &Labels) -> Checked<Value> {
     Ok(entry)
 }
 
+fn core_trace(q: &Query) -> Checked<Value> {
+    let body = serde_json::to_vec(q).map_err(|_| INVALID)?;
+    let res = HTTP
+        .post(format!("{CORE}/connections/uvpnc-trace"))
+        .header("Content-Type", "application/json")
+        .send(body.as_slice())
+        .map_err(|e| match e {
+            ureq::Error::StatusCode(400) => INVALID,
+            ureq::Error::StatusCode(404 | 405) => UNSUPPORTED,
+            _ => UNAVAILABLE,
+        })?;
+    read_body(res, 2 * 1024 * 1024)
+}
+
 fn trace(args: &Value) -> Checked<Value> {
     let q = Query::parse(args)?;
     let _tracing = TRACING
@@ -569,17 +584,7 @@ fn trace(args: &Value) -> Checked<Value> {
     {
         json!({"steps":[],"truncated":false})
     } else {
-        let body = serde_json::to_vec(&q).map_err(|_| INVALID)?;
-        let res = HTTP
-            .post(format!("{CORE}/connections/uvpnc-trace"))
-            .header("Content-Type", "application/json")
-            .send(body.as_slice())
-            .map_err(|e| match e {
-                ureq::Error::StatusCode(400) => INVALID,
-                ureq::Error::StatusCode(404 | 405) => UNSUPPORTED,
-                _ => UNAVAILABLE,
-            })?;
-        let mut result: Value = read_body(res, 2 * 1024 * 1024)?;
+        let mut result = core_trace(&q)?;
         let proxies = HTTP
             .get(format!("{CORE}/proxies"))
             .call()
@@ -605,6 +610,7 @@ fn trace(args: &Value) -> Checked<Value> {
 }
 pub(crate) fn run(args: &Value) -> Checked<Value> {
     match text(&args["action"]) {
+        "health" => health::run(args),
         "trace" => trace(&args["args"]),
         "connections" => connections(),
         _ => Err(INVALID),

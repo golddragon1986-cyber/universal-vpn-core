@@ -35,7 +35,19 @@ async function main(){
   try{
     const page=await browser.newPage({offline:true,serviceWorkers:'block',viewport:{width:1366,height:840}});
     page.setDefaultTimeout(4500);
-    const errors=[],queries=[];
+    const errors=[],queries=[],steps=[];
+    let health='issues',release,started;
+    const paused=new Promise(resolve=>started=resolve);
+    const ok=(code,detail='',name='')=>({level:'pass',code,detail,name});
+    const sample={
+      router:[ok('checked',40,'RouterOS')],
+      dns:[ok('resolver',22,'example.com'),ok('listener','FakeIP','example.com')],
+      vpn:[ok('vpnOk',38,'Helsinki')],
+      pools:[ok('poolOk',52,'Europe')],
+      clients:[ok('clients',4)],
+      route:[ok('selector','','Europe'),ok('matched','Europe','10.0.0.35 → example.com')],
+      config:[ok('activeOk')]
+    };
     page.on('pageerror',err=>{errors.push(err.message);console.error(err.stack)});
     await page.addInitScript(()=>{window.EventSource=class{constructor(url){window.stream=this;this.url=url}close(){}}});
     await page.route('**/*',async r=>{
@@ -49,6 +61,18 @@ async function main(){
       if(p==='/api/dashboard')return reply({system:{},now:1});
       if(p==='/api/native/run'){
         const {action,module,args}=r.request().postDataJSON();
+        if(module==='diagnostics'&&action==='health'){
+          const {stage,offset}=args;
+          steps.push([stage,offset]);
+          if(health==='pause')await new Promise(resolve=>{release=resolve;started()});
+          if(health==='issues'){
+            if(stage==='vpn'&&offset===0)return reply({items:sample.vpn,next:1,total:2});
+            if(stage==='vpn')return reply({items:[{level:'error',code:'vpnError',name:fakeLabel,detail:'Сервер не ответил'}]});
+            if(stage==='route')return reply({items:[{level:'warn',code:'noFlow'}]});
+          }
+          if(health==='offline'&&stage==='router')return r.fulfill({status:503,json:{ok:false,message:'Lab failure'}});
+          return reply({items:sample[stage]})
+        }
         if(module==='diagnostics'&&action==='connections')return reply(snapshot);
         if(module==='diagnostics'&&action==='trace'){queries.push(args);return reply(trace(args))}
       }
@@ -69,6 +93,37 @@ async function main(){
     const push=frame=>page.evaluate(data=>window.stream.onmessage({data:JSON.stringify({now:Date.now()/1000,monitor:data})}),frame);
     await page.goto('https://panel.test/?tab=diagnostics');
     await ui('run').waitFor();
+    const check=ui('check'),report=ui('check-panel');
+    assert.equal(steps.length,0);
+    await check.click();await text('Обнаружены ошибки');
+    assert.deepEqual(steps.map(([stage])=>stage),['router','dns','vpn','vpn','pools','clients','route','config']);
+    assert.equal(steps[3][1],1);
+    assert.equal(await report.locator('details[open]').count(),2);
+    assert.equal(await report.locator('img').count(),0);
+    await text(fakeLabel);
+    assert.match(await report.innerText(),/Откройте сайт/);
+    await noOverflow();
+    if(process.env.HEALTH_SHOTS)await page.screenshot({path:path.join(process.env.HEALTH_SHOTS,'health-desktop.png')});
+    await page.setViewportSize({width:360,height:800});await noOverflow();
+    if(process.env.HEALTH_SHOTS)await page.screenshot({path:path.join(process.env.HEALTH_SHOTS,'health-mobile.png'),fullPage:true});
+    await page.locator('#language-toggle').click();
+    await text('Errors found');await noOverflow();
+    await page.locator('#language-toggle').click();await text('Обнаружены ошибки');
+    health='pause';steps.length=0;await check.click();await text('Выполняется проверка');
+    await paused;
+    await check.click();await text('Проверка остановлена');
+    release();health='ok';
+    await check.click();await text('Проверки пройдены');
+    assert.equal(steps.length,8);
+    health='offline';await check.click();await text('Обнаружены ошибки');await text('Lab failure');
+    assert.equal(steps.at(-1)[0],'config');
+    await page.evaluate(s=>window.renderDiagnostics({...s,revision:s.revision+1},'diagnostics'),status);
+    await text('Конфигурация изменилась. Повторите проверку.');
+    await page.evaluate(s=>window.renderDiagnostics({...s,read_only:true},'diagnostics'),status);
+    assert.ok(await check.isHidden());
+    await page.evaluate(s=>window.renderDiagnostics(s,'diagnostics'),status);
+    await ui('trace').click();
+    await page.setViewportSize({width:1366,height:840});
     await ui('port').fill('65536');
     await ui('run').click();await text('Номер порта должен быть от 1 до 65535.');
     assert.equal(queries.length,0);

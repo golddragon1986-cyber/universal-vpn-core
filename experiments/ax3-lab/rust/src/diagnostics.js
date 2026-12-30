@@ -88,7 +88,122 @@ const words={
   'Через роутер':'Via router','Напрямую через ядро':'Direct via core','Заблокировано':'Blocked',
   'Основной маршрут':'Main route','Все остальные назначения':'All other destinations'
 };
+// Result codes are fixed by the panel. Keep router values and client labels
+// in text nodes so local names never become HTML or translation keys.
+const checks=[
+  ['router','Связь и правила RouterOS','RouterOS connectivity and rules'],
+  ['dns','DNS и FakeIP','DNS and FakeIP'],
+  ['vpn','VPN-соединения','VPN connections'],
+  ['pools','Балансировщики','Load balancers'],
+  ['clients','Сценарии клиентов','Client scenarios'],
+  ['route','Фактический маршрут','Observed route'],
+  ['config','Ошибки и конфликты','Errors and conflicts']
+];
+const messages={
+  checked:['Проверено записей','Records checked'],
+  missing:['Запись отсутствует','Missing entry'],
+  inactive:['Маршрут неактивен','Inactive route'],
+  order:['Нарушен порядок правил','Rule order has changed'],
+  changed:['Изменены поля','Fields changed'],
+  disabled:['Запись отключена','Disabled entry'],
+  conflict:['Конфликт записей','Conflicting entries'],
+  recovery:['Остались операции отката','Rollback operations pending'],
+  noRouter:['Подключение к RouterOS не настроено','RouterOS access is not configured'],
+  routerError:['Не удалось сверить правила RouterOS','Could not check RouterOS rules'],
+  resolver:['Ответ DNS через API Mihomo','Mihomo DNS API response'],
+  listener:['Ответ клиенту','Client response'],
+  resolverError:['Не удалось получить адрес через Mihomo','Mihomo could not resolve the domain'],
+  dnsError:['DNS на порту 53 не вернул адрес','DNS on port 53 returned no address'],
+  noFake:['Нет условий для выдачи FakeIP','No rules request FakeIP'],
+  unexpectedFake:['В режиме RealIP получен FakeIP','FakeIP returned in RealIP mode'],
+  fakeUnknown:['На контрольных доменах получены только реальные адреса','No synthetic address observed for the sample domains'],
+  vpnOk:['Канал доступен','Channel reachable'],
+  poolOk:['Группа передаёт трафик','Group responds'],
+  poolAbsent:['Группа отсутствует в ядре или пуста','Group missing or empty in core'],
+  emptyPool:['В группе нет подходящих участников','No eligible group members'],
+  fallback:['Сработал резервный маршрут','Fallback route selected'],
+  vpnError:['Нет ответа через канал','No response on this channel'],
+  poolError:['Нет ответа через группу','No response through this group'],
+  noVpn:['Нет включённых соединений','No enabled connections'],
+  noPools:['Балансировщики не настроены','No load balancers configured'],
+  noClients:['Нет активных назначений','No active assignments'],
+  clients:['Проверено назначений','Assignments checked'],
+  assignment:['Сценарий или его канал недоступен','Scenario or its channel is unavailable'],
+  clientChannel:['Назначенный канал не найден','Assigned channel not found'],
+  clientsError:['Ошибка политик клиентов','Invalid client policies'],
+  selector:['Основной маршрут совпадает','Main route matches'],
+  selectorMismatch:['Основной маршрут отличается','Main route differs'],
+  selectorError:['Не удалось прочитать основной маршрут','Could not read the main route'],
+  matched:['Маршрут совпадает','Observed route matches'],
+  routeMismatch:['Ожидалось → зафиксировано','Expected → observed'],
+  traceBusy:['Трассировщик занят','Tracer busy'],
+  noFlow:['Нет соединений с однозначным маршрутом для сравнения','No connections with a definite route to compare'],
+  traceError:['Не удалось сравнить маршруты','Could not compare routes'],
+  activeOk:['Действующая конфигурация собирается без ошибок','Applied configuration builds successfully'],
+  draftOk:['Черновик собирается без ошибок','Draft builds successfully'],
+  activeError:['Ошибка действующей конфигурации','Applied configuration error'],
+  draftError:['Ошибка в черновике','Draft error'],
+  nodeConflict:['Правки расходятся с подпиской','Local changes conflict with the subscription'],
+  staleNode:['Соединение отсутствует в обновлённой подписке','Connection missing from the updated subscription'],
+  shadowed:['Одинаковые условия ведут на разные маршруты','Identical conditions use different routes'],
+  unavailable:['Этап не удалось завершить','Could not finish this check']
+};
+const advice={
+  router:['Откройте «Состояние ядра» и сверьте правила RouterOS перед восстановлением.','Open Core status and review RouterOS rules before restoring them.'],
+  routerError:['Проверьте доступ к REST, сертификат и права учётной записи RouterOS.','Check REST access, the certificate and RouterOS account permissions.'],
+  noRouter:['Укажите параметры подключения в быстрой настройке.','Enter RouterOS connection settings in Quick setup.'],
+  recovery:['Проверьте незавершённый откат в разделе «Состояние ядра».','Review pending rollback in Core status.'],
+  dns:['В разделе DNS проверьте ответы серверов и режим действующего сценария.','Check server responses and the active scenario mode under DNS.'],
+  fakeUnknown:['В «Проверке DNS» запросите домен, который точно попадает под правило FakeIP.','In DNS check, query a domain covered by a FakeIP rule.'],
+  vpn:['Проверьте серверы подписки и доступ к www.gstatic.com через указанные каналы.','Check subscription servers and access to www.gstatic.com through these channels.'],
+  pools:['Проверьте участников, условия отбора и резервный маршрут в разделе «Балансировка».','Review members, filters and fallback in Load balancing.'],
+  clients:['Откройте «Клиенты» и проверьте назначение сценария и канала.','Review scenario and channel assignments under Clients.'],
+  route:['Сверьте правило в трассировщике. После изменения настроек повторите проверку на новом соединении.','Review the matching rule in the tracer. After changes, repeat with a new connection.'],
+  noFlow:['Откройте сайт с устройства, которое использует Mihomo, и повторите проверку.','Open a site on a device using Mihomo and run the check again.'],
+  selectorMismatch:['Сверьте основной маршрут на главной странице с выбранным каналом в ядре.','Compare the main route on Overview with the channel selected by the core.'],
+  config:['Исправьте указанную ошибку и повторите проверку перед применением.','Correct the reported problem and check again before applying.'],
+  nodeConflict:['В разделе VPN сравните локальные изменения с обновлённой подпиской.','Compare local edits with the updated subscription under VPN.'],
+  shadowed:['В разделе «Правила» проверьте порядок и область действия этих условий.','Review the order and scope of these conditions under Rules.'],
+  unavailable:['Проверьте связь с панелью и повторите проверку.','Check the panel connection and retry.']
+};
+for(const [,ru,en] of checks)words[ru]=en;
+for(const [ru,en] of [...Object.values(messages),...Object.values(advice)])words[ru]=en;
+Object.assign(words,{
+  'Проверить конфигурацию':'Check configuration','Проверить повторно':'Run again',
+  'Проверка конфигурации':'Configuration check','Проверка остановлена':'Check stopped',
+  'Выполняется проверка':'Checking configuration','Конфигурация изменилась. Повторите проверку.':'Configuration changed. Run the check again.',
+  'Обнаружены ошибки':'Errors found','Есть замечания':'Needs attention','Проверки пройдены':'Checks passed',
+  'Ошибок':'Errors','Замечаний':'Warnings','Пропущено':'Skipped','Проверяется':'Checking','В ожидании':'Waiting',
+  'Не требуется':'Not applicable','В порядке':'Passed','Нужно проверить':'Review','Ошибка':'Error',
+  'Проверяется действующая конфигурация. Черновик проверяется отдельно на последнем этапе.':'Testing the active configuration. The draft is validated separately in the last step.',
+  'Проверяется действующая конфигурация. Изменения не применяются.':'Testing the active configuration. No changes are applied.',
+  'Сравниваем текущие правила и решения Mihomo для активных соединений.':'Comparing current rules with Mihomo decisions for active connections.',
+  'Черновик':'Draft','Действующая':'Applied','Остановить':'Stop'
+});
+
 const styleText=[
+  '#diagnostics .dg-check{padding:0;overflow-wrap:anywhere}',
+  '#diagnostics .dg-check>.dg-head{padding:var(--inset) var(--inset) 8px}',
+  '#diagnostics .dg-check>small{display:block;margin:0 var(--inset) var(--inset)}',
+  '#diagnostics .dg-check progress{display:block;width:calc(100% - 2*var(--inset));margin:4px var(--inset) 10px;height:7px;accent-color:var(--blue)}',
+  '#diagnostics .dg-check details{border-top:1px solid var(--line)}',
+  '#diagnostics .dg-check summary{cursor:pointer;display:grid;align-items:center;gap:10px;grid-template-columns:24px minmax(0,1fr) auto auto 14px;padding:13px var(--inset);font-size:13px}',
+  '#diagnostics .dg-check summary::-webkit-details-marker{display:none}',
+  '#diagnostics .dg-check summary:after{content:"";width:7px;height:7px;justify-self:center;border:solid var(--muted);border-width:0 2px 2px 0;transform:rotate(-45deg)}',
+  '#diagnostics .dg-check details[open] summary:after{transform:rotate(45deg)}',
+  '#diagnostics .dg-number{color:var(--muted);text-align:center}',
+  '#diagnostics .dg-check summary:hover{background:var(--alt)}',
+  '#diagnostics .dg-findings{display:grid;gap:8px;margin:0 var(--inset) 15px calc(var(--inset) + 34px);font-size:13px}',
+  '#diagnostics .dg-finding{display:flex;align-items:baseline;gap:3px 12px;flex-wrap:wrap;min-width:0}',
+  '#diagnostics .dg-finding>*{min-width:0}',
+  '#diagnostics .dg-tip{color:var(--ink);border-inline-start:2px solid var(--blue);padding-inline-start:10px;margin:2px 0}',
+  '@container diagnostics (max-width:640px){',
+  '  #diagnostics #diag-check{width:100%}',
+  '  #diagnostics .dg-check summary{grid-template-columns:18px minmax(0,1fr) auto 12px;gap:3px 8px}',
+  '  #diagnostics .dg-check summary>span:last-child{grid-area:2/2/3/4}',
+  '  #diagnostics .dg-check summary:after{grid-area:1/4/3/5}',
+  '  #diagnostics .dg-findings{margin-left:var(--inset)}',
+  '}',
   '#diagnostics{container:diagnostics / inline-size}',
   '#diagnostics .dg-wrap{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;min-width:0}',
   '#diagnostics .dg-form{gap:12px}',
@@ -453,6 +568,116 @@ function traceList(steps){
   root.append(box('dg-head',group(el('h2','','Проверки правил'),counter),options),content,pages);draw();return root
 }
 
+
+function configurationCheck(open){
+  const panel=box('box dg-check');panel.id='diag-check-panel';panel.hidden=true;
+  const trigger=btn('diag-check','Проверить конфигурацию',()=>running?stop():start());
+  trigger.className='primary';
+  trigger.setAttribute('aria-controls',panel.id);
+  const title=el('h2'),stats=group(),progress=el('progress'),rows=box('dg-check-list');
+  const summary=box('dg-head',title,stats);summary.setAttribute('role','status');
+  progress.max=checks.length;progress.setAttribute('aria-label','Проверка конфигурации');
+  const hint=el('small');
+  panel.append(summary,progress,hint,rows);
+  let running=false,ticket=0,version,entries=[],finished=0,invalid=false;
+  const counts=()=>entries.flatMap(r=>r.items);
+  const totals=level=>counts().filter(i=>i.level===level).length;
+  function headline(message){
+    const errors=totals('error'),warn=totals('warn');
+    title.textContent=message||(running?'Выполняется проверка':errors?'Обнаружены ошибки':warn?'Есть замечания':'Проверки пройдены');
+    title.className=message?'warn':running?'':errors?'negative':warn?'warn':'positive';
+    stats.replaceChildren(raw(finished+' / '+checks.length,'dim'),count('Ошибок',errors),count('Замечаний',warn));
+    progress.value=finished;progress.hidden=!running;
+    trigger.textContent=running?'Остановить':'Проверить повторно';
+    trigger.className=running?'negative':'primary'
+  }
+  function stop(message='Проверка остановлена'){
+    ticket++;running=false;
+    for(const entry of entries)if(!entry.done){
+      entry.status.textContent='Пропущено';entry.status.className='dim'
+    }
+    headline(message)
+  }
+  function itemLine(item){
+    const detail=item.detail, timed=['vpnOk','poolOk','resolver'].includes(item.code);
+    const line=box('dg-finding');
+    const label=el('span',item.level==='error'?'negative':item.level==='warn'?'warn':'',
+      messages[item.code]?.[0]||messages.unavailable[0]);
+    if(item.name)line.append(raw(item.name,'','b'));
+    line.append(label);
+    if(detail!==''&&detail!=null){
+      if(detail==='draft'||detail==='active')line.append(el('small','',detail==='draft'?'Черновик':'Действующая'));
+      else if(timed)line.append(group(raw(detail,'positive'),el('small','','мс')));
+      else if(item.level==='error')line.append(el('span','dim',detail));
+      else line.append(raw(detail,'dim'))
+    }
+    return line
+  }
+  function result(entry){
+    const {id,status,items,node}=entry;
+    const problems=items.filter(i=>['error','warn'].includes(i.level));
+    const failed=problems.some(i=>i.level==='error');
+    const skip=items.every(i=>i.level==='skip');
+    status.textContent=failed?'Ошибка':problems.length?'Нужно проверить':skip?'Не требуется':'В порядке';
+    status.className=failed?'negative':problems.length?'warn':skip?'dim':'positive';
+    const body=box('dg-findings');
+    for(const item of problems)body.append(itemLine(item));
+    for(const tip of new Set(problems.map(i=>advice[i.code]||advice[id])))body.append(el('p','dg-tip',tip[0]));
+    for(const item of items)if(!problems.includes(item))body.append(itemLine(item));
+    if(id==='route')body.append(el('small','','Сравниваем текущие правила и решения Mihomo для активных соединений.'));
+    entry.done=true;
+    node.append(body);
+    node.open=!!problems.length;
+    if(items.length>1)entry.total.textContent=String(items.length);
+    finished++;headline()
+  }
+  function sync(){
+    trigger.hidden=!!catalog.read_only;
+    if(version&&!invalid&&(version.id!==catalog.active||version.revision!==catalog.revision)){
+      invalid=true;stop('Конфигурация изменилась. Повторите проверку.')
+    }
+  }
+  async function start(){
+    if(catalog.read_only||running)return;
+    const token=++ticket;
+    version={id:catalog.active,revision:catalog.revision};
+    running=true;invalid=false;finished=0;
+    entries=checks.map(([id,label],index)=>{
+      const status=el('span','dim','В ожидании'),total=el('small');
+      const header=wrap('summary','',raw(index+1,'dg-number'),el('b','',label),total,status);
+      const node=wrap('details','',header);node.dataset.step=id;
+      return {id,status,total,node,items:[]}
+    });
+    hint.textContent=catalog.pending?'Проверяется действующая конфигурация. Черновик проверяется отдельно на последнем этапе.':
+      'Проверяется действующая конфигурация. Изменения не применяются.';
+    rows.replaceChildren(...entries.map(r=>r.node));headline();open();
+    for(const entry of entries){
+      entry.status.textContent='Проверяется';entry.status.className='dg-accent';
+      let offset=0;
+      try{
+        for(;;){
+          const res=await window.moduleRun('diagnostics','health',{stage:entry.id,offset},version);
+          if(token!==ticket)return;
+          if(!Array.isArray(res.items)||!res.items.length)throw Error('Не удалось получить данные');
+          entry.items.push(...res.items);
+          if(res.next==null)break;
+          if(res.next<=offset||res.next>=res.total)throw Error('Не удалось получить данные');
+          offset=res.next;entry.total.textContent=offset+' / '+res.total;
+        }
+      }catch(e){
+        if(token!==ticket)return;
+        if(e.status===401||e.status===403||e.message?.includes('Конфигурация меняется')||e.message?.includes('Конфигурация изменилась')){
+          stop(e.message);return
+        }
+        entry.items.push({level:'error',code:'unavailable',detail:e.message})
+      }
+      result(entry)
+    }
+    running=false;headline()
+  }
+  return {trigger,panel,sync,leave(){if(running)stop();trigger.textContent='Проверить конфигурацию'}}
+}
+
 function mount(root){
   window.panelI18n?.add(words);
   const style=el('style');style.textContent=styleText;document.head.append(style);
@@ -493,7 +718,8 @@ function mount(root){
   const modes=box('segments sp-mode');
   modes.id='diag-speed-modes';modes.hidden=true;
   modes.setAttribute('role','group');modes.setAttribute('aria-labelledby',speedTab.id);
-  root.replaceChildren(box('dg-wrap',box('dg-toolbar',tabs,modes),form,stage,speedPanel));
+  const health=configurationCheck(()=>selectMode('health'));
+  root.replaceChildren(box('dg-wrap',box('dg-toolbar',tabs,modes,health.trigger),health.panel,form,stage,speedPanel));
 
   let mode='',active=false,monitor=false,paused=false,watching=false,revision,traceRevision;
   let flight=0,request=0,sequence=0,returnTo=null,backupPoll;
@@ -759,8 +985,10 @@ function mount(root){
     if(next==='speed')window.renderSpeed?.(catalog)
   }
   function switchMode(next,fromFlow=false){
+    if(mode==='health'&&next!==mode)health.leave();
     mode=next;monitor=mode==='monitor';showError();
-    form.hidden=stage.hidden=mode==='speed';
+    health.panel.hidden=mode!=='health';
+    form.hidden=stage.hidden=mode==='speed'||mode==='health';
     modes.hidden=speedPanel.hidden=mode!=='speed';
     speedTab.setAttribute('aria-pressed',String(mode==='speed'));
     if(monitor&&returnTo){
@@ -799,8 +1027,10 @@ function mount(root){
     if(!active&&page!=='diagnostics')return;
     active=page==='diagnostics';
     revision=state.revision;
+    health.sync();
     changed.hidden=!active||mode!=='trace'||traceRevision==null||traceRevision===revision;
     if(!active){
+      if(mode==='health'){health.leave();mode='';health.panel.hidden=true}
       request++;refresh.disabled=false;
       selected=null;selectedKey='';snapshot=null;notice.hidden=true;paused=false;pageNo=0;returnTo=null;
       body.replaceChildren();updateDetail();clearTrace()
