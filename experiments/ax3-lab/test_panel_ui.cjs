@@ -47,6 +47,7 @@ function installMocks(initial) {
   window.confirm = () => true;
   window.fetch = async (url, opts={}) => {
     const {status} = api;
+    if(status.guardFiles?.[url])return new Response(status.guardFiles[url]);
     if (url === '/api/native/status') return reply(status);
     if(url==='/api/native/quick-setup'){
       const body=JSON.parse(opts.body);
@@ -80,6 +81,7 @@ function installMocks(initial) {
       return reply({ok:true, scenario_capture:false});
     if (module === 'speed' && action === 'status') return reply({ok:true,running:false});
     if (module === 'vpn' && action === 'subscription') return reply({ok:true});
+    if (module==='network' && action==='guard_status')return reply({ok:true,state:'normal',mode:'individual',locks:['10.0.0.35']});
     if (module === 'network' && action === 'router_audit' && status.router_pending) return reply({
       ok:true,recovery:true,checked:2,remaining:1,token:'undo-preview',can_restore:!status.conflict,
       changes:[{path:'Маршрут IPv4',key:'2/2',problem:'restored',fields:[],repairable:true},
@@ -501,6 +503,51 @@ async function domainScope(browser,errors) {
   assert.equal(await page.evaluate(()=>testAPI.submissions.length),0);
   return {ok:true};
 }
+async function emergencyRouter(browser,errors){
+  const guardFiles={};
+  for(const name of ['guard.rsc','guard-remove.rsc','guard-usb.rsc'])
+    guardFiles['/assets/'+name]=fs.readFileSync(path.join(__dirname,'veth',name),'utf8');
+  const page=await openPanel(browser,'core',{...status(),router_configured:true,guardFiles},errors);
+  const host=page.locator('#router-guard');
+  await host.locator('#guard-status').click();
+  await host.getByText(/Штатный режим/).waitFor();
+  await host.locator('summary').click();
+  assert.equal(await host.locator('#guard-task').inputValue(),'policy');
+  assert.equal(await host.locator('#guard-locks').inputValue(),'10.0.0.35');
+  const save=host.locator('#guard-download');
+  const download=async()=>{
+    const pending=page.waitForEvent('download');await save.click();
+    return fs.readFileSync(await (await pending).path(),'utf8')
+  };
+  const policy=await download();
+  assert(policy.includes(':local ugPolicyOnly true')&&policy.includes(':local ugLocks "10.0.0.35"'));
+  await host.locator('#guard-task').selectOption('install');
+  await host.locator('#guard-locks').fill('10.0.0.1";:error "bad');
+  await save.click();await host.locator('.negative').waitFor();
+  await host.locator('#guard-locks').fill('192.168.88.10\n192.168.88.64/26');
+  await host.locator('#guard-dns').selectOption('custom');
+  await host.locator('#guard-server').fill('1.1.1.1');
+  const manual=await download();
+  assert(manual.includes(':local ugMode "individual"')&&manual.includes(':local ugDNS "1.1.1.1"'));
+  assert(manual.includes(':local ugLocks "192.168.88.10,192.168.88.64/26"'));
+  await page.setViewportSize({width:360,height:800});
+  await host.locator('#guard-mode').selectOption('closed');
+  assert((await download()).includes(':local ugMode "closed"'));
+  await host.locator('#guard-mode').selectOption('open');
+  await host.locator('#guard-dns').selectOption('router');
+  assert.equal(await download(),guardFiles['/assets/guard.rsc']);
+  await host.locator('#guard-task').selectOption('remove');
+  assert.equal(await download(),guardFiles['/assets/guard-remove.rsc']);
+  await host.locator('#guard-task').selectOption('usb');
+  assert.equal(await download(),guardFiles['/assets/guard-usb.rsc']);
+  assert.equal(await page.evaluate(()=>testAPI.submissions.length),0);
+  assert(await host.evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+  await page.close();
+  const reader=await openPanel(browser,'core',{...status(),router_configured:true,read_only:true},errors);
+  assert(await reader.locator('#router-guard').isHidden());
+  await reader.close();
+  return {ok:true};
+}
 async function auditRouter(browser,errors) {
   const page=await openPanel(browser,'core',{...status(),router_configured:true},errors);
   const repair=page.locator('#router-repair');
@@ -701,7 +748,7 @@ async function main() {
     '--disable-background-networking', '--disable-sync', '--no-first-run',
     '--disable-component-update', '--host-resolver-rules=MAP * ~NOTFOUND'
   ]});
-  const tests = [setupStart, scenarios, dns, dnsGroupOrder, domainScope, routes, auditRouter, routeScope, staleTask, availability, nestedOr];
+  const tests = [setupStart, scenarios, dns, dnsGroupOrder, domainScope, routes, auditRouter, emergencyRouter, routeScope, staleTask, availability, nestedOr];
   let failed = 0, broken = 0;
   try {
     for (const test of tests) {

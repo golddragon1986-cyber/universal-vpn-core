@@ -642,7 +642,7 @@ window.renderSystem=(v,p)=>{
  if(!changed&&!['logs','queue','quick-setup','components','core'].includes(p)&&$(p)._systemRev===v.revision)return;
  $(p)._systemRev=v.revision;
  if(p==='scenarios')library(v);
- if(p==='core')routerCheck(v);
+ if(p==='core'){routerCheck(v);window.renderRouterGuard?.(v)}
  if(p==='geodata')geo(v);
  if(p==='backup')backups();
  if(p==='logs'&&(changed||!window.telemetryLive?.()))logs(p).catch(fail);

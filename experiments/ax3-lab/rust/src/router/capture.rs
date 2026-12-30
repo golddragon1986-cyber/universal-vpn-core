@@ -529,6 +529,7 @@ impl Snapshot {
         for path in [FILTER, NAT, MANGLE] {
             let mut actual = self.rows(path).iter()
                 .filter(|r| !yes(&r["dynamic"]) && !yes(&r["disabled"])
+                    && !guard::head(path,r)
                     && !retiring.is_some_and(|old|s(r,"comment").starts_with(&old.tag)));
             for entry in p.entries.iter().filter(|e| e.path == path) {
                 if !actual.next().is_some_and(|r| r["comment"] == entry.fields["comment"]) {
@@ -571,7 +572,8 @@ impl Snapshot {
                     .iter()
                     .find(|r| {
                         let tag=s(r,"comment");
-                        !yes(&r["dynamic"]) && !retiring.is_some_and(|old|tag.starts_with(&old.tag))
+                        !yes(&r["dynamic"]) && !guard::head(entry.path,r)
+                            && !retiring.is_some_and(|old|tag.starts_with(&old.tag))
                             && tag.strip_prefix(&p.tag).is_none_or(|n|n.parse::<usize>().is_ok_and(|pos|pos>index))
                     })
                 {
