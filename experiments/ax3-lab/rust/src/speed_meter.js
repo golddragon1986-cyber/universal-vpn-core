@@ -7,6 +7,9 @@ const labels={
  'Выход в интернет':'Internet exit','Маршрут теста':'Test route','Загрузка':'Download',
  'Отдача':'Upload','Пинг':'Ping','Джиттер':'Jitter','Старт':'Start','Повторить':'Repeat',
  'Подбираем потоки':'Choosing stream count',
+ 'Cloudflare ограничил частоту запросов (HTTP 429).':'Cloudflare rate limit reached (HTTP 429).',
+ 'Попробуйте 4 потока после паузы.':'Try 4 streams after the pause.',
+ 'Пауза':'Paused',
  'Нет адреса IPv4 для теста Cloudflare':'No IPv4 address for the Cloudflare test',
  'Нет адреса IPv6 для теста Cloudflare':'No IPv6 address for the Cloudflare test',
  'Запрошен IPv4, Cloudflare видит IPv6. Выберите другой канал или «Авто».':'IPv4 requested, Cloudflare sees IPv6. Select a different route or Auto.',
@@ -161,7 +164,42 @@ function choices(){
  if(paths().length)options.push(['channels','Все включённые каналы']);
  return options.concat(paths().map(n=>[n.channel,n.label||n.name||n.channel]))
 }
+// Only a refusal inside the verified Cloudflare connection starts a pause.
+const throttle=/^Cloudflare · HTTP 429(?: · (trace|ping|down|up) · ([1-9]\d{0,8}))?$/;
+const pauseKey='uvpnc.speed.cloudflareRetryAt';
+let retryAt=0,pauseTimer;
+function readPause(){
+  try{
+    const until=Number(localStorage.getItem(pauseKey));
+    if(Number.isSafeInteger(until)&&until>Date.now()&&until-Date.now()<1e12)retryAt=Math.max(retryAt,until)
+  }catch{}
+}
+function pauseFor(message,at=Date.now()){
+  const match=throttle.exec(message);
+  if(!match)return false;
+  const until=at+1000*Number(match[2]||120);
+  if(until<=retryAt||until<=Date.now())return false;
+  retryAt=until;
+  try{localStorage.setItem(pauseKey,String(retryAt))}catch{}
+  return true
+}
+function syncPauses(entries){
+  for(const entry of entries){
+    if(entry.source!=='client'||!Number.isSafeInteger(entry.at)||entry.at>Date.now()+30000)continue;
+    for(const row of entry.routes)if(pauseFor(row.error,entry.at))queueDraw()
+  }
+}
+function remaining(){return Math.max(0,Math.ceil((retryAt-Date.now())/1000))}
+readPause();
+window.addEventListener('storage',e=>{
+  if(e.key===pauseKey){readPause();if($('sp-launch'))queueDraw()}
+});
 function failureText(message){
+  const limited=throttle.exec(message);
+  if(limited){
+    const phase={trace:'Определение узла',ping:'Пинг',down:'Загрузка',up:'Отдача'}[limited[1]];
+    return (phase?tr(phase)+' · ':'')+tr('Cloudflare ограничил частоту запросов (HTTP 429).')+' '+tr('Попробуйте 4 потока после паузы.')
+  }
   // Old history entries have no stage. Do not infer it from the route.
   const denied=/^Cloudflare · HTTP 403(?: · (trace|ping|down|up)( · challenge)?)?$/.exec(message);
   if(!denied)return message;
@@ -217,6 +255,8 @@ function draw(){
   if(job&&r.name)$('sp-phase').append(el('div','',r.name+(r.streams?' · ×'+r.streams:'')));
   if(phase)$('sp-phase').append(el('span','',phaseTitle[phase]));
   const start=$('sp-launch');
+  const wait=remaining();
+  clearTimeout(pauseTimer);
   start.classList.toggle('sp-running',!!job);
   if(job){
     if(!start.firstElementChild)start.replaceChildren(el('b'),el('small','','Мбит/с'),el('span'));
@@ -224,15 +264,19 @@ function draw(){
     const action=tr(job.signal.aborted?'Остановка…':'Остановить');
     if(start.lastElementChild.textContent!==action)start.lastElementChild.textContent=action;
     start.setAttribute('aria-label',action)
+  }else if(wait){
+    const time=Math.floor(wait/60)+':'+String(wait%60).padStart(2,'0');
+    start.textContent=tr('Пауза')+' '+time;start.removeAttribute('aria-label');
+    pauseTimer=setTimeout(queueDraw,Math.min(1000,retryAt-Date.now()))
   }else{
     start.textContent=results.length?'Повторить':'Старт';start.removeAttribute('aria-label')
   }
-  const msg=r.error?failureText(r.error):(view.read_only?'Тест доступен администратору':legacyBusy?'Доступно после остановки теста на роутере':'');
+  const msg=r.error?failureText(r.error):wait?failureText('Cloudflare · HTTP 429'):(view.read_only?'Тест доступен администратору':legacyBusy?'Доступно после остановки теста на роутере':'');
   text('sp-error',msg);$('sp-error').hidden=!msg;
   config.lock(!!job||saving);
   $('sp-channel').disabled=!!job||saving||!!view.read_only;
   $('sp-router').disabled=!!job||saving;
-  start.disabled=!!view.read_only||saving||(!job&&(legacyBusy||!config.valid()))||!!job?.signal.aborted
+  start.disabled=!!view.read_only||saving||(!job&&(wait>0||legacyBusy||!config.valid()))||!!job?.signal.aborted
 }
 function queueDraw(){if(!frame)frame=requestAnimationFrame(draw)}
 function budget(){
@@ -252,7 +296,7 @@ function controls(){
 }
 async function run(){
  if(job){job.abort();draw();return}
- if(view.read_only||legacyBusy||saving||!config.valid())return;
+ if(view.read_only||legacyBusy||saving||remaining()||!config.valid())return;
  const limits=config.read();
  const choice=$('sp-channel').value,context=view,all=choices().filter(([key])=>choice==='channels'?key.startsWith('CHANNEL-'):key===choice);
  job=new AbortController();
@@ -272,6 +316,9 @@ async function run(){
        else {current.error=e.message||'Не удалось измерить скорость';current.phase='error'}
      }
      results.push(current);historyTable();
+     // A batch can share the same exit IP. Do not retry or move to the next
+     // route after a rate limit, even if the request was a latency probe.
+     if(pauseFor(current.error)||remaining())break;
      if(view.revision!==context.revision||view.active!==context.active){
        current.phase='error';current.error='Проверка прервана из-за изменения настроек';break
      }
@@ -305,7 +352,7 @@ window.renderSpeedConsole=(v,running,renderRouter)=>{
    config=window.speedHistory.limits('client',{seconds:10,mib:40,streams:4,family:0});
    config.onchange=()=>{budget();draw()};
    $('speed-console').querySelector('.sp-area').after(config.root);
-   window.speedHistory.mount(host,drawRows,window.renderRouterMeasurement);
+   window.speedHistory.mount(host,drawRows,window.renderRouterMeasurement,syncPauses);
    $('sp-channel').onchange=()=>{current=null;phase='';budget();draw()};
    $('sp-browser').onclick=()=>selectMode('client');$('sp-router').onclick=()=>selectMode('router');
    $('sp-launch').onclick=run;draw()

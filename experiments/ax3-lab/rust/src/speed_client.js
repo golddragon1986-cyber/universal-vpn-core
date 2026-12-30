@@ -57,15 +57,25 @@ function concat(chunks){
   let i=0;for(const c of chunks){out.set(c,i);i+=c.length}
   return out
 }
+// Cloudflare can supply either delta-seconds or an HTTP date. Use its own
+// Date for the latter so clock skew on the client does not shorten the pause.
+function retryAfter(headers){
+  const raw=headers.get('retry-after')||'';
+  const date=Date.parse(headers.get('date'));
+  const seconds=/^\d+$/.test(raw)?Number(raw):
+    (/^[a-z]{3},/i.test(raw)?Math.ceil((Date.parse(raw)-(Number.isFinite(date)?date:Date.now()))/1000):NaN);
+  return Number.isSafeInteger(seconds)&&seconds>0&&seconds<1e9?seconds:120
+}
 function parseHeader(value,path){
   const i=value.indexOf('\r\n\r\n');
   if(i<0){if(value.length>16384)error('Некорректный ответ Cloudflare');return}
   const lines=value.slice(0,i).split('\r\n'),code=Number(lines.shift().split(' ')[1]);
   const headers=new Map(lines.map(l=>[l.slice(0,l.indexOf(':')).toLowerCase(),l.slice(l.indexOf(':')+1).trim()]));
-  if(code===403){
+  if(code===403||code===429){
     // Store only the phase and the official challenge signal. A local API
     // denial is handled separately by post() and must never be labelled here.
     const phase=path==='/cdn-cgi/trace'?'trace':path==='/__down?bytes=0'?'ping':path.startsWith('/__up?')?'up':'down';
+    if(code===429)throw Error('Cloudflare · HTTP 429 · '+phase+' · '+retryAfter(headers));
     const challenge=headers.get('cf-mitigated')==='challenge'?' · challenge':'';
     throw Error('Cloudflare · HTTP 403 · '+phase+challenge)
   }
@@ -74,7 +84,7 @@ function parseHeader(value,path){
   if(!Number.isSafeInteger(length)||length<0||length>8*MiB||headers.has('transfer-encoding'))error('Некорректный ответ Cloudflare');
   return {length,offset:i+4,headers}
 }
-// Four TLS connections share one streaming response. Only one reader pulls
+// Parallel TLS connections share one streaming response. Only one reader pulls
 // from fetch. Frames may be split anywhere, including inside the header.
 function demux(reader,count,signal){
   const queues=Array.from({length:count},()=>[]);
@@ -148,6 +158,27 @@ function channel(tls,index,count,take,post,signal){
   return {request,handshake:async()=>{while(!tls.ready())await read()}}
 }
 
+// Serialize only the start of each HTTP request. Recalculate the spacing
+// when a timer fires late instead of catching up with a burst of requests.
+function requestPacer(signal){
+  let pending=Promise.resolve(),last=-Infinity;
+  return gap=>{
+    const next=pending.then(async()=>{
+      signal.throwIfAborted();
+      const wait=Math.ceil(last+gap-performance.now());
+      if(wait>0)await new Promise((resolve,reject)=>{
+        const id=setTimeout(()=>{signal.removeEventListener('abort',cancel);resolve()},wait);
+        function cancel(){clearTimeout(id);reject(signal.reason)}
+        signal.addEventListener('abort',cancel,{once:true})
+      });
+      signal.throwIfAborted();
+      last=performance.now()
+    });
+    pending=next.catch(()=>{});
+    return next
+  }
+}
+
 // Limit the number of handshakes for short or low-volume runs. For a longer
 // transfer a larger window of concurrent requests helps on high-latency paths.
 function adaptiveStreams(ping,{seconds,mib}){
@@ -219,7 +250,9 @@ async function session(route,view,signal,update,limits,calibrate){
     const lanes=engines.map((tls,i)=>channel(tls,i,count,take,post,timeout.signal));
     await Promise.all(lanes.map(lane=>lane.handshake()));
     const request=lanes[0].request;
+    const pace=count>=8?requestPacer(timeout.signal):null;
     async function trace(lane){
+      if(pace)await pace(80);
       const probe=await lane.request('/cdn-cgi/trace');
       const ip=/^ip=([a-fA-F0-9.:]+)$/m.exec(probe.body)?.[1];
       const colo=/^colo=([A-Z]{3})$/m.exec(probe.body)?.[1];
@@ -244,6 +277,7 @@ async function session(route,view,signal,update,limits,calibrate){
     };
     const times=[];
     for(let i=0;i<(calibrate?4:6);i++){
+      if(pace)await pace(80);
       const r=await request('/__down?bytes=0');check(r);
       if(i)times.push(r.ms)
     }
@@ -268,12 +302,21 @@ async function session(route,view,signal,update,limits,calibrate){
         update({phase,rate:bytes*8/Math.max(performance.now()-start,1)/1000})
       };
       async function transfer(lane,index){
-        // All supported MiB presets split exactly into 1 or 4 equal shares.
-        let leftBytes=limit/count,n=65536,previousTime=0;
+        // At high concurrency the old 64 KiB start produced several waves
+        // of small requests within one RTT. Give short runs smaller blocks.
+        let leftBytes=limit/count,previousTime=0;
+        let n=pace?(duration===5000?MiB/4:duration===10000?MiB/2:MiB):65536;
         while(leftBytes>0){
           signal.throwIfAborted();
+          if(pace){
+            try{await pace(up?50:80)}
+            catch(e){if(expired&&!signal.aborted&&e.name==='AbortError')break;throw e}
+          }
           const left=end-performance.now();
           if(left<=0||previousTime&&left<Math.max(ping*1.35,previousTime*0.45,45))break;
+          // Avoid another request just for a small tail of a fixed budget.
+          const cap=(up?2:8)*MiB;
+          if(pace&&leftBytes<=cap&&leftBytes<=n*1.5)n=leftBytes;
           n=Math.min(n,leftBytes);
           let r;
           try{
@@ -290,7 +333,7 @@ async function session(route,view,signal,update,limits,calibrate){
           update({[phase+'Bytes']:total});
           report();
           const nextMs=Math.min(1200,(end-performance.now())*0.65);
-          n=Math.min(up?2*MiB:8*MiB,Math.max(16384,Math.round(n*nextMs/Math.max(1,r.ms))),n*8)
+          n=Math.min(cap,Math.max(16384,Math.round(n*nextMs/Math.max(1,r.ms))),n*8)
         }
       }
       await Promise.all(lanes.map(transfer));

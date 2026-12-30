@@ -130,7 +130,7 @@ function showBudget(host,p,count){
  host.append(title,' · ',[p.seconds?units(p.seconds*count,'с'):'',p.mib?units(p.mib*count,'МиБ'):''].filter(Boolean).join(' / '));
  if(count>1)host.append(' · ',el('span','','Каналы'),' '+count)
 }
-let serial=0,seen,active=false,firstLoad=true,paintClient,paintRouter,entries=[];
+let serial=0,seen,active=false,firstLoad=true,paintClient,paintRouter,onHistory,entries=[];
 let warned=false;
 const warn=msg=>{warned=!!msg;$('sp-warning').hidden=!msg;$('sp-warning').textContent=msg||''};
 const status={error:'Ошибка замера',partial:'С ошибками',canceled:'Остановлено',done:'Завершено'};
@@ -194,6 +194,7 @@ async function load(openId){
    const open=new Set(openId?[]:[...host.querySelectorAll('details[open]')].map(n=>n.dataset.run));
    if(openId)open.add(openId);
    entries=data.history.slice(0,10);
+   onHistory?.(entries);
    $('sp-count').textContent=entries.length+' / 10';
    const items=entries.map(r=>item(r,open.has(r.id)));
    host.replaceChildren(...items.map(r=>r.d));
@@ -204,7 +205,8 @@ async function load(openId){
    return !openId||entries.some(r=>r.id===openId)
  }catch(e){if(serial===ticket)warn('Не удалось прочитать историю замеров');return false}
 }
-function mount(host,clientTable,routerTable){
+function mount(host,clientTable,routerTable,onLoad){
+ onHistory=onLoad;
  paintClient=clientTable;paintRouter=routerTable;
  const archive=el('div','box');archive.id='sp-archive';
  const title=el('h3'),count=el('small');count.id='sp-count';

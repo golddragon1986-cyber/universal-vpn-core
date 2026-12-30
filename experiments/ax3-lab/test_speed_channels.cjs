@@ -13,6 +13,13 @@ const src = path.join(__dirname, 'rust', 'src');
   const parse=scope.window.parse;
   const paths={trace:'/cdn-cgi/trace',ping:'/__down?bytes=0',down:'/__down?bytes=65536',up:'/__up?bytes=1024'};
   for(const [phase,url] of Object.entries(paths)){
+    for(const [header,seconds] of [
+      ['Retry-After: 37',37],['Retry-After: invalid',120],['',120],
+      ['Date: Wed, 30 Dec 2026 10:00:00 GMT\r\nRetry-After: Wed, 30 Dec 2026 10:03:00 GMT',180]
+    ]){
+      const response='HTTP/1.1 429 Too Many Requests\r\n'+header+'\r\n\r\n';
+      assert.throws(()=>parse(response+'private response',url),e=>e.message==='Cloudflare · HTTP 429 · '+phase+' · '+seconds);
+    }
     for(const challenge of [false,true]){
       const head='HTTP/1.1 403 Forbidden\r\n'+(challenge?'Cf-Mitigated: challenge\r\n':'')+'Content-Type: text/html\r\n\r\n';
       assert.equal(parse(head.slice(0,-1),url),undefined);
@@ -249,6 +256,19 @@ const state = {active,channel:'BAL-warp',preferred:'BAL-warp',revision:4,pending
       assert(await page.locator('#diagnostics').evaluate(e=>e.scrollWidth<=e.clientWidth+1),'diagnostics '+width);
       if(process.env.SPEED_SCREENSHOTS)await box.screenshot({path:path.join(process.env.SPEED_SCREENSHOTS,width+'.png')});
     }
+    // A provider rate limit ends a batch even if more routes are enabled.
+    await page.locator('#sp-browser').click();
+    await page.locator('#sp-channel').selectOption('channels');
+    await page.evaluate(()=>{
+      window.testRoutes=[];
+      window.clientSpeedTest=async route=>{window.testRoutes.push(route);throw Error('Cloudflare · HTTP 429 · down · 90')}
+    });
+    await start.click();
+    await page.locator('#sp-error').getByText(/HTTP 429/).waitFor();
+    assert.deepEqual(await page.evaluate(()=>window.testRoutes),[channels[0].channel]);
+    assert.match(await start.innerText(),/Пауза/);
+    assert(await start.isDisabled());
+    await page.locator('#sp-router').click();
     await page.evaluate(()=>window.panelI18n.setLanguage('en'));
     await modes.getByRole('button',{name:'From router',exact:true}).waitFor();
     assert(await modes.getByRole('button',{name:'From client',exact:true}).isVisible());
@@ -265,6 +285,18 @@ const state = {active,channel:'BAL-warp',preferred:'BAL-warp',revision:4,pending
     assert(await page.locator('#diag-result').isVisible());
     assert(await modes.isHidden());
     assert.equal(new URL(page.url()).search,'?tab=diagnostics');
+    await page.locator('#diag-speed').click();
+    await page.reload();
+    await start.waitFor();
+    await page.locator('#sp-error').getByText(/HTTP 429/).waitFor();
+    assert.match(await start.innerText(),/Пауза|Paused/);
+    assert(await start.isDisabled());
+    await page.evaluate(()=>{
+      const now=Date.now();
+      Date.now=()=>now+95000
+    });
+    await page.waitForFunction(()=>!document.getElementById('sp-launch').disabled);
+    assert.equal(saved.length,3,'no timed restart after cooldown');
     assert.deepEqual(errors,[]);
     console.log('PASS individual and batch speed tests, applied channels, cancel, RU/EN and 320–1422 px');
   }finally{await browser.close()}
