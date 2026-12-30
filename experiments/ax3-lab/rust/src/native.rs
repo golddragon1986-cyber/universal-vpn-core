@@ -1582,7 +1582,7 @@ fn operation(edit: bool, req: Value, log: &mut Option<crate::system::Ticket>) ->
     if !edit && module=="network" && action=="guard_status" {
         return crate::router::guard::status()
     }
-    if edit && module == "network" && action == "guard_update" {
+    if edit && module == "network" && matches!(action, "guard_install" | "guard_update") {
         let _guard = CHANGE.try_lock().map_err(|_| "Панель занята")?;
         current_revision(&read(ACTIVE)?, &req)?;
         if crate::router::recovery::pending() || crate::veth::moving()
@@ -1590,7 +1590,11 @@ fn operation(edit: bool, req: Value, log: &mut Option<crate::system::Ticket>) ->
         {
             return Err("Дождитесь завершения активных задач");
         }
-        return crate::router::guard::update(args);
+        return if action == "guard_install" {
+            crate::router::guard::install(args)
+        } else {
+            crate::router::guard::update(args)
+        };
     }
     if module=="network" && matches!((edit,action),(false,"router_audit")|(true,"router_restore")) {
         let _guard = CHANGE.try_lock().map_err(|_| "Панель занята")?;
@@ -2152,7 +2156,7 @@ pub(crate) fn dispatch_from(path:&str, post:bool, body:&[u8], peer:Option<std::n
         let allowed = matches!(path, "/api/native/draft" | "/api/native/discard")
             || (path == "/api/native/edit" && matches!(args["module"].as_str(),
                 Some("vpn"|"network"|"geo"|"automation"|"library"|"channel"|"scenario"))
-                && !matches!(args["action"].as_str(), Some("client_sync"|"router_restore"|"guard_update")));
+                && !matches!(args["action"].as_str(), Some("client_sync"|"router_restore"|"guard_install"|"guard_update")));
         if !allowed || setup_draft(&args).is_err() {
             return (BAD,json!({"ok":false,"message":"Обновите страницу быстрой настройки"}));
         }

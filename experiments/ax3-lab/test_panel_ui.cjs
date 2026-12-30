@@ -81,8 +81,10 @@ function installMocks(initial) {
       return reply({ok:true, scenario_capture:false});
     if (module === 'speed' && action === 'status') return reply({ok:true,running:false});
     if (module === 'vpn' && action === 'subscription') return reply({ok:true});
-    if (module==='network' && action==='guard_status')
+    if (module==='network' && action==='guard_status'){
+      if(api.guardPolls?.length)api.guard=api.guardPolls.shift();
       return reply(api.guard??={ok:true,state:'normal',mode:'individual',locks:['10.0.0.35'],dns:'router',token:'guard-id'});
+    }
     if (module === 'network' && action === 'router_audit' && status.router_pending) return reply({
       ok:true,recovery:true,checked:2,remaining:1,token:'undo-preview',can_restore:!status.conflict,
       changes:[{path:'Маршрут IPv4',key:'2/2',problem:'restored',fields:[],repairable:true},
@@ -127,6 +129,12 @@ function installMocks(initial) {
           api.unexpected.push(path);
         } else if (body.id !== status.active || body.revision !== status.revision) {
           result = {ok:false, message:'Настройки изменились в другой вкладке. Откройте редактор заново'};
+        } else if (body.module === 'network' && body.action === 'guard_install') {
+          const {confirm,mode,locks,dns}=body.args;
+          if(!confirm||api.guard.state!=='off')throw Error('Unconfirmed or repeated guard installation');
+          const normal={ok:true,state:'normal',mode,locks,dns};
+          result=api.guard={...normal,state:'check'};
+          api.guardPolls=[normal,{...normal,token:'installed-id'}];
         } else if (body.module === 'network' && body.action === 'guard_update') {
           const {confirm,token,mode,locks,dns}=body.args;
           if(confirm!==true||token!==api.guard.token)throw Error('Missing guard confirmation');
@@ -619,8 +627,17 @@ async function emergencyRouter(browser,errors){
   await page.evaluate(()=>{testAPI.guard={ok:true,state:'off'}});
   await host.locator('#guard-status').click();
   await host.getByText('Контроль не установлен',{exact:true}).waitFor();
-  assert(await apply.isHidden());
+  assert(await apply.isEnabled());
+  assert(await save.isHidden());
+  assert.equal(await apply.innerText(),'Установить контроль');
   assert.equal(await host.locator('#guard-task').inputValue(),'install');
+  await page.evaluate(()=>{window.confirm=text=>{testAPI.guardConfirm=text;return false}});
+  await apply.click();
+  assert.match(await page.evaluate(()=>testAPI.guardConfirm),/Fail-open.*напрямую через провайдера/);
+  assert.equal(await page.evaluate(()=>testAPI.submissions.length),2);
+  await page.evaluate(()=>{window.confirm=()=>true});
+  await host.locator('#guard-task').selectOption('manual');
+  assert(await apply.isHidden());
   await host.locator('#guard-mode').selectOption('individual');
   await host.locator('#guard-locks').fill('192.168.88.10\n192.168.88.64/26');
   await host.locator('#guard-dns').selectOption('custom');
@@ -638,11 +655,28 @@ async function emergencyRouter(browser,errors){
   await host.locator('#guard-mode').selectOption('open');
   await host.locator('#guard-dns').selectOption('router');
   assert.equal(await download(),guardFiles['/assets/guard.rsc']);
+  await host.locator('#guard-task').selectOption('install');
+  assert(await save.isHidden());
+  await apply.click();
+  await host.getByText('Ожидаем первые проверки Netwatch…').waitFor();
+  assert(await apply.isDisabled());
+  assert(await host.locator('#guard-status').isDisabled());
+  await host.getByText('Контроль установлен. Netwatch работает.').waitFor({timeout:8000});
+  const installs=await page.evaluate(()=>testAPI.submissions.filter(s=>s.body.action==='guard_install'));
+  assert.equal(installs.length,1);
+  assert.equal(installs[0].path,'native/edit');
+  assert.deepEqual(installs[0].body.args,{mode:'open',locks:[],dns:'router',confirm:true});
+  assert.equal(await host.locator('#guard-task').inputValue(),'policy');
+  assert.equal(await host.locator('#guard-task option[value=manual]').count(),0);
+  assert.equal(await apply.innerText(),'Применить изменения');
+  assert(await apply.isEnabled());
+  assert(await save.isHidden());
+  assert(await page.locator('#draft-bar').isHidden());
   await host.locator('#guard-task').selectOption('remove');
   assert.equal(await download(),guardFiles['/assets/guard-remove.rsc']);
   await host.locator('#guard-task').selectOption('usb');
   assert.equal(await download(),guardFiles['/assets/guard-usb.rsc']);
-  assert.equal(await page.evaluate(()=>testAPI.submissions.length),2);
+  assert.equal(await page.evaluate(()=>testAPI.submissions.length),3);
   assert(await host.evaluate(e=>e.scrollWidth<=e.clientWidth+1));
   await page.close();
   const reader=await openPanel(browser,'core',{...status(),router_configured:true,read_only:true},errors);

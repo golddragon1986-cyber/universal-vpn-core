@@ -2,11 +2,16 @@
 //! precede our generated policy. They are never adopted or deleted by it.
 use super::select::{FILTER, MANGLE, NAT, RAW};
 use super::*;
+mod install;
+pub(crate) use install::install;
+#[cfg(test)]
+pub(super) use install::install_with;
 mod policy;
 mod rules;
 #[cfg(test)]
 mod tests;
 
+const INSTALLER: &str = include_str!("../../../veth/guard.rsc");
 const LOCK: &str = "uvpn-guard-lock";
 const ALL: &str = "0.0.0.0/0";
 const INVALID: &str = "Проверьте установку и состояние аварийного режима RouterOS";
@@ -19,7 +24,7 @@ const PROBE: &str = concat!(
 // The v1 monitor body is fixed. RouterOS normalizes line endings on import.
 // Never return script contents or evaluate any router-supplied source.
 fn monitor_body() -> &'static str {
-    let source = include_str!("../../../veth/guard.rsc");
+    let source = INSTALLER;
     let Some((_, script)) = source.split_once("test-script={") else { return "" };
     let Some((body, _)) = script.split_once("\n} do={") else { return "" };
     body.trim_end().strip_suffix('}').unwrap_or("").trim()

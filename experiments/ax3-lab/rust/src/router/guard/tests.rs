@@ -425,3 +425,33 @@ fn interrupted_writes_never_release_old_protection_early() {
         }
     }
 }
+
+#[test]
+fn one_time_install_checks_prerequisites_and_does_not_retry_lost_replies() {
+    let api = fixture();
+    let request = json!({"confirm":true,"mode":"open","locks":[],"dns":"router"});
+    assert!(install_with(&api, &request, |_| panic!("already installed")).is_err());
+    {
+        let mut rows = api.rows.borrow_mut();
+        for path in [MANGLE, RAW, FILTER, "tool/netwatch"] {
+            rows[path] = json!([]);
+        }
+        rows[NAT].as_array_mut().unwrap().retain(|r| r["comment"] == "uvpn-main: routing");
+        rows[ACL].as_array_mut().unwrap().retain(|r| r["list"] == SCOPE);
+    }
+    api.reject.set(true);
+    assert!(install_with(&api, &request, |_| panic!("no write access")).is_err());
+    api.reject.set(false);
+    api.rows.borrow_mut()["ip/dns"]["allow-remote-requests"] = false.into();
+    assert!(install_with(&api, &request, |_| panic!("disabled DNS")).is_err());
+    api.rows.borrow_mut()["ip/dns"]["allow-remote-requests"] = true.into();
+    assert_eq!(install_with(&api, &request, |_| Err("probe failed")), Err("probe failed"));
+    assert!(api.writes.borrow().is_empty());
+    api.fail.set(1);
+    assert!(install_with(&api, &request, |_| Ok(())).is_err());
+    let writes = api.writes.borrow();
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0].0, "POST");
+    assert_eq!(writes[0].1, "execute");
+    assert!(writes[0].2["script"].as_str().unwrap().contains(monitor_body()));
+}

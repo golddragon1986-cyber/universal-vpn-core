@@ -946,3 +946,28 @@ fn chr_guard_policy() -> Checked<()> {
     }
     Ok(())
 }
+
+// A fresh throwaway VM with only the service account's usual REST rights.
+// This test runs the exact embedded template. Never submit the same install
+// again, even if the status is transient during the first Netwatch interval.
+#[test]
+#[ignore = "only for the isolated RouterOS guard fixture without a monitor"]
+fn chr_guard_install() -> Checked<()> {
+    let api = isolated_chr("uvpnc-guard-lab")?;
+    let request = json!({"confirm":true,"mode":"open","locks":[],"dns":"router"});
+    assert_eq!(guard::inspect(&api)?["state"], "off");
+    let mut result = guard::install_with(&api, &request, |address| {
+        assert_eq!(address.to_string(), "172.31.41.1");
+        Ok(())
+    })?;
+    for _ in 0..15 {
+        if result["token"].is_string() { break; }
+        std::thread::sleep(Duration::from_secs(1));
+        result = guard::inspect(&api)?;
+    }
+    assert_eq!(result["state"], "normal", "{result}");
+    assert!(result["token"].is_string());
+    assert!(guard::install_with(&api, &request, |_| panic!("already installed")).is_err());
+    assert_eq!(guard::inspect(&api)?["token"], result["token"]);
+    Ok(())
+}

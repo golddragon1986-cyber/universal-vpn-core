@@ -1,5 +1,5 @@
-// Only change verified emergency policy data over REST. Legacy installation,
-// removal and USB repair remain explicit RouterOS administrator operations.
+// Send only confirmed policy parameters. Installation is a single mutation,
+// followed by read-only checks while Netwatch collects its first samples.
 (()=>{
 'use strict';
 const modes=[['open','Fail-open · Общий маршрут'],['closed','Fail-closed · Защита от прямого выхода'],['individual','Индивидуально по IP']];
@@ -36,7 +36,19 @@ const copy={
  'Применить параметры аварийного режима в RouterOS?':'Apply emergency settings to RouterOS?',
  'Параметры аварийного режима сохранены.':'Emergency settings saved.',
  'Дождитесь штатного режима и нажмите «Проверить режим».':'Wait for normal operation and select Check mode.',
- 'Контроль ещё не установлен. Для этой установки нужен однократный импорт в RouterOS.':'Monitoring is absent. This installation needs a one-time import into RouterOS.',
+ 'Контроль уже установлен или есть конфликт. Нажмите «Проверить режим»':'Monitoring is installed or conflicts with existing entries. Select Check mode.',
+ 'RouterOS не подтвердил установку. Сначала нажмите «Проверить режим»':'RouterOS did not confirm installation. Select Check mode first.',
+ 'Для установки контроля дождитесь готовности панели, ядра и DNS контейнера':'Wait for the panel, core and container DNS to be ready before installing monitoring',
+ 'Подтвердите установку контроля в RouterOS':'Confirm installation of RouterOS monitoring',
+ 'Установка аварийного режима RouterOS':'Install RouterOS emergency monitoring',
+ 'Установить контроль в RouterOS?':'Install monitoring in RouterOS?',
+ 'Панель создаст Netwatch и правила аварийного режима в RouterOS. Общий черновик останется без изменений.':'The panel will set up Netwatch and emergency rules on RouterOS. The shared draft will stay untouched.',
+ 'Устанавливаем контроль в RouterOS…':'Installing monitoring in RouterOS…',
+ 'Ожидаем первые проверки Netwatch…':'Waiting for the first Netwatch checks…',
+ 'Контроль установлен. Netwatch работает.':'Monitoring is installed. Netwatch is running.',
+ 'Готовность контроля не подтверждена. Нажмите «Проверить режим».':'Monitoring readiness could not be confirmed. Select Check mode.',
+ 'Ручная установка из файла':'Manual installation from file',
+ 'Если установка из панели недоступна, импортируйте сценарий вручную в RouterOS.':'If installation from the panel is unavailable, import the script manually in RouterOS.',
  'Резервный DNS не вернул реальный IPv4 для example.org':'The fallback DNS server did not return a real IPv4 address for example.org',
  'DNS роутера должен принимать запросы из LAN и работать без контейнера':'Router DNS must accept LAN requests and work independently of the container',
  'Укажите независимый IPv4-адрес резервного DNS или выберите DNS роутера':'Use an independent fallback DNS IPv4 address or select router DNS',
@@ -111,9 +123,11 @@ window.renderRouterGuard=v=>{
      r.prefixes>0&&tr('Известные VPN-сети')+' '+r.prefixes,r.volumes>0&&tr('Пути на диске с UUID')+' '+r.volumes].filter(Boolean).join(' · ');
    const legacy=r.state==='off';
    task.options[0]=new Option(tr(legacy?'Установить контроль':'Изменить параметры'),legacy?'install':'policy');
+   task.querySelector('[value=manual]')?.remove();
+   if(legacy)task.add(new Option(tr('Ручная установка из файла'),'manual'));
    task.selectedIndex=0;
    mode.value=r.mode||'open';
-   locks.value=r.mode==='individual'?r.locks.join('\n'):'';
+   locks.value=r.mode==='individual'?r.locks?.join('\n')||'':'';
    server.value=r.dns&&r.dns!=='router'?r.dns:'';
    dns.value=server.value?'custom':'router';
    update()
@@ -142,7 +156,8 @@ window.renderRouterGuard=v=>{
  const resolverField=field('Резервный DNS',dns),hostField=field('IPv4',server);
  const explanation=el('div','stack guard-notes'),result=el('div','stack');
  result.setAttribute('role','status');
- const editable=()=>current?.state==='normal'&&!!current.token;
+ const ready=r=>r?.state==='normal'&&!!r.token;
+ const editable=()=>task.value==='install'?current?.state==='off':task.value==='policy'&&ready(current);
  function busy(value){
     check.disabled=value;
     form.setAttribute('aria-busy',String(value));
@@ -150,8 +165,9 @@ window.renderRouterGuard=v=>{
     apply.disabled=value||!editable()
  }
  const update=()=>{
-    apply.hidden=task.value!=='policy';save.hidden=!apply.hidden;
-    apply.disabled=!editable();
+    apply.hidden=task.value!=='policy'&&task.value!=='install';save.hidden=!apply.hidden;
+    apply.textContent=tr(task.value==='install'?'Установить контроль':'Применить изменения');
+    apply.disabled=check.disabled||!editable();
     const off=task.value==='remove'||task.value==='usb';
     policy.hidden=off;ips.hidden=off||mode.value!=='individual';
     resolverField.hidden=off;
@@ -161,7 +177,8 @@ window.renderRouterGuard=v=>{
     if(off){explanation.append(hint('После удаления восстановится поведение без аварийного режима. Если контейнер уже недоступен, возможен прямой выход или потеря связи.'));return}
     explanation.append(hint('При выборочной маршрутизации новые DNS-запросы получат реальные IP и пойдут по общему маршруту. Старые FakeIP через WAN блокируются.'));
     if(mode.value==='open')explanation.append(hint('В режиме Fail-open весь перехватываемый интернет-трафик пойдёт напрямую через провайдера.'));
-    if(task.value==='install')explanation.append(hint('Контроль ещё не установлен. Для этой установки нужен однократный импорт в RouterOS.'));
+    if(task.value==='install')explanation.append(hint('Панель создаст Netwatch и правила аварийного режима в RouterOS. Общий черновик останется без изменений.'));
+    if(task.value==='manual')explanation.append(hint('Если установка из панели недоступна, импортируйте сценарий вручную в RouterOS.'));
     explanation.append(hint('Для резервного DNS выберите независимый резолвер. DNS роутера должен принимать запросы из LAN и работать без контейнера.'));
     if(mode.value!=='open')explanation.append(hint('Для защищённых клиентов блокируются известные VPN-сети. При полном перехвате останутся локальные адреса и управление роутером.'));
     if(mode.value==='individual')explanation.append(hint('Остальные клиенты используют общий маршрут. Закрепите IP защищённых устройств в DHCP.'));
@@ -169,30 +186,54 @@ window.renderRouterGuard=v=>{
  };
  for(const selector of [task,mode,dns])selector.onchange=update;
  form.addEventListener('input',e=>{if(e.target!==task)dirty=true});
+ async function waitForMonitor(status){
+    for(const delay of [1000,2000,3000,5000,5000,5000]){
+       if(ready(status)||status.prerequisite||!['check','normal'].includes(status.state))break;
+       info.textContent=tr('Ожидаем первые проверки Netwatch…');
+       await new Promise(resolve=>setTimeout(resolve,delay));
+       if(host.hidden||!host.isConnected)break;
+       status=await window.moduleRun('network','guard_status',{},version)
+    }
+    return status
+ }
  const apply=writeButton('Применить изменения',async()=>{
-    if(!editable()||task.value!=='policy'||check.disabled)return;
+    if(!editable()||check.disabled)return;
+    const install=task.value==='install';
     result.replaceChildren();
     try{
        const list=mode.value==='individual'?protectedList(locks.value).split(','):[];
        const addr=dns.value==='router'?'router':resolver(server.value);
        const selected=tr(new Map(modes).get(mode.value));
        const target=addr==='router'?tr('DNS роутера'):addr;
-       if(!confirm([tr('Применить параметры аварийного режима в RouterOS?'),selected,list.join(', '),target,
+       if(!confirm([tr(install?'Установить контроль в RouterOS?':'Применить параметры аварийного режима в RouterOS?'),selected,list.join(', '),target,
           mode.value==='open'&&tr('В режиме Fail-open весь перехватываемый интернет-трафик пойдёт напрямую через провайдера.')].filter(Boolean).join('\n')))return;
        busy(true);
-       const args={mode:mode.value,locks:list,dns:addr,token:current.token,confirm:true};
+       const args={mode:mode.value,locks:list,dns:addr,confirm:true};
+       if(install){
+          info.className='hint';
+          info.textContent=tr('Устанавливаем контроль в RouterOS…')
+       }else args.token=current.token;
        current=null;
-       populate(await window.moduleEdit('network','guard_update',args,version));
-       result.append(el('div','positive',tr('Параметры аварийного режима сохранены.')))
-    }catch(e){result.append(el('div','negative',tr(e.message)))}
+       const response=await window.moduleEdit('network',install?'guard_install':'guard_update',args,version);
+       populate(install?await waitForMonitor(response):response);
+       if(install&&!ready(current))result.append(el('div','warn',tr('Готовность контроля не подтверждена. Нажмите «Проверить режим».')));
+       else result.append(el('div','positive',tr(install?'Контроль установлен. Netwatch работает.':'Параметры аварийного режима сохранены.')))
+    }catch(e){
+       if(install&&!current){
+          info.className='warn';
+          info.textContent=tr('Готовность контроля не подтверждена. Нажмите «Проверить режим».')
+       }
+       result.append(el('div','negative',tr(e.message)))
+    }
     finally{busy(false)}
  });
  apply.id='guard-apply';apply.className='primary';
  const save=button('Скачать сценарий RouterOS',async()=>{
     save.disabled=true;result.replaceChildren();
     try{
-       const op=task.value,selected=mode.value,standalone=op==='remove'||op==='usb';
-       if(!modes.some(([k])=>k===selected)||!['install','usb','remove'].includes(op)||op==='install'&&current?.state!=='off')throw Error('RouterOS');
+       const op=task.value==='manual'?'install':task.value,selected=mode.value,standalone=op==='remove'||op==='usb';
+       if(!standalone&&(task.value!=='manual'||current?.state!=='off'))throw Error(tr('Готовность контроля не подтверждена. Нажмите «Проверить режим».'));
+       if(!standalone&&!modes.some(([k])=>k===selected))throw Error(tr('Проверьте параметры аварийного режима'));
        const list=!ips.hidden?protectedList(locks.value):'';
        const addr=hostField.hidden?'router':resolver(server.value);
        const response=await fetch(standalone?'/assets/guard-'+op+'.rsc':'/assets/guard.rsc',{cache:'no-store'});

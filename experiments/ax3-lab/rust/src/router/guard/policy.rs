@@ -31,7 +31,7 @@ fn client(text: &str) -> Checked<String> {
         canonical
     })
 }
-fn protections(mode: &str, locks: &[String]) -> Checked<BTreeSet<String>> {
+pub(super) fn protections(mode: &str, locks: &[String]) -> Checked<BTreeSet<String>> {
     match mode {
         "open" if locks.is_empty() => Ok(BTreeSet::new()),
         "closed" if locks.is_empty() || locks == [ALL] => Ok(BTreeSet::from([ALL.to_owned()])),
