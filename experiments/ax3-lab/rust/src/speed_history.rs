@@ -67,6 +67,7 @@ struct ClientRow {
     name: String,
     route: String,
     phase: String,
+    streams: Option<usize>,
     ip: Option<std::net::IpAddr>,
     colo: Option<String>,
     hops: Option<Vec<String>>,
@@ -81,9 +82,12 @@ struct ClientRow {
 fn text(s: &str) -> bool {
     !s.is_empty() && s.len() <= 512 && !s.contains("://") && !s.chars().any(char::is_control)
 }
-fn client_row(data: &Value, limits: super::Limits) -> Checked<Value> {
+fn client_row(data: &Value, limits: super::Limits, count: usize, family: u64) -> Checked<Value> {
     let r: ClientRow = serde_json::from_value(data.clone()).map_err(|_| INVALID)?;
-    if !text(&r.name)
+    if r.streams.is_some_and(|s| !matches!(s, 1 | 4 | 8 | 16) || (count != 0 && s != count))
+        || (r.phase == "done" && count == 0 && r.streams.is_none())
+        || (family != 0 && r.ip.is_some_and(|ip| ip.is_ipv4() != (family == 4)))
+        || !text(&r.name)
         || !text(&r.route)
         || !(matches!(r.route.as_str(), "selected" | "scenario" | "DIRECT")
             || r.route.starts_with("CHANNEL-"))
@@ -121,14 +125,17 @@ fn client_entry(args: &Value) -> Checked<Value> {
         .filter(|v| v.len() == 32 && v.bytes().all(|c| c.is_ascii_hexdigit()))
         .ok_or(INVALID)?;
     let limits = super::Limits::parse(&args["limits"])?;
-    let streams = super::client::streams(&args["limits"]).map_err(|_| INVALID)?;
+    let family = super::client::family(&args["limits"]).map_err(|_| INVALID)?;
+    let streams = if args["limits"]["streams"] == 0 { 0 } else {
+        super::client::streams(&args["limits"]).map_err(|_| INVALID)?
+    };
     let items = args["routes"]
         .as_array()
         .filter(|v| !v.is_empty() && v.len() <= 1024)
         .ok_or(INVALID)?;
     let rows = items
         .iter()
-        .map(|r| client_row(r, limits))
+        .map(|r| client_row(r, limits, streams, family))
         .collect::<Checked<Vec<_>>>()?;
     let status = if args["canceled"] == true || rows.iter().any(|r| r["phase"] == "canceled") {
         "canceled"
@@ -144,7 +151,7 @@ fn client_entry(args: &Value) -> Checked<Value> {
         .map(|r| r["downBytes"].as_u64().unwrap_or(0) + r["upBytes"].as_u64().unwrap_or(0))
         .sum::<u64>();
     Ok(
-        json!({"id":format!("c-{id}"),"source":"client","streams":streams,"status":status,"routes":rows,"limits":limits,"bytes":bytes}),
+        json!({"id":format!("c-{id}"),"source":"client","family":family,"streams":streams,"status":status,"routes":rows,"limits":limits,"bytes":bytes}),
     )
 }
 pub(crate) fn record(args: &Value) -> Checked<Value> {
@@ -207,6 +214,24 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
     #[test]
+    fn history_validates_auto_counts_and_requested_ip_without_breaking_legacy() {
+        let mut item = json!({"id":"00000000000000000000000000000001","limits":{"seconds":20,"mib":0,"streams":0,"family":6},
+            "routes":[{"name":"SV","route":"CHANNEL-1","phase":"done","down":12.3,"up":1.1,"ip":"2001:db8::1","colo":"HEL","streams":16}]});
+        let entry = client_entry(&item).unwrap();
+        assert_eq!(entry["family"], 6);
+        assert_eq!(entry["streams"], 0);
+        assert_eq!(entry["routes"][0]["streams"], 16);
+        item["limits"]["family"]=4.into();
+        assert!(client_entry(&item).is_err());
+        item["limits"]["family"]=0.into();
+        item["limits"]["streams"]=8.into();
+        assert!(client_entry(&item).is_err());
+        item["routes"][0]["streams"]=8.into();
+        assert!(client_entry(&item).is_ok());
+        item["routes"][0]["streams"]=2.into();
+        assert!(client_entry(&item).is_err());
+    }
+    #[test]
     fn invalid_or_private_input_is_not_stored() {
         let limits = super::super::Limits { seconds: 0, mib: 5 };
         for r in [
@@ -214,7 +239,7 @@ mod tests {
             json!({"name":"https://private.invalid","route":"DIRECT","phase":"error"}),
             json!({"name":"test","route":"DIRECT","phase":"error","downBytes":3145729}),
         ] {
-            assert!(client_row(&r, limits).is_err());
+            assert!(client_row(&r, limits, 1, 0).is_err());
         }
     }
 }

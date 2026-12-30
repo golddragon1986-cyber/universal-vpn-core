@@ -148,9 +148,31 @@ function channel(tls,index,count,take,post,signal){
   return {request,handshake:async()=>{while(!tls.ready())await read()}}
 }
 
+// Limit the number of handshakes for short or low-volume runs. For a longer
+// transfer a larger window of concurrent requests helps on high-latency paths.
+function adaptiveStreams(ping,{seconds,mib}){
+  const latency=ping<25?4:ping<70?8:16;
+  const time=seconds===5?4:seconds===10?8:16;
+  const size=!mib||mib>=160?16:mib>=40?8:mib>=10?4:1;
+  return Math.min(latency,time,size)
+}
 async function one(route,view,signal,update,limits={seconds:10,mib:40,streams:4}){
+  let streams=limits.streams??1;
+  if(streams===0){
+    update({phase:'calibrate'});
+    const ping=await session(route,view,signal,()=>{},{...limits,streams:1},true);
+    signal.throwIfAborted();
+    streams=adaptiveStreams(ping,limits);
+    update({phase:'connect'})
+  }
+  update({streams});
+  return session(route,view,signal,update,{...limits,streams},false)
+}
+
+async function session(route,view,signal,update,limits,calibrate){
   const count=limits.streams??1;
-  if(count!==1&&count!==4)error('Недопустимый запрос замера');
+  const family=limits.family??0;
+  if(![1,4,8,16].includes(count)||![0,4,6].includes(family))error('Недопустимый запрос замера');
   const token=crypto.getRandomValues(new Uint8Array(16));
   const timeout=new AbortController();
   let reader,opening=false,closing,expired=false;
@@ -197,10 +219,22 @@ async function one(route,view,signal,update,limits={seconds:10,mib:40,streams:4}
     const lanes=engines.map((tls,i)=>channel(tls,i,count,take,post,timeout.signal));
     await Promise.all(lanes.map(lane=>lane.handshake()));
     const request=lanes[0].request;
-    const probe=await request('/cdn-cgi/trace');
-    const ip=/^ip=([a-fA-F0-9.:]+)$/m.exec(probe.body)?.[1];
-    const colo=/^colo=([A-Z]{3})$/m.exec(probe.body)?.[1];
-    if(!ip||!colo)error('Не удалось определить узел Cloudflare');
+    async function trace(lane){
+      const probe=await lane.request('/cdn-cgi/trace');
+      const ip=/^ip=([a-fA-F0-9.:]+)$/m.exec(probe.body)?.[1];
+      const colo=/^colo=([A-Z]{3})$/m.exec(probe.body)?.[1];
+      if(!ip||!colo)error('Не удалось определить узел Cloudflare');
+      if(family&&family!==(ip.includes(':')?6:4)){
+        error(family===4?'Запрошен IPv4, Cloudflare видит IPv6. Выберите другой канал или «Авто».':
+          'Запрошен IPv6, Cloudflare видит IPv4. Выберите другой канал или «Авто».')
+      }
+      return {ip,colo}
+    }
+    const {ip,colo}=await trace(lanes[0]);
+    if(family&&count>1){
+      const probes=await Promise.all(lanes.slice(1).map(trace));
+      if(probes.some(p=>p.colo!==colo))error('Во время теста изменился узел Cloudflare')
+    }
     const path=await (await post('path')).json();
     if(!path.ok||path.route!==route||(count>1&&path.streams!==count))error('Mihomo не подтвердил канал теста');
     update({ip,colo,hops:path.chains,phase:'ping'});
@@ -209,11 +243,12 @@ async function one(route,view,signal,update,limits={seconds:10,mib:40,streams:4}
       if(observed&&observed!==colo)error('Во время теста изменился узел Cloudflare')
     };
     const times=[];
-    for(let i=0;i<6;i++){
+    for(let i=0;i<(calibrate?4:6);i++){
       const r=await request('/__down?bytes=0');check(r);
       if(i)times.push(r.ms)
     }
     const ping=times.slice().sort((a,b)=>a-b)[Math.floor(times.length/2)];
+    if(calibrate)return ping;
     const jitter=times.slice(1).reduce((sum,t,i)=>sum+Math.abs(t-times[i]),0)/(times.length-1);
     update({ping,jitter});
     // Start the channel clock after the unloaded latency samples. A group

@@ -6,6 +6,11 @@ const labels={
  'Сервер измерения':'Test server','Автовыбор у выхода VPN':'Automatic at VPN exit',
  'Выход в интернет':'Internet exit','Маршрут теста':'Test route','Загрузка':'Download',
  'Отдача':'Upload','Пинг':'Ping','Джиттер':'Jitter','Старт':'Start','Повторить':'Repeat',
+ 'Подбираем потоки':'Choosing stream count',
+ 'Нет адреса IPv4 для теста Cloudflare':'No IPv4 address for the Cloudflare test',
+ 'Нет адреса IPv6 для теста Cloudflare':'No IPv6 address for the Cloudflare test',
+ 'Запрошен IPv4, Cloudflare видит IPv6. Выберите другой канал или «Авто».':'IPv4 requested, Cloudflare sees IPv6. Select a different route or Auto.',
+ 'Запрошен IPv6, Cloudflare видит IPv4. Выберите другой канал или «Авто».':'IPv6 requested, Cloudflare sees IPv4. Select a different route or Auto.',
  'Идёт подключение':'Connecting','Определяем задержку':'Measuring latency',
  'Измеряем загрузку':'Measuring download','Измеряем отдачу':'Measuring upload',
  'Тест остановлен':'Test stopped','Результаты замера':'Test results',
@@ -147,7 +152,7 @@ const ui=()=>'<div class="stack" id="speed-browser"><div class="box" id="speed-c
   '<div id="sp-results" class="box stack" hidden><h3>Результаты замера</h3><div id="sp-history"></div></div></div><div id="speed-native" hidden></div>';
 const tr=s=>window.uiText?.(s)||s;
 const cities={FRA:'Frankfurt',HEL:'Helsinki',AMS:'Amsterdam',ARN:'Stockholm',CDG:'Paris',LHR:'London',ALA:'Almaty',WAW:'Warsaw',RIX:'Riga',TLL:'Tallinn',VIE:'Vienna',ZRH:'Zürich',IST:'Istanbul',MAD:'Madrid',MXP:'Milan',NRT:'Tokyo',SIN:'Singapore',SJC:'San Jose',IAD:'Ashburn',EWR:'Newark',LAX:'Los Angeles',MRS:'Marseille'};
-const phaseTitle={connect:'Идёт подключение',ping:'Определяем задержку',down:'Измеряем загрузку',up:'Измеряем отдачу',canceled:'Тест остановлен',done:'Тест завершён',error:'Ошибка измерения',partial:'Готово с ошибками'};
+const phaseTitle={calibrate:'Подбираем потоки',connect:'Идёт подключение',ping:'Определяем задержку',down:'Измеряем загрузку',up:'Измеряем отдачу',canceled:'Тест остановлен',done:'Тест завершён',error:'Ошибка измерения',partial:'Готово с ошибками'};
 let view,job,config,saving=false,mode='client',phase='',results=[],current,frame,refreshRouter,legacyBusy=false,version='';
 const paths=()=>[...new Map(list(view.health_nodes).filter(x=>x.channel?.startsWith('CHANNEL-')).map(x=>[x.channel,x])).values()];
 function choices(){
@@ -188,12 +193,14 @@ function siteLabel(code){
   return [code,cities[code]].filter(Boolean).join(' · ')
 }
 function drawRows(id,rows){
-  table(id,['Канал теста','Сервер измерения','Загрузка','Отдача','Пинг','Джиттер'],
+  const details=rows.length>1;
+  table(id,['Канал теста','Сервер измерения',...(details?['Протокол','Потоки']:[]),'Загрузка','Отдача','Пинг','Джиттер'],
     rows.map(r=>{
       // r.ip is the public client exit observed by Cloudflare, not its server.
       const location=el('span','',siteLabel(r.colo)||'—');
       location.translate=false;
-      return [display(r),location,...['down','up','ping','jitter'].map(k=>Number.isFinite(r[k])?
+      const extra=details?[r.ip?(r.ip.includes(':')?'IPv6':'IPv4'):'—',String(r.streams||'—')]:[];
+      return [display(r),location,...extra,...['down','up','ping','jitter'].map(k=>Number.isFinite(r[k])?
         number(r[k])+' '+tr(['up','down'].includes(k)?'Мбит/с':'мс'):'—')]
     }))
 }
@@ -207,7 +214,7 @@ function draw(){
   $('sp-arc').setAttribute('stroke-dasharray',(ratio*1000)+' 1000');
   $('sp-needle').style.transform='rotate('+(-131+ratio*262)+'deg)';
   $('sp-phase').replaceChildren();
-  if(job&&r.name)$('sp-phase').append(el('div','',r.name));
+  if(job&&r.name)$('sp-phase').append(el('div','',r.name+(r.streams?' · ×'+r.streams:'')));
   if(phase)$('sp-phase').append(el('span','',phaseTitle[phase]));
   const start=$('sp-launch');
   start.classList.toggle('sp-running',!!job);
@@ -273,7 +280,6 @@ async function run(){
    phase=job.signal.aborted?'canceled':results.every(r=>r.error)?'error':results.some(r=>r.error)?'partial':'done';
    const canceled=job.signal.aborted;
    job=null;saving=true;draw();
-   draw();
    const saved=results.length&&await window.speedHistory.save(results,canceled,limits);
    saving=false;
    controls();draw();
@@ -296,7 +302,7 @@ window.renderSpeedConsole=(v,running,renderRouter)=>{
    const css=el('style');css.textContent=style;document.head.append(css);
    $('diag-speed-modes').innerHTML='<button id="sp-browser" data-view-only type="button" aria-pressed="true">С клиента</button><button id="sp-router" data-view-only type="button" aria-pressed="false">С роутера</button>';
    host.innerHTML=ui();
-   config=window.speedHistory.limits('client',{seconds:10,mib:40,streams:4});
+   config=window.speedHistory.limits('client',{seconds:10,mib:40,streams:4,family:0});
    config.onchange=()=>{budget();draw()};
    $('speed-console').querySelector('.sp-area').after(config.root);
    window.speedHistory.mount(host,drawRows,window.renderRouterMeasurement);

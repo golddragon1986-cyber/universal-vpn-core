@@ -14,7 +14,7 @@ async function measure(limits,bytesPerMs,deny=false){
     const data=Buffer.from(await options.body.arrayBuffer()).subarray(16);
     if(url==='/api/speed/open'){
       const cfg=JSON.parse(data.subarray(2,2+data.readUInt16BE()).toString());
-      assert.deepEqual(cfg.limits,limits);
+      assert.deepEqual(cfg.limits,{...limits,streams:1});
       return {ok:true,body:{getReader:()=>reader}}
     }
     if(url==='/api/speed/path')return {ok:true,json:async()=>({ok:true,route,chains:[route]})};

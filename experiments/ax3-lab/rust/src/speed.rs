@@ -432,8 +432,15 @@ fn socks_host(s:&mut (impl Read+Write),host:&str)->io::Result<()> {
     if greeting != [5, 0] {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    let mut request = vec![5, 1, 0, 3, host.len() as u8];
-    request.extend(host.as_bytes());
+    let mut request = vec![5, 1, 0];
+    match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => { request.push(1); request.extend(ip.octets()); }
+        Ok(std::net::IpAddr::V6(ip)) => { request.push(4); request.extend(ip.octets()); }
+        Err(_) => {
+            request.extend([3, host.len() as u8]);
+            request.extend(host.as_bytes());
+        }
+    }
     request.extend([1, 187]);
     s.write_all(&request)?;
     let mut reply = [0; 4];

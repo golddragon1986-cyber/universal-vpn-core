@@ -102,7 +102,14 @@ const state = {active,channel:'BAL-warp',preferred:'BAL-warp',revision:4,pending
     assert.match(await client.innerText(),/24 МиБ.*16 МиБ/);
     const streams=client.locator('#sp-client-streams');
     assert.equal(await streams.inputValue(),'4');
-    assert.deepEqual(await streams.locator('option').allTextContents(),['4','1']);
+    assert.deepEqual(await streams.locator('option').allTextContents(),['1','4','8','16','Авто']);
+    const family=client.locator('#sp-client-family');
+    assert.equal(await family.inputValue(),'0');
+    assert.deepEqual(await family.locator('option').allTextContents(),['Авто','IPv4','IPv6']);
+    await family.selectOption('4');
+    await streams.selectOption('16');
+    await streams.selectOption('0');
+    assert.match(await client.innerText(),/Число потоков зависит/);
     await streams.selectOption('1');
     await seconds.selectOption('0'); await mib.selectOption('0');
     assert(await start.isDisabled());
@@ -156,9 +163,10 @@ const state = {active,channel:'BAL-warp',preferred:'BAL-warp',revision:4,pending
     await page.locator('#sp-channel').selectOption('DIRECT');
     await start.click();
     await client.getByText('Остановить',{exact:true}).waitFor();
-    assert(await streams.isDisabled());
+    assert(await streams.isDisabled());assert(await family.isDisabled());
     await start.click({delay:130});
     await page.locator('#sp-phase').getByText('Тест остановлен').waitFor();
+    await family.selectOption('0');
     await streams.selectOption('4');
     await page.locator('#sp-channel').selectOption('channels');
     await start.click();
@@ -174,8 +182,8 @@ const state = {active,channel:'BAL-warp',preferred:'BAL-warp',revision:4,pending
       assert.doesNotMatch(await table.locator('tbody').textContent(),/192\.0\.2\.3|2001:db8::3|LAB-SPEED-CHANNEL|CHANNEL-profile-/)
     }
     await checkServer(newest);
-    assert.deepEqual(saved[0].limits,{seconds:10,mib:40,streams:4});
-    assert.equal(saved[1].streams,1);
+    assert.deepEqual(saved[0].limits,{seconds:10,mib:40,streams:4,family:0});
+    assert.equal(saved[1].streams,1);assert.equal(saved[1].limits.family,4);
     assert.match(await newest.locator('.sp-meta').innerText(),/Потоки\s*·\s*4/);
     assert.deepEqual(await newest.locator('.sp-failed').allTextContents(),[
       'Cloudflare отклонил запрос (HTTP 403). Повторите замер позже.',

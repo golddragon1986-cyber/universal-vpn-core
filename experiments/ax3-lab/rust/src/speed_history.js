@@ -3,6 +3,8 @@
 (()=>{
 'use strict';
 window.panelI18n?.add({
+ 'Протокол':'Protocol','Авто':'Auto',
+ 'Число потоков зависит от пинга и лимитов.':'The stream count depends on latency and transfer limits.',
  'Потоки':'Parallel streams','Время на канал':'Time per route','Объём на канал':'Data per route',
  'История замеров':'Test history','Максимум за серию':'Maximum for this run',
  'Выберите время или объём теста на канал':'Choose a time or data limit per route',
@@ -24,6 +26,9 @@ css.textContent=String.raw`
 .sp-limits label{display:grid;min-width:0;gap:4px;flex:0 1 144px;font-size:12px;color:var(--muted)}
 .sp-limits select{width:100%}
 #speed-console>.sp-limits label{flex:1 1 140px}
+@container speed (max-width:640px){
+ #speed-console>.sp-limits label{flex-basis:calc(50% - 10px)}
+}
 #speed-console>.sp-limits .sp-limit-help{flex:1 0 100%;min-width:0}
 .sp-limit-help{flex:1 1 210px;font-size:12px;color:var(--muted);align-self:center;line-height:1.55}
 .sp-limit-help.warn{color:var(--orange)}
@@ -80,13 +85,17 @@ function limits(source,defaults){
  const select=(type,title,values,unit)=>{
    const label=el('label','',title),c=writeControl(el('select'));
    c.id='sp-'+source+'-'+type;
-   for(const v of values)c.add(new Option(v?String(v)+(unit?' '+unit:''):'Нет',v));
-   c.value=values.includes(current[type])?current[type]:values[0];label.append(c);root.append(label);return c
+   for(const v of values){
+     const label=type==='family'?(v?'IPv'+v:'Авто'):type==='streams'?(v?String(v):'Авто'):v?v+' '+unit:'Нет';
+     c.add(new Option(label,v))
+   }
+   c.value=values.includes(current[type])?current[type]:defaults[type]??values[0];label.append(c);root.append(label);return c
  };
  const seconds=select('seconds','Время на канал',times,'с');
  const mib=select('mib','Объём на канал',sizes,'МиБ');
- const streams=source==='client'?select('streams','Потоки',[4,1],''):null;
- const read=()=>({seconds:+seconds.value,mib:+mib.value,...(streams?{streams:+streams.value}:{})});
+ const family=source==='client'?select('family','Протокол',[0,4,6],''):null;
+ const streams=source==='client'?select('streams','Потоки',[1,4,8,16,0],''):null;
+ const read=()=>({seconds:+seconds.value,mib:+mib.value,...(streams?{streams:+streams.value,family:+family.value}:{})});
  const valid=()=>!!(+seconds.value||+mib.value);
  const explain=()=>{
    const p=read();
@@ -102,11 +111,12 @@ function limits(source,defaults){
      if(p.mib)note.append(' · ');
      note.append(el('span','','Время делится поровну между загрузкой и отдачей.'))
    }
+   if(!p.streams)note.append(' ',el('span','','Число потоков зависит от пинга и лимитов.'))
  };
  const api={root,read,valid,refresh:explain,lock:disabled=>{
    for(const control of controls)control.disabled=disabled||!!window.readerMode?.active
  }};
- const controls=streams?[seconds,mib,streams]:[seconds,mib];
+ const controls=streams?[seconds,mib,family,streams]:[seconds,mib];
  for(const c of controls)c.onchange=()=>{
    try{localStorage.setItem(key,JSON.stringify(read()))}catch{}
    explain();api.onchange?.()
@@ -152,12 +162,24 @@ function item(row,opened){
      const n=el('span');n.append(el('span','',label),' · '+value);meta.append(n)
    }
    if(source){
-     const n=el('span');n.append(el('span','','Потоки'),' · '+(row.streams===4?4:1));meta.append(n)
+     const automatic=row.streams===0;
+     const count=automatic?one?.streams:(row.streams||1);
+     const n=el('span');n.append(el('span','','Потоки'),' · ');
+     if(automatic)n.append(el('span','','Авто'));
+     if(count)n.append(automatic?' ('+count+')':String(count));
+     const ip=one?.ip,actual=ip?(ip.includes(':')?6:4):0;
+     const proto=el('span');proto.append(el('span','','Протокол'),' · ');
+     if(row.family)proto.append('IPv'+row.family);
+     else{
+       proto.append(el('span','','Авто'));
+       if(actual)proto.append(' (IPv'+actual+')')
+     }
+     meta.append(n,proto)
    }
    const area=el('div');area.id='sp-table-'+row.id;
    body.append(meta,area);
    if(row.error)body.append(el('p','warn',row.error));
-   if(source)paintClient(area.id,row.routes);else paintRouter(area.id,row)
+   if(source)paintClient(area.id,row.routes.map(r=>({streams:row.streams??1,...r})));else paintRouter(area.id,row)
  };
  d.ontoggle=render;
  return {d,init:()=>{if(opened){d.open=true;render()}}}

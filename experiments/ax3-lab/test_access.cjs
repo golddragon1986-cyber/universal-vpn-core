@@ -132,11 +132,13 @@ async function run(fresh){
     // The test listener has no real volume. An intentionally invalid
     // revision lets us exercise WASI, TLS ClientHello, CSP and the HTTP guard
     // without initiating an upstream connection even on a configured host.
-    const rejected=await a.evaluate(async()=>{
-      try{await window.clientSpeedTest('DIRECT',{active:'invalid',revision:-1},new AbortController().signal,()=>{});return 'unexpected'}
-      catch(e){return e.message}
-    });
-    assert.match(rejected,/Ошибка чтения конфигурации|Настройки изменились в другой вкладке/);
+    for(const streams of [1,4,8,16]){
+      const rejected=await a.evaluate(async streams=>{
+        try{await window.clientSpeedTest('DIRECT',{active:'invalid',revision:-1},new AbortController().signal,()=>{},{streams,family:4,mib:40,seconds:10});return 'unexpected'}
+        catch(e){return e.message}
+      },streams);
+      assert.match(rejected,/Ошибка чтения конфигурации|Настройки изменились в другой вкладке/);
+    }
     const history=async(page,action,args={})=>page.request.post(origin+'/api/native/run',
       {headers:{'X-Uvpnc-Auth':'1'},data:{module:'speed',action,args}});
     for(let i=0;i<11;i++){

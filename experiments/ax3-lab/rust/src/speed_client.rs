@@ -2,7 +2,7 @@
 //! No caller-supplied host, destination port, user credentials or external proxy.
 use super::*;
 use sha2::{Digest, Sha256};
-use std::net::IpAddr;
+use std::net::{IpAddr, ToSocketAddrs};
 
 const HOST: &str = "speed.cloudflare.com";
 const MAX_TIME: Duration = Duration::from_secs(60);
@@ -50,6 +50,7 @@ impl Drop for Lease {
 struct Link {
     id: [u8; 32],
     lanes: Vec<Lane>,
+    destination: Option<IpAddr>,
     deadline: Option<Instant>,
     receive_limit: u64,
     send_limit: u64,
@@ -73,10 +74,49 @@ pub(super) fn streams(limits: &Value) -> Result<usize, &'static str> {
     match limits.get("streams") {
         None => Ok(1), // A previously opened tab speaks the unframed protocol.
         Some(v) => match v.as_u64() {
-            Some(n @ (1 | 4)) => Ok(n as usize),
+            Some(n @ (1 | 4 | 8 | 16)) => Ok(n as usize),
             _ => Err(BAD),
         },
     }
+}
+pub(super) fn family(limits: &Value) -> Result<u64, &'static str> {
+    match limits.get("family") {
+        None => Ok(0),
+        Some(v) => v.as_u64().filter(|n| matches!(*n, 0 | 4 | 6)).ok_or(BAD),
+    }
+}
+
+// Only addresses from the fixed measurement hostname within Cloudflare's
+// published ranges are eligible. No address or host comes from the UI.
+// https://www.cloudflare.com/ips-v4/ and https://www.cloudflare.com/ips-v6/
+fn measurement_ip(ip: IpAddr, family: u64) -> bool {
+    match ip {
+        IpAddr::V4(v) if family == 4 => [
+            ([173,245,48,0],20), ([103,21,244,0],22), ([103,22,200,0],22),
+            ([103,31,4,0],22), ([141,101,64,0],18), ([108,162,192,0],18),
+            ([190,93,240,0],20), ([188,114,96,0],20), ([197,234,240,0],22),
+            ([198,41,128,0],17), ([162,158,0,0],15), ([104,16,0,0],13),
+            ([104,24,0,0],14), ([172,64,0,0],13), ([131,0,72,0],22),
+        ].into_iter().any(|(net, bits)| (u32::from(v) ^ u32::from_be_bytes(net)).leading_zeros() >= bits),
+        IpAddr::V6(v) if family == 6 => {
+            let prefix = (u128::from(v) >> 96) as u32;
+            matches!(prefix, 0x2400cb00 | 0x26064700 | 0x2803f800 | 0x2405b500 |
+                0x24058100 | 0x2c0ff248) || prefix & 0xfffffff8 == 0x2a0698c0
+        }
+        _ => false,
+    }
+}
+
+fn destination(family: u64) -> Checked<Option<IpAddr>> {
+    if family == 0 {
+        return Ok(None);
+    }
+    // Resolve once per route, outside the transfer timer. A VPN exit can have
+    // IPv6 even when the router only has IPv4 in its own routing table.
+    let err = if family == 6 { "Нет адреса IPv6 для теста Cloudflare" }
+              else { "Нет адреса IPv4 для теста Cloudflare" };
+    (HOST, 443).to_socket_addrs().map_err(|_| err)?
+        .map(|s| s.ip()).find(|ip| measurement_ip(*ip, family)).map(Some).ok_or(err)
 }
 fn identity(peer: IpAddr, cookie: &[u8], nonce: &[u8]) -> [u8; 32] {
     Sha256::new()
@@ -87,7 +127,7 @@ fn identity(peer: IpAddr, cookie: &[u8], nonce: &[u8]) -> [u8; 32] {
         .finalize()
         .into()
 }
-fn verify_path(active: &Value, route: &Route, source: u16) -> Checked<Value> {
+fn verify_path(active: &Value, route: &Route, source: u16, destination: Option<IpAddr>) -> Checked<Value> {
     let listener = INPUTS
         .iter()
         .chain(std::iter::once(&CHANNEL_INPUT))
@@ -100,8 +140,12 @@ fn verify_path(active: &Value, route: &Route, source: u16) -> Checked<Value> {
         .flatten()
         .find(|r| {
             let m = &r["metadata"];
-            m["inboundName"] == listener
-                && m["host"] == HOST
+            let target = match destination {
+                None => m["host"] == HOST,
+                Some(ip) => m["destinationIP"].as_str().and_then(|v| v.parse::<IpAddr>().ok()) == Some(ip)
+                    && m["host"].as_str().is_none_or(|h| h.is_empty() || h == HOST || h.parse::<IpAddr>() == Ok(ip)),
+            };
+            m["inboundName"] == listener && target
                 && (m["sourcePort"] == source
                     || m["sourcePort"].as_str().and_then(|v| v.parse().ok()) == Some(source))
         })
@@ -178,6 +222,7 @@ fn open(id: [u8; 32], data: &[u8]) -> Checked<(Lease, Arc<Link>)> {
             mib: 40,
         },
     };
+    let family = family(&req["limits"])?;
     let mut guard = Lease::take()?;
     let base = crate::native::read(crate::native::ACTIVE)?;
     crate::native::current_revision(&base, &req)?;
@@ -191,16 +236,19 @@ fn open(id: [u8; 32], data: &[u8]) -> Checked<(Lease, Arc<Link>)> {
     }
     let route = plan(&at, &base["view"], name)?.pop().ok_or(BAD)?;
     drop(base);
+    let destination = destination(family)?;
+    let address = destination.map(|ip| ip.to_string());
     if route.port == CHANNEL_INPUT.port {
         guard.0 = true;
         select_channel(&route.key)?;
     }
     // One selector lease spans every socket, including partial setup failures.
-    let lanes = parallel(hellos, |hello| connect_lane(route.port, hello))?
+    let lanes = parallel(hellos, |hello| connect_lane(route.port, address.as_deref().unwrap_or(HOST), hello))?
         .into_iter().collect::<Checked<Vec<_>>>()?;
     let link = Arc::new(Link {
         id,
         lanes,
+        destination,
         deadline: (limits.seconds != 0).then(|| Instant::now() + MAX_TIME),
         receive_limit: wire_budget(limits.mib, 3),
         send_limit: wire_budget(limits.mib, 2),
@@ -212,13 +260,13 @@ fn open(id: [u8; 32], data: &[u8]) -> Checked<(Lease, Arc<Link>)> {
     *lock(&LINK) = Some(link.clone());
     Ok((guard, link))
 }
-fn connect_lane(port: u16, hello: &[u8]) -> Checked<Lane> {
+fn connect_lane(port: u16, target: &str, hello: &[u8]) -> Checked<Lane> {
     let mut socket = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), CONNECT)
         .map_err(|_| UNAVAILABLE)?;
     socket.set_nodelay(true).map_err(|_| NET)?;
     socket.set_write_timeout(Some(CONNECT)).map_err(|_| NET)?;
     socket.set_read_timeout(Some(CONNECT)).map_err(|_| NET)?;
-    socks_host(&mut socket, HOST).map_err(|_| NET)?;
+    socks_host(&mut socket, target).map_err(|_| NET)?;
     socket.write_all(hello).map_err(|_| NET)?;
     socket
         .set_read_timeout(Some(Duration::from_secs(1)))
@@ -321,7 +369,7 @@ fn push(id: [u8; 32], op: &str, r: &mut impl Read, length: u64) -> Checked<Value
         let mut proofs = Vec::new();
         for lane in &link.lanes {
             let source = lane.socket.local_addr().map_err(|_| NET)?.port();
-            proofs.push(verify_path(&snapshot, &link.route, source)?);
+            proofs.push(verify_path(&snapshot, &link.route, source, link.destination)?);
         }
         let mut reply = proofs.into_iter().next().ok_or(PROOF)?;
         reply["streams"] = link.lanes.len().into();
@@ -402,20 +450,22 @@ mod tests {
             label: None,
         };
         let snapshot = json!({"connections":[{"metadata":{"host":HOST,"sourcePort":"1234","inboundName":"lab-speed-channel"},"chains":["node","CHANNEL-one",TEST_GROUP],"rule":"Match"}]});
-        assert!(verify_path(&snapshot, &route, 1234).is_ok());
-        assert!(verify_path(&snapshot, &route, 4321).is_err());
+        assert!(verify_path(&snapshot, &route, 1234, None).is_ok());
+        assert!(verify_path(&snapshot, &route, 4321, None).is_err());
         let other = Route {
             key: "CHANNEL-two".into(),
             ..route
         };
-        assert!(verify_path(&snapshot, &other, 1234).is_err());
+        assert!(verify_path(&snapshot, &other, 1234, None).is_err());
         assert!(initial_record(&[0, 2, 123, 125, 1, 2, 3, 4]).is_err());
     }
     #[test]
-    fn only_legacy_single_and_explicit_one_or_four_streams() {
+    fn legacy_and_supported_stream_counts() {
         assert_eq!(streams(&json!({})), Ok(1));
         assert_eq!(streams(&json!({"streams":1})), Ok(1));
-        assert_eq!(streams(&json!({"streams":4})), Ok(4));
+        for streams_count in [4, 8, 16] {
+            assert_eq!(streams(&json!({"streams":streams_count})), Ok(streams_count));
+        }
         for n in [json!(0), json!(2), json!(5), json!(null), json!("4")] {
             assert_eq!(streams(&json!({"streams":n})), Err(BAD));
         }
@@ -426,14 +476,35 @@ mod tests {
         assert!(split_hellos(&bytes, 4).is_err());
     }
     #[test]
+    fn fixed_cloudflare_targets_and_address_families() {
+        assert_eq!(family(&json!({})), Ok(0));
+        assert_eq!(family(&json!({"family":5})), Err(BAD));
+        assert_eq!(family(&json!({"family":"4"})), Err(BAD));
+        for (addr, f) in [("172.66.0.218",4),("162.159.140.220",4),("2a06:98c1:58::da",6),("2606:4700:7::da",6)] {
+            let ip = addr.parse().unwrap();
+            assert!(measurement_ip(ip, f));
+            assert!(!measurement_ip(ip, 10-f));
+            let route = Route { key: "DIRECT".into(), port: 19073, label: None };
+            let state = json!({"connections":[{"metadata":{"host":"","destinationIP":addr,"sourcePort":"1234",
+                "inboundName":"lab-speed-direct"},"chains":["DIRECT"]}]});
+            assert!(verify_path(&state, &route, 1234, Some(ip)).is_ok());
+            assert!(verify_path(&state, &route, 1234, None).is_err());
+            assert!(verify_path(&state, &route, 1234, Some("127.0.0.1".parse().unwrap())).is_err());
+        }
+        for addr in ["127.0.0.1","192.168.1.1","198.18.0.1","172.72.0.1","::1","fc00::1","2a06:98c8::1"] {
+            let ip = addr.parse().unwrap();
+            assert!(!measurement_ip(ip,4) && !measurement_ip(ip,6));
+        }
+    }
+    #[test]
     fn each_lane_requires_its_own_valid_cloudflare_hello() {
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let control = br#"{"limits":{"streams":4}}"#;
+        let control = br#"{"limits":{"streams":16}}"#;
         for last in [HOST, "other.example"] {
             let mut data = (control.len() as u16).to_be_bytes().to_vec();
             data.extend(control);
-            for host in [HOST, HOST, HOST, last] {
+            for host in std::iter::repeat_n(HOST, 15).chain([last]) {
                 let mut tls = ClientConnection::new(tls_config().unwrap(), host.try_into().unwrap()).unwrap();
                 let mut hello = vec![];
                 tls.write_tls(&mut hello).unwrap();

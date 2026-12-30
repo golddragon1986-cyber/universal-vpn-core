@@ -5,7 +5,8 @@ const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
 const assert=require('node:assert/strict');
 const client=fs.readFileSync(path.join(__dirname,'rust/src/speed_client.js'),'utf8');
 const mib=1048576;
-async function scenario(streams,stopAt,fail=false){
+async function scenario(choice,stopAt,fail=false,family=0,mismatch=false){
+  let streams=choice||1;
   const job=new AbortController(),route='CHANNEL-test',seen={},state={},inbox=[];
   let now=0,timer,opened=0,closed=0,pending,reading=false,peak=0,queued=0;
   const makeEngine=()=>{
@@ -41,8 +42,10 @@ async function scenario(streams,stopAt,fail=false){
     if(url.endsWith('/open')){
       opened++;
       const n=data.readUInt16BE(),cfg=JSON.parse(data.subarray(2,2+n).toString());
+      if(choice===0)streams=opened===1?1:8;
       assert.equal(cfg.limits.streams,streams);
-      assert.equal(data.length-2-n,streams===1?2:16);
+      assert.equal(cfg.limits.family,family);
+      assert.equal(data.length-2-n,streams===1?2:4*streams);
       if(stopAt==='connect')job.abort();
       options.signal.throwIfAborted();
       return {ok:true,body:{getReader:()=>reader}}
@@ -65,32 +68,37 @@ async function scenario(streams,stopAt,fail=false){
       options.signal.throwIfAborted()
     }
     const status=fail&&bytes&&lane===2?'403 Forbidden':'200 OK';
-    const body=urlPath==='/cdn-cgi/trace'?Buffer.from('ip=192.0.2.1\ncolo=FRA\n'):Buffer.alloc(up?0:bytes);
-    now+=4;
+    const ip=family===6&&!(mismatch&&lane===2)?'2001:db8::1':'192.0.2.1';
+    const body=urlPath==='/cdn-cgi/trace'?Buffer.from('ip='+ip+'\ncolo=FRA\n'):Buffer.alloc(up?0:bytes);
+    now+=!choice&&opened===1?90:4;
     enqueue(lane,Buffer.concat([Buffer.from('HTTP/1.1 '+status+'\r\nContent-Length: '+body.length+'\r\n\r\n'),body]));
     return {ok:true}
   }
   const scope={window:{makeEngine},fetch,TextDecoder,TextEncoder,AbortController,AbortSignal,Blob,crypto:require('node:crypto').webcrypto,
     performance:{now:()=>now},setTimeout:(cancel,ms)=>timer={at:now+ms,cancel},clearTimeout:()=>timer=null};
   vm.runInNewContext(client.replaceAll('await engine(timeout.signal)','window.makeEngine()'),scope);
-  const run=scope.window.clientSpeedTest(route,{active:'fixture',revision:1},job.signal,d=>Object.assign(state,d),{seconds:10,mib:40,streams});
+  const run=scope.window.clientSpeedTest(route,{active:'fixture',revision:1},job.signal,d=>Object.assign(state,d),{seconds:10,mib:40,streams:choice,family});
   if(stopAt)await assert.rejects(run,e=>e.name==='AbortError');
+  else if(mismatch){await assert.rejects(run,/Запрошен IPv6, Cloudflare видит IPv4/);assert.equal(peak,0)}
   else if(fail)await assert.rejects(run,/Cloudflare · HTTP 403 · down/);
   else{
     await run;
     assert.equal(state.phase,'done');
-    assert.equal(peak,streams);
+    assert.equal(peak,streams);assert.equal(state.streams,streams);
     assert.equal(seen.down.size,streams);assert.equal(seen.up.size,streams);
     assert.equal(state.downBytes,24*mib);assert.equal(state.upBytes,16*mib);
   }
-  assert.equal(opened,1);assert.equal(closed,1);assert.equal(timer,null)
+  assert.equal(opened,choice===0?2:1);assert.equal(closed,opened);assert.equal(timer,null)
 }
 (async()=>{
   const watchdog=setTimeout(()=>{throw Error('test deadlock')},9000);
-  for(const n of [1,4]){
+  for(const n of [1,4,8,16]){
     for(const phase of ['connect','down','up',null])await scenario(n,phase)
   }
   await scenario(4,null,true);
+  await scenario(8,null,false,6,true);
+  await scenario(16,null,false,4);
+  await scenario(0,null,false,6);
   clearTimeout(watchdog);
-  console.log('PASS 1/4 streams, shared 24/16 MiB, split and coalesced frames, cancellation, single-lane 403')
+  console.log('PASS auto + 1/4/8/16, IPv4/IPv6 and mixed family rejection, shared 24/16 MiB, split and coalesced frames, cancellation, single-lane 403')
 })().catch(err=>{console.error(err);process.exit(1)});
