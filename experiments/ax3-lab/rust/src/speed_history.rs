@@ -121,6 +121,7 @@ fn client_entry(args: &Value) -> Checked<Value> {
         .filter(|v| v.len() == 32 && v.bytes().all(|c| c.is_ascii_hexdigit()))
         .ok_or(INVALID)?;
     let limits = super::Limits::parse(&args["limits"])?;
+    let streams = super::client::streams(&args["limits"]).map_err(|_| INVALID)?;
     let items = args["routes"]
         .as_array()
         .filter(|v| !v.is_empty() && v.len() <= 1024)
@@ -143,7 +144,7 @@ fn client_entry(args: &Value) -> Checked<Value> {
         .map(|r| r["downBytes"].as_u64().unwrap_or(0) + r["upBytes"].as_u64().unwrap_or(0))
         .sum::<u64>();
     Ok(
-        json!({"id":format!("c-{id}"),"source":"client","status":status,"routes":rows,"limits":limits,"bytes":bytes}),
+        json!({"id":format!("c-{id}"),"source":"client","streams":streams,"status":status,"routes":rows,"limits":limits,"bytes":bytes}),
     )
 }
 pub(crate) fn record(args: &Value) -> Checked<Value> {

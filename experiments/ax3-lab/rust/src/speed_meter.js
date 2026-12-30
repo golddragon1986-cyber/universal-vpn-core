@@ -71,6 +71,7 @@ const style=String.raw`
 #diagnostics #sp-launch{position:absolute;border-radius:50%;width:43%;aspect-ratio:1;top:50.3%;left:50%;transform:translate(-50%,-50%);border:2px solid #52dfd0;background:radial-gradient(circle at 50% 30%,#21445a,#102a42);font-size:clamp(18px,2.9cqi,27px);box-shadow:0 0 0 7px #54e5cd10,0 0 42px #48f6e429,inset 0 0 29px #24cbd922;padding:0;font-weight:550;letter-spacing:-.025em}
 #sp-launch:hover:enabled{box-shadow:0 0 0 7px #54e5cd1f,0 0 40px #48f6e451;background:#1f4257}
 #sp-launch.sp-running{background:#121d2e;display:flex;flex-direction:column;gap:2px;box-shadow:none;border-color:#58758b;font-size:13px}
+#sp-launch>*{pointer-events:none}
 #sp-launch.sp-running b{font-size:clamp(27px,4cqi,38px);font-weight:560;letter-spacing:-.04em}
 #sp-launch.sp-running small{color:var(--muted);font-size:12px}
 #sp-launch.sp-running span{font-size:12px;color:#ffaba5;margin-top:3px}
@@ -216,8 +217,11 @@ function draw(){
   const start=$('sp-launch');
   start.classList.toggle('sp-running',!!job);
   if(job){
-    start.replaceChildren(el('b','',number(rate)),el('small','','Мбит/с'),el('span','','Остановить'));
-    start.setAttribute('aria-label',tr('Остановить'))
+    if(!start.firstElementChild)start.replaceChildren(el('b'),el('small','','Мбит/с'),el('span'));
+    start.firstElementChild.textContent=number(rate);
+    const action=tr(job.signal.aborted?'Остановка…':'Остановить');
+    if(start.lastElementChild.textContent!==action)start.lastElementChild.textContent=action;
+    start.setAttribute('aria-label',action)
   }else{
     start.textContent=results.length?'Повторить':'Старт';start.removeAttribute('aria-label')
   }
@@ -245,7 +249,7 @@ function controls(){
  }
 }
 async function run(){
- if(job){job.abort();queueDraw();return}
+ if(job){job.abort();draw();return}
  if(view.read_only||legacyBusy||saving||!config.valid())return;
  const limits=config.read();
  const choice=$('sp-channel').value,context=view,all=choices().filter(([key])=>choice==='channels'?key.startsWith('CHANNEL-'):key===choice);
@@ -256,7 +260,9 @@ async function run(){
      if(job.signal.aborted)break;
      current={name:route.startsWith('CHANNEL-')?name:tr(name),route};phase='connect';draw();
      try{
+       const running=job,entry=current;
        await window.clientSpeedTest(route,context,job.signal,delta=>{
+         if(job!==running||current!==entry||running.signal.aborted)return;
          Object.assign(current,delta);if(delta.phase)phase=delta.phase;queueDraw()
        },limits);
      }catch(e){
@@ -272,6 +278,7 @@ async function run(){
    phase=job.signal.aborted?'canceled':results.every(r=>r.error)?'error':results.some(r=>r.error)?'partial':'done';
    const canceled=job.signal.aborted;
    job=null;saving=true;draw();
+   draw();
    const saved=results.length&&await window.speedHistory.save(results,canceled,limits);
    saving=false;
    controls();draw();
@@ -293,7 +300,7 @@ window.renderSpeedConsole=(v,running,renderRouter)=>{
    window.panelI18n?.add(labels);
    const css=el('style');css.textContent=style;document.head.append(css);
    host.innerHTML=ui();
-   config=window.speedHistory.limits('client',{seconds:10,mib:40});
+   config=window.speedHistory.limits('client',{seconds:10,mib:40,streams:4});
    config.onchange=()=>{budget();draw()};
    $('speed-console').querySelector('.sp-area').after(config.root);
    window.speedHistory.mount(host,drawRows,window.renderRouterMeasurement);

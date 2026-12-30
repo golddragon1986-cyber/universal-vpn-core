@@ -3,7 +3,7 @@
 (()=>{
 'use strict';
 window.panelI18n?.add({
- 'Время на канал':'Time per route','Объём на канал':'Data per route',
+ 'Потоки':'Parallel streams','Время на канал':'Time per route','Объём на канал':'Data per route',
  'История замеров':'Test history','Максимум за серию':'Maximum for this run',
  'Выберите время или объём теста на канал':'Choose a time or data limit per route',
  'Отсчёт начинается после проверки задержки.':'Timing starts after the latency check.',
@@ -23,6 +23,8 @@ css.textContent=String.raw`
 #speed-console>.sp-limits{width:min(100%,820px);margin:0 auto;border-top:1px solid #2e4056;padding:14px clamp(16px,4cqi,38px)}
 .sp-limits label{display:grid;min-width:0;gap:4px;flex:0 1 144px;font-size:12px;color:var(--muted)}
 .sp-limits select{width:100%}
+#speed-console>.sp-limits label{flex:1 1 140px}
+#speed-console>.sp-limits .sp-limit-help{flex:1 0 100%;min-width:0}
 .sp-limit-help{flex:1 1 210px;font-size:12px;color:var(--muted);align-self:center;line-height:1.55}
 .sp-limit-help.warn{color:var(--orange)}
 #sp-archive{padding:0;overflow:hidden}
@@ -78,12 +80,13 @@ function limits(source,defaults){
  const select=(type,title,values,unit)=>{
    const label=el('label','',title),c=writeControl(el('select'));
    c.id='sp-'+source+'-'+type;
-   for(const v of values)c.add(new Option(v?v+' '+unit:'Нет',v));
-   c.value=current[type];label.append(c);root.append(label);return c
+   for(const v of values)c.add(new Option(v?String(v)+(unit?' '+unit:''):'Нет',v));
+   c.value=values.includes(current[type])?current[type]:values[0];label.append(c);root.append(label);return c
  };
  const seconds=select('seconds','Время на канал',times,'с');
  const mib=select('mib','Объём на канал',sizes,'МиБ');
- const read=()=>({seconds:+seconds.value,mib:+mib.value});
+ const streams=source==='client'?select('streams','Потоки',[4,1],''):null;
+ const read=()=>({seconds:+seconds.value,mib:+mib.value,...(streams?{streams:+streams.value}:{})});
  const valid=()=>!!(+seconds.value||+mib.value);
  const explain=()=>{
    const p=read();
@@ -96,14 +99,15 @@ function limits(source,defaults){
    }
    if(p.mib)note.append(el('span','','Загрузка'),' '+units(p.mib*3/5,'МиБ'),' · ',el('span','','Отдача'),' '+units(p.mib*2/5,'МиБ'),' ');
    if(p.seconds){
-     if(p.mib)note.append(el('br'));
+     if(p.mib)note.append(' · ');
      note.append(el('span','','Время делится поровну между загрузкой и отдачей.'))
    }
  };
  const api={root,read,valid,refresh:explain,lock:disabled=>{
-   seconds.disabled=mib.disabled=disabled||!!window.readerMode?.active
+   for(const control of controls)control.disabled=disabled||!!window.readerMode?.active
  }};
- for(const c of [seconds,mib])c.onchange=()=>{
+ const controls=streams?[seconds,mib,streams]:[seconds,mib];
+ for(const c of controls)c.onchange=()=>{
    try{localStorage.setItem(key,JSON.stringify(read()))}catch{}
    explain();api.onchange?.()
  };
@@ -146,6 +150,9 @@ function item(row,opened){
    const meta=el('div','sp-meta'),p=row.limits||{};
    for(const [label,value] of [['Время на канал',units(p.seconds,'с')],['Объём на канал',units(p.mib,'МиБ')],['Данные теста',size(row.bytes||0)]]){
      const n=el('span');n.append(el('span','',label),' · '+value);meta.append(n)
+   }
+   if(source){
+     const n=el('span');n.append(el('span','','Потоки'),' · '+(row.streams===4?4:1));meta.append(n)
    }
    const area=el('div');area.id='sp-table-'+row.id;
    body.append(meta,area);

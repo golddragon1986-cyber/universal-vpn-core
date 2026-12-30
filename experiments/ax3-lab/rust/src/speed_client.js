@@ -1,5 +1,5 @@
-// Client-side HTTPS. A single browser-owned TLS connection covers the
-// egress check, latency samples and both transfers of one route.
+// Client-side HTTPS. One route lease and one traffic budget per test.
+// Each stream keeps its own TLS connection for both transfers.
 (()=>{
 'use strict';
 const utf8=new TextEncoder(),text=new TextDecoder(),MiB=1048576;
@@ -74,34 +74,49 @@ function parseHeader(value,path){
   if(!Number.isSafeInteger(length)||length<0||length>8*MiB||headers.has('transfer-encoding'))error('Некорректный ответ Cloudflare');
   return {length,offset:i+4,headers}
 }
-async function one(route,view,signal,update,limits={seconds:10,mib:40}){
-  const tls=await engine(signal),token=crypto.getRandomValues(new Uint8Array(16));
-  const timeout=new AbortController();
-  const cancel=()=>timeout.abort();
-  signal.addEventListener('abort',cancel,{once:true});
-  if(signal.aborted)cancel();
-  let clock=setTimeout(cancel,30000);
-  let reader,opened=false;
-  async function post(action,parts=[]){
-    const closing=action==='close';
-    const response=await fetch('/api/speed/'+action,{
-      method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',
-      headers:{'X-Uvpnc-Auth':'1','Content-Type':'application/octet-stream'},
-      signal:closing?AbortSignal.timeout(4000):timeout.signal,keepalive:closing,
-      body:new Blob([token,...parts])
-    });
-    if(!response.ok){
-      const msg=await response.json().catch(()=>({}));
-      error(msg.message||('HTTP '+response.status))
-    }
-    return response
-  }
-  async function read(){
+// Four TLS connections share one streaming response. Only one reader pulls
+// from fetch. Frames may be split anywhere, including inside the header.
+function demux(reader,count,signal){
+  const queues=Array.from({length:count},()=>[]);
+  let pending,offset=0,lane=0,remaining=0;
+  const header=new Uint8Array(3);
+  async function pump(){
     const {value,done}=await reader.read();
     if(done)error('Канал закрыл соединение с Cloudflare');
-    const parts=tls.receive(value);
+    for(let i=0;i<value.length;){
+      if(!remaining){
+        while(offset<3&&i<value.length)header[offset++]=value[i++];
+        if(offset<3)break;
+        offset=0;lane=header[0];remaining=header[1]*256+header[2];
+        if(lane>=count||!remaining||remaining>32768)error('Некорректный ответ Cloudflare')
+      }
+      const n=Math.min(remaining,value.length-i);
+      if(n)queues[lane].push(value.subarray(i,i+n));
+      remaining-=n;i+=n
+    }
+  }
+  return async index=>{
+    if(count===1){
+      const {value,done}=await reader.read();
+      if(done)error('Канал закрыл соединение с Cloudflare');
+      return value
+    }
+    while(!queues[index].length){
+      signal.throwIfAborted();
+      if(!pending)pending=pump().finally(()=>{pending=null});
+      await pending
+    }
+    return queues[index].shift()
+  }
+}
+
+function channel(tls,index,count,take,post,signal){
+  const send=parts=>post('send',count===1?parts:[Uint8Array.of(index),...parts]);
+  async function read(){
+    signal.throwIfAborted();
+    const parts=tls.receive(await take(index));
     const outgoing=tls.flush();
-    if(outgoing.length)await post('send',outgoing);
+    if(outgoing.length)await send(outgoing);
     return parts
   }
   async function request(path,body,progress){
@@ -110,7 +125,7 @@ async function one(route,view,signal,update,limits={seconds:10,mib:40}){
     const head=verb+' '+path+' HTTP/1.1\r\nHost: speed.cloudflare.com\r\nAccept-Encoding: identity\r\nConnection: keep-alive\r\n'+payload+'\r\n';
     const started=performance.now(),parts=tls.send(utf8.encode(head));
     if(body)parts.push(...tls.send(body));
-    await post('send',parts);
+    await send(parts);
     let response,prelude=new Uint8Array(),received=0;
     const captured=[];
     do{
@@ -130,17 +145,64 @@ async function one(route,view,signal,update,limits={seconds:10,mib:40}){
     }while(!response||received<response.length);
     return {ms:performance.now()-started,received,headers:response.headers,body:trace?text.decode(concat(captured)):''}
   }
+  return {request,handshake:async()=>{while(!tls.ready())await read()}}
+}
+
+async function one(route,view,signal,update,limits={seconds:10,mib:40,streams:4}){
+  const count=limits.streams??1;
+  if(count!==1&&count!==4)error('Недопустимый запрос замера');
+  const token=crypto.getRandomValues(new Uint8Array(16));
+  const timeout=new AbortController();
+  let reader,opening=false,closing,expired=false;
+  function close(){
+    if(opening&&!closing)closing=post('close').catch(()=>{});
+    return closing
+  }
+  function cancel(){
+    timeout.abort();
+    void close()
+  }
+  function expire(){expired=true;cancel()}
+  signal.throwIfAborted();
+  signal.addEventListener('abort',cancel,{once:true});
+  let clock=setTimeout(expire,30000);
+  async function post(action,parts=[]){
+    const closing=action==='close';
+    const response=await fetch('/api/speed/'+action,{
+      method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',
+      headers:{'X-Uvpnc-Auth':'1','Content-Type':'application/octet-stream'},
+      signal:closing?AbortSignal.timeout(4000):timeout.signal,keepalive:closing,
+      body:new Blob([token,...parts])
+    });
+    if(!response.ok){
+      const msg=await response.json().catch(()=>({}));
+      error(msg.message||('HTTP '+response.status))
+    }
+    return response
+  }
   try{
+    const engines=[await engine(timeout.signal)];
+    while(engines.length<count)engines.push(await engine(timeout.signal));
+    timeout.signal.throwIfAborted();
     const options=utf8.encode(JSON.stringify({id:view.active,revision:view.revision,route,limits}));
-    const start=await post('open',[Uint8Array.of(options.length>>8,options.length&255),options,...tls.flush()]);
-    opened=true;reader=start.body.getReader();
-    while(!tls.ready())await read();
+    const length=n=>Uint8Array.of(n>>8,n&255);
+    const hello=engines.flatMap(tls=>{
+      const bytes=concat(tls.flush());
+      return count===1?[bytes]:[length(bytes.length),bytes]
+    });
+    opening=true;
+    const start=await post('open',[length(options.length),options,...hello]);
+    reader=start.body.getReader();
+    const take=demux(reader,count,timeout.signal);
+    const lanes=engines.map((tls,i)=>channel(tls,i,count,take,post,timeout.signal));
+    await Promise.all(lanes.map(lane=>lane.handshake()));
+    const request=lanes[0].request;
     const probe=await request('/cdn-cgi/trace');
     const ip=/^ip=([a-fA-F0-9.:]+)$/m.exec(probe.body)?.[1];
     const colo=/^colo=([A-Z]{3})$/m.exec(probe.body)?.[1];
     if(!ip||!colo)error('Не удалось определить узел Cloudflare');
     const path=await (await post('path')).json();
-    if(!path.ok||path.route!==route)error('Mihomo не подтвердил канал теста');
+    if(!path.ok||path.route!==route||(count>1&&path.streams!==count))error('Mihomo не подтвердил канал теста');
     update({ip,colo,hops:path.chains,phase:'ping'});
     const check=r=>{
       const observed=r.headers.get('cf-meta-colo')||r.headers.get('cf-ray')?.split('-').pop();
@@ -154,52 +216,63 @@ async function one(route,view,signal,update,limits={seconds:10,mib:40}){
     const ping=times.slice().sort((a,b)=>a-b)[Math.floor(times.length/2)];
     const jitter=times.slice(1).reduce((sum,t,i)=>sum+Math.abs(t-times[i]),0)/(times.length-1);
     update({ping,jitter});
-    // Time covers both transfers of one route. Keep half for uploading.
-    // The setup and unloaded latency probes run before this clock starts.
+    // Start the channel clock after the unloaded latency samples. A group
+    // of concurrent requests has one elapsed time, not one per connection.
     clearTimeout(clock);
     const startTime=performance.now(),duration=limits.seconds*1000;
-    if(duration)clock=setTimeout(cancel,duration);
+    if(duration)clock=setTimeout(expire,duration);
     for(const phase of ['down','up']){
       const up=phase==='up',limit=limits.mib?limits.mib*MiB*(up?2:3)/5:Infinity;
-      const end=duration?startTime+duration*(up?1:0.5):Infinity;
-      let total=0,elapsed=0,n=65536,previousTime=0;
+      const start=performance.now();
+      const end=duration?Math.min(startTime+duration,start+duration/2):Infinity;
+      let total=0,last=start;
+      const inflight=Array(count).fill(0);
       update({phase,rate:0});
-      const report=(bytes,ms)=>update({phase,rate:bytes*8/Math.max(ms,1)/1000});
-      while(total<limit){
-        const left=end-performance.now();
-        if(left<=0||total&&left<Math.max(ping*1.35,previousTime*0.45,45))break;
-        n=Math.min(n,limit-total);
-        let r;
-        try{
-          r=await request('/__'+phase+'?bytes='+n,up?new Uint8Array(n):null,
-            up?null:(bytes,dt)=>report(total+bytes,elapsed+dt))
-        }catch(e){
-          // A time limit reached during the final request is a normal end.
-          // Count only completed, acknowledged transfers.
-          if(total&&timeout.signal.aborted&&!signal.aborted)break;
-          throw e
+      const report=()=>{
+        const bytes=inflight.reduce((sum,n)=>sum+n,total);
+        update({phase,rate:bytes*8/Math.max(performance.now()-start,1)/1000})
+      };
+      async function transfer(lane,index){
+        // All supported MiB presets split exactly into 1 or 4 equal shares.
+        let leftBytes=limit/count,n=65536,previousTime=0;
+        while(leftBytes>0){
+          signal.throwIfAborted();
+          const left=end-performance.now();
+          if(left<=0||previousTime&&left<Math.max(ping*1.35,previousTime*0.45,45))break;
+          n=Math.min(n,leftBytes);
+          let r;
+          try{
+            r=await lane.request('/__'+phase+'?bytes='+n,up?new Uint8Array(n):null,
+              up?null:bytes=>{inflight[index]=bytes;report()})
+          }catch(e){
+            if(expired&&!signal.aborted&&e.name==='AbortError')break;
+            throw e
+          }
+          check(r);
+          if(!up&&r.received!==n)error('Неполный ответ Cloudflare');
+          inflight[index]=0;
+          total+=n;leftBytes-=n;last=performance.now();previousTime=r.ms;
+          update({[phase+'Bytes']:total});
+          report();
+          const nextMs=Math.min(1200,(end-performance.now())*0.65);
+          n=Math.min(up?2*MiB:8*MiB,Math.max(16384,Math.round(n*nextMs/Math.max(1,r.ms))),n*8)
         }
-        check(r);
-        if(!up&&r.received!==n)error('Неполный ответ Cloudflare');
-        total+=n;elapsed+=r.ms;previousTime=r.ms;
-        update({[phase+'Bytes']:total});
-        report(total,elapsed);
-        const nextMs=Math.min(850,(end-performance.now())*0.65);
-        n=Math.min(up?MiB:4*MiB,Math.max(16384,Math.round(n*nextMs/Math.max(1,r.ms))),n*8)
       }
-      if(!total||!elapsed)error('Превышено время измерения');
-      update({[phase]:total*8/elapsed/1000})
+      await Promise.all(lanes.map(transfer));
+      signal.throwIfAborted();
+      if(!total||last<=start)error('Превышено время измерения');
+      update({[phase]:total*8/(last-start)/1000})
     }
     update({phase:'done'})
   }catch(e){
     if(signal.aborted)throw e;
-    if(timeout.signal.aborted)error('Превышено время измерения');
+    if(expired)error('Превышено время измерения');
     throw e
   }finally{
     clearTimeout(clock);
     signal.removeEventListener('abort',cancel);
-    if(opened||timeout.signal.aborted)await post('close').catch(()=>{});
-    await reader?.cancel().catch(()=>{})
+    cancel();
+    await Promise.all([closing,reader?.cancel().catch(()=>{})])
   }
 }
 window.clientSpeedTest=one;

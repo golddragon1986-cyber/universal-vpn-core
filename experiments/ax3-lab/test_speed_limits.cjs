@@ -38,7 +38,7 @@ async function measure(limits,bytesPerMs,deny=false){
   }
   const scope={window:{tls},fetch,TextDecoder,TextEncoder,AbortController,AbortSignal,Blob,crypto:require('node:crypto').webcrypto,
     performance:{now:()=>now},setTimeout:(cancel,ms)=>timer={at:now+ms,cancel},clearTimeout:()=>timer={at:Infinity}};
-  vm.runInNewContext(js.replace('await engine(signal)','window.tls'),scope);
+  vm.runInNewContext(js.replaceAll('await engine(timeout.signal)','window.tls'),scope);
   const run=scope.window.clientSpeedTest(route,{active:'fixture',revision:1},new AbortController().signal,d=>Object.assign(state,d),limits);
   if(deny){
     await assert.rejects(run,/Cloudflare · HTTP 403 · ping/);

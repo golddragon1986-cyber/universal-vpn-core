@@ -15,7 +15,7 @@ fn wire_budget(mib: u64, shares: u64) -> u64 {
     let bytes = mib * 1048576 * shares / 5;
     bytes + bytes / 8 + 1048576
 }
-pub(crate) const BODY_LIMIT: u64 = 2 * 1024 * 1024;
+pub(crate) const BODY_LIMIT: u64 = 2 * 1024 * 1024 + 128 * 1024;
 const BAD: &str = "Недопустимый запрос замера";
 const LOST: &str = "Сеанс измерения завершён";
 const PROOF: &str = "Mihomo не подтвердил канал теста";
@@ -39,7 +39,7 @@ impl Lease {
 impl Drop for Lease {
     fn drop(&mut self) {
         if let Some(link) = lock(&LINK).take() {
-            let _ = link.socket.shutdown(Shutdown::Both);
+            link.stop();
         }
         if self.0 {
             let _ = select_channel("REJECT");
@@ -49,14 +49,34 @@ impl Drop for Lease {
 }
 struct Link {
     id: [u8; 32],
-    socket: TcpStream,
+    lanes: Vec<Lane>,
     deadline: Option<Instant>,
     receive_limit: u64,
     send_limit: u64,
     at: Active,
     route: Route,
-    sending: Mutex<u64>,
+    sent: Mutex<u64>,
     proof: OnceLock<Value>,
+}
+struct Lane {
+    socket: TcpStream,
+    sending: Mutex<()>,
+}
+impl Link {
+    fn stop(&self) {
+        for lane in &self.lanes {
+            let _ = lane.socket.shutdown(Shutdown::Both);
+        }
+    }
+}
+pub(super) fn streams(limits: &Value) -> Result<usize, &'static str> {
+    match limits.get("streams") {
+        None => Ok(1), // A previously opened tab speaks the unframed protocol.
+        Some(v) => match v.as_u64() {
+            Some(n @ (1 | 4)) => Ok(n as usize),
+            _ => Err(BAD),
+        },
+    }
 }
 fn identity(peer: IpAddr, cookie: &[u8], nonce: &[u8]) -> [u8; 32] {
     Sha256::new()
@@ -98,7 +118,7 @@ fn verify_path(active: &Value, route: &Route, source: u16) -> Checked<Value> {
     Ok(json!({"ok":true,"route":route.key,"chains":hops,"rule":row["rule"]}))
 }
 
-fn initial_record(data: &[u8]) -> Checked<(&[u8], Value)> {
+fn initial_record(data: &[u8]) -> Checked<(Vec<&[u8]>, Value)> {
     if data.len() < 3 {
         return Err(BAD);
     }
@@ -106,8 +126,34 @@ fn initial_record(data: &[u8]) -> Checked<(&[u8], Value)> {
     if n > 1024 || n + 2 >= data.len() {
         return Err(BAD);
     }
-    let control = serde_json::from_slice(&data[2..2 + n]).map_err(|_| BAD)?;
-    let hello = &data[2 + n..];
+    let control: Value = serde_json::from_slice(&data[2..2 + n]).map_err(|_| BAD)?;
+    let count = streams(&control["limits"])?;
+    let hellos = split_hellos(&data[2 + n..], count)?;
+    for hello in &hellos {
+        validate_hello(hello)?;
+    }
+    Ok((hellos, control))
+}
+fn split_hellos(mut data: &[u8], count: usize) -> Checked<Vec<&[u8]>> {
+    if count == 1 {
+        return Ok(vec![data]);
+    }
+    let mut result = Vec::with_capacity(count);
+    for _ in 0..count {
+        let header = data.get(..2).ok_or(BAD)?;
+        let len = u16::from_be_bytes([header[0], header[1]]) as usize;
+        if len == 0 || data.len() < 2 + len {
+            return Err(BAD);
+        }
+        result.push(&data[2..2 + len]);
+        data = &data[2 + len..];
+    }
+    if !data.is_empty() {
+        return Err(BAD);
+    }
+    Ok(result)
+}
+fn validate_hello(hello: &[u8]) -> Checked<()> {
     // Accept only a complete TLS ClientHello for the dedicated endpoint.
     let mut parser = rustls::server::Acceptor::default();
     let mut reader = hello;
@@ -120,11 +166,11 @@ fn initial_record(data: &[u8]) -> Checked<(&[u8], Value)> {
     if accepted.client_hello().server_name() != Some(HOST) {
         return Err(BAD);
     }
-    Ok((hello, control))
+    Ok(())
 }
 
 fn open(id: [u8; 32], data: &[u8]) -> Checked<(Lease, Arc<Link>)> {
-    let (hello, req) = initial_record(data)?;
+    let (hellos, req) = initial_record(data)?;
     let limits = match req.get("limits") {
         Some(v) => Limits::parse(v)?,
         None => Limits {
@@ -149,7 +195,25 @@ fn open(id: [u8; 32], data: &[u8]) -> Checked<(Lease, Arc<Link>)> {
         guard.0 = true;
         select_channel(&route.key)?;
     }
-    let mut socket = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, route.port).into(), CONNECT)
+    // One selector lease spans every socket, including partial setup failures.
+    let lanes = parallel(hellos, |hello| connect_lane(route.port, hello))?
+        .into_iter().collect::<Checked<Vec<_>>>()?;
+    let link = Arc::new(Link {
+        id,
+        lanes,
+        deadline: (limits.seconds != 0).then(|| Instant::now() + MAX_TIME),
+        receive_limit: wire_budget(limits.mib, 3),
+        send_limit: wire_budget(limits.mib, 2),
+        at,
+        route,
+        sent: Mutex::new(0),
+        proof: OnceLock::new(),
+    });
+    *lock(&LINK) = Some(link.clone());
+    Ok((guard, link))
+}
+fn connect_lane(port: u16, hello: &[u8]) -> Checked<Lane> {
+    let mut socket = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), CONNECT)
         .map_err(|_| UNAVAILABLE)?;
     socket.set_nodelay(true).map_err(|_| NET)?;
     socket.set_write_timeout(Some(CONNECT)).map_err(|_| NET)?;
@@ -159,58 +223,73 @@ fn open(id: [u8; 32], data: &[u8]) -> Checked<(Lease, Arc<Link>)> {
     socket
         .set_read_timeout(Some(Duration::from_secs(1)))
         .map_err(|_| NET)?;
-    let link = Arc::new(Link {
-        id,
-        socket,
-        deadline: (limits.seconds != 0).then(|| Instant::now() + MAX_TIME),
-        receive_limit: wire_budget(limits.mib, 3),
-        send_limit: wire_budget(limits.mib, 2),
-        at,
-        route,
-        sending: Mutex::new(0),
-        proof: OnceLock::new(),
-    });
-    *lock(&LINK) = Some(link.clone());
-    Ok((guard, link))
+    Ok(Lane { socket, sending: Mutex::new(()) })
 }
-fn stream(w: &mut impl Write, link: &Link, authorized: impl Fn() -> bool) -> io::Result<()> {
+
+// Use one long-lived HTTP response so the browser has connections left for
+// sends, cancel and panel events. Frames are [lane:u8, length:u16 BE, TLS].
+fn stream(w: &mut (impl Write + Send), link: &Link, authorized: impl Fn() -> bool + Sync) -> io::Result<()> {
     write!(w,"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n")?;
     w.flush()?;
-    let mut sock = &link.socket;
-    let mut buf = [0; 32768];
-    let mut remaining = link.receive_limit;
-    let mut checked = Instant::now();
-    let mut last = checked;
-    while remaining > 0
-        && link.deadline.is_none_or(|v| Instant::now() < v)
-        && last.elapsed() < Duration::from_secs(12)
-    {
-        if checked.elapsed() >= Duration::from_secs(1) {
-            if !authorized() || active().as_ref() != Ok(&link.at) {
+    let output = Mutex::new((w, link.receive_limit, Instant::now()));
+    let checked = Mutex::new(Instant::now());
+    let read = |(index, lane): (usize, &Lane)| -> io::Result<()> {
+        let mut sock = &lane.socket;
+        let mut buf = vec![0u8; 32768 + 3];
+        buf[0] = index as u8;
+        while link.deadline.is_none_or(|v| Instant::now() < v) {
+            {
+                let mut last = lock(&checked);
+                if last.elapsed() >= Duration::from_secs(1) {
+                    if !authorized() || active().as_ref() != Ok(&link.at) {
+                        break;
+                    }
+                    *last = Instant::now();
+                }
+            }
+            let n = match sock.read(&mut buf[3..]) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => {
+                    if lock(&output).2.elapsed() >= Duration::from_secs(12) {
+                        break;
+                    }
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            let mut out = lock(&output);
+            if n as u64 > out.1 {
                 break;
             }
-            checked = Instant::now();
+            out.1 -= n as u64;
+            out.2 = Instant::now();
+            let start = if link.lanes.len() == 1 { 3 } else { 0 };
+            buf[1..3].copy_from_slice(&(n as u16).to_be_bytes());
+            out.0.write_all(&buf[start..3 + n])?;
         }
-        let max = remaining.min(buf.len() as u64) as usize;
-        match sock.read(&mut buf[..max]) {
-            Ok(0) => break,
-            Ok(n) => {
-                w.write_all(&buf[..n])?;
-                remaining -= n as u64;
-                last = Instant::now();
+        Ok(())
+    };
+    thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for pair in link.lanes.iter().enumerate().skip(1) {
+            let read = &read;
+            match thread::Builder::new().name("speed-rx".into()).spawn_scoped(scope, move || {
+                let result = read(pair);
+                link.stop();
+                result
+            }) {
+                Ok(h) => handles.push(h),
+                Err(e) => { link.stop(); return Err(e); }
             }
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
-                ) =>
-            {
-                continue
-            }
-            Err(e) => return Err(e),
         }
-    }
-    Ok(())
+        let result = read((0, &link.lanes[0]));
+        link.stop();
+        for handle in handles {
+            handle.join().map_err(|_| io::Error::other(WORKER))??;
+        }
+        result
+    })
 }
 fn push(id: [u8; 32], op: &str, r: &mut impl Read, length: u64) -> Checked<Value> {
     let link = lock(&LINK)
@@ -219,7 +298,7 @@ fn push(id: [u8; 32], op: &str, r: &mut impl Read, length: u64) -> Checked<Value
         .cloned()
         .ok_or(LOST)?;
     if op == "close" {
-        let _ = link.socket.shutdown(Shutdown::Both);
+        link.stop();
         for _ in 0..50 {
             if !BUSY_CLIENT.load(Ordering::Acquire) {
                 break;
@@ -238,22 +317,38 @@ fn push(id: [u8; 32], op: &str, r: &mut impl Read, length: u64) -> Checked<Value
         if let Some(path) = link.proof.get() {
             return Ok(path.clone());
         }
-        let source = link.socket.local_addr().map_err(|_| NET)?.port();
-        let reply = verify_path(&crate::native::query("/connections")?, &link.route, source)?;
+        let snapshot = crate::native::query("/connections")?;
+        let mut proofs = Vec::new();
+        for lane in &link.lanes {
+            let source = lane.socket.local_addr().map_err(|_| NET)?.port();
+            proofs.push(verify_path(&snapshot, &link.route, source)?);
+        }
+        let mut reply = proofs.into_iter().next().ok_or(PROOF)?;
+        reply["streams"] = link.lanes.len().into();
         let _ = link.proof.set(reply.clone());
         return Ok(reply);
     }
     if op != "send" || length == 0 {
         return Err(BAD);
     }
-    let mut total = link.sending.try_lock().map_err(|_| BAD)?;
-    if *total + length > link.send_limit {
-        return Err(BAD);
+    let (index, mut remaining) = if link.lanes.len() == 1 {
+        (0, length)
+    } else {
+        let mut id = [0u8];
+        r.read_exact(&mut id).map_err(|_| BAD)?;
+        (id[0] as usize, length - 1)
+    };
+    let lane = link.lanes.get(index).ok_or(BAD)?;
+    let _sending = lane.sending.try_lock().map_err(|_| BAD)?;
+    {
+        let mut total = lock(&link.sent);
+        if remaining == 0 || remaining > link.send_limit - *total {
+            return Err(BAD);
+        }
+        *total += remaining;
     }
-    *total += length;
-    let mut remaining = length;
     let mut buf = [0u8; 32768];
-    let mut sock = &link.socket;
+    let mut sock = &lane.socket;
     while remaining > 0 {
         if link.deadline.is_some_and(|v| Instant::now() >= v) {
             return Err(LOST);
@@ -266,13 +361,13 @@ fn push(id: [u8; 32], op: &str, r: &mut impl Read, length: u64) -> Checked<Value
     Ok(json!({"ok":true}))
 }
 pub(crate) fn serve(
-    w: &mut impl Write,
+    w: &mut (impl Write + Send),
     r: &mut impl Read,
     op: &str,
     peer: IpAddr,
     cookie: &[u8],
     length: u64,
-    authorized: impl Fn() -> bool,
+    authorized: impl Fn() -> bool + Sync,
 ) -> io::Result<()> {
     let mut nonce = [0u8; 16];
     if !(16..=BODY_LIMIT).contains(&length) || !authorized() {
@@ -317,6 +412,38 @@ mod tests {
         assert!(initial_record(&[0, 2, 123, 125, 1, 2, 3, 4]).is_err());
     }
     #[test]
+    fn only_legacy_single_and_explicit_one_or_four_streams() {
+        assert_eq!(streams(&json!({})), Ok(1));
+        assert_eq!(streams(&json!({"streams":1})), Ok(1));
+        assert_eq!(streams(&json!({"streams":4})), Ok(4));
+        for n in [json!(0), json!(2), json!(5), json!(null), json!("4")] {
+            assert_eq!(streams(&json!({"streams":n})), Err(BAD));
+        }
+        let mut bytes = vec![0, 1, 1].repeat(4);
+        assert_eq!(split_hellos(&bytes, 4).unwrap().len(), 4);
+        assert!(split_hellos(&bytes[1..], 4).is_err());
+        bytes.push(0);
+        assert!(split_hellos(&bytes, 4).is_err());
+    }
+    #[test]
+    fn each_lane_requires_its_own_valid_cloudflare_hello() {
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let control = br#"{"limits":{"streams":4}}"#;
+        for last in [HOST, "other.example"] {
+            let mut data = (control.len() as u16).to_be_bytes().to_vec();
+            data.extend(control);
+            for host in [HOST, HOST, HOST, last] {
+                let mut tls = ClientConnection::new(tls_config().unwrap(), host.try_into().unwrap()).unwrap();
+                let mut hello = vec![];
+                tls.write_tls(&mut hello).unwrap();
+                data.extend((hello.len() as u16).to_be_bytes());
+                data.extend(hello);
+            }
+            assert_eq!(initial_record(&data).is_ok(), last == HOST);
+        }
+    }
+    #[test]
     fn token_is_bound_to_session_and_peer() {
         let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
         let id = identity(ip, b"a", b"token");
@@ -343,23 +470,44 @@ fn ax3_cloudflare() {
     let routes = plan(&at, &base["view"], "channels").unwrap();
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
-    fn execute(base: &Value, route: &Route) -> Checked<()> {
-        let control =
-            json!({"id":base["id"],"revision":base["view"]["revision"],"route":route.key})
-                .to_string();
+    fn execute(base: &Value, route: &Route, count: usize) -> Checked<()> {
+        let control = json!({"id":base["id"],"revision":base["view"]["revision"],
+                             "route":route.key,"limits":{"streams":count,"seconds":20,"mib":5}}).to_string();
         let mut data = (control.len() as u16).to_be_bytes().to_vec();
         data.extend(control.as_bytes());
-        let mut tls = ClientConnection::new(tls_config()?, HOST.try_into().unwrap()).unwrap();
-        tls.write_tls(&mut data).map_err(|_| NET)?;
+        let mut clients = Vec::new();
+        for _ in 0..count {
+            let mut tls = ClientConnection::new(tls_config()?, HOST.try_into().unwrap()).unwrap();
+            let mut hello = vec![];
+            tls.write_tls(&mut hello).unwrap();
+            if count > 1 {
+                data.extend((hello.len() as u16).to_be_bytes());
+            }
+            data.extend(hello);
+            clients.push(tls);
+        }
         let key = [11u8; 32];
         let (lease, link) = open(key, &data)?;
-        let mut socket = &link.socket;
-        socket
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .map_err(|_| NET)?;
+        let proof = push(key, "path", &mut &[][..], 0)?;
+        if proof["route"] != route.key || proof["streams"] != count {
+            return Err(PROOF);
+        }
+        let samples = parallel(clients.into_iter().enumerate().collect::<Vec<_>>(), |(i, tls)| {
+            exchange(&link, key, i, tls)
+        })?;
+        drop(lease);
+        for sample in samples {
+            sample?;
+        }
+        Ok(())
+    }
+    fn exchange(link: &Link, key: [u8;32], index: usize, mut tls: ClientConnection) -> Checked<()> {
+        let mut socket = &link.lanes[index].socket;
+        socket.set_read_timeout(Some(Duration::from_secs(5))).map_err(|_| NET)?;
         let tx = |conn: &mut ClientConnection| -> Checked<()> {
             while conn.wants_write() {
                 let mut out = vec![];
+                if link.lanes.len() > 1 { out.push(index as u8); }
                 conn.write_tls(&mut out).map_err(|_| NET)?;
                 push(key, "send", &mut &out[..], out.len() as u64)?;
             }
@@ -375,10 +523,6 @@ fn ax3_cloudflare() {
         while tls.is_handshaking() {
             rx(&mut tls)?;
             tx(&mut tls)?;
-        }
-        let proof = push(key, "path", &mut &[][..], 0)?;
-        if proof["route"] != route.key {
-            return Err(PROOF);
         }
         for up in [false, true] {
             let payload = if up { vec![0u8; 8192] } else { vec![] };
@@ -422,17 +566,24 @@ fn ax3_cloudflare() {
                 }
             }
         }
-        drop(lease);
         Ok(())
     }
     let mut ok = 0;
     for (i, route) in routes.iter().take(3).enumerate() {
-        let result = execute(&base, route);
-        println!("channel {}: {:?}", i + 1, result);
-        if result.is_ok() {
-            ok += 1;
+        let mut complete = true;
+        for n in [1, 4] {
+            let result = execute(&base, route, n);
+            println!("channel {}, {} streams: {:?}", i + 1, n, result);
+            assert_eq!(selected(), "REJECT");
+            if result.is_err() {
+                complete = false;
+                break;
+            }
         }
-        assert_eq!(selected(), "REJECT");
+        if complete {
+            ok += 1;
+            break;
+        }
     }
     assert!(active().unwrap() == at);
     assert!(ok > 0);
