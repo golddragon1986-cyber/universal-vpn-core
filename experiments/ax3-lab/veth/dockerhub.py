@@ -1,4 +1,4 @@
-"""Build the standalone Docker Hub bootstrap from the verified 0.95b release."""
+"""Build the standalone Docker Hub bootstrap from a verified release."""
 import argparse
 import hashlib
 import json
@@ -15,7 +15,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE.parent))
 from oci_layers import registry_row
 PROJECT = HERE.parents[2]
-VERSION = "0.95b"
+VERSION = "0.96b"
 KIT = PROJECT / "version" / VERSION / "universal-vpn"
 STEPS = ("02-enable-routing.rsc", "03-disable-routing.rsc", "04-uninstall.rsc")
 

@@ -1,6 +1,7 @@
 """Static contract for the installer, handoff and recovery path. No network."""
 import hashlib
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -57,13 +58,13 @@ class UnifiedInstaller(unittest.TestCase):
 
     def test_current_disk_budgets_apply_to_both_steps(self):
         repo = HERE.parents[2]
-        for version in ("0.93b","0.94b","0.95rc","0.95b"):
+        for version in ("0.93b","0.94b","0.95rc","0.95b","0.96b"):
             kit = repo / "version" / version / "universal-vpn"
             info = json.loads((kit / "BUILD-INFO.json").read_bytes())
             scripts = render(info, version)
             for name, data in scripts.items():
                 self.assertEqual(data, (kit / name).read_bytes())
-                if version == "0.95b" and name in ("install-latest.rsc", "01-install.rsc", "04-uninstall.rsc"):
+                if version == "0.96b" and name in ("install-latest.rsc", "01-install.rsc", "04-uninstall.rsc"):
                     self.assertEqual(data, (repo / "scripts" / name).read_bytes())
             self.assertIn(f"/v{version}/version/{version}/universal-vpn/".encode(), scripts["install-latest.rsc"])
             self.assertNotIn(b"/main/scripts/", scripts["install-latest.rsc"])
@@ -200,6 +201,35 @@ class RouterOSGuardInstaller(unittest.TestCase):
             render(dict(self.info, routeros_guard="true"), "0.95b")
         with self.assertRaises(ValueError):
             render(dict(data(), routeros_guard=True))
+
+    def test_exact_staging_slots_for_routing_and_removal(self):
+        release = "0.96b"
+        images = {name: dict(row, version=row["version"].replace("0.95b", release))
+                  for name, row in self.info["images"].items()}
+        scripts = render(dict(self.info, version=release, images=images), release)
+        for name in ("02-enable-routing.rsc", "03-disable-routing.rsc", "04-uninstall.rsc"):
+            script = scripts[name].decode("ascii")
+            start = script.index(':local rootPath [:tostr [/container get $instance root-dir]]')
+            end = script.index(':if ($rootPath != $root && $rootPath != ("/" . $root)) do={ :error "Unexpected container root directory" }')
+            self.assertLess(script.index('contents] != "uvpnc-0.96b"'), start)
+            gate = script[start:end]
+            slots = re.findall(r':foreach suffix in=\{([^}]+)\}', gate)
+            self.assertEqual(slots, ['"-usb-a";"-usb-b"'])
+            self.assertIn(':if ($rootPath=("/" . $base . "/rootfs" . $suffix) || '
+                          '$rootPath=($base . "/rootfs" . $suffix)) do={:set root ($base . "/rootfs" . $suffix)}', gate)
+            self.assertEqual(gate.count(":set root "), 1)
+            for base in ("universal-vpn", "flash/universal-vpn", "usb1-part1/universal-vpn"):
+                with self.subTest(script=name, base=base):
+                    suffixes = [""] + [s.strip('"') for s in slots[0].split(';')]
+                    accepted = {prefix + base + "/rootfs" + s for s in suffixes for prefix in ("", "/")}
+                    for root in ("rootfs", "rootfs-usb-a", "rootfs-usb-b"):
+                        self.assertIn(base + "/" + root, accepted)
+                        self.assertIn("/" + base + "/" + root, accepted)
+                    for root in ("rootfs-usb-c", "rootfs-usb-a/sub", "rootfs-usb-bak", "rootfs-093",
+                                 "data", "../rootfs-usb-a", "layers"):
+                        self.assertNotIn("/" + base + "/" + root, accepted)
+                    self.assertNotIn("//" + base + "/rootfs-usb-a", accepted)
+                    self.assertNotIn("/other/" + base + "/rootfs-usb-b", accepted)
 
     def test_preflight_before_download_and_mutations_without_new_privileges(self):
         for name, first in (("install-latest.rsc", "/tool fetch"),

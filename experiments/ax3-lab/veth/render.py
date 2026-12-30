@@ -109,17 +109,28 @@ def cache_root(script):
                 'interface=uvpn-main-veth root-dir=$root layer-dir=($base . "/layers") ')
 
 
-def uninstall_layers(script):
-    # Keep historical installers byte-identical. An updated installation
-    # may be running from either of the two staging slots.
+def allow_staging_root(script, *, absolute_only=False):
+    # Side-by-side updates alternate between two slots, on internal storage
+    # as well as USB. Compare the entire path under the marker's directory.
+    anchor = '    :local rootPath [:tostr [/container get $instance root-dir]]'
+    match = '$rootPath=("/" . $base . "/rootfs" . $suffix)'
+    if not absolute_only:
+        match += ' || $rootPath=($base . "/rootfs" . $suffix)'
+    return swap(script, anchor, anchor + '''
+    :foreach suffix in={"-usb-a";"-usb-b"} do={
+        :if (''' + match + ''') do={:set root ($base . "/rootfs" . $suffix)}
+    }''')
+
+
+def uninstall_layers(script, *, guarded=False):
+    # Earlier releases checked absolute slot paths in 04 only. Its exact bytes
+    # are pinned in 01 and in the bootstraps.
+    script = allow_staging_root(script, absolute_only=not guarded)
     script = swap(script, ':local instance [/container find where name="universal-vpn-core" and interface="uvpn-main-veth"]',
                   ':local previousLayers [:toarray ""]\n:local privateLayers ("/" . $base . "/layers")\n'
                   ':local instance [/container find where name="universal-vpn-core" and interface="uvpn-main-veth"]')
     script = swap(script, '    :if ($rootPath != $root && $rootPath != ("/" . $root))',
-                  '''    :foreach suffix in={"-usb-a";"-usb-b"} do={
-        :if ($rootPath=("/" . $base . "/rootfs" . $suffix)) do={:set root ($base . "/rootfs" . $suffix)}
-    }
-    :if ([:tostr [/container get $instance layer-dir]]=$privateLayers) do={
+                  '''    :if ([:tostr [/container get $instance layer-dir]]=$privateLayers) do={
         :set previousLayers [/container get $instance layers]
     }
     :if ($rootPath != $root && $rootPath != ("/" . $root))''')
@@ -240,7 +251,7 @@ def render(info, release=VERSION, pc=False):
     rest = read("check-rest.rsc")
     removal = swap(template("04-uninstall.rsc.in"), "#@VETH_CHECK@", check)
     if layered(info):
-        removal = uninstall_layers(removal)
+        removal = uninstall_layers(removal, guarded=guarded)
     if guarded:
         removal = guard_removal(removal, ":if ([:len $instance] = 1) do={\n    :if ([/container get $instance running]")
     remove_bytes = encode("04-uninstall.rsc", removal, release)
@@ -286,6 +297,8 @@ def render(info, release=VERSION, pc=False):
     for name in ("02-enable-routing.rsc", "03-disable-routing.rsc"):
         body = swap(template(name + ".in"), "#@VETH_CHECK@", check)
         if guarded:
+            if layered(info):
+                body = allow_staging_root(body)
             if name == "02-enable-routing.rsc":
                 body = guarded_activation(body, preflight)
             else:

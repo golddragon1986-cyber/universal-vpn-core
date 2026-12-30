@@ -75,11 +75,12 @@ class DockerHubTest(unittest.TestCase):
             self.assertIn(line, self.script)
         self.assertIn("tmpfs-max-size=67108864 smb-sharing=no media-sharing=no", self.script)
         self.assertIn("[:pick $found 0] != $owned", self.script)
-        self.assertIn("Existing tmpdir points to uvpn095hub", self.script)
+        slot = "uvpn" + hub.render.short_version(hub.VERSION) + "hub"
+        self.assertIn(f"Existing tmpdir points to {slot}", self.script)
         self.assertIn("/container config set tmpdir=$prior", self.script)
         self.assertIn("/disk remove $owned", self.script)
         self.assertNotIn("$hubLayerMiB", self.script)
-        self.assertLess(self.script.index("/container config set tmpdir=uvpn095hub"),
+        self.assertLess(self.script.index(f"/container config set tmpdir={slot}"),
                         self.script.index("/container add name=universal-vpn-core"))
         self.assertLess(self.script.index("$hubRestore changed=$hubTemporary"),
                         self.script.index("/container start $instance"))
