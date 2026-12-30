@@ -16,10 +16,12 @@
 
 **[Illustrated installation guide](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation)** &nbsp; / &nbsp; [Download files](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest) &nbsp; / &nbsp; [Manual installation](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Manual-installation)
 
-**New container only.** If UvpnC is already running, [check the upgrade path](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Upgrade#path).
+**New container only.** Already using UvpnC? [Check the upgrade path](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/main/version/0.96b/universal-vpn/README.md#upgrade).
+
+> **IPv4 fallback.** New installations use Fail-open and the router’s DNS. If the container fails, traffic may go directly through the ISP. [Review emergency mode](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/main/version/0.96b/universal-vpn/README.md#guard) before installation.
 
 1. **Prepare the router.** Save a RouterOS backup off the device and keep an independent WinBox connection from your LAN. [Check the architecture, Container package and permissions](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation#preflight).
-2. **Check the network.** Verify [HTTPS access](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Prepare-MikroTik#access). If `172.31.41.0/24` is in use, [choose another subnet](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/VETH-network#install). Setup changes client routing and DNS.
+2. **Check the network.** Verify [HTTPS access](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Prepare-MikroTik#access). If `172.31.41.0/24` is in use, [choose another subnet](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/VETH-network#install). Setup changes client routing and DNS. Check for an active WAN list member and a working RouterOS DNS resolver independent of the container. Restrict DNS to trusted networks before enabling `allow-remote-requests`.
 3. **Choose the image.** Full uses less RAM. UPX uses less disk space. Check the minimums below and [estimate RAM under load](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation#ram-chart).
 
 **Free resources before download.** Both limits must be met. For example, ARM64 Full needs at least **85 MiB on the selected drive** and **60 MiB of free RAM**.
@@ -33,7 +35,7 @@
 
 ¹ x86 and x86-64 are experimental. Internal UPX installs need **16 MiB free immediately after extraction**. On x86-64 UPX allow more than 50 MiB. Keep space for filesystem overhead, subscriptions, GeoDAT and logs.
 
-**ARM64 with 128 MiB of storage.** RouterOS typically leaves 90–91 MiB free on the routers we checked. With 15 MiB set aside for data, Full falls short by about **1.5–2.5 MiB** and UPX leaves about **44–45 MiB**. [See the storage diagram](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation#arm64-storage).
+**ARM64 with 128 MiB of storage.** RouterOS typically leaves 90–91 MiB free on the routers we checked. With 15 MiB set aside for data, Full falls short by about **1.7–2.7 MiB** and UPX leaves about **43.4–44.4 MiB**. Check your actual free space.
 
 ### Quick install from Docker Hub
 
@@ -62,10 +64,10 @@ The router downloads one TAR and the scripts from GitHub. In **Files**, check th
 
 | Architecture | Full · TAR archive | Full · on disk | UPX · TAR archive | UPX · on disk |
 |---|---:|---:|---:|---:|
-| ARMv7 | [27.77 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7.tar) | 72.74 MiB | [19.36 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7-upx.tar) | 26.44 MiB |
-| ARM64 | [28.48 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64.tar) | 77.46 MiB | [20.83 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64-upx.tar) | 31.48 MiB |
-| x86 | [28.61 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-386.tar) | 76.34 MiB | [21.96 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-386-upx.tar) | 31.53 MiB |
-| x86-64 | [30.18 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-amd64.tar) | 83.89 MiB | [23.47 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-amd64-upx.tar) | 34.23 MiB |
+| ARMv7 | [27.89 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7.tar) | 73.01 MiB | [19.43 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7-upx.tar) | 26.52 MiB |
+| ARM64 | [28.60 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64.tar) | 77.68 MiB | [20.91 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64-upx.tar) | 31.57 MiB |
+| x86 | [28.73 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-386.tar) | 76.62 MiB | [22.05 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-386-upx.tar) | 31.62 MiB |
+| x86-64 | [30.30 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-amd64.tar) | 84.21 MiB | [23.56 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-amd64-upx.tar) | 34.33 MiB |
 
 Use the TAR, scripts and checksums from the same release.
 
@@ -106,6 +108,7 @@ The router follows the rules for each device. If a VPN server stops responding, 
 | Control which devices a rule covers | [Choose rule participants](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Rules-and-logs#participants) and [set DNS priority](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Clients-and-DNS#order). |
 | Understand traffic | Check [usage by IP](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Clients-and-DNS#statistics) and [totals by rule](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Rules-and-logs#traffic). |
 | Compare channels | [Run a speed test from a device or the router](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Channel-speed) and [compare the last ten runs](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Channel-speed#compare). |
+| Check router health | Run the eight checks in **Diagnostics → Configuration**. Review [IPv4 fallback and DNS](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/main/version/0.96b/universal-vpn/README.md#guard) if the container goes offline. |
 | Diagnose a route | [Trace a request](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Route-diagnostics#trace) without contacting the site, then [inspect a live connection](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Route-diagnostics#monitor) to see the actual rule and exit. |
 | Maintain the router | [Back up settings](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Backup-and-restore), [review files before disk cleanup](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Upgrade#cleanup) or [restore RouterOS rules](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Core-status#repair). |
 
@@ -142,10 +145,12 @@ The router follows the rules for each device. If a VPN server stops responding, 
 
 **[Инструкция с иллюстрациями](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Установка)** &nbsp; / &nbsp; [Скачать файлы](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest) &nbsp; / &nbsp; [Установка вручную](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Ручная-установка)
 
-**Только для нового контейнера.** Если UvpnC уже работает, [выберите способ обновления](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Обновление#path).
+**Только для нового контейнера.** Если UvpnC уже работает, [проверьте порядок обновления](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/main/version/0.96b/universal-vpn/README.md#обновление).
+
+> **Аварийный режим IPv4.** При чистой установке включается Fail-open с DNS роутера. При отказе контейнера трафик может выйти напрямую через провайдера. До установки [проверьте условия аварийного режима](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/main/version/0.96b/universal-vpn/README.md#защита).
 
 1. **Подготовьте роутер.** Сохраните копию RouterOS на компьютере. Оставьте отдельный доступ через WinBox из локальной сети. [Проверьте архитектуру, пакет Container и разрешения](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Установка#preflight).
-2. **Проверьте сеть.** Сверьте [доступ по HTTPS](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Подготовка-MikroTik#access). Если сеть `172.31.41.0/24` занята, [выберите другую подсеть](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Сеть-VETH#install). Установка меняет маршрутизацию и DNS клиентов.
+2. **Проверьте сеть.** Сверьте [доступ по HTTPS](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Подготовка-MikroTik#access). Если сеть `172.31.41.0/24` занята, [выберите другую подсеть](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Сеть-VETH#install). Установка меняет маршрутизацию и DNS клиентов. Проверьте активного участника списка WAN и работу DNS роутера без контейнера. До включения `allow-remote-requests` ограничьте доступ к DNS доверенными сетями.
 3. **Выберите образ.** Full экономит ОЗУ, UPX занимает меньше места на диске. Сверьте минимумы в таблице и [оцените расход ОЗУ под нагрузкой](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Установка#ram-chart).
 
 **Сколько места и ОЗУ нужно до загрузки.** Установщик проверяет оба показателя. Например, для ARM64 Full должно быть свободно не менее **85 МиБ на выбранном диске** и **60 МиБ ОЗУ**.
@@ -159,7 +164,7 @@ The router follows the rules for each device. If a VPN server stops responding, 
 
 ¹ Сборки x86 и x86-64 экспериментальные. Для UPX на внутреннем накопителе сразу после распаковки должно оставаться **не менее 16 МиБ**. Поэтому для x86-64 UPX понадобится больше 50 МиБ. Учтите место под файловую систему, подписки, GeoDAT и логи.
 
-**ARM64 с накопителем 128 МиБ.** На проверенных роутерах после установки RouterOS свободно 90–91 МиБ. Если отвести ещё 15 МиБ под данные, для Full не хватит примерно **1,5–2,5 МиБ**, а с UPX останется около **44–45 МиБ**. [Посмотреть расчёт на диаграмме](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Установка#arm64-storage).
+**ARM64 с накопителем 128 МиБ.** На проверенных роутерах после установки RouterOS свободно 90–91 МиБ. Если отвести ещё 15 МиБ под данные, для Full не хватит примерно **1,7–2,7 МиБ**, а с UPX останется около **43,4–44,4 МиБ**. Сверьте фактическое свободное место.
 
 ### Быстрая установка из Docker Hub
 
@@ -188,10 +193,10 @@ The router follows the rules for each device. If a VPN server stops responding, 
 
 | Архитектура | Full · архив TAR | Full · на диске | UPX · архив TAR | UPX · на диске |
 |---|---:|---:|---:|---:|
-| ARMv7 | [27,77 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7.tar) | 72,74 МиБ | [19,36 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7-upx.tar) | 26,44 МиБ |
-| ARM64 | [28,48 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64.tar) | 77,46 МиБ | [20,83 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64-upx.tar) | 31,48 МиБ |
-| x86 | [28,61 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-386.tar) | 76,34 МиБ | [21,96 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-386-upx.tar) | 31,53 МиБ |
-| x86-64 | [30,18 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-amd64.tar) | 83,89 МиБ | [23,47 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-amd64-upx.tar) | 34,23 МиБ |
+| ARMv7 | [27,89 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7.tar) | 73,01 МиБ | [19,43 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7-upx.tar) | 26,52 МиБ |
+| ARM64 | [28,60 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64.tar) | 77,68 МиБ | [20,91 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64-upx.tar) | 31,57 МиБ |
+| x86 | [28,73 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-386.tar) | 76,62 МиБ | [22,05 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-386-upx.tar) | 31,62 МиБ |
+| x86-64 | [30,30 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-amd64.tar) | 84,21 МиБ | [23,56 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-amd64-upx.tar) | 34,33 МиБ |
 
 Берите TAR, скрипты и контрольные суммы из одного выпуска.
 
@@ -232,6 +237,7 @@ The router follows the rules for each device. If a VPN server stops responding, 
 | Применить правило к нескольким устройствам | [Выберите участников правила](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Проверка-маршрута#participants) и [задайте приоритет DNS](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Клиенты-и-DNS#order). |
 | Узнать расход трафика | Сравните [статистику по IP](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Клиенты-и-DNS#statistics) и [трафик по правилам](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Проверка-маршрута#traffic). |
 | Сравнить каналы | [Запустите тест с устройства или роутера](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Скорость-каналов) и [сравните последние десять замеров](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Скорость-каналов#compare). |
+| Проверить роутер | В разделе **Диагностика → Конфигурация** запустите восемь проверок и сверьте [аварийный режим IPv4 и DNS](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/main/version/0.96b/universal-vpn/README.md#защита). |
 | Проверить маршрут | [Рассчитайте путь запроса](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Диагностика-маршрутов#trace) без обращения к сайту. В [активном соединении](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Диагностика-маршрутов#monitor) посмотрите правило и фактический выход. |
 | Обслужить роутер | [Сохраните копию настроек](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Резервная-копия), [проверьте файлы перед очисткой диска](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Обновление#cleanup) или [восстановите правила RouterOS](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Состояние-ядра#repair). |
 

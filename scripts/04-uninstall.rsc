@@ -1,9 +1,9 @@
 {
-# Universal VPN Core 0.95b only. This permanently deletes the mounted data.
+# Universal VPN Core 0.96b only. This permanently deletes the mounted data.
 # Set the one-use confirmation in the same terminal before importing.
-:global uvpnRemove095
-:if ($uvpnRemove095 != "DELETE-0.95b") do={ :error "Back up first. Set :global uvpnRemove095 \"DELETE-0.95b\" before importing this file" }
-:set uvpnRemove095
+:global uvpnRemove096
+:if ($uvpnRemove096 != "DELETE-0.96b") do={ :error "Back up first. Set :global uvpnRemove096 \"DELETE-0.96b\" before importing this file" }
+:set uvpnRemove096
 :local folders {"universal-vpn"=true;"flash/universal-vpn"=true}
 :foreach disk in=[/disk find where mount-filesystem=yes] do={
     :local mount [/disk get $disk mount-point]
@@ -16,12 +16,12 @@
 :foreach folder,present in=$folders do={
     :local fileId [/file find where name=($folder . "/universal-vpn.install-marker")]
     :if ([:len $fileId] = 1) do={
-        :if ([/file get $fileId contents] != "uvpnc-0.95b") do={ :error "A different release owns this folder. Use its own scripts." }
+        :if ([/file get $fileId contents] != "uvpnc-0.96b") do={ :error "A different release owns this folder. Use its own scripts." }
         :if ([:len $base] > 0) do={ :error "More than one installation marker" }
         :set base $folder
     }
 }
-:if ([:len $base] = 0) do={ :error "Missing 0.95b marker. Check the disk before proceeding." }
+:if ([:len $base] = 0) do={ :error "Missing 0.96b marker. Check the disk before proceeding." }
 :local root ($base . "/rootfs")
 :local data ($base . "/data")
 :local previousLayers [:toarray ""]
@@ -30,7 +30,7 @@
 :if ([:len $instance] = 1) do={
     :local rootPath [:tostr [/container get $instance root-dir]]
     :foreach suffix in={"-usb-a";"-usb-b"} do={
-        :if ($rootPath=("/" . $base . "/rootfs" . $suffix)) do={:set root ($base . "/rootfs" . $suffix)}
+        :if ($rootPath=("/" . $base . "/rootfs" . $suffix) || $rootPath=($base . "/rootfs" . $suffix)) do={:set root ($base . "/rootfs" . $suffix)}
     }
     :if ([:tostr [/container get $instance layer-dir]]=$privateLayers) do={
         :set previousLayers [/container get $instance layers]
@@ -217,6 +217,38 @@
         :if (!([/ip firewall mangle get $ruleId comment] ~ $rustTag)) do={ :error "Another mangle rule uses a VPN table" }
     }
 }
+# A partial or differently owned guard is a conflict, not an empty slot.
+:local ugPresent ([:len [/tool netwatch find where name="uvpn-guard" or comment~"^uvpn-guard/"]]>0 || [:len [/ip firewall address-list find where list~"^uvpn-guard-"]]>0)
+:if ([:len [/ip firewall raw find where comment~"^uvpn-guard/" or chain~"^uvpn-guard-" or jump-target~"^uvpn-guard-"]]>0 || [:len [/ip firewall filter find where comment~"^uvpn-guard/" or chain~"^uvpn-guard-" or jump-target~"^uvpn-guard-"]]>0 || [:len [/ip firewall nat find where comment~"^uvpn-guard/" or chain~"^uvpn-guard-" or jump-target~"^uvpn-guard-"]]>0 || [:len [/ip firewall mangle find where comment~"^uvpn-guard/" or chain~"^uvpn-guard-" or jump-target~"^uvpn-guard-"]]>0) do={:set ugPresent true}
+:if ($ugPresent) do={
+# Remove only the independent guard. This restores the original UvpnC policy.
+# The standalone v1 remover checks its own hooks and chains. Also bind it to this installation.
+:if ([:len $vIp]=0 || [:len [/tool netwatch find where name="uvpn-guard" or comment~"^uvpn-guard/"]]!=1 || [:len [/tool netwatch find where name="uvpn-guard" and type=dns and comment="uvpn-guard/v1" and dns-server=[:toip $vIp]]]!=1) do={:error "Unrecognized UvpnC guard or VETH. Check ownership before removal"}
+:if ([:len [/ip firewall raw find where jump-target="uvpn-guard-down"]]!=1 || [:len [/ip firewall filter find where jump-target="uvpn-guard-wan"]]!=1 || [:len [/ip firewall nat find where jump-target="uvpn-guard-dns"]]!=1) do={:error "Missing or shared UvpnC guard chains"}
+:local ugOwner "uvpn-guard/v1"
+:local ugWatch [/tool netwatch find where name="uvpn-guard" and comment=$ugOwner and type=dns]
+:if ([:len $ugWatch]!=1) do={:error "Expected one UvpnC guard Netwatch entry"}
+:local ugRoute [/ip firewall mangle find where comment="uvpn-guard/v1 route" and chain=prerouting and action=accept and in-interface-list=LAN and src-address-list="uvpn-main-lan" and dst-address-list="!uvpn-guard-ok"]
+:local ugDNS [/ip firewall nat find where comment="uvpn-guard/v1 dns" and chain=dstnat and action=jump and jump-target="uvpn-guard-dns" and src-address-list="uvpn-main-lan"]
+:local ugBlock [/ip firewall raw find where comment="uvpn-guard/v1 raw" and chain=prerouting and action=jump and jump-target="uvpn-guard-down" and src-address-list="uvpn-main-lan"]
+:local ugWAN [/ip firewall filter find where comment="uvpn-guard/v1 wan" and chain=forward and action=jump and jump-target="uvpn-guard-wan" and src-address-list="uvpn-main-lan"]
+:if ([:len $ugRoute]!=1 || [:len $ugDNS]!=1 || [:len $ugBlock]!=1 || [:len $ugWAN]!=1) do={:error "Guard hooks changed. Check ownership before removal"}
+:if ([:len [/ip firewall nat find where chain="uvpn-guard-dns" and comment!=$ugOwner]]>0 || [:len [/ip firewall raw find where chain="uvpn-guard-down" and comment!=$ugOwner]]>0 || [:len [/ip firewall filter find where chain="uvpn-guard-wan" and comment!=$ugOwner]]>0) do={:error "Foreign rules in the guard chains"}
+/tool netwatch disable $ugWatch
+:delay 4s
+/ip firewall mangle remove $ugRoute
+/ip firewall nat remove $ugDNS
+/ip firewall raw remove $ugBlock
+/ip firewall filter remove $ugWAN
+/ip firewall nat remove [find where chain="uvpn-guard-dns" and comment=$ugOwner]
+/ip firewall filter remove [find where chain="uvpn-guard-wan" and comment=$ugOwner]
+/ip firewall raw remove [find where chain="uvpn-guard-down" and comment=$ugOwner]
+/ip firewall address-list remove [find where list~"^uvpn-guard-" and comment=$ugOwner]
+/ip firewall address-list remove [find where list="uvpn-guard-meta" and disabled=yes and comment~"^uvpn-guard/v1 scope "]
+/ip firewall address-list remove [find where list="uvpn-guard-drive" and disabled=yes and comment~"^uvpn-guard/v1 disk,"]
+/tool netwatch remove $ugWatch
+:put "UvpnC guard removed. Original routing is in effect."
+}
 :if ([:len $instance] = 1) do={
     :if ([/container get $instance running] = true) do={ /container stop $instance }
     :local deadline ([/system resource get uptime] + 2m)
@@ -294,7 +326,7 @@
 :foreach id in=[/interface veth find where name="uvpn-main-veth" and comment=$tagBase] do={ /interface veth remove $id }
 # Only this marker authorizes deletion, never a similarly named directory.
 :local marker ($base . "/universal-vpn.install-marker")
-:if ([/file get [find where name=$marker] contents] != "uvpnc-0.95b") do={ :error "Installation marker changed" }
+:if ([/file get [find where name=$marker] contents] != "uvpnc-0.96b") do={ :error "Installation marker changed" }
 :foreach id in=[/file find where (name=$root or name=$data) and (type="directory" or type="container store")] do={ /file remove $id }
 :if ([:len [/file find where name=$root or name=$data]] > 0) do={ :error ("Working files remain in " . $base) }
 # Only the old service's exact lower layers, never the directory itself.
@@ -316,5 +348,5 @@
     }
 }
 /file remove [find where name=$marker]
-:put ("Universal VPN Core 0.95b removed, including user data. Release files retained in " . $base)
+:put ("Universal VPN Core 0.96b removed, including user data. Release files retained in " . $base)
 }

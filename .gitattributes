@@ -48,3 +48,5 @@ version/0.95rc/universal-vpn/* text eol=lf
 
 version/0.95b/universal-vpn/* text eol=lf
 experiments/ax3-lab/veth/guard*.rsc text eol=lf
+
+version/0.96b/universal-vpn/* text eol=lf

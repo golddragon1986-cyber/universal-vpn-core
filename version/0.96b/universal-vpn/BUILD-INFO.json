@@ -1,0 +1,506 @@
+{
+  "version": "0.96b",
+  "source_commit": "834aa4543eb7d6e293e88a0461e3f41465998121",
+  "created": "2026-12-30T15:23:22Z",
+  "base_version": "0.91b",
+  "min_image_version": "0.9b",
+  "upgrade_from": "0.9b",
+  "clean_install_required": false,
+  "component_updates": true,
+  "component_abi": "UVPNC-AX3-SUPERVISOR-1",
+  "redirect_abi": "UVPNC-AX3-SUPERVISOR-1+REDIRECT-1",
+  "arm64_page_kib": 4,
+  "alpine": "3.25.1",
+  "rust": "1.100.1",
+  "additional_clients": [],
+  "go": "1.27.5",
+  "mihomo": "v1.19.36",
+  "mihomo_revision": "d3dadabf36a8bc9b957f3b023e2b41d47cc17cd0",
+  "mihomo_source": "mihomo-1.19.36-uvpnc-source.zip",
+  "mihomo_source_sha256": "ce143d5acff11a476c9a3fa48dbe495e113df7a867f3e80571859b177918c2d4",
+  "mihomo_tags": "with_gvisor",
+  "redirect_idle_seconds": 30,
+  "core_patches": [
+    "patches/mihomo-reality-client-version.patch",
+    "patches/mihomo-bittorrent.patch",
+    "patches/mihomo-profile-half-close.patch",
+    "patches/mihomo-1.19.34-accounting-dns.patch",
+    "patches/mihomo-client-dns.patch",
+    "patches/mihomo-protocol-totals.patch",
+    "patches/mihomo-diagnostics.patch",
+    "patches/mihomo-redirect-halfclose.patch"
+  ],
+  "extra_patches": {
+    "armv7": [
+      "patches/mihomo-rule-ids.patch",
+      "patches/mihomo-rule-ids-armv7.patch",
+      "patches/mihomo-093-compat.patch"
+    ],
+    "arm64": [
+      "patches/mihomo-meter-groups.patch",
+      "patches/mihomo-rule-ids.patch",
+      "patches/mihomo-rule-ids-groups.patch",
+      "patches/mihomo-093-compat.patch"
+    ],
+    "386": [
+      "patches/mihomo-meter-groups.patch",
+      "patches/mihomo-rule-ids.patch",
+      "patches/mihomo-rule-ids-groups.patch",
+      "patches/mihomo-093-compat.patch"
+    ],
+    "amd64": [
+      "patches/mihomo-meter-groups.patch",
+      "patches/mihomo-rule-ids.patch",
+      "patches/mihomo-rule-ids-groups.patch",
+      "patches/mihomo-093-compat.patch"
+    ]
+  },
+  "images": {
+    "universal-vpn-core-armv7.tar": {
+      "version": "0.96b",
+      "platform": "linux/arm/v7",
+      "source_image_id": "e34343fbf1ad9010475b9239fe2690729504de56de5f4922c8f35044d2128b28",
+      "base_sha256": "ee6e27f6d453f6ae440e2d174dc4ea17e15de3fec77cca16c04b1062ed5931b7",
+      "panel_sha256": "5c702e25516501c241b24031705601102eb76804425eff4c87a2395c9500d615",
+      "core_sha256": "7516e63e761582b2b2e64be7f5c79fa1b228100aca5aac9c075a13a1e6fcd504",
+      "tcp_ingress": "redirect-legacy",
+      "gogc": 50,
+      "sizes": {
+        "files": 73698647,
+        "blocks_4k": 76558336,
+        "xtables": 846064,
+        "core": 56426656,
+        "panel": 7887628
+      },
+      "rootfs_bytes": 74874880,
+      "legacy_sha256": {
+        "xtables-legacy-multi": "79129cf1028d117ff5cf1bcc5d8631460c04c2785b75d3006bf06bb518dc5e3c",
+        "libip4tc.so.2": "846bc39fa68db4c1488ac1f71b45b3d0e8cba0936065b51fac68d73f5c8fc1d9",
+        "libip6tc.so.2": "d6030317110d9d21d6dde6dc0a72eff37bf3ed5c251fff7f2d3b2f81842b935c"
+      },
+      "image_id": "8e6d708f48f971b66da22f07ab9b4873e39e69e5f455f7f269f55cd81d6ce55d",
+      "layer_sha256": "22078170051ebe2a5bb56aba6b95171f05dc7042143cb8513bd7b7b058a1ea00",
+      "bytes": 29245440,
+      "sha256": "ad72db0df4f65822bd08cc6e062328340c91fcc025cd832eaf53617d250a67ed",
+      "registry": {
+        "bytes": 29255680,
+        "sha256": "16681bc558243eb2ad54d198eab211ee8e8f0161c79d8b9589787e5d0f71b440",
+        "image_id": "38414f3ff5f69cc1868c9b482512c29c18529cff179df544ec7fb8ea0a607e14",
+        "layers": [
+          {
+            "name": "base",
+            "sha256": "69aceed5f6641b821e74b59268f6d22ccda017a0094570d2288e3fb02b48ead7",
+            "diff_id": "bb265cde2e2213c007d2447d0138ee04fd27488949e16a59d7350ddf4456c5a9",
+            "bytes": 4794991,
+            "blocks_4k": 12230656
+          },
+          {
+            "name": "core",
+            "sha256": "a8dd18d335c1b895889c280c8d9dfcd923d57c99aee88446945e7592ba8a7da0",
+            "diff_id": "695e42406bc5fe51f3974192c0d28525fb3bd85f0be68c5e2e6217c2c1961f60",
+            "bytes": 20020492,
+            "blocks_4k": 56430592
+          },
+          {
+            "name": "panel",
+            "sha256": "ad9e8633ec9f74cd8e72b8119881b3a7972a78fd13e0eaa328b1c75f7bbd1f8c",
+            "diff_id": "a7363fdb7acdeab53e96b4ab5daf5784f45b9640ff98e1254b0183371f5a0ea7",
+            "bytes": 4425343,
+            "blocks_4k": 7897088
+          }
+        ]
+      }
+    },
+    "universal-vpn-core-armv7-upx.tar": {
+      "version": "0.96b-upx",
+      "platform": "linux/arm/v7",
+      "source_image_id": "c9c418f47ff93245bb8bfd49b57dfa97e2c8ac46f0b91e154d39ac7180f27518",
+      "base_sha256": "152392b2681b7a79ff531cc22041d5fdba7df0f702bc7a8746311f1697df2273",
+      "panel_sha256": "5c702e25516501c241b24031705601102eb76804425eff4c87a2395c9500d615",
+      "core_sha256": "7516e63e761582b2b2e64be7f5c79fa1b228100aca5aac9c075a13a1e6fcd504",
+      "tcp_ingress": "redirect-legacy",
+      "gogc": 50,
+      "sizes": {
+        "files": 24952167,
+        "blocks_4k": 27811840,
+        "xtables": 846064,
+        "core": 12191824,
+        "panel": 3375976
+      },
+      "rootfs_bytes": 26132480,
+      "legacy_sha256": {
+        "xtables-legacy-multi": "79129cf1028d117ff5cf1bcc5d8631460c04c2785b75d3006bf06bb518dc5e3c",
+        "libip4tc.so.2": "846bc39fa68db4c1488ac1f71b45b3d0e8cba0936065b51fac68d73f5c8fc1d9",
+        "libip6tc.so.2": "d6030317110d9d21d6dde6dc0a72eff37bf3ed5c251fff7f2d3b2f81842b935c"
+      },
+      "packed_panel_sha256": "8006602649ae5bae53a13efc5dc084ed740f1fd95497f3bf81ed6f63b278439a",
+      "packed_core_sha256": "a27fd2c948f339d9bb51be1c0b8c4ea887dc18482289d9fa29f40832f00e2d44",
+      "upx": "upx 5.3.1",
+      "upx_flags": [
+        "--best",
+        "--lzma"
+      ],
+      "image_id": "d8e09376b5cf3985a9ca1342c3e92314c76c05886c454b245bbb8cf8ded3c751",
+      "layer_sha256": "ae808bed5238e3fa5890f45d91791f8fb0b40a30556498dd54925fc607719995",
+      "bytes": 20377600,
+      "sha256": "bc7ad1946cad7efd0fdb0b4fbcabfdbb41e777aa6b019faef2645c6521e86f78",
+      "registry": {
+        "bytes": 20377600,
+        "sha256": "d960c141c24da34853c71f287c50a41f7456b53e05170c612c41d893fe29be33",
+        "image_id": "c0fd4eb2d4ed511821cddce015830987c36b46940d066eef2e7437c81ccfa8a7",
+        "layers": [
+          {
+            "name": "base",
+            "sha256": "69aceed5f6641b821e74b59268f6d22ccda017a0094570d2288e3fb02b48ead7",
+            "diff_id": "bb265cde2e2213c007d2447d0138ee04fd27488949e16a59d7350ddf4456c5a9",
+            "bytes": 4794991,
+            "blocks_4k": 12230656
+          },
+          {
+            "name": "core",
+            "sha256": "c939efc9773801898cd47e69bb3749389ae5dd5d1453082fdac120dee1885f63",
+            "diff_id": "b8eefb941625853d9eb18bdd7f33d69307b110775eab4e88c3e08463eac2e9d0",
+            "bytes": 12194610,
+            "blocks_4k": 12193792
+          },
+          {
+            "name": "panel",
+            "sha256": "0ccb97b58e74975edd1617b845c5c7dddcb3ecf1d7b6e19c726efb228724f8ba",
+            "diff_id": "99b5055146895ba25915dc9785dd53b034e732070ac6266290de42662d6bd240",
+            "bytes": 3377641,
+            "blocks_4k": 3387392
+          }
+        ]
+      }
+    },
+    "universal-vpn-core-arm64.tar": {
+      "version": "0.96b",
+      "platform": "linux/arm64",
+      "source_image_id": "a218b6929e3de2ff0c7127233a189b2c138a00eeeed69d9b978b3309582a9b7c",
+      "base_sha256": "2f877e2dd871d2c462390536dd54b548e30200782aa8ed97725c90cea9b0468b",
+      "panel_sha256": "48dc01c3a2efca39b9babda76e24c244ccd1716908bcd30cb428ca336ffea2e7",
+      "core_sha256": "f6d5ed0043fc44c3f4a485991e589dd48ac9abb1071769522d3e0f8f8c69002a",
+      "tcp_ingress": "redirect",
+      "gogc": 100,
+      "sizes": {
+        "files": 78703624,
+        "blocks_4k": 81457152,
+        "xtables": 1206800,
+        "core": 56819872,
+        "panel": 7613872
+      },
+      "rootfs_bytes": 79882240,
+      "image_id": "a4e51a3380fa01e1693bb8288df8825e2d7d8b62a08a944bc8a7b0b1448d7166",
+      "layer_sha256": "92f3d3a2950125ea60fba1e500e874799575459d9a98d785f3a874f10670006e",
+      "bytes": 29992960,
+      "sha256": "ec891a13d2eaf5eae0c010ea8586ddd3c070c86995ec18cdf87c68f2dc69ebc6",
+      "registry": {
+        "bytes": 29992960,
+        "sha256": "3aa98fce5b6dea7185f938dd0c8402efa48e47112561d46cc328cf6915c50c50",
+        "image_id": "6f052ae7fa4266447d8740e4f5a5a644b7c23b7dbf52d6feda26aa44761798c8",
+        "layers": [
+          {
+            "name": "base",
+            "sha256": "f0b5265b8897aa565c2588ead8707ef6d1f7f19e6057f0520f4db6a9df026c6c",
+            "diff_id": "083028659498eec578953414d51aa2af40544e7605e37f564469d8e4680be16b",
+            "bytes": 5830217,
+            "blocks_4k": 17010688
+          },
+          {
+            "name": "core",
+            "sha256": "8700d7a7d56a0dde470630abdf07986ac638a21f657254a2356bc136883e5241",
+            "diff_id": "798b1bae80e9e6f899533bf1e1748facd3d1791fd80110cfee37551f0626abdc",
+            "bytes": 19595539,
+            "blocks_4k": 56823808
+          },
+          {
+            "name": "panel",
+            "sha256": "5fdc5c108543237f2af6900afcebcdc0ba298d56dd36a67e912933b603b57187",
+            "diff_id": "0ce2dbde7fecfd4648ec0a0acf72f1f13d54264baa808e6b10e7bc157b7a4e37",
+            "bytes": 4551812,
+            "blocks_4k": 7622656
+          }
+        ]
+      }
+    },
+    "universal-vpn-core-arm64-upx.tar": {
+      "version": "0.96b-upx",
+      "platform": "linux/arm64",
+      "source_image_id": "5e5c242850f85705143ea78b6590a0135c571c22ba963ae183fdfdbed968861f",
+      "base_sha256": "ad0c7e67a180e202fa1b66fb9cfde9eb2110ebecd84553ce95eb4281f64528a9",
+      "panel_sha256": "48dc01c3a2efca39b9babda76e24c244ccd1716908bcd30cb428ca336ffea2e7",
+      "core_sha256": "f6d5ed0043fc44c3f4a485991e589dd48ac9abb1071769522d3e0f8f8c69002a",
+      "tcp_ingress": "redirect",
+      "gogc": 100,
+      "sizes": {
+        "files": 30348796,
+        "blocks_4k": 33099776,
+        "xtables": 1206800,
+        "core": 12569388,
+        "panel": 3509524
+      },
+      "rootfs_bytes": 31528960,
+      "packed_panel_sha256": "0cdb3076ade90499a49ec5c35113a89bb29ad38b2036c1520d0ac770d4fdfe7c",
+      "packed_core_sha256": "ea0e822284cfa25b1d20a3ad1a23480f0c82e15444f64ae6fe5e0e3379c6d6e9",
+      "upx": "upx 5.3.1",
+      "upx_flags": [
+        "--best",
+        "--lzma"
+      ],
+      "image_id": "7ef1e1c099c0b151f7f489713ba42af72dd43d994aadfe4c415f2d9396685e1a",
+      "layer_sha256": "a0186e93463685d94181c4dace28e19cecf1b4aa3ba2a938e33ec90d31634f32",
+      "bytes": 21923840,
+      "sha256": "157f2f85ed006fc5fe7266865290a82215628e5e7b63da558de1a204fc69fba7",
+      "registry": {
+        "bytes": 21923840,
+        "sha256": "366ba437ab27893196b989cfd54c4f4020c7a50315511e2245c38d51c647a313",
+        "image_id": "ba178ad74a444b5de08cb1f25ff3a826e4b3b4ec3a4f9fa99a7f5a0b59fe56b3",
+        "layers": [
+          {
+            "name": "base",
+            "sha256": "f0b5265b8897aa565c2588ead8707ef6d1f7f19e6057f0520f4db6a9df026c6c",
+            "diff_id": "083028659498eec578953414d51aa2af40544e7605e37f564469d8e4680be16b",
+            "bytes": 5830217,
+            "blocks_4k": 17010688
+          },
+          {
+            "name": "core",
+            "sha256": "b90e041b9f5f32f6ee4e792cb557e7df7211006d6c33bc87ae7d84db4d6f1db2",
+            "diff_id": "121b3ba2bf53b48bc3aa9882331e6b63e0cae5b684ec524d6aa60deaa7c1c68f",
+            "bytes": 12572947,
+            "blocks_4k": 12570624
+          },
+          {
+            "name": "panel",
+            "sha256": "14bab9aec45236b6687693980a894908c7ef219913e259a8f15ae4d2cf01c3c9",
+            "diff_id": "00a62a09536fbc4b531a0a47e812b803339de2aca0de501c59806cad2aca0972",
+            "bytes": 3511900,
+            "blocks_4k": 3518464
+          }
+        ]
+      }
+    },
+    "universal-vpn-core-386.tar": {
+      "version": "0.96b",
+      "platform": "linux/386",
+      "source_image_id": "b6ec0f296d9e64f53d3bf8e5c5f7d0884cb6f856acee3fbdb5eb365a9170af69",
+      "base_sha256": "d6b078e472d6bad44c54dd8eb01dd232ca761dbd2940db4ffb97493d5d26df3a",
+      "panel_sha256": "50a42232f3733ce6f77588e0cd0e1f748045bae9f77f35aacf1e27ffd06d7623",
+      "core_sha256": "7a3fa7f7f094a5e22ed6d8b70c8e6c985949a03d56a8c8bcf34c8ffce16dbb3c",
+      "tcp_ingress": "auto",
+      "gogc": 100,
+      "sizes": {
+        "files": 77486408,
+        "blocks_4k": 80338944,
+        "xtables": 1655820,
+        "panel": 8198568,
+        "core": 56762528
+      },
+      "rootfs_bytes": 78663680,
+      "image_id": "1b6afbc15241b7dab3f3a54be99bf51ef7633e6ca13096b3297957abd160276b",
+      "layer_sha256": "cd48e3558842251dc3086b579244f92b058881d93ac67a9f2698031637282c33",
+      "bytes": 30126080,
+      "sha256": "a39c376819a5ec273762dbe9ddabd732088ef238ed0fe7ca600bf0a78cf08798",
+      "registry": {
+        "bytes": 30126080,
+        "sha256": "d2717f0f769fe89b83d7712fb6d0828375f59ba204057825f24a8430215c6cc6",
+        "image_id": "3059ff48cbbd04401276839d2feaa780bc334e4c56b81926fd8d32a63b5ec4c1",
+        "layers": [
+          {
+            "name": "base",
+            "sha256": "59caf72fd9e71a5ba0b0129bc9a98f2a9295c375979bf031ef973acba004cd3f",
+            "diff_id": "a13ad0c349975932e57f8bc18b97a0cb94fe39a32ccd51b26f14670f78c24a78",
+            "bytes": 5330406,
+            "blocks_4k": 15364096
+          },
+          {
+            "name": "core",
+            "sha256": "8e04f391057626367239291277e6de3cbf38a4fcb827b45efbad076a5316b16d",
+            "diff_id": "20263604c06109d15437c0f444f44354d6cb16f52de3d3e1112f5111242d46f5",
+            "bytes": 20247270,
+            "blocks_4k": 56766464
+          },
+          {
+            "name": "panel",
+            "sha256": "be6ba2d15446f0efde4ba25f93f9febd596997bcff7a9672190a0815172020a9",
+            "diff_id": "60747c763a03175292485e4bfcbe81907a578534b2410fe46cc6cc8b00a9d9d4",
+            "bytes": 4535095,
+            "blocks_4k": 8208384
+          }
+        ]
+      }
+    },
+    "universal-vpn-core-386-upx.tar": {
+      "version": "0.96b-upx",
+      "platform": "linux/386",
+      "source_image_id": "750bbf1ffa894409eecb4467513344f04f101a9b0c3ebecf9822edea3462fcbb",
+      "base_sha256": "efdee0b169cc076df3374af34cc3d59e5077c25c64a43511446e996e122302b0",
+      "panel_sha256": "50a42232f3733ce6f77588e0cd0e1f748045bae9f77f35aacf1e27ffd06d7623",
+      "core_sha256": "7a3fa7f7f094a5e22ed6d8b70c8e6c985949a03d56a8c8bcf34c8ffce16dbb3c",
+      "tcp_ingress": "auto",
+      "gogc": 100,
+      "sizes": {
+        "files": 30300404,
+        "blocks_4k": 33153024,
+        "xtables": 1655820,
+        "panel": 3658832,
+        "core": 14116256
+      },
+      "rootfs_bytes": 31477760,
+      "packed_panel_sha256": "6a1534f097fb2f0c34c8ac9a367507c72a6edc1be9ca13ec8168fe697b5dfd3f",
+      "packed_core_sha256": "d524e3131b386ddf91f014b4dfad4e9c5c70c0b06c7628dac142a395b8de7259",
+      "upx": "upx 5.3.1",
+      "upx_flags": [
+        "--best",
+        "--lzma"
+      ],
+      "image_id": "319777fd20e43923a6b2f190fe2abe0cf22b29e47fa5323f73ce447fb93c3391",
+      "layer_sha256": "9eca2ef5191c8b7eeef13efa0a1030262e1b94a7d658875f7763e05b71a12fe6",
+      "bytes": 23121920,
+      "sha256": "b8b9add4ad93397512621e08f9901990787458692a87069985fcb5b3df48b771",
+      "registry": {
+        "bytes": 23121920,
+        "sha256": "6f4b1d816702234e6cb98bc60ef6dfda2294aeeb5af03188f0f4a17ac72b4522",
+        "image_id": "4d7dc5004c6079767e2a46d3dac7539e12a40f883c1345e17012610a6f123093",
+        "layers": [
+          {
+            "name": "base",
+            "sha256": "59caf72fd9e71a5ba0b0129bc9a98f2a9295c375979bf031ef973acba004cd3f",
+            "diff_id": "a13ad0c349975932e57f8bc18b97a0cb94fe39a32ccd51b26f14670f78c24a78",
+            "bytes": 5330406,
+            "blocks_4k": 15364096
+          },
+          {
+            "name": "core",
+            "sha256": "cf24c0341160672465a81f9103788005374bfb146d833294f89348a3b468e702",
+            "diff_id": "9b1798e6988be9b2ffcf7c0e316e4b60031d63c13f195dc60940b76936273b76",
+            "bytes": 14120452,
+            "blocks_4k": 14118912
+          },
+          {
+            "name": "panel",
+            "sha256": "8ac26f5e16d1246538be099e5244b692b92cc25ea5022c6f200d6e3a83f7030f",
+            "diff_id": "0733ad08bfe13f07071e42c1b8f2bcc6be022a52f82d62f0fdba71450ca664a1",
+            "bytes": 3661206,
+            "blocks_4k": 3670016
+          }
+        ]
+      }
+    },
+    "universal-vpn-core-amd64.tar": {
+      "version": "0.96b",
+      "platform": "linux/amd64",
+      "source_image_id": "2670585588bb27836e7b19b708c447b347ba1183630f1f177b3d3549ceb70c54",
+      "base_sha256": "c9e0fc28e40f82573bb8e46b5ce1ec3a05d32d9f35a61e24cfc8d1d3af50cc3a",
+      "panel_sha256": "8d9dbfba90d906147377f606833bb01fa68fbe308f2986f001a0f7d194ec6235",
+      "core_sha256": "1ff3893dffa6c12af068be516c945b0cf64a3f570413aee6c700ee7e7dbfa158",
+      "tcp_ingress": "auto",
+      "gogc": 100,
+      "sizes": {
+        "files": 85519937,
+        "blocks_4k": 88297472,
+        "xtables": 1731520,
+        "panel": 9229584,
+        "core": 62283936
+      },
+      "rootfs_bytes": 86702080,
+      "image_id": "dc3a982e2f24f47e2d5ee1c4fa6ab754d74494ff945f1502fa640ee5196b5ae0",
+      "layer_sha256": "78e300f5af3e0c5f622341ac3000719c14808bc60147f8140e5a09d1c2910a79",
+      "bytes": 31774720,
+      "sha256": "6a5856a3d463902a81125ddfcb9bbb17897f610b7bcae279145b1cc30520fce4",
+      "registry": {
+        "bytes": 31774720,
+        "sha256": "c4e704f433a4fc30154b9765d11111e4d6a86c74dddeab111a1c1dd6a55dad31",
+        "image_id": "6285227852f256b27f1be3e94a83736ea4d3ad05800748f38d70b0d44bf4e4cd",
+        "layers": [
+          {
+            "name": "base",
+            "sha256": "7ff3552b460a02295172fbd0ab043bd2ee086a7000b6c5586dbc4d5a894bf528",
+            "diff_id": "b81356c4a9c6d8f0f3627e627c386019bbd4eb5318c2bbc339ebc1bbc6ddf2c2",
+            "bytes": 5477719,
+            "blocks_4k": 16769024
+          },
+          {
+            "name": "core",
+            "sha256": "036e2847ffce7526d179cc84af83392572fe67054bde2765e1e066bd260e8783",
+            "diff_id": "36a27cee01449753c5f66a56d03ceae8a47a45bed6edd341aef5f7d4660a768b",
+            "bytes": 21479404,
+            "blocks_4k": 62287872
+          },
+          {
+            "name": "panel",
+            "sha256": "a14841f3a4250bc1aab6c2100505e4e05073da84e357d7f1f685df2bd3557a74",
+            "diff_id": "ccaadfb31f8e84fc6711aece3ad09b7938ced1d08b0c6b42d93d5b8bfb3e5652",
+            "bytes": 4806857,
+            "blocks_4k": 9240576
+          }
+        ]
+      }
+    },
+    "universal-vpn-core-amd64-upx.tar": {
+      "version": "0.96b-upx",
+      "platform": "linux/amd64",
+      "source_image_id": "5d7d39a151ab1927d4d1729a4933dc371286a127458c04b5ecb52109be5c1252",
+      "base_sha256": "64ad4e17216fe9633042b7bfc31651c80c44ad068fe94d9f4362498faab47e63",
+      "panel_sha256": "8d9dbfba90d906147377f606833bb01fa68fbe308f2986f001a0f7d194ec6235",
+      "core_sha256": "1ff3893dffa6c12af068be516c945b0cf64a3f570413aee6c700ee7e7dbfa158",
+      "tcp_ingress": "auto",
+      "gogc": 100,
+      "sizes": {
+        "files": 33222241,
+        "blocks_4k": 35995648,
+        "xtables": 1731520,
+        "panel": 4085408,
+        "core": 15130412
+      },
+      "rootfs_bytes": 34406400,
+      "packed_panel_sha256": "3fc0a919d2cb0bee6facfc7e480470e57e8d2370bd3ca432fe435b13ab912eac",
+      "packed_core_sha256": "257157e161a29d085c93d9ce37a5cbdb1eb48fc12bd88d6eb955d932a8d7c5b0",
+      "upx": "upx 5.3.1",
+      "upx_flags": [
+        "--best",
+        "--lzma"
+      ],
+      "image_id": "29f7248eb11be450edfbd0af98458f58465792765fa5270e8da63e08bd09d22f",
+      "layer_sha256": "52c4a91fc6f7f9c322f01e309ec6fee5e833e0e49947b805adfaaf9b20166430",
+      "bytes": 24709120,
+      "sha256": "b90647fe6de78533b3f92103c0e7a294d3565667e36eb9c434758b93c6b12a44",
+      "registry": {
+        "bytes": 24709120,
+        "sha256": "c216f190be1f3523687295849dee4794b8aa1cfb54ed5d6c71f5f5144c91d3f8",
+        "image_id": "a2a88d2e20698177fd5f7edaabb3e4fe67a0760f87f612b31fd45242f80f2a1f",
+        "layers": [
+          {
+            "name": "base",
+            "sha256": "7ff3552b460a02295172fbd0ab043bd2ee086a7000b6c5586dbc4d5a894bf528",
+            "diff_id": "b81356c4a9c6d8f0f3627e627c386019bbd4eb5318c2bbc339ebc1bbc6ddf2c2",
+            "bytes": 5477719,
+            "blocks_4k": 16769024
+          },
+          {
+            "name": "core",
+            "sha256": "15206fb24d84466a4ea831cc776b4fa50cb6216f40358432daaa36c19f9988ca",
+            "diff_id": "e4fcb8651505e16df75955a16b731e0eb57fab71e819f67ace6faa899a0a171c",
+            "bytes": 15134921,
+            "blocks_4k": 15130624
+          },
+          {
+            "name": "panel",
+            "sha256": "8000a14e7fc25d16f15d519ed8cb61585d777bcb824e004a8c5d01f06be4c90d",
+            "diff_id": "32a3b69e55afc9e89ff8496eb07b7edcff5153d6f97b0528419f3c98213c8421",
+            "bytes": 4087948,
+            "blocks_4k": 4096000
+          }
+        ]
+      }
+    }
+  },
+  "tested_upgrade_from": [],
+  "rust_release_opt_level": "z",
+  "update": {
+    "schema": 1,
+    "data": "redirect-v1",
+    "health": "receipt-v1",
+    "allow_downgrade": true
+  }
+}
