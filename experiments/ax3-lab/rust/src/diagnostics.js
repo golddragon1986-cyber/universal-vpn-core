@@ -169,6 +169,8 @@ const advice={
 for(const [,ru,en] of checks)words[ru]=en;
 for(const [ru,en] of [...Object.values(messages),...Object.values(advice)])words[ru]=en;
 Object.assign(words,{
+  'Действующие настройки':'Applied settings','Действующие настройки и черновик':'Applied settings and draft',
+  'Проверено':'Checked','Изменения не применялись':'No changes were applied',
   'Проверить конфигурацию':'Check configuration','Проверить повторно':'Run again',
   'Проверка конфигурации':'Configuration check','Проверка остановлена':'Check stopped',
   'Выполняется проверка':'Checking configuration','Конфигурация изменилась. Повторите проверку.':'Configuration changed. Run the check again.',
@@ -591,12 +593,16 @@ function configurationCheck(open){
     trigger.textContent=running?'Остановить':'Проверить повторно';
     trigger.className=running?'negative':'primary'
   }
+  function completedHint(){
+    hint.replaceChildren(el('span','',catalog.pending?'Действующие настройки и черновик':'Действующие настройки'),
+      raw(' · '+clock(Date.now(),true)+' · '),el('span','','Изменения не применялись'));
+  }
   function stop(message='Проверка остановлена'){
     ticket++;running=false;
     for(const entry of entries)if(!entry.done){
       entry.status.textContent='Пропущено';entry.status.className='dim'
     }
-    headline(message)
+    hint.replaceChildren();headline(message)
   }
   function itemLine(item){
     const detail=item.detail, timed=['vpnOk','poolOk','resolver'].includes(item.code);
@@ -607,8 +613,8 @@ function configurationCheck(open){
     line.append(label);
     if(detail!==''&&detail!=null){
       if(detail==='draft'||detail==='active')line.append(el('small','',detail==='draft'?'Черновик':'Действующая'));
-      else if(timed)line.append(group(raw(detail,'positive'),el('small','','мс')));
-      else if(item.level==='error')line.append(el('span','dim',detail));
+      else if(timed)line.append(wrap('span','positive',raw(detail+' '),el('span','','мс')));
+      else if(item.level==='error'&&typeof detail==='string')line.append(el('span','dim',detail));
       else line.append(raw(detail,'dim'))
     }
     return line
@@ -623,12 +629,12 @@ function configurationCheck(open){
     const body=box('dg-findings');
     for(const item of problems)body.append(itemLine(item));
     for(const tip of new Set(problems.map(i=>advice[i.code]||advice[id])))body.append(el('p','dg-tip',tip[0]));
-    for(const item of items)if(!problems.includes(item))body.append(itemLine(item));
+    for(const item of items)if(!['warn','error'].includes(item.level))body.append(itemLine(item));
     if(id==='route')body.append(el('small','','Сравниваем текущие правила и решения Mihomo для активных соединений.'));
     entry.done=true;
     node.append(body);
     node.open=!!problems.length;
-    if(items.length>1)entry.total.textContent=String(items.length);
+    if(['vpn','pools'].includes(id)&&!skip)entry.total.replaceChildren(el('span','','Проверено'),raw(' '+items.length));
     finished++;headline()
   }
   function sync(){
@@ -673,9 +679,9 @@ function configurationCheck(open){
       }
       result(entry)
     }
-    running=false;headline()
+    running=false;completedHint();headline()
   }
-  return {trigger,panel,sync,leave(){if(running)stop();trigger.textContent='Проверить конфигурацию'}}
+  return {trigger,panel,sync,leave(){if(running)stop();version=null;trigger.textContent='Проверить конфигурацию'}}
 }
 
 function mount(root){

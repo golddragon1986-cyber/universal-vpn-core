@@ -36,7 +36,7 @@ async function main(){
     const page=await browser.newPage({offline:true,serviceWorkers:'block',viewport:{width:1366,height:840}});
     page.setDefaultTimeout(4500);
     const errors=[],queries=[],steps=[];
-    let health='issues',release,started;
+    let health='issues',release,started,failedLabel=fakeLabel;
     const paused=new Promise(resolve=>started=resolve);
     const ok=(code,detail='',name='')=>({level:'pass',code,detail,name});
     const sample={
@@ -67,7 +67,7 @@ async function main(){
           if(health==='pause')await new Promise(resolve=>{release=resolve;started()});
           if(health==='issues'){
             if(stage==='vpn'&&offset===0)return reply({items:sample.vpn,next:1,total:2});
-            if(stage==='vpn')return reply({items:[{level:'error',code:'vpnError',name:fakeLabel,detail:'Сервер не ответил'}]});
+            if(stage==='vpn')return reply({items:[{level:'error',code:'vpnError',name:failedLabel,detail:'Сервер не ответил'}]});
             if(stage==='route')return reply({items:[{level:'warn',code:'noFlow'}]});
           }
           if(health==='offline'&&stage==='router')return r.fulfill({status:503,json:{ok:false,message:'Lab failure'}});
@@ -103,6 +103,11 @@ async function main(){
     await text(fakeLabel);
     assert.match(await report.innerText(),/Откройте сайт/);
     await noOverflow();
+    if(process.env.HEALTH_SHOTS){
+      failedLabel='Stockholm';
+      await check.click();await text('Stockholm');
+      await text('Обнаружены ошибки')
+    }
     if(process.env.HEALTH_SHOTS)await page.screenshot({path:path.join(process.env.HEALTH_SHOTS,'health-desktop.png')});
     await page.setViewportSize({width:360,height:800});await noOverflow();
     if(process.env.HEALTH_SHOTS)await page.screenshot({path:path.join(process.env.HEALTH_SHOTS,'health-mobile.png'),fullPage:true});
@@ -190,7 +195,7 @@ async function main(){
     await page.locator('nav a[data-page="core"]').click();
     assert.doesNotMatch(await page.evaluate(()=>window.stream.url),/monitor=1/);
     assert.deepEqual(errors,[]);
-    console.log('PASS diagnostics, empty and partial trace, detail path, SSE, CIDR, pause, EN, mobile and navigation')
+    console.log('PASS configuration check, revision change, reports, stop, retry, diagnostics, empty and partial trace, detail path, SSE, CIDR, pause, EN, mobile and navigation')
   }finally{await browser.close()}
 }
 main().catch(e=>{console.error(e);process.exitCode=1});
