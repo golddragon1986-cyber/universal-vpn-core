@@ -86,8 +86,10 @@ function installMocks(initial) {
         {path:'Правила клиентов',key:'1/2',problem:status.conflict?'conflict':'undo',fields:[],repairable:!status.conflict}]});
     if (module === 'network' && action === 'router_audit') return reply({ok:true,checked:42,token:'preview',can_restore:true,
       changes:[{path:'ip/route',key:'198.18.0.0/16',problem:'disabled',fields:['disabled'],repairable:true}]});
-    if (module === 'scenario' && action === 'inspect' && status.domainTest)
-      return reply({settings:status.settings,targets:status.network.targets,client_effective:true});
+    if (module === 'scenario' && action === 'inspect' && status.domainTest){
+      if(api.deferDNS)await new Promise(ready=>{api.answerDNS=ready});
+      return reply({settings:{...status.settings,mode:'redir-host',upstreams:['9.9.9.9']},targets:status.network.targets,client_effective:true});
+    }
     if (module === 'network' && action === 'domains' && status.domainTest) {
       (api.domains??=[]).push(args);
       const domain=(args.client!=='*'?'laptop':args.key===status.active?'common':'preview')+'.example.org';
@@ -423,9 +425,20 @@ async function domainScope(browser,errors) {
   const panel=page.locator('#dns details').filter({has:page.locator('#network-domains-dns')});
   await panel.locator('summary').first().click();
   await panel.getByText('common.example.org').waitFor();
-  await page.locator('#dns-scenario').selectOption(B);
-  await panel.getByText('preview.example.org').waitFor();
+  const selected=page.locator('output#dns-scenario'),mode=page.locator('output#dns-mode-select');
+  assert.equal(await page.locator('#dns-params select').count(),1);
+  assert.equal(await selected.getAttribute('data-scenario'),A);
+  assert.equal(await mode.innerText(),'FakeIP');
   await page.locator('#dns-client').selectOption('pc');
+  await mode.getByText('RealIP (redir-host)',{exact:true}).waitFor();
+  assert.equal(await selected.getAttribute('data-scenario'),B);
+  assert.equal(await selected.innerText(),'B');
+  await page.locator('#dns-scenario-groups').getByText('9.9.9.9',{exact:true}).waitFor();
+  await button(page.locator('#dns-params'),'Редактировать сценарий').click();
+  await page.locator('#scenario-editor[open]').waitFor();
+  assert.equal(await page.evaluate(()=>draftEdit.key),B);
+  await page.keyboard.press('Escape');
+  await page.locator('#scenario-editor[open]').waitFor({state:'hidden'});
   assert.equal(await page.locator('#dns-workspace .dns-toolbar button').count(),1);
   assert.equal(await page.locator('#dns-hosts,#dns-zones').count(),0);
   await page.locator('#dns-diagnostics-open').click();
@@ -443,6 +456,26 @@ async function domainScope(browser,errors) {
   assert.equal(last.refresh,true);
   await page.locator('#dns-client').selectOption('*');
   await panel.getByText('common.example.org').waitFor();
+  assert.equal(await selected.getAttribute('data-scenario'),A);
+  assert.equal(await mode.innerText(),'FakeIP');
+  await page.locator('#dns-scenario-groups').getByText('8.8.8.8',{exact:true}).waitFor();
+  await page.evaluate(()=>{testAPI.deferDNS=true});
+  await page.locator('#dns-client').selectOption('pc');
+  await page.waitForFunction(()=>!!testAPI.answerDNS);
+  assert.equal(await mode.innerText(),'—');
+  await page.locator('#dns-client').selectOption('*');
+  await page.evaluate(()=>{testAPI.answerDNS();testAPI.deferDNS=false});
+  await panel.getByText('common.example.org').waitFor();
+  assert.equal(await selected.getAttribute('data-scenario'),A);
+  assert.equal(await mode.innerText(),'FakeIP');
+  await page.evaluate(async planned=>{
+    const v=testAPI.status;
+    Object.assign(v,{planned,pending:true,draft:{...v.settings,mode:'redir-host'},revision:v.revision+1});
+    await refresh(true);
+  },B);
+  await page.locator('#dns-scenario[data-scenario="'+B+'"]').waitFor();
+  assert.equal(await selected.innerText(),'B · Черновик');
+  assert.equal(await mode.innerText(),'RealIP (redir-host)');
   assert.equal(await page.evaluate(()=>testAPI.submissions.length),0);
   return {ok:true};
 }

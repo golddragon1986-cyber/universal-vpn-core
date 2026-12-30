@@ -5,7 +5,7 @@
 let active=false,actions=null;
 const controls=[
   '[data-write]','#home-route','#home-scenario','#draft-apply','#draft-save','#draft-discard',
-  '#draft-submit','#apply','#router-repair','#memory-save','#dns-mode-select',
+  '#draft-submit','#apply','#router-repair','#memory-save',
   '#release-list','#release-more','#release-target','#image-check','#image-archive','#update-archive',
   '#component-catalog button.primary','#pkg-list button','#release-components button[data-operation]',
   '#backup input','#backup button','#backup select','#backup textarea',

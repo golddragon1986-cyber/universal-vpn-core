@@ -75,6 +75,8 @@ const state={
   }
   await p.goto('https://panel.test/?tab=rules');
   await table.locator('.sr-link').first().waitFor();
+  assert.equal(await p.locator('select#sr-choose').count(),0);
+  assert.equal(await picker.getAttribute('data-scenario'),A);
   assert.deepEqual(await scope.locator('option').evaluateAll(a=>a.map(v=>v.value)),['*','pc','office','main']);
   await check(['Старое правило','Оба режима']);
   await p.locator('#sr-add-service').click();assert.deepEqual(await members(),['*']);
@@ -84,7 +86,8 @@ const state={
   assert.equal(edits.length,0);
   await click('Отмена');
   await scope.selectOption('pc');await check(['Только ноутбук','Оба режима']);
-  assert.equal(await picker.inputValue(),B);assert(await picker.isDisabled());
+  assert.equal(await picker.getAttribute('data-scenario'),B);
+  assert.equal(await picker.innerText(),'Всё через VPN');
   assert.match(await p.locator('#sr-scope').innerText(),/назначений · 2/);
   assert.match(await p.locator('#sr-diagnostics').textContent(),/pc\.test/);
   await table.locator('[data-origin=profile]').first().click();
@@ -138,10 +141,11 @@ const state={
   await scope.selectOption('pc');await check(['Только ноутбук','Оба режима']);
   if(process.env.RULE_CAPTURE)await p.screenshot({path:path.join(process.env.RULE_CAPTURE,'scope.png')});
   await scope.selectOption('office');await scope.selectOption('main');await check([]);
-  assert.equal(await picker.inputValue(),A);
+  assert.equal(await picker.getAttribute('data-scenario'),A);
   await p.waitForFunction(()=>document.querySelector('#sr-diagnostics').textContent.includes('main.test'));
   await scope.selectOption('*');await check(['Старое правило','Оба режима']);
-  assert(await picker.isEnabled());
+  assert.equal(await picker.getAttribute('data-scenario'),A);
+  assert.equal(await picker.innerText(),'Основной · Действует');
   await p.setViewportSize({width:390,height:844});
   assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await p.locator('#sr-add-service').click();

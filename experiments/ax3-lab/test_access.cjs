@@ -211,8 +211,7 @@ async function run(fresh){
     assert(await b.locator('#overview').isVisible());
     assert.equal(await b.locator('#sr-client option').count(),1);
     assert.equal(await b.locator('#sr-client option').textContent(),'127.0.0.1');
-    assert.equal(await b.locator('#sr-choose option').textContent(),'Дом');
-    assert(await b.locator('#sr-choose').isDisabled());
+    assert.equal(await b.locator('output#sr-choose').textContent(),'Дом');
     assert.equal(await b.locator('#draft-apply,#draft-save,.guest-rule').count(),0);
     assert(!/Сохранить|Применить|черновик|192\.0\.2\.34/.test(await b.locator('body').innerText()));
     assert.equal(await rows.count(),2);
@@ -352,7 +351,7 @@ async function run(fresh){
       }
       if(id==='scenarios')assert(await b.locator('#scenarios-list button.scenario-choice').first().isDisabled());
       if(id==='security')assert.equal(await b.locator('#security button').count(),0);
-      if(id==='dns')assert(await b.locator('#dns-mode-select').isDisabled());
+      if(id==='dns')assert(await b.locator('output#dns-mode-select').isVisible());
       if(id==='clients'){
         await b.locator('.cp-tools input[type=search]').first().fill('192.0.2.34');
         assert(await b.locator('.cp-matrix select').first().isDisabled());

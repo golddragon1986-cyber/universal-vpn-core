@@ -13,7 +13,7 @@ const initial={
     {id:B,name:'Same name',profile:'profile-b',subscription:'Provider'}],
   personal:{[B]:{name:'Same name',channels:['CHANNEL-red'],profile:'profile-b'}},
   nodes:[{name:'profile-b',profile:true,subscription_id:'sub',label:'Provider',enabled:true,scenario_id:B}],
-  network:{route_start:1,route_owners:[0,1,-1],targets,clients:[],hosts:[],groups:[],zones:[],routes:[],rules:[],providers:[]},
+  network:{route_start:1,route_owners:[0,1,-1],targets,clients:[{id:'pc',address:'10.0.0.35',route:'SCENARIO:'+B+':DIRECT',enabled:true}],hosts:[],groups:[],zones:[],routes:[],rules:[],providers:[]},
   targets,subs:[],traffic:{},vpn:{},automation:{},
   source_rules:['DOMAIN-SUFFIX,a.test,DIRECT','DOMAIN-SUFFIX,b.test,DIRECT','MATCH,TRANSIT'],
   settings:{...settings,rules:[{type:'DOMAIN',payload:'extra.test',target:'SELECTOR'}],
@@ -110,9 +110,11 @@ async function main(){
       assert(await page.locator('#editor-error').isVisible());
       await close();
     }
-    await page.locator('#sr-choose').selectOption(B);
-    await page.locator('#sr-scope .editor-link').waitFor();
-    assert.equal(await page.locator('#sr-scope .editor-link').getAttribute('data-editor-id'),A);
+    assert.equal(await page.locator('output#sr-choose').getAttribute('data-scenario'),A);
+    await page.locator('#sr-client').selectOption('pc');
+    await page.locator('#sr-rule-body').waitFor();
+    assert.equal(await page.locator('#sr-choose').getAttribute('data-scenario'),B);
+    assert.equal(await page.locator('#sr-choose').innerText(),'Provider · Same name');
     await page.locator('#rule-table .sr-link[data-origin=profile]').first().click();
     await detail.waitFor();
     assert.equal(await page.evaluate(()=>draftEdit.key),B);

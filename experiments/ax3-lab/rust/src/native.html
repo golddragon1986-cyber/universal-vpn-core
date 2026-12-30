@@ -674,7 +674,7 @@ main{padding-top:10px}
   #sr-foot button{order:1}
 }
 .sr-controls{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1.35fr);gap:12px;align-items:end}
-.sr-controls #sr-choose:disabled{opacity:1;color:var(--muted)}
+.scenario-value{display:block;width:100%;min-width:0;height:var(--control-height);line-height:calc(var(--control-height) - 2px);padding:0 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .rule-members{display:grid;gap:6px;min-width:0}
 .rm-wrap{position:relative;min-width:0}
 .rm-control{display:flex;align-items:center;min-height:42px;border:1px solid #35465f;border-radius:8px;background:#121b29}
@@ -897,7 +897,7 @@ main{padding-top:10px}
     <div class="stack list-head">
       <div class="sr-controls">
         <label>Правила для<select id="sr-client" aria-label="Правила для"></select></label>
-        <label>Сценарий<select id="sr-choose" aria-label="Сценарий для просмотра"></select></label>
+        <label>Сценарий<output id="sr-choose" class="scenario-value" for="sr-client"></output></label>
         <div class="stack" style="gap:6px"><label for="rule-search">Найти правило</label><div class="sr-find"><input type="search" id="rule-search" placeholder="Домен, IP или условие" aria-label="Поиск по правилам"><button id="sr-lookup" type="button">Размеры наборов</button></div></div>
       </div>
       <div class="spread">
@@ -2057,7 +2057,10 @@ async function openSettings(item){
   $('scenario-editor').showModal();$('scenario-editor').scrollTop=0;
   if(page==='rules')$($('sr-panel').hidden?'extra-block':'sr-panel').scrollIntoView({block:'start'})
 }
-$('sr-edit').onclick=()=>openSettings(list(state.scenarios).find(p=>p.id===$('sr-choose').value));
+$('sr-edit').onclick=()=>{
+  const {item}=window.ruleMembers.scope(state,$('sr-client').value);
+  if(item)openSettings(item)
+};
 $('draft-open').onclick=()=>openSettings();
 $('add-rule').onclick=()=>{const input=addRule();updateButtons();input.focus()};
 $('editor-cancel').onclick=()=>$('scenario-editor').close();

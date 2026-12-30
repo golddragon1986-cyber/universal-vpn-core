@@ -767,7 +767,6 @@ async function inspect(key){
  searchToken++;searchView=null;
  const loading=$('sr-loading');
  loading.hidden=true;
- if(key===selectedKey()&&member==='*'){rules();return}
  loading.hidden=false;
  $('sr-rule-body').hidden=true;
  $('sr-new').disabled=true;
@@ -775,7 +774,7 @@ async function inspect(key){
  $('sr-lookup').disabled=true;
  text('sr-scope','');text('rule-count','');text('sr-result','');
  try{
-   const data=await window.moduleRun('scenario','inspect',{key,...(member==='*'?{}:{client:member})});
+   const data=await window.moduleRun('scenario','inspect',{key,client:member});
    if(serial!==requestId)return;
    preview=data;
  }catch(e){
@@ -784,43 +783,30 @@ async function inspect(key){
  }
  if(serial===requestId){loading.hidden=true;$('sr-lookup').disabled=false;rules()}
 }
-function setupPicker(){
+function setupScope(){
  if(scopedView)return true;
- const key=selectedKey(),picker=$('sr-choose');
- const client=$('sr-client');
- const members=window.ruleMembers.choices(state);
- const assignments=new Map(list(state.network?.clients).filter(c=>clientKey(c)).map(c=>[c.id,clientKey(c)]));
- const stamp=JSON.stringify([state.revision,key,state.active,[...members],[...assignments]]);
+ const client=$('sr-client'),members=window.ruleMembers.choices(state);
+ const binding=window.ruleMembers.scope(state,member);
+ const {key,item}=binding;
+ member=binding.client;
+ const stamp=JSON.stringify([state.revision,key,state.active,state.planned,member,item?.name,item?.subscription,[...members]]);
  if(epoch!==stamp){
    epoch=stamp;requestId++;preview=null;
-   const prior=chosen;
-   const choices=list(state.scenarios);
-   picker.replaceChildren(...choices.map(p=>new Option([p.subscription,p.name].filter(Boolean).join(' · ')+
-      (p.id===key&&p.id!==state.active?' · Черновик':p.id===state.active?' · Действует':''),p.id)));
-   picker.onchange=()=>inspect(picker.value);
-   if(!assignments.has(member))member='*';
-   client.replaceChildren(...[...members].map(([id,name])=>new Option(id==='*'?'Общие':name,id)));
-   client.onchange=()=>{
-     member=client.value;
-     picker.disabled=member!=='*';
-     picker.value=assignments.get(member)||selectedKey();
-     inspect(picker.value);
-   };
-   client.value=member;
-   picker.disabled=member!=='*';
+   if(chosen!==key)rulePage=0;
    chosen=key;
+   window.ruleMembers.showScenario($('sr-choose'),state,binding);
+   client.replaceChildren(...[...members].map(([id,name])=>new Option(id==='*'?'Общие':name,id)));
+   client.value=member;
+   client.onchange=()=>{
+     member=client.value;rulePage=0;
+     searchToken++;searchView=null;
+     rules()
+   };
    $('sr-loading').hidden=true;
-   if(member!=='*'){
-     picker.value=assignments.get(member);inspect(picker.value);return false;
-   }
-   if(prior&&prior!==key&&prior!==state.active&&choices.some(p=>p.id===prior)){
-     picker.value=prior;inspect(prior);return false;
-   }
+   $('sr-lookup').disabled=false;
+   if(member!=='*'){inspect(key);return false}
  }
- client.value=member;
- picker.disabled=member!=='*';
- picker.value=chosen;
- return member==='*'&&chosen===key||!!preview;
+ return member==='*'||!!preview;
 }
 let searchToken=0,searchView=null;
 function setupLookup(key,version,q,ctx){
@@ -856,9 +842,9 @@ function providerIds(c){
  return c.kind==='RULE-SET'?[c.value]:[];
 }
 function renderRules(q,offset,limit){
- if(!setupPicker())return;
- const key=chosen,personal=member!=='*',external=!scopedView&&(personal||key!==selectedKey());
- const data=scopedView||(external?preview:state);
+ if(!setupScope())return;
+ const key=chosen,personal=member!=='*';
+ const data=scopedView||(personal?preview:state);
  const version=state.revision;
  const settings=data.draft||data.settings||{};
  const source=list(data.source_rules),ctx=context({...data,settings},key),item=ctx.item;
@@ -890,8 +876,8 @@ function renderRules(q,offset,limit){
    text('sr-scope','Показаны правила общего сценария. Для этого IP задан фиксированный маршрут.');
  }else if(personal){
    text('sr-scope',[state.pending&&'Показан черновик.',data.client_effective===false&&'Назначение отключено или полностью перекрыто.',warning(key)].filter(Boolean).join(' '));
- }else if(external||state.pending){
-   const prefix=external?'Просмотр без переключения. Сейчас действует':'Показан черновик. Сейчас действует';
+ }else if(state.pending){
+   const prefix='Показан черновик. Сейчас действует';
    const title=label(current());
    $('sr-scope').replaceChildren(el('span','',prefix),' ',window.editorLinks?.scenario(state.active,title)??title,'.');
  }else text('sr-scope','Первое совпадение определяет маршрут. Для сетей учитываются метрика и длина префикса.');
@@ -1027,7 +1013,7 @@ window.addEventListener('DOMContentLoaded',()=>window.panelI18n?.add({
  'Действуют правила и DNS выбранного сценария. Ручные правила применяются только при явном выборе этого клиента.':'The selected scenario supplies rules and DNS. Only manual rules assigned to this client apply.',
  'Клиент указан в правиле. Измените участников правила перед удалением клиента или снятием сценария':'Remove this client from its rules before deleting the client or unassigning the scenario',
  'Передача сетей в RouterOS доступна только при участнике «Общее»':'Include Shared to export networks to RouterOS',
- 'Просмотр без переключения. Сейчас действует':'Preview only. Active scenario',
+
  'Показан черновик. Сейчас действует':'Showing draft. Active scenario',
  'Не удалось однозначно определить правило в текущем сценарии. Проверьте список правил.':'Could not identify the rule in the current scenario. Check the rule list.',
  'Сверху вниз до первого совпадения. Нажмите на условие, чтобы изменить его. Записи — отдельные условия внутри правила.':'Rules run in order until the first match. Select a condition to edit it. Entries count individual conditions.',
@@ -1062,9 +1048,9 @@ function showScoped(v){
      return {type,payload:rest.join(','),target:r.target,no_resolve:r.no_resolve}
    })};
  chosen='current';member='*';editor=null;searchView=null;searchToken++;epoch=String(searchToken);
- for(const [id,title] of [['sr-client',v.ip],['sr-choose',name]]){
-   const control=$(id);control.replaceChildren(new Option(title,'current'));control.disabled=true;control.title=title
- }
+ const client=$('sr-client');
+ client.replaceChildren(new Option(v.ip,'current'));client.disabled=true;client.title=v.ip;
+ const scenario=$('sr-choose');scenario.textContent=name;scenario.title=name;scenario.translate=false;
  $('sr-edit').onclick=()=>openScopedEditor();
  $('rule-search').value='';rulePage=0;rules()
 }

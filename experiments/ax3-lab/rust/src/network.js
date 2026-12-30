@@ -649,7 +649,7 @@ networkStyle.textContent=`
 document.head.append(networkStyle);
 const domainPages={};
 let routerRead;
-const dnsSelection={key:'',follow:true};
+let dnsClient='*';
 // A missing membership list is the pre-participant shared policy.
 const ruleMembers=row=>row.members===undefined?['*']:list(row.members);
 function participants(s){
@@ -763,7 +763,25 @@ function memberPicker(s,row){
     return picked.size===1&&picked.has('*')?{}:{members:[...picked]};
   }};
 }
-window.ruleMembers={list:ruleMembers,choices:participants};
+// A client assignment is the only scenario selector on Rules and DNS.
+// Resolve by ID, including the planned shared scenario, even for equal names.
+function clientScope(s,member){
+  const row=member==='*'?null:list(s.network?.clients).find(c=>c.id===member);
+  const assigned=personalKey(row?.route)?.[1];
+  const key=assigned||s.planned||s.active;
+  const item=list(s.scenarios).find(i=>i.id===key);
+  return {client:assigned?member:'*',key,item}
+}
+function showScenario(out,s,{client,key,item}){
+  const title=item?[item.subscription,item.name||key].filter(Boolean).join(' · '):'Сценарий недоступен';
+  const label=el('span','',title);
+  if(item)label.translate=false;
+  out.dataset.scenario=key||'';
+  out.title=title;
+  out.replaceChildren(label);
+  if(client==='*'&&item)out.append(' · ',el('span','',key===s.active?'Действует':'Черновик'))
+}
+window.ruleMembers={list:ruleMembers,choices:participants,scope:clientScope,showScenario};
 function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null){
   const net=s.network,targets=list(net.targets).map(x=>[x.value,targetLabel(x.value,x.label)]);
   const ip=s.veth?.ip||'—',gateway=s.veth?.gateway||'—';
@@ -968,76 +986,53 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
     if(['rules','routes'].includes(kind)&&ruleMembers(row).length>1)dialog.content.append(el('div','sr-warning','Запись будет удалена у всех выбранных участников.'));
     dialog.save('Удалить',async()=>{check();await edit(kind,'remove',{key:row.id})});dialog.open()
   }
-  // The DNS tab lists every source. Scenario groups can only be modified
-  // in their owning scenario, including when previewing an inactive profile.
+  // The selected client's scenario owns the mode and its DNS groups.
   function dnsScenario(host,numberRows){
     const params=byId('dns-params'),current=s.planned||s.active;
     if(prefix||!params){scenarioGroups(host,s,s.draft||s.settings||{},current);numberRows();return}
-    const options=list(s.scenarios).map(item=>[item.id,
-      [item.subscription,item.name||item.id,item.id===s.active?'Действует':item.id===current?'Черновик':''].filter(Boolean).join(' · ')]);
-    if(dnsSelection.follow||!options.some(([id])=>id===dnsSelection.key)){
-      dnsSelection.key=current;dnsSelection.follow=true;
-    }
-    const client=dnsMember(),personal=client!=='*';
-    if(personal)dnsSelection.key=personalKey(net.clients.find(c=>c.id===client).route)[1];
+    const binding=clientScope(s,dnsClient);
+    const {client,key,item}=binding,personal=client!=='*';
+    dnsClient=client;
     const who=select([...participants(s)].map(([id,t])=>[id,id==='*'?'Общие':t]),client);
     who.id='dns-client';
     who.onchange=()=>{
-      dnsSelection.client=who.value;dnsSelection.follow=true;
+      dnsClient=who.value;
       const root=byId('dns-extra');root._network=null;
       window.renderNetwork(state,'dns');
     };
-    const picker=select(options,dnsSelection.key);picker.id='dns-scenario';picker.disabled=personal;
-    const mode=select([['redir-host','RealIP (redir-host)'],['fake-ip','FakeIP']]);mode.id='dns-mode-select';
-    const status=note(''),edit=button('Редактировать сценарий',()=>openSettings(list(s.scenarios).find(i=>i.id===picker.value)));
-    let requestId=0;
-    const saveMode=changeAction('Сохранить режим',async()=>{
-      const key=picker.value;
-      if(!loadedData||state.revision!==s.revision)throw Error('Обновите список сценариев.');
-      const settings={...loadedData,mode:mode.value};
-      await saveScenario(key,settings);
-    });
-    let loadedData=null;
-    mode.onchange=()=>saveMode.hidden=mode.value===loadedData?.mode;
-    const controls=define('div','dns-choices',field('DNS для',who),field('Сценарий',picker),field('Режим DNS',mode),edit);
-    params.replaceChildren(controls,spread(status,saveMode));
+    const scenario=el('output','scenario-value');scenario.id='dns-scenario';
+    scenario.setAttribute('for',who.id);
+    showScenario(scenario,s,binding);
+    const mode=el('output','scenario-value','—');mode.id='dns-mode-select';
+    mode.setAttribute('for',who.id);
+    const status=note(''),edit=button('Редактировать сценарий',()=>openSettings(item));
+    const controls=define('div','dns-choices',field('DNS для',who),field('Сценарий',scenario),field('Режим DNS',mode),edit);
+    params.replaceChildren(controls,status);
     async function load(){
-      const key=picker.value,id=++requestId;
       const immediate=window.subscriptionScenario?.(s,key);
-      saveMode.textContent=immediate?'Применить режим':'Сохранить режим';
-      const valid=()=>id===requestId&&params.contains(picker)&&s.revision===state.revision;
-      loadedData=null;edit.disabled=mode.disabled=saveMode.hidden=true;
+      const valid=()=>params.contains(scenario)&&s.revision===state.revision&&client===dnsClient;
+      edit.disabled=true;
       status.textContent='Загружаем DNS сценария…';host.hidden=true;host.replaceChildren();numberRows();
       try{
-        const ctx=!personal&&key===current?s:await window.moduleRun('scenario','inspect',{key,...(personal?{client}:{})});
+        if(!item)throw Error('Сценарий недоступен');
+        const ctx=personal?await window.moduleRun('scenario','inspect',{key,client}):s;
         if(!valid())return;
         const data=ctx.draft||ctx.settings;
         if(!data)throw Error('Не удалось получить параметры сценария.');
-        mode.value=data.mode;
+        mode.textContent=({'redir-host':'RealIP (redir-host)','fake-ip':'FakeIP'})[data.mode]||'—';
+        mode.title=mode.textContent;
         scenarioGroups(host,ctx,data,key);numberRows();
-        loadedData=data;edit.disabled=mode.disabled=host.hidden=false;
+        edit.disabled=host.hidden=false;
         status.textContent=immediate?'Настройки DNS подписки применяются сразу через очередь. Выбранный сценарий не меняется.':
           key===s.active?'Показаны настройки действующего сценария с учётом черновика.':
-          'Редактирование DNS этого сценария не переключает активный сценарий.';
+          'Показаны настройки сценария из черновика.';
         if(personal)status.textContent='DNS выбранного клиента. Изменения настроек затронут всех участников сценария.'+
           (ctx.client_effective===false?' Назначение отключено или полностью перекрыто.':'');
         const missing=list(ctx.scenario_geo).filter(r=>r.used&&r.preset&&!r.available);
         if(missing.length)status.textContent+=' Перед включением загрузите GeoDAT в редакторе сценария · '+missing.map(r=>r.key).join(', ');
       }catch(e){if(valid())status.textContent=e.message}
     }
-    picker.onchange=()=>{
-      dnsSelection.key=picker.value;dnsSelection.follow=picker.value===current;
-      const root=byId('dns-extra');root._network=null;
-      window.renderNetwork(state,'dns');
-    };
     load();
-  }
-  async function saveScenario(key,settings){
-    if(s.revision!==state.revision||s.active!==state.active)throw Error('Сценарий изменился. Откройте настройки заново.');
-    const result=key===(s.planned||s.active)?
-      await request('native/draft',{id:s.active,revision:s.revision,settings}):
-      await request('native/edit',{id:s.active,revision:s.revision,module:'scenario',action:'settings',args:{key,settings}});
-    toast(result.message||(result.applied?'Изменения применены':'Черновик сохранён'));await refresh(true);
   }
   const dnsColumns=['Порядок','Название','Адреса','Сценарий','Маршрут','FakeIP','Состояние','Действия'];
   function groupLine(origin,values){
@@ -1290,7 +1285,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
     }
   }
   function dnsMember(){
-    return !prefix&&participants(s).has(dnsSelection.client)?dnsSelection.client:'*'
+    return prefix?'*':clientScope(s,dnsClient).client
   }
   function dnsGroups(){
     const scope=el('tbody'),above=el('tbody'),local=el('tbody'),router=el('tbody'),rows=list(net.groups);
@@ -1900,7 +1895,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
     return block(spread(el('h2','','Ручной экспорт политик RouterOS'),changeAction('Подготовить RSC',open,!!s.pending||!choices.length)),summary)
   }
   function domainList(page){
-    const client=dnsMember(),key=dnsSelection.key||s.planned||s.active;
+    const {client,key}=clientScope(s,prefix?'*':dnsClient);
     const shared=client==='*',editable=shared&&key===(s.planned||s.active);
     const previous=domainPages[prefix+page];
     const prefs=previous?.client===client&&previous.key===key?previous:
@@ -2119,7 +2114,7 @@ window.renderNetwork=(s,page,embedded=null)=>{
   if(!['routes','clients','rules','dns'].includes(page) || !s.network)return;
   const root=embedded||byId(page==='dns'||page==='rules'?page+'-extra':page);
   if(!root)return;
-  const key=JSON.stringify([s.active,s.network,s.veth?.cidr,s.veth?.gateway,s.revision,!!s.router_configured,(page==='clients'||page==='routes')&&!!s.pending]);
+  const key=JSON.stringify([s.active,page==='dns'&&[s.planned,s.draft?.mode,s.settings?.mode,s.pending],s.network,s.veth?.cidr,s.veth?.gateway,s.revision,!!s.router_configured,(page==='clients'||page==='routes')&&!!s.pending]);
   if(page==='clients'||root._network!==key){createContext(s,embedded?'wizard-':'')(page,root);root._network=key}
   if(page==='clients')return; // Counters also update on client-side filter and page changes.
   const meters=page==='rules'&&!embedded?byId('rule-table'):root;
