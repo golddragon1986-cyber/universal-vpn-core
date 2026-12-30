@@ -110,7 +110,9 @@ fn uses_container(value: &Value) -> bool {
     }
 }
 
-pub(super) fn prerequisites(api: &impl Rest, mode: &str) -> Checked<()> {
+// A restore can recreate its LAN scope and DNS interception after checking
+// the target device. Do not require the old rules to be intact at preflight.
+pub(super) fn device(api: &impl Rest, mode: &str) -> Checked<()> {
     limits::owner(api)?;
     if !yes(&single(&api.get("system/device-mode?.proplist=fetch")?)?["fetch"]) {
         return Err("Для работы контроля включите Fetch в RouterOS");
@@ -122,31 +124,14 @@ pub(super) fn prerequisites(api: &impl Rest, mode: &str) -> Checked<()> {
         "list",
         ["LAN", "WAN"],
     )?;
-    let scope = select::rows(
-        api,
-        ACL,
-        "list,address,disabled,invalid",
-        select::eq("list", SCOPE),
-    )?;
     let active = |r: &Value| !yes(&r["disabled"]) && !yes(&r["invalid"]);
     let links = list(&links)?;
     if !["LAN", "WAN"].iter().all(|&group| {
         links
             .iter()
             .any(|r| active(r) && r["list"] == group && !s(r, "interface").is_empty())
-    }) || !list(&scope)?
-        .iter()
-        .any(|r| active(r) && r["list"] == SCOPE && !s(r, "address").is_empty())
-    {
+    }) {
         return Err("Проверьте списки LAN, WAN и uvpn-main-lan");
-    }
-    let nat = select::rows(api, NAT, "", select::eq("comment", "uvpn-main: routing"))?;
-    let nat = list(&nat)?;
-    if nat.len()!=2 || !["tcp","udp"].iter().all(|proto|nat.iter().any(|row| rules::matches(row,&json!({
-        "comment":"uvpn-main: routing","chain":"dstnat","action":"dst-nat","in-interface-list":"LAN",
-        "src-address-list":SCOPE,"to-addresses":veth_ip(),"protocol":proto,"dst-port":"53","to-ports":"53"
-    })))){
-        return Err("Проверьте перехват DNS по TCP и UDP в RouterOS")
     }
     if mode != "open" {
         let defaults =
@@ -159,6 +144,30 @@ pub(super) fn prerequisites(api: &impl Rest, mode: &str) -> Checked<()> {
                 "Сначала защитите IPv6. На роутере есть активный маршрут IPv6 по умолчанию",
             );
         }
+    }
+    Ok(())
+}
+
+pub(super) fn prerequisites(api: &impl Rest, mode: &str) -> Checked<()> {
+    device(api, mode)?;
+    let scope = select::rows(
+        api,
+        ACL,
+        "list,address,disabled,invalid",
+        select::eq("list", SCOPE),
+    )?;
+    if !list(&scope)?.iter().any(|r| {
+        !yes(&r["disabled"]) && !yes(&r["invalid"]) && r["list"] == SCOPE && !s(r, "address").is_empty()
+    }) {
+        return Err("Проверьте списки LAN, WAN и uvpn-main-lan");
+    }
+    let nat = select::rows(api, NAT, "", select::eq("comment", "uvpn-main: routing"))?;
+    let nat = list(&nat)?;
+    if nat.len()!=2 || !["tcp","udp"].iter().all(|proto|nat.iter().any(|row| rules::matches(row,&json!({
+        "comment":"uvpn-main: routing","chain":"dstnat","action":"dst-nat","in-interface-list":"LAN",
+        "src-address-list":SCOPE,"to-addresses":veth_ip(),"protocol":proto,"dst-port":"53","to-ports":"53"
+    })))){
+        return Err("Проверьте перехват DNS по TCP и UDP в RouterOS")
     }
     Ok(())
 }

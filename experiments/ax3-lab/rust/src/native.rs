@@ -19,6 +19,7 @@ mod active_channels;
 
 #[path = "native_draft.rs"]
 mod draft;
+mod restore;
 #[path = "setup_probe.rs"]
 mod setup_probe;
 #[cfg(target_os = "linux")]
@@ -1166,6 +1167,9 @@ fn presented(state: &Value) -> Value {
     v["applied_policy"] = state["view"]["policy"].clone();
     v["published_scenario_capture"] = (state["published_scenario_capture"] == true).into();
     v["selective_dns"] = crate::network::selective_dns(&v).into();
+    if state["restore"].is_object() {
+        v["restore_info"] = restore::summary(&state["restore"]);
+    }
     if v["pending"] == true {
         v["changes"] = draft::summary(state);
         // The dashboard describes the active scenario. Keep the editable
@@ -1205,6 +1209,10 @@ fn ensure_clean(state: &Value) -> Checked<()> {
 
 fn as_candidate(old: &Value) -> Value {
     let mut candidate = old.clone();
+    if old["restore"]["finish_only"] == true {
+        clear_draft(&mut candidate);
+        return candidate;
+    }
     if old["restore"].is_object() {
         for k in ["edits", "overrides"] {
             candidate[k] = old["restore"][k].clone();
@@ -1267,6 +1275,9 @@ fn modify(path: &str, request: Value) -> Checked<Value> {
     let staging = setup_draft(&request)?;
     let message = match path {
         "/api/native/draft" => {
+            if old["restore"].is_object() {
+                return Err("Сначала примените восстановление или отмените его");
+            }
             let key = plan_id(&old, &id);
             if !staging && immediate::subscription(&old["view"], key) {
                 return immediate::settings(&old, key, &request["settings"]);
@@ -1296,9 +1307,13 @@ fn modify(path: &str, request: Value) -> Checked<Value> {
                 }
             }
             if ensure_clean(&old).is_err() {
-                let next = build(plan_id(&old, &id), &as_candidate(&old))?;
                 let allow = if setup.is_some() { request["allow_capture"] == true } else { request["allow_capture"] != false };
-                commit_confirmed(next, &old, allow)?;
+                if old["restore"]["routeros"]["managed"] == true {
+                    restore::apply(&old, &id, allow)?;
+                } else {
+                    let next = build(plan_id(&old, &id), &as_candidate(&old))?;
+                    commit_confirmed(next, &old, allow)?;
+                }
             } else if setup.is_none() {
                 return Err("Нет сохранённого черновика");
             } else {
@@ -1811,6 +1826,8 @@ fn operation(edit: bool, req: Value, log: &mut Option<crate::system::Ticket>) ->
         "system" if action == "restore" => {
             ensure_clean(&base)?;
             restore = crate::system::restore(args, &base)?;
+            // Only a successful local commit may set this internal phase.
+            if let Some(fields) = restore.as_object_mut() { fields.remove("finish_only"); }
             db = restore["modules"].take();
         }
         _ => return Err("Неизвестная операция"),

@@ -18,6 +18,8 @@ use ureq::unversioned::{
 mod select;
 mod capture;
 pub(crate) mod guard;
+pub(crate) mod backup;
+pub(crate) mod panel_access;
 pub(crate) mod transaction;
 pub(crate) mod recovery;
 pub(crate) use capture::audit::{check as audit, diagnostics as diagnostic_audit, disable as disable_conflicts};
@@ -1979,6 +1981,21 @@ pub(crate) fn sync_clients(old: &Value, persist: impl FnOnce(&Value) -> Checked<
     if old["restore"].is_object() || !clients::requests(&old["staged"]["network"])?.is_empty() {
         return Err("Сначала завершите изменения списка RouterOS в черновике");
     }
+    sync_lan(old, persist)
+}
+
+pub(crate) fn restore_lan(old: &Value, persist: impl FnOnce(&Value) -> Checked<()>) -> Checked<()> {
+    if old["restore"]["finish_only"] != true || old["restore"]["routeros"]["managed"] != true {
+        return Err("Нет незавершённого восстановления RouterOS");
+    }
+    let report = sync_lan(old, persist)?;
+    if report["lan_sync"]["panel_conflicts"].as_array().is_some_and(|v| !v.is_empty()) {
+        return Err("Конфликт доступа к панели. Проверьте порт 19091 в RouterOS");
+    }
+    Ok(())
+}
+
+fn sync_lan(old: &Value, persist: impl FnOnce(&Value) -> Checked<()>) -> Checked<Value> {
     recover(old)?;
     let api = Session::new()?;
     let (plan, report) = clients::lan_sync::prepare(&api,old)?;
@@ -2685,4 +2702,12 @@ mod tests {
         assert!(requests(&json!({})).unwrap().is_empty());
         assert!(clients::requests(&json!({"dhcp":[]})).unwrap().is_empty())
     }
+}
+
+#[cfg(test)]
+pub(crate) fn assert_backup_lab() -> Checked<()> {
+    let identity = Session::new()?.get("system/identity")?;
+    let row = identity.as_array().and_then(|a| a.first()).unwrap_or(&identity);
+    assert_eq!(row["name"], "uvpnc-backup-lab");
+    Ok(())
 }

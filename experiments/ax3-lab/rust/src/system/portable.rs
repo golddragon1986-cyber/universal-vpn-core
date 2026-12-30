@@ -330,6 +330,7 @@ fn validate(saved: &Value) -> Checked<()> {
     if !identifier(s(&saved["id"])) || saved["mrs"].as_bool().is_none() {
         return Err(INVALID);
     }
+    super::validate_routeros(saved)?;
     let db = saved["modules"].as_object().ok_or(INVALID)?;
     if db.keys().any(|k| {
         !matches!(
@@ -364,7 +365,18 @@ fn validate(saved: &Value) -> Checked<()> {
                     .bytes()
                     .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
                 || matches!(key.as_str(), "__proto__" | "prototype" | "constructor")
-                || !matches!(s(&row["kind"]), "domain" | "ipcidr")
+            {
+                return Err(INVALID);
+            }
+            // Registered sources have a validated URL and no materialized
+            // provider file until their first download.
+            if row["registered"] == true {
+                if !crate::geo::registration(row) {
+                    return Err(INVALID);
+                }
+                continue;
+            }
+            if !matches!(s(&row["kind"]), "domain" | "ipcidr")
                 || !matches!(
                     s(&row["target"]),
                     "" | "DIRECT" | "TRANSIT" | "SELECTOR" | "REJECT"
@@ -469,14 +481,14 @@ fn unpack(
             Ok(())
         })?;
     }
-    Ok(
-        json!({"id":saved["id"],"edits":saved["edits"].take(),"overrides":saved["overrides"].take(),"modules":saved["modules"].take()}),
-    )
+    let mut restored = json!({"id":saved["id"],"edits":saved["edits"].take(),"overrides":saved["overrides"].take(),"modules":saved["modules"].take()});
+    if let Some(section) = saved.get_mut("routeros") {
+        restored["routeros"] = section.take();
+    }
+    Ok(restored)
 }
 
-pub(super) fn export(args: &Value, base: &Value) -> Checked<Value> {
-    let peer = decode(&args["public_key"])?;
-    let mrs = args["mrs"].as_bool().ok_or(INVALID)?;
+fn archive(base: &Value, mrs: bool) -> Checked<(Vec<u8>, usize, bool)> {
     let mut modules = base["modules"].as_object().cloned().unwrap_or_default();
     let vpn = crate::vpn::backup(modules.get("vpn").unwrap_or(&Value::Null), &base["view"])?;
     let legacy = vpn["nodes"]
@@ -490,17 +502,40 @@ pub(super) fn export(args: &Value, base: &Value) -> Checked<Value> {
         })
         .count();
     modules.insert("vpn".into(), vpn);
-    let saved = json!({"id":base["id"],"edits":base["edits"],"overrides":base["overrides"],"modules":modules,"mrs":mrs});
+    let mut saved = super::backup_payload(base, Value::Object(modules))?;
+    saved["mrs"] = mrs.into();
     validate(&saved)?;
-    let mut result = seal(pack(saved, Path::new(CACHE), mrs)?, peer)?;
+    let incomplete = saved["routeros"]["incomplete"] == true;
+    Ok((pack(saved, Path::new(CACHE), mrs)?, legacy, incomplete))
+}
+
+pub(super) fn export(args: &Value, base: &Value) -> Checked<Value> {
+    let peer = decode(&args["public_key"])?;
+    let mrs = args["mrs"].as_bool().ok_or(INVALID)?;
+    let (data, legacy, incomplete) = archive(base, mrs)?;
+    let mut result = seal(data, peer)?;
     result["legacy_profiles"] = legacy.into();
+    if incomplete {
+        result["routeros_incomplete"] = true.into();
+    }
     Ok(result)
 }
 pub(super) fn restore(args: &Value) -> Checked<Value> {
-    let mut data = open(args)?;
+    restore_payload(open(args)?)
+}
+
+fn restore_payload(mut data: Vec<u8>) -> Checked<Value> {
     let result = unpack(&data, Path::new(CACHE), crate::vpn::validate_backup);
     data.fill(0);
     result
+}
+
+// For the isolated CHR test only. Use both production payload paths and
+// the target cache, without a browser or an intermediate plaintext file.
+#[cfg(test)]
+pub(crate) fn portable_roundtrip(base: &Value) -> Checked<Value> {
+    let (data, _, _) = archive(base, true)?;
+    restore_payload(data)
 }
 
 #[cfg(test)]
@@ -512,6 +547,43 @@ mod tests {
         assert!(paths(&mut db).unwrap().is_empty());
         db["geo"]["source"]["path"] = "/etc/passwd".into();
         assert!(paths(&mut db).is_err());
+    }
+    #[test]
+    fn registered_sources_and_routing_survive_a_clean_restore_without_a_cache() {
+        let empty = std::env::temp_dir()
+            .join(format!("uvpnc-uncreated-{:x}", u64::from_ne_bytes(random().unwrap())));
+        let mut saved = sample();
+        saved["modules"]["vpn"] = json!({"original":["vpn-test"],"nodes":[{
+            "proxy":{"name":"vpn-test","type":"http","server":"example.test","port":443},
+            "source_label":"Test"}],"subscriptions":{}});
+        saved["modules"]["main_channel"] = "CHANNEL-vpn-test".into();
+        saved["modules"]["geo"] = json!({"source":{"registered":true,
+            "url":"https://example.org/source.dat","kind":"domain","category":""}});
+        saved["modules"]["network"]["clients"] =
+            json!([{"id":"test","address":"192.168.53.7","route":"SELECTOR","enabled":true}]);
+        let legacy = pack(saved.clone(), &empty, true).unwrap();
+        let old = unpack(&legacy, &empty, crate::vpn::validate_backup).unwrap();
+        assert!(old.get("routeros").is_none());
+        saved["routeros"] = json!({"version":1,"managed":true,
+            "guard":{"mode":"individual","locks":["192.168.53.7"],"dns":"router"}});
+        validate(&saved).unwrap();
+        let data = pack(saved.clone(), &empty, true).unwrap();
+        let restored = unpack(&data, &empty, crate::vpn::validate_backup).unwrap();
+        assert_eq!(restored["routeros"], saved["routeros"]);
+        for field in ["main_channel", "network", "geo", "automation"] {
+            assert_eq!(restored["modules"][field], saved["modules"][field]);
+        }
+        assert_eq!(restored["modules"]["vpn"]["nodes"].as_array().unwrap().len(), 1);
+        assert!(!empty.exists());
+        saved["modules"]["geo"]["source"]["path"] = "/etc/passwd".into();
+        assert!(validate(&saved).is_err());
+        saved["modules"]["geo"] = json!({});
+        for field in ["dhcp", "captured"] {
+            saved["modules"]["network"][field] = json!([{"id":"old","action":"disable"}]);
+            assert!(validate(&saved).is_err());
+            saved["modules"]["network"][field] = json!([]);
+            validate(&saved).unwrap();
+        }
     }
     fn sample() -> Value {
         json!({"modules":{"vpn":{"nodes":[],"subscriptions":{"id":{"url":"https://example.invalid/credential"}}},"network":{},"automation":{}},
@@ -541,9 +613,14 @@ mod tests {
     #[test]
     fn archive_key_is_never_transmitted_and_cannot_be_replayed() {
         let (secret, client) = ephemeral().unwrap();
-        let body = pack(sample(), Path::new("."), true).unwrap();
+        let mut saved = sample();
+        saved["routeros"] = json!({"version":1,"managed":true,
+            "guard":{"mode":"individual","locks":["192.168.53.7"],"dns":"router"}});
+        let body = pack(saved.clone(), Path::new("."), true).unwrap();
         let file = seal(body.clone(), client).unwrap();
         assert!(!file.to_string().contains("credential"));
+        assert!(file.get("routeros").is_none());
+        assert!(!file.to_string().contains("192.168.53.7"));
         let server = decode::<32>(&file["public_key"]).unwrap();
         let peer = agreement::UnparsedPublicKey::new(&X25519, server);
         let key = agreement::agree_ephemeral(secret, &peer, |shared| {
@@ -557,9 +634,14 @@ mod tests {
             k
         })
         .unwrap();
-        let request = challenge_for(&file, &key);
+        let mut request = challenge_for(&file, &key);
+        request["routeros"] = json!({"script":"ignore"});
+        request["routeros_incomplete"] = true.into();
         assert!(!request.to_string().contains(&STANDARD.encode(key)));
-        assert_eq!(open(&request), Ok(body));
+        let plaintext = open(&request).unwrap();
+        assert_eq!(plaintext, body);
+        let restored = unpack(&plaintext, Path::new("."), |_| Ok(())).unwrap();
+        assert_eq!(restored["routeros"], saved["routeros"]);
         assert_eq!(open(&request), Err(EXPIRED));
         assert!(open(&challenge_for(&file, &[0; 32])).is_err());
         for field in [
@@ -601,6 +683,11 @@ mod tests {
         original["modules"]["geo"] = json!({"test":{"path":path,"kind":"domain"}});
         original["modules"]["network"]["domains"] = json!({"source":path,"local":"","excluded":""});
         let data = pack(original.clone(), &src, true).unwrap();
+        let mut bad = original.clone();
+        bad["routeros"] = json!({"version":1,"managed":true,"guard":null,"script":"invalid"});
+        let invalid = pack(bad, &src, true).unwrap();
+        assert!(unpack(&invalid, &dst, |_| panic!("unexpected VPN import")).is_err());
+        assert!(!dst.exists());
         assert_eq!(data.windows(bytes.len()).filter(|v| *v == bytes).count(), 1);
         assert!(unpack(&data[..data.len() - 1], &dst, |_| Ok(())).is_err());
         assert!(unpack(&data, &dst, |_| Err("invalid VPN")).is_err());

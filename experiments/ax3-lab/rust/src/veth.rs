@@ -425,6 +425,9 @@ pub(crate) fn action(action: &str, args: &Value, base: &Value) -> Checked<Value>
     let revision = &base["view"]["revision"];
     let applying = action == "veth-apply";
     guard(base)?;
+    if crate::panel::networks::enabled() {
+        return Err("Перед переносом VETH отключите ограничения доступа в разделе «Безопасность»");
+    }
     if crate::router::guard::installed()? {
         return Err("Перед переносом VETH снимите аварийную политику RouterOS. После переноса установите её с новыми адресами.");
     }

@@ -106,6 +106,32 @@ pub(crate) fn status() -> Checked<Value> {
     let api = Session::new()?;
     inspect(&api)
 }
+
+// Archive only the validated policy. Reading it does not depend on working
+// DNS interception, which the restore itself may need to repair.
+pub(super) fn backup_status(api: &impl Rest) -> Checked<Value> {
+    Ok(read(api, false)?.status)
+}
+
+// After a restore the Netwatch task may still reference the preceding
+// generation of client rules. Never return that scope in the archive.
+pub(super) fn restored_status(api: &impl Rest, scope: &str) -> Checked<Value> {
+    let mut snapshot = read(api, false)?;
+    if snapshot.scope != scope {
+        snapshot.status["token"] = Value::Null;
+    }
+    Ok(snapshot.status)
+}
+
+pub(super) fn backup_policy(mode: &str, locks: &[String], dns: &str) -> Checked<Vec<String>> {
+    policy::resolver(dns)?;
+    Ok(policy::protections(mode, locks)?.into_iter().collect())
+}
+
+pub(super) fn backup_target(api: &impl Rest, mode: &str, dns: &str) -> Checked<()> {
+    policy::device(api, mode)?;
+    policy::check_resolver(api, dns)
+}
 pub(crate) fn installed() -> Checked<bool> {
     let api = Session::new()?;
     Ok(
@@ -146,6 +172,7 @@ pub(super) fn inspect(api: &impl Rest) -> Checked<Value> {
 #[derive(Default)]
 struct Snapshot {
     status: Value,
+    scope: String,
     identity: String,
     locks: BTreeMap<String, String>, // canonical address -> validated RouterOS id
     dns: String,
@@ -218,6 +245,7 @@ fn read(api: &impl Rest, staging: bool) -> Checked<Snapshot> {
         if name == "uvpn-guard-meta" && !dynamic && yes(&row["disabled"]) && address == "127.0.0.1"
         {
             snapshot = snapshot_name(comment);
+            guard.scope = comment.to_owned();
             continue;
         }
         if comment != OWNER || yes(&row["disabled"]) {

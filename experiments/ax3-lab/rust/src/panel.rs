@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 mod usage;
 mod telemetry;
 mod auth;
+pub(crate) mod networks;
 #[cfg(test)]
 mod access_tests;
 pub(crate) mod overview;
@@ -836,6 +837,12 @@ fn relay(
 
 fn handle(client: TcpStream, access: Option<&Access>) -> io::Result<()> {
     let mut w = &client;
+    let peer = client.peer_addr()?.ip();
+    let port = client.local_addr()?.port();
+    let gateway = peer.to_string() == crate::veth::current().gateway && port == 9091;
+    if networks::level(peer, port) == networks::Level::Hidden && !gateway {
+        return Ok(());
+    }
     let timeout = Duration::from_secs(12);
     client.set_read_timeout(Some(timeout))?;
     client.set_write_timeout(Some(Duration::from_secs(40)))?;
@@ -847,7 +854,6 @@ fn handle(client: TcpStream, access: Option<&Access>) -> io::Result<()> {
         }
         Err(e) => return Err(e),
     };
-    let peer = client.peer_addr()?.ip();
     let request = match parse(&raw, peer) {
         Ok(r) => r,
         Err(status) => return failure(&mut w, status),
@@ -855,7 +861,8 @@ fn handle(client: TcpStream, access: Option<&Access>) -> io::Result<()> {
     if let Some(access) = access {
         NATIVE.fetch_add(1, Ordering::Relaxed);
         let path = request.target.split('?').next().unwrap_or("");
-        let session = || access.identity(&request,peer);
+        let permitted = || networks::level(peer, port) == networks::Level::Login;
+        let session = || if permitted() {access.identity(&request,peer)} else {None};
         let identity=session();
         let role=identity.as_ref().map(|i|i.role);
         let admin=role==Some(Role::Full);
@@ -863,7 +870,6 @@ fn handle(client: TcpStream, access: Option<&Access>) -> io::Result<()> {
         let auth_op = path.strip_prefix("/api/auth/");
         // RouterOS probes use the directly connected VETH gateway. They never
         // authorize a panel operation, even for requests from the same IP.
-        let gateway = peer.to_string() == crate::veth::current().gateway;
         if !request.post && gateway && role.is_none() && path == "/api/lab/status" {
             let v=telemetry::processes();
             return send_json(&mut w,"200 OK",json!({"status":v["status"],"panel":v["panel"],
@@ -871,6 +877,13 @@ fn handle(client: TcpStream, access: Option<&Access>) -> io::Result<()> {
         }
         let probe = !request.post && gateway && matches!(path,
             "/api/native/upgrade-check" | "/api/native/veth-health");
+        if !probe {
+            match networks::level(peer, port) {
+                networks::Level::Hidden => return Ok(()),
+                networks::Level::Stats => return networks::stats(&mut w, &request, peer),
+                networks::Level::Login => {}
+            }
+        }
         let page = !request.post && matches!(path,"/"|"/assets/access.js"|"/assets/access.css"|"/assets/guest.js"|"/assets/i18n.js");
         if !admin && !page && !(probe && role.is_none()) && auth_op.is_none()
             && !(reader_session && crate::native::reader::paths(path,request.post)) {
@@ -895,7 +908,7 @@ fn handle(client: TcpStream, access: Option<&Access>) -> io::Result<()> {
         if !request.post {
             match path {
                 "/api/auth/live" if !access.pending() && request.target==path =>
-                    return telemetry::guest(&client,peer),
+                    return telemetry::guest(&client,peer,permitted),
                 "/assets/guest.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/guest.js.gz"))),
                 "/assets/access.js"=>return send_asset(&mut w,"200 OK","application/javascript; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/access.js.gz"))),
                 "/assets/access.css"=>return send_asset(&mut w,"200 OK","text/css; charset=utf-8","Cache-Control: no-store\r\n",include_bytes!(concat!(env!("OUT_DIR"), "/access.css.gz"))),
@@ -1011,6 +1024,14 @@ fn handle(client: TcpStream, access: Option<&Access>) -> io::Result<()> {
         let mut body = vec![0; request.length as usize];
         reader.read_exact(&mut body)?;
         if let Some(op)=auth_op {
+            if !permitted() {return failure(&mut w, "403 Forbidden")}
+            if op=="networks" {
+                if !session().is_some_and(|user|user.role==Role::Full)
+                    || request.target!=path || request.post && !request.auth_header {
+                    return failure(&mut w, "403 Forbidden");
+                }
+                return networks::handle(&mut w, peer, port, request.post, &body)
+            }
             return access.handle(&mut w,&request,peer,op,&body);
         }
         // A logout, password change or demotion can race a slow upload.
@@ -1061,33 +1082,39 @@ pub fn serve() -> io::Result<()> {
     let access = if crate::native::enabled() {
         Some(std::sync::Arc::new(Access::open()?))
     }else{None};
+    if let Some(identity) = &access {
+        networks::start(identity.clone())?;
+    }
     crate::upgrade::ready();
     crate::router::image_update::resume();
     cpu();
     for stream in listener.incoming() {
-        let Ok(mut client) = stream else {
+        let Ok(client) = stream else {
             thread::sleep(Duration::from_millis(100));
             continue;
         };
-        let count = ACTIVE.fetch_add(1, Ordering::Relaxed);
-        let guard = Connection;
-        if count >= MAX_CONNECTIONS {
-            let _ = client.set_write_timeout(Some(Duration::from_millis(100)));
-            let _ = failure(&mut client, "503 Service Unavailable");
-            continue;
-        }
-        let access = access.clone();
-        if let Err(e) = thread::Builder::new()
-            .stack_size(2 * 1024 * 1024)
-            .spawn(move || {
-                let _guard = guard;
-                let _ = handle(client,access.as_deref());
-            })
-        {
-            eprintln!("Panel worker unavailable: {e}");
-        }
+        dispatch(client, access.clone());
     }
     Ok(())
+}
+
+fn dispatch(mut client: TcpStream, access: Option<std::sync::Arc<Access>>) {
+    let count = ACTIVE.fetch_add(1, Ordering::Relaxed);
+    let guard = Connection;
+    if count >= MAX_CONNECTIONS {
+        let _ = client.set_write_timeout(Some(Duration::from_millis(100)));
+        let _ = failure(&mut client, "503 Service Unavailable");
+        return;
+    }
+    if let Err(e) = thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || {
+            let _guard = guard;
+            let _ = handle(client,access.as_deref());
+        })
+    {
+        eprintln!("Panel worker unavailable: {e}");
+    }
 }
 
 #[cfg(test)]

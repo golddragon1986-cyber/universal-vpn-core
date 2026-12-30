@@ -264,6 +264,9 @@ dialog .flex{justify-content:flex-end}
 #draft-bar{flex-wrap:wrap;gap:12px}
 #draft-bar>div:first-child{min-width:0;flex:1 1 270px;overflow-wrap:anywhere}
 #draft-discard{color:#ffb1b8}
+#draft-restore{gap:9px;margin-bottom:16px;overflow-wrap:anywhere}
+#draft-restore .warning{margin-bottom:0}
+#draft-confirm .flex{flex-wrap:wrap}
 #scenario-editor{--dialog-width:990px;--dialog-padding:19px}
 #scenario-editor label{display:grid;grid-template-columns:minmax(0,1fr);align-content:end;gap:6px;min-width:0;font-size:13px;font-weight:540}
 #scenario-editor :is(input,textarea,select){width:100%;font-size:var(--control-size);font-weight:400}
@@ -899,7 +902,7 @@ main{padding-top:10px}
   <a class="link" data-page="core" href="?tab=core#core-router-check">Проверить состояние RouterOS</a>
 </div>
 <div id="draft-bar" class="box spread" hidden>
-  <div><h3>Есть неприменённые изменения</h3><small id="draft-for"></small></div>
+  <div><h3 id="draft-heading">Есть неприменённые изменения</h3><small id="draft-for"></small></div>
   <div class="flex wrap"><button id="draft-open">Открыть черновик</button><button id="draft-discard">Отменить</button><button id="draft-apply" class="primary">Применить</button></div>
 </div>
 <div id="failure" class="warning" role="alert" hidden></div>
@@ -1158,6 +1161,7 @@ main{padding-top:10px}
   <div class="dialog-card">
   <h2 id="draft-title"></h2>
   <p id="draft-question"></p>
+  <div id="draft-restore" class="stack" hidden></div>
   <div id="draft-capture" class="warning" role="alert" hidden></div>
   <div class="flex"><button id="draft-back" autofocus>Назад</button><button id="draft-submit" class="primary"></button></div>
   </div>
@@ -1889,10 +1893,12 @@ const ruleKinds=['DOMAIN','DOMAIN-SUFFIX','IP-CIDR'];
 function updateDraftBar(){
   const allowed=state.settings&&Number.isInteger(state.revision)&&state.active;
   const disabled=!!busy||apiErrors.has('конфигурация');
+  const finish=state.restore_info?.finish_only===true;
   $('sr-edit').disabled=!allowed||disabled;
-  $('draft-open').hidden=!state.draft;$('draft-bar').hidden=!!state.quick_setup_id||!allowed||!state.pending;
+  $('draft-open').hidden=finish||!state.draft;$('draft-bar').hidden=!!state.quick_setup_id||!allowed||!state.pending;
   const sections={vpn:'Подписки и соединения VPN',library:'Сценарии',main_channel:'Основной маршрут',geo:'GeoDAT',network:'Сетевые настройки',automation:'Балансировка и планировщик',restore:'Восстановление из копии'};
-  if(stamp('draft-for',[state.revision,state.changes])){
+  if(stamp('draft-for',[state.revision,state.changes,finish])){
+    text('draft-heading',finish?'Восстановление RouterOS не завершено':'Есть неприменённые изменения');
     const changes=list(state.changes?.sections).map(k=>sections[k]).filter(Boolean);
     for(const key of list(state.changes?.scenarios)){
       const row=list(state.scenarios).find(s=>s.id===key);
@@ -1900,11 +1906,12 @@ function updateDraftBar(){
       const part=el('span');part.append('Сценарий «',window.editorLinks.scenario(key,label(row)),'»');
       changes.push(part)
     }
-    $('draft-for').replaceChildren(...changes.flatMap(c=>[c,' · ']),'Пока действует прежняя конфигурация')
+    if(finish)text('draft-for','Настройки ядра уже применены. Осталось восстановить правила и аварийный режим RouterOS.');
+    else $('draft-for').replaceChildren(...changes.flatMap(c=>[c,' · ']),'Пока действует прежняя конфигурация')
   }
   for(const id of actions)$(id).disabled=disabled;
-  text('draft-apply',busy==='apply'?'Применяем…':'Применить');
-  text('draft-discard',busy==='discard'?'Отменяем…':'Отменить');
+  text('draft-apply',busy==='apply'?'Применяем…':finish?'Завершить восстановление':'Применить');
+  text('draft-discard',busy==='discard'?'Отменяем…':finish?'Отменить завершение':'Отменить');
   $('apply').disabled=disabled||!!state.pending||!!($('confirm').open&&switchReview?.checking);
   if($('scenario-editor').open&&stale(draftEdit))editorError('Настройки изменились. Скопируйте свои правки и откройте редактор повторно.')
 }
@@ -2208,12 +2215,55 @@ async function inspectCapture(action,key){
   if(!switching&&capture===true&&!state.published_scenario_capture)
     warning.append(el('p','','Для выборочной маршрутизации проверьте DNS-ответы доменных правил и маршруты IP-сетей в RouterOS.'));
 }
+function restoreDetails(info){
+  const host=$('draft-restore');
+  host.replaceChildren();host.hidden=!info;
+  if(!info)return;
+  if(info.managed)host.append(el('div','','Панель сверит и восстановит правила и маршруты UvpnC для сети этого роутера. Сторонние правила сохранятся.'));
+  if(info.incomplete||!info.managed||!info.guard){
+    host.append(el('div',info.incomplete?'warning':'hint',info.incomplete?
+      'В копии нет подтверждённых данных об аварийном режиме. Текущие параметры защиты сохранятся.':
+      'В копии нет настроек аварийного режима. Текущие параметры защиты сохранятся.'));
+    return
+  }
+  const mode={open:'Fail-open',closed:'Fail-closed',individual:'Индивидуально по IP'}[info.guard];
+  if(!mode)return;
+  const policy=el('div','stack');
+  policy.append(el('strong','','Аварийный режим'),el('span','',mode));
+  if(info.guard==='individual')
+    policy.append(el('span','','Защищённых адресов и сетей · '+fmt(info.protected)));
+  if(info.dns==='router'||typeof info.dns==='string'&&/^\d{1,3}(\.\d{1,3}){3}$/.test(info.dns))
+    policy.append(el('span','','Резервный DNS · '+(info.dns==='router'?'DNS роутера':info.dns)));
+  host.append(policy);
+  if(info.guard==='open')
+    host.append(el('div','warning','При отказе контейнера трафик пойдёт напрямую через провайдера в обход VPN.'));
+  if(info.guard==='individual')
+    host.append(el('div','warning','При отказе контейнера у клиентов вне списка защиты возможен прямой выход через провайдера.'));
+}
 function askDraft(action,finishSetup=null){
   if(busy||!state.pending)return;
-  const apply=action==='apply';
-  text('draft-title',apply?'Применить изменения?':'Отменить черновик?');
-  text('draft-question',apply?'Изменения общего черновика вступят в силу для подключённых клиентов. Возможен краткий перерыв связи.':'Все неприменённые изменения в общем черновике будут удалены.');
-  text('draft-submit',apply?'Применить':'Удалить черновик');$('draft-confirm').showModal();
+  const apply=action==='apply',restore=state.restore_info,finish=restore?.finish_only===true;
+  let title=apply?'Применить изменения?':'Отменить черновик?';
+  let question=apply?'Изменения общего черновика вступят в силу для подключённых клиентов. Возможен краткий перерыв связи.':'Все неприменённые изменения в общем черновике будут удалены.';
+  let submit=apply?'Применить':'Удалить черновик';
+  if(finish){
+    title=apply?'Завершить восстановление RouterOS?':'Отменить завершение восстановления?';
+    question=apply?'Настройки ядра уже применены. Панель повторит только оставшиеся действия в RouterOS.':
+      'Настройки ядра уже применены. Отмена остановит восстановление RouterOS и сохранит все уже внесённые изменения.';
+    submit=apply?'Завершить восстановление':'Отменить завершение'
+  }else if(apply&&restore){
+    title='Восстановить настройки из копии?';
+    question='Настройки из копии вступят в силу для подключённых клиентов. Возможен краткий перерыв связи.';
+    submit='Восстановить'
+  }
+  text('draft-title',title);text('draft-question',question);text('draft-submit',submit);
+  restoreDetails(apply?restore:null);
+  $('draft-confirm').showModal();
+  if(finish){
+    confirmation={action,id:state.active,revision:state.revision,checking:false,finishOnly:true};
+    $('draft-capture').hidden=true;$('draft-capture').replaceChildren();$('draft-submit').disabled=false;
+    return
+  }
   inspectCapture(action);
   if(apply&&finishSetup)confirmation.finishSetup=finishSetup
 }
@@ -2225,13 +2275,13 @@ $('draft-submit').onclick=async()=>{
   $('draft-confirm').close();
   if(busy)return;
   if(stale(confirmation)||!state.pending){toast('Черновик изменился. Проверьте его перед продолжением.',true);return}
-  const {action,id,revision,finishSetup}=confirmation;
+  const {action,id,revision,finishSetup,finishOnly}=confirmation;
   busy=action;render();
   try{
-    const out=await request('native/'+action,{id,revision,...(action==='apply'?{allow_capture:confirmation.allow}:{}),
+    const out=await request('native/'+action,{id,revision,...(action==='apply'&&!finishOnly?{allow_capture:confirmation.allow}:{}),
       ...(finishSetup?{finish_setup:finishSetup}:{})});
     if(out.setup_finished===true)window.leaveSetup?.();
-    toast(out.message||(action==='apply'?'Настройки применены':'Черновик отменён'))
+    toast(finishOnly?(action==='apply'?'Восстановление RouterOS завершено':'Завершение восстановления отменено'):(out.message||(action==='apply'?'Настройки применены':'Черновик отменён')))
   }catch(error){toast(error.message,true)}
   finally{await refresh();busy='';render()}
 };

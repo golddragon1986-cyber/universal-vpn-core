@@ -253,7 +253,7 @@ pub(super) fn serve(mut client: &TcpStream, target: &str, reader:bool, authorize
 }
 
 // A guest cannot select native stream scopes or provide an address.
-pub(super) fn guest(mut client:&TcpStream,peer:std::net::IpAddr)->io::Result<()>{
+pub(super) fn guest(mut client:&TcpStream,peer:std::net::IpAddr,permitted:impl Fn()->bool)->io::Result<()>{
     static GUESTS:AtomicUsize=AtomicUsize::new(0);
     struct Guest;
     impl Drop for Guest{
@@ -266,6 +266,7 @@ pub(super) fn guest(mut client:&TcpStream,peer:std::net::IpAddr)->io::Result<()>
     let mut sampled=None;
     let mut last=None;
     stream_frames(client,|tick|{
+        if !permitted() {return None}
         let mut frame=json!({});
         if let Some((at,rates,totals,_))=dashboard::traffic::latest(last){
             if Some(at)!=last{

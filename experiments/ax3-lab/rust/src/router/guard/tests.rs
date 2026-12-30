@@ -167,6 +167,28 @@ fn observed_mode_requires_matching_hooks_and_never_exports_volume_ids() {
 }
 
 #[test]
+fn restore_preflight_allows_missing_base_rules_but_verification_requires_fresh_scope() {
+    let api = fixture();
+    let mut before = api.rows.borrow().clone();
+    let current = "uvpn-guard/v1 scope none-false";
+    let target = "uvpn-guard/v1 scope uvpn-rc-123456abcdef-true";
+    assert!(restored_status(&api, current).unwrap()["token"].is_string());
+    assert!(restored_status(&api, target).unwrap()["token"].is_null());
+    api.rows.borrow_mut()[ACL][0]["comment"] = target.into();
+    assert!(restored_status(&api, target).unwrap()["token"].is_string());
+
+    before[NAT].as_array_mut().unwrap().truncate(4);
+    before[ACL].as_array_mut().unwrap().remove(3);
+    *api.rows.borrow_mut() = before;
+    backup_target(&api, "individual", "router").unwrap();
+    assert!(backup_status(&api).unwrap()["token"].is_string());
+    assert!(inspect(&api).unwrap()["token"].is_null());
+    api.rows.borrow_mut()["interface/list/member"][1]["disabled"] = true.into();
+    assert!(backup_target(&api, "individual", "router").is_err());
+    assert!(api.writes.borrow().is_empty());
+}
+
+#[test]
 fn only_owned_parameters_change_with_verified_add_before_retire() {
     let api = fixture();
     let original = api.rows.borrow().clone();

@@ -343,7 +343,8 @@ function geo(v){
  host.replaceChildren(create,index,catalog,presets);
  draw();refreshCatalog().catch(e=>{status.textContent=e.message})
 }
-function backups(){
+function backups(v){
+ const version={id:v.active,revision:v.revision};
  const portable=window.portableBackup;
  const mode=select([['portable','Переносимая, с паролем'],['local','Для текущего тома']],portable?'portable':'local');
  const password=()=>{const p=input('','password');p.autocomplete='new-password';p.maxLength=256;p.spellcheck=false;return p};
@@ -358,20 +359,28 @@ function backups(){
  mode.onchange=()=>{encrypted.hidden=mode.value==='local';legacy.hidden=!encrypted.hidden;secret.value=repeat.value=''};mode.onchange();
  const status=note('');status.setAttribute('role','status');
  const download=act('Скачать копию',async()=>{
-   let data,old=0;
+   let data,old=0,incomplete=false;
    status.textContent='';
-   if(mode.value==='local')data=await run('backup');
+   if(mode.value==='local'){
+     data=await run('backup');
+     incomplete=data.routeros_incomplete===true
+   }
    else{
      if(!portable)throw Error('Модуль шифрования недоступен. Перезагрузите страницу');
      if(secret.value.length<12)throw Error('Укажите пароль длиной от 12 символов');
      if(secret.value!==repeat.value)throw Error('Пароли не совпадают');
      const password=secret.value;secret.value=repeat.value='';
-     const make=async(action,args)=>{const reply=await run(action,args);old=reply.legacy_profiles||0;return reply};
+     const make=async(action,args)=>{
+       const reply=await run(action,args);
+       old=reply.legacy_profiles||0;incomplete=reply.routeros_incomplete===true;
+       return reply
+     };
      data=await portable.download(make,password,mrs.checked);
    }
    const a=el('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(data)],{type:'application/json'}));a.download='uvpnc-rust-'+(data.format===portable?.format?'portable-':'')+data.created+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);
    status.textContent=old?'Копия сохранена. Старых профилей с привязкой к исходному тому — '+old+'. Для их восстановления нужен исходный том.':'Копия подготовлена для скачивания.';
-   status.className=old?'negative':'hint';
+   if(incomplete)status.append(el('span','warn','Не удалось прочитать аварийный режим RouterOS. При восстановлении сохранятся текущие параметры защиты.'));
+   status.className=old||incomplete?'stack warn':'hint';
  });
  const unlockRow=field('Пароль переносимой копии',unlock);unlockRow.hidden=true;
  const chosen=note('Выберите файл .json до 12 МиБ');
@@ -426,23 +435,40 @@ function backups(){
    else{chosen.textContent='Неизвестный формат или недоступен модуль шифрования';return}
    source=body
  };
- const restore=act('Загрузить в черновик',async()=>{
+ const restore=act('Загрузить и восстановить',async()=>{
     if(!source)throw Error('Выберите корректный файл копии');
-    const {format,nonce,data,created}=source;
-    let body;
-    if(format==='uvpnc.rust/1'){
-        if(![nonce,data].every(v=>typeof v==='string')||!Number.isSafeInteger(created))throw Error('Неверный формат локальной копии');
-        body={format,nonce,data,created}
-    }else{
-        if(!unlock.value)throw Error('Введите пароль копии');
-        const password=unlock.value;unlock.value='';
-        body=await portable.restore(run,source,password)
+    if(stale(version))throw Error('Конфигурация изменилась. Откройте редактор заново.');
+    file.disabled=unlock.disabled=true;
+    try{
+      const {format,nonce,data,created}=source;
+      let body;
+      if(format==='uvpnc.rust/1'){
+          if(![nonce,data].every(v=>typeof v==='string')||!Number.isSafeInteger(created))throw Error('Неверный формат локальной копии');
+          body={format,nonce,data,created}
+      }else{
+          if(!unlock.value)throw Error('Введите пароль копии');
+          const password=unlock.value;unlock.value='';
+          body=await portable.restore(run,source,password)
+      }
+      await window.moduleEdit('system','restore',body,version);
+      // The upload stages one revision. Never offer to apply a different
+      // draft if another administrator replaced it while we waited.
+      if(state.active!==version.id||state.revision!==version.revision+1||!state.pending||!state.restore_info||state.restore_info.finish_only)
+        throw Error('Черновик изменился. Проверьте его перед продолжением.');
+      source=null;
+      askDraft('apply')
+    }finally{
+      file.disabled=unlock.disabled=false
     }
-    await save('system','restore',body)
  });
  $('backup').replaceChildren(
-    ui('Резервная копия',note('В копию попадают только применённые настройки.'),field('Тип копии',mode),encrypted,legacy,row(download),status),
-    ui('Восстановление',file,chosen,unlockRow,row(check,add,restore),note('Изменения попадут в общий черновик. До применения проверьте настройки и выбранный сценарий.'))
+    ui('Резервная копия',note('В копию попадают только применённые настройки.'),
+      note('Копия включает параметры аварийного режима и данные для восстановления правил UvpnC в RouterOS.'),
+      field('Тип копии',mode),encrypted,legacy,row(download),status),
+    v.restore_info?.finish_only?
+      ui('Восстановление',note('Настройки ядра уже применены. Завершите восстановление RouterOS в верхней панели.')):
+      ui('Восстановление',file,chosen,unlockRow,row(check,add,restore),
+        note('После загрузки проверьте параметры и подтвердите восстановление. Панель сама сверит и восстановит управляемые правила RouterOS, если они включены в копию.'))
  );
 }
 let logMode='actions',logFilter='',watchingConnections=false;
@@ -735,7 +761,7 @@ window.renderSystem=(v,p)=>{
  if(p==='scenarios')library(v);
  if(p==='core'){routerCheck(v);window.renderRouterGuard?.(v)}
  if(p==='geodata')geo(v);
- if(p==='backup')backups();
+ if(p==='backup')backups(v);
  if(p==='logs'&&(changed||!window.telemetryLive?.()))logs(p).catch(fail);
  if(p==='queue'){if(window.renderQueue)window.renderQueue(v);else logs(p).catch(fail)}
  if(p==='components')window.renderReleases?.(v,changed);

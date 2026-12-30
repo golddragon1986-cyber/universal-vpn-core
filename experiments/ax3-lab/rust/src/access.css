@@ -157,6 +157,33 @@ html[data-read-only] #security .access-table td:last-child {width:auto; text-ali
 #security .access-table td:last-child .access-row {justify-content:flex-end}
 #security .access-table :is(th,td) {padding:10px 8px}
 #security .access-danger {color:var(--red)}
+#access-networks {gap:12px;container-type:inline-size}
+#access-networks .access-note,#access-networks .access-error,#access-networks .access-success {font-size:var(--control-size,13px)}
+#access-networks .access-net-toggle {display:inline-flex;align-items:center;gap:8px;min-height:var(--control-height,36px);font-weight:600;cursor:pointer}
+#access-networks .access-net-toggle input {margin:0;width:17px;height:17px;cursor:pointer}
+#access-net-peer {font-variant-numeric:tabular-nums;color:#a6c4ff}
+#access-networks .access-net-list {min-width:0}
+#access-networks .access-net-head,#access-networks .access-net-rule {
+  display:grid;grid-template-columns:minmax(0,1.3fr) 100px minmax(0,1fr) 92px;
+  gap:10px;align-items:center;padding:9px 10px
+}
+#access-networks .access-net-head {background:var(--raised);font-size:12px;font-weight:600;color:#c4d2e8}
+#access-networks .access-net-rule {border-bottom:1px solid var(--line)}
+#access-networks .access-net-rule:hover {background:var(--alt)}
+#access-networks .access-net-rule :is(input,select) {color:var(--ink)}
+#access-networks .access-net-rule .access-label span {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+@container (max-width:660px){
+  #access-networks .access-net-head {display:none}
+  #access-networks .access-net-rule {grid-template-columns:minmax(0,1fr) 88px;padding:12px 0;gap:9px;align-items:end}
+  #access-networks .access-net-rule:first-of-type {border-top:1px solid var(--line)}
+  #access-networks .access-net-rule .access-label span {position:static;width:auto;height:auto;clip-path:none}
+  #access-networks .access-net-rule :is(input,select,button) {padding-inline:7px}
+}
+@container (max-width:350px){
+  #access-networks .access-net-rule .access-label:nth-child(3),#access-networks .access-net-remove {grid-column:1/-1}
+  #access-networks .access-title>.access-row:has(button),#access-net-save {width:100%}
+  #access-networks .access-title>.access-row button {flex-grow:1}
+}
 @media(max-width:600px){
   .access-page header {padding:10px 12px;gap:8px}
   .access-page .brand {font-size:14px;gap:5px}

@@ -12,12 +12,23 @@ const CONFLICT: &str = "Сети LAN изменились во время све
 struct Inventory {
     active: BTreeSet<String>,
     paused: BTreeSet<String>,
+    interfaces: BTreeSet<String>,
     // Two IPs on one LAN prefix share a client ACL, but need separate DNAT.
     hosts: BTreeSet<Ipv4Addr>,
 }
 
 pub(in crate::router) fn panel_hosts(api: &impl Rest) -> Checked<BTreeSet<Ipv4Addr>> {
     Ok(inventory(api)?.hosts)
+}
+
+pub(in crate::router) fn access_inventory(
+    api: &impl Rest,
+) -> Checked<(BTreeSet<String>, BTreeSet<Ipv4Addr>, BTreeSet<String>)> {
+    let data = inventory(api)?;
+    if data.interfaces.is_empty() || data.hosts.is_empty() {
+        return Err(INCOMPLETE);
+    }
+    Ok((data.active, data.hosts, data.interfaces))
 }
 
 fn inventory(api: &impl Rest) -> Checked<Inventory> {
@@ -48,6 +59,11 @@ fn inventory(api: &impl Rest) -> Checked<Inventory> {
         return Err(INCOMPLETE);
     }
     let mut sets = Inventory::default();
+    // An ambiguous interface list cannot prove that a new port is LAN only.
+    // Keep the existing inventory semantics for unrelated client operations.
+    if lan.is_disjoint(&wan) && !lan.contains("uvpn-main-br") && !lan.contains("uvpn-main-veth") {
+        sets.interfaces = lan.iter().map(|name| (*name).to_owned()).collect();
+    }
     let mut excluded = BTreeSet::new();
     let service = net_parts(&crate::veth::current().network, true)?;
     let addresses = select::fields(api, ADDRESSES, select::IP_FIELDS)?;

@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Мой трафик · Universal VPN Core</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0e1520;color:#e8effb;font:15px/1.5 system-ui,sans-serif}
+main{width:min(580px,94%);margin:clamp(28px,12vh,120px) auto}
+header,section,footer{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+header{margin-bottom:20px}header b{font-size:16px}button{background:#233044;color:#dae6fa;border:1px solid #3c516f;border-radius:8px;padding:8px 14px;cursor:pointer}
+article{background:#172130;border:1px solid #304056;border-radius:14px;padding:clamp(16px,4vw,27px)}
+h1{font-size:21px;margin:0}output{color:#a7bedb;font-variant-numeric:tabular-nums}
+section{padding:21px 0;margin-top:18px;border-block:1px solid #304056;gap:20px}
+section>div{flex:1 1 152px}strong{display:block;color:#f5f8ff;font-size:clamp(19px,4.4vw,26px);font-variant-numeric:tabular-nums}
+#down{color:#60dccc}#up{color:#b19bff}footer{margin-top:16px;font-size:13px}
+</style></head>
+<body><main><header><b>Universal VPN Core</b><button id="lang" type="button">EN</button></header>
+<article><h1 id="title">Мой трафик</h1><output id="peer"></output>
+<section><div><span id="down">↓ Принято</span><strong id="download">—</strong></div>
+<div><span id="up">↑ Передано</span><strong id="upload">—</strong></div></section>
+<footer><output id="status"></output><button type="button" id="refresh">Обновить</button></footer></article>
+</main><script src="/assets/client-stats.js"></script></body></html>

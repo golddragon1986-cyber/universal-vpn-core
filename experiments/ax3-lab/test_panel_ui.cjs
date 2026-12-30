@@ -62,6 +62,20 @@ function installMocks(initial) {
   window.confirm = () => true;
   window.fetch = async (url, opts={}) => {
     const {status} = api;
+    if(status.networkAccess){
+      if(url==='/api/auth/users')return reply({ok:true,users:[{name:status.account,role:'full'}]});
+      if(url==='/api/auth/session')return reply({ok:true,user:{name:status.account,role:'full'}});
+      if(url==='/api/auth/networks'){
+        if(opts.method==='POST'){
+          const change=JSON.parse(opts.body);
+          if(opts.headers['X-Uvpnc-Auth']!=='1'||change.revision!==status.networkAccess.revision)
+            throw Error('Missing authorization header or stale access list');
+          (api.networkWrites??=[]).push(change);
+          Object.assign(status.networkAccess,change,{revision:change.revision+1})
+        }
+        return reply(status.networkAccess);
+      }
+    }
     if(status.guardFiles?.[url])return new Response(status.guardFiles[url]);
     if (url === '/api/native/status') return reply(status);
     if(url==='/api/native/quick-setup'){
@@ -75,6 +89,10 @@ function installMocks(initial) {
     if (url === '/api/lab/status') return reply({status:'ready'});
     if (url === '/api/dashboard') return reply({core_online:true, system:{}, now:1});
     const {module, action, args} = JSON.parse(opts.body || '{}');
+    if(status.backupTest&&module==='scenario'&&action==='capture'){
+      api.captureChecks=(api.captureChecks||0)+1;
+      return reply({ok:true,scenario_capture:true});
+    }
     if (status.quick_setup_id && (url==='/api/native/edit'||url==='/api/native/draft')) {
       const body=JSON.parse(opts.body);
       if(body.setup_draft!==status.quick_setup_id||body.revision!==status.revision)return reply({ok:false,message:'stale'});
@@ -141,10 +159,27 @@ function installMocks(initial) {
           status.active = body.id;
           status.revision++;
           result.active = body.id;
+        } else if(status.backupTest&&['native/apply','native/discard'].includes(path)){
+          if(body.id!==status.active||body.revision!==status.revision||!status.pending)
+            throw Error('Unbound restore');
+          status.revision++;
+          if(path==='native/apply'&&status.backupTest==='partial'&&!status.restore_info?.finish_only){
+            status.restore_info.finish_only=true;
+            result={ok:false,message:'Настройки применены. Завершите восстановление RouterOS'};
+          }else{
+            status.pending=false;
+            delete status.restore_info;
+            delete status.changes
+          }
         } else if (path !== 'native/edit') {
           api.unexpected.push(path);
         } else if (body.id !== status.active || body.revision !== status.revision) {
           result = {ok:false, message:'Настройки изменились в другой вкладке. Откройте редактор заново'};
+        } else if(status.backupTest&&body.module==='system'&&body.action==='restore'){
+          status.pending=true;status.revision++;
+          status.changes={sections:['restore'],scenarios:[]};
+          status.restore_info={managed:true,finish_only:false,incomplete:false,guard:'open',dns:'router',protected:0};
+          result={ok:true,pending:true};
         } else if (body.module === 'network' && body.action === 'guard_install') {
           const {confirm,mode,locks,dns}=body.args;
           if(!confirm||api.guard.state!=='off')throw Error('Unconfirmed or repeated guard installation');
@@ -240,6 +275,99 @@ async function openPanel(browser, tab, initial, errors) {
 
 const button = (root, name) => root.getByRole('button', {name, exact:true});
 const navigate = (page, tab) => page.locator('nav a[data-page="' + tab + '"]').click();
+
+async function restoreRouterOS(browser,errors){
+  const data={...status(),backupTest:'partial'};
+  data.network.check_ipv4=['192.0.2.1'];
+  const p=await openPanel(browser,'backup',data,errors);
+  const store=p.locator('#backup');
+  const dialog=p.locator('#draft-confirm[open]');
+  const actions=()=>p.evaluate(()=>testAPI.submissions);
+  const archive={format:'uvpnc.rust/1',created:120,nonce:'fixture',data:'opaque'};
+  await store.locator('input[type=file]').setInputFiles({
+    name:'local.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({...archive,routeros:{script:'never send'}}))
+  });
+  await store.getByText('Локальная копия для исходного тома',{exact:true}).waitFor();
+  assert.deepEqual(await actions(),[]);
+  assert(await dialog.isHidden());
+  await button(store,'Загрузить и восстановить').click();
+  await dialog.waitFor();
+  await p.locator('#draft-capture').getByText('Включится перехват всего LAN',{exact:true}).waitFor();
+  assert.equal((await actions()).length,1);
+  assert.deepEqual((await actions())[0],{path:'native/edit',body:{
+    module:'system',action:'restore',args:archive,id:A,revision:4
+  }});
+  const summary=await dialog.locator('#draft-restore').innerText();
+  assert.match(summary,/Fail-open/);
+  assert.match(summary,/DNS роутера/);
+  assert.match(summary,/в обход VPN/);
+  assert(!/never send|opaque|fixture/.test(await dialog.innerText()));
+  await p.locator('#draft-submit').click();
+  await p.getByText('Восстановление RouterOS не завершено',{exact:true}).waitFor();
+  assert.equal((await actions())[1].body.allow_capture,true);
+  assert.equal(await p.evaluate(()=>testAPI.captureChecks),1);
+  await p.locator('#draft-discard').click();
+  assert.match(await dialog.locator('#draft-question').innerText(),/Настройки ядра уже применены/);
+  await p.locator('#draft-back').click();
+  assert.equal((await actions()).length,2);
+  await p.locator('#draft-apply').click();
+  await dialog.waitFor();
+  assert(await p.locator('#draft-capture').isHidden());
+  assert.equal(await p.locator('#draft-submit').innerText(),'Завершить восстановление');
+  await p.locator('#draft-submit').click();
+  await p.locator('#draft-bar').waitFor({state:'hidden'});
+  const sent=await actions();
+  assert.deepEqual(sent.map(r=>r.path),['native/edit','native/apply','native/apply']);
+  assert.deepEqual(sent[2].body,{id:A,revision:6});
+  assert.equal(await p.evaluate(()=>testAPI.captureChecks),1);
+  return {ok:true};
+}
+
+async function networkAccess(browser,errors){
+  const networkAccess={ok:true,configured:true,enabled:false,peer:'192.168.53.7',port:19091,
+    defaults:['192.168.53.0/24','10.20.0.0/16'],revision:12};
+  networkAccess.rules=networkAccess.defaults.map(source=>({source,port:19091,access:'login'}));
+  const p=await openPanel(browser,'security',{...status(),account:'owner',networkAccess},errors);
+  const form=p.locator('#access-networks'),rows=form.locator('.access-net-rule');
+  const sent=()=>p.evaluate(()=>testAPI.networkWrites||[]);
+  const save=p.locator('#access-net-save');
+  await p.locator('#access-net-peer').waitFor();
+  assert.equal(await p.locator('#access-net-peer').innerText(),'192.168.53.7:19091');
+  assert.deepEqual(await rows.locator('[name=source]').evaluateAll(list=>list.map(i=>i.value)),networkAccess.defaults);
+  assert.equal(await rows.first().locator('[name=port]').inputValue(),'19091');
+  assert.equal(await rows.first().locator('select').inputValue(),'login');
+  assert(!(await p.locator('#access-net-enabled').isChecked()));
+  await p.locator('#access-net-enabled').check();
+  await p.locator('#access-net-add').click();
+  await rows.last().locator('[name=source]').fill(networkAccess.peer);
+  await rows.last().locator('select').selectOption('stats');
+  await save.click();
+  await p.locator('#access-net-error').waitFor();
+  assert.match(await p.locator('#access-net-error').innerText(),/192\.168\.53\.7:19091/);
+  assert.deepEqual(await sent(),[]);
+  await rows.last().locator('[name=port]').fill('19123');
+  await p.evaluate(()=>{window.confirm=message=>{testAPI.accessPrompt=message;return false}});
+  await save.click();
+  assert.match(await p.evaluate(()=>testAPI.accessPrompt),/RouterOS/);
+  assert.deepEqual(await sent(),[]);
+  await p.evaluate(()=>{window.confirm=()=>true});
+  await save.click();
+  await p.waitForFunction(()=>testAPI.networkWrites?.length===1);
+  assert.deepEqual(await sent(),[{enabled:true,revision:12,rules:[
+    ...networkAccess.rules,{source:'192.168.53.7',port:19123,access:'stats'}
+  ]}]);
+  await p.setViewportSize({width:360,height:800});
+  assert(await form.evaluate(f=>f.scrollWidth<=f.clientWidth+1&&f.getBoundingClientRect().right<=innerWidth+1));
+  await rows.last().locator('.access-net-remove').click();
+  await rows.first().locator('[name=source]').fill('10.0.0.0/8');
+  await p.locator('#access-net-defaults').click();
+  assert.deepEqual(await rows.locator('[name=source]').evaluateAll(list=>list.map(i=>i.value)),networkAccess.defaults);
+  assert.equal((await sent()).length,1);
+  await p.locator('#language-toggle').click();
+  await button(form,'Restore LAN list').waitFor();
+  assert(await form.locator('option[value=stats]').first().evaluate(o=>o.textContent==='Own statistics only'));
+  return {ok:true};
+}
 
 async function sharedPool(browser,errors){
   const pool={name:'LOADBALANCE',strategy:'round-robin',failure:'REJECT',members:['enabled'],
@@ -997,7 +1125,7 @@ async function main() {
     '--disable-background-networking', '--disable-sync', '--no-first-run',
     '--disable-component-update', '--host-resolver-rules=MAP * ~NOTFOUND'
   ]});
-  const tests = [setupStart, sharedPool, scenarios, dns, dnsGroupOrder, domainScope, routes, auditRouter, routerConflicts, emergencyRouter, routeScope, staleTask, availability, nestedOr];
+  const tests = [setupStart, sharedPool, scenarios, dns, dnsGroupOrder, domainScope, routes, auditRouter, routerConflicts, emergencyRouter, restoreRouterOS, networkAccess, routeScope, staleTask, availability, nestedOr];
   let failed = 0, broken = 0;
   try {
     for (const test of tests) {

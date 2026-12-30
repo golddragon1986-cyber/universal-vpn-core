@@ -4,6 +4,8 @@ mod apk_ram;
 pub(crate) mod command;
 mod legacy;
 mod portable;
+#[cfg(test)]
+pub(crate) use portable::portable_roundtrip;
 pub(crate) mod supervised;
 use crate::native;
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -435,6 +437,52 @@ fn open(value: &Value, key: &LessSafeKey) -> Checked<Value> {
         .map_err(|_| err)?;
     serde_json::from_slice(raw).map_err(|_| err)
 }
+// Store only the applied configuration. RouterOS intent travels inside the
+// authenticated payload, never as an instruction supplied by the browser.
+fn backup_payload(base: &Value, modules: Value) -> Checked<Value> {
+    let mut saved = json!({
+        "id":base["id"], "edits":base["edits"], "overrides":base["overrides"],
+        "routeros":crate::router::backup::export(base)?,
+    });
+    saved["modules"] = modules;
+    Ok(saved)
+}
+
+fn validate_routeros(saved: &Value) -> Checked<()> {
+    // Applied network policies are portable, one-shot lease and address-list
+    // edits are not. router::transact consumes these before publication.
+    for key in ["dhcp", "captured"] {
+        let edits = &saved["modules"]["network"][key];
+        if !edits.is_null() && !edits.as_array().is_some_and(Vec::is_empty) {
+            return Err("В копии обнаружены незавершённые действия RouterOS");
+        }
+    }
+    // Older archives lack this field. Do not invent a default failure policy
+    // or allow a malformed section to turn into an implicit omission.
+    if let Some(section) = saved.get("routeros") {
+        crate::router::backup::validate(section)?;
+    }
+    Ok(())
+}
+
+fn local_archive(saved: &Value, key: &LessSafeKey) -> Checked<Value> {
+    validate_routeros(saved)?;
+    let mut result = seal(saved, key)?;
+    if saved["routeros"]["incomplete"] == true {
+        result["routeros_incomplete"] = true.into();
+    }
+    Ok(result)
+}
+
+fn local_restore(args: &Value, key: &LessSafeKey) -> Checked<Value> {
+    let saved = open(args, key)?;
+    if !saved["modules"].is_object() || !saved["id"].is_string() {
+        return Err("Нет сохранённого состояния");
+    }
+    validate_routeros(&saved)?;
+    Ok(saved)
+}
+
 pub fn restore(args: &Value, base: &Value) -> Checked<Value> {
     if args["format"] == legacy::FORMAT {
         return legacy::restore(args, base);
@@ -442,11 +490,7 @@ pub fn restore(args: &Value, base: &Value) -> Checked<Value> {
     if args["format"] == portable::FORMAT {
         return portable::restore(args);
     }
-    let saved = open(args, &backup_key()?)?;
-    if !saved["modules"].is_object() || !saved["id"].is_string() {
-        return Err("Нет сохранённого состояния");
-    }
-    Ok(saved)
+    local_restore(args, &backup_key()?)
 }
 const APK: [&str; 13] = [
     "openvpn",
@@ -756,10 +800,10 @@ pub fn run(action: &str, args: &Value, base: &Value) -> Checked<Value> {
         "legacy_preview" => legacy::preview(args, base),
         "portable_challenge" => portable::challenge(),
         "portable" => portable::export(args, base),
-        "backup" => seal(
-            &json!({"modules":base.get("modules").cloned().unwrap_or_else(||json!({})),"overrides":base["overrides"],"edits":base["edits"],"id":base["id"]}),
-            &backup_key()?,
-        ),
+        "backup" => {
+            let modules = base.get("modules").cloned().unwrap_or_else(|| json!({}));
+            local_archive(&backup_payload(base, modules)?, &backup_key()?)
+        }
         "versions" => versions(),
         "components" => Ok(components()),
         "package" => manage(args),
@@ -996,6 +1040,33 @@ mod tests {
         assert_eq!(open(&blob, &a).unwrap(), data);
         blob["data"] = "AAAA".into();
         assert!(open(&blob, &a).is_err());
+    }
+    #[test]
+    fn local_routeros_policy_is_authenticated_and_legacy_absence_is_preserved() {
+        let key = make_key(&[7; 32]).unwrap();
+        let mut saved = json!({"id":"aabbcc1122334455","modules":{}});
+        let legacy = seal(&saved, &key).unwrap();
+        let restored = local_restore(&legacy, &key).unwrap();
+        assert!(restored.get("routeros").is_none());
+        for field in ["dhcp", "captured"] {
+            let mut pending = saved.clone();
+            pending["modules"]["network"][field] = json!([{"id":"old","action":"disable"}]);
+            assert!(local_restore(&seal(&pending, &key).unwrap(), &key).is_err());
+        }
+        saved["routeros"] = json!({"version":1,"managed":true,"guard":{
+            "mode":"individual","locks":["192.168.53.7"],"dns":"9.9.9.9"}});
+        let mut archive = local_archive(&saved, &key).unwrap();
+        assert!(archive.get("routeros").is_none());
+        assert!(!archive.to_string().contains("192.168.53.7"));
+        archive["routeros"] = json!({"script":"ignore"});
+        archive["routeros_incomplete"] = true.into();
+        assert_eq!(local_restore(&archive, &key).unwrap(), saved);
+        saved["routeros"]["guard"]["command"] = "invalid".into();
+        assert!(local_restore(&seal(&saved, &key).unwrap(), &key).is_err());
+        saved["routeros"] = json!({"version":1,"managed":true,"guard":null,"incomplete":true});
+        let archive = local_archive(&saved, &key).unwrap();
+        assert_eq!(archive["routeros_incomplete"], true);
+        assert_eq!(local_restore(&archive, &key).unwrap(), saved);
     }
     #[test]
     fn no_secret_in_queue() {

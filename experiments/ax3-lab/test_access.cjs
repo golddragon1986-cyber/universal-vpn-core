@@ -176,6 +176,7 @@ async function run(fresh){
     await capture(a,'users-phone');
     const b=await open(370);
     await checkHeader(b,'');
+    assert.equal(await b.locator('#access-networks').count(),0);
     await b.locator('.guest-scenario').waitFor();
     const sent=[];
     b.on('request',req=>{if(req.method()!=='GET')sent.push(new URL(req.url()).pathname)});
@@ -318,6 +319,7 @@ async function run(fresh){
     await b.locator('#menu-toggle').click();
     await b.locator('#sections [data-page=security]').click();
     await b.locator('#security').getByText('viewer (вы)',{exact:true}).waitFor();
+    assert.equal(await b.locator('#access-networks').count(),0);
     assert.equal(await b.locator('#security button').count(),0);
     await capture(b,'reader-security-phone');
     await b.setViewportSize({width:1242,height:1135});
