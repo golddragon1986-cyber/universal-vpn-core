@@ -92,6 +92,12 @@ const styleText=[
   '#diagnostics{container:diagnostics / inline-size}',
   '#diagnostics .dg-wrap{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;min-width:0}',
   '#diagnostics .dg-form{gap:12px}',
+  '#diagnostics .dg-toolbar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 12px}',
+  '#diagnostics .dg-toolbar>.segments,#diagnostics .dg-toolbar button{flex:none}',
+  '@container diagnostics (max-width:640px){',
+  '  #diagnostics .dg-toolbar>.segments{width:100%}',
+  '  #diagnostics .dg-toolbar button{flex:1 1 auto}',
+  '}',
   '#diagnostics .dg-fields{display:grid;grid-template-columns:1.15fr 1.6fr .82fr .68fr;gap:12px}',
   '#diagnostics .dg-extra{display:grid;grid-template-columns:1.15fr 1.6fr .82fr .68fr;gap:12px}',
   '#diagnostics .dg-field{display:grid;grid-template-rows:auto var(--control-height);align-content:end;min-width:0;gap:5px}',
@@ -170,7 +176,8 @@ const styleText=[
   '  #diagnostics .dg-step>div:last-child{grid-column:auto}',
   '  #diagnostics .dg-commands{width:100%}',
   '  #diagnostics .dg-commands button{flex:1;padding-inline:6px}',
-  '  #diagnostics .segments{display:grid;grid-template-columns:1fr 1.15fr .85fr;justify-self:stretch}',
+  '  #diagnostics .segments{display:grid;grid-template-columns:1.16fr 1.15fr .85fr;justify-self:stretch}',
+  '  #diagnostics .segments.sp-mode{grid-template-columns:repeat(2,minmax(0,1fr))}',
   '  #diagnostics .segments button{white-space:normal;padding-inline:4px;min-width:0;overflow-wrap:anywhere}',
   '}'
 ].join('\n');
@@ -483,7 +490,10 @@ function mount(root){
   const monitorOut=box('dg-wrap');monitorOut.hidden=true;
   stage.append(changed,traceOut,monitorOut);
   const tabs=box('segments',traceTab,monitorTab,speedTab);
-  root.replaceChildren(box('dg-wrap',tabs,form,stage,speedPanel));
+  const modes=box('segments sp-mode');
+  modes.id='diag-speed-modes';modes.hidden=true;
+  modes.setAttribute('role','group');modes.setAttribute('aria-labelledby',speedTab.id);
+  root.replaceChildren(box('dg-wrap',box('dg-toolbar',tabs,modes),form,stage,speedPanel));
 
   let mode='',active=false,monitor=false,paused=false,watching=false,revision,traceRevision;
   let flight=0,request=0,sequence=0,returnTo=null,backupPoll;
@@ -751,7 +761,7 @@ function mount(root){
   function switchMode(next,fromFlow=false){
     mode=next;monitor=mode==='monitor';showError();
     form.hidden=stage.hidden=mode==='speed';
-    speedPanel.hidden=mode!=='speed';
+    modes.hidden=speedPanel.hidden=mode!=='speed';
     speedTab.setAttribute('aria-pressed',String(mode==='speed'));
     if(monitor&&returnTo){
       setValues(returnTo.filters);extras.open=returnTo.open;pageNo=returnTo.page;returnTo=null;

@@ -87,8 +87,12 @@ const state = {active,channel:'BAL-warp',preferred:'BAL-warp',revision:4,pending
     await page.locator('#diag-trace[aria-pressed=true]').waitFor();
     const box=page.locator('#speed-native'),select=box.locator('.flex select'),button=box.locator('.flex button');
     assert(await box.isHidden());
+    const modes=page.locator('#diag-speed-modes');
+    assert(await modes.isHidden());
     await page.locator('#diag-speed').click();
     await page.locator('#sp-launch').waitFor();
+    assert(await modes.isVisible());
+    assert.equal(await page.locator('#diagnostics').getByText('Скорость соединения',{exact:true}).count(),0);
     const client=page.locator('#speed-browser');
     const start=client.locator('#sp-launch');
     assert.equal(await page.locator('#sp-channel').inputValue(),'selected');
@@ -105,8 +109,18 @@ const state = {active,channel:'BAL-warp',preferred:'BAL-warp',revision:4,pending
     await seconds.selectOption('5');assert(await start.isEnabled());
     await mib.selectOption('80');assert.match(await client.innerText(),/48 МиБ.*32 МиБ/);
     await seconds.selectOption('10');await mib.selectOption('40');
-    for(const width of [1180,390,320]){
+    for(const width of [1422,1180,735,640,390,320]){
       await page.setViewportSize({width,height:950});
+      assert(await page.locator('#diag-trace').evaluate(e=>{
+        const range=document.createRange();range.selectNodeContents(e);
+        return range.getClientRects().length===1
+      }),'trace label on one line '+width);
+      assert(await page.locator('.dg-toolbar').evaluate(e=>{
+        const [tabs,mode]=[...e.children].map(c=>c.getBoundingClientRect());
+        const fits=e.scrollWidth<=e.clientWidth+1&&mode.right<=e.getBoundingClientRect().right+1;
+        return fits&&(e.clientWidth>640?Math.abs(tabs.y-mode.y)<1&&tabs.right<mode.left:
+          mode.top>=tabs.bottom&&Math.abs(tabs.width-mode.width)<1)
+      }),'diagnostics controls aligned '+width);
       assert(await client.evaluate(e=>{
         const top=e.querySelector('.sp-limit-help').getBoundingClientRect().top;
         return [...e.querySelectorAll('.sp-limits select')].every(c=>c.getBoundingClientRect().bottom<=top)
@@ -221,14 +235,16 @@ const state = {active,channel:'BAL-warp',preferred:'BAL-warp',revision:4,pending
     await button.click();
     await box.getByText(/Завершённые проходы сохранены/).waitFor();
     assert.deepEqual(calls,['CHANNEL-profile-0',42,'channels',42]);
-    for(const width of [1180,390,320]){
+    for(const width of [1422,1180,735,640,390,320]){
       await page.setViewportSize({width,height:900});
       assert(await box.evaluate(e=>e.scrollWidth<=e.clientWidth+1),'width '+width);
       assert(await page.locator('#diagnostics').evaluate(e=>e.scrollWidth<=e.clientWidth+1),'diagnostics '+width);
       if(process.env.SPEED_SCREENSHOTS)await box.screenshot({path:path.join(process.env.SPEED_SCREENSHOTS,width+'.png')});
     }
     await page.evaluate(()=>window.panelI18n.setLanguage('en'));
-    await page.locator('#diagnostics').getByText('Connection speed',{exact:true}).waitFor();
+    await modes.getByRole('button',{name:'From router',exact:true}).waitFor();
+    assert(await modes.getByRole('button',{name:'From client',exact:true}).isVisible());
+    assert.equal(await page.locator('#diagnostics').getByText('Connection speed',{exact:true}).count(),0);
     assert.equal(await select.inputValue(),'channels');
     assert.equal(await select.locator('option[value=channels]').innerText(),'All enabled channels');
     await page.evaluate(v=>window.renderSpeed({...v,health_nodes:[],channel:'DIRECT'}),state);
@@ -239,8 +255,9 @@ const state = {active,channel:'BAL-warp',preferred:'BAL-warp',revision:4,pending
     await page.locator('#diag-trace').click();
     assert(await box.isHidden());
     assert(await page.locator('#diag-result').isVisible());
+    assert(await modes.isHidden());
     assert.equal(new URL(page.url()).search,'?tab=diagnostics');
     assert.deepEqual(errors,[]);
-    console.log('PASS individual and batch speed tests, applied channels, cancel, RU/EN and 320–1180 px');
+    console.log('PASS individual and batch speed tests, applied channels, cancel, RU/EN and 320–1422 px');
   }finally{await browser.close()}
 })().catch(err=>{console.error(err);process.exitCode=1});

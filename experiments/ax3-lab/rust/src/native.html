@@ -52,13 +52,13 @@ header{height:var(--bar);position:sticky;top:0;z-index:5;display:flex;align-item
 .brand svg{height:35px;width:35px;stroke:none}
 header :is(button,.button){padding:6px 8px}
 .shell{display:grid;grid-template-columns:202px minmax(0,1fr)}
-nav{position:sticky;top:var(--bar);min-height:calc(100dvh - var(--bar));display:flex;flex-direction:column;align-self:start;padding:10px 9px;gap:2px;background:var(--surface);border-right:1px solid var(--line)}
-nav a{border-radius:8px;padding:clamp(5px,calc(2.5dvh - 13px),9px) 10px;font-weight:580;color:#d4deed;line-height:20px;white-space:nowrap}
+nav{position:sticky;top:var(--bar);min-height:calc(100dvh - var(--bar));display:flex;flex-direction:column;align-self:start;padding:8px 9px;gap:1px;background:var(--surface);border-right:1px solid var(--line)}
+nav a{border-radius:8px;padding:clamp(4px,calc(2.5dvh - 13.5px),7px) 10px;font-weight:580;color:#d4deed;line-height:20px;white-space:nowrap}
 nav svg{color:var(--muted)}
 nav a:hover{background:var(--raised)}
 nav a[aria-current]{background:#263b64;color:#f5f8ff}
 nav a[aria-current] svg{color:#8ab1ff}
-nav .group{color:var(--muted);font-size:12px;font-weight:600;margin:9px 10px 1px}
+nav .group{color:var(--muted);font-size:12px;font-weight:600;margin:6px 10px 1px}
 main{min-width:0;padding:23px}
 .title{margin-bottom:18px;min-height:var(--control-height)}
 h1{font-size:24px;line-height:1.25;letter-spacing:-.65px}
@@ -186,7 +186,7 @@ dialog .flex{justify-content:flex-end}
 .first-setup .shell{grid-template-columns:minmax(0,1fr)}
 #setup-result{overflow-wrap:anywhere}
 @media(min-width:926px) and (max-height:790px){
-  nav{padding-block:7px;gap:1px}nav .group{margin-top:5px}
+  nav{padding-block:6px}nav .group{margin-top:4px}
 }
 @media(min-width:926px) and (max-height:680px){
   nav{position:static}
@@ -255,7 +255,8 @@ dialog .flex{justify-content:flex-end}
   #subscriptions-summary:has(#subs-pages:not([hidden])){grid-template-rows:auto 1fr auto}
   #usage-table table{table-layout:fixed}#usage-table th:first-child{width:37%}
 }
-#draft-bar{margin-bottom:16px;border-color:#516e9d;background:#1a2a44;padding:14px 16px}
+#draft-bar{position:sticky;top:var(--bar);z-index:4;max-height:calc((100dvh - var(--bar)) / 2);overflow:auto;scrollbar-width:thin;margin-bottom:16px;border-color:#516e9d;background:#1a2a44;padding:14px 16px;box-shadow:0 6px 10px #0e142066}
+:root:has(#draft-bar:not([hidden])){scroll-padding-top:calc(var(--bar) + var(--draft-height,70px) + 8px)}
 #draft-bar .flex{gap:7px}
 #draft-bar{flex-wrap:wrap;gap:12px}
 #draft-bar>div:first-child{min-width:0;flex:1 1 270px;overflow-wrap:anywhere}
@@ -1147,6 +1148,12 @@ function activeDnsRows(){
   return rows
 }
 // </shared-overview>
+// Leave room for the draft actions when focusing controls or scrolling to a rule.
+if(window.ResizeObserver){
+  new ResizeObserver(([entry])=>{
+    document.documentElement.style.setProperty('--draft-height',entry.target.offsetHeight+'px')
+  }).observe($('draft-bar'))
+}
 function toast(message,error=false){
   clearTimeout(toastTimer); $('toast').className=error?'negative':'positive';text('toast',message);$('toast').hidden=false;
   toastTimer=setTimeout(()=>{$('toast').hidden=true},error?9000:4400)

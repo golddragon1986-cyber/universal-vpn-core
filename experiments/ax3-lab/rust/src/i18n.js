@@ -1062,7 +1062,6 @@ window.panelI18n.add({
   "Все маршруты": "All routes",
   "Сценарий ·": "Scenario ·",
   "Замер…": "Measuring…",
-  "Скорость соединения": "Connection speed",
   "Маршруты измерения": "Test routes",
   "Остановка…": "Stopping…",
   "поток": "stream",

@@ -2,7 +2,7 @@
 (()=>{
 'use strict';
 const labels={
- 'С клиента':'From client','С роутера':'From router','Скорость соединения':'Connection speed',
+ 'С клиента':'From client','С роутера':'From router',
  'Сервер измерения':'Test server','Автовыбор у выхода VPN':'Automatic at VPN exit',
  'Выход в интернет':'Internet exit','Маршрут теста':'Test route','Загрузка':'Download',
  'Отдача':'Upload','Пинг':'Ping','Джиттер':'Jitter','Старт':'Start','Повторить':'Repeat',
@@ -36,10 +36,6 @@ const labels={
  'Готово с ошибками':'Completed with errors','Прямое соединение':'Direct connection'
 };
 const style=String.raw`
-.sp-switch{display:flex;align-items:center;gap:12px;justify-content:space-between;flex-wrap:wrap}
-.sp-mode{display:flex;align-items:center;padding:3px;gap:3px;border-radius:9px;background:#0d1523;border:1px solid var(--line)}
-.sp-mode button{background:transparent;color:var(--muted);border:0;min-height:31px;padding:5px 13px}
-.sp-mode button[aria-pressed=true]{color:var(--ink);background:#304567}
 #speed-console{--down:#54e5cd;--up:#b59aff;--edge:#36526c;overflow:hidden;padding:0;background:radial-gradient(ellipse at 50% 42%,#192e48 0,transparent 58%),#121d2e;container:speed / inline-size}
 .sp-metrics{display:grid;grid-template-columns:repeat(4,1fr);margin:0 auto;width:min(820px,100%);padding:24px 12px 0}
 .sp-metrics>div{text-align:center;min-width:0}
@@ -135,8 +131,7 @@ function dial(){
     '<g id="sp-needle"><path d="M180 31l-4 23h8z" fill="#d9f9ff"/></g></svg>'
 }
 const metric=(id,name,unit,color,d)=>'<div style="--accent:'+color+'"><span>'+icon(d)+'<span>'+name+'</span></span><b id="sp-'+id+'">—</b><small>'+unit+'</small></div>';
-const ui=()=>'<div class="sp-switch"><h2>Скорость соединения</h2><div class="sp-mode"><button id="sp-browser" data-view-only type="button" aria-pressed="true">С клиента</button><button id="sp-router" data-view-only type="button" aria-pressed="false">С роутера</button></div></div>'+
-  '<div class="stack" id="speed-browser"><div class="box" id="speed-console">'+
+const ui=()=>'<div class="stack" id="speed-browser"><div class="box" id="speed-console">'+
   '<div class="sp-metrics">'+
   metric('down','Загрузка','Мбит/с','var(--down)','M12 3v17M5 13l7 7 7-7')+
   metric('up','Отдача','Мбит/с','var(--up)','M12 21V4M5 11l7-7 7 7')+
@@ -299,6 +294,7 @@ window.renderSpeedConsole=(v,running,renderRouter)=>{
  if(!$('sp-launch')){
    window.panelI18n?.add(labels);
    const css=el('style');css.textContent=style;document.head.append(css);
+   $('diag-speed-modes').innerHTML='<button id="sp-browser" data-view-only type="button" aria-pressed="true">С клиента</button><button id="sp-router" data-view-only type="button" aria-pressed="false">С роутера</button>';
    host.innerHTML=ui();
    config=window.speedHistory.limits('client',{seconds:10,mib:40,streams:4});
    config.onchange=()=>{budget();draw()};

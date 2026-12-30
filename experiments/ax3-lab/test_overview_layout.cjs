@@ -19,7 +19,7 @@ async function main(){
   const browser=await chromium.launch({executablePath:process.env.CHROME_BIN||undefined,headless:true,
     args:['--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND']});
   try{
-    const p=await browser.newPage({offline:true,serviceWorkers:'block'}),errors=[];
+    const p=await browser.newPage({offline:true,serviceWorkers:'block',deviceScaleFactor:2}),errors=[];
     p.setDefaultTimeout(5000);
     p.on('pageerror',err=>errors.push(err.message));
     await p.addInitScript(()=>{window.EventSource=class{constructor(){window.stream=this}close(){}}});
@@ -53,7 +53,35 @@ async function main(){
         assert(Math.abs(usage.y-subs.y)<1&&Math.abs(usage.bottom-subs.bottom)<1,'Aligned bottom cards')
       }
     }
+    // 4K at 200%, with and without room taken up by browser chrome.
+    initial.pending=true;
+    initial.changes={sections:['main_channel']};
     await p.goto('https://panel.test/?tab=overview');
+    await ui('draft-bar').waitFor();
+    for(const [width,height] of [[1920,1080],[1920,850],[1422,1135],[1366,720],[390,760]]){
+      await p.setViewportSize({width,height});
+      const result=await p.evaluate(async()=>{
+        const nav=document.getElementById('sections'),draft=document.getElementById('draft-bar');
+        const end=nav.querySelector('a:last-child').getBoundingClientRect().bottom;
+        const overflow=nav.scrollHeight-nav.clientHeight;
+        const pad=document.createElement('div');
+        pad.style.height='200vh';
+        document.querySelector('main').append(pad);
+        window.scrollTo(0,innerHeight);
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+        const sticky=draft.getBoundingClientRect(),apply=document.getElementById('draft-apply').getBoundingClientRect();
+        const header=document.querySelector('header').getBoundingClientRect();
+        const ok=scrollY>0&&Math.abs(sticky.top-header.bottom)<1&&apply.bottom<=sticky.bottom+1&&
+          document.elementFromPoint(apply.x+4,apply.y+4)?.closest('#draft-bar')===draft;
+        window.scrollTo(0,0);pad.remove();
+        return {ok,overflow,end};
+      });
+      assert(result.ok,'draft actions visible under header '+width);
+      if(width>925)assert(result.overflow<=1&&result.end<=height,'menu clipped '+JSON.stringify({width,height,...result}));
+    }
+    initial.pending=false;
+    await p.reload();
+    await ui('draft-bar').waitFor({state:'hidden'});
     await ui('system').waitFor();
     await p.waitForFunction(()=>window.stream?.onmessage!==undefined);
     const dnsRows=()=>p.locator('#active-info>div').evaluateAll(rows=>rows
