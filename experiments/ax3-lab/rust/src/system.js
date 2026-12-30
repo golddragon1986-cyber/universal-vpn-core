@@ -531,25 +531,28 @@ function logPanel(host,p,actions){
 }
 function routerCheck(v){
  const host=$('core-router-check');host.hidden=!v.router_configured&&!v.router_pending;
- if(host.hidden||!stamp(host.id,[v.revision,v.active,v.pending,v.router_configured,!!v.router_pending,!!v.router_retry]))return;
+ if(host.hidden||!stamp(host.id,[v.revision,v.active,v.pending,v.router_configured,!!v.router_pending,!!v.router_retry,!!v.read_only]))return;
  const version={id:v.active,revision:v.revision},report=el('div','stack ros-report'),status=note('Проверяются применённые настройки. Черновик и сторонние правила не меняются.');
- const audit=button('Проверить',()=>execute(false)),repair=button('Восстановить',()=>{
-   if(!snapshot?.can_restore)return;
-   const pending=snapshot.recovery,preview=snapshot;
-   const d=window.conditionUI.modal(pending?'Завершить восстановление RouterOS?':'Восстановить правила и маршруты RouterOS?');
-   d.content.append(note(pending?(snapshot.remaining?
+ const audit=button('Проверить',()=>execute('router_audit')),repair=button('Восстановить',()=>{
+   if(!snapshot?.can_restore||v.read_only)return;
+   if(!snapshot.recovery)return execute('router_restore');
+   const preview=snapshot;
+   const d=window.conditionUI.modal('Завершить восстановление RouterOS?');
+   d.content.append(note(snapshot.remaining?
      'Панель повторно сверит состояние и отменит только незавершённые изменения. Черновик останется без изменений.':
-     'Изменений на роутере не требуется. После повторной сверки панель закроет журнал.'):
-     'Будут восстановлены только перечисленные записи контейнера. Перехват трафика вернётся к применённым настройкам. Соединения могут переподключиться.'));
-   d.save(pending?'Завершить восстановление':'Восстановить',()=>{
+     'Изменений на роутере не требуется. После повторной сверки панель закроет журнал.'));
+   d.save('Завершить восстановление',()=>{
      if(!report.isConnected||snapshot!==preview)throw Error('Состояние RouterOS изменилось. Повторите проверку');
-     return execute(true)
+     return execute('router_restore')
    });d.open();
  });
+ const conflicts=button('',openConflicts);
+ conflicts.id='router-conflicts';conflicts.className='editor-link';conflicts.hidden=true;
+ conflicts.setAttribute('aria-haspopup','dialog');
  audit.id='router-audit';repair.id='router-repair';repair.className='primary';repair.disabled=true;
  status.setAttribute('role','status');
  const info=el('div','ros-info'),actions=el('div','ros-actions');
- info.append(el('h3','','Правила и маршруты'),status);
+ info.append(el('h3','','Правила и маршруты'),status,conflicts);
  actions.append(audit,repair);
  if(v.router_pending){
    status.className='warn';
@@ -559,19 +562,75 @@ function routerCheck(v){
  host.replaceChildren(info,actions,report);
  const reasons={missing:'Отсутствует',disabled:'Отключено',changed:'Изменено',inactive:'Неактивно',conflict:'Конфликт',order:'Нарушен порядок'};
  let snapshot=null;
- async function execute(write){
+ function openConflicts(){
+   const preview=snapshot;
+   if(!preview||preview.recovery||!list(preview.conflicts).length||$('router-conflict-dialog')?.open)return;
+   const d=window.conditionUI.modal('Конфликтующие правила RouterOS');
+   d.dialog.id='router-conflict-dialog';
+   const blocked={
+     protected:'Защищённое правило. Отключение может нарушить доступ к управлению.',
+     foreign:'Сторонняя запись. Проверьте её в RouterOS.',
+     ambiguous:'Не удалось однозначно определить правило.',
+     inactive:'Запись неактивна. Проверьте её зависимости в RouterOS.',
+     order:'Проверьте порядок правил в RouterOS.',
+     disabled:'Это правило уже отключено.',
+     unsupported:'Эту запись можно изменить только в RouterOS.'
+   };
+   const items=el('div','ros-conflict-list'),count=el('span','hint'),selected=new Set();
+   count.setAttribute('role','status');
+   const submit=writeButton('Отключить выбранные',()=>{
+     if(!selected.size||submit.disabled)return;
+     if(!report.isConnected||snapshot!==preview||stale(version)){
+       d.close();toast('Состояние RouterOS изменилось. Повторите проверку',true);return
+     }
+     const tr=t=>window.uiText?.(t)??t;
+     if(!confirm(tr('Отключить выбранные правила RouterOS?')+' ('+selected.size+')\n'+
+       tr('Изменения вступят в силу сразу. Активные соединения могут прерваться.')))return;
+     submit.disabled=true;d.close();
+     return execute('router_disable',[...selected])
+   },true);
+   submit.id='router-disable';submit.className='negative';
+   const refresh=()=>{
+     count.textContent='Выбрано · '+selected.size;
+     submit.disabled=!selected.size
+   };
+   for(const rule of preview.conflicts){
+     const check=input('','checkbox'),entry=el('label','ros-conflict'),body=el('span','stack');
+     check.disabled=!!v.read_only||!preview.token||!rule.choice;
+     check.onchange=()=>{
+       if(check.disabled)return;
+       if(check.checked)selected.add(rule.choice);else selected.delete(rule.choice);
+       refresh()
+     };
+     const title=el('span','spread'),name=el('strong','',rule.key);
+     name.setAttribute('translate','no');
+     title.append(name,el('small','warn',reasons[rule.problem]||'Конфликт'));
+     body.append(title,el('code','dim',rule.path));
+     if(list(rule.fields).length)body.append(el('code','',rule.fields.join(' · ')));
+     if(check.disabled)body.append(el('small','',blocked[rule.reason]||blocked.unsupported));
+     else if(rule.duplicate)body.append(el('small','positive','Выше действует такое же правило IPsec. Оно останется включённым.'));
+     entry.append(check,body);items.append(entry)
+   }
+   d.content.append(el('span','hint','Отмеченные правила будут отключены в RouterOS. Остальные останутся без изменений.'),items);
+   d.buttons.classList.add('ros-conflict-actions');
+   d.buttons.append(count,button('Отмена',d.close),submit);
+   refresh();d.open()
+ }
+ async function execute(action,choices){
    if(audit.disabled||stale(version))return;
-   const token=snapshot?.token;
+   const token=snapshot?.token,write=action!=='router_audit',disable=action==='router_disable';
+   if(write&&(!token||v.read_only))return;
+   conflicts.hidden=true;report.replaceChildren();
    snapshot=null;audit.disabled=repair.disabled=true;
-   status.className='hint';status.textContent=write?'Восстанавливаем и проверяем…':'Проверяем RouterOS…';
+   status.className='hint';status.textContent=disable?'Отключаем правила и проверяем…':write?'Восстанавливаем и проверяем…':'Проверяем RouterOS…';
    try{
-     const answer=write?await window.moduleEdit('network','router_restore',{token},version):
-       await window.moduleRun('network','router_audit',{},version);
+     const answer=write?await window.moduleEdit('network',action,disable?{token,choices,confirm:true}:{token},version):
+       await window.moduleRun('network',action,{},version);
      if(answer.recovered)toast('Восстановление RouterOS завершено');
      if(!report.isConnected||stale(version))return;
      snapshot=answer;
      const rows=list(answer.changes);
-     report.replaceChildren();repair.disabled=!answer.can_restore;
+     repair.disabled=!!v.read_only||!answer.can_restore;
      repair.textContent=answer.recovery?'Завершить восстановление':'Восстановить';
      if(answer.recovery){
        const blocked=rows.some(r=>r.problem==='conflict');
@@ -588,26 +647,49 @@ function routerCheck(v){
        }
        return
      }
-     status.className=rows.length?'warn':'positive';
-     status.textContent=[answer.restored&&'Восстановлено · '+answer.restored,'Проверено · '+answer.checked,
-       rows.length?'Расхождений · '+rows.length:'Всё соответствует',new Date().toLocaleTimeString()].filter(Boolean).join('   ·   ');
-     if(rows.length){
+     const issues=list(answer.conflicts),safe=rows.filter(r=>r.repairable);
+     status.className=rows.length||issues.length?'warn':'positive';
+     status.textContent=[answer.restored&&'Восстановлено · '+answer.restored,answer.disabled&&'Отключено · '+answer.disabled,
+       'Проверено · '+answer.checked,rows.length||issues.length?'Расхождений · '+(rows.length||issues.length):'Всё соответствует',
+       new Date().toLocaleTimeString()].filter(Boolean).join('   ·   ');
+     if(safe.length){
+       report.append(note('Кнопка «Восстановить» сразу исправит перечисленные расхождения. Соединения могут переподключиться.'));
        const grid=el('div');grid.id='core-router-diff';report.append(grid);
-       table(grid.id,['Раздел','Запись','Состояние','Поля'],rows.map(r=>[
-        r.path,r.key,el('span',r.repairable?'warn':'negative',reasons[r.problem]||r.problem),list(r.fields).join(', ')||'—']));
-       if(!answer.can_restore)report.append(note('Есть конфликты или нарушен порядок. Проверьте отмеченные записи вручную, затем повторите сверку.'));
+       table(grid.id,['Раздел','Запись','Состояние','Поля'],safe.map(r=>[
+        r.path,r.key,el('span','warn',reasons[r.problem]||r.problem),list(r.fields).join(', ')||'—']));
+     }
+     if(issues.length){
+       conflicts.hidden=false;conflicts.textContent='Конфликты · '+issues.length;
+       if(action==='router_restore'&&!host.closest('[hidden]'))openConflicts()
      }
    }catch(e){status.className='negative';status.textContent=e.message;report.replaceChildren()}
    finally{audit.disabled=false}
  }
 }
 window.addEventListener('DOMContentLoaded',()=>window.panelI18n?.add({
+ 'Выше действует такое же правило IPsec. Оно останется включённым.':'An identical IPsec rule above this one will stay enabled.',
  'Настройки GeoDAT':'GeoDAT settings','Существующий':'Existing','Новый источник HTTPS':'New HTTPS source',
  'Каталог MetaCubeX':'MetaCubeX catalog','Размер и записи':'Size and entries','Без отдельного правила':'No standalone rule',
  'Нет активных привязок':'No active bindings','У клиентов':'In use','DNS для':'DNS for','Маршруты для':'Routes for',
  'Управление ручными маршрутами':'Manage manual routes',
  'Канал назначен клиенту. Сначала измените назначение в разделе «Клиенты»':'This channel is assigned to a client. Change the assignment under Clients first.',
- 'Правила и маршруты':'Rules and routes','Восстановить правила и маршруты RouterOS?':'Restore RouterOS rules and routes?',
+ 'Правила и маршруты':'Rules and routes',
+ 'Конфликты':'Conflicts','Конфликтующие правила RouterOS':'Conflicting RouterOS rules',
+ 'Кнопка «Восстановить» сразу исправит перечисленные расхождения. Соединения могут переподключиться.':'Restore will fix the listed differences immediately. Connections may reconnect.',
+ 'Защищённое правило. Отключение может нарушить доступ к управлению.':'Protected rule. Disabling it could interrupt management access.',
+ 'Сторонняя запись. Проверьте её в RouterOS.':'Third-party entry. Review it in RouterOS.',
+ 'Не удалось однозначно определить правило.':'Could not uniquely identify this rule.',
+ 'Запись неактивна. Проверьте её зависимости в RouterOS.':'Inactive entry. Check its dependencies in RouterOS.',
+ 'Проверьте порядок правил в RouterOS.':'Check the rule order in RouterOS.',
+ 'Это правило уже отключено.':'This rule is already disabled.',
+ 'Эту запись можно изменить только в RouterOS.':'This entry can only be changed in RouterOS.',
+ 'Отмеченные правила будут отключены в RouterOS. Остальные останутся без изменений.':'Selected rules will be disabled in RouterOS. Other rules will remain unchanged.',
+ 'Отключить выбранные правила RouterOS?':'Disable the selected RouterOS rules?',
+ 'Изменения вступят в силу сразу. Активные соединения могут прерваться.':'Changes will take effect immediately. Active connections may be interrupted.',
+ 'Отключаем правила и проверяем…':'Disabling rules and checking…',
+ 'Отключение конфликтующих правил RouterOS':'Disable conflicting RouterOS rules',
+ 'Отметьте правила для отключения и подтвердите выбор':'Select the rules to disable and confirm your choice',
+ 'Не удалось подтвердить отключение. Повторите проверку RouterOS':'Disabling rules could not be verified. Check RouterOS again.',
  'Проверить состояние RouterOS':'Check RouterOS status',
  'Откат RouterOS не завершён. Панель повторит проверку автоматически.':'RouterOS rollback is incomplete. The panel will check again automatically.',
  'Остались незавершённые изменения RouterOS. Откройте сверку перед восстановлением.':'RouterOS changes are pending. Review the current state before recovery.',
@@ -623,7 +705,6 @@ window.addEventListener('DOMContentLoaded',()=>window.panelI18n?.add({
  'Восстановление RouterOS завершено':'RouterOS recovery completed',
  'Соединения сохранены без изменения RouterOS':'Connections saved without changing RouterOS',
  'Проверяются применённые настройки. Черновик и сторонние правила не меняются.':'Checks use the applied settings. The draft and unrelated rules stay unchanged.',
- 'Будут восстановлены только перечисленные записи контейнера. Перехват трафика вернётся к применённым настройкам. Соединения могут переподключиться.':'Only the listed container entries will be restored. Traffic capture will follow the applied settings. Connections may reconnect.',
  'Восстанавливаем и проверяем…':'Restoring and checking…','Проверяем RouterOS…':'Checking RouterOS…',
  'Проверено':'Checked','Восстановлено':'Restored','Расхождений':'Differences','Всё соответствует':'All entries match',
  'Нарушен порядок':'Wrong order','Отсутствует':'Missing','Конфликт':'Conflict','Поля':'Fields','Неактивно':'Inactive',

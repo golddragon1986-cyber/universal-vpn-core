@@ -172,7 +172,9 @@ pub(super) fn firewall(api: &impl Rest, path: &str, audit: bool) -> Checked<Valu
     let (index, query) = if audit {
         // Audit must also recognise a foreign copy with the tag removed.
         (fields(api, path, &format!("{ORDER},{PREDICATES}"))?,
-         any([tagged(), eq("comment","uvpn-main: base"), eq("comment","uvpn-main: routing")]))
+         any([tagged(), eq("comment","uvpn-main: base"), eq("comment","uvpn-main: routing"),
+              // Only complete IPsec matches can prove a separate management path.
+              eq("ipsec-policy","in,ipsec")]))
     } else {
         (fields(api, path, ORDER)?, tagged())
     };

@@ -20,7 +20,7 @@ mod capture;
 pub(crate) mod guard;
 pub(crate) mod transaction;
 pub(crate) mod recovery;
-pub(crate) use capture::audit::{check as audit, diagnostics as diagnostic_audit};
+pub(crate) use capture::audit::{check as audit, diagnostics as diagnostic_audit, disable as disable_conflicts};
 pub(crate) mod image_update;
 mod clients;
 mod diagnose;

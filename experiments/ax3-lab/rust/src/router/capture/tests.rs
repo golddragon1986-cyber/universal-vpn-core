@@ -821,7 +821,7 @@ fn scoped_exports_need_no_provider_table_and_return_before_catch_all() {
     assert_eq!(api.snapshot(),start);
 }
 
-fn isolated_chr(expected: &str) -> Checked<Session> {
+pub(super) fn isolated_chr(expected: &str) -> Checked<Session> {
     let port: u16 = std::env::var("UVPNC_CHR_TEST_PORT").unwrap().parse().unwrap();
     let pass = std::env::var("UVPNC_CHR_TEST_PASSWORD").unwrap();
     assert!(port > 1024 && !pass.is_empty());

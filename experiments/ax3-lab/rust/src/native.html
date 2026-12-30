@@ -508,6 +508,27 @@ dialog .form-grid .form-grid{grid-template-columns:repeat(auto-fit,minmax(min(20
 #core-routeros .ros-info{display:grid;gap:5px;padding-right:6px;min-width:0;overflow-wrap:anywhere}
 #core-routeros .ros-info [role=status]{font-size:var(--control-size)}
 #core-routeros .ros-info [role=status]:empty,#core-routeros .ros-report:empty{display:none}
+#router-conflicts{justify-self:start;color:var(--orange);font-size:var(--control-size);font-weight:600;min-height:26px}
+#router-conflict-dialog{scroll-padding-bottom:84px}
+#router-conflict-dialog>.dialog-card{padding-bottom:6px;gap:12px}
+#router-conflict-dialog .ros-conflict-list{border:1px solid var(--line);border-radius:10px;overflow:hidden}
+#router-conflict-dialog .ros-conflict{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:start;gap:12px;padding:12px;background:var(--input-bg);font-size:var(--control-size);overflow-wrap:anywhere}
+#router-conflict-dialog .ros-conflict+.ros-conflict{border-top:1px solid var(--line)}
+#router-conflict-dialog .ros-conflict:has(:enabled){cursor:pointer}
+#router-conflict-dialog .ros-conflict:has(:enabled):hover{background:var(--alt)}
+#router-conflict-dialog .ros-conflict:has(:checked){background:#233b5d}
+#router-conflict-dialog .ros-conflict input{width:17px;height:17px;margin:2px 0;cursor:inherit}
+#router-conflict-dialog .ros-conflict .stack{gap:4px}
+#router-conflict-dialog .ros-conflict .spread{gap:4px 12px}
+#router-conflict-dialog .ros-conflict code{white-space:normal;font-size:12px}
+#router-conflict-dialog .ros-conflict-actions{position:sticky;bottom:0;background:var(--surface);padding:10px 0;border-top:1px solid var(--line)}
+#router-conflict-dialog .ros-conflict-actions [role=status]{margin-inline-end:auto}
+@media(max-width:520px){
+  #router-conflict-dialog{--dialog-padding:13px;scroll-padding-bottom:115px}
+  #router-conflict-dialog .ros-conflict-actions{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px}
+  #router-conflict-dialog .ros-conflict-actions [role=status]{grid-column:1/-1}
+  #router-conflict-dialog .ros-conflict{gap:9px;padding:10px}
+}
 #core-routeros .ros-actions{display:grid;grid-auto-flow:column;grid-template-columns:subgrid;grid-column:2/-1;align-items:stretch;gap:10px}
 #core-routeros .ros-actions button,#core-veth>button{width:100%}
 #core-veth .ros-info{grid-column:1/-2;gap:8px}

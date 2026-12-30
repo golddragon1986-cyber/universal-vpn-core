@@ -1596,10 +1596,13 @@ fn operation(edit: bool, req: Value, log: &mut Option<crate::system::Ticket>) ->
             crate::router::guard::update(args)
         };
     }
-    if module=="network" && matches!((edit,action),(false,"router_audit")|(true,"router_restore")) {
+    if module=="network" && matches!((edit,action),(false,"router_audit")|(true,"router_restore"|"router_disable")) {
         let _guard = CHANGE.try_lock().map_err(|_| "Панель занята")?;
         let current=read(ACTIVE)?;
         current_revision(&current,&req)?;
+        if action=="router_disable" {
+            return crate::router::disable_conflicts(&current,args);
+        }
         let token=if edit {
             Some(args["token"].as_str().ok_or("Сначала проверьте состояние RouterOS")?)
         }else{None};
@@ -2156,7 +2159,7 @@ pub(crate) fn dispatch_from(path:&str, post:bool, body:&[u8], peer:Option<std::n
         let allowed = matches!(path, "/api/native/draft" | "/api/native/discard")
             || (path == "/api/native/edit" && matches!(args["module"].as_str(),
                 Some("vpn"|"network"|"geo"|"automation"|"library"|"channel"|"scenario"))
-                && !matches!(args["action"].as_str(), Some("client_sync"|"router_restore"|"guard_install"|"guard_update")));
+                && !matches!(args["action"].as_str(), Some("client_sync"|"router_restore"|"router_disable"|"guard_install"|"guard_update")));
         if !allowed || setup_draft(&args).is_err() {
             return (BAD,json!({"ok":false,"message":"Обновите страницу быстрой настройки"}));
         }

@@ -1,11 +1,12 @@
 //! Compare only the committed generation. Restore accepts a preview fingerprint,
 //! never a REST path, a row ID, a firewall expression or an address from the UI.
 use super::*;
+mod conflicts;
+pub(crate) use conflicts::disable;
 
 const BASE: &str = "uvpn-main: base";
 const ROUTING: &str = "uvpn-main: routing";
 const STALE: &str = "Состояние RouterOS изменилось. Повторите проверку";
-const BLOCK: &str = "Есть неоднозначные записи. Проверьте конфликты в RouterOS";
 const SERVICE: &str = "uvpn-main-in";
 
 fn installation(iface: &str, hosts: &BTreeSet<Ipv4Addr>) -> Vec<Entry> {
@@ -100,17 +101,21 @@ pub(super) fn additional(e:&Entry,r:&Value)->bool{
 struct Fix {
     path:&'static str, current:Option<Value>, fields:Value, before:Option<String>,
 }
+#[derive(Default)]
 struct Report {
     rows:Vec<Value>, changes:Vec<Fix>, total:usize, fingerprint:String,
+    conflicts:Vec<conflicts::Rule>,
 }
 impl Report {
     fn issue(&mut self,path:&str,key:String,problem:&str,fields:Vec<String>,can:bool) {
         self.rows.push(json!({"path":path,"key":key,"problem":problem,"fields":fields,"repairable":can}));
     }
+    #[cfg(test)]
     fn blocked(&self)->bool { self.rows.iter().any(|r| r["repairable"]!=true) }
     fn public(&self)->Value {
         json!({"ok":true,"checked":self.total,"changes":self.rows,"token":self.fingerprint,
-            "can_restore":!self.changes.is_empty()&&!self.blocked()})
+            "can_restore":!self.changes.is_empty(),
+            "conflicts":self.conflicts.iter().map(|r|&r.public).collect::<Vec<_>>()})
     }
 }
 
@@ -159,7 +164,7 @@ fn assess(live:&Snapshot,policy:&Policy,base:&[Entry],revision:&Value)->Checked<
     assess_records(live,policy,base,revision,None)
 }
 fn assess_records(live:&Snapshot,policy:&Policy,base:&[Entry],revision:&Value,mut records:Option<&mut Vec<Value>>)->Checked<Report>{
-    let mut report=Report{total:policy.entries.len()+base.len(),changes:vec![],rows:vec![],fingerprint:String::new()};
+    let mut report=Report{total:policy.entries.len()+base.len(),changes:vec![],rows:vec![],fingerprint:String::new(),conflicts:vec![]};
     let mut evidence=vec![revision.clone()];
     for path in PATHS {
         let rows=live.rows(path);
@@ -171,17 +176,21 @@ fn assess_records(live:&Snapshot,policy:&Policy,base:&[Entry],revision:&Value,mu
             for (i,e) in all.iter().enumerate(){
                 if matched[i].is_some(){continue}
                 let indexed=s(&e.fields,"comment").starts_with(TAG);
-                let mut candidates=rows.iter().enumerate()
+                let candidates=rows.iter().enumerate()
                     .filter(|(n,r)|!used.contains(n)&&owned(e,r))
                     .filter(|(_,r)|if indexed {true} else if exact {different(e,r).is_empty()} else {
                         r["chain"]==e.fields["chain"] && different(e,r).len()==1
-                    });
-                if let Some((n,r))=candidates.next(){
-                    if candidates.next().is_none(){
-                        rid(r)?;
-                        matched[i]=Some(n);
-                        used.insert(n);
-                    }
+                    })
+                    .collect::<Vec<_>>();
+                let best=if candidates.len()==1 {candidates.first()} else {
+                    // A disabled duplicate must never be restored instead of the active original.
+                    candidates.iter().find(|(_,r)|!yes(&r["disabled"]) && !yes(&r["invalid"])
+                        && different(e,r).is_empty() && !additional(e,r))
+                };
+                if let Some((n,r))=best{
+                    rid(r)?;
+                    matched[i]=Some(*n);
+                    used.insert(*n);
                 }
             }
         }
@@ -193,7 +202,17 @@ fn assess_records(live:&Snapshot,policy:&Policy,base:&[Entry],revision:&Value,mu
             let start=report.rows.len();
             evidence.push(e.fields.clone());
             let Some(n)=matched[i] else {
-                let clash=rows.iter().any(|r| conflict(e,r) || indexed&&owned(e,r));
+                let mut clash=false;
+                for (n,row) in rows.iter().enumerate() {
+                    let ambiguous = owned(e,row) && (indexed || (!used.contains(&n)
+                        && matches!(path,FILTER|NAT|MANGLE) && row["chain"]==e.fields["chain"]
+                        && different(e,row).len()==1));
+                    if !conflict(e,row) && !ambiguous {continue}
+                    clash=true;
+                    if !owned(e,row) && !used.contains(&n) {
+                        report.review(path,rows,n,"conflict","foreign")?;
+                    }
+                }
                 report.issue(path,name,if clash{"conflict"}else{"missing"},vec![],!clash);
                 if !clash {
                     let before=if matches!(path,FILTER|NAT|MANGLE) {
@@ -229,11 +248,13 @@ fn assess_records(live:&Snapshot,policy:&Policy,base:&[Entry],revision:&Value,mu
                 if prev.is_some_and(|p|p>n)||indexed&&rows[..n].iter().any(|r|
                     !yes(&r["dynamic"])&&!yes(&r["disabled"])&&!guard::head(path,r)&&!s(r,"comment").starts_with(&policy.tag)){
                     report.issue(path,name.clone(),"order",vec![],false);
+                    report.review(path,rows,n,"order","order")?;
                 }
             }
             if additional(e,r) || (path==TABLE && !delta.is_empty() && delta.iter().any(|k|k=="name")){
                 report.issue(path,name,"conflict",delta,false);
-            }else if !delta.is_empty(){
+                report.review(path,rows,n,"conflict","ambiguous")?;
+            }else if !delta.is_empty() && report.rows.len()==start {
                 let mut patch=json!({});
                 for k in &delta{patch[k]=if k=="disabled" {json!("false")} else {e.fields[k].clone()};}
                 report.issue(path,name,if disabled{"disabled"}else{"changed"},delta,true);
@@ -241,6 +262,7 @@ fn assess_records(live:&Snapshot,policy:&Policy,base:&[Entry],revision:&Value,mu
             }else if (path==ROUTE&&!yes(&r["active"])||yes(&r["invalid"]))&&
                 !rows.iter().any(|r|yes(&r["disabled"])&&s(r,"comment").starts_with(&policy.tag)){
                 report.issue(path,name,"inactive",vec![],false);
+                report.review(path,rows,n,"inactive","inactive")?;
             }
             if let Some(out)=&mut records {out.push(record(e,Some(r),&report.rows[start..]));}
         }
@@ -249,9 +271,18 @@ fn assess_records(live:&Snapshot,policy:&Policy,base:&[Entry],revision:&Value,mu
             if s(row,"comment").starts_with(TAG)||installer(row)||
                 ["routing-table","name","list","src-address-list","dst-address-list","address-list","routing-mark","chain","jump-target","new-routing-mark"].iter()
                     .any(|k|s(row,k).trim_start_matches('!').starts_with(&policy.name)){
+                // An explicitly disabled extra firewall rule stays disabled. Missing
+                // expected entries and changes to their fields are checked above.
+                if matches!(path,FILTER|NAT|MANGLE) && yes(&row["disabled"]) {continue}
                 report.issue(path,format!("RouterOS · {}",rid(row)?),"conflict",vec![],false);
+                report.review(path,rows,i,"conflict","")?;
             }
         }
+    }
+    for rule in &report.conflicts { evidence.push(rule.binding.clone()); }
+    for fix in &report.changes {
+        evidence.push(json!([fix.path,fix.before,fix.fields,fix.current.as_ref()
+            .filter(|_| matches!(fix.path,FILTER|NAT|MANGLE)).map(conflicts::stable)]));
     }
     report.fingerprint=format!("{:x}",Sha256::digest(serde_json::to_vec(&evidence).map_err(|_|STALE)?));
     Ok(report)
@@ -266,7 +297,12 @@ fn inspect_records(api:&impl Rest,state:&Value,records:Option<&mut Vec<Value>>)-
     let mut report=assess_records(&live,&policy,&base,&state["view"]["revision"],records)?;
     if report.changes.iter().any(|d|d.path==NAT&&d.fields["dst-port"]=="19091")
         && clients::panel_ports::port_busy(api)?{
+        report.changes.retain(|d| !(d.path==NAT && d.fields["dst-port"]=="19091"));
+        report.rows.retain(|r| !(r["path"]==NAT && r["repairable"]==true
+            && s(r,"key").ends_with(" · 19091")));
         report.issue(NAT,"TCP 19091".into(),"conflict",vec![],false);
+        report.port_conflict();
+        report.fingerprint=format!("{:x}",Sha256::digest(format!("{}-port-in-use",report.fingerprint)));
     }
     Ok(report)
 }
@@ -278,6 +314,7 @@ fn apply_one(api:&impl Rest,change:&Fix)->Checked<()>{
         let fresh=api.get(&path)?;
         let row=fresh.as_array().and_then(|a|a.first()).unwrap_or(&fresh);
         if rid(row)?!=id||row["comment"]!=old["comment"]||yes(&row["dynamic"])||
+            (matches!(change.path, FILTER|NAT|MANGLE) && conflicts::stable(row)!=conflicts::stable(old)) ||
             old.as_object().ok_or(STALE)?.iter().any(|(k,v)|
                 !matches!(k.as_str(),"packets"|"bytes"|"last-seen"|"last-logged"|".nextid"|"active"|"inactive"|"invalid"|"immediate-gw") && &row[k]!=v){
             return Err(STALE)
@@ -322,7 +359,9 @@ fn check_inner(state:&Value,token:Option<&str>,records:Option<&mut Vec<Value>>)-
     let before=inspect_records(&api,state,records)?;
     let Some(token)=token else{return Ok(before.public())};
     if token!=before.fingerprint {return Err(STALE)}
-    if before.blocked(){return Err(BLOCK)}
+    if crate::upgrade::pending() || crate::router::image_update::busy() {
+        return Err("Дождитесь завершения активных задач");
+    }
     if !before.changes.is_empty() { api.check_write()?; }
     let mut count=0;
     for change in &before.changes{
@@ -332,7 +371,7 @@ fn check_inner(state:&Value,token:Option<&str>,records:Option<&mut Vec<Value>>)-
         count+=1;
     }
     let mut after=inspect(&api,state)?;
-    if count!=0 && !after.rows.is_empty(){
+    if count!=0 && after.rows.iter().any(|r|r["repairable"]==true || r["problem"]=="inactive"){
         std::thread::sleep(Duration::from_millis(400));
         after=inspect(&api,state)?;
     }
@@ -366,7 +405,9 @@ mod tests {
         let state = crate::native::read(crate::native::ACTIVE)?;
         let api = ReadOnly(Session::new()?, Default::default());
         let report = inspect(&api, &state)?;
-        println!("audit checked={} differences={}", report.total, report.rows.len());
+        println!("audit checked={} differences={} safe={} conflicts={} selectable={}",
+            report.total, report.rows.len(),report.changes.len(),report.conflicts.len(),
+            report.conflicts.iter().filter(|r|r.public["choice"].is_string()).count());
         let count = clients::group_count(&api)?;
         diagnose::inspect_flow(&api, "192.0.2.2", "203.0.113.1", 443, "tcp")?;
         let (reads, peak) = api.1.get();
@@ -474,5 +515,117 @@ mod tests {
         assert_eq!(report.changes.len(),2);
         assert!(!report.blocked());
         assert_eq!(report.changes[1].fields,json!({"to-ports":"9091"}));
+    }
+
+    fn pair(path: &str) -> (Value, Value) {
+        let mut local = json!({".id":"*CAFE","action":"accept","chain":SERVICE,"comment":"local management",
+            "src-address":"192.168.53.7","dst-address":"172.31.41.2","protocol":"tcp","dst-port":"9091",
+            "connection-state":"new","connection-nat-state":"dstnat","ipsec-policy":"in,ipsec","out-interface":"uvpn-main-br"});
+        if path==NAT {
+            local = json!({".id":"*CAFE","action":"dst-nat","chain":"dstnat","comment":"local management",
+                "src-address":"192.168.53.7","dst-address":"192.168.53.1","protocol":"tcp","dst-port":"19091",
+                "to-addresses":"172.31.41.2","to-ports":"9091","ipsec-policy":"in,ipsec"});
+        }
+        let mut duplicate=local.clone();
+        duplicate[".id"]="*F00".into();
+        duplicate["comment"]=BASE.into();
+        (local,duplicate)
+    }
+
+    #[test]
+    fn separate_conflicts_and_repairs_and_never_reenable_disabled_extras() {
+        let (p,b,mut snap)=fixture();
+        for path in [NAT,FILTER] {
+            let (local,extra)=pair(path);
+            snap.0.get_mut(path).unwrap().as_array_mut().unwrap().extend([local,extra]);
+        }
+        let filters=snap.0.get_mut(FILTER).unwrap().as_array_mut().unwrap();
+        filters.iter_mut().find(|r|r["comment"]==ROUTING && r["src-address-list"]==LAN_LIST)
+            .unwrap().as_object_mut().unwrap().remove("dst-address");
+        filters.iter_mut().find(|r|r["dst-port"]=="9091" && r["src-address-list"]==LAN_LIST)
+            .unwrap()["dst-port"]="9091,9090,1080".into();
+        let report=assess(&snap,&p,&b,&json!(9)).unwrap();
+        assert_eq!(report.changes.len(),2);
+        let view=report.public();
+        assert_eq!(view["can_restore"],true);
+        assert_eq!(report.conflicts.len(),2);
+        let choices=report.conflicts.iter().map(|r|r.public["choice"].clone()).collect::<Vec<_>>();
+        assert!(choices.iter().all(Value::is_string));
+        assert_ne!(choices[0],choices[1]);
+        assert!(!view.to_string().contains("local management"));
+        for path in [NAT,FILTER] {
+            let rows=snap.0.get_mut(path).unwrap().as_array_mut().unwrap();
+            rows.last_mut().unwrap()["packets"]="120".into();
+        }
+        assert_eq!(assess(&snap,&p,&b,&json!(9)).unwrap().fingerprint,report.fingerprint);
+        for path in [NAT,FILTER] {
+            let rows=snap.0.get_mut(path).unwrap().as_array_mut().unwrap();
+            rows.last_mut().unwrap()["disabled"]="true".into();
+        }
+        let remaining=assess(&snap,&p,&b,&json!(9)).unwrap();
+        assert!(remaining.conflicts.is_empty());
+        assert_eq!(remaining.changes.len(),2);
+        assert_ne!(remaining.fingerprint,report.fingerprint);
+    }
+
+    #[test]
+    fn management_path_must_survive_and_selections_must_be_fresh() {
+        let (p,b,mut snap)=fixture();
+        let (local,extra)=pair(NAT);
+        let nat=snap.0.get_mut(NAT).unwrap().as_array_mut().unwrap();
+        nat.extend([local,extra]);
+        let report=assess(&snap,&p,&b,&json!(1)).unwrap();
+        let choice=report.public()["conflicts"][0]["choice"].clone();
+        assert!(choice.is_string());
+        for mutation in ["disabled","protocol","src-address","ipsec-policy","comment"] {
+            let mut changed=Snapshot(snap.0.clone());
+            let backup=changed.0.get_mut(NAT).unwrap().as_array_mut().unwrap().iter_mut().rev().nth(1).unwrap();
+            backup[mutation]=if mutation=="comment"{BASE.into()}else{"true".into()};
+            let new=assess(&changed,&p,&b,&json!(1)).unwrap();
+            assert_ne!(new.fingerprint,report.fingerprint);
+            assert!(new.conflicts.iter().all(|r|r.public["choice"].is_null()));
+        }
+        struct NoWrite;
+        impl Rest for NoWrite {
+            fn check_write(&self)->Checked<()> { panic!("no writes permitted") }
+            fn send(&self,_:&str,_:&str,_:&Value)->Checked<Value>{panic!("no requests permitted")}
+        }
+        for args in [
+            json!({"confirm":false,"token":report.fingerprint,"choices":[choice]}),
+            json!({"confirm":true,"token":report.fingerprint,"choices":[choice,choice]}),
+            json!({"confirm":true,"token":report.fingerprint,"choices":[choice,"*F00"]}),
+            json!({"confirm":true,"token":report.fingerprint,"choices":[]}),
+            json!({"confirm":true,"token":"old","choices":[choice]}),
+            json!({"confirm":true,"token":report.fingerprint,"choices":[choice],"path":NAT}),
+        ] {
+            assert!(conflicts::apply(&NoWrite,&report,&args).is_err());
+        }
+    }
+
+    #[test]
+    #[ignore="throwaway CHR with the duplicate IPsec fixture only"]
+    fn chr_conflict_review()->Checked<()> {
+        let api=super::super::tests::isolated_chr("uvpnc-guard-lab")?;
+        let policy=Policy{name:"uvpn-rc-123456abcdef".into(),tag:"uvpn-main: rust clients 123456abcdef:".into(),entries:vec![]};
+        let base=installation("uvpn-main-br",&BTreeSet::from(["192.168.53.1".parse().unwrap()]));
+        let audit=||assess(&Snapshot::snapshot(&api,true)?,&policy,&base,&json!(1));
+        let initial=audit()?;
+        assert_eq!(initial.changes.len(),2,"{}",initial.public());
+        assert_eq!(initial.conflicts.len(),2);
+        for fix in &initial.changes {apply_one(&api,fix)?}
+        let mut now=audit()?;
+        assert_eq!(now.changes.len(),0);
+        for path in [FILTER,NAT] {
+            let selected=now.conflicts.iter().find(|r|r.public["path"]==path).unwrap();
+            let args=json!({"confirm":true,"token":now.fingerprint,"choices":[selected.public["choice"]]});
+            assert_eq!(conflicts::apply(&api,&now,&args)?,1);
+            let fresh=audit()?;
+            assert_eq!(fresh.conflicts.len(),now.conflicts.len()-1);
+            assert!(conflicts::apply(&api,&fresh,&args).is_err());
+            assert!(fresh.changes.is_empty());
+            now=fresh;
+        }
+        assert!(now.rows.is_empty());
+        Ok(())
     }
 }

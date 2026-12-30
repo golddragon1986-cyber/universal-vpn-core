@@ -34,6 +34,21 @@ function installMocks(initial) {
   const receipts = new Map();
   const api = window.testAPI = {status:initial, submissions:[], unexpected:[]};
   const reply = data => new Response(JSON.stringify(data), {headers:{'Content-Type':'application/json'}});
+  // Every read-back issues fresh choices. A checkbox from an old preview
+  // must never select the new row at the same position.
+  let auditNumber=0, repairable=true;
+  const ports=[1101,1102,9091];
+  function conflictReport(){
+    const token='audit-'+(++auditNumber);
+    const conflicts=ports.map(port=>({
+      path:'ip/firewall/filter',key:'tcp · '+port,problem:'conflict',
+      fields:['chain=forward','protocol=tcp','dst-port='+port,...(port===9091?['ipsec-policy=in,ipsec']:[])],
+      choice:port===9091?null:token+'-choice-'+port,reason:port===9091?'protected':''
+    }));
+    const changes=conflicts.map(({path,key,problem})=>({path,key,problem,fields:[],repairable:false}));
+    if(repairable)changes.unshift({path:'ip/route',key:'198.18.0.0/16',problem:'disabled',fields:['disabled'],repairable:true});
+    return {ok:true,checked:42,token,can_restore:repairable,changes,conflicts};
+  }
   window.EventSource = class {
     constructor(url) {
       this.url = url;
@@ -89,6 +104,7 @@ function installMocks(initial) {
       ok:true,recovery:true,checked:2,remaining:1,token:'undo-preview',can_restore:!status.conflict,
       changes:[{path:'Маршрут IPv4',key:'2/2',problem:'restored',fields:[],repairable:true},
         {path:'Правила клиентов',key:'1/2',problem:status.conflict?'conflict':'undo',fields:[],repairable:!status.conflict}]});
+    if(module==='network' && action==='router_audit' && status.routerConflicts)return reply(conflictReport());
     if (module === 'network' && action === 'router_audit') return reply({ok:true,checked:42,token:'preview',can_restore:true,
       changes:[{path:'ip/route',key:'198.18.0.0/16',problem:'disabled',fields:['disabled'],repairable:true}]});
     if (module === 'scenario' && action === 'inspect' && status.domainTest){
@@ -139,6 +155,15 @@ function installMocks(initial) {
           const {confirm,token,mode,locks,dns}=body.args;
           if(confirm!==true||token!==api.guard.token)throw Error('Missing guard confirmation');
           result=api.guard={ok:true,state:'normal',mode,locks,dns,token:'next-id'};
+        } else if(body.module==='network' && status.routerConflicts && body.action==='router_restore'){
+          repairable=false;
+          result={...conflictReport(),restored:1};
+        } else if(body.module==='network' && status.routerConflicts && body.action==='router_disable'){
+          const {confirm,token,choices}=body.args;
+          if(confirm!==true || token!=='audit-'+auditNumber || choices?.length!==1 || choices[0]!==token+'-choice-1102')
+            throw Error('Unexpected or stale firewall rule selection');
+          ports.splice(ports.indexOf(1102),1);
+          result={...conflictReport(),disabled:1};
         } else if (body.module === 'network' && body.action === 'router_restore') {
           result = {ok:true,recovered:!!status.router_pending,checked:42,restored:1,changes:[],can_restore:false};
           status.router_pending=false;
@@ -689,10 +714,9 @@ async function auditRouter(browser,errors) {
   const repair=page.locator('#router-repair');
   assert(await repair.isDisabled());
   await page.locator('#router-audit').click();
-  await page.locator('#core-router-diff tbody tr').first().waitFor();
+  await page.locator('#router-repair:enabled').waitFor();
   assert.equal(await page.evaluate(()=>testAPI.submissions.length),0);
   await repair.click();
-  await button(page.locator('dialog[open]'),'Восстановить').click();
   await page.locator('#core-router-check .positive').waitFor();
   assert(await repair.isDisabled());
   const sent=await page.evaluate(()=>testAPI.submissions);
@@ -706,6 +730,7 @@ async function auditRouter(browser,errors) {
     assert(await fix.isDisabled());
     await p.locator('#router-audit').click();
     await p.locator('#core-router-diff').getByText('Уже восстановлено',{exact:true}).waitFor();
+    assert(await p.locator('#router-conflicts').isHidden());
     assert.equal(await fix.isDisabled(),conflict);
     assert.equal(await p.evaluate(()=>testAPI.submissions.length),0);
     if(!conflict){
@@ -718,6 +743,94 @@ async function auditRouter(browser,errors) {
       assert.deepEqual(edits[0].body.args,{token:'undo-preview'});
     }
     await p.close()
+  }
+  return {ok:true};
+}
+async function routerConflicts(browser,errors){
+  for(const width of [1440,360]){
+    const page=await openPanel(browser,'core',{...status(),router_configured:true,routerConflicts:true},errors);
+    await page.setViewportSize({width,height:800});
+    const audit=page.locator('#router-audit'),repair=page.locator('#router-repair');
+    const show=page.locator('#router-conflicts');
+    const dialog=page.locator('dialog#router-conflict-dialog[open]');
+    const choices=dialog.locator('input[type=checkbox]');
+    const disable=dialog.locator('#router-disable');
+    const submitted=()=>page.evaluate(()=>testAPI.submissions);
+    async function freshDialog(){
+      await dialog.waitFor();
+      assert.equal(await choices.count(),3);
+      assert.equal(await dialog.locator('input[type=checkbox]:visible').count(),3);
+      assert.equal(await dialog.locator('input:checked').count(),0);
+      assert.equal(await dialog.locator('input[type=checkbox]:disabled').count(),1);
+      assert(await disable.isDisabled());
+      assert.match(await dialog.innerText(),/in,ipsec/);
+      assert.match(await dialog.innerText(),/доступ к управлению/);
+      assert.match(await dialog.innerText(),/1102/);
+      assert(!/audit-\d/.test(await dialog.innerText()));
+      assert(await dialog.evaluate(el=>{
+        const r=el.getBoundingClientRect();
+        return r.left>=-1 && r.right<=innerWidth+1 && el.scrollWidth<=el.clientWidth+1;
+      }),'conflict window must fit viewport '+width);
+    }
+    await audit.click();
+    await show.waitFor();
+    assert.match(await show.innerText(),/3/);
+    assert.equal(await page.locator('#core-router-diff tbody tr').count(),1);
+    assert.doesNotMatch(await page.locator('#core-router-check').innerText(),/1102|in,ipsec/);
+    assert(await dialog.isHidden());
+    assert(await repair.isEnabled());
+    await show.click();
+    await freshDialog();
+    await choices.first().check();
+    await button(dialog,'Отмена').click();
+    await dialog.waitFor({state:'hidden'});
+    await audit.click();
+    await show.click();
+    await freshDialog();
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({state:'hidden'});
+    assert.deepEqual(await submitted(),[]);
+    await repair.click();
+    await freshDialog();
+    const [restore]=await submitted();
+    assert.equal(restore.path,'native/edit');
+    assert.equal(restore.body.action,'router_restore');
+    assert.deepEqual(restore.body.args,{token:'audit-2'});
+    assert(await repair.isDisabled());
+    await choices.nth(1).check();
+    assert(await disable.isEnabled());
+    await page.evaluate(()=>{window.confirm=text=>{testAPI.disablePrompt=text;return false}});
+    await disable.click();
+    assert(await page.evaluate(()=>!!testAPI.disablePrompt));
+    assert.equal((await submitted()).length,1);
+    assert(await dialog.isVisible());
+    await page.evaluate(()=>{window.confirm=()=>true});
+    await disable.click();
+    await dialog.waitFor({state:'hidden'});
+    await show.waitFor();
+    const edits=await submitted();
+    assert.equal(edits.length,2);
+    assert.equal(edits[1].path,'native/edit');
+    assert.equal(edits[1].body.module,'network');
+    assert.equal(edits[1].body.action,'router_disable');
+    assert.deepEqual(edits[1].body.args,{token:'audit-3',choices:['audit-3-choice-1102'],confirm:true});
+    assert.match(await show.innerText(),/2/);
+    await show.click();
+    await dialog.waitFor();
+    assert.equal(await choices.count(),2);
+    assert.equal(await dialog.locator('input:checked').count(),0);
+    assert(await disable.isDisabled());
+    assert.doesNotMatch(await dialog.innerText(),/1102/);
+    assert.match(await dialog.innerText(),/1101/);
+    await choices.first().check();
+    await page.evaluate(()=>testAPI.emit({now:4,state:{revision:++testAPI.status.revision}}));
+    await page.waitForFunction(()=>state.revision===testAPI.status.revision&&!pending);
+    if(await dialog.isVisible())await disable.click();
+    await dialog.waitFor({state:'hidden'});
+    assert.deepEqual(await submitted(),edits,'stale conflict selection must not enqueue another edit');
+    assert(await show.isHidden());
+    assert.deepEqual(await page.evaluate(()=>testAPI.unexpected),[]);
+    await page.close();
   }
   return {ok:true};
 }
@@ -884,7 +997,7 @@ async function main() {
     '--disable-background-networking', '--disable-sync', '--no-first-run',
     '--disable-component-update', '--host-resolver-rules=MAP * ~NOTFOUND'
   ]});
-  const tests = [setupStart, sharedPool, scenarios, dns, dnsGroupOrder, domainScope, routes, auditRouter, emergencyRouter, routeScope, staleTask, availability, nestedOr];
+  const tests = [setupStart, sharedPool, scenarios, dns, dnsGroupOrder, domainScope, routes, auditRouter, routerConflicts, emergencyRouter, routeScope, staleTask, availability, nestedOr];
   let failed = 0, broken = 0;
   try {
     for (const test of tests) {
