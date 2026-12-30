@@ -293,7 +293,7 @@ function geo(v){
      refs.append(binding(r.key,entry));
    }
    if(!refs.childElementCount){
-     if(r.target)refs.append(note(targets.find(t=>t[0]===r.target)?.[1]||r.target));
+     if(r.target)refs.append(note(targets.find(t=>t[0]===r.target)?.[1]||routeCaption(r.target)));
      else refs.append(note('Нет активных привязок'));
    }
    return [name,desc,meta,refs,actions(r)]
@@ -510,7 +510,7 @@ function logPanel(host,p,actions){
      }
      return [new Date(r.at*1000).toLocaleString('ru-RU'),titles[r.module]||'Панель',verbs[r.action]||r.action,result,r.ms!=null?fmt(r.ms)+' мс':'—']
    }));
-   else table(grid.id,['Клиент','Протокол','Назначение','Правило','Маршрут','↓ / ↑'],data.map(r=>[r.source,r.network,r.host||r.port,r.rule,r.route,size(r.download)+' / '+size(r.upload)]))
+   else table(grid.id,['Клиент','Протокол','Назначение','Правило','Маршрут','↓ / ↑'],data.map(r=>[r.source,r.network,r.host||r.port,r.rule,routeCaption(r.route),size(r.download)+' / '+size(r.upload)]))
    if(grid.firstElementChild)grid.firstElementChild.scrollTop=scroll;
  }
  if(p==='logs')host.replaceChildren(head,filter,grid);

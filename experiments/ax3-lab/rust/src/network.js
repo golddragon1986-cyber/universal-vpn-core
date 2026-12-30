@@ -74,7 +74,7 @@ const generalHelp={
   hosts:'Статические записи Mihomo возвращают реальные IP-адреса. После применения можно очистить кеш и проверить результат.'
 };
 // Older saved views can still contain the original internal target labels.
-const targetLabel=(id,label)=>({TRANSIT:'Через роутер',DIRECT:'Напрямую',LOADBALANCE:'Общий пул VPN',
+const targetLabel=(id,label)=>({TRANSIT:'Через роутер',DIRECT:'Напрямую',LOADBALANCE:sharedPoolLabel,
   SELECTOR:'Основной маршрут',REJECT:'Заблокировать'}[id]||label||id);
 function clientChoices(s){
   const bypass=s.router_configured?'В обход ядра через RouterOS':'Напрямую через ядро · обход по RSC';
@@ -192,7 +192,7 @@ function personalRoutes(s,check){
       const key=current[2]||'SELECTOR';
       const choices=[...channels];
       if(own||key==='SELECTOR')choices.unshift(['SELECTOR',own?
-        channels.get('CHANNEL-'+row.profile)||nodes.get(row.profile)?.label||'Канал профиля':channelLabel(main)]);
+        channels.get('CHANNEL-'+row.profile)||nodes.get(row.profile)?.label||'Канал профиля':'Основной маршрут']);
       route=select(choices,key);
       if(!choices.some(([v])=>v===key)){
         route.selectedOptions[0].textContent='Канал недоступен';
@@ -200,9 +200,10 @@ function personalRoutes(s,check){
       }
       route.onchange=()=>save('SCENARIO:'+id+(route.value==='SELECTOR'?'':':'+route.value))
     }else{
-      route=select([['RULES',value==='RULES'?channelLabel(main):'По правилам сценария']]);
+      route=select([['RULES',value==='RULES'?'Основной маршрут':'По правилам сценария']]);
       const fixed=el('optgroup');fixed.label=window.uiText('Фиксированный маршрут');
-      const choices=clientChoices(s).filter(([v])=>v!=='RULES');
+      const choices=clientChoices(s).filter(([v])=>v!=='RULES')
+        .map(([v,label])=>[v,v==='SELECTOR'?'Основной маршрут · без сценария':label]);
       fixed.append(...choices.map(asOption));route.append(fixed);
       if(value!=='RULES'&&!choices.some(([v])=>v===value))route.add(new Option('Канал недоступен',value));
       route.value=value;
@@ -210,7 +211,9 @@ function personalRoutes(s,check){
     }
     route.setAttribute('aria-label','Маршрут клиента '+address);
     for(const opt of route.options)if(opt.value.startsWith('CHANNEL-'))opt.translate=false;
+    const followsMain=value==='RULES'||value==='SELECTOR'||(current&&!current[2]&&row&&!usesProfile(row));
     route.title=route.selectedOptions[0].textContent;
+    if(followsMain&&main&&main!=='SELECTOR')route.title+=' · '+channelLabel(main);
     return {route,scenario}
   }
   return {editor,label,summary,controls}
@@ -1684,7 +1687,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
         exported.title=row.router_metric!=null?'Метрика RouterOS · '+row.router_metric:'Для этой сети отдельный экспорт не задан';
         const title=data.scenario||'Текущий сценарий';
         const scenario=window.editorLinks?.scenario(data.scenario_id||s.planned||s.active,title)??button(title,()=>openSettings());
-        const destination=el('span','',row.pool||label(row.target));destination.title=row.target;
+        const destination=el('span','',routeCaption(row.target,row.pool||label(row.target)));destination.title=routeCaption(row.target);
         return [row.order,el('b','',row.network),scenario,item,destination,metric,exported]
       });
       table(id,['№ правила','Сеть','Сценарий','Источник / название','Маршрут','Метрика','Экспорт'],rows,'Нет маршрутов по заданному запросу')

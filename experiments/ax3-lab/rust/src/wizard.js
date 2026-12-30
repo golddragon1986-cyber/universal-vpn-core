@@ -35,8 +35,8 @@ const caption=item=>item?.name||item?.label||item?.id||'Сценарий';
 const nodeLabel=n=>[n.subscription,n.label||n.name].filter(Boolean).join(' · ');
 const channels=v=>{
   const names=new Map(list(v.nodes).map(r=>[r.channel||'CHANNEL-'+r.name,nodeLabel(r)]));
-  const options=list(v.channels).map(k=>[k,names.get(k)||list(v.targets).find(t=>t.value===k)?.label||
-    ({LOADBALANCE:'Общий пул',TRANSIT:'Через роутер',DIRECT:'Напрямую',REJECT:'Заблокировать'}[k]||k)]);
+  const options=list(v.channels).map(k=>[k,routeCaption(k,names.get(k)||list(v.targets).find(t=>t.value===k)?.label||
+    ({TRANSIT:'Через роутер',DIRECT:'Напрямую',REJECT:'Заблокировать'}[k]||k))]);
   for(const entry of list(v.scenarios).filter(i=>!i.custom&&!i.builtin&&i.profile)){
     if(!options.some(([k])=>k==='CHANNEL-'+entry.profile))options.push(['profile:'+entry.id,caption(entry)+' · вместе со сценарием'])
   }

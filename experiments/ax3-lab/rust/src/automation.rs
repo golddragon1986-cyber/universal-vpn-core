@@ -21,6 +21,12 @@ type Checked<T> = Result<T, &'static str>;
 type Object = Map<String, Value>;
 const TEST: &str = "https://www.gstatic.com/generate_204";
 const SHARED: &str = "LOADBALANCE";
+pub(crate) const SHARED_LABEL: &str = "Общий пул";
+
+// Keep the reserved name in saved groups and in requests to Mihomo.
+pub(crate) fn route_title<'a>(id: &str, fallback: &'a str) -> &'a str {
+    if id == SHARED { SHARED_LABEL } else { fallback }
+}
 const HEALTH: &str = "vpn-health";
 const PROFILE: &str = "profile";
 // Manual and automatic profile checks use a separate wake-up mechanism

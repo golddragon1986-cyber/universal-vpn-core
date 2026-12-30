@@ -14,7 +14,7 @@
     }
     if (key==='selected') {
       const row=list(view.nodes).find(n=>n.channel===report.selected);
-      return row?.label||list(view.targets).find(t=>t.value===report.selected)?.label||report.selected||choices.selected;
+      return routeCaption(report.selected,row?.label||list(view.targets).find(t=>t.value===report.selected)?.label||report.selected||choices.selected);
     }
     if(key==='scenario') {
       const s=list(view.scenarios).find(r=>r.id===report.scenario);
@@ -23,7 +23,7 @@
       label.append(window.editorLinks?.scenario(s.id,name)??name);
       return label;
     }
-    return choices[key]||key;
+    return routeCaption(key,choices[key]||key);
   }
   function resultCell(row,stream,index,report){
     const pass=list(list(row.results).find(g=>g.streams===stream)?.passes)[index];

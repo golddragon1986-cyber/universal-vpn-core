@@ -152,7 +152,10 @@ async function main(){
     };
     assert.deepEqual(await options(policyName),['RULES',builtin,profile,custom]);
     assert.equal(await route.inputValue(),'RULES');
-    assert.equal(await selected(route),'Via A');
+    assert.equal(await selected(route),'Основной маршрут');
+    assert.equal(await route.getAttribute('title'),'Основной маршрут · Via A');
+    assert.equal(await route.locator('option[value="SELECTOR"]').textContent(),'Основной маршрут · без сценария');
+    assert.equal(await route.locator('option[value="LOADBALANCE"]').textContent(),'Общий пул');
     assert.equal(await selected(policyName),"Общий сценарий");
     assert.equal(await row.locator('input').count(),1);
     assert.equal(edits.length,0);
@@ -175,10 +178,15 @@ async function main(){
     assert.equal(await selected(policyName),'EU');
     assert.equal(await row.locator('td:nth-child(3) button,td:nth-child(3) small').count(),0);
     await setChoice(policyName,builtin);
+    assert.equal(await selected(route),'Основной маршрут');
+    await setChoice(route,'LOADBALANCE');
+    assert.equal(await selected(route),'Общий пул');
+    assert.equal(edits.at(-1).args.row.route,'SCENARIO:'+builtin+':LOADBALANCE');
     await setChoice(route,'CHANNEL-good');
     const chosen='SCENARIO:'+builtin+':CHANNEL-good';
     assert.equal(edits.at(-1).args.row.route,chosen);
     assert.equal(await selected(route),'Via A');
+    assert.equal(await route.locator('option[value="LOADBALANCE"]').textContent(),'Общий пул');
     assert.equal(await selected(policyName),status.scenarios[1].name);
     assert.deepEqual(await row.locator('.cp-actions button').allTextContents(),['Включено','Удалить']);
     assert.equal(await page.locator('.cp-matrix').getByRole('button',{name:'JSON',exact:true}).count(),0);
@@ -190,6 +198,7 @@ async function main(){
     await policyName.locator('option[value="RULES"]:checked').waitFor({state:'attached'});
     assert.equal(await selected(policyName),"Общий сценарий");
     assert.equal(edits.at(-1).args.row.route,'RULES');
+    assert.equal(await selected(route),'Основной маршрут');
     await btn(page.locator('#clients'),'Добавить клиента').click();
     await dialog.locator('input[placeholder*="10.0.0.35"]').fill('10.0.1.0/24');
     const policy=dialog.locator('select:has(option[value="SCENARIO"])');

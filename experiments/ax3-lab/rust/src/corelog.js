@@ -24,7 +24,7 @@
     if(document.activeElement===field)return;
     field._key=key;
     while(field.options.length>prefix)field.remove(field.options.length-1);
-    for(const name of values)field.add(new Option(name,name));
+    for(const name of values)field.add(new Option(routeCaption(name),name));
     if([...field.options].some(o=>o.value===value))field.value=value;
   }
   function selected(){
@@ -33,7 +33,7 @@
        (!filter.value||row.level===filter.value)&&
        (!source.value||(source.value==='__system'?!row.vpns.length:row.vpns.includes(source.value)))&&
        (!protocol.value||row.protocols.includes(protocol.value))&&
-       (!term||[row.message,...row.vpns,...row.protocols].join(' ').toLowerCase().includes(term))
+       (!term||[row.message,...row.vpns,...row.vpns.map(name=>routeCaption(name)),...row.protocols].join(' ').toLowerCase().includes(term))
     )).reverse();
   }
   function draw(){
@@ -46,7 +46,7 @@
     const offset=anchor?anchor.getBoundingClientRect().top:0;
     table(grid.id,['Время','Уровень','Источник','Сообщение'],rows.map(r=>[
       timestamp(r.time),badge(levelNames[r.level]||r.level,r.level==='error'?'negative':r.level==='warning'?'warn':'dim'),
-      r.vpns.join(' → ')||'Системное',r.message
+      r.vpns.map(name=>routeCaption(name)).join(' → ')||'Системное',r.message
     ]),settings.level==='silent'&&!(paused||cache).length?'Запись выключена. Выберите уровень и сохраните настройки.':'Нет записей по заданным фильтрам');
     const zone=grid.firstElementChild;
     zone.querySelectorAll('tbody tr').forEach((row,i)=>row.dataset.row=rows[i].id);
@@ -119,7 +119,7 @@
   function download(){
     const rows=selected();
     if(!rows.length){toast('По заданным фильтрам записей нет',true);return}
-    const lines=rows.map(r=>[new Date(r.time*1000).toISOString(),r.level,r.vpns.join(' → ')||'Системное',r.message].join('\t'));
+    const lines=rows.map(r=>[new Date(r.time*1000).toISOString(),r.level,r.vpns.map(name=>routeCaption(name)).join(' → ')||'Системное',r.message].join('\t'));
     const url=URL.createObjectURL(new Blob([lines.join('\n')],{type:'text/plain;charset=utf-8'}));
     const a=el('a');a.href=url;a.download='mihomo-logs.txt';a.click();setTimeout(()=>URL.revokeObjectURL(url),1500);
   }

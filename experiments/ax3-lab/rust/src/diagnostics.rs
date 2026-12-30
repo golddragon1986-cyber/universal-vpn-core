@@ -118,7 +118,7 @@ impl Labels {
         self.scenarios.get(id).cloned().unwrap_or_else(|| safe(id))
     }
     fn route(&self, key: &str) -> String {
-        self.routes.get(key).cloned().unwrap_or_else(|| safe(key))
+        safe(crate::automation::route_title(key, self.routes.get(key).map(String::as_str).unwrap_or(key)))
     }
     fn target(&self, step: &Value) -> String {
         if step["kind"] == "SubRules" && !text(&step["scenario"]).is_empty() {

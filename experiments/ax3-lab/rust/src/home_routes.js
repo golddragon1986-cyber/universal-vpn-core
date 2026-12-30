@@ -8,7 +8,7 @@ const channel=v=>v.preferred||v.channel;
 const source=s=>s.profile&&!s.builtin&&!s.custom;
 const hasProfile=s=>s?.profile&&!s.kind;
 const profileRoute=s=>'CHANNEL-'+s.profile;
-const names={DIRECT:'Напрямую',TRANSIT:'Через роутер',LOADBALANCE:'Общий пул',REJECT:'Блокировать'};
+const names={DIRECT:'Напрямую',TRANSIT:'Через роутер',LOADBALANCE:sharedPoolLabel,REJECT:'Блокировать'};
 const title=s=>s.id==='0000000000000000'?'Без сценария':join(s.subscription,label(s));
 const nodeRoute=n=>n.channel||'CHANNEL-'+n.name;
 const enabledNodes=v=>list(v.nodes).filter(n=>n.enabled&&!n.stale).map(nodeRoute);
@@ -90,7 +90,7 @@ function mount(host){
       const targets=new Map(list(v.targets).map(t=>[t.value,t.label]));
       const routes=new Set(list(v.channels));
       for(const path of profiles.keys())routes.add(path);
-      routeText=k=>nodes.get(k)||v.automation?.balancers?.[k]?.name||names[k]||
+      routeText=k=>nodes.get(k)||names[k]||v.automation?.balancers?.[k]?.name||
         (profiles.has(k)&&title(profiles.get(k)))||targets.get(k)||txt(k);
       const groups=new Map();
       const add=(name,id,text,disabled=false)=>{

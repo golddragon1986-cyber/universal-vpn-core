@@ -147,6 +147,9 @@ function installMocks(initial) {
           status.network.groups = order.filter(Boolean);
           status.revision++;
           status.pending = true;
+        } else if (body.module === 'automation' && body.action === 'save_balancer') {
+          status.automation.balancers[body.args.key]=body.args.group;
+          status.pending=true;status.revision++;
         } else if (body.module === 'automation' && body.action === 'save_task') {
           status.automation.profiles[body.args.scenario].task = body.args.task;
           status.revision++;
@@ -200,6 +203,34 @@ async function openPanel(browser, tab, initial, errors) {
 const button = (root, name) => root.getByRole('button', {name, exact:true});
 const navigate = (page, tab) => page.locator('nav a[data-page="' + tab + '"]').click();
 
+async function sharedPool(browser,errors){
+  const pool={name:'LOADBALANCE',strategy:'round-robin',failure:'REJECT',members:['enabled'],
+    default:true,effective:['live'],conditions:{include:[],exclude:[],enabled_only:true,interval:120,timeout:5000}};
+  const data={...status(),preferred:'LOADBALANCE',channel:'LOADBALANCE',channels:['LOADBALANCE','BAL-test','DIRECT'],
+    targets:[{value:'LOADBALANCE',label:'LOADBALANCE'}],
+    automation:{tasks:{},balancers:{LOADBALANCE:pool,'BAL-test':{...pool,default:false,name:'Custom',failure:'LOADBALANCE'}}}};
+  const page=await openPanel(browser,'overview',data,errors);
+  const option=page.locator('#home-route option[value="LOADBALANCE"]');
+  assert.match(await option.textContent(),/^Общий пул( · Сейчас)?$/);
+  await page.locator('nav [data-page=balancers]').click();
+  const group=name=>page.locator('#balancers .au-card').filter({has:page.getByRole('heading',{name,exact:true})});
+  const modal=page.locator('dialog.au-dialog[open]');
+  await button(group('Custom'),'Изменить').click();
+  assert.equal(await modal.locator('option[value="LOADBALANCE"]').textContent(),'Общий пул');
+  await button(modal,'Отмена').click();
+  await button(group('Общий пул'),'Изменить').click();
+  assert.equal(await modal.locator('input:disabled').first().inputValue(),'Общий пул');
+  await button(modal,saveLabel).click();
+  await modal.waitFor({state:'hidden'});
+  const request=await page.evaluate(()=>testAPI.submissions.at(-1).body);
+  assert.equal(request.args.key,'LOADBALANCE');
+  assert.equal(request.args.group.name,'LOADBALANCE');
+  assert.equal(request.args.group.strategy,pool.strategy);
+  await page.locator('#language-toggle').click();
+  await page.locator('#balancers').getByRole('heading',{name:'Shared pool',exact:true}).waitFor();
+  return {ok:true}
+}
+
 async function setupStart(browser,errors){
   const fresh={...status(),quick_setup_id:'12345',router_configured:false,peer:'192.0.2.35',preferred:'DIRECT',channels:['DIRECT','LOADBALANCE']};
   for(const action of ['later','finish','apply']){
@@ -211,6 +242,7 @@ async function setupStart(browser,errors){
     if(action==='apply'){
       await button(wizard,'Основной маршрут').click();
       assert.equal(await button(wizard,'Сохранить выбор').count(),0);
+      assert.equal(await wizard.locator('option[value="LOADBALANCE"]').first().textContent(),'Общий пул');
       await wizard.locator('select').first().selectOption('LOADBALANCE');
       await page.waitForFunction(()=>state.preferred==='LOADBALANCE');
       await button(wizard,'Сценарии').click();
@@ -748,7 +780,7 @@ async function main() {
     '--disable-background-networking', '--disable-sync', '--no-first-run',
     '--disable-component-update', '--host-resolver-rules=MAP * ~NOTFOUND'
   ]});
-  const tests = [setupStart, scenarios, dns, dnsGroupOrder, domainScope, routes, auditRouter, emergencyRouter, routeScope, staleTask, availability, nestedOr];
+  const tests = [setupStart, sharedPool, scenarios, dns, dnsGroupOrder, domainScope, routes, auditRouter, emergencyRouter, routeScope, staleTask, availability, nestedOr];
   let failed = 0, broken = 0;
   try {
     for (const test of tests) {

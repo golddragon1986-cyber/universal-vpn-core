@@ -263,7 +263,7 @@ fn choices(cfg: &Value, view: &Value) -> Vec<Value> {
             .flatten()
             .find(|r| r["value"] == name);
         let label = match name {
-            "LOADBALANCE" => "Общий пул VPN",
+            "LOADBALANCE" => crate::automation::SHARED_LABEL,
             "TRANSIT" => "Через роутер",
             _ => match matched {
                 Some(r) => r["label"].as_str().unwrap_or(name),

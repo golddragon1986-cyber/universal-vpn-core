@@ -139,7 +139,7 @@ function context(data,key){
  for(const entry of list(data.scenario_geo))if(entry.preset&&namesBySet[entry.key]&&!data.settings?.geo_refs?.[entry.key])labels.set(entry.key,namesBySet[entry.key]);
  const providers=list(data.providers||data.network?.providers).map(id=>[id,labels.get(id)||id]);
  const names=new Map(list(data.targets).map(t=>[t.value,t.label||t.value]));
- for(const [id,title] of Object.entries({PASS:'Продолжить проверку',TRANSIT:'Через роутер',DIRECT:'Напрямую',REJECT:'Заблокировать',SELECTOR:'Основной маршрут',LOADBALANCE:'Общий пул VPN'}))names.set(id,title);
+ for(const [id,title] of Object.entries({PASS:'Продолжить проверку',TRANSIT:'Через роутер',DIRECT:'Напрямую',REJECT:'Заблокировать',SELECTOR:'Основной маршрут',LOADBALANCE:sharedPoolLabel}))names.set(id,title);
  function target(t){
    if(t==='CHANNEL-'+item.profile&&item.profile){
      return state.profiles_meta?.[item.id]?.group||item.name;

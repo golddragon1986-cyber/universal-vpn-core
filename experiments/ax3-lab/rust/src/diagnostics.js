@@ -393,12 +393,12 @@ const clock=(value,date=false)=>{
   const t=startTime(value)/1000;
   return t>0?(date?new Date(t*1000).toLocaleDateString('ru-RU')+' · ':'')+timestamp(t):'—'
 };
-const routeLabels=new Map([['TRANSIT','Через роутер'],['DIRECT','Напрямую через ядро'],['REJECT','Заблокировано'],['SELECTOR','Основной маршрут']]);
+const routeLabels=new Map([['LOADBALANCE',sharedPoolLabel],[sharedPoolLabel,sharedPoolLabel],['TRANSIT','Через роутер'],['DIRECT','Напрямую через ядро'],['REJECT','Заблокировано'],['SELECTOR','Основной маршрут']]);
 function routeNode(name){
   const standard=routeLabels.get(name);
   if(!standard)return raw(name,'dg-accent');
   const label=el('span',name==='REJECT'?'negative':'dg-accent',standard);
-  label.title=name;
+  label.title=routeCaption(name);
   return label
 }
 function chain(names){
@@ -698,7 +698,10 @@ function configurationCheck(){
     }catch(e){if(token===ticket)warn('Не удалось прочитать отчёт проверки')}
   }
   function itemLine(item){
-    const detail=item.detail, timed=['vpnOk','poolOk','resolver'].includes(item.code);
+    // Reports saved before the label change contain the raw group ID.
+    const poolText=value=>typeof value==='string'?value.split(' → ').map(v=>
+      v==='LOADBALANCE'||v===sharedPoolLabel?window.uiText(sharedPoolLabel):v).join(' → '):value;
+    const detail=['matched','routeMismatch','selectorMismatch'].includes(item.code)?poolText(item.detail):item.detail, timed=['vpnOk','poolOk','resolver'].includes(item.code);
     const line=box('dg-finding');
     if(item.code==='checked'&&list(item.records).length){
       const link=wrap('a','dg-record-link',el('span','','Проверено записей'),raw(' · '+item.records.length));
@@ -709,7 +712,7 @@ function configurationCheck(){
     }
     const label=el('span',item.level==='error'?'negative':item.level==='warn'?'warn':'',
       messages[item.code]?.[0]||messages.unavailable[0]);
-    if(item.name)line.append(raw(item.name,'','b'));
+    if(item.name)line.append(raw(['selector','selectorMismatch','poolOk','poolError','emptyPool','poolAbsent','fallback'].includes(item.code)?poolText(item.name):item.name,'','b'));
     line.append(label);
     if(detail!==''&&detail!=null){
       if(detail==='draft'||detail==='active')line.append(el('small','',detail==='draft'?'Черновик':'Действующая'));

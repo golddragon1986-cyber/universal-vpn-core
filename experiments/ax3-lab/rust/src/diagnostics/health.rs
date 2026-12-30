@@ -273,7 +273,7 @@ fn probes(view: &Value, group: bool, offset: usize) -> Checked<(Vec<Value>, Opti
             .map(|(id, p)| {
                 (
                     id.clone(),
-                    p["name"].as_str().unwrap_or(id).to_owned(),
+                    crate::automation::route_title(id, p["name"].as_str().unwrap_or(id)).to_owned(),
                     list(&p["effective"]).len(),
                 )
             })

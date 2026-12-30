@@ -332,10 +332,10 @@ pub(super) fn compile(data: &Value, cfg: &mut Value, view: &mut Value) -> Checke
             }
             out.push(group(id, "fallback", pools, id, &g.conditions));
         }
-        targets.push(json!({"value":id,"label":g.name}));
+        targets.push(json!({"value":id,"label":route_title(id,&g.name)}));
     }
     if !all[SHARED].is_object() && default.is_some() {
-        targets.push(json!({"value":SHARED,"label":SHARED}));
+        targets.push(json!({"value":SHARED,"label":SHARED_LABEL}));
     }
     let mut seen = BTreeSet::new();
     for row in &out {

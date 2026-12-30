@@ -151,11 +151,11 @@ const channelList=()=>list(view.nodes).filter(n=>!n.stale).map(n=>[n.name,(n.sub
 const subs=()=>list(view.subs).map(s=>[s.id||s.name,s.name]);
 const scenarioList=()=>list(view.scenarios).map(s=>[s.id,s.name||s.label||s.id]);
 const scenarioLink=(id,name)=>window.editorLinks?.scenario(id,name)??el('span','',name);
-const routeList=()=>[['DIRECT','Напрямую'],...entries(groups).map(([id,g])=>[id,g.name]),...channelList().map(([n,l])=>['CHANNEL-'+n,l])];
+const routeList=()=>[['DIRECT','Напрямую'],...entries(groups).map(([id,g])=>[id,routeCaption(id,g.name)]),...channelList().map(([n,l])=>['CHANNEL-'+n,l])];
 const strategies=[['round-robin','По очереди'],['consistent-hashing','По назначению'],['sticky-sessions','Липкие сессии'],['url-test','Самый быстрый'],['fallback','Резервирование']];
 function sources(profile=false,pool=meta){
     return [...(pool.tags?.length?[['group:active','Группа профиля · '+(pool.group||'Текущая')+' ('+pool.tags.length+')'],...pool.tags.map(t=>['server:'+t,'Сервер · '+t])]:[]),
-        ...profile?[]:[...entries(groups).map(([k,g])=>['group:'+k,'Балансировщик · '+g.name]),...channelList().map(([k,l])=>['node:'+k,l])]]
+        ...profile?[]:[...entries(groups).map(([k,g])=>['group:'+k,'Балансировщик · '+routeCaption(k,g.name)]),...channelList().map(([k,l])=>['node:'+k,l])]]
 }
 function candidates(probe,pool=meta){
     const found=new Map(),add=(k,l)=>found.set(k,l||k),nodes=new Map(channelList());
@@ -209,9 +209,9 @@ function balancer(id='',source=null){
         if(hash.hidden){delete group['hash-key'];hash.querySelector('select').value=''}
     };
     refreshHash();
-    const fallback=[['REJECT','Блокировать'],['DIRECT','Напрямую'],...id==='LOADBALANCE'?[]:entries(groups).filter(([k])=>k!==id).map(([k,g])=>[k,g.name])];
+    const fallback=[['REJECT','Блокировать'],['DIRECT','Напрямую'],...id==='LOADBALANCE'?[]:entries(groups).filter(([k])=>k!==id).map(([k,g])=>[k,routeCaption(k,g.name)])];
     area.append(grid(
-        field('Название',editText(group.name,v=>group.name=v,{maxLength:64,disabled:id==='LOADBALANCE'})),
+        field('Название',editText(id==='LOADBALANCE'?window.uiText(sharedPoolLabel):group.name,v=>group.name=v,{maxLength:64,disabled:id==='LOADBALANCE'})),
         field('Стратегия',options(strategies,group.strategy,v=>{group.strategy=v;refreshHash()})),hash,
         field('Если все недоступны',options(fallback,group.failure,v=>group.failure=v))),
         el('h3','','Участники'),chips(choices,group.members),el('h3','','Условия участия'),
@@ -294,7 +294,7 @@ function taskEditor(key='',source=null,clone=false,owner=null){
                     for(const n of list(view.nodes))if(s.inputs.all_connections||list(s.inputs.subscriptions).includes(n.subscription_id||n.subscription))keys.add(n.name);
                     if(s.inputs.all_connections)keys.add('DIRECT')
                 }else{for(const [tag] of candidates(s))keys.add(tag)}
-                for(const channel of keys)refs.push([{task:id,step:s.id,channel},t.name+' · '+s.id+' · '+channel])
+                for(const channel of keys)refs.push([{task:id,step:s.id,channel},t.name+' · '+s.id+' · '+routeCaption(channel)])
             }
         }
         const typed=c.reference?{success:'boolean',time_ms:'integer'}:outputs;
@@ -329,7 +329,7 @@ function taskEditor(key='',source=null,clone=false,owner=null){
             const available=candidates(task.steps.find(row=>row.id===val.probe_step),pool);
             switch(f.type){
                 case 'choices':
-                    choices=k==='subscriptions'?subs():k==='routes'?entries(groups).map(([id,g])=>[id,g.name]):[['DIRECT','Напрямую'],...channelList()];
+                    choices=k==='subscriptions'?subs():k==='routes'?entries(groups).map(([id,g])=>[id,routeCaption(id,g.name)]):[['DIRECT','Напрямую'],...channelList()];
                     control=chips(choices,val[k]??=[]);wide=true;break;
                 case 'sources':
                     control=chips(sources(profile,pool),val[k]??=[],()=>{
@@ -352,7 +352,7 @@ function taskEditor(key='',source=null,clone=false,owner=null){
                     choices=f.type==='route'?routeList():f.type==='scenario'?scenarioList():subs();
                     if(step.template==='subscription_switch'){
                         if(k==='target_subscription')choices=choices.filter(([id])=>id!==val.source_subscription);
-                        if(k==='target_route')choices=entries(groups).filter(([id,g])=>id.startsWith('BAL-')&&g.subscription_id&&g.subscription_id===val.target_subscription).map(([id,g])=>[id,g.name]);
+                        if(k==='target_route')choices=entries(groups).filter(([id,g])=>id.startsWith('BAL-')&&g.subscription_id&&g.subscription_id===val.target_subscription).map(([id,g])=>[id,routeCaption(id,g.name)]);
                         const empty=k==='target_route'&&!choices.length?(val.target_subscription?'Нет балансировщиков этой подписки':'Сначала выберите резервную подписку'):'Выберите…';
                         control=options([['',empty],...choices],v,x=>{
                             if(k==='source_subscription'&&x===val.target_subscription){val.target_subscription='';val.target_route=''}
@@ -452,10 +452,10 @@ function taskEditor(key='',source=null,clone=false,owner=null){
 
 function showGroup(id,g){
     const members=list(g.effective),c=g.conditions;
-    const fallback=groups[g.failure]?.name||({DIRECT:'Напрямую',REJECT:'Блокировать'})[g.failure];
+    const fallback=groups[g.failure]&&routeCaption(g.failure,groups[g.failure].name)||({DIRECT:'Напрямую',REJECT:'Блокировать'})[g.failure];
     const label=namesOf(strategies).get(g.strategy)||g.strategy;
     const tools=actions(btn('Изменить',()=>balancer(id,g)),
-        changeButton('Клонировать',()=>balancer('',{...g,name:g.name+' · копия'})),
+        changeButton('Клонировать',()=>balancer('',{...g,name:routeCaption(id,g.name)+' · копия'})),
         !g.default&&changeButton(id==='LOADBALANCE'?'Сбросить':'Удалить',()=>confirmDelete(id==='LOADBALANCE'?'Вернуть общий пул включённых соединений?':'Удалить балансировщик «'+g.name+'»?', 'delete_balancer',id),'negative'));
     const channels=namesOf(channelList());
     const details=stack(hint('Если всё недоступно · '+(fallback||'По умолчанию')),
@@ -464,7 +464,7 @@ function showGroup(id,g){
     if(c.exclude.length)details.append(hint('Исключены · '+c.exclude.join(', ')));
     members.forEach((key,i)=>details.append(element('div','au-result',(i+1)+'. '+(channels.get(key)||key))));
     if(!members.length)details.append(hint('Нет подходящих участников. Будет использован резерв.'));
-    return box(bar(stack(el('h3','',g.name),hint(label)),tools),fold('Состав группы · '+members.length,details,'group-'+id))
+    return box(bar(stack(el('h3','',routeCaption(id,g.name)),hint(label)),tools),fold('Состав группы · '+members.length,details,'group-'+id))
 }
 const profileRows=()=>{
     const available=data.profiles||{};
@@ -698,11 +698,11 @@ function traceView(id,report){
         for(const [key,value] of entries(output)){
             if(key==='results'){
                 const rows=stack();
-                for(const [name,reading] of entries(value))rows.append(bar(el('span','',name),el('span',reading.success?'positive':'negative',reading.success?(reading.time_ms+' мс'):'Нет ответа')));
+                for(const [name,reading] of entries(value))rows.append(bar(el('span','',routeCaption(name)),el('span',reading.success?'positive':'negative',reading.success?(reading.time_ms+' мс'):'Нет ответа')));
                 published.append(el('strong','',r.step+' · '+labelOf(r.template)),rows);
             }else if(value!=null){
                 const scene=key==='scenario'&&list(view.scenarios).find(s=>s.id===value);
-                const detail=hint(showValue(value));
+                const detail=hint(routeCaption(value,showValue(value)));
                 if(scene)detail.replaceChildren(scenarioLink(scene.id,scene.name||scene.label||scene.id));
                 block.append(bar(fieldLabel(key),detail))
             }

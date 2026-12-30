@@ -396,6 +396,7 @@ window.panelI18n.add({
   "Напрямую": "Direct",
   "Блокировать": "Block",
   "Основной маршрут": "Main route",
+  "Основной маршрут · без сценария": "Main route · no scenario",
   "Автопереключение": "Automatic switching",
   "Основной": "Primary",
   "Резервный": "Backup",

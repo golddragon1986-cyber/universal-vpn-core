@@ -144,7 +144,7 @@ function item(row,opened){
  if(many)caption.append(el('span','','Каналы'),' · '+row.routes.length);
  else if(one){
    const label=one.label||one.name||({selected:'Основной маршрут',DIRECT:'Напрямую',scenario:'По сценарию'}[one.route])||one.route;
-   caption.textContent=label+(one.colo?' · '+one.colo:'')
+   caption.textContent=routeCaption(one.route,routeCaption(label))+(one.colo?' · '+one.colo:'')
  }
  const result=el('span','sp-stat');
  if(!many&&source&&Number.isFinite(one?.down)){
