@@ -28,6 +28,8 @@ pub(crate) use diagnose::diagnose;
 pub(crate) mod limits;
 #[cfg(test)]
 mod veth_tests;
+#[cfg(all(test, target_os = "linux", target_arch = "aarch64"))]
+mod chr_faults;
 pub(crate) use clients::validate_captured;
 pub use clients::Captured;
 
@@ -1544,9 +1546,7 @@ fn change_lease(
                 make_static(api, row)?;
                 let saved = lease(api, &id)?.ok_or("Не удалось восстановить аренду DHCP")?;
                 patch(api, &saved, restore_fields(before))?;
-            } else if lease_info(row)["id"] != id["id"]
-                && restore_fields(row) != restore_fields(before)
-            {
+            } else if restore_fields(row) != restore_fields(before) {
                 return Err("Аренда уже изменена другим пользователем");
             }
         } else {
@@ -1566,6 +1566,9 @@ fn change_lease(
     let info = lease_info(&row);
     if !rollback && info["id"] != id["id"] {
         return Err("Аренда DHCP уже изменилась");
+    }
+    if !rollback && action == "unpin" && restore_fields(&row) != restore_fields(before) {
+        return Err("Параметры статической аренды DHCP уже изменились");
     }
     match action {
         "pin" if !rollback => {
@@ -1812,8 +1815,18 @@ impl Journal {
                 start(self)
             });
         }
-        start(self)?;
-        execute(api, &self.changes[i], false)
+        let previous = self.started;
+        self.started = i + 1;
+        let gate = transaction::FirstWrite {
+            api,
+            save: || save(self),
+            started: std::cell::Cell::new(false),
+        };
+        let result = execute(&gate, &self.changes[i], false);
+        if !gate.started.get() {
+            self.started = previous;
+        }
+        result
     }
 }
 #[cfg(test)]
@@ -1821,8 +1834,9 @@ fn rollback(api: &impl Rest, journal: &Journal) -> Checked<()> {
     transaction::undo(api, journal).map_err(|_| transaction::FAILED)
 }
 fn clear() -> Checked<()> {
+    transaction::sync_directory()?;
     let result=match std::fs::remove_file(JOURNAL) {
-        Ok(()) => Ok(()),
+        Ok(()) => transaction::sync_directory(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         _ => Err("Невозможно закрыть журнал RouterOS"),
     };
@@ -2544,6 +2558,22 @@ mod tests {
             rollback(&api, &confirmed).unwrap();
             assert_eq!(api.rows.borrow()[LEASE], json!([]));
         }
+    }
+
+    #[test]
+    fn operator_lease_settings_are_not_lost_on_unpin_or_replay() {
+        let api = Demo::new();
+        let pin = plan(&api, &Value::Null, &lease_request(&api, "pin"), &Value::Null).unwrap();
+        execute(&api, &pin[0], false).unwrap();
+        let changes = plan(&api, &Value::Null, &lease_request(&api, "unpin"), &Value::Null).unwrap();
+        let mut journal = Journal { from: 1, to: 2, started: 0, changes };
+        api.rows.borrow_mut()[LEASE][0]["rate-limit"] = "5M/5M".into();
+        let edited = api.rows.borrow()[LEASE].clone();
+        assert!(journal.apply_step(&api, 0, |_| panic!("no write")).is_err());
+        assert_eq!(journal.started, 0);
+        journal.started = 1;
+        assert!(rollback(&api, &journal).is_err());
+        assert_eq!(api.rows.borrow()[LEASE], edited);
     }
 
     #[test]

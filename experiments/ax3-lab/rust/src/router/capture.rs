@@ -443,7 +443,7 @@ impl Snapshot {
                     if item.path != path {
                         return Err("Служебное правило найдено в другой таблице RouterOS");
                     }
-                    if !matches_entry(&item.fields, r) {
+                    if !matches_entry(&item.fields, r) || audit::additional(item, r) {
                         return Err(match path {
                             TABLE => "Изменены параметры таблицы маршрутизации клиентов",
                             ROUTE => "Изменены параметры маршрута клиентов",

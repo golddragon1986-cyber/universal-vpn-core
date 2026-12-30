@@ -282,6 +282,24 @@ fn endpoint_failure_and_inverse_have_distinct_stages_and_no_private_data() {
 }
 
 #[test]
+fn operator_matcher_added_after_apply_blocks_destructive_rollback() {
+    let api = Router::new();
+    let delta = plan(&api, &json!({}), &config("SELECTOR")).unwrap().unwrap();
+    execute(&api, &delta, false).unwrap();
+    {
+        let mut db = api.db.borrow_mut();
+        let row = db[MANGLE].as_array_mut().unwrap().iter_mut()
+            .find(|r| owned(r) && r.get("src-port").is_none()).unwrap();
+        row["src-port"] = "443".into();
+    }
+    let before = api.snapshot();
+    let writes = api.writes.get();
+    assert!(execute(&api, &delta, true).is_err());
+    assert_eq!(api.writes.get(), writes);
+    assert_eq!(api.snapshot(), before);
+}
+
+#[test]
 fn rollback_fills_missing_rows_without_replacing_surviving_identifiers() {
     let api=Router::new();
     let before=json!({"scenario_capture":true,"vpn_endpoints":["one.example.org","two.example.org"]});

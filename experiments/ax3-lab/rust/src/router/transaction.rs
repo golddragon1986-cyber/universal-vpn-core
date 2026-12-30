@@ -71,10 +71,41 @@ impl Store for FileJournal {
         crate::native::read(JOURNAL)
     }
     fn write(&self, value: &Value) -> Checked<()> {
-        crate::native::save(JOURNAL, value)
+        crate::native::save_journal(JOURNAL, value)
     }
     fn clear(&self) -> Checked<()> {
         super::clear()
+    }
+}
+
+// Flush the committed generation before removing the inverse journal, then
+// persist the unlink as well. If the first flush fails, retain the journal.
+pub(super) fn sync_directory() -> Checked<()> {
+    #[cfg(unix)]
+    std::fs::File::open(Path::new(JOURNAL).parent().unwrap())
+        .and_then(|directory| directory.sync_all())
+        .map_err(|_| "Не удалось синхронизировать каталог журнала RouterOS")?;
+    Ok(())
+}
+
+// A failed precondition is not a partially applied step. Rolling it back
+// could undo a concurrent administrator's work, including a matching edit.
+pub(super) struct FirstWrite<'a, R, F> {
+    pub api: &'a R,
+    pub save: F,
+    pub started: Cell<bool>,
+}
+
+impl<R: Rest, F: Fn() -> Checked<()>> Rest for FirstWrite<'_, R, F> {
+    fn phase(&self, name: &'static str) {
+        self.api.phase(name);
+    }
+    fn send(&self, path: &str, method: &str, body: &Value) -> Checked<Value> {
+        if !self.started.get() && method != "GET" && !select::is_print(path, method, body) {
+            (self.save)()?;
+            self.started.set(true);
+        }
+        self.api.send(path, method, body)
     }
 }
 
