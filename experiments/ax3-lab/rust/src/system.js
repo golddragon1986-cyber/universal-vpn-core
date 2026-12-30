@@ -1,7 +1,7 @@
 (()=>{
 'use strict';
 const ui=(title,...nodes)=>{const a=el('div','box stack');a.append(el('h2','',title),...nodes);return a};
-const note=t=>el('p','hint',t);
+const note=t=>el('p','hint',t===''?undefined:t);
 const row=(...nodes)=>{const a=el('div','flex wrap');a.append(...nodes);return a};
 const link=(title,tab)=>{const a=el('a','button',title);a.dataset.page=tab;a.href='?tab='+tab;return a};
 const field=(label,control)=>{const a=el('label','form-field');a.append(el('span','',label),control);return a};
@@ -490,7 +490,15 @@ function logPanel(host,p,actions){
  const grid=el('div');grid.id=p+'-grid';
  const filter=input(logFilter,'search');filter.placeholder='Поиск';filter.oninput=()=>{logFilter=filter.value;paint()};
  const head=row(act('Обновить',()=>logs(p)));
- if(p!=='queue')head.prepend(button('Операции',()=>switchLog('actions')),button('Соединения',()=>switchLog('connections')));
+ if(p!=='queue'){
+   const tabs=el('div','segments');
+   for(const [key,name] of [['actions','Операции'],['connections','Соединения']]){
+     const tab=button(name,()=>switchLog(key));
+     tab.setAttribute('aria-pressed',String((key==='actions')===actions));
+     tabs.append(tab)
+   }
+   head.prepend(tabs)
+ }
  if(actions)head.append(mutate('Очистить завершённые',async()=>{if(confirm('Очистить журнал операций?')){await run('clear');await logs(p)}}));
  const titles={vpn:'VPN',network:'Сеть',geo:'GeoDAT',library:'Сценарии',automation:'Задачи',router:'RouterOS',speed:'Скорость',system:'Система',channel:'Маршрут'};
  const verbs={cleanup_apply:'Очистка диска',draft:'Черновик',discard:'Отмена',apply:'Применение',probe:'Проверка соединения',switch:'Смена сценария',policy:'Условия отбора',pool:'Проверка пула',versions:'Получение версий',restore:'Восстановление',backup:'Создание копии',clone:'Клонирование',select:'Выбор',refresh:'Обновление',start:'Запуск',stop:'Остановка'};
@@ -524,7 +532,7 @@ function logPanel(host,p,actions){
 function routerCheck(v){
  const host=$('core-router-check');host.hidden=!v.router_configured&&!v.router_pending;
  if(host.hidden||!stamp(host.id,[v.revision,v.active,v.pending,v.router_configured,!!v.router_pending,!!v.router_retry]))return;
- const version={id:v.active,revision:v.revision},report=el('div','stack'),status=note('Проверяются применённые настройки. Черновик и сторонние правила не меняются.');
+ const version={id:v.active,revision:v.revision},report=el('div','stack ros-report'),status=note('Проверяются применённые настройки. Черновик и сторонние правила не меняются.');
  const audit=button('Проверить',()=>execute(false)),repair=button('Восстановить',()=>{
    if(!snapshot?.can_restore)return;
    const pending=snapshot.recovery,preview=snapshot;
@@ -540,13 +548,15 @@ function routerCheck(v){
  });
  audit.id='router-audit';repair.id='router-repair';repair.className='primary';repair.disabled=true;
  status.setAttribute('role','status');
- const head=row(el('h3','','Правила и маршруты'),row(audit,repair));head.className='spread';
+ const info=el('div','ros-info'),actions=el('div','ros-actions');
+ info.append(el('h3','','Правила и маршруты'),status);
+ actions.append(audit,repair);
  if(v.router_pending){
    status.className='warn';
    status.textContent='Сначала сверьте журнал с роутером. Проверка не меняет правила.';
    repair.textContent='Завершить восстановление'
  }
- host.replaceChildren(head,status,report);
+ host.replaceChildren(info,actions,report);
  const reasons={missing:'Отсутствует',disabled:'Отключено',changed:'Изменено',inactive:'Неактивно',conflict:'Конфликт',order:'Нарушен порядок'};
  let snapshot=null;
  async function execute(write){

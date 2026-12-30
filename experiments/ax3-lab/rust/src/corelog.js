@@ -12,7 +12,7 @@
     for(const [key,label] of items)field.add(new Option(label,key));
     return field;
   };
-  const labeled=(text,field)=>elem('label','cl-field',text,field);
+  const labeled=(text,field)=>elem('label','form-field',el('span','',text),field);
   let host,record,capacity,filter,source,protocol,query,status,saved,pause,grid,save,purge;
   const live=()=>window.telemetryLive?.()===true;
   let cache=[],epoch='',cursor=0,paused=null,polling=false,pending=false,dirty=false;
@@ -125,7 +125,14 @@
   }
   function mount(){
     const style=el('style');
-    style.textContent='#core-log .cl-field{display:grid;min-width:0;gap:6px;flex:1 1 152px;font-size:13px}#core-log .cl-field :is(select,input){width:100%;min-width:0}#core-log .cl-fields{align-items:flex-end}#core-log .table{max-height:min(65vh,560px);overflow:auto;overflow-anchor:none}#core-log th{position:sticky;top:0;z-index:1;background:var(--alt)}#core-log td{overflow-wrap:anywhere;white-space:normal}#core-log td:last-child{width:50%}@media(max-width:760px){#core-log td:last-child{width:auto}}';
+    style.textContent=`
+      #core-log .cl-fields>.form-field{flex:1 1 152px}
+      #core-log .table{max-height:min(65vh,560px);overflow:auto;overflow-anchor:none}
+      #core-log th{position:sticky;top:0;z-index:1;background:var(--raised)}
+      #core-log td{overflow-wrap:anywhere;white-space:normal}
+      @media(min-width:521px){#core-log :is(th,td):last-child{text-align:left}}
+      @media(min-width:761px){#core-log td:last-child{width:50%}}
+    `;
     record=select(levels);capacity=select([128,256,512,1024,2048].map(n=>[n,n+' записей']));
     record.onchange=capacity.onchange=()=>{dirty=true;saved.textContent='Параметры изменены'};
     save=button('Сохранить настройки',()=>change('settings',{level:record.value,capacity:Number(capacity.value)}));

@@ -539,7 +539,8 @@ async function emergencyRouter(browser,errors){
   const guardFiles={};
   for(const name of ['guard.rsc','guard-remove.rsc','guard-usb.rsc'])
     guardFiles['/assets/'+name]=fs.readFileSync(path.join(__dirname,'veth',name),'utf8');
-  const page=await openPanel(browser,'core',{...status(),router_configured:true,guardFiles},errors);
+  const veth={managed:true,cidr:'172.31.41.2/24',gateway:'172.31.41.1',network:'172.31.41.0/24'};
+  const page=await openPanel(browser,'core',{...status(),router_configured:true,veth,guardFiles},errors);
   const host=page.locator('#router-guard');
   const router=page.locator('#core-routeros');
   assert.equal(await router.locator(':scope > h2').textContent(),'RouterOS');
@@ -547,14 +548,25 @@ async function emergencyRouter(browser,errors){
     ['core-veth','core-router-check','router-guard']);
   assert.equal(await router.locator('section.box').count(),0);
   assert.deepEqual(await router.locator('section h3').allTextContents(),['Сеть контейнера VETH','Правила и маршруты','Аварийный режим']);
+  const alignment=await router.evaluate(root=>{
+    const rect=sel=>root.querySelector(sel).getBoundingClientRect();
+    const [net,audit,repair,check,toggle]=['#core-veth button','#router-audit','#router-repair','#guard-status','#guard-toggle'].map(rect);
+    return Math.max(Math.abs(net.right-repair.right),Math.abs(repair.left-toggle.left),
+      Math.abs(check.left-audit.left),Math.abs(check.top-toggle.top),Math.abs(audit.top-repair.top))
+  });
+  assert(alignment<1,'align RouterOS actions across sections');
   if(process.env.HEALTH_SHOTS)await router.screenshot({path:path.join(process.env.HEALTH_SHOTS,'core-routeros.png')});
   await host.locator('#guard-status').click();
   await host.getByText(/Штатный режим/).waitFor();
-  const control=host.locator('summary.button');
+  const control=host.locator('#guard-toggle');
+  assert.equal(await control.getAttribute('aria-controls'),'guard-options');
+  assert.equal(await control.getAttribute('aria-expanded'),'false');
   const checkSize=async()=>{
     const [toggle,check]=await Promise.all([control.boundingBox(),host.locator('#guard-status').boundingBox()]);
     assert(toggle.height>=36 && Math.abs(toggle.height-check.height)<1);
-    assert(toggle.width<(await host.boundingBox()).width-32);
+    const bounds=await host.boundingBox();
+    assert(toggle.x>=bounds.x&&toggle.x+toggle.width<=bounds.x+bounds.width+1);
+    assert(toggle.x>=check.x+check.width||toggle.y>=check.y+check.height,'guard actions must not overlap');
     await control.click({position:{x:toggle.width-5,y:toggle.height-5}});
   };
   await checkSize();
@@ -563,6 +575,7 @@ async function emergencyRouter(browser,errors){
   await host.locator('#guard-task').waitFor({state:'hidden'});
   await control.press('Space');
   await host.locator('#guard-task').waitFor();
+  assert.equal(await control.getAttribute('aria-expanded'),'true');
   assert.equal(await host.locator('#guard-task').inputValue(),'policy');
   assert.equal(await host.locator('#guard-locks').inputValue(),'10.0.0.35');
   const save=host.locator('#guard-download');

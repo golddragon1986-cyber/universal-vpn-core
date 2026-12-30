@@ -72,7 +72,13 @@ window.renderRouterGuard=v=>{
  if(!host)return;
  host.hidden=!!v.read_only||!v.router_configured;
  if(host.hidden||host.childElementCount)return;
- const title=el('div','spread'),info=el('div','hint'),form=el('details','stack');
+ const title=el('div','ros-info'),info=el('div','hint'),form=el('div','stack');
+ form.id='guard-options';form.hidden=true;
+ const controls=el('div','ros-actions');
+ const toggle=button('Настроить контроль',()=>{
+   form.hidden=!form.hidden;toggle.setAttribute('aria-expanded',String(!form.hidden))
+ });
+ toggle.id='guard-toggle';toggle.setAttribute('aria-controls',form.id);toggle.setAttribute('aria-expanded','false');
  const check=button('Проверить режим',async()=>{
    check.disabled=true;info.textContent=tr('Проверяем RouterOS…');
    try{
@@ -82,7 +88,7 @@ window.renderRouterGuard=v=>{
      info.textContent=[tr(state),r.mode&&tr(new Map(modes).get(r.mode)),r.mode==='individual'&&r.locks?.join(', '),
        r.state==='normal'&&tr(r.full?'Полный перехват':'Выборочный перехват'),
        r.prefixes>0&&tr('Известные VPN-сети')+' '+r.prefixes,r.volumes>0&&tr('Пути на диске с UUID')+' '+r.volumes].filter(Boolean).join(' · ');
-     if(!form.open&&r.mode&&r.state!=='check'){
+     if(form.hidden&&r.mode&&r.state!=='check'){
        task.value='policy';mode.value=r.mode;
        locks.value=r.mode==='individual'?r.locks.join('\n'):'';
        update()
@@ -91,7 +97,9 @@ window.renderRouterGuard=v=>{
    finally{check.disabled=false}
  });
  check.id='guard-status';info.setAttribute('role','status');
- title.append(el('h3','','Аварийный режим'),check);
+ title.append(el('h3','','Аварийный режим'),
+   hint('Работает на роутере даже при остановке контейнера. Для IPv4 из списка uvpn-main-lan на интерфейсах LAN.'),info);
+ controls.append(check,toggle);
  const task=choice('guard-task',[['install','Установить контроль'],['policy','Сменить режим'],['usb','Проверить и вернуть путь USB'],['remove','Удалить контроль']]);
  const mode=choice('guard-mode',modes);
  const locks=el('textarea');locks.id='guard-locks';locks.rows=3;locks.placeholder='192.168.88.10\n192.168.88.64/26';
@@ -99,7 +107,7 @@ window.renderRouterGuard=v=>{
  const server=el('input');server.id='guard-server';server.placeholder='IPv4';
  const policy=field('Поведение при отказе',mode),ips=field('Защищённые IPv4 или сети /24–/32',locks);
  const resolverField=field('Резервный DNS',dns),hostField=field('IPv4',server);
- const explanation=el('div','stack'),result=el('div','stack');
+ const explanation=el('div','stack guard-notes'),result=el('div','stack');
  result.setAttribute('role','status');
  const update=()=>{
     const off=task.value==='remove'||task.value==='usb';
@@ -140,9 +148,13 @@ window.renderRouterGuard=v=>{
     finally{save.disabled=false}
  });
  save.id='guard-download';save.className='primary';
- form.append(el('summary','button','Настроить контроль'),field('Действие',task),policy,ips,resolverField,hostField,explanation,
+ const fields=el('div','guard-fields');
+ fields.append(field('Действие',task),policy,resolverField,hostField);
+ const notes=el('div','stack guard-notes');
+ notes.append(explanation,
    hint('Необходимы обновлённая панель с поддержкой контроля и RouterOS с Netwatch и Fetch.'),
-   hint('Заранее сохраните файл удаления на компьютере. Снимите контроль перед переносом VETH или удалением контейнера.'),save,result);
- host.append(title,hint('Работает на роутере даже при остановке контейнера. Для IPv4 из списка uvpn-main-lan на интерфейсах LAN.'),info,form);update()
+   hint('Заранее сохраните файл удаления на компьютере. Снимите контроль перед переносом VETH или удалением контейнера.'));
+ form.append(fields,ips,notes,save,result);
+ host.append(title,controls,form);update()
 }
 })();

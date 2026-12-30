@@ -36,22 +36,25 @@ function install(){
   window.panelI18n?.add(translations);
   const style=el('style');style.id='client-leases-style';
   style.textContent=`
-.dl-panel{container:leases / inline-size;min-width:0;padding:16px;gap:12px}
-.dl-panel :is(input,select,button){min-height:36px;font-size:13px;padding:6px 9px}
-.dl-panel :is(input,select){height:36px}
+.dl-panel{container:leases / inline-size;min-width:0;padding:var(--inset);gap:12px}
+.dl-panel :is(input,select,button){min-height:var(--control-height);font-size:var(--control-size);padding:6px 9px}
+.dl-panel :is(input,select){height:var(--control-height)}
 .dl-panel .dl-heading{gap:8px 16px}
 .dl-panel .dl-heading h2{margin:0}
 .dl-panel .dl-filter{display:grid;grid-template-columns:1.55fr 1.15fr repeat(2,1fr) auto auto;gap:8px;align-items:end}
-.dl-panel .dl-filter label{display:grid;min-width:0;gap:5px}
+.dl-panel .dl-filter label{display:grid;min-width:0;gap:6px}
+.dl-panel .dl-filter label>small{font-size:var(--control-size)}
 .dl-panel .dl-filter :is(input,select,button){min-width:0;width:100%;margin:0;padding-inline:9px;text-overflow:ellipsis}
 .dl-panel .dl-filter button{white-space:normal}
 .dl-panel .dl-info{display:flex;align-items:center;gap:5px 12px;flex-wrap:wrap}
 .dl-panel .dl-count{display:inline-flex;gap:5px}
 .dl-panel .dl-pager{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .dl-panel .dl-table{table-layout:fixed;border-collapse:collapse;width:100%}
-.dl-panel .dl-table :is(th,td){min-width:0;text-align:left;padding:10px 7px;overflow-wrap:anywhere}
+.dl-panel .dl-table :is(th,td){min-width:0;text-align:left;padding:10px 6px;overflow-wrap:anywhere}
+.dl-panel .dl-table :is(th,td):first-child{padding-left:0}
+.dl-panel .dl-table :is(th,td):last-child{padding-right:0}
 .dl-panel .dl-table td{vertical-align:top}
-.dl-panel .dl-table td>:is(b,span):first-child{display:flex;align-items:center;min-height:36px}
+.dl-panel .dl-table td>:is(b,span):first-child{display:flex;align-items:center;min-height:var(--control-height)}
 .dl-panel .dl-table th:nth-child(2){width:15%}
 .dl-panel .dl-table th:nth-child(3){width:16%}
 .dl-panel .dl-table th:nth-child(4){width:11%}
@@ -71,7 +74,7 @@ function install(){
   .dl-panel .dl-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
   .dl-panel .dl-table tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px 14px;padding-block:12px;border-top:1px solid var(--line)}
   .dl-panel .dl-table td{display:block;border:0;padding:0}
-  .dl-panel .dl-table td:before{display:block;content:attr(data-label);font-size:12px;color:var(--muted);margin-bottom:3px}
+  .dl-panel .dl-table td:before{display:block;content:attr(data-label);font-size:12px;color:var(--muted);margin-bottom:4px}
   .dl-panel .dl-table td:first-child{grid-row:1;grid-column:1}
   .dl-panel .dl-table td:nth-child(4){grid-row:1;grid-column:2}
   .dl-panel .dl-table tr.dl-pending td{background:none}

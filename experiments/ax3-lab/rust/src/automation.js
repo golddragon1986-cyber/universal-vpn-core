@@ -5,23 +5,24 @@ let view={}, data={}, templates={}, live={}, groups={}, tasks={}, meta={};
 const css=document.createElement('style');
 css.textContent=`
 .au-dialog{--dialog-width:920px;--dialog-padding:0}
-.au-dialog::backdrop{background:#050a14c9}
-.au-body,.au-foot,.au-head{padding:16px 19px}
+.au-dialog::backdrop{background:var(--backdrop)}
+.au-body,.au-foot,.au-head{padding:var(--inset)}
 .au-head,.au-foot{position:sticky;z-index:2;background:var(--surface)}
 .au-head{border-radius:14px 14px 0 0;top:0;border-bottom:1px solid var(--line)}
 .au-head h2{flex:1 1 270px;min-width:0}
 .au-foot{border-radius:0 0 14px 14px;bottom:0;border-top:1px solid var(--line)}
 .au-dialog .flex{justify-content:flex-start}
 .au-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(188px,100%),1fr));gap:12px;align-items:end}
-.au-field{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;min-width:0;font-size:13px}
-.au-grid>.flex{align-items:center;min-height:36px;font-size:13px}
-.au-dialog input:not([type=checkbox]),.au-dialog select{width:100%;height:36px;min-height:36px;font-size:14px;padding-block:6px;text-overflow:ellipsis}
-.au-dialog button:not(.au-chip button),:is(#balancers-extra,#scheduler,#templates) button{min-height:36px;padding-block:6px}
+.au-field{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;min-width:0;font-size:var(--control-size)}
+.au-field>span{color:var(--muted)}
+.au-grid>.flex{align-items:center;min-height:var(--control-height);font-size:var(--control-size)}
+.au-dialog input:not([type=checkbox]),.au-dialog select{width:100%;height:var(--control-height);min-height:var(--control-height);font-size:var(--control-size);padding-block:6px;text-overflow:ellipsis}
+.au-dialog button:not(.au-chip button),:is(#balancers-extra,#scheduler,#templates) button{min-height:var(--control-height);padding-block:6px}
 .au-wide{grid-column:1/-1}
 .au-dialog input[type=checkbox]{min-height:0;width:17px;height:17px;flex:none;margin:0;accent-color:var(--blue)}
 .au-chip{display:inline-flex;max-width:100%;align-items:center;gap:5px;border:1px solid #425f87;border-radius:7px;background:#213752;color:#d7eaff;padding:3px 7px;font-size:13px}
 .au-chip button{flex:none;border:none;background:none;min-height:20px;line-height:1;padding:1px 5px;font-size:16px}
-.au-tokens{display:flex;flex-wrap:wrap;align-items:center;gap:5px;border:1px solid #3b4a60;background:#121b29;border-radius:8px;min-height:36px;padding:3px}
+.au-tokens{display:flex;flex-wrap:wrap;align-items:center;gap:5px;border:1px solid var(--control-border);background:var(--input-bg);border-radius:8px;min-height:var(--control-height);padding:3px}
 .au-tokens select{flex:1 1 173px;min-height:28px;height:28px;border:0;padding:4px 8px}
 .au-step{border:1px solid var(--line);border-radius:10px;padding:12px;background:var(--alt)}
 .au-step summary,.au-details summary{cursor:pointer;line-height:1.55}
@@ -32,17 +33,17 @@ css.textContent=`
 .au-step .spread:has(>.au-field)>.au-actions,.au-step .spread:has(>.au-field)>button{flex:0 1 210px}
 .au-step .au-actions button{min-width:36px}
 .au-actions{display:flex;gap:7px;flex-wrap:wrap;align-items:stretch}
-.au-actions button{min-height:36px;font-size:13px;padding:6px 9px}
+.au-actions button{min-height:var(--control-height);font-size:var(--control-size);padding:6px 9px}
 .au-row{border-top:1px solid var(--line);padding-top:12px}
-.au-dialog textarea{display:block;width:100%;min-height:min(65dvh,480px);resize:vertical;font:13px/1.5 ui-monospace,monospace;color:var(--ink);background:#101826;border:1px solid var(--line);border-radius:8px;padding:12px}
+.au-dialog textarea{display:block;width:100%;min-height:min(65dvh,480px);resize:vertical;font:var(--control-size)/1.5 ui-monospace,Consolas,monospace;color:var(--ink);background:var(--input-bg);border:1px solid var(--control-border);border-radius:8px;padding:10px 12px}
 .au-sub{font-size:13px;color:var(--muted)}
 .au-tight{gap:9px}
 .au-error:empty{display:none}
 .au-dialog .au-error{flex-basis:100%}
 .au-template{grid-template-columns:minmax(0,1fr);gap:10px}
-.au-template>.au-details{min-width:0;background:var(--surface);border:1px solid var(--line);border-radius:12px;overflow-wrap:anywhere}
-.au-template>.au-details>summary{margin:0;padding:13px 16px;font-weight:650}
-.au-template>.au-details>.au-tight{padding:0 16px 16px}
+.au-template>.au-details{min-width:0;background:var(--surface);border:1px solid var(--line);border-radius:13px;overflow-wrap:anywhere}
+.au-template>.au-details>summary{margin:0;padding:13px var(--inset);font-weight:650}
+.au-template>.au-details>.au-tight{padding:0 var(--inset) var(--inset)}
 .au-card{display:grid;grid-template-columns:minmax(0,1fr);gap:11px}
 .au-pair{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
 .au-dialog .au-pair{grid-template-columns:minmax(0,1fr) minmax(112px,25%);align-items:center}
@@ -86,7 +87,6 @@ css.textContent=`
   #scheduler .au-card .au-actions,#balancers-extra .au-card .au-actions{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media(max-width:620px){
-  .au-head,.au-foot,.au-body{padding:12px}
   .au-pair{grid-template-columns:minmax(0,1fr)}
   .au-grid{grid-template-columns:repeat(auto-fit,minmax(min(154px,100%),1fr))}
   .au-step .spread:has(>.au-field)>:is(button,.au-actions,.au-field){flex-basis:100%}

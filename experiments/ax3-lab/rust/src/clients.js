@@ -28,25 +28,26 @@ function canonical(s){
 }
 const css=el('style');
 css.textContent=`
-.cp-card{container:cp-card / inline-size;--cp-actions:200px;padding:var(--inset,16px);gap:12px;min-width:0}
-.cp-header-tools{gap:6px}
-.cp-tools{margin:0}
+.cp-card{container:cp-card / inline-size;--cp-actions:200px;padding:var(--inset);gap:12px;min-width:0}
+.cp-header-tools{gap:8px}
 .cp-meta{display:flex;flex-wrap:wrap;gap:6px 16px}
-.cp-tools{display:grid;grid-template-columns:1.55fr 1fr 1fr auto auto;gap:8px;align-items:end}
-.cp-tools label,.cp-field{display:grid;gap:5px;min-width:0}
-.cp-card :is(button,input,select){min-height:36px;font-size:13px;padding:6px 9px}
-.cp-card :is(input,select){height:36px;width:100%;margin:0;text-overflow:ellipsis}
+.cp-tools{display:grid;grid-template-columns:1.55fr 1fr 1fr auto auto;gap:8px;align-items:end;margin:0}
+.cp-field{display:grid;gap:6px;min-width:0}
+.cp-field>small{font-size:var(--control-size)}
+.cp-card :is(button,input,select){min-height:var(--control-height);font-size:var(--control-size);padding:6px 9px}
+.cp-card :is(input,select){height:var(--control-height);width:100%;margin:0;text-overflow:ellipsis}
 .cp-card select{padding-right:29px}
 .cp-matrix{border-collapse:collapse;table-layout:fixed;width:100%;min-width:0}
 .cp-matrix th,.cp-matrix td{padding:10px 7px;border-bottom:1px solid var(--line);overflow-wrap:anywhere;min-width:0}
-.cp-matrix th{font-size:12px;text-align:center}
+.cp-matrix th{text-align:left}
+.cp-matrix th:last-child{text-align:right}
 .cp-matrix td{vertical-align:top}
 .cp-matrix tr:last-child td{border-bottom:0}
 .cp-matrix th:nth-child(1){width:22%}.cp-matrix th:nth-child(2){width:21%}.cp-matrix th:nth-child(3){width:25%}
-.cp-matrix input,.cp-matrix select{display:block;background:#101b2c}
+.cp-matrix input,.cp-matrix select{display:block}
 .cp-matrix small{display:block;font-size:12px;line-height:1.45;margin:3px 1px 0}
 .cp-matrix small:empty{display:none}
-.cp-matrix td>span:first-child,.cp-matrix .cp-actions>small{display:flex;align-items:center;min-height:36px;margin:0}
+.cp-matrix td>span:first-child,.cp-matrix .cp-actions>small{display:flex;align-items:center;min-height:var(--control-height);margin:0}
 .cp-matrix .cp-actions{display:grid;grid-template-columns:104px 84px;gap:6px;justify-content:end}
 .cp-matrix .cp-actions button{padding-inline:6px}
 .cp-matrix .cp-actions>:only-child{grid-column:1/-1;justify-self:end}
@@ -60,9 +61,8 @@ css.textContent=`
 .cp-sync summary{cursor:pointer}
 .cp-sync summary~div{margin-top:5px}
 .cp-card .cp-option{align-self:center}
-.cp-more{display:grid;gap:10px}
-.cp-more>.box{padding:14px;gap:12px}
-.cp-more>.box h2{font-size:15px}
+.cp-more{display:grid;gap:inherit;min-width:0}
+.cp-more>.box{padding:var(--inset);gap:12px}
 .cp-matrix input[readonly]{border-color:transparent;background:transparent}
 .cp-card button:disabled{cursor:default}
 @container cp-card (min-width:781px){
@@ -82,7 +82,7 @@ css.textContent=`
   .cp-tools label:first-child{grid-column:1/-1}
   .cp-matrix,.cp-matrix tbody{display:block;width:100%}
   .cp-matrix thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
-  .cp-matrix tr{display:grid;gap:10px;grid-template-columns:repeat(2,minmax(0,1fr));padding-block:14px;border-top:1px solid var(--line)}
+  .cp-matrix tr{display:grid;gap:10px;grid-template-columns:repeat(2,minmax(0,1fr));padding-block:12px;border-top:1px solid var(--line)}
   .cp-matrix tr td{display:block;padding:0;border:none;text-align:left;align-self:start}
   .cp-matrix tr td[data-label]::before{content:attr(data-label);color:var(--muted);display:block;font-size:12px;margin-bottom:4px}
   .cp-matrix .cp-actions{grid-template-columns:1fr 1fr}

@@ -234,13 +234,17 @@ window.renderVethCard=(host,v)=>{
   const key=JSON.stringify([v,!!waiting]);
   if(host._veth===key)return;
   host._veth=key;
-  const label=el(host.id==='core-veth'?'h3':'h2','','Сеть контейнера VETH'),head=spread(label);
-  if(v?.managed&&!window.inFirstSetup?.())head.append(writeButton('Изменить сеть',()=>editVeth(v),!!waiting));
+  const core=host.id==='core-veth',label=el(core?'h3':'h2','','Сеть контейнера VETH');
   const cell=(key,value)=>make('div','',hint(key),el('b','',value||'—'));
-  host.replaceChildren(head,make('div','veth-info',cell('IPv4 контейнера / маска',v?.cidr),
-    cell('Шлюз RouterOS (IPv4)',v?.gateway),cell('Подсеть VETH',v?.network)));
-  if(!v?.managed)host.append(hint('В этой установке панель не управляет сетью VETH. Доступен только просмотр.'));
-  if(v?.change?.state==='failed'&&!waiting)host.append(el('div','negative',v.change.message||'Не удалось изменить сеть VETH.'))
+  const info=make('div','veth-info',cell('IPv4 контейнера / маска',v?.cidr),
+    cell('Шлюз RouterOS (IPv4)',v?.gateway),cell('Подсеть VETH',v?.network));
+  const head=core?make('div','ros-info',label,info):spread(label);
+  host.replaceChildren(head);
+  if(v?.managed&&!window.inFirstSetup?.())(core?host:head).append(writeButton('Изменить сеть',()=>editVeth(v),!!waiting));
+  if(!core)host.append(info);
+  const notes=core?head:host;
+  if(!v?.managed)notes.append(hint('В этой установке панель не управляет сетью VETH. Доступен только просмотр.'));
+  if(v?.change?.state==='failed'&&!waiting)notes.append(el('div','negative',v.change.message||'Не удалось изменить сеть VETH.'))
 };
 function navigate(index){
   step=Math.min(pages.length-1,Math.max(0,index));

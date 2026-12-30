@@ -38,12 +38,13 @@ const words={
 };
 const style=el('style');
 style.textContent=`
-#client-stats{container:client-stats / inline-size;min-width:0;gap:14px}
+#client-stats{container:client-stats / inline-size;min-width:0;padding:var(--inset);gap:12px}
 .cs-tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.cs-tools>:is(input,select,button){font-size:var(--control-size);padding:6px 9px}
 .cs-tools input[type=search]{flex:1 1 200px;min-width:0}
 .cs-tools select{width:auto;max-width:100%}
-.cs-view{display:flex;align-items:stretch;gap:3px;padding:3px;border:1px solid var(--line);border-radius:8px;background:#121b29}
-.cs-view button{background:transparent;border:0;border-radius:6px;color:var(--muted);padding:4px 11px;font-size:13px;min-height:calc(var(--control-height) - 8px)}
+.cs-view{display:flex;align-items:stretch;gap:3px;padding:3px;border:1px solid var(--control-border);border-radius:8px;background:var(--input-bg)}
+.cs-view button{background:transparent;border:0;border-radius:6px;color:var(--muted);padding:4px 11px;font-size:var(--control-size);min-height:calc(var(--control-height) - 8px)}
 .cs-view button[aria-pressed=true]{color:white;background:#2c456e}
 @container client-stats (max-width:440px){.cs-tools .cs-view{flex:1}.cs-view button{flex:1}}
 .cs-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border:1px solid var(--line);border-radius:10px;overflow:hidden}
@@ -51,7 +52,11 @@ style.textContent=`
 .cs-summary>div+div{border-left:1px solid var(--line)}
 .cs-summary b{display:block;font-variant-numeric:tabular-nums;font-size:18px;margin-top:3px}
 #client-stats table{table-layout:fixed;font-variant-numeric:tabular-nums}
-#client-stats :is(th,td){min-width:0;padding:10px 8px;text-align:right;overflow-wrap:anywhere}
+#client-stats :is(th,td){min-width:0;padding:10px 6px;text-align:right;overflow-wrap:anywhere}
+@container client-stats (min-width:761px){
+ #client-stats :is(th,td):first-child:not(:only-child){padding-left:0}
+ #client-stats :is(th,td):last-child:not(:only-child){padding-right:0}
+}
 #client-stats :is(th,td):first-child{width:30%;text-align:left}
 #client-stats th:nth-child(2){width:14%}
 #client-stats .cs-address{background:none;border:0;display:flex;align-items:center;gap:8px;color:var(--blue);text-align:left;padding:0;min-height:32px;max-width:100%}
@@ -85,7 +90,7 @@ style.textContent=`
  #client-stats tr[data-ip] td:last-child:before{margin:0}
  .cs-share{flex:1}
  .cs-share progress{width:auto;flex:1;max-width:none}
- #client-stats td[data-label]:before{content:attr(data-label);display:block;color:var(--muted);font-size:11px;margin-bottom:3px}
+ #client-stats td[data-label]:before{content:attr(data-label);display:block;color:var(--muted);font-size:12px;margin-bottom:4px}
  .cs-share{justify-content:flex-end}
  .cs-tools input[type=search]{flex-basis:100%}
 }

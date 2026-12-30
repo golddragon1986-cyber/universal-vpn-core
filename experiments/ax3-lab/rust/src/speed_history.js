@@ -23,8 +23,7 @@ const css=el('style');
 css.textContent=String.raw`
 .sp-limits{display:flex;flex-wrap:wrap;gap:12px 18px;align-items:end;min-width:0}
 #speed-console>.sp-limits{width:min(100%,820px);margin:0 auto;border-top:1px solid #2e4056;padding:14px clamp(16px,4cqi,38px)}
-.sp-limits label{display:grid;min-width:0;gap:4px;flex:0 1 144px;font-size:12px;color:var(--muted)}
-.sp-limits select{width:100%}
+.sp-limits label{flex:0 1 144px}
 #speed-console>.sp-limits label{flex:1 1 140px}
 @container speed (max-width:640px){
  #speed-console>.sp-limits label{flex-basis:calc(50% - 10px)}
@@ -33,11 +32,11 @@ css.textContent=String.raw`
 .sp-limit-help{flex:1 1 210px;font-size:12px;color:var(--muted);align-self:center;line-height:1.55}
 .sp-limit-help.warn{color:var(--orange)}
 #sp-archive{padding:0;overflow:hidden}
-#sp-archive h3{display:flex;justify-content:space-between;align-items:center;padding:14px 17px}
+#sp-archive h3{display:flex;justify-content:space-between;align-items:center;padding:14px var(--inset)}
 #sp-archive h3 small{font-weight:500;color:var(--muted)}
 #sp-archive details{border-top:1px solid var(--line);background:transparent;border-radius:0;padding:0}
 #sp-archive details[open] summary{background:#1c293c}
-#sp-archive summary{cursor:pointer;display:flex;align-items:center;gap:12px;min-height:54px;padding:12px 17px;list-style:none}
+#sp-archive summary{cursor:pointer;display:flex;align-items:center;gap:12px;min-height:54px;padding:12px var(--inset);list-style:none}
 #sp-archive summary::-webkit-details-marker{display:none}
 #sp-archive summary:before{content:'';flex:none;width:7px;height:7px;border:solid #a9bedb;border-width:0 2px 2px 0;transform:rotate(-45deg)}
 #sp-archive details[open] summary:before{transform:rotate(45deg)}
@@ -50,7 +49,7 @@ css.textContent=String.raw`
 .sp-stat{display:flex;gap:12px;align-items:center;justify-content:flex-end;flex-wrap:wrap}
 .sp-stat span:first-child{color:#54e5cd}
 .sp-stat span+span{color:#b59aff}
-.sp-body{padding:14px 16px}
+.sp-body{padding:14px var(--inset)}
 .sp-body .sp-meta{font-size:12px;color:var(--muted);display:flex;flex-wrap:wrap;gap:4px 18px;margin-bottom:12px}
 .sp-body small{display:block;color:var(--muted)}
 .sp-body small.sp-failed{color:var(--orange)}
@@ -66,7 +65,6 @@ css.textContent=String.raw`
  .sp-limits{gap:8px}
  .sp-limits label{flex:1 1 40%}
  .sp-limits .sp-limit-help{flex-basis:100%}
- #sp-archive summary{padding:12px}
  .sp-summary{grid-template-columns:minmax(0,1fr) auto}
  .sp-summary time{font-size:12px}
  .sp-summary .sp-subtitle,.sp-summary .sp-stat{grid-column:1/-1;justify-content:start}
@@ -83,7 +81,8 @@ function limits(source,defaults){
  const current=times.includes(stored?.seconds)&&sizes.includes(stored?.mib)?stored:defaults;
  const root=el('div','sp-limits'),note=el('div','sp-limit-help');
  const select=(type,title,values,unit)=>{
-   const label=el('label','',title),c=writeControl(el('select'));
+   const label=el('label','form-field'),c=writeControl(el('select'));
+   label.append(el('span','',title));
    c.id='sp-'+source+'-'+type;
    for(const v of values){
      const label=type==='family'?(v?'IPv'+v:'Авто'):type==='streams'?(v?String(v):'Авто'):v?v+' '+unit:'Нет';

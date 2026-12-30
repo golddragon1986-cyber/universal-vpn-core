@@ -3,7 +3,7 @@
 'use strict';
 const css=el('style');
 css.textContent=[
-  ':is(#vpn-extra,.vpn-panel) .box{padding:14px}:is(#vpn-extra,.vpn-panel) .stack{gap:12px}',
+  ':is(#vpn-extra,.vpn-panel) .box{padding:var(--inset)}:is(#vpn-extra,.vpn-panel) .stack{gap:12px}',
   '.v-profile{border-top:1px solid var(--line)}.v-profile>.v-row{cursor:pointer}.v-link[aria-expanded]::before{content:"▸";margin-right:7px;color:var(--muted)}.v-link[aria-expanded=true]::before{content:"▾"}',
   '.v-members{margin:0 12px 12px 24px;padding:8px 12px;background:var(--alt);border:1px solid var(--line);border-radius:8px}.v-members .v-row{padding:7px 0}.v-members>.hint{display:block;margin:0 6px 6px}',
   '.v-sub{border:1px solid var(--line);border-radius:11px;background:var(--surface)}',
@@ -16,26 +16,26 @@ css.textContent=[
   '.v-link{border:0;background:transparent;display:block;text-align:left;padding:2px 6px;min-width:0;overflow-wrap:anywhere}',
   '.v-link:hover:enabled{color:var(--blue)}.v-row .flex,.v-sub .flex{gap:6px}',
   '.v-flag-source{display:inline-block;color:var(--muted);font-size:12px;font-weight:400;line-height:1.4}.v-link .v-flag-source{margin-inline-start:8px}',
-  ':is(#vpn-extra,.vpn-panel) button:not(.v-link){font-size:13px;min-height:36px;padding:6px 10px}',
+  ':is(#vpn-extra,.vpn-panel) button:not(.v-link){font-size:var(--control-size);min-height:var(--control-height);padding:6px 10px}',
   '.v-row .v-test,.v-row .v-toggle{min-width:104px}.v-row .v-toggle.positive{background:#193e37;border-color:#255346}',
   '.v-search{display:grid;gap:9px}',
-  '.v-tools{display:flex;flex-wrap:wrap;gap:7px;align-items:center}.v-tools .v-bulk{display:flex;align-items:stretch;gap:7px;flex-basis:100%}.v-tools .hint{margin:0}:is(#vpn-extra,.vpn-panel) .v-tools button{padding-inline:10px;font-size:13px}',
+  '.v-tools{display:flex;flex-wrap:wrap;gap:7px;align-items:center}.v-tools .v-bulk{display:flex;align-items:stretch;gap:7px;flex-basis:100%}.v-tools .hint{margin:0}:is(#vpn-extra,.vpn-panel) .v-tools button{padding-inline:10px;font-size:var(--control-size)}',
   '@media(max-width:850px){:is(#vpn-extra,.vpn-panel) .v-tools{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:stretch}:is(#vpn-extra,.vpn-panel) .v-tools button{padding:7px 5px;line-height:1.25;white-space:normal;overflow-wrap:anywhere}:is(#vpn-extra,.vpn-panel) .v-tools>button:first-child:nth-last-of-type(3){grid-column:1/-1}:is(#vpn-extra,.vpn-panel) .v-tools .v-bulk{grid-column:1/-1;display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}}',
-  '.v-dlg{--dialog-width:805px;--dialog-padding:18px}',
+  '.v-dlg{--dialog-width:805px;--dialog-padding:var(--inset)}',
   '.v-small{--dialog-width:560px}.v-dlg form{display:grid;gap:15px;grid-template-columns:minmax(0,1fr)}',
   '.v-dependencies{margin:0;padding-left:18px;overflow-wrap:anywhere;line-height:1.55}.v-dlg .v-group{min-width:0}',
-  '.v-dlg .flex{flex-wrap:wrap}.v-dlg .segments{align-self:start}.v-dlg label.flex{display:grid;grid-template-columns:21px minmax(0,1fr);align-items:center;min-height:36px}',
-  '.v-field{display:flex;flex-direction:column;justify-content:end;gap:5px;font-size:13px;min-width:0}',
-  '.v-field input,.v-field select,.v-field textarea{width:100%;font-size:14px}.v-wide,.v-grid>.v-field:has(textarea){grid-column:1/-1}',
+  '.v-dlg .flex{flex-wrap:wrap}.v-dlg .segments{align-self:start}.v-dlg label.flex{display:grid;grid-template-columns:21px minmax(0,1fr);align-items:center;min-height:var(--control-height)}',
+  '.v-field{display:flex;flex-direction:column;justify-content:end;gap:6px;font-size:var(--control-size);min-width:0}.v-field>span{color:var(--muted)}',
+  '.v-field input,.v-field select,.v-field textarea{width:100%;font-size:var(--control-size)}.v-wide,.v-grid>.v-field:has(textarea){grid-column:1/-1}',
   ':is(#vpn-extra,.vpn-panel) input[type=checkbox],.v-dlg input[type=checkbox]{width:17px;height:17px;margin:2px;min-height:0;cursor:pointer;accent-color:var(--blue);flex:none}',
-  '.v-dlg textarea{display:block;width:100%;resize:vertical;min-height:76px;border:1px solid #3b4a60;padding:11px;color:var(--ink);background:#121b29;border-radius:8px;font:13px/1.5 Consolas,monospace}',
+  '.v-dlg textarea{display:block;width:100%;resize:vertical;min-height:76px;border:1px solid var(--control-border);padding:10px 12px;color:var(--ink);background:var(--input-bg);border-radius:8px;font:var(--control-size)/1.5 ui-monospace,Consolas,monospace}',
   '.v-dlg textarea:focus{outline:2px solid var(--blue)}.v-dlg textarea.v-source{min-height:36vh}.v-dlg textarea.v-json{min-height:min(66dvh,480px);white-space:pre-wrap;overflow-wrap:anywhere}',
   '.v-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:end}.v-group{border:1px solid var(--line);border-radius:9px;padding:13px;min-width:0;margin:0}',
   '.v-group legend{padding:0 6px;color:#c5d7f0;font-weight:650;font-size:13px}.v-dlg .v-buttons{position:sticky;bottom:0;padding:10px 0;background:var(--surface);border-top:1px solid var(--line);display:flex;gap:9px;justify-content:flex-end;align-items:center;flex-wrap:wrap}',
   '.v-dlg .v-buttons .negative{margin-right:auto}.v-dlg .v-buttons .v-error{width:100%;font-size:13px;white-space:pre-line;overflow-wrap:anywhere;line-height:1.45}.v-dlg .v-error:empty{display:none}',
   ':is(#vpn-extra,.vpn-panel) .v-search{grid-template-columns:repeat(4,minmax(0,1fr));align-items:end}:is(#vpn-extra,.vpn-panel) .v-search select{white-space:nowrap;text-overflow:ellipsis}',
   ':is(#vpn-extra,.vpn-panel) .v-heading{align-items:center;gap:12px;flex-wrap:wrap}:is(#vpn-extra,.vpn-panel) .v-heading .flex{gap:7px;flex-wrap:wrap}:is(#vpn-extra,.vpn-panel) .v-heading input{max-width:100%;width:210px}',
-  ':is(#vpn-extra,.vpn-panel) .v-index{gap:0;min-width:0;background:var(--surface);border:1px solid var(--line);border-radius:11px;overflow:hidden}',
+  ':is(#vpn-extra,.vpn-panel) .v-index{gap:0;min-width:0;background:var(--surface);border:1px solid var(--line);border-radius:13px;overflow:hidden}',
   ':is(#vpn-extra,.vpn-panel) .v-sub{border:0;border-bottom:1px solid var(--line);border-radius:0}:is(#vpn-extra,.vpn-panel) .v-sub:last-child{border-bottom:0}:is(#vpn-extra,.vpn-panel) .v-sub>summary{border-radius:0;gap:9px;padding:12px}',
   '.v-sub>summary .v-title{display:flex;flex-wrap:wrap;align-items:baseline;gap:3px 7px;min-width:0}.v-sub .v-title small{margin:0}.v-sub .v-title .v-quota{flex:1 0 100%;font-size:12px}',
   '.v-sub .v-heading-name,.v-title b{overflow-wrap:anywhere;min-width:0}.v-sub .v-subtools{justify-content:flex-end;align-items:center;gap:6px}',
@@ -54,20 +54,20 @@ css.textContent=[
   `
   .v-index>.v-warp-heading{padding:10px 15px;background:var(--alt);line-height:1.5}
   .v-index>.v-warp-heading:not(:first-child){border-top:1px solid var(--line)}
-  .v-warp-report{padding:11px 15px;background:var(--surface);border:1px solid var(--line);border-radius:11px;overflow-wrap:anywhere}
+  .v-warp-report{padding:11px var(--inset);background:var(--surface);border:1px solid var(--line);border-radius:13px;overflow-wrap:anywhere}
   .v-warp-report strong{color:var(--green)}
   .v-warp-report small{display:block;margin-top:3px}
   .v-warp-actions{justify-content:flex-end;border-top:1px solid var(--line);padding-top:8px;margin-top:3px}
   :is(#vpn-extra,.vpn-panel) :is(input:not([type=checkbox]),select),.v-dlg :is(input:not([type=checkbox]),select){
-    height:36px;min-height:36px;padding-block:6px;text-overflow:ellipsis
+    height:var(--control-height);min-height:var(--control-height);padding-block:6px;text-overflow:ellipsis
   }
-  .v-dlg button:not(.v-link){min-height:36px;padding-block:6px}
+  .v-dlg button:not(.v-link){min-height:var(--control-height);padding-block:6px}
   :is(#vpn-extra,.vpn-panel) .segments,.v-dlg .segments{padding:3px;box-sizing:border-box}
-  :is(#vpn-extra,.vpn-panel) .segments button:not(.v-link),.v-dlg .segments button:not(.v-link){min-height:28px;padding-block:4px}
+  :is(#vpn-extra,.vpn-panel) .segments button:not(.v-link),.v-dlg .segments button:not(.v-link){min-height:var(--tab-height);padding-block:4px}
   :is(#vpn-extra,.vpn-panel) .v-entry .v-expand{min-height:24px}
   :is(#vpn-extra,.vpn-panel) .v-entry .v-flag,:is(#vpn-extra,.vpn-panel) .v-members .v-flag{justify-self:center}
-  :is(#vpn-extra,.vpn-panel) .v-subline button{padding-inline:9px;min-height:36px}
-  .v-dlg .v-buttons button{font-size:13px;padding-inline:10px}
+  :is(#vpn-extra,.vpn-panel) .v-subline button{padding-inline:9px;min-height:var(--control-height)}
+  .v-dlg .v-buttons button{font-size:var(--control-size);padding-inline:10px}
   .v-dlg .v-inside .spread>div{flex:1 1 11rem}
   .v-dlg .v-inside .spread>button{flex:0 1 150px}
   @media(max-width:760px){

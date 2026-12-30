@@ -37,13 +37,11 @@ function transitions(v,scenarios){
 
 function mount(host){
   const field=(name,id)=>{
-    const row=el('label','stack'),select=el('select');
-    row.style.gap='5px';select.id=id;
-    select.style.cssText='width:100%;text-overflow:ellipsis';
-    row.append(el('span','hint',name),select);host.append(row);
+    const row=el('label','form-field'),select=el('select');
+    select.id=id;
+    row.append(el('span','',name),select);host.append(row);
     return select
   };
-  host.style.gap='10px';
   const main=field('Основной маршрут','home-route');
   const scenario=field('Сценарий','home-scenario');
   const note=el('div','hint');

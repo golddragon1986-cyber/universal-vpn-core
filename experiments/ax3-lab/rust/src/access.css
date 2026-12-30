@@ -9,7 +9,7 @@
 .access-page *, .access-dialog * {box-sizing:border-box}
 .access-page :is(h1,h2,p), .access-dialog :is(h2,p) {margin:0}
 .access-page h1 {font-size:clamp(23px,3vw,28px); letter-spacing:-.7px; line-height:1.2}
-.access-page h2,.access-dialog h2 {font-size:17px; line-height:1.35}
+.access-page h2,.access-dialog h2 {font-size:16px; line-height:1.4; letter-spacing:-.15px}
 .access-page header,.access-page .brand,.access-actions,.access-title,.access-row {
   display:flex; align-items:center; gap:10px; min-width:0; flex-wrap:wrap
 }
@@ -18,17 +18,17 @@
 .access-page .brand {font-size:16px; font-weight:740; letter-spacing:-.3px; flex-wrap:nowrap}
 .access-page .brand svg {width:35px;height:35px;flex-shrink:0}
 .access-page :is(button,input,select),.access-dialog :is(button,input,select) {
-  font:inherit; color:inherit; min-width:0; max-width:100%; border:1px solid #3b4a60;
-  border-radius:8px; background:#101927; padding:7px 12px; min-height:38px; line-height:1.35
+  font:inherit; font-size:var(--control-size,13px); color:var(--ink); min-width:0; max-width:100%; border:1px solid var(--control-border,#3b4a60);
+  border-radius:8px; background:var(--input-bg,#121b29); padding:6px 12px; min-height:var(--control-height,36px); line-height:1.35
 }
 .access-page button,.access-dialog button {background:var(--raised); cursor:pointer; font-weight:600}
-.access-page button:hover,.access-dialog button:hover {border-color:var(--blue)}
-.access-page button:disabled,.access-dialog button:disabled {opacity:.55;cursor:wait}
-.access-page :focus-visible,.access-dialog :focus-visible {outline:2px solid var(--blue);outline-offset:2px}
+.access-page button:enabled:hover,.access-dialog button:enabled:hover {background:#304058;border-color:#536888}
+.access-page button:disabled,.access-dialog button:disabled {opacity:.63;cursor:wait}
+.access-page :focus-visible,.access-dialog :focus-visible {outline:2px solid var(--blue);outline-offset:3px}
 .access-page .access-primary,.access-dialog .access-primary,#security .access-primary {
-  background:#305fc7; border-color:#4979df; color:#fff; font-weight:650
+  background:var(--primary,#315fe3); border-color:var(--primary-border,#477aff); color:#fff; font-weight:600
 }
-.access-page .access-primary:hover,.access-dialog .access-primary:hover,#security .access-primary:hover {background:#386ddf}
+.access-page .access-primary:enabled:hover,.access-dialog .access-primary:enabled:hover,#security .access-primary:enabled:hover {background:var(--primary-hover,#3a6bf9)}
 .access-page .access-link {background:none;border:0;padding:0;min-height:28px;color:var(--blue)}
 #access-main {max-width:970px; margin:auto; padding:clamp(14px,3vw,32px);display:grid;grid-template-columns:minmax(0,1fr);gap:22px}
 #access-main>section,.access-dialog {
@@ -44,13 +44,12 @@ dialog.access-dialog:modal {
 }
 dialog.access-dialog:modal::before,dialog.access-dialog:modal::after {display:none}
 dialog.access-dialog:modal p {margin:0}
-.access-dialog::backdrop {background:#070c16bf}
+.access-dialog::backdrop {background:var(--backdrop,#030712bf)}
 .access-dialog .access-close {font-size:22px; background:none; border-color:transparent; min-width:36px; padding:0}
 .access-stack,.access-form,.access-label {display:grid;grid-template-columns:minmax(0,1fr);gap:15px;min-width:0}
 .access-form {margin-top:8px}
-.access-label {gap:5px;font-weight:550}
-.access-label :is(input,select) {font-weight:400;width:100%;height:40px}
-.access-form .access-primary {min-height:42px}
+.access-label {gap:6px;font-size:var(--control-size,13px);color:var(--muted)}
+.access-label :is(input,select) {font-weight:400;width:100%;height:var(--control-height,36px)}
 .access-note {color:var(--muted); line-height:1.45; margin:0}
 .access-error,.access-danger {color:var(--red)}
 .access-success {color:var(--green)}
@@ -118,9 +117,10 @@ html[data-read-only] #security .access-table td:last-child {width:auto; text-ali
 .guest-entries li {padding:7px 0;font:13px/1.5 ui-monospace,Consolas,monospace}
 .guest-entries li+li {border-top:1px solid #263449}
 .access-scroll {min-width:0;overflow:auto;max-height:60vh}
-.access-table {width:100%;border-spacing:0;border-collapse:collapse;table-layout:auto;font-size:14px}
+.access-table {width:100%;border-spacing:0;border-collapse:collapse;table-layout:auto;font-size:var(--control-size,13px)}
 .access-table :is(th,td) {text-align:left;padding:10px 8px;overflow-wrap:anywhere;border-bottom:1px solid var(--line)}
-.access-table th {position:sticky;top:0;background:var(--alt);color:var(--muted);font-weight:550;z-index:1}
+.access-table th {position:sticky;top:0;background:var(--raised);color:#c4d2e8;font-size:12px;font-weight:600;z-index:1}
+.access-table th:last-child {text-align:right}
 .access-table tr:last-child td {border-bottom:0}
 .access-table tbody tr:hover {background:var(--alt)}
 .access-table td:first-child {width:1%;white-space:nowrap;max-width:38vw;overflow:hidden;text-overflow:ellipsis}

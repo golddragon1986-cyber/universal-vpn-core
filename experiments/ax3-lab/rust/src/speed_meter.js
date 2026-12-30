@@ -58,7 +58,7 @@ const style=String.raw`
 .sp-location{display:flex;align-items:center;min-height:var(--control-height);flex-wrap:wrap;gap:3px 12px}
 .sp-side strong{font-size:18px;line-height:1.3}
 .sp-side select{width:100%;text-overflow:ellipsis}
-.sp-side span,.sp-side label{color:var(--muted);font-size:13px}
+.sp-side span,.sp-side label{color:var(--muted);font-size:var(--control-size)}
 .sp-side em{color:var(--ink);font-size:14px;font-style:normal;overflow-wrap:anywhere}
 .sp-side .sp-flag{display:flex;align-items:center;gap:7px;color:var(--ink);font-weight:550;margin-bottom:3px}
 .sp-flag svg{width:20px;height:20px;color:var(--blue)}
@@ -73,12 +73,13 @@ const style=String.raw`
 #sp-arc{transition:stroke-dasharray .22s ease-out}
 #sp-needle{transition:transform .22s ease-out;transform-origin:180px 166px}
 #diagnostics #sp-launch{position:absolute;border-radius:50%;width:43%;aspect-ratio:1;top:50.3%;left:50%;transform:translate(-50%,-50%);border:2px solid #52dfd0;background:radial-gradient(circle at 50% 30%,#21445a,#102a42);font-size:clamp(18px,2.9cqi,27px);box-shadow:0 0 0 7px #54e5cd10,0 0 42px #48f6e429,inset 0 0 29px #24cbd922;padding:0;font-weight:550;letter-spacing:-.025em}
-#sp-launch:hover:enabled{box-shadow:0 0 0 7px #54e5cd1f,0 0 40px #48f6e451;background:#1f4257}
-#sp-launch.sp-running{background:#121d2e;display:flex;flex-direction:column;gap:2px;box-shadow:none;border-color:#58758b;font-size:13px}
+#diagnostics #sp-launch:hover:enabled:not(.sp-running){box-shadow:0 0 0 7px #54e5cd1f,0 0 40px #48f6e451;background:#1f4257}
+#diagnostics #sp-launch.sp-running{background:#121d2e;display:flex;flex-direction:column;gap:2px;box-shadow:none;border-color:#58758b;font-size:var(--control-size)}
+#diagnostics #sp-launch.sp-running:hover:enabled{border-color:var(--red)}
 #sp-launch>*{pointer-events:none}
 #sp-launch.sp-running b{font-size:clamp(27px,4cqi,38px);font-weight:560;letter-spacing:-.04em}
 #sp-launch.sp-running small{color:var(--muted);font-size:12px}
-#sp-launch.sp-running span{font-size:12px;color:#ffaba5;margin-top:3px}
+#sp-launch.sp-running span{font-size:12px;color:var(--red);margin-top:3px}
 .sp-phase{position:absolute;bottom:3%;width:88%;text-align:center;font-size:13px;color:var(--muted)}
 .sp-phase>div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .sp-bottom{border-top:1px solid #2e4056;padding:13px 20px;display:flex;gap:6px 18px;justify-content:space-between;color:var(--muted);font-size:12px;flex-wrap:wrap;background:#101a29}
