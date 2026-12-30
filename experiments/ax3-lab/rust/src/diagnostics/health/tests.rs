@@ -64,23 +64,47 @@ fn guard_marks_emergency_as_failure_and_skips_untrusted_dns() {
 }
 
 #[test]
-fn real_exceptions_do_not_prove_fakeip_is_broken_or_working() {
-    let state =
-        json!({"view":{"dns":{"mode":"fake-ip"},"network":{"summary":{"fake_sets":["list"]}}}});
+fn only_proven_dns_mismatches_are_errors() {
     let answers = |fake: bool| Ok(json!({"answers":["192.0.2.1"],"fake_ip":fake,"status":0}));
-    let rows = dns(&state, |server, name| {
+    let rows = dns(&[None; 3], |server, name| {
         answers(server == "listener" && name == "t.me")
     });
     assert_eq!(rows.last().unwrap()["detail"], "FakeIP");
-    let rows = dns(&state, |_, _| answers(false));
-    assert_eq!(rows.last().unwrap()["code"], "fakeUnknown");
-    let rows = dns(&json!({"view":{"dns":{"mode":"redir-host"}}}), |_, _| {
-        answers(true)
+    let rows = dns(&[None; 3], |_, _| answers(false));
+    assert_eq!(rows.last().unwrap()["level"], "skip");
+    assert!(!rows.iter().any(|r| r["level"] == "warn"));
+    let rows = dns(&[Some(false); 3], |_, name| {
+        assert_eq!(name, "example.com");
+        answers(false)
     });
+    assert!(rows.iter().all(|r| r["level"] == "pass"));
+    let rows = dns(&[Some(false); 3], |_, _| answers(true));
     assert_eq!(rows.last().unwrap()["code"], "unexpectedFake");
-    let rows = dns(&state, |_, _| Ok(json!({"status":3,"answers":[]})));
+    let rows = dns(&[Some(false), Some(true), Some(false)], |_, _| answers(false));
+    assert_eq!(rows.last().unwrap()["name"], "www.youtube.com");
+    assert_eq!(rows.last().unwrap()["code"], "expectedFake");
+    assert_eq!(rows.last().unwrap()["level"], "error");
+    let rows = dns(&[None; 3], |_, _| Ok(json!({"status":3,"answers":[]})));
     assert_eq!(rows.len(), 2);
     assert!(rows.iter().all(|r| r["level"] == "error"));
+}
+
+#[test]
+fn unused_empty_groups_are_excluded_before_counting_or_probing() {
+    let view=json!({"automation":{"balancers":{
+        "BAL-warp":{"name":"Warp","effective":[]},
+        "LOADBALANCE":{"name":"LOADBALANCE","effective":[],"default":true}
+    }}});
+    let (rows,next,total)=probes(&view,Some(&BTreeSet::new()),0).unwrap();
+    assert_eq!((next,total),(None,0));
+    assert_eq!(rows[0]["code"],"noPools");
+    for key in ["LOADBALANCE","BAL-warp"] {
+        let used=BTreeSet::from([key.to_string()]);
+        let (rows,_,total)=probes(&view,Some(&used),0).unwrap();
+        assert_eq!(total,1);
+        assert_eq!(rows[0]["code"],"emptyPool");
+        assert_eq!(rows[0]["level"],"warn");
+    }
 }
 
 #[test]
@@ -121,9 +145,9 @@ fn probes_never_count_an_empty_or_bypassed_pool_as_healthy() {
         probe_item("v", "x", false, 1, no_get, |_| Err("timeout"))["code"],
         "vpnError"
     );
-    let rows = probes(&json!({"nodes":[{"enabled":false}]}), false, 0).unwrap();
+    let rows = probes(&json!({"nodes":[{"enabled":false}]}), None, 0).unwrap();
     assert_eq!(rows.0[0]["code"], "noVpn");
-    assert!(probes(&json!({}), false, 1).is_err());
+    assert!(probes(&json!({}), None, 1).is_err());
 }
 
 #[test]

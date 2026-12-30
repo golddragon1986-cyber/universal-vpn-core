@@ -1984,14 +1984,15 @@ pub(crate) fn health_delay(channel: &str) -> Checked<u64> {
 }
 
 // Use normal compilation and validation without publication, reload or repair.
-pub(crate) fn review_config(state: &Value, draft: bool) -> Checked<()> {
+pub(crate) fn review_config(state: &Value, draft: bool) -> Checked<Value> {
     let id = state["id"].as_str().ok_or("Нет активного сценария")?;
     let candidate = if draft {
         build(plan_id(state, id), &as_candidate(state))?
     } else {
         build(id, state)?
     };
-    crate::personal::check_core(&candidate.config)
+    crate::personal::check_core(&candidate.config)?;
+    Ok(candidate.config)
 }
 
 fn probe_delay(path: &str) -> Checked<Value> {

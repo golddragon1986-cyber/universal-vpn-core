@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 
 #[cfg(test)]
 mod tests;
+mod pools;
+mod dns_policy;
 
 // The browser requests individual steps, but only server-generated results
 // from a single, complete revision can replace the last report.
@@ -17,7 +19,25 @@ const DAMAGED: &str = "Не удалось прочитать отчёт про�
 const INCOMPLETE: &str = "Проверка прервана. Запустите её снова.";
 static CHECK: Mutex<Option<Pending>> = Mutex::new(None);
 
+// Keep only the derived checks for this revision. A hot reload may leave
+// run.json older than the applied configuration. Never inspect a draft here.
+struct Analysis {
+    pools: BTreeSet<String>,
+    dns: dns_policy::Samples,
+}
+
+impl Analysis {
+    fn new(state: &Value) -> Checked<Self> {
+        let config = native::review_config(state, false)?;
+        Ok(Self {
+            pools: pools::used(&config, &state["view"], text(&state["channel"])),
+            dns: dns_policy::samples(&config),
+        })
+    }
+}
+
 struct Pending {
+    analysis: Option<Checked<Analysis>>,
     token: String,
     generation: Value,
     revision: Value,
@@ -32,6 +52,7 @@ impl Pending {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Self {
+            analysis: None,
             token: format!("{}-{seq}", crate::dashboard::timestamp()),
             generation: state["generation"].clone(),
             revision: state["view"]["revision"].clone(),
@@ -203,53 +224,44 @@ fn guard_report(status: &Value, check_dns: impl FnOnce(&str) -> Checked<()>) -> 
     vec![netwatch, mode, fallback]
 }
 
-fn dns(state: &Value, mut ask: impl FnMut(&str, &str) -> Checked<Value>) -> Vec<Value> {
-    const NAME: &str = "example.com";
-    let view = &state["view"];
-    let summary = &view["network"]["summary"];
-    let mode = text(&view["dns"]["mode"]);
-    let fake = mode == "fake-ip";
+fn dns(expected: &dns_policy::Samples, mut ask: impl FnMut(&str, &str) -> Checked<Value>) -> Vec<Value> {
+    let name = dns_policy::NAMES[0];
     let valid = |v: &Value| v["status"] == 0 && !list(&v["answers"]).is_empty();
     let mut out = vec![];
-    match ask("core", NAME) {
-        Ok(v) if valid(&v) => out.push(finding("pass", "resolver", NAME, v["ms"].clone())),
+    match ask("core", name) {
+        Ok(v) if valid(&v) => out.push(finding("pass", "resolver", name, v["ms"].clone())),
         Err(e) => out.push(failure("resolverError", e)),
-        _ => out.push(failure("resolverError", NAME)),
+        _ => out.push(failure("resolverError", name)),
     }
-    let answer = match ask("listener", NAME) {
-        Ok(v) if valid(&v) => v,
-        response => {
-            out.push(failure("dnsError", response.err().unwrap_or(NAME)));
-            return out;
+    let mut saw_fake = false;
+    let mut tested_fake = false;
+    for (i, (&host, &want)) in dns_policy::NAMES.iter().zip(expected).enumerate() {
+        // The first name checks DNS availability. Additional probes only
+        // seek a synthetic answer where the applied policy permits one.
+        if i != 0 && (want == Some(false) || saw_fake || tested_fake) {
+            continue;
         }
-    };
-    let got_fake = answer["fake_ip"] == true;
-    out.push(finding(
-        "pass",
-        "listener",
-        NAME,
-        if got_fake { "FakeIP" } else { "RealIP" },
-    ));
-    if got_fake && !fake && mode == "redir-host" {
-        out.push(failure("unexpectedFake", NAME));
-    } else if fake && !got_fake {
-        // Real answers are legitimate for exclusions. A selective filter may
-        // also match none of these fixed public names. Never claim a failure
-        // or a verified fake address solely from the configured mode.
-        if summary["fake_default"] == false
-            && summary["fake_names"] == 0
-            && list(&summary["fake_sets"]).is_empty()
-        {
-            out.push(finding("skip", "noFake", "", ""));
-        } else {
-            let hit = ["www.youtube.com", "t.me"].into_iter().find(|host| {
-                ask("listener", host).is_ok_and(|v| valid(&v) && v["fake_ip"] == true)
-            });
-            out.push(match hit {
-                Some(host) => finding("pass", "listener", host, "FakeIP"),
-                None => finding("warn", "fakeUnknown", "", ""),
-            });
+        let answer = match ask("listener", host) {
+            Ok(v) if valid(&v) => v,
+            result => {
+                if i == 0 || want == Some(true) {
+                    out.push(failure("dnsError", result.err().unwrap_or(host)));
+                    break;
+                }
+                continue;
+            }
+        };
+        let fake = answer["fake_ip"] == true;
+        saw_fake |= fake;
+        tested_fake |= want == Some(true);
+        if want.is_some_and(|v| v != fake) {
+            out.push(finding("error", if fake { "unexpectedFake" } else { "expectedFake" }, host, ""));
+        } else if i == 0 || fake {
+            out.push(finding("pass", "listener", host, if fake { "FakeIP" } else { "RealIP" }));
         }
+    }
+    if !saw_fake && !tested_fake && expected.contains(&None) && !out.iter().any(|r| r["level"] == "error") {
+        out.push(finding("skip", "fakeNotVerified", "", ""));
     }
     out
 }
@@ -296,18 +308,15 @@ fn probe_item(
     }
 }
 
-fn probes(view: &Value, group: bool, offset: usize) -> Checked<(Vec<Value>, Option<usize>, usize)> {
+fn probes(view: &Value, pools: Option<&BTreeSet<String>>, offset: usize) -> Checked<(Vec<Value>, Option<usize>, usize)> {
     let labels = Labels::from_view(view);
-    let tasks: Vec<_> = if group {
+    let group = pools.is_some();
+    let tasks: Vec<_> = if let Some(used) = pools {
         view["automation"]["balancers"]
             .as_object()
             .into_iter()
             .flatten()
-            .filter(|(id, p)| {
-                !(p["default"] == true
-                    && list(&p["effective"]).is_empty()
-                    && view["preferred"] != id.as_str())
-            })
+            .filter(|(id, _)| used.contains(id.as_str()))
             .map(|(id, p)| {
                 (
                     id.clone(),
@@ -621,7 +630,7 @@ fn conflicts(view: &Value, draft: bool) -> Vec<Value> {
     out
 }
 
-fn config(state: &Value) -> Vec<Value> {
+fn config(state: &Value, active: Checked<()>) -> Vec<Value> {
     let mut out = vec![];
     for draft in [false, true] {
         if draft && state["staged"].is_null() && state["view"]["draft"].is_null() {
@@ -638,7 +647,8 @@ fn config(state: &Value) -> Vec<Value> {
         {
             out.extend(conflicts(view, draft));
         }
-        out.push(match native::review_config(state, draft) {
+        let validation = if draft { native::review_config(state, true).map(drop) } else { active };
+        out.push(match validation {
             Ok(()) => finding("pass", if draft { "draftOk" } else { "activeOk" }, "", ""),
             Err(e) => failure(if draft { "draftError" } else { "activeError" }, e),
         })
@@ -684,6 +694,18 @@ pub(super) fn run(req: &Value) -> Checked<Value> {
     }
     let mut next = None;
     let mut total = 0;
+    // Reuse the same compilation for DNS, every page of the pool check
+    // and final validation. Standalone requests do not borrow another run.
+    let mut transient = None;
+    let cache = if token.is_empty() {
+        &mut transient
+    } else {
+        &mut pending.as_mut().ok_or(INCOMPLETE)?.analysis
+    };
+    if matches!(stage, "dns" | "pools" | "config") {
+        let _ = cache.get_or_insert_with(|| Analysis::new(&state));
+    }
+    let analysis = || cache.as_ref().ok_or(INCOMPLETE)?.as_ref().map_err(|e| *e);
     let items = match stage {
         "router" => {
             if !crate::router::configured() {
@@ -707,7 +729,7 @@ pub(super) fn run(req: &Value) -> Checked<Value> {
                 }
             }
         }
-        "dns" => dns(&state, |server, name| {
+        "dns" => dns(&analysis().map(|a| a.dns).unwrap_or([None; 3]), |server, name| {
             crate::network::run(
                 &state["modules"]["network"],
                 "dns",
@@ -715,15 +737,17 @@ pub(super) fn run(req: &Value) -> Checked<Value> {
                 &state["view"],
             )
         }),
+        "pools" if analysis().is_err() => vec![finding("skip", "poolsUnavailable", "", "")],
         "vpn" | "pools" => {
-            let (items, cursor, count) = probes(&state["view"], stage == "pools", offset)?;
+            let used = if stage == "pools" { Some(&analysis()?.pools) } else { None };
+            let (items, cursor, count) = probes(&state["view"], used, offset)?;
             next = cursor;
             total = count;
             items
         }
         "clients" => clients(&state).unwrap_or_else(|e| vec![failure("clientsError", e)]),
         "route" => routes(&state),
-        "config" => config(&state),
+        "config" => config(&state, analysis().map(|_| ())),
         _ => return Err(INVALID),
     };
     let generation = state["generation"].clone();
