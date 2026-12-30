@@ -803,11 +803,7 @@ fn scoped_exports_need_no_provider_table_and_return_before_catch_all() {
     assert_eq!(api.snapshot(),start);
 }
 
-// Only for a throwaway CHR snapshot with a host-only REST port. A stock
-// router, or a panel pointed at its usual gateway, cannot opt into this test.
-#[test]
-#[ignore = "requires an isolated CHR with the large-list fixture"]
-fn chr_selective_apply_and_undo() -> Checked<()> {
+fn isolated_chr(expected: &str) -> Checked<Session> {
     let port: u16 = std::env::var("UVPNC_CHR_TEST_PORT").unwrap().parse().unwrap();
     let pass = std::env::var("UVPNC_CHR_TEST_PASSWORD").unwrap();
     assert!(port > 1024 && !pass.is_empty());
@@ -821,8 +817,17 @@ fn chr_selective_apply_and_undo() -> Checked<()> {
     };
     let identity = api.get("system/identity")?;
     let identity = identity.as_array().and_then(|v|v.first()).unwrap_or(&identity);
-    assert_eq!(identity["name"], "uvpnc-query-lab");
+    assert_eq!(identity["name"], expected);
     assert_eq!(veth_ip(), "172.31.41.2");
+    Ok(api)
+}
+
+// Only for a throwaway CHR snapshot with a host-only REST port. A stock
+// router, or a panel pointed at its usual gateway, cannot opt into this test.
+#[test]
+#[ignore = "requires an isolated CHR with the large-list fixture"]
+fn chr_selective_apply_and_undo() -> Checked<()> {
+    let api = isolated_chr("uvpnc-query-lab")?;
     let single = select::one_of(&api, ACL, select::ACL_FIELDS, "list", ["uvpn-main-lan"])?;
     assert_eq!(list(&single)?.len(),1);
     assert!(clients::group_count(&api)? > 0);
@@ -849,5 +854,34 @@ fn chr_selective_apply_and_undo() -> Checked<()> {
         let ids = |s: &Snapshot| s.rows(table).iter().map(|r|r[".id"].clone()).collect::<Vec<_>>();
         assert_eq!(ids(&initial),ids(&restored),"changed rows in {table}");
     }
+    Ok(())
+}
+
+// Driven by test_chr_compat.py. Use the same planner, order checks and
+// mutations as the panel. No CLI copy of the generated rules in the fixture.
+#[test]
+#[ignore = "only for the isolated multi-WAN CHR fixture"]
+fn chr_compat_policy() -> Checked<()> {
+    let api = isolated_chr("uvpnc-matrix-lab")?;
+    let empty = json!({});
+    let policy = json!({
+        "clients":[
+            client("vpn","10.77.10.0/24","SELECTOR"),
+            client("wan","10.77.20.0/24","BYPASS")
+        ],
+        "vpn_endpoints":["203.0.113.90"]
+    });
+    let (old, next) = match std::env::var("UVPNC_CHR_PHASE").as_deref() {
+        Ok("install") => (&empty, &policy),
+        Ok("remove") => {
+            verified(&api, &policy)?;
+            (&policy, &empty)
+        }
+        _ => return Err("Invalid CHR test phase"),
+    };
+    let delta = plan(&api, old, next)?.ok_or(CONFLICT)?;
+    execute(&api, &delta, false)?;
+    verified(&api, next)?;
+    assert!(plan(&api,next,next)?.is_none());
     Ok(())
 }
