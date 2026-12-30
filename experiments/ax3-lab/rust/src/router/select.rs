@@ -9,6 +9,7 @@ pub(super) const TABLE: &str = "routing/table";
 pub(super) const NAT: &str = "ip/firewall/nat";
 pub(super) const FILTER: &str = "ip/firewall/filter";
 pub(super) const MANGLE: &str = "ip/firewall/mangle";
+pub(super) const RAW: &str = "ip/firewall/raw";
 pub(super) const CLIENT_TAG: &str = "uvpn-main: rust clients ";
 pub(super) const ACL_FIELDS: &str = ".id,list,address,comment,disabled,dynamic,invalid,timeout";
 pub(super) const ROUTE_FIELDS: &str = ".id,comment,dst-address,gateway,routing-table,active,disabled,dynamic,invalid,distance";
@@ -18,7 +19,7 @@ pub(super) const LEASE_FIELDS: &str = ".id,status,address,active-address,mac-add
 const INVALID: &str = "Некорректная выборка RouterOS";
 
 fn supported(table: &str) -> bool {
-    matches!(table, ACL | FILTER | NAT | MANGLE | TABLE | ROUTE | RULE | MEMBERS | ADDRESS
+    matches!(table, ACL | FILTER | NAT | MANGLE | RAW | TABLE | ROUTE | RULE | MEMBERS | ADDRESS
         | LEASE | "ip/service" | "ip/arp" | "ip/pool" | "interface/veth" | "interface/bridge/port"
         | "ipv6/address" | "ip/dns/static" | "ip/dns/forwarders")
 }
@@ -142,6 +143,22 @@ pub(super) fn capture_routes(api: &impl Rest, audit: bool) -> Checked<Value> {
     ]))
 }
 
+pub(super) fn guard_addresses(api: &impl Rest) -> Checked<Value> {
+    rows(api, ACL, ACL_FIELDS, range("list", "uvpn-guard-", "uvpn-guard."))
+}
+
+fn guard_comments() -> Query {
+    range("comment", "uvpn-guard/", "uvpn-guard0")
+}
+
+// Keep the first static position even if another rule precedes the guard.
+// Only the guard's own rows need full matcher and ownership checks.
+pub(super) fn guard_firewall(api: &impl Rest, path: &str) -> Checked<Value> {
+    let order = fields(api, path, ".id,dynamic")?;
+    let details = rows(api, path, "", guard_comments())?;
+    merge(order, details)
+}
+
 // Preserve ALL positions (including disabled anchors), references and match
 // fields used to identify a foreign duplicate. Fetch complete metadata only
 // for the managed subset: extra matchers and stale-write checks need it.
@@ -155,7 +172,9 @@ pub(super) fn firewall(api: &impl Rest, path: &str, audit: bool) -> Checked<Valu
     } else {
         (fields(api, path, ORDER)?, tagged())
     };
-    let details = rows(api, path, "", query)?;
+    // Both deployment and repair must recognise the exact Netwatch hooks
+    // before choosing where to insert a replacement client policy.
+    let details = rows(api, path, "", any([query, guard_comments()]))?;
     merge(index, details)
 }
 

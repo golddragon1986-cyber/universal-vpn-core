@@ -17,6 +17,7 @@ use ureq::unversioned::{
 
 mod select;
 mod capture;
+pub(crate) mod guard;
 pub(crate) mod transaction;
 pub(crate) mod recovery;
 pub(crate) use capture::audit::check as audit;
