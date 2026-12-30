@@ -319,8 +319,9 @@ textarea:focus-visible{outline:2px solid var(--blue);outline-offset:3px}
 .geo-settings .negative{margin-right:auto}
 .geo-modes.segments{display:flex;flex-wrap:wrap;width:100%}
 .geo-modes.segments button{flex:1 1 auto;white-space:normal}
-.route-toolbar .form-field{flex:0 1 420px;min-width:0}
-.route-toolbar select{max-width:100%;text-overflow:ellipsis}
+.route-toolbar>.segments{flex:none}
+.route-toolbar>select{flex:1 1 224px;align-self:stretch;height:auto;min-width:0;text-overflow:ellipsis}
+@media(max-width:520px){.route-toolbar>.segments{width:100%}}
 .route-manual>summary{cursor:pointer;font-weight:600;margin-bottom:10px}
 #network-effective-routes td button{border:0;background:none;color:#a6c5ff;padding:3px 0;min-height:28px;font-weight:520;text-align:left;justify-content:start}
 #network-effective-routes td button:hover{text-decoration:underline}

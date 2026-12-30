@@ -1725,11 +1725,11 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
     routeMember=choices.has(root._routeMember)?root._routeMember:'*';
     const picker=select([...choices].map(([id,title])=>[id,id==='*'?'Общие':title]),routeMember);
     picker.setAttribute('aria-label','Маршруты для');picker.id='route-client';
-    const tabs=el('div','segments'),toolbar=spread(tabs,field('Маршруты для',picker)),area=stack();
+    const tabs=el('div','segments'),toolbar=spread(tabs,picker),area=stack();
     toolbar.classList.add('route-toolbar');
     const stacked=stack(toolbar,area);
     const show=i=>{
-      root._routeTab=i;picker.parentElement.hidden=!!i;
+      root._routeTab=i;picker.hidden=!!i;
       [...tabs.children].forEach((b,j)=>b.setAttribute('aria-pressed',String(i===j)));
       if(i){
         const live=observed();

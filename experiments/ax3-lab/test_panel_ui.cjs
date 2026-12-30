@@ -405,15 +405,37 @@ async function routeScope(browser, errors) {
     {...route,table:'uvpn-rc-5678',scope:{general:true,clients:['10.0.0.35/32']}},
     {...route,table:'main',network:'91.108.4.0/22',scenario_export:true}
   ];
+  data.network.clients=[{id:'pc',address:'10.0.0.35',name:'Ноутбук',route:'SCENARIO:'+B+':DIRECT',enabled:true}];
   const page=await openPanel(browser,'routes',data,errors);
   const area=page.locator('#routes');
+  const toolbar=area.locator('.route-toolbar');
+  const picker=toolbar.getByRole('combobox',{name:'Маршруты для'});
+  assert.equal(await toolbar.getByText('Маршруты для',{exact:true}).count(),0);
+  await picker.selectOption('pc');
+  for(const width of [1337,926,600,390,320]){
+    await page.setViewportSize({width,height:900});
+    const tabs=await toolbar.locator('.segments').boundingBox();
+    const select=await picker.boundingBox();
+    assert(await toolbar.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'route toolbar width '+width);
+    if(width>520){
+      assert(Math.abs(tabs.y-select.y)<1&&Math.abs(tabs.height-select.height)<1,'aligned controls '+width);
+    }else{
+      assert(select.y>=tabs.y+tabs.height&&Math.abs(tabs.width-select.width)<1,'stacked controls '+width)
+    }
+    if(process.env.ROUTE_CAPTURE)await toolbar.screenshot({path:path.join(process.env.ROUTE_CAPTURE,'routes-'+width+'.png')})
+  }
+  await page.setViewportSize({width:1337,height:900});
   await button(area,'RouterOS').click();
+  assert(await area.locator('#route-client').isHidden());
+  assert(await toolbar.isVisible());
   const table=area.locator('#network-observed-routes-table');
   await table.getByText('Только отдельные клиенты',{exact:true}).waitFor();
   const body=await table.innerText();
   const exact=body.includes('192.168.88.0/24')&&body.includes('Общий сценарий и отдельные клиенты')&&body.includes('Маршрут сценария');
   await area.getByPlaceholder('Сеть, таблица, название или комментарий').fill('192.168.88');
   const filtered=await table.innerText();
+  await button(area,'В контейнере').click();
+  assert.equal(await picker.inputValue(),'pc');
   return {ok:exact&&filtered.includes('192.168.88.0/24')&&!filtered.includes('10.0.0.35/32'),exact};
 }
 
