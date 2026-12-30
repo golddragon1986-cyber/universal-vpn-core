@@ -5,6 +5,15 @@ const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
 const assert=require('node:assert/strict');
 const client=fs.readFileSync(path.join(__dirname,'rust/src/speed_client.js'),'utf8');
 const mib=1048576;
+// Confirm the time and volume caps apply independently, including 0 = unlimited.
+{
+  const scope={window:{},TextDecoder,TextEncoder};
+  vm.runInNewContext(client.replace('window.clientSpeedTest=one;','window.pick=adaptiveStreams;'),scope);
+  for(const [ping,seconds,mib,expected] of [
+    [24,20,0,4],[25,20,0,8],[69,20,0,8],[70,20,0,16],[94,0,160,16],
+    [94,5,0,4],[94,10,160,8],[94,20,80,8],[94,20,20,4],[94,20,5,1]
+  ])assert.equal(scope.window.pick(ping,{seconds,mib}),expected)
+}
 async function scenario(choice,stopAt,fail=false,family=0,mismatch=false){
   let streams=choice||1;
   const job=new AbortController(),route='CHANNEL-test',seen={},state={},inbox=[];

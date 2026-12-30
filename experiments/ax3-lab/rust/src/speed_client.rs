@@ -525,7 +525,7 @@ mod tests {
 
 // Smoke test with two independent halves of the client protocol. No new
 // listener or account on the router. No URLs, keys or exit addresses in logs.
-#[cfg(all(test, target_arch = "aarch64"))]
+#[cfg(all(test, any(target_arch = "aarch64", target_arch = "arm")))]
 #[test]
 #[ignore = "opt-in lab test through an enabled VPN channel"]
 fn ax3_cloudflare() {
@@ -541,9 +541,9 @@ fn ax3_cloudflare() {
     let routes = plan(&at, &base["view"], "channels").unwrap();
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
-    fn execute(base: &Value, route: &Route, count: usize) -> Checked<()> {
+    fn execute(base: &Value, route: &Route, count: usize, family: u64) -> Checked<()> {
         let control = json!({"id":base["id"],"revision":base["view"]["revision"],
-                             "route":route.key,"limits":{"streams":count,"seconds":20,"mib":5}}).to_string();
+                             "route":route.key,"limits":{"streams":count,"seconds":20,"mib":5,"family":family}}).to_string();
         let mut data = (control.len() as u16).to_be_bytes().to_vec();
         data.extend(control.as_bytes());
         let mut clients = Vec::new();
@@ -559,12 +559,17 @@ fn ax3_cloudflare() {
         }
         let key = [11u8; 32];
         let (lease, link) = open(key, &data)?;
+        // The controller lists connections only after the upstream handshake.
+        // Match the browser's order and verify each egress without printing it.
+        let clients = parallel(clients.into_iter().enumerate().collect::<Vec<_>>(), |(i, tls)| {
+            exchange(&link, key, i, tls, Some(family))
+        })?.into_iter().collect::<Checked<Vec<_>>>()?;
         let proof = push(key, "path", &mut &[][..], 0)?;
         if proof["route"] != route.key || proof["streams"] != count {
             return Err(PROOF);
         }
         let samples = parallel(clients.into_iter().enumerate().collect::<Vec<_>>(), |(i, tls)| {
-            exchange(&link, key, i, tls)
+            exchange(&link, key, i, tls, None)
         })?;
         drop(lease);
         for sample in samples {
@@ -572,7 +577,7 @@ fn ax3_cloudflare() {
         }
         Ok(())
     }
-    fn exchange(link: &Link, key: [u8;32], index: usize, mut tls: ClientConnection) -> Checked<()> {
+    fn exchange(link: &Link, key: [u8;32], index: usize, mut tls: ClientConnection, trace: Option<u64>) -> Checked<ClientConnection> {
         let mut socket = &link.lanes[index].socket;
         socket.set_read_timeout(Some(Duration::from_secs(5))).map_err(|_| NET)?;
         let tx = |conn: &mut ClientConnection| -> Checked<()> {
@@ -597,7 +602,9 @@ fn ax3_cloudflare() {
         }
         for up in [false, true] {
             let payload = if up { vec![0u8; 8192] } else { vec![] };
-            let kind = if up {
+            let kind = if trace.is_some() {
+                "GET /cdn-cgi/trace"
+            } else if up {
                 "POST /__up?bytes=8192"
             } else {
                 "GET /__down?bytes=32768"
@@ -628,22 +635,44 @@ fn ax3_cloudflare() {
                         .find_map(|s| s.strip_prefix("content-length: "))
                         .and_then(|n| n.parse::<usize>().ok())
                         .ok_or("length")?;
-                    if !header.starts_with("http/1.1 200 ") || (!up && n != 32768) {
+                    if !header.starts_with("http/1.1 200 ") || (trace.is_none() && !up && n != 32768) {
                         return Err("status");
                     }
                     if answer.len() >= i + 4 + n {
+                        if let Some(expected) = trace {
+                            let body = std::str::from_utf8(&answer[i + 4..]).map_err(|_| BAD)?;
+                            let ip = body.lines().find_map(|s| s.strip_prefix("ip="))
+                                .and_then(|v| v.parse::<IpAddr>().ok()).ok_or(BAD)?;
+                            if expected != 0 && ip.is_ipv4() != (expected == 4) {
+                                return Err("wrong IP family");
+                            }
+                            return Ok(tls);
+                        }
                         break;
                     }
                 }
             }
         }
-        Ok(())
+        Ok(tls)
+    }
+    if let Ok(key) = std::env::var("UVPNC_LAB_CHANNEL") {
+        // Explicit opt-in checks only this applied route. Do not retry on a different VPN.
+        let route = routes.iter().find(|r| r.key == key).expect("missing test channel");
+        let family = std::env::var("UVPNC_LAB_FAMILY").unwrap_or("0".into()).parse().unwrap();
+        for n in [8, 16] {
+            let result = execute(&base, route, n, family);
+            println!("{n} streams, requested family {family}: {result:?}");
+            assert_eq!(selected(), "REJECT");
+            assert!(result.is_ok());
+        }
+        assert!(active().unwrap() == at);
+        return;
     }
     let mut ok = 0;
     for (i, route) in routes.iter().take(3).enumerate() {
         let mut complete = true;
         for n in [1, 4] {
-            let result = execute(&base, route, n);
+            let result = execute(&base, route, n, 0);
             println!("channel {}, {} streams: {:?}", i + 1, n, result);
             assert_eq!(selected(), "REJECT");
             if result.is_err() {
