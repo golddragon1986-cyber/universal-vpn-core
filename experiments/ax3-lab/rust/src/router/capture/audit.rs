@@ -172,7 +172,7 @@ fn assess(live:&Snapshot,policy:&Policy,base:&[Entry],revision:&Value)->Checked<
                     let before=if matches!(path,FILTER|NAT|MANGLE) {
                         let next=matched[i+1..].iter().flatten().copied().next();
                         let anchor=if indexed {
-                            rows.iter().position(|r| !yes(&r["dynamic"])&&!s(r,"comment").starts_with(&policy.tag))
+                            rows.iter().position(|r| !yes(&r["dynamic"])&&!guard::head(path,r)&&!s(r,"comment").starts_with(&policy.tag))
                                 .into_iter().chain(next).min()
                         } else {
                             let chain=&e.fields["chain"];
@@ -182,7 +182,7 @@ fn assess(live:&Snapshot,policy:&Policy,base:&[Entry],revision:&Value)->Checked<
                                     let start=all.iter().enumerate().take(i).rev().find_map(|(j,prior)|
                                         (prior.fields["chain"]==*chain).then_some(matched[j]).flatten());
                                     if let Some(at)=start{(at+1<rows.len()).then_some(at+1)}
-                                    else{rows.iter().position(|r|!yes(&r["dynamic"])&&r["chain"]==*chain&&!s(r,"comment").starts_with(&policy.tag))}
+                                    else{rows.iter().position(|r|!yes(&r["dynamic"])&&!guard::head(path,r)&&r["chain"]==*chain&&!s(r,"comment").starts_with(&policy.tag))}
                                 })
                         };
                         anchor.map(|p|rid(&rows[p]).map(str::to_owned)).transpose()?
@@ -199,7 +199,7 @@ fn assess(live:&Snapshot,policy:&Policy,base:&[Entry],revision:&Value)->Checked<
             if matches!(path,FILTER|NAT|MANGLE) {
                 let prev=if indexed {last.replace(n)} else {chains.insert(s(&e.fields,"chain"),n)};
                 if prev.is_some_and(|p|p>n)||indexed&&rows[..n].iter().any(|r|
-                    !yes(&r["dynamic"])&&!yes(&r["disabled"])&&!s(r,"comment").starts_with(&policy.tag)){
+                    !yes(&r["dynamic"])&&!yes(&r["disabled"])&&!guard::head(path,r)&&!s(r,"comment").starts_with(&policy.tag)){
                     report.issue(path,name.clone(),"order",vec![],false);
                 }
             }

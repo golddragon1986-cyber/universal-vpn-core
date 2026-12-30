@@ -24,6 +24,7 @@ fn large_unrelated_list_is_excluded_but_ownership_and_conflicts_survive() {
         json!({".id":"*4","list":"uvpn-rc."}),
         json!({".id":"*5","list":"!foreign"}),
         json!({".id":"*6","list":"moved","comment":CLIENT_TAG}),
+        json!({".id":"*7","list":"uvpn-guard-lock","address":"10.0.0.7","comment":"uvpn-guard/v1"}),
     ]);
     let api = Table(Value::Array(rows), Cell::new(0));
     for audit in [false, true] {
@@ -31,6 +32,9 @@ fn large_unrelated_list_is_excluded_but_ownership_and_conflicts_survive() {
         let ids = list(&data).unwrap().iter().map(|r| s(r, ".id")).collect::<Vec<_>>();
         assert_eq!(ids, ["*1", "*2", "*3", "*6"]);
     }
+    let guard = guard_addresses(&api).unwrap();
+    assert_eq!(list(&guard).unwrap().len(), 1);
+    assert_eq!(guard[0][".id"], "*7");
 }
 
 #[test]

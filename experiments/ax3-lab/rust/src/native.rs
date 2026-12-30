@@ -1499,6 +1499,9 @@ fn operation(edit: bool, req: Value, log: &mut Option<crate::system::Ticket>) ->
     if !edit && module == "speed" {
         return crate::speed::run(action, args, &base);
     }
+    if !edit && module=="network" && action=="guard_status" {
+        return crate::router::guard::status()
+    }
     if module=="network" && matches!((edit,action),(false,"router_audit")|(true,"router_restore")) {
         let _guard = CHANGE.try_lock().map_err(|_| "Панель занята")?;
         let current=read(ACTIVE)?;

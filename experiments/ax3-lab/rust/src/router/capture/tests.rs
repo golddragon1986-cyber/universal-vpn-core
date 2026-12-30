@@ -170,6 +170,41 @@ fn apply(api: &Router, old: &Value, next: &Value) {
 }
 
 #[test]
+fn guarded_router_keeps_exact_hooks_first_on_replace_and_undo() {
+    let api=Router::new();
+    let guard_rows=[
+        (FILTER,json!({".id":"*C1","action":"jump","chain":"forward","comment":"uvpn-guard/v1 wan",
+            "in-interface-list":"LAN","jump-target":"uvpn-guard-wan","out-interface-list":"WAN","src-address-list":LAN_LIST})),
+        (NAT,json!({".id":"*C2","action":"jump","chain":"dstnat","comment":"uvpn-guard/v1 dns",
+            "in-interface-list":"LAN","jump-target":"uvpn-guard-dns","dst-address-list":"!uvpn-guard-ok","src-address-list":LAN_LIST})),
+        (MANGLE,json!({".id":"*C3","action":"accept","chain":"prerouting","comment":"uvpn-guard/v1 route",
+            "in-interface-list":"LAN","dst-address-list":"!uvpn-guard-ok","src-address-list":LAN_LIST}))
+    ];
+    for (path,row) in &guard_rows {
+        assert!(guard::head(path,row));
+        api.db.borrow_mut()[*path].as_array_mut().unwrap().insert(0,row.clone());
+    }
+    let vpn=config("SELECTOR");
+    apply(&api,&json!({}),&vpn);
+    let audit = Snapshot::snapshot(&api, true).unwrap();
+    for (path, row) in &guard_rows {
+        assert_eq!(&audit.rows(path)[0], row);
+    }
+    let delta=plan(&api,&vpn,&config("BYPASS")).unwrap().unwrap();
+    for undo in [false,true] {
+        execute(&api,&delta,undo).unwrap();
+        for (path,row) in &guard_rows {
+            assert_eq!(api.db.borrow()[*path][0],*row);
+        }
+    }
+    let mut changed=guard_rows[2].1.clone();
+    changed["protocol"]="udp".into();
+    assert!(!guard::head(MANGLE,&changed));
+    api.db.borrow_mut()[MANGLE][0]=changed;
+    assert!(plan(&api,&vpn,&vpn).is_err());
+}
+
+#[test]
 fn endpoints_precede_full_and_personal_marks_and_follow_the_generation() {
     let api = Router::new();
     let old = json!({"scenario_capture":true, "clients":[client("pc","10.0.0.35","SELECTOR")]});
