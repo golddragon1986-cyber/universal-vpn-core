@@ -90,12 +90,23 @@ pub(in crate::router) fn overlaps_panel(row: &Value, host: Ipv4Addr) -> bool {
     net_parts(addr, false).map_or(true, |(lo, hi)| lo <= ip && ip <= hi)
 }
 
+// Wildcards, negated ports and ranges can conflict with the panel. Keep
+// their predicates, but fetch unknown matchers only for ownership candidates.
+fn port_rows(api: &impl Rest) -> Checked<Value> {
+    let index = select::rows(api, NAT, ".id,chain,in-interface-list,protocol,dst-port,dst-address",
+        select::eq("chain","dstnat"))?;
+    let full = select::rows(api, NAT, "", vec![
+        "chain=dstnat".into(), format!("comment={TAG}"), "#&".into(),
+    ])?;
+    select::merge(index,full)
+}
+
 fn matching(rows: &[Value], host: Ipv4Addr) -> impl Iterator<Item = &Value> {
     rows.iter().filter(move |r| owned(r) == Some(host))
 }
 
 pub(in crate::router) fn port_busy(api: &impl Rest) -> Checked<bool> {
-    let services = api.get("ip/service")?;
+    let services = select::fields(api,"ip/service","disabled,dynamic,proto,port")?;
     Ok(list(&services)?.iter().any(|r| {
         !yes(&r["disabled"])
             && !yes(&r["dynamic"])
@@ -127,7 +138,7 @@ impl Change {
         if !valid_host(self.host) || self.target.to_string() != veth_ip() {
             return Err(CHANGED);
         }
-        let nat = api.get(NAT)?;
+        let nat = port_rows(api)?;
         let rows = list(&nat)?;
         let mut found = matching(rows, self.host);
         let current = found.next();
@@ -157,7 +168,7 @@ impl Change {
             }
             api.send(&format!("{NAT}/{id}"), "DELETE", &Value::Null)?;
         }
-        let after = api.get(NAT)?;
+        let after = port_rows(api)?;
         if matching(list(&after)?, self.host).count() != usize::from(add) {
             return Err(CHANGED);
         }
@@ -171,7 +182,7 @@ pub(super) fn plan(
     changes: &mut Vec<Delta>,
     report: &mut Value,
 ) -> Checked<()> {
-    let nat = api.get(NAT)?;
+    let nat = port_rows(api)?;
     let rows = list(&nat)?;
     let mut existing = BTreeMap::new();
     for row in rows {

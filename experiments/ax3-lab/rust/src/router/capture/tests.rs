@@ -88,6 +88,7 @@ fn owned(r: &Value) -> bool {
 
 impl Rest for Router {
     fn send(&self, path: &str, method: &str, body: &Value) -> Checked<Value> {
+        if select::is_print(path, method, body) { return select::mock_print(self,path,body); }
         let mut db = self.db.borrow_mut();
         if method == "GET" {
             return db.get(path).cloned().ok_or("Unknown path");
@@ -765,4 +766,53 @@ fn scoped_exports_need_no_provider_table_and_return_before_catch_all() {
     api.db.borrow_mut()[ROUTE].as_array_mut().unwrap().pop();
     apply(&api,&data,&json!({}));
     assert_eq!(api.snapshot(),start);
+}
+
+// Only for a throwaway CHR snapshot with a host-only REST port. A stock
+// router, or a panel pointed at its usual gateway, cannot opt into this test.
+#[test]
+#[ignore = "requires an isolated CHR with the large-list fixture"]
+fn chr_selective_apply_and_undo() -> Checked<()> {
+    let port: u16 = std::env::var("UVPNC_CHR_TEST_PORT").unwrap().parse().unwrap();
+    let pass = std::env::var("UVPNC_CHR_TEST_PASSWORD").unwrap();
+    assert!(port > 1024 && !pass.is_empty());
+    let api = Session {
+        base: format!("http://127.0.0.1:{port}/rest"),
+        auth: format!("Basic {}", STANDARD.encode(format!("admin:{pass}"))),
+        user: "admin".into(),
+        agent: ureq::Agent::config_builder().proxy(None).max_redirects(0)
+            .timeout_global(Some(Duration::from_secs(8))).build().new_agent(),
+        status: std::cell::Cell::new(None),
+    };
+    let identity = api.get("system/identity")?;
+    let identity = identity.as_array().and_then(|v|v.first()).unwrap_or(&identity);
+    assert_eq!(identity["name"], "uvpnc-query-lab");
+    assert_eq!(veth_ip(), "172.31.41.2");
+    let single = select::one_of(&api, ACL, select::ACL_FIELDS, "list", ["uvpn-main-lan"])?;
+    assert_eq!(list(&single)?.len(),1);
+    assert!(clients::group_count(&api)? > 0);
+    diagnose::inspect_flow(&api, "192.168.53.3", "203.0.113.1", 443, "tcp")?;
+    let initial = Snapshot::snapshot(&api,true)?;
+    assert!(initial.rows(ACL).iter().all(|r| r["list"]!="bulk-other"));
+    let old = json!({});
+    let next = config("SELECTOR");
+    let delta = plan(&api, &old, &next)?.ok_or(CONFLICT)?;
+    let journal = Journal{from:1,to:2,started:1,changes:vec![Change::Clients(delta.clone())]};
+    let result = (|| -> Checked<()> {
+        execute(&api, &delta, false)?;
+        verified(&api, &next)?;
+        assert!(plan(&api,&next,&next)?.is_none());
+        let installed = Snapshot::snapshot(&api,true)?;
+        assert!(installed.rows(ACL).iter().any(|r|s(r,"comment").starts_with(TAG)));
+        Ok(())
+    })();
+    let rollback = transaction::undo(&api,&journal);
+    assert!(rollback.is_ok(),"{rollback:?}");
+    result?;
+    let restored = Snapshot::snapshot(&api,true)?;
+    for table in PATHS {
+        let ids = |s: &Snapshot| s.rows(table).iter().map(|r|r[".id"].clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&initial),ids(&restored),"changed rows in {table}");
+    }
+    Ok(())
 }

@@ -200,11 +200,11 @@ impl Binding {
         }
     }
     fn current(&self, api: &impl Rest) -> Checked<String> {
-        let rows = api.get(self.table())?;
-        let row = list(&rows)?
-            .iter()
-            .find(|r| r[".id"] == self.id)
-            .ok_or(STALE)?;
+        // Binding signatures include every nonvolatile field, including
+        // matchers introduced by a newer RouterOS. Keep the entire pinned row.
+        rid(&json!({".id":self.id}))?;
+        let rows = select::rows(api, self.table(), "", select::eq(".id", &self.id))?;
+        let [row] = list(&rows)?.as_slice() else { return Err(STALE) };
         rid(row)?;
         if Self::from(self.nat, row) != *self {
             return Err(STALE);
@@ -270,14 +270,21 @@ struct State {
     groups: BTreeMap<String, Group>,
     baseline: String,
 }
-fn acl(api: &impl Rest) -> Checked<Vec<Entry>> {
-    let data = api.get(ACL)?;
+fn acl<'a>(api: &impl Rest, names: impl IntoIterator<Item = &'a str>) -> Checked<Vec<Entry>> {
+    let data = select::one_of(api, ACL, select::ACL_FIELDS, "list", names)?;
     Ok(list(&data)?.iter().map(Entry::from).collect())
 }
+#[cfg(test)]
+pub(super) fn group_count(api: &impl Rest) -> Checked<usize> {
+    Ok(snapshot(api)?.groups.len())
+}
 fn snapshot(api: &impl Rest) -> Checked<State> {
-    let nat = api.get(NAT)?;
-    let filter = api.get(FILTER)?;
-    let entries = acl(api)?;
+    // Discovery, management and undo use the same unabridged binding
+    // signature. Only DNAT to the current container can own a DNS group.
+    let nat = select::rows(api, NAT, "", vec![
+        "action=dst-nat".into(), format!("to-addresses={}", veth_ip()),
+        "#&".into(), "src-address-list".into(), "#&".into(),
+    ])?;
     let mut groups = BTreeMap::<String, Group>::new();
     let mut used = BTreeSet::new();
     for row in list(&nat)? {
@@ -309,14 +316,9 @@ fn snapshot(api: &impl Rest) -> Checked<State> {
         group.interfaces.insert("LAN".into());
         group.blocked = true;
     }
+    let filter = select::one_of(api, FILTER, "", "src-address-list", groups.keys().map(String::as_str))?;
     for (nat, rows) in [(true, &nat), (false, &filter)] {
         for row in list(rows)? {
-            for key in ["src-address-list", "dst-address-list", "address-list"] {
-                let name = s(row, key).trim_start_matches('!');
-                if !name.is_empty() {
-                    used.insert(name.to_owned());
-                }
-            }
             let name = s(row, "src-address-list");
             let Some(group) = groups.get_mut(name) else {
                 continue;
@@ -337,7 +339,16 @@ fn snapshot(api: &impl Rest) -> Checked<State> {
             }
         }
     }
-    for row in entries {
+    // Before splitting DNS and management check ALL references, including
+    // negations and rules writing to a list. No rule payload is needed here.
+    let mut names: BTreeSet<_> = groups.keys().cloned().collect();
+    let management: BTreeSet<_> = groups.iter().filter(|(_, g)| !g.management.is_empty())
+        .map(|(name, _)| admin_name(name)).collect();
+    for table in [NAT, FILTER] {
+        used.extend(select::used_management(api, table, &management)?);
+    }
+    names.extend(management);
+    for row in acl(api, names.iter().map(String::as_str))? {
         used.insert(row.list.clone());
         if let Some(group) = groups.get_mut(&row.list) {
             group.members.push(row)
@@ -596,7 +607,7 @@ fn separate(
             ..row.clone()
         })
         .collect();
-    let rows = acl(api)?;
+    let rows = acl(api, [name, &target])?;
     let original = named(&rows, name);
     let cloned = named(&rows, &target);
     if undo {
@@ -620,7 +631,7 @@ fn separate(
     for copy in &copies {
         api.send(ACL, "PUT", &copy.payload())?;
     }
-    let current = acl(api)?;
+    let current = acl(api, [name, &target])?;
     if !same(&named(&current, &target), &copies) || !same(&named(&current, name), members) {
         return Err(SHARE);
     }
@@ -631,7 +642,7 @@ fn separate(
     let group = current.groups.get(name).ok_or(SHARE)?;
     if !group.management.is_empty()
         || !same(&group.members, members)
-        || !same(&named(&acl(api)?, &target), &copies)
+        || !same(&named(&acl(api, [target.as_str()])?, &target), &copies)
     {
         return Err(SHARE);
     }
@@ -662,7 +673,7 @@ fn alter(
         }
         group.members
     } else {
-        named(&acl(api)?, &entry.list)
+        named(&acl(api, [entry.list.as_str()])?, &entry.list)
     };
     let expected = |v: &Entry| {
         list.iter()
@@ -719,7 +730,7 @@ fn alter(
         }
         _ => return Err(BAD),
     }
-    let check = named(&acl(api)?, &entry.list);
+    let check = named(&acl(api, [entry.list.as_str()])?, &entry.list);
     if let Some(next) = after {
         if !check
             .iter()
@@ -837,6 +848,7 @@ mod tests {
     }
     impl Rest for Mock {
         fn send(&self, path: &str, method: &str, body: &Value) -> Checked<Value> {
+            if select::is_print(path, method, body) { return select::mock_print(self,path,body); }
             if method == "GET" {
                 return Ok(self.db.borrow()[path].clone());
             }

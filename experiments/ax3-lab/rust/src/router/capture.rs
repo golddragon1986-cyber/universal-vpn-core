@@ -9,7 +9,7 @@ const TABLE: &str = "routing/table";
 const FILTER: &str = "ip/firewall/filter";
 const NAT: &str = "ip/firewall/nat";
 const MANGLE: &str = "ip/firewall/mangle";
-const TAG: &str = "uvpn-main: rust clients ";
+const TAG: &str = select::CLIENT_TAG;
 const PATHS: [&str; 6] = [TABLE, ROUTE, ACL, FILTER, NAT, MANGLE];
 const CONFLICT: &str =
     "Изменены правила клиентов Rust в RouterOS. Сверьте правила перед применением";
@@ -390,11 +390,22 @@ fn matches_entry(expected: &Value, actual: &Value) -> bool {
 }
 struct Snapshot(BTreeMap<&'static str, Value>);
 impl Snapshot {
+    fn read_table(api: &impl Rest, path: &str, audit: bool) -> Checked<Value> {
+        match path {
+            TABLE => select::capture_tables(api, audit),
+            ROUTE => select::capture_routes(api, audit),
+            ACL => select::capture_acl(api, audit),
+            FILTER | NAT | MANGLE => select::firewall(api, path, audit),
+            _ => Err(CONFLICT),
+        }
+    }
     fn read(api: &impl Rest) -> Checked<Self> {
+        Self::snapshot(api, false)
+    }
+    fn snapshot(api: &impl Rest, audit: bool) -> Checked<Self> {
         let mut snap = BTreeMap::new();
         for path in PATHS {
-            let rows = api.get(path)?;
-            list(&rows)?;
+            let rows = Self::read_table(api, path, audit)?;
             snap.insert(path, rows);
         }
         Ok(Self(snap))
@@ -451,6 +462,8 @@ impl Snapshot {
                         "list",
                         "src-address-list",
                         "dst-address-list",
+                        "address-list",
+                        "routing-mark",
                         "chain",
                         "jump-target",
                         "new-routing-mark",
@@ -488,14 +501,14 @@ impl Snapshot {
         if sources.is_empty() && !scenario && servers.is_empty() && prefixes.is_empty() {
             return Ok(());
         }
-        if !list(&api.get("interface/list/member")?)?
+        if !list(&select::rows(api,select::MEMBERS,"list,disabled",select::eq("list","LAN"))?)?
             .iter()
             .any(|r| r["list"] == "LAN" && !yes(&r["disabled"]))
         {
             return Err("Не найден активный интерфейс в списке LAN");
         }
         if (scenario || !prefixes.is_empty() || sources.values().any(|b| !*b))
-            && !list(&api.get("ip/address")?)?
+            && !list(&select::fields(api,select::ADDRESS,"address,disabled")?)?
                 .iter()
                 .any(|r| r["address"] == crate::veth::current().bridge && !yes(&r["disabled"]))
         {

@@ -21,7 +21,8 @@ pub(in crate::router) fn panel_hosts(api: &impl Rest) -> Checked<BTreeSet<Ipv4Ad
 }
 
 fn inventory(api: &impl Rest) -> Checked<Inventory> {
-    let membership = api.get(MEMBERS)?;
+    let membership = select::rows(api, MEMBERS, "interface,list,disabled,invalid",
+        select::any([select::eq("list","LAN"), select::eq("list","WAN")]))?;
     let mut lan = BTreeSet::new();
     let mut wan = BTreeSet::new();
     let mut paused = BTreeSet::new();
@@ -49,7 +50,7 @@ fn inventory(api: &impl Rest) -> Checked<Inventory> {
     let mut sets = Inventory::default();
     let mut excluded = BTreeSet::new();
     let service = net_parts(&crate::veth::current().network, true)?;
-    let addresses = api.get(ADDRESSES)?;
+    let addresses = select::fields(api, ADDRESSES, select::IP_FIELDS)?;
     for row in list(&addresses)? {
         let iface = s(row, "interface");
         let raw = s(row, "address");

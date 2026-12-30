@@ -12,7 +12,7 @@ pub(crate) fn diagnose(client: &str, ip: &str, port: u16, network: &str) -> Chec
     inspect_flow(&Session::new()?, client, ip, port, network)
 }
 
-fn inspect_flow(
+pub(super) fn inspect_flow(
     api: &impl Rest,
     client: &str,
     ip: &str,
@@ -27,15 +27,28 @@ fn inspect_flow(
     } else {
         Some(ip.parse::<Ipv4Addr>().map_err(|_| "Проверьте IPv4-адрес")?)
     };
-    let mut snapshot = BTreeMap::new();
-    for path in [ACL, MANGLE, NAT, LOCAL, RULE, ROUTE] {
-        let v = api.get(path)?;
-        list(&v)?;
-        snapshot.insert(path, v);
+    // Unknown matchers make a path conditional: do not project columns
+    // away from rules on chains that this simulator can actually visit.
+    let nat = select::rows(api, NAT, "", select::eq("chain","dstnat"))?;
+    let mangle = select::rows(api, MANGLE, "", select::any([
+        select::eq("chain","prerouting"), select::service("chain")
+    ]))?;
+    let mut names = BTreeSet::from(["uvpn-main-lan"]);
+    for row in list(&nat)?.iter().chain(list(&mangle)?).filter(|r|enabled(r)) {
+        for k in ["src-address-list","dst-address-list"] {
+            let name = s(row,k).trim_start_matches('!');
+            if !name.is_empty() { names.insert(name); }
+        }
     }
-    let rows = |p: &str| snapshot[p].as_array().unwrap().as_slice();
+    let acl = select::one_of(api, ACL, "list,address,disabled,invalid", "list", names)?;
+    let addresses = select::fields(api, LOCAL, "address,disabled,invalid")?;
+    let rules = select::fields(api, RULE, "src-address,dst-address,routing-mark,disabled,invalid")?;
+    let routes = select::rows(api, ROUTE,
+        "active,disabled,invalid,routing-table,dst-address,ecmp,blackhole,unreachable,prohibit,gateway,connect,connected",
+        select::eq("active","true"))?;
+    let locals = list(&addresses)?;
     let local = |ip| {
-        rows(LOCAL).iter().any(|r| {
+        locals.iter().any(|r| {
             enabled(r)
                 && s(r, "address")
                     .split('/')
@@ -49,11 +62,11 @@ fn inspect_flow(
         dst,
         port,
         local: dst.is_some_and(local),
-        acl: rows(ACL),
-        mangle: rows(MANGLE),
-        nat: rows(NAT),
-        rules: rows(RULE),
-        routes: rows(ROUTE),
+        acl: list(&acl)?,
+        mangle: list(&mangle)?,
+        nat: list(&nat)?,
+        rules: list(&rules)?,
+        routes: list(&routes)?,
     };
     let Some(source) = flow.source() else {
         return Ok(result(
@@ -432,6 +445,7 @@ mod tests {
     struct Mock(Value);
     impl Rest for Mock {
         fn send(&self, path: &str, method: &str, body: &Value) -> Checked<Value> {
+            if select::is_print(path, method, body) { return select::mock_print(self,path,body); }
             assert_eq!(method, "GET");
             assert!(body.is_null());
             Ok(self.0.get(path).expect("fixed RouterOS endpoint").clone())

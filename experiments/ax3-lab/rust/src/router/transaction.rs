@@ -331,7 +331,7 @@ pub(super) fn apply(
         if linked(network) {
             trace.phase("");
             stage = "проверка привязок DHCP".into();
-            verify_owners(network, &trace.get(LEASE)?, &[])?;
+            verify_owners(network, &affected_leases(&trace, network, &[])?, &[])?;
         }
         trace.phase("");
         stage = "сохранение конфигурации панели".into();

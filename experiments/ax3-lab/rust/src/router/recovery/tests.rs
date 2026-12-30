@@ -45,7 +45,8 @@ impl Rest for TestRouter {
         self.checks.set(self.checks.get() + 1);
         check_policy(self, "demo")
     }
-    fn send(&self, path: &str, method: &str, _: &Value) -> Checked<Value> {
+    fn send(&self, path: &str, method: &str, body: &Value) -> Checked<Value> {
+        if select::is_print(path, method, body) { return select::mock_print(self,path,body); }
         match (method, path) {
             ("GET", "user?name=demo&.proplist=name,group,disabled") => {
                 Ok(json!([{"name":"demo","group":"ops"}]))
@@ -144,4 +145,20 @@ fn background_retry_only_for_transient_failures() {
     assert!(temporary("Истекло время ожидания RouterOS", None));
     assert!(!temporary("Ошибка TLS при подключении к RouterOS", None));
     assert!(!temporary("Маршрут изменился во время применения", None));
+}
+
+#[test]
+fn preview_separates_print_filters_and_projections_and_blocks_file_output() {
+    let (api, _, _) = fixture();
+    let check = Inspect { api: &api, cache: RefCell::new(BTreeMap::new()), intent: Cell::new(None) };
+    let read = |key, fields| select::rows(&check, ROUTE, fields, select::eq("dst-address",key)).unwrap();
+    assert_eq!(read("192.0.2.1/32",".id"),json!([]));
+    assert_eq!(read("192.0.2.2/32",".id"),json!([{".id":"*2"}]));
+    assert_eq!(read("192.0.2.2/32","distance"),json!([{"distance":"100"}]));
+    assert_eq!(read("192.0.2.2/32",".id"),json!([{".id":"*2"}]));
+    assert_eq!(check.cache.borrow().len(),3);
+    assert!(check.intent.get().is_none());
+    assert!(check.send("ip/route/print","POST",&json!({".proplist":".id","file":"out"})).is_err());
+    assert!(check.intent.get().is_some());
+    assert_eq!((api.checks.get(), api.writes.get()),(0,0));
 }

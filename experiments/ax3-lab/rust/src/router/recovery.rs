@@ -68,7 +68,7 @@ impl<R: Rest> Rest for Authorized<R> {
         self.inner.status_code()
     }
     fn send(&self, path: &str, method: &str, body: &Value) -> Checked<Value> {
-        if method != "GET" {
+        if method != "GET" && !select::is_print(path, method, body) {
             (*self.rights.get_or_init(|| self.inner.check_write()))?;
         }
         self.inner.send(path, method, body)
@@ -158,16 +158,19 @@ struct Inspect<'a, R> {
 }
 impl<R: Rest> Rest for Inspect<'_, R> {
     fn send(&self, path: &str, method: &str, body: &Value) -> Checked<Value> {
-        if method != "GET" {
+        if method != "GET" && !select::is_print(path, method, body) {
             let bytes = serde_json::to_vec(&(method, path, body)).map_err(|_| STALE)?;
             self.intent.set(Some(Sha256::digest(bytes).into()));
             return Err("Только проверка");
         }
-        if let Some(value) = self.cache.borrow().get(path) {
+        // The same /print endpoint is used for different destinations,
+        // projections and list names. A path-only cache conflates undo steps.
+        let key = if method == "GET" { path.to_owned() } else { format!("{path}\0{body}") };
+        if let Some(value) = self.cache.borrow().get(&key) {
             return Ok(value.clone());
         }
-        let value = self.api.get(path)?;
-        self.cache.borrow_mut().insert(path.into(), value.clone());
+        let value = self.api.send(path,method,body)?;
+        self.cache.borrow_mut().insert(key, value.clone());
         Ok(value)
     }
 }

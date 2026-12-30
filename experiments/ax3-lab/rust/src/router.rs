@@ -15,6 +15,7 @@ use ureq::unversioned::{
     transport::{DefaultConnector, NextTimeout},
 };
 
+mod select;
 mod capture;
 pub(crate) mod transaction;
 pub(crate) mod recovery;
@@ -288,7 +289,7 @@ impl Rest for Session {
         if limits_patch {
             return Ok(Value::Null);
         }
-        if method != "GET" && path != "execute" {
+        if method != "GET" && path != "execute" && !select::is_print(path, method, body) {
             // Drain the reply to reuse the TLS session across a policy batch.
             let _ = response
                 .body_mut()
@@ -349,7 +350,21 @@ fn veth_resource(path: &str) -> Checked<&str> {
 
 pub(crate) fn veth_read(path: &str) -> Checked<Value> {
     let resource = veth_resource(path)?;
-    Session::new()?.get(resource)
+    let api = Session::new()?;
+    // Overlap checks need every prefix but never full ARP/lease metadata.
+    match resource {
+        ACL => select::rows(&api, ACL, "list,address,comment", select::any([
+            select::eq("list","uvpn-main-lan"), select::eq("list","uvpn-main-management"), select::tagged(),
+        ])),
+        LEASE => select::fields(&api, LEASE, "address,active-address"),
+        ROUTE => select::fields(&api, ROUTE, "dst-address,gateway,dynamic"),
+        "ip/address" => select::fields(&api, resource, "interface,address,disabled,comment"),
+        "interface/bridge/port" => select::fields(&api, resource, "interface,bridge,disabled,comment"),
+        "interface/veth" => select::fields(&api, resource, "name,address,gateway,disabled,comment"),
+        "ip/arp" => select::fields(&api, resource, "interface,address"),
+        "ip/pool" => select::fields(&api, resource, "ranges"),
+        _ => api.get(resource),
+    }
 }
 
 fn veth_slot(api: &impl Rest) -> Checked<(String, String)> {
@@ -438,10 +453,14 @@ pub(crate) fn veth_submit(value: &str) -> Checked<()> {
 /// always go to the router itself, including when a FWD rule names a group.
 pub fn dns_zones() -> Checked<Value> {
     let api = Session::new()?;
-    let records = api.get("ip/dns/static")?;
+    let records = select::fields(&api, "ip/dns/static",
+        "name,regexp,type,forward-to,address,cname,text,mx-exchange,srv-target,ns,ptr,disabled,match-subdomain")?;
     let records = list(&records)?;
     let groups = if records.iter().any(|r| r["type"] == "FWD") {
-        api.get("ip/dns/forwarders").unwrap_or_else(|_| json!([]))
+        let names = records.iter().filter(|r| r["type"]=="FWD")
+            .map(|r|s(r,"forward-to")).filter(|name| !name.is_empty());
+        select::one_of(&api, "ip/dns/forwarders", "name,dns-servers", "name", names)
+            .unwrap_or_else(|_| json!([]))
     } else {
         json!([])
     };
@@ -476,7 +495,7 @@ fn router_dns(api: &impl Rest) -> Checked<Value> {
     let doh = url::Url::parse(s(dns, "use-doh-server").trim()).ok().filter(|u| u.scheme() == "https");
     let mut own = BTreeSet::new();
     let mut addresses = |path| -> Checked<()> {
-        for row in list(&api.get(path)?)? {
+        for row in list(&select::fields(api,path,"address")?)? {
             if let Some(ip) = s(row, "address").split('/').next().and_then(|v| v.parse::<IpAddr>().ok()) {
                 own.insert(ip);
             }
@@ -513,7 +532,8 @@ fn router_dns(api: &impl Rest) -> Checked<Value> {
 fn router_dns_excludes_local_addresses_and_never_exposes_doh_secrets() {
     struct Mock;
     impl Rest for Mock {
-        fn send(&self, path: &str, method: &str, _: &Value) -> Checked<Value> {
+        fn send(&self, path: &str, method: &str, body: &Value) -> Checked<Value> {
+            if select::is_print(path, method, body) { return select::mock_print(self,path,body); }
             assert_eq!(method, "GET");
             Ok(match path {
                 "ip/dns" => json!([{
@@ -638,7 +658,7 @@ fn lease_info(r: &Value) -> Value {
         "dynamic":yes(&r["dynamic"]),"seen":s(r,"last-seen"),"expires":s(r,"expires-after"),"id":fingerprint})
 }
 pub fn leases() -> Checked<Value> {
-    let data = Session::new()?.get(LEASE)?;
+    let data = select::fields(&Session::new()?, LEASE, select::LEASE_FIELDS)?;
     let mut result: Vec<_> = list(&data)?.iter().map(lease_info).collect();
     result.sort_by_key(|r| {
         (
@@ -726,7 +746,7 @@ pub fn inspect(state: &Value) -> Checked<Value> {
         .unwrap_or(&resources);
     let dns = api.get("ip/dns").unwrap_or(Value::Null);
     let dns = dns.as_array().and_then(|v| v.first()).unwrap_or(&dns);
-    let route = api.get(ROUTE)?;
+    let route = select::fields(&api, ROUTE, "gateway,dst-address,active,routing-table,distance,comment")?;
     let mut routes = vec![];
     for r in list(&route)? {
         if s(r, "gateway").split(['%', '@']).next() == Some(veth_ip()) {
@@ -1084,6 +1104,35 @@ fn linked(data: &Value) -> bool {
 // The lease ID can change after make-static. The owner token is a hash of
 // server, MAC, client ID and the effective IP. Reject duplicates and owners
 // that happen to have inherited the same IP since the editor was opened.
+fn affected_leases(api: &impl Rest, data: &Value, actions: &[Dhcp]) -> Checked<Value> {
+    // Match both possible representations of the effective address. The
+    // filter deliberately includes competing owners and unbound leases.
+    let mut keys = BTreeSet::new();
+    for client in data["clients"].as_array().into_iter().flatten() {
+        if !s(client, "dhcp_owner").is_empty() {
+            let raw = s(client, "address");
+            keys.insert(raw.strip_suffix("/32").unwrap_or(raw).to_owned());
+        }
+    }
+    keys.extend(actions.iter().map(|a| a.address.to_string()));
+    let keys = keys.into_iter().collect::<Vec<_>>();
+    let mut rows = vec![];
+    for group in keys.chunks(16) {
+        let filters = group.iter().flat_map(|ip| [select::eq("address",ip), select::eq("active-address",ip)]);
+        // The inverse journal needs all static settings when making changes.
+        let fields = if actions.is_empty() { select::LEASE_FIELDS } else { "" };
+        let found = select::rows(api, LEASE, fields, select::any(filters))?;
+        for row in list(&found)? {
+            // Different configured/active addresses may match two batches.
+            let info = lease_info(row);
+            if group.iter().any(|ip| info["address"] == *ip) {
+                rows.push(row.clone());
+            }
+        }
+    }
+    Ok(Value::Array(rows))
+}
+
 fn verify_owners(data: &Value, leases: &Value, actions: &[Dhcp]) -> Checked<()> {
     let mut seen = BTreeSet::new();
     let rows = list(leases)?.iter().map(lease_info).collect::<Vec<_>>();
@@ -1127,10 +1176,15 @@ fn plan_routes(api: &impl Rest, old: &Value, data: &Value, cfg: &Value) -> Check
     let (before, after) = (exports(old)?, exports(data)?);
     let mut retired = Vec::new();
     if before.is_empty() && after.is_empty() { return Ok(retired); }
-    let routes = api.get(ROUTE)?;
-    let rules = api.get(RULE)?;
-    let guards = if before == after || after.is_empty() { vec![] } else { protected(cfg, &api.get("ip/address")?)? };
-    for dest in before.keys().chain(after.keys()).collect::<BTreeSet<_>>() {
+    let destinations = before.keys().chain(after.keys()).collect::<BTreeSet<_>>();
+    let nets = || destinations.iter().map(|n| n.as_str());
+    // Keep every competing row at a destination, including foreign and disabled entries.
+    let routes = select::one_of(api, ROUTE, select::ROUTE_FIELDS, "dst-address", nets())?;
+    let rules = select::one_of(api, RULE, select::RULE_FIELDS, "dst-address", nets())?;
+    let guards = if before == after || after.is_empty() { vec![] } else {
+        protected(cfg, &select::fields(api, select::ADDRESS, select::IP_FIELDS)?)?
+    };
+    for dest in destinations {
         let actual = current_route(&routes,dest)?.map(|(_,m)| m);
         let returned = current_return(&rules,dest)?.is_some();
         if after.contains_key(dest) {
@@ -1158,7 +1212,7 @@ fn plan(api: &impl Rest, old: &Value, data: &Value, cfg: &Value) -> Checked<Vec<
     output.extend(retired);
     let dhcp = requests(data)?;
     if !dhcp.is_empty() || linked(data) {
-        let leases = api.get(LEASE)?;
+        let leases = affected_leases(api, data, &dhcp)?;
         verify_owners(data, &leases, &dhcp)?;
         for req in dhcp {
             let row = list(&leases)?
@@ -1243,9 +1297,13 @@ fn check_ingress(api: &impl Rest, before: &Value, data: &mut Value, view: &Value
     let Some(required) = view["network"]["check_ipv4"].as_array() else { return Ok(vec![]) };
     let previous = exports(before)?;
     let mut next = exports(data)?;
-    let routes = api.get(ROUTE)?;
+    // A more specific foreign route can change the result. Inspect all
+    // relevant prefixes and discard unrelated tables at the router.
+    let routes = select::rows(api, ROUTE, "dst-address,routing-table,gateway,active,disabled,invalid",
+        select::any([select::eq("routing-table","main"),select::eq("routing-table",BYPASS),
+                     select::eq("routing-table",""),vec!["-routing-table".into()]]))?;
     let routes = list(&routes)?;
-    let rules = api.get(RULE)?;
+    let rules = select::fields(api, RULE, select::RULE_FIELDS)?;
     let rules = list(&rules)?;
     let gateway = veth_ip();
     let active = |r: &Value| yes(&r["active"]) && !yes(&r["disabled"]) && !yes(&r["invalid"]);
@@ -1379,7 +1437,11 @@ pub fn diff(data: &Value, view: &Value) -> Checked<Value> {
     Ok(json!({"ok":true,"changes":changes}))
 }
 fn lease(api: &impl Rest, id: &Value) -> Checked<Option<Value>> {
-    let rows = api.get(LEASE)?;
+    let address = s(id, "address");
+    if address.parse::<Ipv4Addr>().is_err() { return Err("Не удалось однозначно определить DHCP-клиента"); }
+    let rows = select::rows(api, LEASE, "", select::any([
+        select::eq("address",address), select::eq("active-address",address),
+    ]))?;
     if list(&rows)?.iter().any(|r| {
         let v = lease_info(r);
         v["address"] == id["address"] && v["owner"] != id["owner"]
@@ -1609,7 +1671,7 @@ fn execute(api: &impl Rest, change: &Change, undo: bool) -> Checked<()> {
                 (*before, *after)
             };
             api.phase("сверка маршрута");
-            let row = current_route(&api.get(ROUTE)?, network)?;
+            let row = current_route(&select::rows(api, ROUTE, select::ROUTE_FIELDS, select::eq("dst-address",network))?, network)?;
             let current = row.as_ref().map(|(_, m)| *m);
             if current == after && undo {
                 return Ok(());
@@ -1644,14 +1706,14 @@ fn execute(api: &impl Rest, change: &Change, undo: bool) -> Checked<()> {
                 _ => return Err("Пустое изменение маршрута"),
             }
             api.phase("подтверждение маршрута");
-            if current_route(&api.get(ROUTE)?, network)?.map(|(_, m)| m) != after {
+            if current_route(&select::rows(api, ROUTE, select::ROUTE_FIELDS, select::eq("dst-address",network))?, network)?.map(|(_, m)| m) != after {
                 return Err("RouterOS не подтвердил изменение маршрута");
             }
         }
         Change::Return { network, add } => {
             let add = *add != undo;
             api.phase("сверка правила");
-            let row = current_return(&api.get(RULE)?, network)?;
+            let row = current_return(&select::rows(api, RULE, select::RULE_FIELDS, select::eq("dst-address",network))?, network)?;
             if row.is_some() == add {
                 if undo {
                     return Ok(());
@@ -1665,7 +1727,7 @@ fn execute(api: &impl Rest, change: &Change, undo: bool) -> Checked<()> {
                 api.send(RULE,"PUT",&json!({"src-address":format!("{}/32",veth_ip()),"dst-address":network,"action":"lookup-only-in-table","table":BYPASS,"comment":RETURN_TAG}))?;
             }
             api.phase("подтверждение правила");
-            if current_return(&api.get(RULE)?, network)?.is_some() != add {
+            if current_return(&select::rows(api, RULE, select::RULE_FIELDS, select::eq("dst-address",network))?, network)?.is_some() != add {
                 return Err("RouterOS не подтвердил обратный путь");
             }
         }
@@ -1708,8 +1770,8 @@ fn ax3_scenario_export_restore() -> Checked<()> {
         Ok(())
     })();
     rollback(&api,&trial)?;
-    assert!(current_route(&api.get(ROUTE)?,DEST)?.is_none());
-    assert!(current_return(&api.get(RULE)?,DEST)?.is_none());
+    assert!(current_route(&select::rows(&api,ROUTE,select::ROUTE_FIELDS,select::eq("dst-address",DEST))?,DEST)?.is_none());
+    assert!(current_return(&select::rows(&api,RULE,select::RULE_FIELDS,select::eq("dst-address",DEST))?,DEST)?.is_none());
     assert!(crate::native::read(crate::native::ACTIVE)?==before);
     println!("RouterOS route and rule removed, active state unchanged");
     result
@@ -1977,6 +2039,7 @@ mod tests {
     }
     impl Rest for Demo {
         fn send(&self, path: &str, method: &str, body: &Value) -> Checked<Value> {
+            if select::is_print(path, method, body) { return select::mock_print(self,path,body); }
             let mut rows = self.rows.borrow_mut();
             if method == "GET" {
                 return Ok(rows[path].clone());
@@ -2409,7 +2472,7 @@ mod tests {
             fn send(&self, path: &str, method: &str, body: &Value) -> Checked<Value> {
                 assert!(matches!(method, "GET" | "POST"), "unexpected {method}");
                 let result = self.0.send(path, method, body)?;
-                if method == "POST" {
+                if method == "POST" && !select::is_print(path, method, body) {
                     self.0.rows.borrow_mut()[LEASE][0][self.1] = self.2.clone();
                 }
                 Ok(result)

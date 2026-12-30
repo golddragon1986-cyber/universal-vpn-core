@@ -43,6 +43,7 @@ impl Rest for Routes {
         self.http.get()
     }
     fn send(&self, path: &str, method: &str, body: &Value) -> Checked<Value> {
+        if select::is_print(path, method, body) { return select::mock_print(self,path,body); }
         self.http.set(None);
         let mut rows = self.entries.borrow_mut();
         match method {

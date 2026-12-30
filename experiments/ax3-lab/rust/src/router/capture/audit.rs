@@ -118,7 +118,7 @@ fn expected(api:&impl Rest,state:&Value)->Checked<(Policy,Vec<Entry>)>{
     let data=published(state)?;
     let policy=Policy::build(&checked_sources(&data)?,data["scenario_capture"]==true,
         &endpoints::read(&data["vpn_endpoints"])?,&exports(&data)?,true)?;
-    let addresses=api.get("ip/address")?;
+    let addresses=select::fields(api,select::ADDRESS,select::IP_FIELDS)?;
     let mut gateway=list(&addresses)?.iter().filter(|r|r["address"]==crate::veth::current().bridge
         && !yes(&r["disabled"]) && !yes(&r["invalid"]));
     let iface=gateway.next().map(|r|s(r,"interface")).ok_or("Не найден адрес шлюза контейнера на RouterOS")?;
@@ -218,7 +218,7 @@ fn assess(live:&Snapshot,policy:&Policy,base:&[Entry],revision:&Value)->Checked<
         for (i,row) in rows.iter().enumerate(){
             if used.contains(&i)||yes(&row["dynamic"]){continue}
             if s(row,"comment").starts_with(TAG)||installer(row)||
-                ["routing-table","name","list","src-address-list","dst-address-list","chain","jump-target","new-routing-mark"].iter()
+                ["routing-table","name","list","src-address-list","dst-address-list","address-list","routing-mark","chain","jump-target","new-routing-mark"].iter()
                     .any(|k|s(row,k).trim_start_matches('!').starts_with(&policy.name)){
                 report.issue(path,format!("RouterOS · {}",rid(row)?),"conflict",vec![],false);
             }
@@ -230,7 +230,7 @@ fn assess(live:&Snapshot,policy:&Policy,base:&[Entry],revision:&Value)->Checked<
 
 fn inspect(api:&impl Rest,state:&Value)->Checked<Report>{
     let (policy,base)=expected(api,state)?;
-    let live=Snapshot::read(api)?;
+    let live=Snapshot::snapshot(api, true)?;
     let mut report=assess(&live,&policy,&base,&state["view"]["revision"])?;
     if report.changes.iter().any(|d|d.path==NAT&&d.fields["dst-port"]=="19091")
         && clients::panel_ports::port_busy(api)?{
@@ -252,7 +252,7 @@ fn apply_one(api:&impl Rest,change:&Fix)->Checked<()>{
         }
         api.send(&path,"PATCH",&change.fields)?;
     }else{
-        let current=api.get(change.path)?;
+        let current=Snapshot::read_table(api,change.path,true)?;
         let item=Entry{path:change.path,fields:change.fields.clone()};
         if list(&current)?.iter().any(|r|conflict(&item,r)||
             s(&change.fields,"comment").starts_with(TAG)&&owned(&item,r)){
@@ -303,6 +303,37 @@ pub(crate) fn check(state:&Value,token:Option<&str>)->Checked<Value>{
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "opt-in read-only test inside the lab panel container"]
+    fn live_rest_read_only() -> Checked<()> {
+        assert_eq!(std::env::var("UVPNC_LAB_CHECK").as_deref(), Ok("rest-readonly"));
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        struct ReadOnly(Session, std::cell::Cell<(usize, usize)>);
+        impl Rest for ReadOnly {
+            fn send(&self, path: &str, method: &str, body: &Value) -> Checked<Value> {
+                if !select::is_print(path,method,body) {
+                    return Err("Only scoped print operations allowed");
+                }
+                let result = self.0.send(path,method,body).inspect_err(|_| {
+                    println!("failed {path} HTTP {:?}",self.0.status_code());
+                })?;
+                let (count, peak) = self.1.get();
+                self.1.set((count+1, peak.max(serde_json::to_vec(&result).unwrap().len())));
+                Ok(result)
+            }
+        }
+        let state = crate::native::read(crate::native::ACTIVE)?;
+        let api = ReadOnly(Session::new()?, Default::default());
+        let report = inspect(&api, &state)?;
+        println!("audit checked={} differences={}", report.total, report.rows.len());
+        let count = clients::group_count(&api)?;
+        diagnose::inspect_flow(&api, "192.0.2.2", "203.0.113.1", 443, "tcp")?;
+        let (reads, peak) = api.1.get();
+        println!("groups={count} reads={reads} peak_json_bytes={peak}");
+        assert!(reads > 0 && report.total > 0 && count > 0);
+        Ok(())
+    }
+
     fn fixture()->(Policy,Vec<Entry>,Snapshot){
         let p=Policy::build(&Sources::from([("10.0.0.35/32".to_string(),false)]),false,
             &Servers::new(),&Prefixes::from([("9.9.9.0/24".to_string(),100)]),true).unwrap();
@@ -315,6 +346,32 @@ mod tests {
             data.0.get_mut(item.path).unwrap().as_array_mut().unwrap().push(r);
         }
         (p,base,data)
+    }
+    #[test]
+    fn foreign_copies_with_removed_tag_still_block_repair_after_projection() {
+        struct Foreign(Value);
+        impl Rest for Foreign {
+            fn send(&self,path:&str,method:&str,body:&Value)->Checked<Value>{
+                if select::is_print(path,method,body) {return select::mock_print(self,path,body)}
+                assert_eq!(method, "GET");
+                Ok(self.0.clone())
+            }
+        }
+        let (p,b,_) = fixture();
+        for path in [NAT,FILTER,MANGLE] {
+            let entries = p.entries.iter().chain(&b).filter(|e|e.path==path).collect::<Vec<_>>();
+            let foreign = entries.iter().enumerate().map(|(i,e)| {
+                let mut row=e.fields.clone();
+                row[".id"]=format!("*{i:X}").into();
+                row.as_object_mut().unwrap().remove("comment");
+                row
+            }).collect::<Vec<_>>();
+            let data=select::firewall(&Foreign(Value::Array(foreign)),path,true).unwrap();
+            assert!(!entries.is_empty());
+            for (e,row) in entries.iter().zip(list(&data).unwrap()) {
+                assert!(conflict(e,row), "lost matcher on {path}: {}",label(e));
+            }
+        }
     }
     #[test]
     fn disabled_changed_missing_and_stale_preview(){
