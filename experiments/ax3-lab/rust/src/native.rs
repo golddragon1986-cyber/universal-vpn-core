@@ -1600,7 +1600,7 @@ fn operation(edit: bool, req: Value, log: &mut Option<crate::system::Ticket>) ->
     if !edit && module == "system" && action == "memory-read" {
         return crate::router::limits::action(action, args);
     }
-    if !edit && module == "system" && action == "memory-apply" {
+    if !edit && module == "system" && matches!(action,"memory-apply"|"container-restart") {
         // RouterOS may restart this container immediately. Do not enqueue or replay a write.
         const BUSY: &str = "Дождитесь завершения текущей операции";
         let _guard = CHANGE.try_lock().map_err(|_| BUSY)?;
@@ -1610,6 +1610,12 @@ fn operation(edit: bool, req: Value, log: &mut Option<crate::system::Ticket>) ->
             || std::path::Path::new("/etc/mihomo/native/router-pending.json").exists()
         {
             return Err(BUSY);
+        }
+        if action=="container-restart" {
+            if crate::router::image_update::busy() || crate::speed::busy() {
+                return Err(BUSY);
+            }
+            return crate::router::limits::restart_container(args)
         }
         return crate::router::limits::action(action, args);
     }
@@ -2031,6 +2037,9 @@ pub(crate) fn status(observer:bool) -> Value {
     let mut v = VIEW.read().unwrap_or_else(|e| e.into_inner()).clone();
     v["router_pending"]=crate::router::recovery::actionable().into();
     v["router_retry"]=crate::router::recovery::scheduled().into();
+    if !observer && v["router_configured"]==true {
+        v["container_start"]=crate::router::limits::started().into();
+    }
     v["quick_setup_id"] = crate::bootstrap::quick_setup().into();
     if crate::tcp_ingress::enabled() {
         v["tcp_ingress"] = json!({"mode":"redirect","port":19077,"udp":"tun","gso":true});

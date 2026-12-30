@@ -4,7 +4,8 @@
 'use strict';
 // The caller supplies one read-only probe and an operation already accepted by RouterOS.
 function waitForContainer({op,probe,render,done,now=Date.now}) {
- let next=op.started+10000, tries=0, pending=null, stopped=false, timer, oldSince=null, oldHits=0;
+ const interval=10000;
+ let next=now()+interval, tries=0, pending=null, stopped=false, timer, oldSince=null, oldHits=0;
  const due=()=>now()-op.started;
  function dispose(){
   stopped=true;clearTimeout(timer);pending?.abort();
@@ -18,7 +19,7 @@ function waitForContainer({op,probe,render,done,now=Date.now}) {
  function tick(){
   clearTimeout(timer);
   if(stopped||pending)return;
-  if(due()>=2400000){finish('unknown');return}
+  if(due()>=(op.restart?300000:2400000)){finish('unknown');return}
   const left=next-now();
   if(left<=0){check();return}
   render({state:due()>=120000?'slow':'waiting',tries,left:Math.ceil(left/1000)});
@@ -37,6 +38,11 @@ function waitForContainer({op,probe,render,done,now=Date.now}) {
   // A new server can require its first administrator or a fresh login.
   // Authentication is a navigation event, never a successful job receipt.
   if(!request.signal.aborted&&r===accessRequired)return finish('access');
+  if(op.restart){
+   if(!request.signal.aborted&&Number.isSafeInteger(r?.container_start)&&r.container_start!==op.before&&r.ready===true&&r.trial===false)
+    return finish('restarted');
+   next=now()+interval;tick();return
+  }
   // Pre-receipt panels can only report their own health. Never claim a
   // verified RouterOS commit based on a browser HTTP response.
   if(!request.signal.aborted&&op.legacy&&r?.legacy&&r.version===op.to&&r.ready===true&&r.trial===false){
@@ -51,7 +57,7 @@ function waitForContainer({op,probe,render,done,now=Date.now}) {
    if(r.state==='failed'||r.state==='unknown')return finish(r.state,r.log);
   }
   if(!request.signal.aborted&&r?.busy===false&&r.id!==op.id&&due()>=90000)return finish('unknown');
-  next=now()+(due()>=120000?15000:due()>=30000?5000:3000);tick();
+  next=now()+interval;tick();
  }
  document.addEventListener('visibilitychange',wake);
  window.addEventListener('online',wake);
@@ -80,7 +86,7 @@ async function needsAccess(signal){
 }
 window.updateNeedsAccess=needsAccess;
 const details=async (signal,op)=>{
- const response=await fetch('/api/native/image-state',{cache:'no-store',credentials:'same-origin',redirect:'error',signal});
+ const response=await fetch(op?.restart?'/api/native/upgrade-check':'/api/native/image-state',{cache:'no-store',credentials:'same-origin',redirect:'error',signal});
  if(op&&response.status===401){
   if(await needsAccess(signal))return accessRequired;
   return null;
@@ -97,13 +103,15 @@ const details=async (signal,op)=>{
 };
 const valid=op=>op&&/^[a-f0-9]{32}$/.test(op.id)&&[op.previous,op.target].every(v=>/^[a-f0-9]{64}$/.test(v))
  &&op.previous!==op.target&&Number.isFinite(op.started)&&Date.now()-op.started<2400000;
+const restartKey='uvpnc.container.restart';
+const restartButton=document.getElementById('container-restart');
 let watcher;
 function wait(op){
  if(watcher)return;
  button.disabled=true;
  window.lockVersions?.(true);
  const modal=document.createElement('dialog');
- modal.setAttribute('aria-label',tr('Обновление контейнера','Container update'));
+ modal.setAttribute('aria-label',op.restart?tr('Перезапуск контейнера','Container restart'):tr('Обновление контейнера','Container update'));
  modal.addEventListener('cancel',e=>e.preventDefault());
  const pane=document.createElement('div');
  pane.className='box';pane.style.cssText='max-width:510px;width:100%;margin:auto;text-align:center;padding:clamp(16px,4vw,30px)';
@@ -151,7 +159,7 @@ function wait(op){
   </div>
  <small></small><div role="status"><h2></h2><p></p></div><b role="timer"></b><button type="button"></button>`;
  const q=sel=>ui.querySelector(sel);
- q('small').textContent=op.from+' → '+op.to;
+ q('small').textContent=op.restart?'Universal VPN Core':op.from+' → '+op.to;
  document.body.appendChild(modal);modal.showModal();
  const btn=q('button');
  btn.textContent=tr('Проверить сейчас','Check now');
@@ -161,14 +169,14 @@ function wait(op){
   if(stage!==state){
    stage=state;
    pane.style.setProperty('--state',slow?'var(--orange)':'var(--blue)');
-   q('h2').textContent=op.internal?tr('Обновляем образ во внутренней памяти','Updating the image on internal storage'):op.usb?tr('Обновляем образ на USB','Updating the image on USB'):slow?tr('Панель пока недоступна','Waiting for the panel'):tr('Обновляем контейнер','Updating the container');
-   q('p').textContent=op.internal?tr('Прежний контейнер сохранится до проверки запуска. При переключении VPN ненадолго отключится. Не выключайте и не перезагружайте роутер.','The previous container stays in place until startup is confirmed. VPN will pause briefly. Do not reboot or switch off the router.'):
+   q('h2').textContent=op.restart?(slow?tr('Ждём запуска панели','Waiting for the panel'):tr('Перезапускаем контейнер','Restarting the container')):op.internal?tr('Обновляем образ во внутренней памяти','Updating the image on internal storage'):op.usb?tr('Обновляем образ на USB','Updating the image on USB'):slow?tr('Панель пока недоступна','Waiting for the panel'):tr('Обновляем контейнер','Updating the container');
+   q('p').textContent=op.restart?tr('VPN, DNS и панель временно недоступны. Вкладка подключится автоматически. Может потребоваться повторный вход.','VPN, DNS and the panel are temporarily unavailable. This tab will reconnect automatically. You may need to sign in again.'):op.internal?tr('Прежний контейнер сохранится до проверки запуска. При переключении VPN ненадолго отключится. Не выключайте и не перезагружайте роутер.','The previous container stays in place until startup is confirmed. VPN will pause briefly. Do not reboot or switch off the router.'):
     op.usb?tr('Во время загрузки VPN продолжает работать. При переключении связь ненадолго прервётся. Не извлекайте USB и не выключайте роутер. Вкладка подключится автоматически.','The VPN stays online during download and pauses briefly during the switch. Keep USB connected and the router powered on. This tab will reconnect automatically.'):
     op.ram?tr('Резервная копия находится в ОЗУ. Не выключайте и не перезагружайте роутер. Вкладка подключится автоматически.','The rollback copy is in RAM. Keep the router powered on and do not reboot. This tab will reconnect automatically.'):
     slow?tr('Продолжаем проверку. Если связь не вернётся, проверьте контейнер в WinBox.','Still checking. If the panel stays offline, check the container in WinBox.'):
     tr('VPN и панель временно недоступны. Вкладка подключится автоматически. Не выключайте роутер.','VPN and panel access will pause. This tab will reconnect automatically. Keep the router powered on.');
   }
-  if(state==='waiting'||state==='slow'){
+  if(!op.restart&&(state==='waiting'||state==='slow')){
    if(!q('p').textContent.includes(power()))q('p').textContent+=' '+power();
   }
   btn.disabled=!!checking;
@@ -180,15 +188,30 @@ function wait(op){
    // authenticated panel resumes the saved read-only probe after sign-in.
    const now=Date.now();
    q('h2').textContent=tr('Требуется вход в панель','Panel sign-in required');
-   q('p').textContent=tr('После входа проверим итог обновления.','The update result will be checked after sign-in.')+' '+power();
+   q('p').textContent=op.restart?tr('После входа проверим запуск контейнера.','We will verify the container after sign-in.'):tr('После входа проверим итог обновления.','The update result will be checked after sign-in.')+' '+power();
    q('b').textContent='';
    btn.disabled=false;btn.textContent=tr('Открыть панель','Open panel');
    btn.onclick=()=>location.replace('/');
    if(!Number.isFinite(op.accessAt)||now-op.accessAt>=30000){
-    store(key,{...op,accessAt:now});
+    store(op.restart?restartKey:key,{...op,accessAt:now});
     location.replace('/');
    }
    return;
+  }
+  if(op.restart){
+   store(restartKey,null);
+   const ready=state==='restarted';
+   pane.style.setProperty('--state',ready?'var(--green)':'var(--orange)');
+   q('div').className=ready?'terminal':'terminal failed';
+   q('h2').textContent=ready?tr('Контейнер перезапущен','Container restarted'):tr('Перезапуск не подтверждён','Restart unconfirmed');
+   q('p').textContent=ready?tr('Панель и ядро готовы. Возвращаемся в «Состояние ядра».','Panel and core are ready. Returning to Core status.'):
+    tr('Проверьте контейнер в WinBox. Команда повторно не отправлялась.','Check the container in WinBox. The command was not sent again.');
+   q('b').textContent='';
+   btn.hidden=ready;btn.disabled=false;btn.textContent=tr('Вернуться в панель','Return to panel');
+   const back=()=>location.replace('/?tab=core');
+   btn.onclick=back;
+   if(ready)setTimeout(back,2000);
+   return
   }
   store(key,null);
   if(state==='legacy'){
@@ -213,7 +236,31 @@ function wait(op){
  }
  watcher=waitForContainer({op,probe:signal=>details(signal,op),render,done});
  btn.onclick=()=>watcher.check();
+ return ()=>{watcher.dispose();watcher=null;modal.close();modal.remove();button.disabled=false;window.lockVersions?.(false)}
 }
+
+if(restartButton)restartButton.onclick=async()=>{
+ if(watcher||window.containerRestartWaiting||restartButton.disabled||state.read_only||!state.router_configured)return;
+ const before=state.container_start;
+ if(!Number.isSafeInteger(before))return;
+ if(!confirm(tr('Перезапустить контейнер Universal VPN Core? VPN, DNS и панель на время отключатся. Может потребоваться повторный вход.',
+                'Restart the Universal VPN Core container? VPN, DNS and the panel will briefly disconnect. You may need to sign in again.')))return;
+ const op={restart:true,before,started:Date.now()};
+ window.containerRestartWaiting=true;restartButton.disabled=true;
+ store(restartKey,op);
+ const dismiss=wait(op);
+ try{
+  await window.moduleRun('system','container-restart',{confirm:true,before})
+ }catch(e){
+  // A disconnect is expected. Only an explicit refusal cancels the waiter.
+  if(e.unconfirmed)return;
+  dismiss();store(restartKey,null);
+  window.containerRestartWaiting=false;restartButton.disabled=false;
+  toast(e.message,true);
+  if(e.status===401||e.status===403)window.checkPanelSession?.()
+ }
+};
+
 const picker=document.getElementById('release-target'),listButton=document.getElementById('release-list');
 const more=document.getElementById('release-more'),summary=document.getElementById('release-info');
 const archive=document.getElementById('image-archive');
@@ -518,6 +565,12 @@ button.onclick=async()=>{
 };
 const saved=read(key);
 if(valid(saved))wait(saved);else store(key,null);
+const restarting=read(restartKey);
+if(!watcher&&restartButton&&restarting?.restart===true&&Number.isSafeInteger(restarting.before)
+  &&Number.isFinite(restarting.started)&&Date.now()-restarting.started<300000&&restarting.started<=Date.now()){
+ window.containerRestartWaiting=true;
+ wait({restart:true,before:restarting.before,started:restarting.started,accessAt:restarting.accessAt});
+}else store(restartKey,null);
 let loaded=false;
 window.renderImageUpdate=()=>{
  if(loaded)return;

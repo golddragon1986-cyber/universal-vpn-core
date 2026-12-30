@@ -541,9 +541,28 @@ async function emergencyRouter(browser,errors){
     guardFiles['/assets/'+name]=fs.readFileSync(path.join(__dirname,'veth',name),'utf8');
   const page=await openPanel(browser,'core',{...status(),router_configured:true,guardFiles},errors);
   const host=page.locator('#router-guard');
+  const router=page.locator('#core-routeros');
+  assert.equal(await router.locator(':scope > h2').textContent(),'RouterOS');
+  assert.deepEqual(await router.locator(':scope > section').evaluateAll(nodes=>nodes.map(el=>el.id)),
+    ['core-veth','core-router-check','router-guard']);
+  assert.equal(await router.locator('section.box').count(),0);
+  assert.deepEqual(await router.locator('section h3').allTextContents(),['Сеть контейнера VETH','Правила и маршруты','Аварийный режим']);
+  if(process.env.HEALTH_SHOTS)await router.screenshot({path:path.join(process.env.HEALTH_SHOTS,'core-routeros.png')});
   await host.locator('#guard-status').click();
   await host.getByText(/Штатный режим/).waitFor();
-  await host.locator('summary').click();
+  const control=host.locator('summary.button');
+  const checkSize=async()=>{
+    const [toggle,check]=await Promise.all([control.boundingBox(),host.locator('#guard-status').boundingBox()]);
+    assert(toggle.height>=36 && Math.abs(toggle.height-check.height)<1);
+    assert(toggle.width<(await host.boundingBox()).width-32);
+    await control.click({position:{x:toggle.width-5,y:toggle.height-5}});
+  };
+  await checkSize();
+  await host.locator('#guard-task').waitFor();
+  await control.press('Enter');
+  await host.locator('#guard-task').waitFor({state:'hidden'});
+  await control.press('Space');
+  await host.locator('#guard-task').waitFor();
   assert.equal(await host.locator('#guard-task').inputValue(),'policy');
   assert.equal(await host.locator('#guard-locks').inputValue(),'10.0.0.35');
   const save=host.locator('#guard-download');
@@ -563,6 +582,10 @@ async function emergencyRouter(browser,errors){
   assert(manual.includes(':local ugMode "individual"')&&manual.includes(':local ugDNS "1.1.1.1"'));
   assert(manual.includes(':local ugLocks "192.168.88.10,192.168.88.64/26"'));
   await page.setViewportSize({width:360,height:800});
+  await checkSize();
+  await host.locator('#guard-task').waitFor({state:'hidden'});
+  await control.click({position:{x:8,y:8}});
+  await host.locator('#guard-task').waitFor();
   await host.locator('#guard-mode').selectOption('closed');
   assert((await download()).includes(':local ugMode "closed"'));
   await host.locator('#guard-mode').selectOption('open');

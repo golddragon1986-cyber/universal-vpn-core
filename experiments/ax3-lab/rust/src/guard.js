@@ -9,7 +9,6 @@ const copy={
  'Для резервного DNS выберите независимый резолвер. DNS роутера должен принимать запросы из LAN и работать без контейнера.':'Choose an independent fallback resolver. Router DNS must accept LAN queries and work without the container.',
  'Проверить и вернуть путь USB':'Check and restore the USB mount path',
  'При смене имени USB сначала сравните UUID. Файл напечатает команду подтверждения. Она меняет точку монтирования диска и требует остановленного контейнера.':'If the USB name changes, verify the UUID first. The file prints a confirmation command. It changes the drive mount point and requires the container to be stopped.',
- 'Аварийный режим RouterOS':'RouterOS emergency mode',
  'Работает на роутере даже при остановке контейнера. Для IPv4 из списка uvpn-main-lan на интерфейсах LAN.':'Runs on the router even if the container stops. Covers IPv4 clients in uvpn-main-lan on LAN interfaces.',
  'В режиме Fail-open весь перехватываемый интернет-трафик пойдёт напрямую через провайдера.':'In fail-open mode, all captured internet traffic goes directly to your ISP.',
  'Проверить режим':'Check mode','Проверяем RouterOS…':'Checking RouterOS…',
@@ -92,7 +91,7 @@ window.renderRouterGuard=v=>{
    finally{check.disabled=false}
  });
  check.id='guard-status';info.setAttribute('role','status');
- title.append(el('h2','','Аварийный режим RouterOS'),check);
+ title.append(el('h3','','Аварийный режим'),check);
  const task=choice('guard-task',[['install','Установить контроль'],['policy','Сменить режим'],['usb','Проверить и вернуть путь USB'],['remove','Удалить контроль']]);
  const mode=choice('guard-mode',modes);
  const locks=el('textarea');locks.id='guard-locks';locks.rows=3;locks.placeholder='192.168.88.10\n192.168.88.64/26';
@@ -141,7 +140,7 @@ window.renderRouterGuard=v=>{
     finally{save.disabled=false}
  });
  save.id='guard-download';save.className='primary';
- form.append(el('summary','link','Настроить контроль'),field('Действие',task),policy,ips,resolverField,hostField,explanation,
+ form.append(el('summary','button','Настроить контроль'),field('Действие',task),policy,ips,resolverField,hostField,explanation,
    hint('Необходимы обновлённая панель с поддержкой контроля и RouterOS с Netwatch и Fetch.'),
    hint('Заранее сохраните файл удаления на компьютере. Снимите контроль перед переносом VETH или удалением контейнера.'),save,result);
  host.append(title,hint('Работает на роутере даже при остановке контейнера. Для IPv4 из списка uvpn-main-lan на интерфейсах LAN.'),info,form);update()

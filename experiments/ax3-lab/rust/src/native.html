@@ -467,7 +467,7 @@ dialog .form-grid .form-grid{grid-template-columns:repeat(auto-fit,minmax(min(20
 #wizard :is(.stack,.box)>:is(div,p):empty:not([id]),.box>.hint:empty{display:none}
 #core .list>.hint{padding:0 var(--inset) var(--inset)}
 #core-container{container-type:inline-size;font-variant-numeric:tabular-nums}
-#core-container>h2{display:flex;align-items:center;min-height:36px}
+#core-container>.spread{min-height:var(--control-height)}
 #core-links{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0;margin-top:8px}
 #core-links>div{flex-wrap:wrap;gap:2px 8px;padding:2px 10%;border:0}
 #core-links>div+div{border-left:1px solid var(--line)}
@@ -491,6 +491,13 @@ dialog .form-grid .form-grid{grid-template-columns:repeat(auto-fit,minmax(min(20
   #network thead th{font-size:12px}
   #network th:first-child{width:32%}
 }
+#core-routeros,#core-routeros>section{gap:12px}
+#core-routeros>section+section{padding-top:12px;border-top:1px solid var(--line)}
+#core-router-check>.stack:empty{display:none}
+#router-guard summary.button{justify-self:start;list-style:none}
+#router-guard summary.button::-webkit-details-marker{display:none}
+#router-guard summary.button::before{content:"";width:7px;height:7px;flex:none;margin-inline:1px 3px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(-45deg)}
+#router-guard details[open]>summary.button::before{transform:translateY(-2px) rotate(45deg)}
 #veth-progress{margin-bottom:var(--inset)}
 #memory-editor{--dialog-width:540px}
 #memory-editor .memory-actions{justify-content:flex-end}
@@ -928,7 +935,7 @@ main{padding-top:10px}
 <section id="core" class="stack" hidden>
   <div class="cols">
     <div id="core-container" class="box stack">
-      <h2>Контейнер</h2>
+      <div class="spread"><h2>Контейнер</h2><button id="container-restart" type="button" class="button" data-write hidden>Перезапустить</button></div>
       <dl id="core-info"></dl>
       <div>
         <h3 id="core-links-title">Активные соединения</h3>
@@ -955,9 +962,12 @@ main{padding-top:10px}
       <dl id="capacity"></dl>
     </div>
   </div>
-  <div id="core-veth" class="box stack"></div>
-  <section id="core-router-check" class="box stack" hidden></section>
-  <section id="router-guard" class="box stack" hidden></section>
+  <section id="core-routeros" class="box stack" aria-labelledby="core-routeros-title">
+    <h2 id="core-routeros-title">RouterOS</h2>
+    <section id="core-veth" class="stack"></section>
+    <section id="core-router-check" class="stack" hidden></section>
+    <section id="router-guard" class="stack" hidden></section>
+  </section>
   <div class="box list"><div class="list-head"><h2>Процессы</h2></div><div id="processes"></div><p class="hint">Доля CPU рассчитана по всем ядрам между двумя обновлениями.</p></div>
   <p class="hint">Показатели процессов и ресурсов обновляются каждые 2 секунды. Управление пакетами находится в разделе «Компоненты».</p>
 </section>
@@ -1168,7 +1178,7 @@ function toast(message,error=false){
 }
 async function request(path,data){
   if(data&&window.readerMode?.blocked(path,data))throw Error(window.uiText('Только чтение'));
-  const limit=data?.module==='system'&&data?.action==='memory-apply'?25000:data?90000:12000;
+  const limit=data?.module==='system'&&['memory-apply','container-restart'].includes(data?.action)?25000:data?90000:12000;
   const ctl=new AbortController(),timeout=setTimeout(()=>ctl.abort(),limit);
   try{
     const opts={cache:'no-store',signal:ctl.signal,credentials:'same-origin',redirect:'error'};
@@ -1767,6 +1777,10 @@ function core(){
   window.renderVethCard?.($('core-veth'),state.veth);
   info('core-info',[['Панель',state.version||sys.panel],['Архитектура',sys.architecture],['Mihomo',sys.core],['Экземпляров Mihomo',lab.mihomo_count??dash.mihomo_count],['Время работы',uptime(state.uptime)]]);
   const mem=lab.memory||{},total=mem.total??res[4],pss=lab.pss_bytes;
+  const restart=$('container-restart');
+  restart.hidden=!!state.read_only||!state.router_configured;
+  restart.disabled=!!busy||!!state.router_pending||!!state.queue?.running||!!window.containerRestartWaiting||
+    !Number.isSafeInteger(state.container_start)||apiErrors.has('конфигурация');
   $('memory-edit').hidden=!state.router_configured;
   $('memory-edit').disabled=!!busy||apiErrors.has('конфигурация');
   const router=sys.resource_source==='RouterOS'&&sys.resource_online!==false;

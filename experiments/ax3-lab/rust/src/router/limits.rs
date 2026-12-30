@@ -1,4 +1,4 @@
-//! Memory controls for the running panel container, never a stopped fallback.
+//! Control only the running panel container, never a stopped fallback.
 use super::*;
 
 const MIB: u64 = 1024 * 1024;
@@ -60,7 +60,7 @@ fn off(v: &Value) -> bool {
     v.is_null() || v == false || v == "false" || v == "no"
 }
 
-fn read(api: &impl Rest) -> Checked<(String, Limits, u64)> {
+fn owner(api: &impl Rest) -> Checked<(String, Value)> {
     let network = crate::veth::current();
     let ports = api.get(PORT)?;
     let [port] = list(&ports)?.as_slice() else {
@@ -90,11 +90,52 @@ fn read(api: &impl Rest) -> Checked<(String, Limits, u64)> {
         running = Some((id, row));
     }
     let (id, row) = running.ok_or(OWNER)?;
+    Ok((id.into(),row.clone()))
+}
+
+fn read(api: &impl Rest) -> Checked<(String, Limits, u64)> {
+    let (id,row)=owner(api)?;
     let values = Limits {
         high: limit(&row["memory-high"])?,
         max: limit(&row["memory-max"])?,
     };
-    Ok((id.into(), values, bytes(&row["memory-current"])?.div_ceil(MIB)))
+    Ok((id, values, bytes(&row["memory-current"])?.div_ceil(MIB)))
+}
+
+// The supervisor remains PID 1 during a panel or Mihomo update. A new
+// start time proves the old container is no longer serving the request.
+pub(crate) fn started() -> Option<u64> {
+    let stat=std::fs::read_to_string("/proc/1/stat").ok()?;
+    stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()
+}
+
+fn restart(api:&impl Rest, args:&Value, start:Option<u64>)->Checked<Value>{
+    let before=start.ok_or("Не удалось определить время запуска контейнера")?;
+    if *args!=json!({"confirm":true,"before":before}){
+        return Err("Обновите страницу и подтвердите перезапуск контейнера")
+    }
+    api.check_write()?;
+    let (id,_)=owner(api)?;
+    // RouterOS owns the restart. Never stop and then attempt a separate
+    // start from the container whose network has just disappeared.
+    match api.send("container/restart","POST",&json!({"number":id})) {
+        Ok(_)=>Ok(json!({"ok":true,"submitted":true})),
+        Err(err) if matches!(api.status_code(),Some(400..=499))=>Err(err),
+        Err(_)=>Ok(json!({"ok":true,"submitted":false,"unconfirmed":true})),
+    }
+}
+
+pub(crate) fn restart_container(args:&Value)->Checked<Value>{
+    // CHANGE serializes callers. The guard also covers repeated clicks
+    // from another tab while RouterOS is still stopping this instance.
+    static SENT: std::sync::Mutex<Option<std::time::Instant>>=std::sync::Mutex::new(None);
+    let mut last=SENT.lock().unwrap_or_else(|e|e.into_inner());
+    if last.is_some_and(|s|s.elapsed()<Duration::from_secs(120)) {
+        return Err("Запрос перезапуска уже отправлен")
+    }
+    let response=restart(&Session::new()?,args,started())?;
+    *last=Some(std::time::Instant::now());
+    Ok(response)
 }
 
 fn run(api: &impl Rest, action: &str, args: &Value) -> Checked<Value> {
@@ -180,13 +221,31 @@ mod tests {
             match (method, path) {
                 ("GET", PORT) => Ok(self.port.clone()),
                 ("GET", CONTAINERS) => Ok(self.rows.clone()),
-                ("PATCH", "container/*A") => {
+                ("POST", "container/restart") | ("PATCH", "container/*A") => {
                     self.patches.borrow_mut().push(body.clone());
                     self.failure.map_or(Ok(Value::Null), Err)
                 }
                 _ => panic!("unexpected {method} {path}"),
             }
         }
+    }
+
+    #[test]
+    fn restart_is_confirmed_scoped_and_never_replayed_on_disconnect() {
+        let mut api=Mock::new();
+        let args=json!({"confirm":true,"before":20});
+        for wrong in [json!({"confirm":false,"before":20}),json!({"confirm":true,"before":19}),
+                      json!({"confirm":true,"before":20,"number":"*8"})] {
+            assert!(restart(&api,&wrong,Some(20)).is_err());
+        }
+        assert!(restart(&api,&args,None).is_err());
+        api.rows[1]["name"]="another".into();
+        assert_eq!(restart(&api,&args,Some(20)),Err(OWNER));
+        assert!(api.patches.borrow().is_empty());
+        api.rows[1]["name"]="universal-vpn-core".into();
+        api.failure=Some("connection reset");
+        assert_eq!(restart(&api,&args,Some(20)).unwrap()["unconfirmed"],true);
+        assert_eq!(*api.patches.borrow(),vec![json!({"number":"*A"})]);
     }
 
     fn change() -> Value {

@@ -6,7 +6,7 @@ const path=require('node:path');
 const src=path.join(__dirname,'rust','src'),MB=1024**2;
 const now=Math.floor(Date.now()/1000);
 const sys={panel:'0.8b',architecture:'arm64',core:'v1.19.35',resource_source:'RouterOS',resource_online:true,cores:4};
-const state={active:'base',revision:7,version:sys.panel,router_configured:true,uptime:3240,scenarios:[{id:'base',name:'test'}],settings:{mode:'redir-host'},network:{},channel:'DIRECT',channels:['DIRECT'],nodes:[],subs:[]};
+const state={active:'base',revision:7,version:sys.panel,router_configured:true,container_start:20,uptime:3240,scenarios:[{id:'base',name:'test'}],settings:{mode:'redir-host'},network:{},channel:'DIRECT',channels:['DIRECT'],nodes:[],subs:[]};
 const mem={total:44*MB,max:'max',high:'max',limit:'max',peak:58*MB,sampled_peak:true,anon:30*MB,file:6*MB,shmem:0,events:{oom_kill:0}};
 const lab={memory:mem,status:'ready',mihomo_count:1,pss_bytes:64*MB};
 const net={download:4120*MB,upload:639*MB,tcp_download:230*MB,tcp_upload:45*MB,udp_download:71298,udp_upload:2903};
@@ -21,14 +21,23 @@ const bytes=n=>n===0?'max':n*MB;
   page.setDefaultTimeout(7500);
   const el=id=>page.locator('#'+id);
   await page.addInitScript(()=>{window.EventSource=class{constructor(url){this.url=url;window.feed=this}close(){}}});
-  let values={high:0,max:0},writes=0,stale=false;
+  let values={high:0,max:0},writes=0,stale=false,restarts=0,checks=0;
   await page.route('**/*',async r=>{
     const url=new URL(r.request().url()),p=url.pathname;
     if(url.host!=='core.test')return r.abort();
     if(p==='/')return r.fulfill({path:path.join(src,'native.html'),contentType:'text/html; charset=utf-8'});
     if(/^\/assets\/[\w-]+\.(js|css)$/.test(p))return r.fulfill({path:path.join(src,path.basename(p)),contentType:p.endsWith('.js')?'application/javascript; charset=utf-8':'text/css'});
+    if(p==='/api/native/upgrade-check'){
+      checks++;
+      return r.fulfill({json:{ready:true,trial:false,container_start:checks>1?21:20}});
+    }
     if(p==='/api/native/run'){
       const req=r.request().postDataJSON();
+      if(req.module==='system'&&req.action==='container-restart'){
+        restarts++;
+        assert.deepEqual(req.args,{confirm:true,before:20});
+        return r.abort('connectionreset')
+      }
       if(req.module==='system'&&req.action==='memory-read')return r.fulfill({json:{ok:true,...values,current:44}});
       if(req.module==='system'&&req.action==='memory-apply'){
         writes++;
@@ -92,6 +101,22 @@ const bytes=n=>n===0?'max':n*MB;
   await image('core-mobile');await open();await image('limits-mobile');
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth&&document.querySelector('#memory-editor').scrollWidth<=innerWidth));
   await el('memory-close').click();
+  const restart=el('container-restart');
+  page.once('dialog',dlg=>dlg.dismiss());await restart.click();assert.equal(restarts,0);
+  page.once('dialog',dlg=>dlg.accept());await restart.click();
+  const waiting=page.getByRole('dialog',{name:'Перезапуск контейнера'});
+  await waiting.getByText('Перезапускаем контейнер').waitFor();
+  assert.match(await waiting.getByRole('timer').innerText(),/Проверка через 10 с/);
+  assert(!((await waiting.locator('p').innerText()).includes('5 минут')));
+  await image('restart');
+  const check=waiting.getByRole('button',{name:'Проверить сейчас'});
+  await check.click();await waiting.getByText('Проверка через 10 с').waitFor();
+  assert.equal(checks,1);
+  assert.equal(restarts,1);
+  await page.reload();await waiting.waitFor();
+  await check.click();await waiting.getByText('Контейнер перезапущен').waitFor();
+  assert.equal(restarts,1);
+  assert.equal(await page.evaluate(()=>sessionStorage.getItem('uvpnc.container.restart')),null);
   await page.evaluate(()=>localStorage.setItem('uvpnc.language','en'));
   await page.reload();await open();
   assert.equal(await el('memory-title').innerText(),'Container memory limits');

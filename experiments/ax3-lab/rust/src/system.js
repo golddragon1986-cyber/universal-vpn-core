@@ -540,7 +540,7 @@ function routerCheck(v){
  });
  audit.id='router-audit';repair.id='router-repair';repair.className='primary';repair.disabled=true;
  status.setAttribute('role','status');
- const head=row(el('h2','','Правила и маршруты RouterOS'),row(audit,repair));head.className='spread';
+ const head=row(el('h3','','Правила и маршруты'),row(audit,repair));head.className='spread';
  if(v.router_pending){
    status.className='warn';
    status.textContent='Сначала сверьте журнал с роутером. Проверка не меняет правила.';
@@ -597,7 +597,7 @@ window.addEventListener('DOMContentLoaded',()=>window.panelI18n?.add({
  'Нет активных привязок':'No active bindings','У клиентов':'In use','DNS для':'DNS for','Маршруты для':'Routes for',
  'Управление ручными маршрутами':'Manage manual routes',
  'Канал назначен клиенту. Сначала измените назначение в разделе «Клиенты»':'This channel is assigned to a client. Change the assignment under Clients first.',
- 'Правила и маршруты RouterOS':'RouterOS rules and routes','Восстановить правила и маршруты RouterOS?':'Restore RouterOS rules and routes?',
+ 'Правила и маршруты':'Rules and routes','Восстановить правила и маршруты RouterOS?':'Restore RouterOS rules and routes?',
  'Проверить состояние RouterOS':'Check RouterOS status',
  'Откат RouterOS не завершён. Панель повторит проверку автоматически.':'RouterOS rollback is incomplete. The panel will check again automatically.',
  'Остались незавершённые изменения RouterOS. Откройте сверку перед восстановлением.':'RouterOS changes are pending. Review the current state before recovery.',

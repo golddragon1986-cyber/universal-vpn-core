@@ -142,6 +142,7 @@ pub(super) fn request(path: &str, method: &str, status: Option<u16>) -> String {
         _ => "REST",
     };
     let table = [
+        "container/restart",
         "ip/dhcp-server/lease/make-static",
         LEASE,
         ROUTE,

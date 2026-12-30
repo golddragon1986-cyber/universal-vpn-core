@@ -791,6 +791,10 @@ fn cancel(s: &mut Session, args: &Value) -> Checked<Value> {
     }
     Ok(s.report.clone())
 }
+pub(crate) fn busy() -> bool {
+    session().cancel.is_some() || client::BUSY_CLIENT.load(Ordering::Acquire)
+}
+
 pub fn status() -> Value {
     let mut report=session().report.clone();
     report["history_version"]=history::version().into();

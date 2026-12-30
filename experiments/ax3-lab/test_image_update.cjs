@@ -135,6 +135,28 @@ test('older target reports sustained health without inventing a job receipt',asy
  w.advance(16000);await new Promise(r=>setImmediate(r));
  assert.deepEqual(w.finished,['legacy']);
 });
+test('both waits start at ten seconds and keep a ten-second interval',async()=>{
+ for(const operation of [op,{restart:true,before:100,started:op.started}]){
+  let hits=0;
+  const w=setup(async()=>{hits++;return null},operation);
+  try{
+   assert.equal(w.view().left,10);
+   w.advance(9999);assert.equal(hits,0);
+   w.advance(1);await new Promise(r=>setImmediate(r));assert.equal(hits,1);
+   assert.equal(w.view().left,10);
+   w.advance(9000);assert.equal(hits,1);
+   w.advance(1000);await new Promise(r=>setImmediate(r));assert.equal(hits,2);
+   w.advance(200000);await new Promise(r=>setImmediate(r));assert.equal(w.view().left,10)
+  }finally{w.dispose()}
+ }
+});
+test('restart needs a new container instance and a healthy core',async()=>{
+ const ready={container_start:21,ready:true,trial:false};
+ const replies=[null,{...ready,container_start:20},{...ready,ready:false},{...ready,trial:true},ready];
+ const w=setup(async()=>replies.shift(),{restart:true,before:20,started:op.started});
+ for(let i=0;i<4;i++){await w.check();assert.equal(w.finished.length,0)}
+ await w.check();assert.deepEqual(w.finished,['restarted']);
+});
 test('ignore stale receipts, wrong image and unconfirmed core',async()=>{
  const pending=[{...ready,id:'other'},{...ready,digest:'old'},{...ready,healthy:false},ready];
  const w=setup(async()=>pending.shift());
@@ -146,7 +168,7 @@ test('timeout preserves polling and distinguishes rollback',async()=>{
  const pending=[null,{...ready,state:'rollback'},{...ready,state:'rollback',digest:'old'}];
  const w=setup(async()=>pending.shift());
  w.advance(121000);await new Promise(r=>setImmediate(r));
- assert.equal(w.view().state,'slow');assert.equal(w.view().left,15);
+ assert.equal(w.view().state,'slow');assert.equal(w.view().left,10);
  await w.check();assert.equal(w.finished.length,0);
  await w.check();assert.deepEqual(w.finished,['rollback']);
 });

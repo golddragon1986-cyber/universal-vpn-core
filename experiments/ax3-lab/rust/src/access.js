@@ -78,7 +78,7 @@ function accountButton(name=''){
   language.after(action)
 }
 async function checkSession(){
-  if(!signedIn||checking)return;
+  if(!signedIn||checking||window.containerRestartWaiting)return;
   checking=true;
   try{
     const v=await api('session');

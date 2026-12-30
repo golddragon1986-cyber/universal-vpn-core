@@ -234,7 +234,7 @@ window.renderVethCard=(host,v)=>{
   const key=JSON.stringify([v,!!waiting]);
   if(host._veth===key)return;
   host._veth=key;
-  const label=heading('Сеть контейнера VETH'),head=spread(label);
+  const label=el(host.id==='core-veth'?'h3':'h2','','Сеть контейнера VETH'),head=spread(label);
   if(v?.managed&&!window.inFirstSetup?.())head.append(writeButton('Изменить сеть',()=>editVeth(v),!!waiting));
   const cell=(key,value)=>make('div','',hint(key),el('b','',value||'—'));
   host.replaceChildren(head,make('div','veth-info',cell('IPv4 контейнера / маска',v?.cidr),

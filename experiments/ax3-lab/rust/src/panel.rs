@@ -884,7 +884,9 @@ fn handle(client: TcpStream, access: Option<&Access>) -> io::Result<()> {
             return send_json(&mut w, "200 OK", v);
         }
         if !request.post && path == "/api/native/upgrade-check" {
-            return send_json(&mut w, "200 OK", crate::migrate083::health());
+            let mut health=crate::migrate083::health();
+            if admin { health["container_start"]=crate::router::limits::started().into(); }
+            return send_json(&mut w, "200 OK", health);
         }
         if request.post && crate::migrate083::pending() {
             return send_json(&mut w, "503 Service Unavailable",
