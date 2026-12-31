@@ -2096,7 +2096,7 @@ window.panelI18n.add({
   "Укажите адрес узла из той же подсети для шлюза.": "Enter a host address on the same subnet for the gateway.",
   "Адрес контейнера и шлюз должны различаться.": "The container and gateway addresses must be different.",
   "Настройки контейнера": "Container settings",
-  "Проверить настройки": "Check settings",
+  "Проверить и настроить": "Check and configure",
   "Применить и перезапустить": "Apply and restart",
   "Имена в RouterOS": "RouterOS names",
   "Имя контейнера": "Container name",

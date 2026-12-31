@@ -168,7 +168,7 @@ function editVeth(current){
   if(waiting||!current?.managed)return;
   const custom=!!current.profile_managed&&!!current.profile;
   const caption=custom?'Настройки контейнера':'Изменить сеть VETH';
-  const review=custom?'Проверить настройки':'Проверить сеть';
+  const review=custom?'Проверить и настроить':'Проверить сеть';
   const confirm=custom?'Применить и перезапустить':'Подтвердить смену сети';
   const dialog=el('dialog'),title=heading(caption);
   dialog.id='veth-editor';title.id='veth-title';dialog.setAttribute('aria-labelledby',title.id);
