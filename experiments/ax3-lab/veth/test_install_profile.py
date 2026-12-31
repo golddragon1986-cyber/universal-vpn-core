@@ -1,5 +1,6 @@
 """Offline contracts for the profile-aware GitHub and Docker Hub kits."""
 import hashlib
+import gzip
 import io
 import json
 from pathlib import Path
@@ -14,6 +15,26 @@ else:
 
 
 class InstallationProfileTest(unittest.TestCase):
+    def test_embedded_catalog_covers_stock_upgrades_without_a_download(self):
+        if __package__:
+            from . import profile_catalog as cat
+        else:
+            import profile_catalog as cat
+        bundle = json.loads(gzip.decompress(cat.BUNDLE.read_bytes()))
+        self.assertEqual(bundle, cat.catalog())
+        self.assertEqual(set(bundle['versions']), {'uvpnc-' + v for v in cat.VERSIONS})
+        self.assertIn(bundle['worker'], bundle['step'])
+        for marker, kit in bundle['versions'].items():
+            self.assertEqual(len(kit['old']), 3)
+            for i, body in enumerate(kit['files']):
+                self.assertIn(marker, body)
+                self.assertIn('UVPNC_INSTALL_PROFILE', body)
+                self.assertNotIn(cat.sha(body.encode()), kit['old'][i])
+        info = json.loads((cat.ROOT / 'version/0.97b/universal-vpn/BUILD-INFO.json').read_bytes())
+        scripts = render.render(dict(info,installation_profile=True),'0.97b')
+        self.assertEqual(bundle['versions']['uvpnc-0.97b']['files'],
+                         [scripts[n].decode() for n in cat.STEPS])
+
     @classmethod
     def setUpClass(cls):
         cls.info = dict(json.loads((dockerhub.KIT / "BUILD-INFO.json").read_bytes()),

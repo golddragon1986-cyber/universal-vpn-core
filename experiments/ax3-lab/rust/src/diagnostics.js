@@ -168,16 +168,16 @@ const messages={
   unavailable:['Этап не удалось завершить','Could not finish this check']
 };
 const advice={
-  router:['Откройте «Состояние ядра» и сверьте правила RouterOS перед восстановлением.','Open Core status and review RouterOS rules before restoring them.'],
+  router:['Откройте «Настройки ядра» и сверьте правила RouterOS перед восстановлением.','Open Core settings and review RouterOS rules before restoring them.'],
   routerError:['Проверьте доступ к REST, сертификат и права учётной записи RouterOS.','Check REST access, the certificate and RouterOS account permissions.'],
   noRouter:['Укажите параметры подключения в быстрой настройке.','Enter RouterOS connection settings in Quick setup.'],
   guard:['Проверьте Netwatch uvpn-guard и правила аварийного режима в RouterOS.','Review the uvpn-guard Netwatch entry and emergency rules in RouterOS.'],
-  guardOff:['В разделе «Состояние ядра» откройте «Аварийный режим» и выберите «Настроить контроль».','In Core status, open Emergency routing and choose Configure monitoring.'],
+  guardOff:['В разделе «Настройки ядра» откройте «Аварийный режим» и выберите «Настроить контроль».','In Core settings, open Emergency routing and choose Configure monitoring.'],
   guardUnstable:['Проверьте ответы DNS контейнера и повторите проверку через минуту.','Check container DNS responses and retry in a minute.'],
   guardEmergency:['Проверьте контейнер, его диск, сеть VETH и DNS. После восстановления повторите проверку.','Check the container, storage, VETH network and DNS. Run the check again after recovery.'],
   guardError:['Проверьте доступ панели к Netwatch и правилам через REST RouterOS.','Check panel access to Netwatch and firewall rules over RouterOS REST.'],
   guardDnsError:['Проверьте доступ к резервному DNS. Он должен работать независимо от контейнера.','Check access to fallback DNS. It must work independently of the container.'],
-  recovery:['Проверьте незавершённый откат в разделе «Состояние ядра».','Review pending rollback in Core status.'],
+  recovery:['Проверьте незавершённый откат в разделе «Настройки ядра».','Review pending rollback in Core settings.'],
   dns:['В разделе DNS проверьте ответы серверов и режим действующего сценария.','Check server responses and the active scenario mode under DNS.'],
   fakeUnknown:['В «Проверке DNS» запросите домен, который точно попадает под правило FakeIP.','In DNS check, query a domain covered by a FakeIP rule.'],
   vpn:['Проверьте серверы подписки и доступ к www.gstatic.com через указанные каналы.','Check subscription servers and access to www.gstatic.com through these channels.'],
@@ -766,7 +766,7 @@ function configurationCheck(){
     status.className=failed?'negative':problems.length?'warn':skip?'dim':'positive';
     const body=box('dg-findings');
     if(id==='router'&&items.some(i=>i.code==='nameMismatch'||i.code==='namesUnavailable')){
-      const link=el('a','dg-record-link','Сверить имена в состоянии ядра');
+      const link=el('a','dg-record-link','Сверить имена в настройках ядра');
       link.href='?tab=core#core-router-check';body.append(link)
     }
     for(const item of problems)body.append(itemLine(item));

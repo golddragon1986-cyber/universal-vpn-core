@@ -56,7 +56,7 @@ const stateStore='uvpn-lab-wizard-step',installStore='uvpnc-wizard-installation'
 let step=0;
 try{const saved=Number(sessionStorage.getItem(stateStore));if(Number.isInteger(saved)&&saved>=0&&saved<pages.length)step=saved}catch{}
 let latest=null,router=null,report=null,last='',forced='',deferred=false,device='',vpnStep=null;
-// Both the wizard and Core status open the same editor. Keep the token in
+// Both the wizard and Core settings open the same editor. Keep the token in
 // memory only. Once a change is submitted we only read status, never retry it.
 const vethStore='uvpnc.veth-change';
 let waiting=null,pollVeth,posting=false;
@@ -164,10 +164,84 @@ window.trackProfileRepair=result=>{
   track({id:result.id,manual:!!result.manual,profile:state.veth?.profile,since:Date.now()});
   followVeth();render()
 };
+function profileUpdate(dialog,current){
+  const t=(ru,en)=>window.panelI18n?.language==='en'?en:ru;
+  const area=make('section','box stack profile-update');
+  area.dataset.write='';
+  const message=hint('');
+  message.setAttribute('role','status');
+  const controls=line(),details=stack();
+  area.append(el('h3','',t('Компоненты RouterOS','RouterOS components')),message,details,controls);
+  let timer=0,active=false,generation=0,command='',since=0;
+  const schedule=()=>{clearTimeout(timer);if(dialog.open&&Date.now()-since<300000)timer=setTimeout(()=>read(),4000)};
+  const refresh=()=>act(t('Проверить состояние','Check status'),()=>read());
+  function showCommand(text){
+    const code=el('textarea','');code.className='profile-terminal';code.rows=5;code.readOnly=true;
+    code.setAttribute('aria-label',t('Команда для WinBox','WinBox command'));
+    code.spellcheck=false;code.value=text;code.style.cssText='width:100%;font:13px/1.45 monospace;overflow-wrap:anywhere;resize:vertical';
+    const result=hint('');
+    const copy=act(t('Копировать команду','Copy command'),async()=>{
+      code.focus();code.select();let ok=false;
+      try{await navigator.clipboard.writeText(text);ok=true}catch{try{ok=document.execCommand('copy')}catch{}}
+      result.textContent=ok?t('Скопировано. Вставьте в терминал WinBox и нажмите Enter.','Copied. Paste into the WinBox terminal and press Enter.'):t('Команда выделена. Скопируйте её вручную.','The command is selected. Copy it manually.')
+    });
+    details.replaceChildren(code,line(copy),result);
+  }
+  function draw(data){
+    if(!dialog.open)return;
+    clearTimeout(timer);
+    const phase=data.phase;
+    if(phase==='ready'||phase==='running')current.profile_pending=true;
+    if(phase!=='ready'||data.command!==command){details.replaceChildren();command=''}
+    controls.replaceChildren();
+    if(phase==='ready'||phase==='running'){
+      const manual=phase==='ready'&&data.command;
+      message.textContent=manual?t('Файлы проверены. Для подтверждения откройте WinBox → Терминал и выполните команду один раз. Контейнер перезапустится.','Files verified. Run this command once in WinBox → Terminal to approve the change. The container will restart.'):
+        t('Ожидаем подтверждения запуска панели и подключения к RouterOS. Не выключайте питание.','Waiting for the panel to start and reconnect to RouterOS. Keep power connected.');
+      if(manual&&command!==data.command){command=data.command;showCommand(command)}
+      controls.append(refresh());schedule();return
+    }
+    if(phase==='ok'){
+      message.textContent=t('Профиль включён. Откройте настройки контейнера заново, чтобы изменить имена.','Profile enabled. Reopen container settings to edit the names.');
+      controls.append(act(t('Обновить страницу','Reload page'),()=>location.reload()));return
+    }
+    if(phase==='manual'){
+      message.textContent=t('Не удалось подтвердить восстановление. Проверьте журнал RouterOS. Резервная копия находится в ','Recovery unconfirmed. Check the RouterOS log. Backup directory is ')+data.dir;
+      controls.append(refresh());return
+    }
+    if(phase==='preview'){
+      message.textContent=t('Проверена установка ','Verified installation ')+data.version+t('. Сохраним прежний обработчик и скрипты, обновим их и перезапустим контейнер. VPN временно отключится. При ошибке запуска RouterOS попытается вернуть прежние файлы.','. The previous worker and scripts will be backed up. The container will restart and VPN connections will briefly drop. RouterOS will attempt to restore the previous files on a startup failure.');
+      details.append(hint(data.manual?t('Потребуется одна команда подтверждения в WinBox. Пароль в панели вводить не нужно.','One WinBox confirmation command is required. No router password is needed here.'):t('Права RouterOS позволяют выполнить обновление из панели.','RouterOS permissions allow an update from this panel.')));
+      controls.append(act(data.manual?t('Подготовить команду','Prepare command'):t('Обновить и перезапустить','Update and restart'),()=>read('profile-prepare',{confirm:true,token:data.token}),false,true));return
+    }
+    message.textContent=phase?.startsWith('restored-')?t('Обновление не удалось. Прежние компоненты восстановлены. Проверьте журнал RouterOS.','Update failed. Previous components restored. Check the RouterOS log.'):
+      t('Для изменения имён обновите обработчик на роутере. Проверка не меняет настройки.','Update the router worker to enable renaming. The check is read-only.');
+    controls.append(act(t('Обновить компоненты RouterOS','Update RouterOS components'),()=>read('profile-check')))
+  }
+  async function read(action='profile-result',args={}){
+    if(active||!dialog.open)return;
+    active=true;const id=++generation;
+    if(action!=='profile-result'||!since)since=Date.now();
+    clearTimeout(timer);
+    if(action!=='profile-result')message.textContent=t('Проверяем файлы RouterOS…','Checking RouterOS files…');
+    try{
+      const data=await run('system',action,args);
+      if(id===generation)draw(data)
+    }catch(e){
+      if(!dialog.open)return;
+      message.textContent=e.unconfirmed?t('Связь прервалась. Проверяем результат без повторного запуска…','Connection interrupted. Checking status without replaying the request…'):e.message;
+      if(action==='profile-result'||action==='profile-prepare'){controls.replaceChildren(refresh());schedule()}
+    }finally{active=false}
+  }
+  dialog.addEventListener('close',()=>{clearTimeout(timer);generation++},{once:true});
+  draw({phase:'idle'});
+  if(current.profile_pending)read();
+  return area
+}
 function editVeth(current){
   if(waiting||!current?.managed)return;
   const custom=!!current.profile_managed&&!!current.profile;
-  const caption=custom?'Настройки контейнера':'Изменить сеть VETH';
+  const caption=current.profile?'Настройки контейнера':'Изменить сеть VETH';
   const review=custom?'Проверить и настроить':'Проверить сеть';
   const confirm=custom?'Применить и перезапустить':'Подтвердить смену сети';
   const dialog=el('dialog'),title=heading(caption);
@@ -272,7 +346,8 @@ function editVeth(current){
   }
   dialog.oncancel=e=>{if(posting)e.preventDefault()};
   dialog.onclose=()=>dialog.remove();
-  dialog.append(form);document.body.append(dialog);dialog.showModal()
+  dialog.append(form);document.body.append(dialog);dialog.showModal();
+  if(current.profile&&!custom)fields.prepend(profileUpdate(dialog,current))
 }
 window.renderVethCard=(host,v)=>{
   if(!host)return;

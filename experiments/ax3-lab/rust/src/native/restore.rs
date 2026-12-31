@@ -3,7 +3,7 @@
 //! the new routing generation, including client and DHCP ownership checks.
 use super::*;
 
-const CONFLICT: &str = "В RouterOS остались конфликты. Откройте «Состояние ядра» и проверьте правила";
+const CONFLICT: &str = "В RouterOS остались конфликты. Откройте «Настройки ядра» и проверьте правила";
 const PARTIAL: &str = "Настройки применены. Завершите восстановление RouterOS";
 
 pub(super) fn summary(restore: &Value) -> Value {

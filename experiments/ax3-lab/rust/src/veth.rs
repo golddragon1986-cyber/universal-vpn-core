@@ -397,6 +397,7 @@ pub(crate) fn status() -> Value {
     let mut v = describe(current());
     v["profile"] = json!(crate::install_profile::current());
     v["profile_managed"] = (managed() && crate::install_profile::configured()).into();
+    v["profile_pending"] = crate::router::profile_upgrade::pending().into();
     v["change"] = watch();
     v
 }
@@ -415,7 +416,7 @@ pub(crate) fn health() -> Value {
             use sha2::{Digest, Sha512};
             let digest = Sha512::digest(crate::install_profile::current().csv().as_bytes());
             json!({"ok":true,"id":result["id"],"cidr":current().cidr,"gateway":current().gateway,
-                "profile_hash":format!("{digest:x}")})
+                "profile_hash":format!("{digest:x}"),"profile_managed":crate::install_profile::configured()})
         }
         Err(_) => json!({"ok":false}),
     }

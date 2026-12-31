@@ -38,6 +38,15 @@ async function main(){
       if(resource==='/api/dashboard')return reply({system:{},resources:[]});
       if(resource==='/api/native/run'){
         const {action,module,args}=r.request().postDataJSON();
+        if(action.startsWith('profile-')){
+          calls.push({action,module,args});
+          if(action==='profile-check')return reply({ok:true,phase:'preview',token:'snapshot',manual:true,version:'0.97b'});
+          if(action==='profile-prepare'){
+            assert.deepEqual(args,{confirm:true,token:'snapshot'});
+            veth.profile_pending=true;
+          }
+          return reply({ok:true,phase:'ready',command:'confirmed-job'});
+        }
         if(action==='router_audit')return reply({ok:true,checked:4,changes:[],profile:namesReport});
         if(action.startsWith('veth-')){
           calls.push({action,module,args});
@@ -185,6 +194,21 @@ async function main(){
     await click('#core-veth','Container settings');
     assert.equal(await page.locator(modal+' input[name=env]').evaluate(n=>n.readOnly),true);
     assert.equal(await page.locator(modal+' input[name=cidr]').evaluate(n=>n.readOnly),false);
+    await click(modal,'Update RouterOS components');
+    await click(modal,'Prepare command');
+    const command=page.locator(modal+' .profile-terminal');
+    assert.equal(await command.inputValue(),'confirmed-job');
+    await click(modal,'Copy command');
+    assert.equal(await command.inputValue(),'confirmed-job');
+    await page.keyboard.press('Escape');
+    await sync();
+    await click('#core-veth','Container settings');
+    assert.equal(await command.inputValue(),'confirmed-job');
+    assert.equal(calls.filter(x=>x.action==='profile-prepare').length,1);
+    await page.keyboard.press('Escape');
+    veth={...initial,profile,profile_managed:true};await sync();
+    await click('#core-veth','Container settings');
+    assert.equal(await command.count(),0);
     assert.deepEqual(errors,[]);
     console.log('VETH UI OK: shared editor, validation, conflict retry, confirmation, canonical gateway, reconnect, failed change, dynamic addresses, mobile, RU/EN, legacy');
   }finally{await browser.close()}

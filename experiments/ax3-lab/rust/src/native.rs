@@ -1632,7 +1632,10 @@ fn operation(edit: bool, req: Value, log: &mut Option<crate::system::Ticket>) ->
     if !edit && module == "system" && action == "memory-read" {
         return crate::router::limits::action(action, args);
     }
-    if !edit && module == "system" && matches!(action,"memory-apply"|"container-restart") {
+    if !edit && module == "system" && matches!(action,"memory-apply"|"container-restart"|"profile-check"|"profile-prepare"|"profile-result") {
+        if action=="profile-result" {
+            return crate::router::profile_upgrade::result(args)
+        }
         // RouterOS may restart this container immediately. Do not enqueue or replay a write.
         const BUSY: &str = "Дождитесь завершения текущей операции";
         let _guard = CHANGE.try_lock().map_err(|_| BUSY)?;
@@ -1642,6 +1645,14 @@ fn operation(edit: bool, req: Value, log: &mut Option<crate::system::Ticket>) ->
             || std::path::Path::new("/etc/mihomo/native/router-pending.json").exists()
         {
             return Err(BUSY);
+        }
+        if matches!(action, "profile-check" | "profile-prepare") {
+            if crate::router::image_update::busy() || crate::speed::busy() || !crate::veth::managed()
+                || base["staged"].is_object() || base["restore"].is_object() || !base["view"]["draft"].is_null()
+            {
+                return Err("Для обновления компонентов RouterOS нужна штатная установка без черновиков и активных операций");
+            }
+            return crate::router::profile_upgrade::action(action, args);
         }
         if action=="container-restart" {
             if crate::router::image_update::busy() || crate::speed::busy() {

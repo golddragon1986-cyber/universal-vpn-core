@@ -27,7 +27,7 @@ fn label(name: &str) -> bool {
 
 // Staged installations can pair rootfs-095 with data-095 while older,
 // stopped images keep their own volume in the same parent directory.
-fn data_path(root: &str, src: &str) -> bool {
+pub(super) fn data_path(root: &str, src: &str) -> bool {
     let Some((base, slot)) = root.rsplit_once('/') else { return false };
     match base.split('/').collect::<Vec<_>>().as_slice() {
         ["", "universal-vpn"] => {}

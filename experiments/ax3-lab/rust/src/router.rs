@@ -17,6 +17,7 @@ use ureq::unversioned::{
 
 mod select;
 pub(crate) mod profile;
+pub(crate) mod profile_upgrade;
 mod capture;
 pub(crate) mod guard;
 pub(crate) mod backup;

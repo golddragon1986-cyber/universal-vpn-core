@@ -204,7 +204,7 @@ function wait(op){
    pane.style.setProperty('--state',ready?'var(--green)':'var(--orange)');
    q('div').className=ready?'terminal':'terminal failed';
    q('h2').textContent=ready?tr('Контейнер перезапущен','Container restarted'):tr('Перезапуск не подтверждён','Restart unconfirmed');
-   q('p').textContent=ready?tr('Панель и ядро готовы. Возвращаемся в «Состояние ядра».','Panel and core are ready. Returning to Core status.'):
+   q('p').textContent=ready?tr('Панель и ядро готовы. Возвращаемся в «Настройки ядра».','Panel and core are ready. Returning to Core settings.'):
     tr('Проверьте контейнер в WinBox. Команда повторно не отправлялась.','Check the container in WinBox. The command was not sent again.');
    q('b').textContent='';
    btn.hidden=ready;btn.disabled=false;btn.textContent=tr('Вернуться в панель','Return to panel');
