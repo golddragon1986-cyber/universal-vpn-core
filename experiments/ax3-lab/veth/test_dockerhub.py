@@ -104,6 +104,22 @@ class DockerHubTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 hub.repository(value)
 
+    def test_registry_default_committed_only_after_verified_install(self):
+        setup = hub.render.render(self.info, hub.VERSION)["01-install.rsc"].decode()
+        for script, success in ((setup, "/container set $instance start-on-boot=yes"),
+                                (self.script, "/import file-name=$enableFile")):
+            after = script.split(success, 1)[1]
+            write = '/container config set registry-url="https://registry-1.docker.io"'
+            self.assertEqual(after.count(write), 1)
+            self.assertGreaterEqual(after.count("get registry-url"), 2)
+            self.assertIn('[:typeof $field]="str" && [:len $field]=0', after)
+            self.assertLess(after.index('[$uvRegEmpty "username"] && [$uvRegEmpty "password"]'),
+                            after.index(write))
+            self.assertNotIn('registry-url=""', after)
+            self.assertNotRegex(script, r"/container config set [^\n]*(username|password)=")
+        self.assertIn("uvRegEmpty", hub.render.read("registry-default.rsc"))
+        self.assertNotIn("uvRegEmpty", (hub.PROJECT / "version/0.97b/universal-vpn/01-install.rsc").read_text())
+
     def test_readme_commands(self):
         text = (hub.PROJECT / "README.md").read_text(encoding="utf-8")
         for script in ("install-dockerhub.rsc", "install-latest.rsc"):

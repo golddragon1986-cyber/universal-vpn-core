@@ -143,3 +143,4 @@ $upSave ($dir . "worker.bak") $oldWorker
     :log error ("UvpnC profile update failed at " . $failure . ". Check " . $dir . "status.txt")
     :error "Profile update failed. Check UvpnC."
 }
+@REGISTRY_DEFAULT@

@@ -77,6 +77,7 @@ fn plan(cat:&Catalog, ticket:&Ticket)->Checked<Plan>{
     let body=PROBE.trim().strip_prefix('{').and_then(|v|v.split_once(":put [$upInspect]")).ok_or(WRONG)?.0;
     let defaults=crate::install_profile::Profile::parse("universal-vpn-core,uvpn-main-veth,uvpn-main-br,uvpn-main,uvpn-main,uvpn-main-lan,uvpn-main-panel")?.csv();
     let action=render(&include_str!("profile_apply.rsc").replace("@PROBE@",body)
+        .replace("@REGISTRY_DEFAULT@",include_str!("../../../veth/registry-default.rsc").trim())
         .replace("@PROOF@",&ticket.proof).replace("@FOLDER@",&folder).replace("@DIR@",&dir)
         .replace("@JOB@",&ticket.job).replace("@DEFAULTS@",&defaults)
         .replace("@OLD@",&list_hash(&fields[5..]))
@@ -211,6 +212,9 @@ mod tests {
             assert!(!p.command.contains("/import"));
             assert!(program.contains(&t.proof));
             assert!(program.contains("worker.bak")&&program.contains("restored-"));
+            let defaults=include_str!("../../../veth/registry-default.rsc").trim();
+            assert!(program.trim_end().ends_with(defaults));
+            assert!(program.find("Profile update failed. Check UvpnC.").unwrap() < program.find(defaults).unwrap());
             assert!(p.files[..3].iter().all(|(_,file)|file.contains(marker)&&file.contains("UVPNC_INSTALL_PROFILE")));
             assert!(p.dir.starts_with("usb1-part1/universal-vpn/profile-"));
         }

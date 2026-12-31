@@ -202,6 +202,19 @@ def profile_worker(release):
     return "{\n# Universal VPN Core " + release + " profile worker\n" + body + "\n}"
 
 
+def registry_default(script, release, *, hub=False):
+    # Keep the 0.97b profile migration and previously published kits intact.
+    major, minor = release.removesuffix('rc').removesuffix('b').split('.')
+    if (int(major), int(minor.ljust(6, "0"))) < (0, 971000):
+        return script
+    # Hub restores its temporary pull settings on error and before activation.
+    # TAR also supports a standalone, offline 01-install step.
+    anchor = '/import file-name=$enableFile' if hub else '/container set $instance start-on-boot=yes'
+    if script.count(anchor) != 1:
+        raise ValueError("Missing or repeated registry initialization point")
+    return script.replace(anchor, anchor + "\n" + read("registry-default.rsc"))
+
+
 def build(raw, release, encode, mapping):
     result = {}
     for name in ('02-enable-routing.rsc', '03-disable-routing.rsc', '04-uninstall.rsc'):
@@ -209,6 +222,7 @@ def build(raw, release, encode, mapping):
         result[name] = encode(name, re.sub(r'(?m)^[ \t]+$', '', step), release)
     result[WORKER] = encode(WORKER, profile_worker(release), release)
     install = setup(raw['01-install.rsc'].decode().rstrip(), result[WORKER])
+    install = registry_default(install, release)
     remove = '04-uninstall.rsc'
     install = install.replace(hashlib.sha512(raw[remove]).hexdigest(), hashlib.sha512(result[remove]).hexdigest())
     result['01-install.rsc'] = encode('01-install.rsc', install, release)

@@ -126,6 +126,7 @@ def build(repo, kit=KIT):
     bootstrap = header + menu + choose + body
     if profiled:
         bootstrap = render.profile_render.setup(bootstrap, official["05-profile.rsc"], hub=True)
+        bootstrap = render.profile_render.registry_default(bootstrap, version, hub=True)
     for stale in ("$ramSlot", "$tarBytes", "$ramId", "$stageRam", "$fullPeak", "file=$image", "/releases/assets/"):
         if stale in bootstrap:
             raise ValueError("Unexpected archive reference " + stale)
