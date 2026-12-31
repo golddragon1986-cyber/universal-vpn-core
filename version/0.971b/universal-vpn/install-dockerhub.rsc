@@ -218,7 +218,7 @@ $checkTarget $diskChoice ($diskIds->$diskChoice) $required $target
 :local hubTag ("0.971b-" . $model)
 :local upx ($variant = "upx")
 :if ($upx) do={ :set hubTag ($hubTag . "-upx") }
-:local digests {"0.971b-386"="a8eb655dd51aa4accb6132601ef4cb47859b0b10b44c4e06d5ab47b8f8baee9d";"0.971b-386-upx"="c7ed98ed316377222810f6b040bbdea9d77392cc14e3ca34589ab0fab38de15c";"0.971b-amd64"="f4c73228bb8935d53c824bcfa08a7226a247fbb37e850e7346e62880a293d16a";"0.971b-amd64-upx"="52ac0a2977285ae1130468b062cfda175c33f45f3d10e9b825b49fd37db73c18";"0.971b-arm64"="f88072e17879f23efa150b39efcd8b9b62267e9c67de8ded714792c8ae6a5a62";"0.971b-arm64-upx"="f54bca28ef29886248a94bc0623deae36824d6035727ba3595e6430fa7dca67e";"0.971b-armv7"="8eaa3eba87b241efd21d4fcaec9ced1be97e1c7681698468b6da6a9b8f307fcd";"0.971b-armv7-upx"="105adb2a27852a21f464de2bbf647f5a5439aa090fa7cfdffcd9c45cf6a8dbb7"}
+:local digests {"0.971b-386"="c77146f2b8abd1c82abf62f643f732ef9fe12783d3a34248e3527d730f9ae349";"0.971b-386-upx"="33fdb338243aa59d6ddda6dfbdfd1fee6a4b7f72acdae7ca203ddd8e686067d4";"0.971b-amd64"="1966d6125960db71e4d2b23ea2ffbad0ea7de645c816b9a307bfdc0d8b4cafa3";"0.971b-amd64-upx"="770cb7d6b922f9ec6420006e316de40a5ac7a56d0b0c3cb55815d751e1b21cf1";"0.971b-arm64"="460a96e7beeb9dc7215024b85e837a0d06b5c24ea1331b3c71870a65e89756a9";"0.971b-arm64-upx"="930eac7a4c773a36cad63552b145aa8169dd37a3190e1975f08dff78f7eff6dd";"0.971b-armv7"="91950f29edf15bbd9bbb295d3a78647c7632bf44d27cb84d9d92ee3b1051fe70";"0.971b-armv7-upx"="d61dbd77d5bacabab2c33bd350202ed8abe9b15dfbb8972949568c921faeb9cf"}
 :local digest ($digests->$hubTag)
 :if ([:len $digest] != 64) do={ :error "Unknown Docker Hub image" }
 :local image ("golddragon86/universal-vpn-core:" . $hubTag)
@@ -727,6 +727,22 @@ $checkVethSlot
 /container set $instance start-on-boot=yes
 /container start $instance
 /import file-name=$enableFile
+:do {
+  :if ([:len [:tostr [/container config get registry-url]]]=0) do={
+    :local uvRegEmpty do={
+      :local field [/container config get $1]
+      :return ([:typeof $field]="str" && [:len $field]=0)
+    }
+    :if ([$uvRegEmpty "username"] && [$uvRegEmpty "password"]) do={
+      :if ([:len [:tostr [/container config get registry-url]]]=0) do={
+        /container config set registry-url="https://registry-1.docker.io"
+        :log info "UvpnC configured Docker Hub for image updates"
+      }
+    } else={
+      :log warning "UvpnC left registry-url empty. Registry credentials are present or hidden"
+    }
+  }
+} on-error={ :log warning "UvpnC could not set the default registry. Check /container config" }
 :put ("Universal VPN Core " . $hubRelease . " from Docker Hub installed in " . $base)
 :foreach localIp in=[:toarray $panelAddresses] do={ :put ("Panel from LAN: http://" . $localIp . ":19091/") }
 }

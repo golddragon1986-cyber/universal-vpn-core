@@ -76,8 +76,8 @@
 :if ([/system device-mode get container] != true || [/system device-mode get fetch] != true) do={ :error "Enable container and fetch in device mode first" }
 :local plain ("universal-vpn-core-" . $model . ".tar")
 :local packed ("universal-vpn-core-" . $model . "-upx.tar")
-:local digests {"universal-vpn-core-386-upx.tar"="63340df9ce7f1cd64d695db0c00fc494a026002ef99a71cd45605db7b998e285";"universal-vpn-core-386.tar"="8451a932f16ebf5504a1daf839128af39fa5403fc22b129618fffa5b56657061";"universal-vpn-core-amd64-upx.tar"="5667557391da40a8fb2279f0bc5377dd70c40314a6694651c60d8f58e79a64e5";"universal-vpn-core-amd64.tar"="b91ca8a1481cb7d7d0a89e72a66746abf7abf2697742ea77f7082f6546dc4779";"universal-vpn-core-arm64-upx.tar"="ff295a46332dbe0f31d4a3a347db0311085aff43bc252ebd75d7929236d874f8";"universal-vpn-core-arm64.tar"="3b69f6395c22d856f16b6ddcd6d900606352aa1288b81b52ac8b1a6093439c62";"universal-vpn-core-armv7-upx.tar"="3912501d75ffe5bd9d8dd8fe5ce968326c8369ff1106068d559ad87e2eb6651f";"universal-vpn-core-armv7.tar"="af368f48f144356e6d02ae2e1c231b665ee26f102b4282239b40604ab807471c"}
-:local tarBytes {"universal-vpn-core-386-upx.tar"=23296000;"universal-vpn-core-386.tar"=30341120;"universal-vpn-core-amd64-upx.tar"=24903680;"universal-vpn-core-amd64.tar"=32000000;"universal-vpn-core-arm64-upx.tar"=22087680;"universal-vpn-core-arm64.tar"=30197760;"universal-vpn-core-armv7-upx.tar"=20541440;"universal-vpn-core-armv7.tar"=29460480}
+:local digests {"universal-vpn-core-386-upx.tar"="a23060bff306c77b06fedea28ae22ee847aca54d1edaeddcc5581e1da420104c";"universal-vpn-core-386.tar"="8fd972d40a1f786fbd9116ce02ed935fc3786a1efc27727cde69953d89bf4f84";"universal-vpn-core-amd64-upx.tar"="95c8da613184913edd3490ad146022ef08304c6731ebc08cf2a08b87b33381b9";"universal-vpn-core-amd64.tar"="0c7576c09395355cce8aaa82b89855abacace8754b1d545d5494bdd7ae26c1e5";"universal-vpn-core-arm64-upx.tar"="ebb7d641f212b10c98c4ad46796e75a4d52ddfd87862ade5a29b32c8768a70ad";"universal-vpn-core-arm64.tar"="6a730f2e7c5a7cf1843d897c08f961f054bfa3d6222d78519775a31e9a99860b";"universal-vpn-core-armv7-upx.tar"="801f223eb2e327039b0139ece840890f095619af97ac2de5562e2db4d048c16c";"universal-vpn-core-armv7.tar"="a6621d3063b45e87ff5bc8ba55668418935fd7cc171900c0c7519a2b662b6580"}
+:local tarBytes {"universal-vpn-core-386-upx.tar"=23306240;"universal-vpn-core-386.tar"=30341120;"universal-vpn-core-amd64-upx.tar"=24903680;"universal-vpn-core-amd64.tar"=32000000;"universal-vpn-core-arm64-upx.tar"=22087680;"universal-vpn-core-arm64.tar"=30197760;"universal-vpn-core-armv7-upx.tar"=20541440;"universal-vpn-core-armv7.tar"=29460480}
 :local ramBytes {"universal-vpn-core-386-upx.tar"=268435456;"universal-vpn-core-386.tar"=201326592;"universal-vpn-core-amd64-upx.tar"=268435456;"universal-vpn-core-amd64.tar"=201326592;"universal-vpn-core-arm64-upx.tar"=125829120;"universal-vpn-core-arm64.tar"=62914560;"universal-vpn-core-armv7-upx.tar"=104857600;"universal-vpn-core-armv7.tar"=50331648}
 # The installer only accepts the matching TAR on the dedicated tmpfs.
 :local ramSlot "uvpn0971ram"
@@ -572,6 +572,24 @@ $checkVethSlot
     :error "Less than 16 MiB free on internal storage. Container remains stopped. Use external storage."
 }
 /container set $instance start-on-boot=yes
+# This is a global RouterOS setting. Only an administrator who can actually
+# see two empty credential fields may seed it, after successful installation.
+:do {
+    :if ([:len [:tostr [/container config get registry-url]]]=0) do={
+        :local uvRegEmpty do={
+            :local field [/container config get $1]
+            :return ([:typeof $field]="str" && [:len $field]=0)
+        }
+        :if ([$uvRegEmpty "username"] && [$uvRegEmpty "password"]) do={
+            :if ([:len [:tostr [/container config get registry-url]]]=0) do={
+                /container config set registry-url="https://registry-1.docker.io"
+                :log info "UvpnC configured Docker Hub for image updates"
+            }
+        } else={
+            :log warning "UvpnC left registry-url empty. Registry credentials are present or hidden"
+        }
+    }
+} on-error={ :log warning "UvpnC could not set the default registry. Check /container config" }
 :put ("Image verified. Next: /container start [find where name=\"" . ($pf->0) . "\" and interface=\"" . ($pf->1) . "\"]")
 :foreach localIp in=[:toarray $panelAddresses] do={ :put ("Panel from LAN: http://" . $localIp . ":19091/") }
 :put ("After starting the container: /import file-name=\"" . $base . "/02-enable-routing.rsc\"")

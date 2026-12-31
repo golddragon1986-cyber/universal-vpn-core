@@ -14,6 +14,8 @@ Choose which sites and devices use a VPN from a local web panel on MikroTik. Uvp
 
 ### Images and updates
 
+**Docker Hub for image updates.** On successful installation, UvpnC sets the global RouterOS registry URL to `https://registry-1.docker.io` only if the URL, username and password are all empty. The approved RouterOS component upgrade uses the same check. Existing registry settings and hidden credentials are left untouched.
+
 **Already installed?** Update the panel in **Components**. Open **Core settings → Container settings → Update RouterOS components**. The panel prepares and checks the files. With standard permissions, approve the change with one command in WinBox. The command stays available until executed. [Supported source versions](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.971b/version/0.971b/universal-vpn/README.md#profile). GitHub downloads the complete TAR for panel updates. Docker Hub can reuse both cached lower layers on image updates.
 
 The [Python builder](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.971b/experiments/ax3-lab/build_release_092.py) produces [three OCI layers](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.971b/experiments/ax3-lab/oci_layers.py) for Alpine, Mihomo and the panel. The common tags select the platform automatically. The MikroTik installer uses the architecture tags to check the exact image ID before starting the container.
@@ -45,6 +47,8 @@ The [Python builder](https://github.com/golddragon1986-cyber/universal-vpn-core/
 > При чистой установке для IPv4 включается **Fail-open**. Если контейнер перестанет работать, трафик может пойти напрямую через провайдера. [Выберите аварийный режим](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Состояние-ядра#guard).
 
 ### Образы и обновление
+
+**Docker Hub для обновлений образа.** После успешной установки UvpnC указывает в общих настройках RouterOS адрес `https://registry-1.docker.io`, только если адрес реестра, логин и пароль пусты. При подтверждённом обновлении компонентов RouterOS действует та же проверка. Если реестр уже задан или учётные данные скрыты, настройки сохраняются.
 
 **Контейнер уже установлен?** Обновите панель в «Компонентах». Откройте **Настройки ядра → Настройки контейнера → Обновить компоненты RouterOS**. Панель подготовит и проверит файлы. При штатных правах подтвердите операцию одной командой в WinBox. Команда доступна до выполнения. [Поддерживаемые исходные версии](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.971b/version/0.971b/universal-vpn/README.md#профиль). Для обновления панели GitHub отдаёт весь TAR. При замене образа Docker Hub может повторно использовать сохранённые слои базы и ядра.
 

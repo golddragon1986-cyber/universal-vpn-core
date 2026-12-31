@@ -26,6 +26,8 @@
 3. Choose **one** of the [installation commands](#commands). Both use GitHub for scripts. The Docker Hub option also needs registry access. Confirm the script name is free in **Files**, then paste the command into **WinBox → New Terminal**.
 4. Check the image and drive. Press **Enter** to accept the suggested names, address and gateway or enter your own values. For offline installation keep `05-profile.rsc` beside steps 01–04. Open **Panel from LAN** and [create an administrator](#login).
 
+**Docker Hub for image updates.** On successful installation, UvpnC sets the global RouterOS registry URL to `https://registry-1.docker.io` only if the URL, username and password are all empty. The approved RouterOS component upgrade uses the same check. Existing registry settings and hidden credentials are left untouched.
+
 Full needs less RAM. UPX uses less disk space and needs at least 16 MiB free immediately after extraction on internal storage. Leave room for filesystem overhead, subscriptions, GeoDAT and logs. x86 and x86-64 are experimental.
 
 <a name="upgrade"></a>
@@ -112,6 +114,8 @@ If the old tab shows `401 Unauthorized`, reload the tab and sign in. Avoid a sec
 2. Проверьте списки интерфейсов LAN и WAN. В WAN нужен активный участник. DNS роутера должен принимать запросы локальных клиентов и без UvpnC возвращать реальный IPv4 для `example.org`. До включения `allow-remote-requests` ограничьте доступ к порту 53 по TCP и UDP доверенными сетями. Установщик сам эту общую настройку не меняет.
 3. Выберите **одну** из [команд установки](#commands). Оба способа используют GitHub для скриптов. Для Docker Hub нужен также доступ к реестру. Проверьте, что имя скрипта свободно в **Files**, и вставьте команду в **WinBox → New Terminal**.
 4. Сверьте образ и накопитель. Нажмите **Enter** для выбора предложенных имён, адреса и шлюза или укажите свои значения. При установке из локальных файлов сохраните `05-profile.rsc` рядом с шагами 01–04. Откройте адрес **Panel from LAN** и [создайте администратора](#вход).
+
+**Docker Hub для обновлений образа.** После успешной установки UvpnC указывает в общих настройках RouterOS адрес `https://registry-1.docker.io`, только если адрес реестра, логин и пароль пусты. При подтверждённом обновлении компонентов RouterOS действует та же проверка. Если реестр уже задан или учётные данные скрыты, настройки сохраняются.
 
 Full требует меньше ОЗУ. UPX экономит место на диске. При установке UPX на внутреннюю память сразу после распаковки должно оставаться не менее 16 МиБ. Учтите место под файловую систему, подписки, GeoDAT и логи. Варианты x86 и x86-64 экспериментальные.
 
