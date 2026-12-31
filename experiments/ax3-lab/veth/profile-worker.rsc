@@ -9,7 +9,12 @@
     :if ($pfRepair) do={ :set pfReady $pfTo }
     :local pfMonitor do={
         :local pf $1
+        :local ending "\n"
+        :if ([:typeof [:find $2 "\r\n"]]="num") do={ :set ending "\r\n" }
 #@MONITOR@
+        # A braced Netwatch script retains the four spaces before its
+        # closing brace. Compare all code bytes, preserving this layout.
+        :if ([:pick $2 ([:len $2]-4) [:len $2]]="    ") do={ :set pfWatch ($pfWatch . "    ") }
         :return $pfWatch
     }
     :local pfInspect do={
@@ -32,9 +37,9 @@
         :if ([:len $guardId]>0 || [:len $meta]>0) do={
             :if (!$sameNet || [:len $guardId]!=1 || [:len $meta]!=1 || [/tool netwatch get $guardId comment]!="uvpn-guard/v1" || [/tool netwatch get $guardId name]!="uvpn-guard") do={ :error "Check guard before changing network" }
             :if (($a->5)!=($b->5) && [:len [/ip firewall address-list find where list="uvpn-guard-lock"]]>0) do={ :error "Protected LAN list" }
-            :local before [$monitor $a]
-            :local after [$monitor $b]
             :local actual [/tool netwatch get $guardId test-script]
+            :local before [$monitor $a $actual]
+            :local after [$monitor $b $actual]
             :if ($actual!=$before && ((!$retry && !$repair) || $actual!=$after)) do={ :error "Unexpected Netwatch script" }
             :if ($repair) do={ :set before $actual }
             :set ($out->"guard") [:pick $guardId 0]
@@ -63,7 +68,11 @@
         :if (!$retry && ([/container mounts get $mt list]!=($a->3) || [/container envs get $profile list]!=($a->4))) do={ :error "List owner changed" }
         :local src [:tostr [/container mounts get $mt src]]
         :local root [:tostr [/container get $core root-dir]]
-        :if (!($src~"^/([a-zA-Z0-9._-]+/)?universal-vpn/data\$") || [:pick $root 0 ([:len $src]-4)]!=[:pick $src 0 ([:len $src]-4)]) do={ :error "Data path changed" }
+        :if (!($src~"^/([a-zA-Z0-9._-]+/)?universal-vpn/data(-[0-9][0-9][0-9][0-9]?[0-9]?[0-9]?)?\$") || ($src~"^/[.][.]?/")) do={ :error "Data path changed" }
+        :local dataAt ([:find $src "/universal-vpn/data"]+15)
+        :local prefix [:pick $src 0 $dataAt]
+        :local suffix [:pick $src ($dataAt+4) [:len $src]]
+        :if ([:pick $root 0 ($dataAt+6)]!=($prefix . "rootfs") || ([:len $suffix]>0 && $root!=($prefix . "rootfs" . $suffix))) do={ :error "Data slot changed" }
         :foreach c in=[/container find] do={
             :if ($c!=[:pick $core 0]) do={
                 :foreach grp in=[/container get $c mountlists] do={ :if ($grp=($a->3) || $grp=($b->3)) do={ :error "Shared mount list" } }
@@ -74,7 +83,8 @@
         :foreach e in=$envs do={
             :local k [/container envs get $e key]
             :if (!$retry && [/container envs get $e list]!=($a->4)) do={ :error "Environment name in use" }
-            :if ($k!="UVPNC_INSTALL_PROFILE" && $k!="UVPNC_VETH_CIDR" && $k!="UVPNC_VETH_GATEWAY" && $k!="MIHOMO_ROUTEROS_REST_PASSWORD" && $k!="MIHOMO_ROUTEROS_REST_CA" && $k!="UVPNC_WWW_SSL_SHA512") do={ :error "Unexpected environment key" }
+            :if ($k!="UVPNC_INSTALL_PROFILE" && $k!="UVPNC_VETH_CIDR" && $k!="UVPNC_VETH_GATEWAY" && $k!="MIHOMO_ROUTEROS_REST_PASSWORD" && $k!="MIHOMO_ROUTEROS_REST_CA" && $k!="UVPNC_WWW_SSL_SHA512" && $k!="GOGC") do={ :error "Unexpected environment key" }
+            :if ($k="GOGC" && !([:tostr [/container envs get $e value]]~"^[0-9]+\$")) do={ :error "Unexpected GOGC value" }
             :if ([:len [/container envs find where (list=($a->4) or list=($b->4)) and key=$k]]!=1) do={ :error "Duplicate environment key" }
         }
         :foreach k in={"UVPNC_INSTALL_PROFILE";"UVPNC_VETH_CIDR";"UVPNC_VETH_GATEWAY";"MIHOMO_ROUTEROS_REST_PASSWORD";"MIHOMO_ROUTEROS_REST_CA"} do={

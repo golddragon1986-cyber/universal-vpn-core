@@ -25,6 +25,23 @@ fn label(name: &str) -> bool {
     (1..=31).contains(&name.len()) && name.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
 }
 
+// Staged installations can pair rootfs-095 with data-095 while older,
+// stopped images keep their own volume in the same parent directory.
+fn data_path(root: &str, src: &str) -> bool {
+    let Some((base, slot)) = root.rsplit_once('/') else { return false };
+    match base.split('/').collect::<Vec<_>>().as_slice() {
+        ["", "universal-vpn"] => {}
+        ["", disk, "universal-vpn"] if !matches!(*disk, "" | "." | "..")
+            && disk.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)) => {}
+        _ => return false,
+    }
+    if slot!="rootfs" && !slot.starts_with("rootfs-") { return false; }
+    if src == format!("{base}/data") { return true; }
+    slot.strip_prefix("rootfs-").is_some_and(|suffix|
+        (3..=6).contains(&suffix.len()) && suffix.bytes().all(|c| c.is_ascii_digit())
+            && src == format!("{base}/data-{suffix}"))
+}
+
 fn read(api: &impl Rest) -> Checked<Value> {
     let cidr = crate::veth::current();
     let ports = api.get("interface/veth?.proplist=.id,name,comment,address,gateway,disabled")?;
@@ -40,10 +57,8 @@ fn read(api: &impl Rest) -> Checked<Value> {
     let core = one(&containers, |r| port.is_some() && yes(&r["running"]) && single(r,"interface") == name);
     let mounts = api.get("container/mounts?.proplist=.id,list,src,dst,mode")?;
     let volume = one(&mounts, |r| {
-        let Some((base, slot)) = core.and_then(|c|s(c,"root-dir").rsplit_once('/')) else { return false };
-        (base=="/universal-vpn" || base.ends_with("/universal-vpn"))
-            && (slot=="rootfs" || slot.starts_with("rootfs-"))
-            && r["src"] == format!("{base}/data") && r["dst"] == "/etc/mihomo" && r["mode"] == "rw"
+        core.is_some_and(|c| data_path(s(c,"root-dir"),s(r,"src")))
+            && r["dst"] == "/etc/mihomo" && r["mode"] == "rw"
     });
     let key = if install_profile::configured() { "UVPNC_INSTALL_PROFILE" } else { "UVPNC_VETH_CIDR" };
     let envs = api.get(&format!("container/envs?key={key}&.proplist=.id,list,key"))?;
@@ -126,6 +141,67 @@ pub(crate) fn repair_source(token: &str) -> Checked<Profile> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Administrator-only, opt-in on a dedicated ARM64 router. The same
+    // preview, revision, ownership and repair checks as the panel run here.
+    // The operator must explicitly run the RouterOS worker after this exits.
+    #[cfg(all(target_os="linux", target_arch="aarch64"))]
+    #[test]
+    #[ignore = "dedicated ARM64 lab, scheduler disabled, temporary install profile"]
+    fn live_manual_profile() -> Checked<()> {
+        let task = std::env::var("UVPNC_LAB_CHECK").unwrap_or_default();
+        assert!(matches!(task.as_str(), "profile-read" | "profile-preview" | "profile-submit" | "profile-repair"));
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let state = crate::native::read(crate::native::ACTIVE)?;
+        let report = super::super::audit(&state,None)?;
+        let names = &report["profile"];
+        let mut diff = vec![];
+        for r in list(&names["rows"])? {
+            if r["match"]!=true { diff.push(s(r,"key")); }
+        }
+        println!("PROFILE checked={} mismatches={} repairable={} rules={} differences={} staged={}",
+            list(&names["rows"])?.len(), diff.join("+"),names["repairable"], report["checked"],
+            list(&report["changes"])?.len(),state["staged"].is_object());
+        let control = super::super::guard::status()?;
+        println!("GUARD state={} mode={} dns={}",control["state"],control["mode"],control["dns_up"]);
+        if task=="profile-read" {return Ok(());}
+        assert!(install_profile::configured());
+        assert!(list(&super::super::veth_read("system/scheduler")?)?.is_empty());
+        let target = Profile::parse(&std::env::var("UVPNC_LAB_TARGET").map_err(|_| STALE)?)?;
+        let old=install_profile::current();
+        assert_eq!(old.user,target.user);
+        assert!(old.fields().iter().zip(target.fields()).all(|(from,to)| *from==to || from.starts_with("uvtest-") || to.starts_with("uvtest-")));
+        let reply = if task=="profile-repair" {
+            assert_eq!(old, &target);
+            assert_eq!(names["repairable"],true);
+            assert!(list(&names["rows"])?.iter().all(|r| r["match"]==true || s(r,"actual").starts_with("uvtest-")));
+            crate::veth::action("veth-apply",&json!({"repair_token":names["token"]}),&state)?
+        }else{
+            assert!(diff.is_empty());
+            let n=crate::veth::current();
+            let mut args=json!({"cidr":n.cidr,"gateway":n.gateway,"profile":target});
+            let plan=crate::veth::action("veth-check",&args,&state)?;
+            assert_eq!(plan["manual"],true);
+            println!("PREVIEW OK");
+            if task=="profile-preview" {return Ok(());}
+            args["token"]=plan["token"].clone();
+            crate::veth::action("veth-apply",&args,&state)?
+        };
+        assert_eq!(reply["manual"],true);
+        assert_eq!(reply["pending"],true);
+        println!("MANUAL REQUEST OK");
+        Ok(())
+    }
+    #[test]
+    fn staged_volumes_require_the_same_disk_and_slot() {
+        let root="/usb2-part1/universal-vpn/rootfs-095";
+        assert!(data_path(root, "/usb2-part1/universal-vpn/data-095"));
+        assert!(data_path(root, "/usb2-part1/universal-vpn/data"));
+        assert!(!data_path(root, "/usb2-part1/universal-vpn/data-092"));
+        assert!(!data_path(root, "/usb1-part1/universal-vpn/data-095"));
+        assert!(!data_path("/../universal-vpn/rootfs-095", "/../universal-vpn/data-095"));
+        assert!(!data_path("/universal-vpn/rootfs-usb-a", "/universal-vpn/data-usb-a"));
+    }
     #[test]
     fn repair_requires_one_coherent_live_identity() {
         let names=install_profile::current();

@@ -145,7 +145,8 @@ def rename_functions():
             }}''')
     body = read('guard.rsc').split('test-script={', 1)[1].split('\n    }\n} do={', 1)[0]
     return read("profile-worker.rsc").replace("#@LAN_CHECK@", "\n".join(checks)).replace(
-        "#@LAN_APPLY@", "\n".join(updates)).replace("#@MONITOR@", monitor_lines(body))
+        "#@LAN_APPLY@", "\n".join(updates)).replace(
+            "#@MONITOR@", monitor_lines(body).replace('\\n")', '" . $ending)'))
 
 
 def profile_worker(release):

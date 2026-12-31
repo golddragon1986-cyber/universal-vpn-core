@@ -100,3 +100,14 @@ class InstallationProfileTest(unittest.TestCase):
         self.assertIn('Shared environment list',worker)
         self.assertIn('Shared firewall list',worker)
         self.assertIn('test-script=$pfWatch',self.files['02-enable-routing.rsc'].decode())
+
+    def test_worker_accepts_only_paired_staged_paths_and_preserves_netwatch_layout(self):
+        body=self.files["05-profile.rsc"].decode()
+        self.assertIn('$root!=($prefix . "rootfs" . $suffix)',body)
+        self.assertIn('Unexpected GOGC value',body)
+        self.assertIn('[:find $2 "\\r\\n"]',body)
+        self.assertIn(':set pfWatch ($pfWatch . "    ")',body)
+        lines=[l for l in body.splitlines() if l.startswith(':set pfWatch ')]
+        self.assertGreater(len(lines),100)
+        self.assertTrue(all(l.endswith(' . $ending)') for l in lines))
+        self.assertIn('Unexpected Netwatch script',body)
