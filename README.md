@@ -21,8 +21,16 @@
 > **IPv4 fallback.** New installations use Fail-open and the router’s DNS. If the container fails, traffic may go directly through the ISP. [Review emergency mode](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Core-status#guard) before installation.
 
 1. **Prepare the router.** Save a RouterOS backup off the device and keep an independent WinBox connection from your LAN. [Check the architecture, Container package and permissions](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation#preflight).
-2. **Check the network.** Verify [HTTPS access](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Prepare-MikroTik#access). If `172.31.41.0/24` is in use, [choose another subnet](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/VETH-network#install). Setup changes client routing and DNS. Check for an active WAN list member and a working RouterOS DNS resolver independent of the container. Restrict DNS to trusted networks before enabling `allow-remote-requests`.
-3. **Choose the image.** Full uses less RAM. UPX uses less disk space. Check the minimums below and [estimate RAM under load](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation#ram-chart).
+2. **Check permissions** with `/system/device-mode/print`. Skip this step if `container`, `fetch` and `scheduler` are already enabled. Otherwise, we recommend enabling them together before installation.
+
+   ```routeros
+   /system/device-mode/update container=yes fetch=yes scheduler=yes
+   ```
+
+   Follow the terminal prompt to confirm on the device. A software **Reboot** cancels the change. Check again after the router restarts. Without `scheduler`, each change to container names or addresses also requires confirmation in the terminal.
+
+3. **Check the network.** Verify [HTTPS access](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Prepare-MikroTik#access). If `172.31.41.0/24` is in use, [choose another subnet](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/VETH-network#install). Setup changes client routing and DNS. Check for an active WAN list member and a working RouterOS DNS resolver independent of the container. Restrict DNS to trusted networks before enabling `allow-remote-requests`.
+4. **Choose the image.** Full uses less RAM. UPX uses less disk space. Check the minimums below and [estimate RAM under load](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation#ram-chart).
 
 **Free resources before download.** Both limits must be met. For example, ARM64 Full needs at least **85 MiB on the selected drive** and **60 MiB of free RAM**.
 
@@ -164,8 +172,16 @@ The router follows the rules for each device. If a VPN server stops responding, 
 > **Аварийный режим IPv4.** При чистой установке включается Fail-open с DNS роутера. При отказе контейнера трафик может выйти напрямую через провайдера. До установки [проверьте условия аварийного режима](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Состояние-ядра#guard).
 
 1. **Подготовьте роутер.** Сохраните копию RouterOS на компьютере. Оставьте отдельный доступ через WinBox из локальной сети. [Проверьте архитектуру, пакет Container и разрешения](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Установка#preflight).
-2. **Проверьте сеть.** Сверьте [доступ по HTTPS](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Подготовка-MikroTik#access). Если сеть `172.31.41.0/24` занята, [выберите другую подсеть](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Сеть-VETH#install). Установка меняет маршрутизацию и DNS клиентов. Проверьте активного участника списка WAN и работу DNS роутера без контейнера. До включения `allow-remote-requests` ограничьте доступ к DNS доверенными сетями.
-3. **Выберите образ.** Full экономит ОЗУ, UPX занимает меньше места на диске. Сверьте минимумы в таблице и [оцените расход ОЗУ под нагрузкой](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Установка#ram-chart).
+2. **Проверьте разрешения** командой `/system/device-mode/print`. Если `container`, `fetch` и `scheduler` уже включены, пропустите этот шаг. Иначе рекомендуем включить их вместе до установки.
+
+   ```routeros
+   /system/device-mode/update container=yes fetch=yes scheduler=yes
+   ```
+
+   Подтвердите изменение на самом устройстве по подсказке в терминале. Обычная команда **Reboot** отменит изменение. После перезагрузки повторите проверку. Без `scheduler` каждую смену имён или адресов контейнера придётся подтверждать ещё и в терминале.
+
+3. **Проверьте сеть.** Сверьте [доступ по HTTPS](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Подготовка-MikroTik#access). Если сеть `172.31.41.0/24` занята, [выберите другую подсеть](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Сеть-VETH#install). Установка меняет маршрутизацию и DNS клиентов. Проверьте активного участника списка WAN и работу DNS роутера без контейнера. До включения `allow-remote-requests` ограничьте доступ к DNS доверенными сетями.
+4. **Выберите образ.** Full экономит ОЗУ, UPX занимает меньше места на диске. Сверьте минимумы в таблице и [оцените расход ОЗУ под нагрузкой](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Установка#ram-chart).
 
 **Сколько места и ОЗУ нужно до загрузки.** Установщик проверяет оба показателя. Например, для ARM64 Full должно быть свободно не менее **85 МиБ на выбранном диске** и **60 МиБ ОЗУ**.
 

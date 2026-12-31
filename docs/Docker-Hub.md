@@ -7,8 +7,16 @@ Choose which sites and devices use a VPN from a local web panel on MikroTik. Uvp
 ### Install on RouterOS
 
 1. Back up RouterOS and stay connected from your LAN. [Check the Container package, permissions and free space](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation#preflight).
-2. Run the [Docker Hub installer](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation#command) in WinBox. Choose **Full** for lower RAM use or **UPX** for less disk space. Confirm the drive and review the suggested names and VETH settings. The router downloads the setup scripts from GitHub and the image from Docker Hub.
-3. Open **Panel from LAN**, create an administrator and [connect a server](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Quick-setup#vpn).
+2. **Check permissions** with `/system/device-mode/print`. Skip this step if `container`, `fetch` and `scheduler` are already enabled. Otherwise, we recommend enabling them together before installation.
+
+   ```routeros
+   /system/device-mode/update container=yes fetch=yes scheduler=yes
+   ```
+
+   Follow the terminal prompt to confirm on the device. A software **Reboot** cancels the change. Check again after the router restarts. Without `scheduler`, each change to container names or addresses also requires confirmation in the terminal.
+
+3. Run the [Docker Hub installer](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation#command) in WinBox. Choose **Full** for lower RAM use or **UPX** for less disk space. Confirm the drive and review the suggested names and VETH settings. The router downloads the setup scripts from GitHub and the image from Docker Hub.
+4. Open **Panel from LAN**, create an administrator and [connect a server](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Quick-setup#vpn).
 
 > New installations use **Fail-open** for IPv4. If the container fails, traffic may go directly through your ISP. [Review emergency mode](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Core-status#guard).
 
@@ -41,8 +49,16 @@ The [Python builder](https://github.com/golddragon1986-cyber/universal-vpn-core/
 ### Установка на RouterOS
 
 1. Сохраните резервную копию RouterOS и подключитесь из локальной сети. [Проверьте пакет Container, разрешения и свободное место](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Установка#preflight).
-2. Запустите [установщик Docker Hub](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Установка#command) в WinBox. Выберите **Full** для экономии ОЗУ или **UPX** для экономии места на диске. Подтвердите выбор диска, проверьте предложенные имена и параметры VETH. Роутер скачает скрипты с GitHub и образ с Docker Hub.
-3. Откройте адрес из строки **Panel from LAN**, создайте администратора и [подключите сервер](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Быстрая-настройка#vpn).
+2. **Проверьте разрешения** командой `/system/device-mode/print`. Если `container`, `fetch` и `scheduler` уже включены, пропустите этот шаг. Иначе рекомендуем включить их вместе до установки.
+
+   ```routeros
+   /system/device-mode/update container=yes fetch=yes scheduler=yes
+   ```
+
+   Подтвердите изменение на самом устройстве по подсказке в терминале. Обычная команда **Reboot** отменит изменение. После перезагрузки повторите проверку. Без `scheduler` каждую смену имён или адресов контейнера придётся подтверждать ещё и в терминале.
+
+3. Запустите [установщик Docker Hub](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Установка#command) в WinBox. Выберите **Full** для экономии ОЗУ или **UPX** для экономии места на диске. Подтвердите выбор диска, проверьте предложенные имена и параметры VETH. Роутер скачает скрипты с GitHub и образ с Docker Hub.
+4. Откройте адрес из строки **Panel from LAN**, создайте администратора и [подключите сервер](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Быстрая-настройка#vpn).
 
 > При чистой установке для IPv4 включается **Fail-open**. Если контейнер перестанет работать, трафик может пойти напрямую через провайдера. [Выберите аварийный режим](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Состояние-ядра#guard).
 
