@@ -376,6 +376,8 @@ def main(folder, github=False):
     scripts = render(info, release)
     if release == "0.97b" and profile_render.WORKER in scripts:
         scripts["upgrade-profile.rsc"] = profile_render.migration(scripts, release, mapping)
+    if release == "0.971b" and profile_render.WORKER in scripts:
+        scripts[profile_render.UPGRADE_097] = profile_render.archive_097(render, mapping)
     for name, item in info["images"].items():
         archive = folder / name
         if archive.stat().st_size != item["bytes"] or file_hash(archive) != item["sha256"]:

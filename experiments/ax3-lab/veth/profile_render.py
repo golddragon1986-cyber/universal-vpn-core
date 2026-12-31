@@ -1,10 +1,14 @@
 """Installation identity for new kits. Published versioned files stay immutable."""
 from pathlib import Path
 import hashlib
+import io
+import json
 import re
+import zipfile
 
 HERE = Path(__file__).resolve().parent
 WORKER = "05-profile.rsc"
+UPGRADE_097 = "upgrade-profile-0.97b.zip"
 NAMES = (
     ("uvpnContainerName", "Container", "universal-vpn-core"),
     ("uvpnVethName", "VETH", "uvpn-main-veth"),
@@ -237,3 +241,23 @@ def migration(files, release, mapping):
     if len(script) >= 60 * 1024:
         raise ValueError("Profile migration exceeds RouterOS file size limit")
     return (script+"\n").encode("ascii")
+
+
+def archive_097(render, mapping):
+    """Keep 0.97b's marker and companion files separate from a fresh install."""
+    directory = HERE.parents[2] / "version/0.97b/universal-vpn"
+    info = json.loads((directory / "BUILD-INFO.json").read_bytes())
+    if info["version"] != "0.97b":
+        raise ValueError("Unexpected upgrade source")
+    files = render(dict(info, installation_profile=True), "0.97b")
+    package = {name: files[name] for name in
+               ("02-enable-routing.rsc", "03-disable-routing.rsc", "04-uninstall.rsc", WORKER)}
+    package["upgrade-profile.rsc"] = migration(files, "0.97b", mapping)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        for name, body in sorted(package.items()):
+            entry = zipfile.ZipInfo(name)
+            entry.create_system = 3
+            entry.external_attr = 0o100644 << 16
+            archive.writestr(entry, body, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+    return buf.getvalue()

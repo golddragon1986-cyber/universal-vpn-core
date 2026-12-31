@@ -1,9 +1,11 @@
 """Offline contracts for the profile-aware GitHub and Docker Hub kits."""
 import hashlib
+import io
 import json
 from pathlib import Path
 import tempfile
 import unittest
+import zipfile
 
 if __package__:
     from . import dockerhub, profile_render, render
@@ -72,13 +74,20 @@ class InstallationProfileTest(unittest.TestCase):
         self.assertIn('"04-uninstall.rsc";"05-profile.rsc";"01-install.rsc"', self.loader)
 
     def test_existing_install_requires_explicit_consent_and_the_updated_panel(self):
-        source = profile_render.migration(self.files, "0.97b", render.mapping).decode()
+        data = profile_render.archive_097(render.render, render.mapping)
+        self.assertEqual(data, profile_render.archive_097(render.render, render.mapping))
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            self.assertEqual(set(archive.namelist()), {*dockerhub.STEPS, "05-profile.rsc", "upgrade-profile.rsc"})
+            old = {name:archive.read(name) for name in archive.namelist()}
+        source = old["upgrade-profile.rsc"].decode()
+        self.assertIn('"uvpnc-0.97b"', source)
+        self.assertNotIn("uvpnc-0.971b", source)
         self.assertIn('$uvpnEnableProfile="ENABLE"',source)
         self.assertNotIn('@WORKER',source)
         self.assertLess(source.index('profile_hash'),source.index('/system script set'))
         self.assertLess(source.index('Unexpected VETH worker'),source.index('/system script set'))
         for name in dockerhub.STEPS:
-            self.assertIn(hashlib.sha512(self.files[name]).hexdigest(),source)
+            self.assertIn(hashlib.sha512(old[name]).hexdigest(),source)
 
     def test_ownership_and_recovery(self):
         for name in dockerhub.STEPS:
