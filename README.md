@@ -55,6 +55,8 @@ The router downloads one TAR and the scripts from GitHub. In **Files**, check th
 
 **In both installers**, press `Enter` at each of the seven name prompts to keep the defaults, or [choose your own names](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation-profile#setup). Confirm the image and drive, then check the VETH address and gateway. Open the **Panel from LAN** address printed in the terminal.
 
+**Already installed?** Update the panel in **Components**. Open **Core settings → Container settings → Update RouterOS components**. The panel prepares and checks the files. With standard permissions, approve the change with one command in WinBox. The command stays available until executed. [Supported source versions](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.971b/version/0.971b/universal-vpn/README.md#profile).
+
 <details>
 <summary><strong>Manual installation, checksums and source</strong></summary>
 
@@ -64,10 +66,10 @@ The router downloads one TAR and the scripts from GitHub. In **Files**, check th
 
 | Architecture | Full · TAR archive | Full · on disk | UPX · TAR archive | UPX · on disk |
 |---|---:|---:|---:|---:|
-| ARMv7 | [28.01 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7.tar) | 73.22 MiB | [19.51 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7-upx.tar) | 26.60 MiB |
-| ARM64 | [28.70 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64.tar) | 77.86 MiB | [20.98 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64-upx.tar) | 31.63 MiB |
-| x86 | [28.85 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-386.tar) | 76.84 MiB | [22.13 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-386-upx.tar) | 31.70 MiB |
-| x86-64 | [30.42 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-amd64.tar) | 84.45 MiB | [23.66 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-amd64-upx.tar) | 34.42 MiB |
+| ARMv7 | [28.10 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7.tar) | 73.35 MiB | [19.59 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7-upx.tar) | 26.68 MiB |
+| ARM64 | [28.80 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64.tar) | 77.98 MiB | [21.06 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64-upx.tar) | 31.72 MiB |
+| x86 | [28.94 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-386.tar) | 76.97 MiB | [22.22 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-386-upx.tar) | 31.79 MiB |
+| x86-64 | [30.52 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-amd64.tar) | 84.59 MiB | [23.75 MiB](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-amd64-upx.tar) | 34.51 MiB |
 
 Use the TAR, scripts and checksums from the same release.
 
@@ -129,7 +131,7 @@ The router follows the rules for each device. If a VPN server stops responding, 
 
 ![UvpnC · Review seven RouterOS names](docs/images/profile-en.png)
 
-**Configuration checks.** Here the container is running, but RouterOS monitoring has not been installed. [Set up Netwatch](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Core-status#guard) from Core status.
+**Configuration checks.** Here the container is running, but RouterOS monitoring has not been installed. [Set up Netwatch](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Core-status#guard) from Core settings.
 
 ![UvpnC · Eight checks with one warning about Netwatch](docs/images/health-en.png)
 
@@ -194,6 +196,8 @@ The router follows the rules for each device. If a VPN server stops responding, 
 
 **В обоих установщиках** сначала появятся семь запросов имён. Нажимайте `Enter`, чтобы оставить предложенные значения, или [задайте свои имена](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Профиль-установки#setup). Подтвердите образ и диск, затем проверьте адрес VETH и шлюз. Откройте адрес из строки **Panel from LAN**.
 
+**Контейнер уже установлен?** Обновите панель в «Компонентах». Откройте **Настройки ядра → Настройки контейнера → Обновить компоненты RouterOS**. Панель подготовит и проверит файлы. При штатных правах подтвердите операцию одной командой в WinBox. Команда доступна до выполнения. [Поддерживаемые исходные версии](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.971b/version/0.971b/universal-vpn/README.md#профиль).
+
 <details>
 <summary><strong>Ручная установка, контрольные суммы и исходники</strong></summary>
 
@@ -203,10 +207,10 @@ The router follows the rules for each device. If a VPN server stops responding, 
 
 | Архитектура | Full · архив TAR | Full · на диске | UPX · архив TAR | UPX · на диске |
 |---|---:|---:|---:|---:|
-| ARMv7 | [28,01 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7.tar) | 73,22 МиБ | [19,51 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7-upx.tar) | 26,60 МиБ |
-| ARM64 | [28,70 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64.tar) | 77,86 МиБ | [20,98 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64-upx.tar) | 31,63 МиБ |
-| x86 | [28,85 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-386.tar) | 76,84 МиБ | [22,13 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-386-upx.tar) | 31,70 МиБ |
-| x86-64 | [30,42 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-amd64.tar) | 84,45 МиБ | [23,66 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-amd64-upx.tar) | 34,42 МиБ |
+| ARMv7 | [28,10 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7.tar) | 73,35 МиБ | [19,59 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-armv7-upx.tar) | 26,68 МиБ |
+| ARM64 | [28,80 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64.tar) | 77,98 МиБ | [21,06 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-arm64-upx.tar) | 31,72 МиБ |
+| x86 | [28,94 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-386.tar) | 76,97 МиБ | [22,22 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-386-upx.tar) | 31,79 МиБ |
+| x86-64 | [30,52 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-amd64.tar) | 84,59 МиБ | [23,75 МиБ](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest/download/universal-vpn-core-amd64-upx.tar) | 34,51 МиБ |
 
 Берите TAR, скрипты и контрольные суммы из одного выпуска.
 

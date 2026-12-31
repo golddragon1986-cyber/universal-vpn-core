@@ -14,7 +14,7 @@ Choose which sites and devices use a VPN from a local web panel on MikroTik. Uvp
 
 ### Images and updates
 
-**Upgrading from 0.97b?** Update the panel in **Components**. A GitHub component update downloads the full TAR. Docker Hub can reuse both cached lower layers on an image update. To rename RouterOS objects on a standard 0.97b installation, follow the [profile upgrade instructions](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.971b/version/0.971b/universal-vpn/README.md#profile). Fresh installations already include the profile.
+**Already installed?** Update the panel in **Components**. Open **Core settings → Container settings → Update RouterOS components**. The panel prepares and checks the files. With standard permissions, approve the change with one command in WinBox. The command stays available until executed. [Supported source versions](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.971b/version/0.971b/universal-vpn/README.md#profile). GitHub downloads the complete TAR for panel updates. Docker Hub can reuse both cached lower layers on image updates.
 
 The [Python builder](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.971b/experiments/ax3-lab/build_release_092.py) produces [three OCI layers](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.971b/experiments/ax3-lab/oci_layers.py) for Alpine, Mihomo and the panel. The common tags select the platform automatically. The MikroTik installer uses the architecture tags to check the exact image ID before starting the container.
 
@@ -46,7 +46,7 @@ The [Python builder](https://github.com/golddragon1986-cyber/universal-vpn-core/
 
 ### Образы и обновление
 
-**При переходе с 0.97b** обновите панель в «Компонентах». Для обновления компонента с GitHub скачивается весь TAR. При замене образа Docker Hub может повторно использовать сохранённые слои базы и ядра. Для переименования объектов на штатной установке 0.97b выполните [переход на профиль](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.971b/version/0.971b/universal-vpn/README.md#профиль). При чистой установке профиль уже включён.
+**Контейнер уже установлен?** Обновите панель в «Компонентах». Откройте **Настройки ядра → Настройки контейнера → Обновить компоненты RouterOS**. Панель подготовит и проверит файлы. При штатных правах подтвердите операцию одной командой в WinBox. Команда доступна до выполнения. [Поддерживаемые исходные версии](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.971b/version/0.971b/universal-vpn/README.md#профиль). Для обновления панели GitHub отдаёт весь TAR. При замене образа Docker Hub может повторно использовать сохранённые слои базы и ядра.
 
 [Сборщик на Python](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.971b/experiments/ax3-lab/build_release_092.py) формирует [три слоя OCI](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.971b/experiments/ax3-lab/oci_layers.py) для Alpine, Mihomo и панели. Общие теги выбирают платформу автоматически. Установщик MikroTik использует теги архитектур, чтобы проверить точный ID образа перед запуском контейнера.
 

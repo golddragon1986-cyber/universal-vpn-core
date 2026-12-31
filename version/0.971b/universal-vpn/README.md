@@ -7,7 +7,7 @@
 ### What changed since 0.97b
 
 - **Installation profile.** Choose the container, VETH, bridge, mount list, environment list, LAN address list and REST user names. Press Enter to keep a default. The installer also checks the VETH subnet and gateway.
-- **Container settings.** Open **Core status → Container settings** and choose **Check and configure**. Review the proposed changes before confirming the restart.
+- **Container settings.** Open **Core settings → Container settings** and choose **Check and configure**. Review the proposed changes before confirming the restart.
 - **Diagnostics.** UvpnC compares seven RouterOS names with the saved profile. **Restore names** asks for confirmation and stops if ownership is unclear or a name is taken.
 - **Compatibility.** Checks now recognize paired data and root directories on the same drive and earlier Netwatch scripts. Shared objects are protected from accidental renaming.
 
@@ -42,20 +42,16 @@ Back up the panel and RouterOS off the device. Complete pending jobs and apply o
 
 <a name="profile"></a>
 
-### Enable profile editing on an existing 0.97b installation
+### Enable profile editing from the panel
 
-This step is optional. Fresh 0.971b installations already include the profile. Updating the panel or image alone leaves the RouterOS worker in place. The installed marker determines compatibility, even when the version on the screen has changed.
+New installations already include the profile. For an existing installation, the original marker on RouterOS determines compatibility. Supported stock markers are 0.91b, 0.92b, 0.93b, 0.94b, 0.95rc, 0.95b, 0.96b and 0.97b. Keep your backups off the router, including the original RouterOS scripts and marker. Allow 1 MiB free on the installation drive.
 
-1. Check that the **original** installation has standard names, an unshared volume ending in `/universal-vpn/data` and marker `uvpnc-0.97b`. Keep your original scripts and marker off the device. Update the panel to 0.971b and confirm REST connectivity.
-2. Download [the 0.97b profile kit](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.971b/upgrade-profile-0.97b.zip), verify [SHA-256](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.971b/SHA256SUMS) and extract it. Copy steps **02–05 from this ZIP** to the existing installation directory. Put `upgrade-profile.rsc` in the root of Files. Leave steps 01 and 04 unexecuted.
-3. In a single WinBox terminal, run the two commands below. Restart the container only after the success message. If a check fails, keep the old worker and restore the original companion files.
+1. Update **Panel** to 0.971b in **Components**. Sign in with full access and finish any pending jobs or drafts. Open **Core settings → Container settings → Update RouterOS components**.
+2. Review the check. UvpnC verifies the installation, bindings, original VETH worker and scripts 02–04. It stops on unexpected files or shared lists. A full image update alone also leaves the original RouterOS worker in place.
+3. With the standard REST account, click **Prepare command → Copy command**. In the correct router’s **WinBox → Terminal**, paste the single command as an administrator and press Enter. UvpnC prepares the files for you. The command remains available in Container settings until executed, even after reopening the page. Your router password stays out of the panel. Where the REST account already has sufficient rights, confirm the restart in the panel.
+4. The router backs up the old files, updates the worker and restarts the container. VPN connections will briefly drop. Keep power connected. After sign-in, reopen **Container settings** and check that names can be edited. If startup fails, the worker attempts to restore the previous files. If recovery is unconfirmed, check the RouterOS log and backup directory before retrying.
 
-```routeros
-:global uvpnEnableProfile "ENABLE"
-/import file-name=upgrade-profile.rsc
-```
-
-Open **Core status → Container settings** to verify the profile. For other original releases, keep the current names. The ZIP checks the original marker and refuses a different installation. Before moving a subnet, remove emergency monitoring and panel access restrictions, then review and restore the protections. [Profile guide in Russian](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.971b/experiments/ax3-lab/INSTALL-PROFILE.md).
+[Manual fallback for a stock 0.97b installation](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.971b/experiments/ax3-lab/INSTALL-PROFILE.md). The optional ZIP is only for a matching original 0.97b layout. Before moving a subnet, remove emergency monitoring and panel access restrictions, then review and restore the protections.
 
 <a name="login"></a>
 
@@ -75,7 +71,7 @@ Keep the one-time code private. Enter it in the local panel, choose a username a
 
 ### Choose how RouterOS handles an outage
 
-Open **Core status → RouterOS → Emergency mode → Configure monitoring**. If Netwatch is absent, click **Install monitor** and confirm the policy and fallback DNS. Wait for the first successful checks. Manual installation from a file remains available as a fallback.
+Open **Core settings → RouterOS → Emergency mode → Configure monitoring**. If Netwatch is absent, click **Install monitor** and confirm the policy and fallback DNS. Wait for the first successful checks. Manual installation from a file remains available as a fallback.
 
 **Fail-open** permits direct Internet access during an outage. **Fail-closed** blocks direct WAN access for protected IPv4 clients under full capture. **Per client IP** applies this to selected clients. Selective capture only blocks VPN prefixes known to RouterOS. IPv6 is outside this guard. Check the policy before relying on it.
 
@@ -98,7 +94,7 @@ If the old tab shows `401 Unauthorized`, reload the tab and sign in. Avoid a sec
 ### Что изменилось с 0.97b
 
 - **Профиль установки.** Можно задать имена контейнера, VETH, моста, списков монтирования и переменных, адресного списка LAN и пользователя REST. Enter оставляет предложенное значение. Установщик также проверяет подсеть VETH и шлюз.
-- **Настройки контейнера.** Откройте **Состояние ядра → Настройки контейнера** и нажмите **Проверить и настроить**. До подтверждения перезапуска панель покажет список изменений.
+- **Настройки контейнера.** Откройте **Настройки ядра → Настройки контейнера** и нажмите **Проверить и настроить**. До подтверждения перезапуска панель покажет список изменений.
 - **Диагностика.** Панель сверяет семь имён RouterOS с сохранённым профилем. Команда **Восстановить имена** запрашивает подтверждение. При конфликте имён или сомнениях в принадлежности объекта операция останавливается.
 - **Совместимость.** Проверка учитывает парные каталоги данных и образа на одном диске и прежние скрипты Netwatch. Защита предотвращает случайное переименование общих объектов.
 
@@ -133,20 +129,16 @@ Full требует меньше ОЗУ. UPX экономит место на д
 
 <a name="профиль"></a>
 
-### Как включить редактирование профиля на действующей установке 0.97b
+### Как включить редактирование профиля из панели
 
-Это необязательный шаг. При чистой установке 0.971b профиль уже включён. После обновления панели или образа обработчик RouterOS остаётся прежним. Совместимость определяет маркер исходной установки.
+При чистой установке профиль уже включён. Для существующей установки совместимость определяет исходный маркер RouterOS. Поддерживаются штатные маркеры 0.91b, 0.92b, 0.93b, 0.94b, 0.95rc, 0.95b, 0.96b и 0.97b. Сохраните на компьютере резервные копии, включая исходные скрипты и маркер. На диске установки нужен 1 МиБ свободного места.
 
-1. Проверьте штатные имена, отдельный том с путём, оканчивающимся на `/universal-vpn/data`, и исходный маркер `uvpnc-0.97b`. Сохраните на компьютере исходные скрипты и маркер. Обновите панель до 0.971b и проверьте доступ к REST.
-2. Скачайте [комплект для 0.97b](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.971b/upgrade-profile-0.97b.zip), сверьте [SHA-256](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/download/v0.971b/SHA256SUMS) и распакуйте архив. Скопируйте шаги **02–05 из этого ZIP** в каталог действующей установки. Поместите `upgrade-profile.rsc` в корень Files. Не запускайте 01 или 04.
-3. Выполните обе команды в одном терминале WinBox. После сообщения об успехе перезапустите контейнер. Если проверка не прошла, сохраните прежний обработчик и верните исходные файлы управления.
+1. В «Компонентах» обновите **панель** до 0.971b. Войдите с полными правами и завершите ожидающие задачи и черновики. Откройте **Настройки ядра → Настройки контейнера → Обновить компоненты RouterOS**.
+2. Проверьте результат сверки. UvpnC проверяет привязки, штатный обработчик VETH и файлы 02–04. При изменённых скриптах или общих списках операция останавливается. Обновление самого образа также сохраняет прежний обработчик RouterOS.
+3. При штатных правах REST нажмите **Подготовить команду → Копировать команду**. Войдите в **WinBox → Терминал** нужного роутера под администратором, вставьте одну команду и нажмите Enter. Файлы подготовит панель. Команда доступна в настройках контейнера до выполнения, в том числе после повторного открытия страницы. Вводить пароль RouterOS в панели не нужно. Если прав REST уже достаточно, подтвердите перезапуск прямо в панели.
+4. Роутер сохранит резервную копию, обновит обработчик и перезапустит контейнер. VPN ненадолго отключится. Не выключайте питание. После входа откройте «Настройки контейнера» и проверьте доступность полей имён. При ошибке запуска обработчик попытается восстановить прежние файлы. Если восстановление не подтверждено, перед повторной попыткой проверьте журнал RouterOS и каталог резервной копии.
 
-```routeros
-:global uvpnEnableProfile "ENABLE"
-/import file-name=upgrade-profile.rsc
-```
-
-Откройте **Состояние ядра → Настройки контейнера** и проверьте профиль. Для других исходных версий оставьте прежние имена. Скрипт проверяет маркер установки и откажется работать с другим выпуском. Перед переносом подсети снимите аварийную политику и ограничения доступа к панели. После переноса проверьте и восстановите защиту. [Подробная инструкция](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.971b/experiments/ax3-lab/INSTALL-PROFILE.md).
+[Ручной резервный способ для штатной 0.97b](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.971b/experiments/ax3-lab/INSTALL-PROFILE.md). Дополнительный ZIP предназначен только для подходящей исходной установки 0.97b. Перед переносом подсети снимите аварийную политику и ограничения доступа к панели. После переноса проверьте и восстановите защиту.
 
 <a name="вход"></a>
 
@@ -166,7 +158,7 @@ Full требует меньше ОЗУ. UPX экономит место на д
 
 ### Выберите поведение RouterOS при отказе
 
-Откройте **Состояние ядра → RouterOS → Аварийный режим → Настроить контроль**. Если Netwatch отсутствует, нажмите **Установить контроль**, подтвердите режим и резервный DNS. Дождитесь первых успешных проверок. Ручная установка из файла остаётся запасным вариантом.
+Откройте **Настройки ядра → RouterOS → Аварийный режим → Настроить контроль**. Если Netwatch отсутствует, нажмите **Установить контроль**, подтвердите режим и резервный DNS. Дождитесь первых успешных проверок. Ручная установка из файла остаётся запасным вариантом.
 
 **Fail-open** разрешает прямой выход при отказе. **Fail-closed** при полном перехвате блокирует прямой выход через WAN для защищённых IPv4-клиентов. Режим **Индивидуально по IP** позволяет выбрать устройства. При выборочном перехвате блокируются только VPN-префиксы, известные RouterOS. Контроль не распространяется на IPv6.
 

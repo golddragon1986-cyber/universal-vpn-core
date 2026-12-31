@@ -218,7 +218,7 @@ $checkTarget $diskChoice ($diskIds->$diskChoice) $required $target
 :local hubTag ("0.971b-" . $model)
 :local upx ($variant = "upx")
 :if ($upx) do={ :set hubTag ($hubTag . "-upx") }
-:local digests {"0.971b-386"="9fb4bbc641c1314a12e3322b3a7885f49e36c13a8c52cdd3db4ef2ac4ef501c5";"0.971b-386-upx"="c4010e589b4d88738a81b0bfa39e03070501cad1ba252cfbaf0bfd2ff468d653";"0.971b-amd64"="bb36059d57cd9c5cf97b1be7292875a2431bfc1a423a7988b0a9049365944564";"0.971b-amd64-upx"="b09f643e0308295369d3e19063d2b07786a33fabd8f782a2f1a135362f3b9b4c";"0.971b-arm64"="de491a25aa368939d11465645ef69b0342a3c595df46babe1059cba7e97973f8";"0.971b-arm64-upx"="502e51152555ef0fa390c956c290c5d50a3096bd4873e86273d733f4a4d45f0f";"0.971b-armv7"="333e4cca742f439797cf0f6118cdbb0a005afcf40bda0f9ecf12ccca75d87169";"0.971b-armv7-upx"="c57eb30229b1d29e0084f4aa9bd85f131a6a416e35cf10d02aef799057b3e074"}
+:local digests {"0.971b-386"="a8eb655dd51aa4accb6132601ef4cb47859b0b10b44c4e06d5ab47b8f8baee9d";"0.971b-386-upx"="c7ed98ed316377222810f6b040bbdea9d77392cc14e3ca34589ab0fab38de15c";"0.971b-amd64"="f4c73228bb8935d53c824bcfa08a7226a247fbb37e850e7346e62880a293d16a";"0.971b-amd64-upx"="52ac0a2977285ae1130468b062cfda175c33f45f3d10e9b825b49fd37db73c18";"0.971b-arm64"="f88072e17879f23efa150b39efcd8b9b62267e9c67de8ded714792c8ae6a5a62";"0.971b-arm64-upx"="f54bca28ef29886248a94bc0623deae36824d6035727ba3595e6430fa7dca67e";"0.971b-armv7"="8eaa3eba87b241efd21d4fcaec9ced1be97e1c7681698468b6da6a9b8f307fcd";"0.971b-armv7-upx"="105adb2a27852a21f464de2bbf647f5a5439aa090fa7cfdffcd9c45cf6a8dbb7"}
 :local digest ($digests->$hubTag)
 :if ([:len $digest] != 64) do={ :error "Unknown Docker Hub image" }
 :local image ("golddragon86/universal-vpn-core:" . $hubTag)
