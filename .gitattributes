@@ -4,6 +4,7 @@ scripts/install-latest.rsc text eol=lf
 scripts/install-dockerhub.rsc text eol=lf
 scripts/01-install.rsc text eol=lf
 scripts/04-uninstall.rsc text eol=lf
+scripts/05-profile.rsc text eol=lf
 scripts/install-from-github.rsc text eol=lf
 version/0.76b/universal-vpn/* text eol=lf
 version/0.75b/universal-vpn/install-*.rsc text eol=lf
@@ -52,3 +53,5 @@ experiments/ax3-lab/veth/guard*.rsc text eol=lf
 version/0.96b/universal-vpn/* text eol=lf
 
 version/0.97b/universal-vpn/* text eol=lf
+
+version/0.971b/universal-vpn/* text eol=lf

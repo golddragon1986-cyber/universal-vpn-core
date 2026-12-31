@@ -34,7 +34,7 @@ class DockerHubTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             kit = Path(folder)
             (kit / "BUILD-INFO.json").write_text(json.dumps(info), encoding="utf-8")
-            for name in hub.STEPS:
+            for name in (*hub.STEPS, "05-profile.rsc"):
                 (kit / name).write_bytes(scripts[name])
             data = hub.build(REPO, kit)
         self.assertLess(len(data), 60 * 1024)
@@ -46,7 +46,7 @@ class DockerHubTest(unittest.TestCase):
                "/import file-name=$enableFile"]
         pos = [script.index(token) for token in seq]
         self.assertEqual(pos, sorted(pos))
-        for name in hub.STEPS:
+        for name in (*hub.STEPS, "05-profile.rsc"):
             self.assertIn(f'"{name}"={len(scripts[name])}', script)
             self.assertIn(hashlib.sha512(scripts[name]).hexdigest(), script)
 
@@ -66,7 +66,7 @@ class DockerHubTest(unittest.TestCase):
             self.assertNotIn(forbidden, self.script)
         self.assertIn("remote-image=$image check-certificate=yes", self.script)
         self.assertIn("start-on-boot=no", self.script)
-        for name in hub.STEPS:
+        for name in (*hub.STEPS, "05-profile.rsc"):
             raw = (hub.KIT / name).read_bytes()
             self.assertIn(hashlib.sha512(raw).hexdigest(), self.script)
 
@@ -81,13 +81,13 @@ class DockerHubTest(unittest.TestCase):
         self.assertIn("/disk remove $owned", self.script)
         self.assertNotIn("$hubLayerMiB", self.script)
         self.assertLess(self.script.index(f"/container config set tmpdir={slot}"),
-                        self.script.index("/container add name=universal-vpn-core"))
+                        self.script.index("/container add name=($pf->0)"))
         self.assertLess(self.script.index("$hubRestore changed=$hubTemporary"),
                         self.script.index("/container start $instance"))
 
     def test_order_and_guards(self):
         seq = ["Clean installation only.", "Image [1-2", "Disk number [", "Invalid installation step",
-               "/container add name=universal-vpn-core", "Unexpected OCI image ID",
+               "/container add name=($pf->0)", "Unexpected OCI image ID",
                "/ip firewall nat add chain=dstnat", "Wrong container bindings", "Routing script changed",
                "/container set $instance start-on-boot=yes", "/container start $instance",
                "/import file-name=$enableFile"]

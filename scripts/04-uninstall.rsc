@@ -1,9 +1,25 @@
 {
-# Universal VPN Core 0.97b only. This permanently deletes the mounted data.
+# Universal VPN Core 0.971b only. This permanently deletes the mounted data.
 # Set the one-use confirmation in the same terminal before importing.
-:global uvpnRemove097
-:if ($uvpnRemove097 != "DELETE-0.97b") do={ :error "Back up first. Set :global uvpnRemove097 \"DELETE-0.97b\" before importing this file" }
-:set uvpnRemove097
+:global uvpnRemove0971
+:if ($uvpnRemove0971 != "DELETE-0.971b") do={ :error "Back up first. Set :global uvpnRemove0971 \"DELETE-0.971b\" before importing this file" }
+:set uvpnRemove0971
+:local pfValid do={
+    :if ([:typeof $1]!="array" || [:len $1]!=7) do={ :error "Invalid installation profile" }
+    :foreach n in=$1 do={
+        :local text [:tostr $n]
+        :if ([:len $text]>31 || !($text~"^[a-zA-Z][a-zA-Z0-9._-]*\$") || ($text~"^(uvpn-guard-|uvpn-rc-)") || ($text~"^(none|all|true|false|yes|no|uvpn-main-management|uvpn-main-veth-request|uvpn-check-ram|uvpn-previous|uvpn-upgrade)\$")) do={ :error "Invalid name. Start with a letter, use 1-31 letters, digits, dot, dash or underscore" }
+    }
+    :if (($1->1)=($1->2) || [:convert ($1->6) transform=lc]="admin") do={ :error "Check bridge, VETH or REST username" }
+    :return true
+}
+:local pfRow [/container envs find where key="UVPNC_INSTALL_PROFILE"]
+:if ([:len $pfRow]!=1) do={ :error "Missing or ambiguous UvpnC installation profile" }
+:local pfRaw [:tostr [/container envs get $pfRow value]]
+:local pf [:toarray $pfRaw]
+:local pfChecked [$pfValid $pf]
+:local clients ($pf->5)
+:if ([:serialize value=$pf to=dsv delimiter=","]!=$pfRaw || [/container envs get $pfRow list]!=($pf->4)) do={ :error "UvpnC installation profile changed" }
 :local folders {"universal-vpn"=true;"flash/universal-vpn"=true}
 :foreach disk in=[/disk find where mount-filesystem=yes] do={
     :local mount [/disk get $disk mount-point]
@@ -16,17 +32,17 @@
 :foreach folder,present in=$folders do={
     :local fileId [/file find where name=($folder . "/universal-vpn.install-marker")]
     :if ([:len $fileId] = 1) do={
-        :if ([/file get $fileId contents] != "uvpnc-0.97b") do={ :error "A different release owns this folder. Use its own scripts." }
+        :if ([/file get $fileId contents] != "uvpnc-0.971b") do={ :error "A different release owns this folder. Use its own scripts." }
         :if ([:len $base] > 0) do={ :error "More than one installation marker" }
         :set base $folder
     }
 }
-:if ([:len $base] = 0) do={ :error "Missing 0.97b marker. Check the disk before proceeding." }
+:if ([:len $base] = 0) do={ :error "Missing 0.971b marker. Check the disk before proceeding." }
 :local root ($base . "/rootfs")
 :local data ($base . "/data")
 :local previousLayers [:toarray ""]
 :local privateLayers ("/" . $base . "/layers")
-:local instance [/container find where name="universal-vpn-core" and interface="uvpn-main-veth"]
+:local instance [/container find where name=($pf->0) and interface=($pf->1)]
 :if ([:len $instance] = 1) do={
     :local rootPath [:tostr [/container get $instance root-dir]]
     :foreach suffix in={"-usb-a";"-usb-b"} do={
@@ -36,36 +52,36 @@
         :set previousLayers [/container get $instance layers]
     }
     :if ($rootPath != $root && $rootPath != ("/" . $root)) do={ :error "Unexpected container root directory" }
-    :if ([:tostr [/container get $instance mountlists]] != "uvpn-main" || [:tostr [/container get $instance envlists]] != "uvpn-main") do={ :error "Unexpected container environment or mount lists" }
+    :if ([:tostr [/container get $instance mountlists]] != ($pf->3) || [:tostr [/container get $instance envlists]] != ($pf->4)) do={ :error "Unexpected container environment or mount lists" }
 }
 :local tagBase "uvpn-main: base"
 :local rustTag "^uvpn-main: rust clients [0-9a-f]+:[0-9]+\$"
 # Verify ownership and shared resources before interrupting service.
-:if ([:len $instance] > 1 || [:len [/container find where name="universal-vpn-core"]] != [:len $instance]) do={ :error "Unexpected container identity" }
+:if ([:len $instance] > 1 || [:len [/container find where name=($pf->0)]] != [:len $instance]) do={ :error "Unexpected container identity" }
 :foreach id in=[/container find] do={
-    :if ([/container get $id name] != "universal-vpn-core") do={
-        :if ([/container get $id interface] = "uvpn-main-veth") do={ :error "Another container uses the interface" }
+    :if ([/container get $id name] != ($pf->0)) do={
+        :if ([/container get $id interface] = ($pf->1)) do={ :error "Another container uses the interface" }
         :local otherRoot [:tostr [/container get $id root-dir]]
         :if ([:pick $otherRoot 0 1] = "/") do={ :set otherRoot [:pick $otherRoot 1 [:len $otherRoot]] }
         :if ($otherRoot = $base || [:pick $otherRoot 0 ([:len $base] + 1)] = ($base . "/")) do={ :error "Another container uses the installation folder" }
-        :foreach group in=[/container get $id mountlists] do={ :if ($group = "uvpn-main") do={ :error "Another container uses the mount list" } }
-        :foreach group in=[/container get $id envlists] do={ :if ($group = "uvpn-main") do={ :error "Another container uses the environment list" } }
+        :foreach group in=[/container get $id mountlists] do={ :if ($group = ($pf->3)) do={ :error "Another container uses the mount list" } }
+        :foreach group in=[/container get $id envlists] do={ :if ($group = ($pf->4)) do={ :error "Another container uses the environment list" } }
     }
 }
 :foreach id in=[/container mounts find] do={
     :local sourcePath [:tostr [/container mounts get $id src]]
     :if ([:pick $sourcePath 0 1] = "/") do={ :set sourcePath [:pick $sourcePath 1 [:len $sourcePath]] }
-    :if ([/container mounts get $id list] = "uvpn-main") do={
+    :if ([/container mounts get $id list] = ($pf->3)) do={
         :if ($sourcePath != $data || [/container mounts get $id dst] != "/etc/mihomo") do={ :error "Unexpected VPN mount" }
     } else={
         :if ($sourcePath = $base || [:pick $sourcePath 0 ([:len $base] + 1)] = ($base . "/")) do={ :error "Other mount uses VPN storage" }
     }
 }
-:if ([:len $instance] = 1 && [:len [/container mounts find where list="uvpn-main"]] != 1) do={ :error "Missing or ambiguous VPN data mount" }
-:foreach id in=[/container envs find where list="uvpn-main"] do={
+:if ([:len $instance] = 1 && [:len [/container mounts find where list=($pf->3)]] != 1) do={ :error "Missing or ambiguous VPN data mount" }
+:foreach id in=[/container envs find where list=($pf->4)] do={
     :local envKey [/container envs get $id key]
-    :if ($envKey != "MIHOMO_ROUTEROS_REST_PASSWORD" && $envKey != "MIHOMO_ROUTEROS_REST_CA" && $envKey != "UVPNC_VETH_CIDR" && $envKey != "UVPNC_VETH_GATEWAY" && $envKey != "UVPNC_WWW_SSL_SHA512") do={ :error "Unexpected keys in the environment list" }
-    :if ([:len [/container envs find where list="uvpn-main" and key=$envKey]] != 1) do={ :error "Ambiguous container environment key" }
+    :if ($envKey != "MIHOMO_ROUTEROS_REST_PASSWORD" && $envKey != "MIHOMO_ROUTEROS_REST_CA" && $envKey != "UVPNC_VETH_CIDR" && $envKey != "UVPNC_VETH_GATEWAY" && $envKey != "UVPNC_INSTALL_PROFILE" && $envKey != "UVPNC_WWW_SSL_SHA512") do={ :error "Unexpected keys in the environment list" }
+    :if ([:len [/container envs find where list=($pf->4) and key=$envKey]] != 1) do={ :error "Ambiguous container environment key" }
 }
 # Read the live network as one unit. No address is provided by the caller.
 :local checkVeth do={
@@ -81,20 +97,20 @@
         :set reqStatus $phase
         :if ($phase != "idle" && !($phase ~ "^(failed|applied),.+")) do={ :error "Unexpected VETH request status" }
     }
-    :local vId [/interface veth find where name="uvpn-main-veth"]
-    :local bId [/interface bridge find where name="uvpn-main-br"]
-    :local pId [/interface bridge port find where interface="uvpn-main-veth" or bridge="uvpn-main-br"]
-    :local aId [/ip address find where interface="uvpn-main-br"]
-    :local eId [/container envs find where list="uvpn-main" and key="UVPNC_VETH_CIDR"]
-    :local gId [/container envs find where list="uvpn-main" and key="UVPNC_VETH_GATEWAY"]
-    :if ([:len $vId] != [:len [/interface find where name="uvpn-main-veth"]] || [:len $bId] != [:len [/interface find where name="uvpn-main-br"]]) do={ :error "Unexpected VPN interface type" }
+    :local vId [/interface veth find where name=($pf->1)]
+    :local bId [/interface bridge find where name=($pf->2)]
+    :local pId [/interface bridge port find where interface=($pf->1) or bridge=($pf->2)]
+    :local aId [/ip address find where interface=($pf->2)]
+    :local eId [/container envs find where list=($pf->4) and key="UVPNC_VETH_CIDR"]
+    :local gId [/container envs find where list=($pf->4) and key="UVPNC_VETH_GATEWAY"]
+    :if ([:len $vId] != [:len [/interface find where name=($pf->1)]] || [:len $bId] != [:len [/interface find where name=($pf->2)]]) do={ :error "Unexpected VPN interface type" }
     :if ([:len $vId] > 1 || [:len $bId] > 1 || [:len $pId] > 1 || [:len $aId] > 1 || [:len $eId] > 1 || [:len $gId] > 1) do={ :error "Ambiguous VPN network or environment" }
     :if ($strict && ([:len $vId] != 1 || [:len $bId] != 1 || [:len $pId] != 1 || [:len $aId] != 1 || [:len $eId] != 1 || [:len $gId] != 1)) do={ :error "Missing VETH, bridge, bridge port, gateway or environment" }
     :if ([:len $bId] = 1) do={
         :if ([/interface bridge get $bId comment] != $owner) do={ :error "Bridge ownership changed" }
     }
     :if ([:len $pId] = 1) do={
-        :if ([/interface bridge port get $pId interface] != "uvpn-main-veth" || [/interface bridge port get $pId bridge] != "uvpn-main-br" || [/interface bridge port get $pId comment] != $owner) do={ :error "Unexpected VPN bridge port" }
+        :if ([/interface bridge port get $pId interface] != ($pf->1) || [/interface bridge port get $pId bridge] != ($pf->2) || [/interface bridge port get $pId comment] != $owner) do={ :error "Unexpected VPN bridge port" }
     }
     :local vCidr ""
     :local vGw ""
@@ -149,7 +165,7 @@
     :return {"host"=$vIp;"cidr"=$vCidr;"gateway"=$vGw;"bridge"=$vBridge;"network"=$vNet;"request"=$reqStatus}
 }
 :local strictVeth ([:len $instance] = 1)
-:local checkedVeth [$checkVeth $strictVeth]
+:local checkedVeth [$checkVeth $strictVeth pf=$pf]
 :local vIp [:tostr ($checkedVeth->"host")]
 :local vBridge ($checkedVeth->"bridge")
 :local vSrc ""
@@ -178,14 +194,14 @@
     :if ([:len [/ip route find where comment="uvpn-main: native route"]] != [:len [/ip route find where comment="uvpn-main: native route" and gateway=$vIp and routing-table="main"]]) do={ :error "Unexpected native route owner" }
     :if ([:len [/routing rule find where comment="uvpn-main: native return"]] != [:len [/routing rule find where table="uvpn-main-direct" and comment="uvpn-main: native return" and src-address=$vSrc]]) do={ :error "Unexpected native return owner" }
     # Only the three activation filters, two DNS mappings and one Fake-IP route are ours.
-    :if ([:len [/ip firewall nat find where comment=$tag and chain=dstnat and in-interface-list="LAN" and src-address-list="uvpn-main-lan" and action=dst-nat and (protocol=udp or protocol=tcp) and dst-port=53 and to-addresses=$vIp and to-ports=53]] != [:len [/ip firewall nat find where comment=$tag]]) do={ :error "Unrecognized routing NAT rule" }
-    :if ([:len [/ip firewall filter find where comment=$tag and chain=forward and ((in-interface="uvpn-main-br" and out-interface-list="LAN" and dst-address-list="uvpn-main-lan" and action=accept) or (out-interface="uvpn-main-br" and in-interface-list="LAN" and src-address-list="uvpn-main-lan" and action=accept) or (out-interface="uvpn-main-br" and dst-address="198.18.0.0/16" and action=drop))]] != [:len [/ip firewall filter find where comment=$tag]]) do={ :error "Unrecognized routing filter" }
+    :if ([:len [/ip firewall nat find where comment=$tag and chain=dstnat and in-interface-list="LAN" and src-address-list=($pf->5) and action=dst-nat and (protocol=udp or protocol=tcp) and dst-port=53 and to-addresses=$vIp and to-ports=53]] != [:len [/ip firewall nat find where comment=$tag]]) do={ :error "Unrecognized routing NAT rule" }
+    :if ([:len [/ip firewall filter find where comment=$tag and chain=forward and ((in-interface=($pf->2) and out-interface-list="LAN" and dst-address-list=($pf->5) and action=accept) or (out-interface=($pf->2) and in-interface-list="LAN" and src-address-list=($pf->5) and action=accept) or (out-interface=($pf->2) and dst-address="198.18.0.0/16" and action=drop))]] != [:len [/ip firewall filter find where comment=$tag]]) do={ :error "Unrecognized routing filter" }
     :if ([:len [/ip route find where comment=$tag and gateway=$vIp and dst-address="198.18.0.0/16" and routing-table="main"]] != [:len [/ip route find where comment=$tag]]) do={ :error "Unrecognized Fake-IP route" }
 }
 # Validate both halves before stopping anything. No saved ACL is normal
 # for earlier installs and for services whose address list was empty.
 :local aclFile [/file find where name=($base . "/www-ssl-before.json")]
-:local aclKey [/container envs find where list="uvpn-main" and key="UVPNC_WWW_SSL_SHA512"]
+:local aclKey [/container envs find where list=($pf->4) and key="UVPNC_WWW_SSL_SHA512"]
 :local restoreFrom ""
 :if ([:len $aclKey] > 0 || [:len $aclFile] > 0) do={
     :if ([:len $aclKey] != 1 || [:len $aclFile] != 1) do={ :error "Incomplete www-ssl backup. No changes made." }
@@ -228,10 +244,10 @@
 :local ugOwner "uvpn-guard/v1"
 :local ugWatch [/tool netwatch find where name="uvpn-guard" and comment=$ugOwner and type=dns]
 :if ([:len $ugWatch]!=1) do={:error "Expected one UvpnC guard Netwatch entry"}
-:local ugRoute [/ip firewall mangle find where comment="uvpn-guard/v1 route" and chain=prerouting and action=accept and in-interface-list=LAN and src-address-list="uvpn-main-lan" and dst-address-list="!uvpn-guard-ok"]
-:local ugDNS [/ip firewall nat find where comment="uvpn-guard/v1 dns" and chain=dstnat and action=jump and jump-target="uvpn-guard-dns" and src-address-list="uvpn-main-lan"]
-:local ugBlock [/ip firewall raw find where comment="uvpn-guard/v1 raw" and chain=prerouting and action=jump and jump-target="uvpn-guard-down" and src-address-list="uvpn-main-lan"]
-:local ugWAN [/ip firewall filter find where comment="uvpn-guard/v1 wan" and chain=forward and action=jump and jump-target="uvpn-guard-wan" and src-address-list="uvpn-main-lan"]
+:local ugRoute [/ip firewall mangle find where comment="uvpn-guard/v1 route" and chain=prerouting and action=accept and in-interface-list=LAN and src-address-list=($pf->5) and dst-address-list="!uvpn-guard-ok"]
+:local ugDNS [/ip firewall nat find where comment="uvpn-guard/v1 dns" and chain=dstnat and action=jump and jump-target="uvpn-guard-dns" and src-address-list=($pf->5)]
+:local ugBlock [/ip firewall raw find where comment="uvpn-guard/v1 raw" and chain=prerouting and action=jump and jump-target="uvpn-guard-down" and src-address-list=($pf->5)]
+:local ugWAN [/ip firewall filter find where comment="uvpn-guard/v1 wan" and chain=forward and action=jump and jump-target="uvpn-guard-wan" and src-address-list=($pf->5)]
 :if ([:len $ugRoute]!=1 || [:len $ugDNS]!=1 || [:len $ugBlock]!=1 || [:len $ugWAN]!=1) do={:error "Guard hooks changed. Check ownership before removal"}
 :if ([:len [/ip firewall nat find where chain="uvpn-guard-dns" and comment!=$ugOwner]]>0 || [:len [/ip firewall raw find where chain="uvpn-guard-down" and comment!=$ugOwner]]>0 || [:len [/ip firewall filter find where chain="uvpn-guard-wan" and comment!=$ugOwner]]>0) do={:error "Foreign rules in the guard chains"}
 /tool netwatch disable $ugWatch
@@ -258,7 +274,7 @@
     }
 }
 # The container can no longer submit requests. Re-read all live bindings before deletion.
-:local checkedAgain [$checkVeth $strictVeth]
+:local checkedAgain [$checkVeth $strictVeth pf=$pf]
 :if (($checkedAgain->"cidr") != ($checkedVeth->"cidr") || ($checkedAgain->"gateway") != ($checkedVeth->"gateway")) do={ :error "VETH changed while stopping the container" }
 :if ([:len $instance] = 1) do={
     :if ([/container get $instance start-on-boot] = true) do={ /container set $instance start-on-boot=no }
@@ -270,8 +286,8 @@
     :foreach id in=[/ip firewall address-list find where list="uvpn-main-veth-request" and address="127.0.0.1" and disabled=yes and comment=$reqStatus] do={ /ip firewall address-list remove $id }
 }
 :if ([:len $vIp] > 0) do={
-    :foreach id in=[/ip firewall nat find where comment=$tag and chain=dstnat and to-addresses=$vIp and dst-port=53 and to-ports=53 and src-address-list="uvpn-main-lan"] do={ /ip firewall nat remove $id }
-    :foreach id in=[/ip firewall filter find where comment=$tag and chain=forward and (in-interface="uvpn-main-br" or out-interface="uvpn-main-br")] do={ /ip firewall filter remove $id }
+    :foreach id in=[/ip firewall nat find where comment=$tag and chain=dstnat and to-addresses=$vIp and dst-port=53 and to-ports=53 and src-address-list=($pf->5)] do={ /ip firewall nat remove $id }
+    :foreach id in=[/ip firewall filter find where comment=$tag and chain=forward and (in-interface=($pf->2) or out-interface=($pf->2))] do={ /ip firewall filter remove $id }
     :foreach id in=[/ip route find where comment=$tag and gateway=$vIp and dst-address="198.18.0.0/16" and routing-table="main"] do={ /ip route remove $id }
 }
 # Detach scenario/client ingress before deleting chains, routes and tables.
@@ -297,36 +313,36 @@
 :if ([:len $instance] = 1) do={
     /container remove $instance
     :local deadline ([/system resource get uptime] + 2m)
-    :while ([:len [/container find where name="universal-vpn-core"]] > 0) do={
+    :while ([:len [/container find where name=($pf->0)]] > 0) do={
         :if ([/system resource get uptime] >= $deadline) do={ :error "Container removal pending; retry after it completes" }
         :delay 1s
     }
 }
-:foreach id in=[/container mounts find where list="uvpn-main"] do={ /container mounts remove $id }
+:foreach id in=[/container mounts find where list=($pf->3)] do={ /container mounts remove $id }
 # Close REST before removing the input filter.
 :foreach id in=[/ip service find where name="www-ssl" and dynamic=no and certificate="uvpn-main-rest"] do={
     /ip service set $id disabled=yes port=443 certificate=none available-from=$restoreFrom
     :if ([:tostr [/ip service get $id available-from]] != [:tostr $restoreFrom]) do={ :error "Check www-ssl recovery. Backup retained." }
 }
 :if ([:len $aclFile] = 1) do={ /file remove $aclFile }
-:foreach id in=[/container envs find where list="uvpn-main"] do={ /container envs remove $id }
-:foreach id in=[/user find where name="uvpn-main-panel" and group="uvpn-main-rest"] do={ /user remove $id }
+:foreach id in=[/container envs find where list=($pf->4)] do={ /container envs remove $id }
+:foreach id in=[/user find where name=($pf->6) and group="uvpn-main-rest"] do={ /user remove $id }
 :if ([:len [/user find where group="uvpn-main-rest"]] = 0) do={
     :foreach id in=[/user group find where name="uvpn-main-rest"] do={ /user group remove $id }
 }
 :foreach id in=[/certificate find where name="uvpn-main-rest" and common-name="uvpn-main-router.invalid"] do={ /certificate remove $id }
 :foreach id in=[/certificate find where name="uvpn-main-ca" and common-name="UvpnC-Local-CA"] do={ /certificate remove $id }
 :foreach id in=[/ip firewall nat find where comment=$tagBase and ((chain=dstnat and protocol=tcp and dst-port=19091 and action=dst-nat and to-ports=9091) or (chain=srcnat and out-interface-list="WAN" and action=masquerade))] do={ /ip firewall nat remove $id }
-:foreach id in=[/ip firewall filter find where comment=$tagBase and ((chain=forward and action=jump and jump-target="uvpn-main-in") or chain="uvpn-main-in" or (chain=input and (in-interface="uvpn-main-br" or (protocol=tcp and dst-port=8443 and action=drop))))] do={ /ip firewall filter remove $id }
-:foreach id in=[/ip firewall address-list find where list="uvpn-main-lan" and (comment=$tagBase or comment~"^uvpn-main: client [0-9a-f]+ [|] " or comment="uvpn-main: clients list marker")] do={ /ip firewall address-list remove $id }
+:foreach id in=[/ip firewall filter find where comment=$tagBase and ((chain=forward and action=jump and jump-target="uvpn-main-in") or chain="uvpn-main-in" or (chain=input and (in-interface=($pf->2) or (protocol=tcp and dst-port=8443 and action=drop))))] do={ /ip firewall filter remove $id }
+:foreach id in=[/ip firewall address-list find where list=($pf->5) and (comment=$tagBase or comment~"^uvpn-main: client [0-9a-f]+ [|] " or comment="uvpn-main: clients list marker")] do={ /ip firewall address-list remove $id }
 :foreach id in=[/ip firewall address-list find where list="uvpn-main-management" and comment~"^uvpn-main: management [0-9a-f]+ [0-9]+\$"] do={ /ip firewall address-list remove $id }
-:if ([:len $vBridge] > 0) do={ :foreach id in=[/ip address find where interface="uvpn-main-br" and address=$vBridge and comment=$tagBase] do={ /ip address remove $id } }
-:foreach id in=[/interface bridge port find where bridge="uvpn-main-br" and interface="uvpn-main-veth" and comment=$tagBase] do={ /interface bridge port remove $id }
-:foreach id in=[/interface bridge find where name="uvpn-main-br" and comment=$tagBase] do={ /interface bridge remove $id }
-:foreach id in=[/interface veth find where name="uvpn-main-veth" and comment=$tagBase] do={ /interface veth remove $id }
+:if ([:len $vBridge] > 0) do={ :foreach id in=[/ip address find where interface=($pf->2) and address=$vBridge and comment=$tagBase] do={ /ip address remove $id } }
+:foreach id in=[/interface bridge port find where bridge=($pf->2) and interface=($pf->1) and comment=$tagBase] do={ /interface bridge port remove $id }
+:foreach id in=[/interface bridge find where name=($pf->2) and comment=$tagBase] do={ /interface bridge remove $id }
+:foreach id in=[/interface veth find where name=($pf->1) and comment=$tagBase] do={ /interface veth remove $id }
 # Only this marker authorizes deletion, never a similarly named directory.
 :local marker ($base . "/universal-vpn.install-marker")
-:if ([/file get [find where name=$marker] contents] != "uvpnc-0.97b") do={ :error "Installation marker changed" }
+:if ([/file get [find where name=$marker] contents] != "uvpnc-0.971b") do={ :error "Installation marker changed" }
 :foreach id in=[/file find where (name=$root or name=$data) and (type="directory" or type="container store")] do={ /file remove $id }
 :if ([:len [/file find where name=$root or name=$data]] > 0) do={ :error ("Working files remain in " . $base) }
 # Only the old service's exact lower layers, never the directory itself.
@@ -348,5 +364,5 @@
     }
 }
 /file remove [find where name=$marker]
-:put ("Universal VPN Core 0.97b removed, including user data. Release files retained in " . $base)
+:put ("Universal VPN Core 0.971b removed, including user data. Release files retained in " . $base)
 }

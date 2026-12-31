@@ -205,7 +205,8 @@ def profile_worker(release):
 def build(raw, release, encode, mapping):
     result = {}
     for name in ('02-enable-routing.rsc', '03-disable-routing.rsc', '04-uninstall.rsc'):
-        result[name] = encode(name, maintenance(raw[name].decode().rstrip()), release)
+        step = maintenance(raw[name].decode().rstrip())
+        result[name] = encode(name, re.sub(r'(?m)^[ \t]+$', '', step), release)
     result[WORKER] = encode(WORKER, profile_worker(release), release)
     install = setup(raw['01-install.rsc'].decode().rstrip(), result[WORKER])
     remove = '04-uninstall.rsc'

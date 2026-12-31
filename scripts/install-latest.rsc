@@ -1,14 +1,14 @@
 {
 # Universal VPN Core. This installer must use its matching release and scripts.
 # One-shot overrides. Omit either to select it in the terminal.
-:global uvpn097Package
-:global uvpn097Disk
-:local variant [:tostr $uvpn097Package]
-:local diskChoice [:tostr $uvpn097Disk]
-:set uvpn097Package
-:set uvpn097Disk
+:global uvpn0971Package
+:global uvpn0971Disk
+:local variant [:tostr $uvpn0971Package]
+:local diskChoice [:tostr $uvpn0971Disk]
+:set uvpn0971Package
+:set uvpn0971Disk
 :if ([:len $variant] > 0 && $variant != "plain" && $variant != "upx") do={ :error "Choose plain or upx" }
-:local tag "v0.97b"
+:local tag "v0.971b"
 :local api "https://api.github.com/repos/golddragon1986-cyber/universal-vpn-core/releases"
 :local arch [/system resource get architecture-name]
 # Identical selection before download and before extraction, including CHR.
@@ -24,10 +24,67 @@
 :if ($model="amd64") do={ :set fullBytes 99614720 }
 :local upxBytes 52428800
 :if ([/system device-mode get container] != true || [/system device-mode get fetch] != true) do={ :error "Enable container and fetch in device mode first" }
-:if ([:len [/container find where name="universal-vpn-core" or interface="uvpn-main-veth"]] > 0 || [:len [/interface find where name="uvpn-main-veth" or name="uvpn-main-br"]] > 0 || [:len [/container mounts find where list="uvpn-main"]] > 0 || [:len [/container envs find where list="uvpn-main"]] > 0) do={
+:local pfValid do={
+    :if ([:typeof $1]!="array" || [:len $1]!=7) do={ :error "Invalid installation profile" }
+    :foreach n in=$1 do={
+        :local text [:tostr $n]
+        :if ([:len $text]>31 || !($text~"^[a-zA-Z][a-zA-Z0-9._-]*\$") || ($text~"^(uvpn-guard-|uvpn-rc-)") || ($text~"^(none|all|true|false|yes|no|uvpn-main-management|uvpn-main-veth-request|uvpn-check-ram|uvpn-previous|uvpn-upgrade)\$")) do={ :error "Invalid name. Start with a letter, use 1-31 letters, digits, dot, dash or underscore" }
+    }
+    :if (($1->1)=($1->2) || [:convert ($1->6) transform=lc]="admin") do={ :error "Check bridge, VETH or REST username" }
+    :return true
+}
+# Names are one-shot overrides. Keep them out of imported profiles and backups.
+:global uvpnProfileNoPrompt
+:global uvpnVethNoPrompt
+:local pfSilent ($uvpnProfileNoPrompt=true || $uvpnVethNoPrompt=true)
+:set uvpnProfileNoPrompt
+:local pfAsk do={
+    :local result [:tostr $1]
+    :if ([:len $result]=0 && !$4) do={
+        :onerror promptError in={
+            :set result [:terminal/ask ($2 . " [Enter=" . $3 . ", 0 cancels]: ")]
+        } do={ :error "Use an interactive terminal or set uvpnProfileNoPrompt=true" }
+        :if ([:typeof $result]!="str") do={ :error "Set uvpnProfileNoPrompt=true for unattended setup" }
+        :if ($result="0") do={ :error "Installation cancelled" }
+    }
+    :if ([:len $result]=0) do={ :return $3 }
+    :return $result
+}
+:global uvpnContainerName
+:local pfVal0 [:tostr $uvpnContainerName]
+:set uvpnContainerName
+:global uvpnVethName
+:local pfVal1 [:tostr $uvpnVethName]
+:set uvpnVethName
+:global uvpnBridgeName
+:local pfVal2 [:tostr $uvpnBridgeName]
+:set uvpnBridgeName
+:global uvpnMountList
+:local pfVal3 [:tostr $uvpnMountList]
+:set uvpnMountList
+:global uvpnEnvList
+:local pfVal4 [:tostr $uvpnEnvList]
+:set uvpnEnvList
+:global uvpnAddressList
+:local pfVal5 [:tostr $uvpnAddressList]
+:set uvpnAddressList
+:global uvpnRestUser
+:local pfVal6 [:tostr $uvpnRestUser]
+:set uvpnRestUser
+:local pf [:toarray ""]
+:set pf ($pf,[$pfAsk $pfVal0 "Container" "universal-vpn-core" $pfSilent])
+:set pf ($pf,[$pfAsk $pfVal1 "VETH" "uvpn-main-veth" $pfSilent])
+:set pf ($pf,[$pfAsk $pfVal2 "Bridge" "uvpn-main-br" $pfSilent])
+:set pf ($pf,[$pfAsk $pfVal3 "Mount list" "uvpn-main" $pfSilent])
+:set pf ($pf,[$pfAsk $pfVal4 "Environment list" "uvpn-main" $pfSilent])
+:set pf ($pf,[$pfAsk $pfVal5 "LAN client address list" "uvpn-main-lan" $pfSilent])
+:set pf ($pf,[$pfAsk $pfVal6 "REST user" "uvpn-main-panel" $pfSilent])
+:local pfChecked [$pfValid $pf]
+:if ([:len [/container envs find where key="UVPNC_INSTALL_PROFILE"]]>0) do={ :error "Another UvpnC installation profile exists" }
+:if ([:len [/container find where name=($pf->0) or interface=($pf->1)]] > 0 || [:len [/interface find where name=($pf->1) or name=($pf->2)]] > 0 || [:len [/container mounts find where list=($pf->3)]] > 0 || [:len [/container envs find where list=($pf->4)]] > 0) do={
     :error "Clean installation only. Back up the current version and use its own uninstaller first."
 }
-:local ramSlot "uvpn097ram"
+:local ramSlot "uvpn0971ram"
 :local plain ("universal-vpn-core-" . $model . ".tar")
 :local packed ("universal-vpn-core-" . $model . "-upx.tar")
 :local ramBytes {"universal-vpn-core-386-upx.tar"=268435456;"universal-vpn-core-386.tar"=201326592;"universal-vpn-core-amd64-upx.tar"=268435456;"universal-vpn-core-amd64.tar"=201326592;"universal-vpn-core-arm64-upx.tar"=125829120;"universal-vpn-core-arm64.tar"=62914560;"universal-vpn-core-armv7-upx.tar"=104857600;"universal-vpn-core-armv7.tar"=50331648}
@@ -94,9 +151,9 @@
     :while (true) do={
         :onerror inputError in={
             :set reply [:terminal/ask $1]
-        } do={ :error "No interactive terminal. Set uvpn097Package and uvpn097Disk before import." }
+        } do={ :error "No interactive terminal. Set uvpn0971Package and uvpn0971Disk before import." }
         # Enter returns an empty string. A missing terminal returns nil.
-        :if ([:typeof $reply] != "str") do={ :error "No interactive terminal. Set uvpn097Package and uvpn097Disk before import." }
+        :if ([:typeof $reply] != "str") do={ :error "No interactive terminal. Set uvpn0971Package and uvpn0971Disk before import." }
         :if ($reply = "0") do={ :error "Installation cancelled" }
         :if ([:len $reply] = 0) do={ :return $3 }
         :local number [:tonum $reply]
@@ -180,7 +237,7 @@
 }
 :local image $plain
 :if ($variant = "upx") do={ :set image $packed }
-:if ([:len [/disk find where slot=$ramSlot or mount-point=$ramSlot]] > 0 || [:len [/file find where name=$ramSlot]] > 0) do={ :error "uvpn097ram already exists. Check its owner before retrying." }
+:if ([:len [/disk find where slot=$ramSlot or mount-point=$ramSlot]] > 0 || [:len [/file find where name=$ramSlot]] > 0) do={ :error "uvpn0971ram already exists. Check its owner before retrying." }
 :if ([:len [/container find where extracting=yes]] > 0) do={ :error "Another container is extracting" }
 # A drive may have been unplugged during a prompt or a download.
 :local checkTarget do={
@@ -251,9 +308,9 @@ $checkTarget $diskChoice ($diskIds->$diskChoice) $required $target
             }
             :return false
         }
-        :local vB "uvpn-main-br"
+        :local vB ($pf->2)
         :local vTag "uvpn-main: base"
-        :if ($owned && [:len [/interface bridge port find where bridge="uvpn-main-br" and interface="uvpn-main-veth" and disabled=yes and comment=$vTag]]=1) do={ :set vB "uvpn-main-veth" }
+        :if ($owned && [:len [/interface bridge port find where bridge=($pf->2) and interface=($pf->1) and disabled=yes and comment=$vTag]]=1) do={ :set vB ($pf->1) }
         :local vOld ""
         :local vNet ""
         :local vBridge ""
@@ -262,7 +319,7 @@ $checkTarget $diskChoice ($diskIds->$diskChoice) $required $target
         :foreach vId in=[/interface veth find] do={
             :local vR [/interface veth get $vId]
             :local vList ($vR->"address")
-            :if ($owned && ($vR->"name")="uvpn-main-veth") do={
+            :if ($owned && ($vR->"name")=($pf->1)) do={
                 :if ([:len $vList]!=1 || ($vR->"disabled") || ($vR->"comment")!=$vTag) do={ :error "veth" }
                 :local vOC [:tostr ($vList->0)]
                 :local vOG [:tostr ($vR->"gateway")]
@@ -307,7 +364,7 @@ $checkTarget $diskChoice ($diskIds->$diskChoice) $required $target
             :if ([$vHit $vA $vLo $vHi] && !($owned && ($vR->"interface")=$vB && [:tostr $vA]=$vOld)) do={ :error "arp" }
         }
         :set vWhy "Subnet overlaps a managed client list"
-        :foreach vId in=[/ip firewall address-list find where list="uvpn-main-lan" or list="uvpn-main-management" or comment~"^uvpn-main: rust clients "] do={
+        :foreach vId in=[/ip firewall address-list find where list=($pf->5) or list="uvpn-main-management" or comment~"^uvpn-main: rust clients "] do={
             :if ([$vHit [/ip firewall address-list get $vId address] $vLo $vHi]) do={ :error "list" }
         }
         :set vWhy "Subnet contains a router DNS server"
@@ -320,15 +377,15 @@ $checkTarget $diskChoice ($diskIds->$diskChoice) $required $target
 # One-shot input. No user-supplied value becomes executable RouterOS code.
 :global uvpnVethAddress
 :global uvpnVethGateway
-:global uvpnVethNoPrompt
 :local vRequest [:tostr $uvpnVethAddress]
 :local vRequestedGw [:tostr $uvpnVethGateway]
 :local vQuiet ($uvpnVethNoPrompt = true)
 :set uvpnVethAddress
 :set uvpnVethGateway
 :set uvpnVethNoPrompt
-:if ([:len $vRequest] = 0) do={ :set vRequest "172.31.41.2/24" }
-:local vResult [$validateVeth cidr=$vRequest gw=$vRequestedGw owned=false]
+:set vRequest [$pfAsk $vRequest "Container IPv4/prefix" "172.31.41.2/24" $pfSilent]
+:set vRequestedGw [$pfAsk $vRequestedGw "Router IPv4 (empty selects automatically)" "" $pfSilent]
+:local vResult [$validateVeth pf=$pf cidr=$vRequest gw=$vRequestedGw owned=false]
 :while (($vResult->"ok") != true) do={
     :put ("VETH: " . ($vResult->"error") . ". Choose another container address.")
     :if ($vQuiet) do={ :error "Set uvpnVethAddress and optionally uvpnVethGateway before import" }
@@ -337,7 +394,7 @@ $checkTarget $diskChoice ($diskIds->$diskChoice) $required $target
     } do={ :error "No interactive terminal. Set uvpnVethAddress and import again." }
     :if ([:len [:tostr $vRequest]] = 0) do={ :error "VETH setup cancelled" }
     :set vRequestedGw [:terminal/ask "Router IPv4 in this subnet (Enter for automatic gateway): "]
-    :set vResult [$validateVeth cidr=$vRequest gw=$vRequestedGw owned=false]
+    :set vResult [$validateVeth pf=$pf cidr=$vRequest gw=$vRequestedGw owned=false]
 }
 :local vCidr ($vResult->"cidr")
 :local vBridge ($vResult->"bridge")
@@ -370,12 +427,12 @@ $checkTarget $diskChoice ($diskIds->$diskChoice) $required $target
 :do {
     :local response [/tool fetch url=($api . "/tags/" . $tag) output=user as-value check-certificate=yes]
     :set metadata [:deserialize ($response->"data") from=json options=json.no-string-conversion]
-} on-error={ :error "Could not read the v0.97b release from GitHub" }
+} on-error={ :error "Could not read the v0.971b release from GitHub" }
 :if (($metadata->"tag_name") != $tag || ($metadata->"draft") = true) do={ :error "Unexpected release" }
 :local files {$image}
 # Pin the GitHub asset digests to this build. Check sizes on disk separately.
-:local expectedHashes {"universal-vpn-core-386-upx.tar"="sha256:3c3f81f5b4da224e3313d080a177f502f298a98da7704f70a805da397733fc84";"universal-vpn-core-386.tar"="sha256:f92d181540ce89718cb73fae668811d6ea6bc898599b82faba410dadd65dc4db";"universal-vpn-core-amd64-upx.tar"="sha256:8f0c9d483a817e76a046f9d2ae0312feb8f9ffc5907ec7a243645a7c07790111";"universal-vpn-core-amd64.tar"="sha256:0280061c796209f2894bbc6bd09cc030983cb68c2ceee43d6c314e1eadaa5694";"universal-vpn-core-arm64-upx.tar"="sha256:d25ec1b3e17789cb46f0eaf2813aed6080f1f2cc85adb690105f58376bd12372";"universal-vpn-core-arm64.tar"="sha256:a004364e015f9e19fe34a4e104fd8401ef2b9bb7297b1c4067c54528e73ce9cd";"universal-vpn-core-armv7-upx.tar"="sha256:0173b6b971ad7e731003c7d5f588c1ad6216d47a66bdbe102c97736dcf0217d0";"universal-vpn-core-armv7.tar"="sha256:6619eeaa26cf14580f83524eb7318facbdd9a9f8f5c16c96d373efb35fb42a0c"}
-:local sizes {"universal-vpn-core-386-upx.tar"=23193600;"universal-vpn-core-386.tar"=30218240;"universal-vpn-core-amd64-upx.tar"=24780800;"universal-vpn-core-amd64.tar"=31866880;"universal-vpn-core-arm64-upx.tar"=21975040;"universal-vpn-core-arm64.tar"=30074880;"universal-vpn-core-armv7-upx.tar"=20439040;"universal-vpn-core-armv7.tar"=29337600}
+:local expectedHashes {"universal-vpn-core-386-upx.tar"="sha256:1638375b26e68bd0d0de72d3637a7669c4003c2661278789e2ced900cfcdd9a6";"universal-vpn-core-386.tar"="sha256:19f4d59e1276f6e0aceea0e2dfc443187a3f909032c115dddd1305afbdc19bf3";"universal-vpn-core-amd64-upx.tar"="sha256:6b7e2ff3dccdbb97d77f843c6683ed386b2d32bf77552d202c421e53d0a7e1ad";"universal-vpn-core-amd64.tar"="sha256:7567da1e1c9063c081c69f4d14d35fc49069d891a0dba15119b203182d73b04d";"universal-vpn-core-arm64-upx.tar"="sha256:e2ecb25ee07dfe08357b06bb0b5dcc0cc269a97adea74538ad2032d8e5c59f20";"universal-vpn-core-arm64.tar"="sha256:46adc49975202c1fb0d3dedf23274263f1721f8c7d2f2b26adf4fb466d687075";"universal-vpn-core-armv7-upx.tar"="sha256:3c989bb12ba5885f43a8d01ea777aa19bfe13f881ea5b6b9eeae5d1a32ac6883";"universal-vpn-core-armv7.tar"="sha256:ee698eead0de72e58ef35acf8145e059eb9e17939f24ba8ea0f8e0ad5c28f9fa"}
+:local sizes {"universal-vpn-core-386-upx.tar"=23203840;"universal-vpn-core-386.tar"=30248960;"universal-vpn-core-amd64-upx.tar"=24811520;"universal-vpn-core-amd64.tar"=31897600;"universal-vpn-core-arm64-upx.tar"=21995520;"universal-vpn-core-arm64.tar"=30095360;"universal-vpn-core-armv7-upx.tar"=20459520;"universal-vpn-core-armv7.tar"=29368320}
 :local ids [:toarray ""]
 :foreach item in=($metadata->"assets") do={
     :local key ($item->"name")
@@ -390,9 +447,9 @@ $checkTarget $diskChoice ($diskIds->$diskChoice) $required $target
     :if ([:typeof ($ids->$key)] != "num" || ($ids->$key) < 1) do={ :error ("Missing release asset: " . $key) }
 }
 # Use a matching installer and uninstaller so the original HTTPS ACL survives.
-:local stepRoot "https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/v0.97b/version/0.97b/universal-vpn/"
-:local stepBytes {"01-install.rsc"=55446;"02-enable-routing.rsc"=36149;"03-disable-routing.rsc"=13281;"04-uninstall.rsc"=28299}
-:local stepHashes {"01-install.rsc"="557d580bd967d2dcae476368e1c1f9c52b959ab124e1e7798de238c0810cc934fb6b3103ef64f54bc4d55e91aeb74878782d747f37df2aa6a48d7c703cd78cdc";"02-enable-routing.rsc"="5236369d457f7aa6e3f7fdfb7ca4fb09d60b60b451db4e772f95b747be1adc7d3dbee620d9307a3b0893b113220545040e85a38dfafd503448aaee4059399953";"03-disable-routing.rsc"="94b747c94584b8782e1a92880fd882ace3dfb3dff9637e6ade35932a3b34024db5548669af5d30858c2ecd836909a9c59593491bfd22e764c830a98db29e2199";"04-uninstall.rsc"="0c86d0e03fc4738d23f5bfc3aae12517f95da44e9333686b038702d91330ed9f00735171e2570293727c6521b4143adcd72bad64ec55ceae2d3e58e50eb6f45e"}
+:local stepRoot "https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/v0.971b/version/0.971b/universal-vpn/"
+:local stepBytes {"01-install.rsc"=40040;"02-enable-routing.rsc"=40866;"03-disable-routing.rsc"=14215;"04-uninstall.rsc"=29166;"05-profile.rsc"=52076}
+:local stepHashes {"01-install.rsc"="8be859cc6a28b842d2d92deb29195110311962678465af1407c8f72cb021598d40372c3a50688a99e54247bc62cd8fdaaf26e7559f1d83f87be9006221bca6b4";"02-enable-routing.rsc"="d02337447d14f09e970c5f4306f7c4fe1dd006fd88a42d2155cbcec141d6b4060112e8bed21ea5a62189cce343bd66f48d2dbfd2b0ef866f4535270b8323d9c2";"03-disable-routing.rsc"="c19a3c9a7f932b5589338482833932b8fc785f86bd8555172af7475da5d37c90b0101d96f156c923798bb608ea038b41de5566d022ffc65e9fd0e176e26c9e97";"04-uninstall.rsc"="601da0818a0760eaf8469f4a94669d03f580700d276272844e6f20954c1872925e9c312b327d6ff894a4f0a3ae4d23719408124b578ed715010ae65e6c4d5e37";"05-profile.rsc"="2181bc7d1641d5b121dcb8f91355bb1ddaa2d3f8dc0bb3a5671279da34776f6fee73935f948d0360032e9cb575b10b4fdd880844cef09b84ec57bd31d2a962d9"}
 :local ramId
 :local releaseRam do={
     :if ([:typeof $owned] != "id") do={ :return false }
@@ -401,11 +458,11 @@ $checkTarget $diskChoice ($diskIds->$diskChoice) $required $target
     :if ([:len $found] != 1 || [:pick $found 0] != $owned) do={ :error "RAM disk identity changed; not removing it" }
     :if ([/disk get $owned mount-point] != $slotName) do={ :error "RAM disk mount changed; not removing it" }
     :if ([:len [/container find where extracting=yes]] > 0) do={
-        :put "Extraction still in progress. Retained uvpn097ram."
+        :put "Extraction still in progress. Retained uvpn0971ram."
         :return false
     }
-    :foreach item in=[/file find where name~"^uvpn097ram/"] do={
-        :if ([/file get $item name] != ($slotName . "/" . $tarName)) do={ :error "Unexpected files. Retained uvpn097ram." }
+    :foreach item in=[/file find where name~"^uvpn0971ram/"] do={
+        :if ([/file get $item name] != ($slotName . "/" . $tarName)) do={ :error "Unexpected files. Retained uvpn0971ram." }
     }
     :do { /disk remove $owned } on-error={ :delay 1s }
     :delay 1s
@@ -436,7 +493,7 @@ $checkTarget $diskChoice ($diskIds->$diskChoice) $required $target
     $checkTarget $diskChoice ($diskIds->$diskChoice) $required $target
     /file add name=$target type=directory
     :local setupFile ($target . "/01-install.rsc")
-    :foreach key in={"02-enable-routing.rsc";"03-disable-routing.rsc";"04-uninstall.rsc";"01-install.rsc"} do={
+    :foreach key in={"02-enable-routing.rsc";"03-disable-routing.rsc";"04-uninstall.rsc";"05-profile.rsc";"01-install.rsc"} do={
         :local destination ($target . "/" . $key)
         /tool fetch url=($stepRoot . $key) dst-path=$destination check-certificate=yes
         :local stepId [/file find where name=$destination]
@@ -447,16 +504,32 @@ $checkTarget $diskChoice ($diskIds->$diskChoice) $required $target
     :set uvpnVethAddress $vCidr
     :set uvpnVethGateway $vGw
     :set uvpnVethNoPrompt $vQuiet
+    :set uvpnContainerName ($pf->0)
+    :set uvpnVethName ($pf->1)
+    :set uvpnBridgeName ($pf->2)
+    :set uvpnMountList ($pf->3)
+    :set uvpnEnvList ($pf->4)
+    :set uvpnAddressList ($pf->5)
+    :set uvpnRestUser ($pf->6)
+    :set uvpnProfileNoPrompt true
     /import file-name=$setupFile
 } do={
+    :set uvpnContainerName
+    :set uvpnVethName
+    :set uvpnBridgeName
+    :set uvpnMountList
+    :set uvpnEnvList
+    :set uvpnAddressList
+    :set uvpnRestUser
+    :set uvpnProfileNoPrompt
     :set uvpnVethAddress
     :set uvpnVethGateway
     :set uvpnVethNoPrompt
-    :do { $releaseRam owned=$ramId slotName=$ramSlot tarName=$image } on-error={ :put "Check uvpn097ram before retrying." }
+    :do { $releaseRam owned=$ramId slotName=$ramSlot tarName=$image } on-error={ :put "Check uvpn0971ram before retrying." }
     :error ("Setup failed: " . $setupError)
 }
-:if ([:len [/disk find where slot=$ramSlot and type="tmpfs"]] > 0) do={ :error "RAM disk not released. Check uvpn097ram." }
-:local instance [/container find where name="universal-vpn-core" and interface="uvpn-main-veth"]
+:if ([:len [/disk find where slot=$ramSlot and type="tmpfs"]] > 0) do={ :error "RAM disk not released. Check uvpn0971ram." }
+:local instance [/container find where name=($pf->0) and interface=($pf->1)]
 :if ([:len $instance] != 1 || [/container get $instance start-on-boot] != true) do={ :error "Image verification did not complete" }
 /container start $instance
 /import file-name=($target . "/02-enable-routing.rsc")
