@@ -111,7 +111,8 @@ function credentials(mode,user){
   for(const key of ['read','full'])role.add(new Option(roleTitle(key),key));
   if(setup){
     code.maxLength=32;
-    const cmd='/container shell [find where name="universal-vpn-core"] cmd="/bin/cat /tmp/uvpnc-setup-code"';
+    const service=/^[A-Za-z][A-Za-z0-9._-]{0,30}$/.test(user?.container||'')?user.container:'universal-vpn-core';
+    const cmd='/container shell [find where name="'+service+'"] cmd="/bin/cat /tmp/uvpnc-setup-code"';
     form.append(note(t('Выполните команду в терминале MikroTik и введите полученный код.','Run this command in the MikroTik terminal and enter the code.')),
       node('code','access-command',cmd),label(t('Код установки','Setup code'),code))
   }
@@ -491,7 +492,7 @@ async function start(){
       document.title=heading+' · Universal VPN Core';
       const box=node('section','access-stack',note(heading),node('h1','',t('Первый администратор','First administrator')),
         note(s.wizard?t('Задайте локальное имя и пароль для полного доступа к панели.','Set a local username and password for full panel access.'):
-          t('Создайте локальную учётную запись для полного доступа. Текущие настройки VPN сохранятся.','Create a local account with full access. Your VPN settings will be preserved.')),credentials('setup'));
+          t('Создайте локальную учётную запись для полного доступа. Текущие настройки VPN сохранятся.','Create a local account with full access. Your VPN settings will be preserved.')),credentials('setup',s));
       box.id=s.wizard?'quick-setup':'account-setup';main.replaceChildren(box);return
     }
     location.reload()

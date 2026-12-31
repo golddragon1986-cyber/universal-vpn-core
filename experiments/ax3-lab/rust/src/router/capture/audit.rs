@@ -18,9 +18,9 @@ fn installation(iface: &str, hosts: &BTreeSet<Ipv4Addr>) -> Vec<Entry> {
         entries.push(Entry {path, fields});
     };
     add(ROUTE,ROUTING,json!({"dst-address":"198.18.0.0/16","gateway":ip,"routing-table":"main","distance":"1"}));
-    add(FILTER,ROUTING,json!({"chain":"forward","action":"accept","src-address-list":LAN_LIST,
+    add(FILTER,ROUTING,json!({"chain":"forward","action":"accept","src-address-list":crate::install_profile::lan(),
         "dst-address":format!("!{ip}"),"in-interface-list":"LAN","out-interface":iface}));
-    add(FILTER,ROUTING,json!({"chain":"forward","action":"accept","dst-address-list":LAN_LIST,
+    add(FILTER,ROUTING,json!({"chain":"forward","action":"accept","dst-address-list":crate::install_profile::lan(),
         "connection-state":"established,related","in-interface":iface,"out-interface-list":"LAN"}));
     add(FILTER,ROUTING,json!({"chain":"forward","action":"drop","dst-address":"198.18.0.0/16","out-interface":iface}));
     add(FILTER,BASE,json!({"chain":"forward","action":"jump","dst-address":ip,"jump-target":SERVICE}));
@@ -34,12 +34,12 @@ fn installation(iface: &str, hosts: &BTreeSet<Ipv4Addr>) -> Vec<Entry> {
         "protocol":"tcp","dst-port":"9091","connection-state":"new","connection-nat-state":"dstnat"}));
     for (proto,port) in [("tcp","9091"),("udp","53"),("tcp","53")] {
         add(FILTER,BASE,json!({"chain":SERVICE,"action":"accept","in-interface-list":"LAN",
-            "src-address-list":LAN_LIST,"protocol":proto,"dst-port":port}));
+            "src-address-list":crate::install_profile::lan(),"protocol":proto,"dst-port":port}));
     }
     add(FILTER,BASE,json!({"chain":SERVICE,"action":"drop"}));
     for proto in ["udp","tcp"] {
         add(NAT,ROUTING,json!({"chain":"dstnat","action":"dst-nat","in-interface-list":"LAN",
-            "src-address-list":LAN_LIST,"protocol":proto,"dst-port":"53","to-addresses":ip,"to-ports":"53"}));
+            "src-address-list":crate::install_profile::lan(),"protocol":proto,"dst-port":"53","to-addresses":ip,"to-ports":"53"}));
     }
     for host in hosts {
         add(NAT,BASE,clients::panel_ports::payload(*host));
@@ -127,7 +127,7 @@ fn expected(api:&impl Rest,state:&Value)->Checked<(Policy,Vec<Entry>)>{
     let mut gateway=list(&addresses)?.iter().filter(|r|r["address"]==crate::veth::current().bridge
         && !yes(&r["disabled"]) && !yes(&r["invalid"]));
     let iface=gateway.next().map(|r|s(r,"interface")).ok_or("Не найден адрес шлюза контейнера на RouterOS")?;
-    if gateway.next().is_some()||!matches!(iface,"uvpn-main-br"|"uvpn-main-veth"){
+    if gateway.next().is_some()||!crate::install_profile::current().service_link(iface){
         return Err("Проверьте интерфейс сети контейнера на RouterOS")
     }
     let hosts=clients::lan_sync::panel_hosts(api)?;
@@ -356,8 +356,23 @@ fn check_inner(state:&Value,token:Option<&str>,records:Option<&mut Vec<Value>>)-
         return Err("Дождитесь завершения изменений RouterOS")
     }
     let api=Session::new()?;
+    let profile = crate::veth::managed().then(|| crate::router::profile::audit(&api));
+    if let Some(names) = &profile {
+        if names["matches"] != true {
+            if token.is_some() { return Err(STALE); }
+            // Interface and list names determine the rule selectors. Do not
+            // classify rules as missing or recreate them under stale names.
+            return Ok(json!({"ok":true,"checked":0,"profile":names,"can_restore":false,
+                "changes":[{"path":"RouterOS","key":"Профиль установки","problem":"conflict","repairable":false}],
+                "conflicts":[]}));
+        }
+    }
     let before=inspect_records(&api,state,records)?;
-    let Some(token)=token else{return Ok(before.public())};
+    let Some(token)=token else{
+        let mut result=before.public();
+        if let Some(names)=profile { result["profile"]=names; }
+        return Ok(result);
+    };
     if token!=before.fingerprint {return Err(STALE)}
     if crate::upgrade::pending() || crate::router::image_update::busy() {
         return Err("Дождитесь завершения активных задач");
@@ -376,6 +391,7 @@ fn check_inner(state:&Value,token:Option<&str>,records:Option<&mut Vec<Value>>)-
         after=inspect(&api,state)?;
     }
     let mut result=after.public();
+    if let Some(names)=profile { result["profile"]=names; }
     result["restored"]=count.into();
     Ok(result)
 }
@@ -540,9 +556,9 @@ mod tests {
             snap.0.get_mut(path).unwrap().as_array_mut().unwrap().extend([local,extra]);
         }
         let filters=snap.0.get_mut(FILTER).unwrap().as_array_mut().unwrap();
-        filters.iter_mut().find(|r|r["comment"]==ROUTING && r["src-address-list"]==LAN_LIST)
+        filters.iter_mut().find(|r|r["comment"]==ROUTING && r["src-address-list"]==crate::install_profile::lan())
             .unwrap().as_object_mut().unwrap().remove("dst-address");
-        filters.iter_mut().find(|r|r["dst-port"]=="9091" && r["src-address-list"]==LAN_LIST)
+        filters.iter_mut().find(|r|r["dst-port"]=="9091" && r["src-address-list"]==crate::install_profile::lan())
             .unwrap()["dst-port"]="9091,9090,1080".into();
         let report=assess(&snap,&p,&b,&json!(9)).unwrap();
         assert_eq!(report.changes.len(),2);

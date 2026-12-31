@@ -93,6 +93,8 @@ fn save(key:&str,obj:&impl Serialize)->Checked<()>{
     f.sync_all().and_then(|_|fs::rename(temp,path)).map_err(|_|BAD)
 }
 fn execute(api:&Session,script:&str,wait:bool)->Checked<String>{
+    let script=crate::install_profile::script(script);
+    if script.len() >= 60000 { return Err(STATE); }
     let mut body=json!({"script":script});
     if wait{body["as-string"]="".into();}
     let result=api.send("execute","POST",&body)?;

@@ -469,7 +469,7 @@ fn policy(q: &Query, state: &Value, labels: &Labels) -> Checked<Value> {
                 if active["live"] == true {
                     for row in list(&active["clients"])
                         .iter()
-                        .filter(|r| r["active"] == true && r["list"] == "uvpn-main-lan")
+                        .filter(|r| r["active"] == true && r["list"] == crate::install_profile::lan())
                     {
                         let id = text(&state["id"]);
                         sources.insert((text(&row["address"]).to_owned(), labels.scenario(id), id));

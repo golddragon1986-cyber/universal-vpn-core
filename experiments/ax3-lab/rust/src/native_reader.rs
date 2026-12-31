@@ -185,7 +185,11 @@ fn projection(module: &str, action: &str, mut v: Value) -> Value {
         v = json!({"ok":true,"proxy":fields,"client":v["client"],"clients":v["clients"],"masked":true});
     }
     if module == "network" && action == "router_audit" {
-        v["can_restore"] = false.into()
+        v["can_restore"] = false.into();
+        if let Some(profile) = v["profile"].as_object_mut() {
+            profile.remove("token");
+            profile.insert("repairable".into(), false.into());
+        }
     }
     sanitize(&mut v);
     v

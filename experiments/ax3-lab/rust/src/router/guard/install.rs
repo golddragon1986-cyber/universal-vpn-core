@@ -32,7 +32,7 @@ fn prepare(args: &Value) -> Checked<(Install, String)> {
     // REST has no test privilege. Run the initial DNS and readiness probes
     // locally. Retain all ownership checks, rollback and the Netwatch body.
     // The pinned installer already has a separate manual policy-edit branch.
-    let source = INSTALLER;
+    let source = crate::install_profile::script(INSTALLER);
     let (header, rest) = source.split_once(":if ($ugDNS=\"router\") do={").ok_or(INVALID)?;
     let (_, activate) = rest.split_once(":local ugFail ").ok_or(INVALID)?;
     let activate = activate.trim_end().strip_suffix('}').ok_or(INVALID)?;

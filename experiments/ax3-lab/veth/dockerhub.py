@@ -52,13 +52,16 @@ def build(repo, kit=KIT):
     info = json.loads((kit / "BUILD-INFO.json").read_text(encoding="utf-8"))
     version = info["version"]
     official = render.render(info, version)
-    for name in STEPS:
+    profiled = render.profile_render.WORKER in official
+    names = (*STEPS, render.profile_render.WORKER) if profiled else STEPS
+    for name in names:
         if official[name] != (kit / name).read_bytes():
             raise ValueError("Unexpected routing or removal script: " + name)
     # Share the tested architecture, disk and prompt blocks without regenerating
     # or modifying the existing TAR installer published under this tag.
-    loader = official["install-latest.rsc"].decode("ascii")
-    setup = official["01-install.rsc"].decode("ascii")
+    templates = render.render(info, version, base_templates=True) if profiled else official
+    loader = templates["install-latest.rsc"].decode("ascii")
+    setup = templates["01-install.rsc"].decode("ascii")
     header, _ = split(loader, ':if ([:len [/system script find where name="uvpn-main-veth-change"]')
     header = between(header, ":local api ", ":local arch ", "")
     header = between(header, ":local ramSlot ", ":local plain ", "")
@@ -104,8 +107,10 @@ def build(repo, kit=KIT):
     steps = render.read('hub-fetch.rsc.in')
     root = f"https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/v{version}/version/{version}/universal-vpn/"
     steps = render.swap(steps, "#@ROOT@", root)
-    steps = render.swap(steps, "#@BYTES@", render.mapping({s: len(official[s]) for s in STEPS}))
-    steps = render.swap(steps, "#@HASHES@", render.mapping({s: hashlib.sha512(official[s]).hexdigest() for s in STEPS}))
+    if profiled:
+        steps = steps.replace(':local steps {', ':local steps {"05-profile.rsc";')
+    steps = render.swap(steps, "#@BYTES@", render.mapping({s: len(official[s]) for s in names}))
+    steps = render.swap(steps, "#@HASHES@", render.mapping({s: hashlib.sha512(official[s]).hexdigest() for s in names}))
     if render.layered(info):
         steps = render.cache_root(steps)
         steps = steps.replace("uvpn093hub","uvpn"+render.short_version(version)+"hub")
@@ -119,6 +124,8 @@ def build(repo, kit=KIT):
 ''')
     body = split(body, ':put ("Image: " . $image')[0] + render.read('hub-start.rsc')
     bootstrap = header + menu + choose + body
+    if profiled:
+        bootstrap = render.profile_render.setup(bootstrap, official["05-profile.rsc"], hub=True)
     for stale in ("$ramSlot", "$tarBytes", "$ramId", "$stageRam", "$fullPeak", "file=$image", "/releases/assets/"):
         if stale in bootstrap:
             raise ValueError("Unexpected archive reference " + stale)

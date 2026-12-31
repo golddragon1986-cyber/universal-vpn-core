@@ -1,0 +1,54 @@
+{
+# UvpnC @RELEASE@. One-time opt-in migration for an existing default installation.
+# The updated panel must be running. Do not copy credentials or change ACLs.
+:global uvpnEnableProfile
+:local confirmed ($uvpnEnableProfile="ENABLE")
+:set uvpnEnableProfile
+:if (!$confirmed) do={ :error "Back up first. Set :global uvpnEnableProfile \"ENABLE\" before importing" }
+:local defaults "@DEFAULTS@"
+:local c [/container find where name="universal-vpn-core" and interface="uvpn-main-veth" and running=yes]
+:local v [/interface veth find where name="uvpn-main-veth" and comment="uvpn-main: base"]
+:local e [/container envs find where list="uvpn-main" and key="UVPNC_VETH_CIDR"]
+:local gw [/container envs find where list="uvpn-main" and key="UVPNC_VETH_GATEWAY"]
+:local m [/container mounts find where list="uvpn-main" and dst="/etc/mihomo" and mode=rw]
+:local t [/system script find where name="uvpn-main-veth-change" and comment="uvpn-main: veth worker"]
+:local slot [/ip firewall address-list find where list="uvpn-main-veth-request" and address=127.0.0.1 and disabled=yes]
+:if ([:len $c]!=1 || [:len $v]!=1 || [:len $e]!=1 || [:len $gw]!=1 || [:len $m]!=1 || [:len $t]!=1 || [:len $slot]!=1) do={ :error "Expected one complete managed UvpnC installation" }
+:if ([:len [/container envs find where key="UVPNC_INSTALL_PROFILE"]]>0 || [:len [/container find where interface=uvpn-main-veth]]!=1 || [:tostr [/container get $c mountlists]]!="uvpn-main" || [:tostr [/container get $c envlists]]!="uvpn-main") do={ :error "Existing profile or conflicting bindings" }
+:if ([:len [/interface bridge port find where bridge="uvpn-main-br" and interface="uvpn-main-veth" and comment="uvpn-main: base"]]!=1 || [:len [/user find where name="uvpn-main-panel" and group="uvpn-main-rest"]]!=1) do={ :error "Unexpected network or REST owner" }
+:foreach other in=[/container find] do={
+    :if ($other!=[:pick $c 0]) do={
+        :foreach k in=[/container get $other envlists] do={ :if ($k="uvpn-main") do={ :error "Shared environment list" } }
+        :foreach k in=[/container get $other mountlists] do={ :if ($k="uvpn-main") do={ :error "Shared mount list" } }
+    }
+}
+:local src [/container mounts get $m src]
+:if (!($src~"^/([a-zA-Z0-9._-]+/)?universal-vpn/data\$")) do={ :error "Unexpected data directory" }
+:local folder [:pick $src 1 ([:len $src]-4)]
+:if ([/file get [find where name=($folder . "universal-vpn.install-marker")] contents]!="uvpnc-@RELEASE@") do={ :error "Use the migration for the installed release" }
+:local checks @HASHES@
+:foreach fileName,digest in=$checks do={
+    :local id [/file find where name=($folder . $fileName)]
+    :if ([:len $id]!=1 || [:convert [/file get $id contents] from=raw to=hex transform=sha512]!=$digest) do={ :error ("Missing or incorrect companion file: " . $fileName) }
+}
+:local cidr [/container envs get $e value]
+:local gateway [/container envs get $gw value]
+:local ip [:pick $cidr 0 [:find $cidr "/"]]
+:local response [/tool fetch url=("http://" . $ip . ":9091/api/native/veth-health") src-address=[:toip $gateway] output=user as-value idle-timeout=8s]
+:local ready [:deserialize ($response->"data") from=json options=json.no-string-conversion]
+:if (($ready->"ok")!=true || ($ready->"cidr")!=$cidr || ($ready->"gateway")!=$gateway || ($ready->"profile_hash")!=[:convert $defaults from=raw to=hex transform=sha512]) do={ :error "Upgrade the panel first and verify REST" }
+:local old [/system script get $t source]
+:local oldHash [:convert $old from=raw to=hex transform=sha512]
+:if (!(@WORKER_CHECK@)) do={ :error "Unexpected VETH worker. Keep the existing script." }
+:if (!([/ip firewall address-list get $slot comment]~"^(idle\$|applied,|failed,)") || [:len [/system script job find where script="uvpn-main-veth-change"]]>0) do={ :error "VETH operation in progress" }
+:onerror problem in={
+    /system script set $t source={
+@WORKER@
+    }
+    /container envs add list=uvpn-main key=UVPNC_INSTALL_PROFILE value=$defaults
+} do={
+    /system script set $t source=$old
+    :error "Cannot enable installation profile"
+}
+:put "Profile enabled. Restart the container when convenient to enable the editor."
+}

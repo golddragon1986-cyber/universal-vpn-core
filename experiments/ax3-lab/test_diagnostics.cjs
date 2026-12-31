@@ -43,7 +43,8 @@ async function main(){
     const at=1798623304000;
     const records=Array.from({length:40},(_,i)=>({path:'ip/firewall/filter',fields:['chain=forward','dst-port='+(4000+i)],problems:[]}));
     const sample={
-      router:[{...ok('checked',40,'RouterOS'),records}],
+      router:[{...ok('checked',40,'RouterOS'),records},
+        {...ok('nameMatch','branch-vpn','container'),actual:'branch-vpn'}],
       guard:[ok('guardNormal','','Netwatch'),ok('guardOpen','','Fail-open'),ok('guardDns','','RouterOS')],
       dns:[ok('resolver',22,'example.com'),ok('listener','FakeIP','example.com')],
       vpn:[ok('vpnOk',38,'Helsinki')],
@@ -127,6 +128,7 @@ async function main(){
     await text('8 / 8');
     await report.locator('[data-step=router] summary').click();
     const recordsLink=report.getByRole('link',{name:/Проверено записей/});
+    await text('Имя совпадает');await text('branch-vpn');
     await recordsLink.click();
     assert.equal(await ui('records').locator('.dg-record').count(),40);
     await ui('records').locator('input').fill('dst-port=4029');

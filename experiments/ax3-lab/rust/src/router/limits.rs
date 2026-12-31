@@ -2,11 +2,12 @@
 use super::*;
 
 const MIB: u64 = 1024 * 1024;
+#[cfg(test)]
 const VETH: &str = "uvpn-main-veth";
 const PORT: &str =
     "interface/veth?name=uvpn-main-veth&.proplist=name,address,gateway,disabled";
 const CONTAINERS: &str = "container?interface=uvpn-main-veth&.proplist=.id,name,interface,running,stopped,memory-high,memory-max,memory-current";
-const NETWORK: &str = "Проверьте адрес и шлюз интерфейса uvpn-main-veth";
+const NETWORK: &str = "Проверьте адрес и шлюз интерфейса VETH";
 const OWNER: &str = "Не удалось однозначно определить работающий контейнер VPN";
 const FORMAT: &str = "RouterOS не вернула корректные значения памяти контейнера";
 const FRACTION: &str = "Текущий лимит не кратен МиБ. Измените его в RouterOS";
@@ -62,28 +63,28 @@ fn off(v: &Value) -> bool {
 
 pub(super) fn owner(api: &impl Rest) -> Checked<(String, Value)> {
     let network = crate::veth::current();
-    let ports = api.get(PORT)?;
+    let ports = api.get(&crate::install_profile::script(PORT))?;
     let [port] = list(&ports)?.as_slice() else {
         return Err(NETWORK);
     };
-    if port["name"] != VETH || !off(&port["disabled"])
+    if port["name"] != crate::install_profile::current().veth || !off(&port["disabled"])
         || !single(&port["address"], &network.cidr) || port["gateway"] != network.gateway
     {
         return Err(NETWORK);
     }
-    let rows = api.get(CONTAINERS)?;
+    let rows = api.get(&crate::install_profile::script(CONTAINERS))?;
     let mut running = None;
     let mut ids = BTreeSet::new();
     for row in list(&rows)? {
         let id = rid(row)?;
-        if !single(&row["interface"], VETH) || !ids.insert(id) {
+        if !single(&row["interface"], &crate::install_profile::current().veth) || !ids.insert(id) {
             return Err(OWNER);
         }
         if yes(&row["stopped"]) && off(&row["running"]) {
             continue;
         }
         if running.is_some() || !yes(&row["running"]) || !off(&row["stopped"])
-            || row["name"] != "universal-vpn-core"
+            || row["name"] != crate::install_profile::current().container
         {
             return Err(OWNER);
         }

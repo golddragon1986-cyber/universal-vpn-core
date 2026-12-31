@@ -54,7 +54,7 @@ const copy={
  'Укажите независимый IPv4-адрес резервного DNS или выберите DNS роутера':'Use an independent fallback DNS IPv4 address or select router DNS',
  'Состояние аварийного режима изменилось. Нажмите «Проверить режим»':'Emergency settings changed. Select Check mode.',
  'Проверьте установку и состояние аварийного режима RouterOS':'Check RouterOS emergency mode installation and status',
- 'Проверьте списки LAN, WAN и uvpn-main-lan':'Check the LAN, WAN and uvpn-main-lan lists',
+ 'Проверьте списки LAN, WAN и список адресов клиентов':'Check the LAN, WAN and client address lists',
  'Проверьте перехват DNS по TCP и UDP в RouterOS':'Check RouterOS TCP and UDP DNS interception',
  'Сначала защитите IPv6. На роутере есть активный маршрут IPv6 по умолчанию':'Secure IPv6 first. The router has an active IPv6 default route',
  'Для работы контроля включите Fetch в RouterOS':'Enable Fetch in RouterOS for monitoring',
@@ -145,7 +145,7 @@ window.renderRouterGuard=v=>{
  const check=button('Проверить режим',refresh);
  check.id='guard-status';info.setAttribute('role','status');
  title.append(el('h3','','Аварийный режим'),
-   hint('Работает на роутере даже при остановке контейнера. Для IPv4 из списка uvpn-main-lan на интерфейсах LAN.'),info);
+   hint(tr('Работает на роутере даже при остановке контейнера. Для IPv4 из списка uvpn-main-lan на интерфейсах LAN.').replace('uvpn-main-lan',v?.veth?.profile?.lan||'uvpn-main-lan')),info);
  controls.append(check,toggle);
  const task=choice('guard-task',[['policy','Изменить параметры'],['usb','Проверить и вернуть путь USB'],['remove','Удалить контроль']]);
  const mode=choice('guard-mode',modes);

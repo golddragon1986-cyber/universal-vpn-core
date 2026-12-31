@@ -131,7 +131,7 @@ pub(super) fn device(api: &impl Rest, mode: &str) -> Checked<()> {
             .iter()
             .any(|r| active(r) && r["list"] == group && !s(r, "interface").is_empty())
     }) {
-        return Err("Проверьте списки LAN, WAN и uvpn-main-lan");
+        return Err("Проверьте списки LAN, WAN и список адресов клиентов");
     }
     if mode != "open" {
         let defaults =
@@ -154,18 +154,18 @@ pub(super) fn prerequisites(api: &impl Rest, mode: &str) -> Checked<()> {
         api,
         ACL,
         "list,address,disabled,invalid",
-        select::eq("list", SCOPE),
+        select::eq("list", crate::install_profile::lan()),
     )?;
     if !list(&scope)?.iter().any(|r| {
-        !yes(&r["disabled"]) && !yes(&r["invalid"]) && r["list"] == SCOPE && !s(r, "address").is_empty()
+        !yes(&r["disabled"]) && !yes(&r["invalid"]) && r["list"] == crate::install_profile::lan() && !s(r, "address").is_empty()
     }) {
-        return Err("Проверьте списки LAN, WAN и uvpn-main-lan");
+        return Err("Проверьте списки LAN, WAN и список адресов клиентов");
     }
     let nat = select::rows(api, NAT, "", select::eq("comment", "uvpn-main: routing"))?;
     let nat = list(&nat)?;
     if nat.len()!=2 || !["tcp","udp"].iter().all(|proto|nat.iter().any(|row| rules::matches(row,&json!({
         "comment":"uvpn-main: routing","chain":"dstnat","action":"dst-nat","in-interface-list":"LAN",
-        "src-address-list":SCOPE,"to-addresses":veth_ip(),"protocol":proto,"dst-port":"53","to-ports":"53"
+        "src-address-list":crate::install_profile::lan(),"to-addresses":veth_ip(),"protocol":proto,"dst-port":"53","to-ports":"53"
     })))){
         return Err("Проверьте перехват DNS по TCP и UDP в RouterOS")
     }

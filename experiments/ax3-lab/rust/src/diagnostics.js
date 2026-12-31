@@ -102,6 +102,9 @@ const checks=[
 ];
 const messages={
   checked:['Проверено записей','Records checked'],
+  nameMatch:['Имя совпадает','Name matches'],
+  nameMismatch:['Имя не совпадает','Name mismatch'],
+  namesUnavailable:['Не удалось сверить имена RouterOS','Could not verify RouterOS names'],
   missing:['Запись отсутствует','Missing entry'],
   inactive:['Маршрут неактивен','Inactive route'],
   order:['Нарушен порядок правил','Rule order has changed'],
@@ -723,6 +726,13 @@ function configurationCheck(){
     }catch(e){if(token===ticket)warn('Не удалось прочитать отчёт проверки')}
   }
   function itemLine(item){
+    if(item.code==='nameMatch'||item.code==='nameMismatch'){
+      const line=box('dg-finding'),ok=item.code==='nameMatch';
+      line.append(el('b','',window.profileFieldLabel(item.name)),el('span',ok?'positive':'negative',messages[item.code][0]));
+      line.append(raw(ok?item.detail:item.detail+' → '+(item.actual||'—'),'dim'));
+      if(item.binding)line.append(raw(' · '+item.binding,'warn'));
+      return line
+    }
     // Reports saved before the label change contain the raw group ID.
     const poolText=value=>typeof value==='string'?value.split(' → ').map(v=>
       v==='LOADBALANCE'||v===sharedPoolLabel?window.uiText(sharedPoolLabel):v).join(' → '):value;
@@ -755,6 +765,10 @@ function configurationCheck(){
     status.textContent=failed?'Ошибка':problems.length?'Нужно проверить':skip?'Не требуется':'В порядке';
     status.className=failed?'negative':problems.length?'warn':skip?'dim':'positive';
     const body=box('dg-findings');
+    if(id==='router'&&items.some(i=>i.code==='nameMismatch'||i.code==='namesUnavailable')){
+      const link=el('a','dg-record-link','Сверить имена в состоянии ядра');
+      link.href='?tab=core#core-router-check';body.append(link)
+    }
     for(const item of problems)body.append(itemLine(item));
     for(const tip of new Set(problems.map(i=>advice[i.code]||advice[id])))body.append(el('p','dg-tip',tip[0]));
     for(const item of items)if(!['warn','error'].includes(item.level))body.append(itemLine(item));

@@ -43,6 +43,7 @@ mod speed;
 mod storage;
 mod system;
 mod tcp_ingress;
+mod install_profile;
 mod veth;
 mod vpn;
 
@@ -231,6 +232,7 @@ fn loopback(s: &str) -> Option<SocketAddr> {
 }
 
 fn main() -> io::Result<()> {
+    install_profile::load().map_err(io::Error::other)?;
     veth::validate_on_boot().map_err(io::Error::other)?;
     #[allow(deprecated)] // ring supports the portable ARM64 musl toolchain.
     let _ = rustls::crypto::ring::default_provider().install_default();

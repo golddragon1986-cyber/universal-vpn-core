@@ -163,7 +163,7 @@ fn scope(api: &impl Rest) -> Checked<String> {
             return Err(UNVERIFIED);
         }
         name = key;
-        full |= row["src-address-list"] == "uvpn-main-lan" && s(row,"dst-address-list").is_empty();
+        full |= row["src-address-list"] == crate::install_profile::lan() && s(row,"dst-address-list").is_empty();
     }
     Ok(format!("uvpn-guard/v1 scope {name}-{full}"))
 }

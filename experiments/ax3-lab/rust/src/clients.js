@@ -358,7 +358,8 @@ function make(root,embedded){
  }
  function editorOptions(){
    const available=connected&&snapshot.live?lists():[];
-   const group=available.includes(source)?source:available.includes('uvpn-main-lan')?'uvpn-main-lan':available[0]||'';
+   const lan=state.veth?.profile?.lan||'uvpn-main-lan';
+   const group=available.includes(source)?source:available.includes(lan)?lan:available[0]||'';
    return {lists:available,group,save:row=>stage({row},row),
      batch:rows=>save('client_change',{items:rows.map(row=>makeChange({row},row))})};
  }

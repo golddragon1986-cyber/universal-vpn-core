@@ -164,6 +164,23 @@ fn router_report(report: &Value) -> Vec<Value> {
             report["remaining"].clone(),
         )];
     }
+    let profile = &report["profile"];
+    let mut names = vec![];
+    if profile.is_object() {
+        let rows = list(&profile["rows"]);
+        if rows.is_empty() {
+            names.push(failure("namesUnavailable", text(&profile["error"])));
+        }
+        for row in rows {
+            let matches = row["match"] == true;
+            let mut item = finding(if matches {"pass"} else {"error"},
+                if matches {"nameMatch"} else {"nameMismatch"}, text(&row["key"]), row["expected"].clone());
+            item["actual"] = row["actual"].clone();
+            item["binding"] = row["binding"].clone();
+            names.push(item);
+        }
+        if profile["matches"] != true { return names; }
+    }
     let changes = list(&report["changes"]);
     let mut out = vec![finding(
         "pass",
@@ -172,6 +189,7 @@ fn router_report(report: &Value) -> Vec<Value> {
         report["checked"].clone(),
     )];
     out[0]["records"] = report["records"].clone();
+    out.extend(names);
     for change in changes {
         let subject = format!("{} · {}", text(&change["path"]), text(&change["key"]));
         let fields = list(&change["fields"])

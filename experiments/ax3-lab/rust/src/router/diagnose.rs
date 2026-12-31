@@ -33,7 +33,7 @@ pub(super) fn inspect_flow(
     let mangle = select::rows(api, MANGLE, "", select::any([
         select::eq("chain","prerouting"), select::service("chain")
     ]))?;
-    let mut names = BTreeSet::from(["uvpn-main-lan"]);
+    let mut names = BTreeSet::from([crate::install_profile::lan()]);
     for row in list(&nat)?.iter().chain(list(&mangle)?).filter(|r|enabled(r)) {
         for k in ["src-address-list","dst-address-list"] {
             let name = s(row,k).trim_start_matches('!');
@@ -190,7 +190,7 @@ impl Flow<'_> {
                     && number(&r["dst-port"]) == Some(53)
             }))
             .find_map(|r| find(s(r, "src-address-list")))
-            .or_else(|| find("uvpn-main-lan"))
+            .or_else(|| find(crate::install_profile::lan()))
     }
 
     fn matches(&self, r: &Value, proto: &str) -> Checked<bool> {

@@ -90,7 +90,7 @@ impl Rule {
         if self.ipsec {
             row["ipsec-policy"] = "in,ipsec".into();
             if self.destination.is_none() {
-                row["out-interface"] = "uvpn-main-br".into();
+                row["out-interface"] = crate::install_profile::current().bridge.clone().into();
             }
         } else {
             row["in-interface-list"] = "LAN".into();

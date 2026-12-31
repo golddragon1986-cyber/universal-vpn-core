@@ -560,6 +560,7 @@ function routerCheck(v){
  if(host.hidden||!stamp(host.id,[v.revision,v.active,v.pending,v.router_configured,!!v.router_pending,!!v.router_retry,!!v.read_only]))return;
  const version={id:v.active,revision:v.revision},report=el('div','stack ros-report'),status=note('Проверяются применённые настройки. Черновик и сторонние правила не меняются.');
  const audit=button('Проверить',()=>execute('router_audit')),repair=button('Восстановить',()=>{
+   if(!v.read_only&&snapshot?.profile?.repairable&&snapshot.profile.token)return confirmNames();
    if(!snapshot?.can_restore||v.read_only)return;
    if(!snapshot.recovery)return execute('router_restore');
    const preview=snapshot;
@@ -573,6 +574,40 @@ function routerCheck(v){
    });d.open();
  });
  const conflicts=button('',openConflicts);
+ function showNames(profile){
+   if(!profile)return;
+   const names=el('details','profile-report');
+   names.open=!profile.matches;
+   const headline=profile.matches?'Имена соответствуют профилю установки':'Проверьте имена объектов RouterOS';
+   names.append(el('summary',profile.matches?'positive':'warn',headline));
+   report.append(names);
+   if(profile.error)names.append(el('p','negative',profile.error));
+   if(list(profile.rows).length){
+     const grid=el('div');grid.id='core-profile-diff';names.append(grid);
+     table(grid.id,['Объект','В профиле','В RouterOS','Состояние'],profile.rows.map(row=>[
+       window.profileFieldLabel(row.key),row.expected,row.actual||'—',
+       el('span',row.match?'positive':'warn',row.match?'Совпадает':row.occupied?'Имя занято':
+         row.binding?'Другая привязка':row.actual?'Имя изменено':'Не найдено однозначно')]));
+   }
+   if(!profile.matches)names.append(note(profile.repairable?'Панель вернёт имена из профиля. При перезапуске контейнера связь с VPN прервётся.':
+       'Сверьте привязки и доступ REST в WinBox. При неоднозначном совпадении автоматическое исправление отключено.'));
+ }
+ function confirmNames(){
+   const preview=snapshot,profile=preview.profile;
+   const d=window.conditionUI.modal('Вернуть имена из профиля?');
+   for(const row of list(profile.rows).filter(r=>!r.match)){
+     const line=el('div','spread');
+     line.append(el('span','hint',window.profileFieldLabel(row.key)),el('b','',row.actual+' → '+row.expected));
+     d.content.append(line)
+   }
+   d.content.append(note('Панель повторно проверит привязки и перезапустит контейнер. После запуска повторите проверку правил RouterOS.'));
+   d.save('Восстановить имена',async()=>{
+     if(v.read_only||stale(version)||!report.isConnected||snapshot!==preview)throw Error('Состояние RouterOS изменилось. Повторите проверку');
+     repair.disabled=true;
+     const result=await window.moduleRun('system','veth-apply',{repair_token:profile.token},version);
+     snapshot=null;window.trackProfileRepair(result)
+   });d.open()
+ }
  conflicts.id='router-conflicts';conflicts.className='editor-link';conflicts.hidden=true;
  conflicts.setAttribute('aria-haspopup','dialog');
  audit.id='router-audit';repair.id='router-repair';repair.className='primary';repair.disabled=true;
@@ -655,6 +690,14 @@ function routerCheck(v){
      if(answer.recovered)toast('Восстановление RouterOS завершено');
      if(!report.isConnected||stale(version))return;
      snapshot=answer;
+     showNames(answer.profile);
+     if(answer.profile&&!answer.profile.matches){
+       status.className='warn';
+       status.textContent='Сначала сверьте имена. Проверка правил приостановлена.';
+       repair.textContent='Восстановить имена';
+       repair.disabled=v.read_only||!answer.profile.repairable||!answer.profile.token;
+       return
+     }
      const rows=list(answer.changes);
      repair.disabled=!!v.read_only||!answer.can_restore;
      repair.textContent=answer.recovery?'Завершить восстановление':'Восстановить';

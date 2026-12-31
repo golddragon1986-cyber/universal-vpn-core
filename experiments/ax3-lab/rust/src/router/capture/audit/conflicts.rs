@@ -166,6 +166,7 @@ pub(crate) fn disable(state:&Value,args:&Value)->Checked<Value>{
         return Err("Дождитесь завершения активных задач")
     }
     let api=Session::new()?;
+    if crate::veth::managed() && crate::router::profile::audit(&api)["matches"]!=true { return Err(STALE); }
     let preview=inspect(&api,state)?;
     let count=apply(&api,&preview,args)?;
     let mut result=inspect(&api,state).map_err(|_|UNCONFIRMED)?.public();

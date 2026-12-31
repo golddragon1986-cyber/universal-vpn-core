@@ -539,6 +539,9 @@ dialog .form-grid .form-grid{grid-template-columns:repeat(auto-fit,minmax(min(20
 #core-veth .veth-info>div{gap:2px}
 #core-veth .veth-info>div+div{padding-inline-start:16px;border-inline-start:1px solid var(--line)}
 #core-routeros .ros-report,#guard-options{grid-column:1/-1;min-width:0}
+#core-routeros .profile-report summary{cursor:pointer;font-weight:600;overflow-wrap:anywhere}
+#core-profile-diff{margin-top:10px;overflow:auto;max-width:100%}
+#core-profile-diff td{overflow-wrap:anywhere}
 #guard-toggle::before{content:"";width:7px;height:7px;flex:none;margin-inline:1px 3px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(-45deg)}
 #guard-toggle[aria-expanded=true]::before{transform:translateY(-2px) rotate(45deg)}
 #guard-options{gap:12px;padding-top:12px;border-top:1px solid var(--line)}
@@ -577,7 +580,14 @@ dialog .form-grid .form-grid{grid-template-columns:repeat(auto-fit,minmax(min(20
 #memory-editor .memory-note{line-height:1.55}
 #memory-editor .warning{margin-bottom:0}
 #memory-editor .cols{grid-template-columns:repeat(auto-fit,minmax(min(185px,100%),1fr))}
-#veth-editor{--dialog-width:650px}
+#veth-editor{--dialog-width:690px}
+#veth-editor .profile-names{border-top:1px solid var(--line);padding-top:14px;gap:10px}
+#veth-editor .profile-names h3{margin:0}
+#veth-editor .profile-names input{font-family:ui-monospace,monospace}
+#veth-editor .profile-names input:read-only{color:var(--muted)}
+#veth-editor .veth-preview b{text-align:right}
+@media(max-width:570px){#veth-editor .veth-actions{display:grid;grid-template-columns:repeat(2,1fr)}
+#veth-editor .veth-actions .primary{grid-column:1/-1}}
 #veth-editor .veth-preview{gap:10px}
 #veth-editor .veth-preview>.spread{padding:10px 0;border-bottom:1px solid var(--line)}
 #veth-editor .veth-preview b{overflow-wrap:anywhere;font-variant-numeric:tabular-nums}

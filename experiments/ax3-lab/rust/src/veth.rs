@@ -11,7 +11,9 @@ type Checked<T> = Result<T, &'static str>;
 const ADDRESS: &str = "UVPNC_VETH_CIDR";
 const GW: &str = "UVPNC_VETH_GATEWAY";
 const WORKER: &str = "uvpn-main-veth-change";
+#[cfg(test)]
 const BRIDGE: &str = "uvpn-main-br";
+#[cfg(test)]
 const VETH: &str = "uvpn-main-veth";
 const BASE: &str = "uvpn-main: base";
 const INVALID: &str = "Укажите IPv4-адрес контейнера с маской от /8 до /30";
@@ -24,9 +26,9 @@ const TAKEN: &str = "Подсеть пересекается с сетью Route
 const USED: &str = "Адрес или подсеть уже заняты. Укажите другой адрес";
 const RETRY: &str = "Повторите проверку адреса перед применением";
 const NOT_MANAGED: &str = "Для смены адреса требуется установка с поддержкой настройки VETH";
-const WAIT: &str = "RouterOS меняет адрес контейнера. Дождитесь перезапуска";
-const ROLLBACK: &str = "Проверка не прошла. RouterOS восстановила прежнюю сеть";
-const RECOVERY: &str = "Не удалось восстановить сеть автоматически. Проверьте журнал RouterOS";
+const WAIT: &str = "RouterOS меняет настройки контейнера. Дождитесь перезапуска";
+const ROLLBACK: &str = "Проверка не прошла. RouterOS вернула прежние настройки контейнера";
+const RECOVERY: &str = "Не удалось восстановить настройки контейнера. Проверьте журнал RouterOS";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct Network {
@@ -161,10 +163,7 @@ fn values(v: &Value) -> Vec<&str> {
 }
 // Check both ends of a range, including wider and narrower prefixes. Never
 // silently discard a different address just because it is on our bridge.
-fn preflight(old: &Network, new: &Network, read: impl Fn(&str) -> Checked<Value>) -> Checked<bool> {
-    if old == new {
-        return Err("Эти адреса уже используются контейнером");
-    }
+fn worker_mode(read: impl Fn(&str) -> Checked<Value>) -> Checked<bool> {
     let tasks = read("system/scheduler")?;
     let owned = |r: &Value| s(r, "name") == WORKER && s(r, "comment") == "uvpn-main: veth worker";
     let manual = match rows(&tasks)? {
@@ -172,11 +171,26 @@ fn preflight(old: &Network, new: &Network, read: impl Fn(&str) -> Checked<Value>
         [] if rows(&read("system/script")?)?.iter().any(owned) => true,
         _ => return Err(UNAVAILABLE),
     };
+    Ok(manual)
+}
+
+#[cfg(test)]
+fn preflight(old: &Network, new: &Network, read: impl Fn(&str) -> Checked<Value>) -> Checked<bool> {
+    preflight_names(old, new, false, read)
+}
+fn preflight_names(old: &Network, new: &Network, rename: bool, read: impl Fn(&str) -> Checked<Value>) -> Checked<bool> {
+    let names = crate::install_profile::current();
+    let veth = names.veth.as_str();
+    let bridge = names.bridge.as_str();
+    if old == new && !rename {
+        return Err("Эти адреса уже используются контейнером");
+    }
+    let manual = worker_mode(&read)?;
     let interfaces = read("interface/veth")?;
     let mut matched = false;
     for r in rows(&interfaces)? {
         let addresses = values(&r["address"]);
-        if s(r, "name") == VETH {
+        if s(r, "name") == veth {
             if s(r, "comment") != BASE
                 || disabled(r)
                 || addresses != [old.cidr.as_str()]
@@ -195,20 +209,20 @@ fn preflight(old: &Network, new: &Network, read: impl Fn(&str) -> Checked<Value>
     let interfaces = read("ip/address")?;
     // A disabled, owned bridge port is the direct VETH installation. Do
     // not treat unrelated VETH addresses as owned or mix both topologies.
-    let gateway_iface = if rows(&interfaces)?.iter().any(|r| s(r, "interface") == VETH) {
+    let gateway_iface = if rows(&interfaces)?.iter().any(|r| s(r, "interface") == veth) {
         let ports = read("interface/bridge/port")?;
         let binding: Vec<_> = rows(&ports)?.iter()
-            .filter(|r| s(r, "interface") == VETH || s(r, "bridge") == BRIDGE)
+            .filter(|r| s(r, "interface") == veth || s(r, "bridge") == bridge)
             .collect();
         if binding.len() != 1 || !disabled(binding[0])
-            || s(binding[0],"bridge") != BRIDGE || s(binding[0],"interface") != VETH
-            || s(binding[0],"comment") != BASE || rows(&interfaces)?.iter().any(|r| s(r,"interface")==BRIDGE)
+            || s(binding[0],"bridge") != bridge || s(binding[0],"interface") != veth
+            || s(binding[0],"comment") != BASE || rows(&interfaces)?.iter().any(|r| s(r,"interface")==bridge)
         {
             return Err(CHANGED);
         }
-        VETH
+        veth
     } else {
-        BRIDGE
+        bridge
     };
     let mut found = false;
     for r in rows(&interfaces)? {
@@ -248,7 +262,7 @@ fn preflight(old: &Network, new: &Network, read: impl Fn(&str) -> Checked<Value>
                 continue;
             }
             if path == "ip/firewall/address-list"
-                && !matches!(s(r, "list"), "uvpn-main-lan" | "uvpn-main-management")
+                && s(r, "list") != crate::install_profile::lan() && s(r, "list") != "uvpn-main-management"
                 && !s(r, "comment").starts_with("uvpn-main: rust clients ")
             {
                 continue;
@@ -279,6 +293,7 @@ fn preflight(old: &Network, new: &Network, read: impl Fn(&str) -> Checked<Value>
 struct Preview {
     key: String,
     target: Network,
+    profile: crate::install_profile::Profile,
     revision: Value,
     started: Instant,
 }
@@ -301,6 +316,7 @@ fn code(c: &str) -> &'static str {
         "conflict" => USED,
         "rollback" => ROLLBACK,
         "recovery" => RECOVERY,
+        "profile" => "Проверьте служебные объекты и имена в RouterOS",
         "stale" => CHANGED,
         _ => "Проверьте служебные объекты и журнал RouterOS",
     }
@@ -379,6 +395,8 @@ fn describe(n: &Network) -> Value {
 }
 pub(crate) fn status() -> Value {
     let mut v = describe(current());
+    v["profile"] = json!(crate::install_profile::current());
+    v["profile_managed"] = (managed() && crate::install_profile::configured()).into();
     v["change"] = watch();
     v
 }
@@ -392,7 +410,12 @@ pub(crate) fn health() -> Value {
         Ok(note) => {
             let result = outcome(&note);
             record(note);
-            json!({"ok":true,"id":result["id"],"cidr":current().cidr,"gateway":current().gateway})
+            // This probe is reachable without an administrator session.
+            // Confirm the profile to RouterOS without returning object names.
+            use sha2::{Digest, Sha512};
+            let digest = Sha512::digest(crate::install_profile::current().csv().as_bytes());
+            json!({"ok":true,"id":result["id"],"cidr":current().cidr,"gateway":current().gateway,
+                "profile_hash":format!("{digest:x}")})
         }
         Err(_) => json!({"ok":false}),
     }
@@ -420,22 +443,59 @@ pub(crate) fn action(action: &str, args: &Value, base: &Value) -> Checked<Value>
         record("idle".into());
         return Ok(json!({"ok":true}));
     }
+    if action == "veth-apply" && args.get("repair_token").is_some() {
+        let _lock = crate::native::CHANGE.try_lock().map_err(|_| BUSY)?;
+        let active = crate::native::read(crate::native::ACTIVE)?;
+        guard(&active)?;
+        if args.as_object().is_none_or(|o| o.len()!=1) || active["id"]!=base["id"]
+            || active["view"]["revision"]!=base["view"]["revision"]
+            || crate::router::image_update::busy() || moving() { return Err(RETRY); }
+        let manual = worker_mode(crate::router::veth_read)?;
+        let actual = crate::router::profile::repair_source(s(args,"repair_token"))?;
+        let expected = crate::install_profile::current();
+        let id = random()?[..16].to_owned();
+        let n = current();
+        let pending = format!("{},{id},{},{},{},{},{},{},repair", if manual {"manual"} else {"pending"},
+            n.cidr,n.gateway,n.cidr,n.gateway,expected.csv(),actual.csv());
+        crate::router::veth_submit(&pending)?;
+        record(pending);
+        return Ok(json!({"ok":true,"pending":true,"id":id,"manual":manual}));
+    }
     let new = Network::parse(s(args, "cidr"), s(args, "gateway"))?;
     let old = current();
+    let before = crate::install_profile::current();
+    let profile = match args.get("profile") {
+        None => before.clone(),
+        Some(raw) => serde_json::from_value(raw.clone()).map_err(|_| crate::install_profile::BAD)?,
+    };
+    profile.validate()?;
+    let rename = &profile != before;
+    if rename && !crate::install_profile::configured() {
+        return Err("Для переименования нужен обработчик профиля установки на RouterOS");
+    }
     let revision = &base["view"]["revision"];
     let applying = action == "veth-apply";
     guard(base)?;
-    if crate::panel::networks::enabled() {
+    if (old != &new || before.lan != profile.lan) && crate::panel::networks::enabled() {
         return Err("Перед переносом VETH отключите ограничения доступа в разделе «Безопасность»");
     }
     if crate::router::guard::installed()? {
-        return Err("Перед переносом VETH снимите аварийную политику RouterOS. После переноса установите её с новыми адресами.");
+        if old != &new {
+            return Err("Перед переносом VETH снимите аварийную политику RouterOS. После переноса установите её с новыми адресами.");
+        }
+        let status = crate::router::guard::status()?;
+        if !matches!(s(&status, "state"), "normal" | "emergency") {
+            return Err("Сначала проверьте аварийный режим RouterOS");
+        }
+        if before.lan != profile.lan && status["mode"] != "open" {
+            return Err("Перед переименованием защищённого списка LAN снимите аварийную политику RouterOS");
+        }
     }
     if applying {
         let mut stored = PREVIEW.lock().map_err(|_| BUSY)?;
         if !stored
             .as_ref()
-            .is_some_and(|p| p.accepts(s(args, "token"), &new, revision))
+            .is_some_and(|p| p.profile == profile && p.accepts(s(args, "token"), &new, revision))
         {
             return Err(RETRY);
         }
@@ -445,17 +505,20 @@ pub(crate) fn action(action: &str, args: &Value, base: &Value) -> Checked<Value>
     if note != "idle" && !note.starts_with("applied,") && !note.starts_with("failed,") {
         return Err(BUSY);
     }
-    let manual = preflight(old, &new, crate::router::veth_read)?;
+    let manual = preflight_names(old, &new, rename, crate::router::veth_read)?;
+    if rename { crate::router::check_profile(&profile)?; }
     if !applying {
         let key = random()?;
         *PREVIEW.lock().map_err(|_| BUSY)? = Some(Preview {
             key: key.clone(),
             target: new.clone(),
+            profile: profile.clone(),
             revision: revision.clone(),
             started: Instant::now(),
         });
         return Ok(
-            json!({"ok":true,"current":describe(old),"target":describe(&new),"token":key,"manual":manual}),
+            json!({"ok":true,"current":describe(old),"target":describe(&new),"profile":profile,
+                "before_profile":before,"token":key,"manual":manual}),
         );
     }
     let _guard = crate::native::CHANGE.try_lock().map_err(|_| BUSY)?;
@@ -465,7 +528,7 @@ pub(crate) fn action(action: &str, args: &Value, base: &Value) -> Checked<Value>
         return Err(RETRY);
     }
     let id = random()?[..16].to_owned();
-    let pending = format!(
+    let mut pending = format!(
         "{},{id},{},{},{},{}",
         if manual { "manual" } else { "pending" },
         new.cidr,
@@ -473,6 +536,9 @@ pub(crate) fn action(action: &str, args: &Value, base: &Value) -> Checked<Value>
         old.cidr,
         old.gateway
     );
+    if crate::install_profile::configured() {
+        pending.push_str(&format!(",{},{}", profile.csv(), before.csv()));
+    }
     crate::router::veth_submit(&pending)?;
     record(pending);
     Ok(json!({"ok":true,"pending":true,"id":id,"manual":manual}))
@@ -639,6 +705,7 @@ mod tests {
     fn challenge_bound_to_target_time_and_revision() {
         let (old, new) = pair();
         let mut p = Preview {
+            profile: crate::install_profile::current().clone(),
             key: random().unwrap(),
             target: new.clone(),
             revision: json!(4),

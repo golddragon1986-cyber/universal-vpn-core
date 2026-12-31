@@ -427,7 +427,7 @@ impl Access {
             "session" => send_json(
                 w,
                 "200 OK",
-                json!({"ok":true,"setup":self.pending(),"wizard":self.pending() && self.wizard_pending(),"peer":peer,
+                json!({"ok":true,"setup":self.pending(),"container":self.pending().then(|| &crate::install_profile::current().container),"wizard":self.pending() && self.wizard_pending(),"peer":peer,
                 "user":user.map(|i|json!({"name":i.name,"role":i.role}))}),
             ),
             "users" => {

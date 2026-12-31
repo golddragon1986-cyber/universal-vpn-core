@@ -16,6 +16,7 @@ use ureq::unversioned::{
 };
 
 mod select;
+pub(crate) mod profile;
 mod capture;
 pub(crate) mod guard;
 pub(crate) mod backup;
@@ -118,7 +119,7 @@ pub fn configured() -> bool {
 fn credentials(endpoint: &RouterEndpoint) -> Checked<(String, String, String)> {
     if env_ready() {
         return Ok((
-            "uvpn-main-panel".into(),
+            crate::install_profile::current().user.clone(),
             std::env::var(REST_PASSWORD).map_err(|_| "Нет пароля RouterOS")?,
             std::env::var(REST_CA)
                 .map_err(|_| "Нет сертификата RouterOS")?
@@ -371,7 +372,7 @@ pub(crate) fn veth_read(path: &str) -> Checked<Value> {
     // Overlap checks need every prefix but never full ARP/lease metadata.
     match resource {
         ACL => select::rows(&api, ACL, "list,address,comment", select::any([
-            select::eq("list","uvpn-main-lan"), select::eq("list","uvpn-main-management"), select::tagged(),
+            select::eq("list",crate::install_profile::lan()), select::eq("list","uvpn-main-management"), select::tagged(),
         ])),
         LEASE => select::fields(&api, LEASE, "address,active-address"),
         ROUTE => select::fields(&api, ROUTE, "dst-address,gateway,dynamic"),
@@ -409,9 +410,26 @@ pub(crate) fn veth_comment() -> Checked<String> {
     Ok(veth_slot(&Session::new()?)?.1)
 }
 
+pub(crate) fn check_profile(profile: &crate::install_profile::Profile) -> Checked<()> {
+    profile.validate()?;
+    let api = Session::new()?;
+    let old = crate::install_profile::current();
+    // Narrow, read-only queries. Never request environment values or user secrets.
+    let tables = [
+        ("container", "name"), ("interface", "name"), ("interface", "name"),
+        ("container/mounts", "list"), ("container/envs", "list"), (ACL, "list"), ("user", "name"),
+    ];
+    for ((table, key), (from, to)) in tables.into_iter().zip(old.fields().into_iter().zip(profile.fields())) {
+        if from == to { continue; }
+        let rows = api.get(&format!("{table}?{key}={to}&.proplist={key}"))?;
+        if !list(&rows)?.is_empty() { return Err("Одно из выбранных имён уже занято в RouterOS"); }
+    }
+    Ok(())
+}
+
 fn validate_veth_request(value: &str) -> Checked<()> {
     const BAD: &str = "Проверьте параметры заявки на смену сети контейнера";
-    if value.len() > 128 {
+    if value.len() > 560 {
         return Err(BAD);
     }
     let mut fields = value.split(',');
@@ -425,10 +443,22 @@ fn validate_veth_request(value: &str) -> Checked<()> {
         || !id.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
         || fields.next() != Some(current.cidr.as_str())
         || fields.next() != Some(current.gateway.as_str())
-        || fields.next().is_some()
     {
         return Err(BAD);
     }
+    let names = fields.collect::<Vec<_>>();
+    if crate::install_profile::configured() {
+        let expected = crate::install_profile::current().fields();
+        if names.len()==15 && names[14]=="repair" {
+            if names[..7]!=expected || names[13]!=expected[6] || cidr!=current.cidr || gateway!=current.gateway {
+                return Err(BAD);
+            }
+            crate::install_profile::Profile::parse(&names[7..14].join(","))?;
+        } else {
+            if names.len()!=14 || names[7..]!=expected { return Err(BAD); }
+            crate::install_profile::Profile::parse(&names[..7].join(","))?;
+        }
+    } else if !names.is_empty() { return Err(BAD); }
     let proposed = crate::veth::Network::parse(cidr, gateway)?;
     if proposed.cidr != cidr || proposed.gateway != gateway {
         return Err(BAD);
@@ -723,7 +753,7 @@ impl DashboardSession {
 // variables from the RouterOS container inventory.
 fn root_medium(rows: &Value) -> Option<&'static str> {
     let mut matched = rows.as_array()?.iter().filter(|row| {
-        row["name"] == "universal-vpn-core" && yes(&row["running"])
+        row["name"] == crate::install_profile::current().container && yes(&row["running"])
     });
     let row = matched.next()?;
     if matched.next().is_some() {
@@ -784,7 +814,7 @@ pub fn inspect(state: &Value) -> Checked<Value> {
     }
     let mut installation = crate::dashboard::installation();
     installation["medium"] = api
-        .get("container?interface=uvpn-main-veth&.proplist=name,running,root-dir")
+        .get(&format!("container?interface={}&.proplist=name,running,root-dir", crate::install_profile::current().veth))
         .ok()
         .and_then(|rows| root_medium(&rows))
         .into();

@@ -16,6 +16,7 @@ async function main(){
     const page=await browser.newPage({viewport:{width:1280,height:840}});
     page.setDefaultTimeout(6000);
     const errors=[],calls=[];
+    let namesReport;
     page.on('pageerror',e=>{errors.push(e.message);console.error(e.stack)});
     await page.addInitScript(()=>{window.EventSource=undefined});
     let veth={...initial,change:{state:'idle',id:''}},offline=false,applyMode='accepted';
@@ -37,12 +38,13 @@ async function main(){
       if(resource==='/api/dashboard')return reply({system:{},resources:[]});
       if(resource==='/api/native/run'){
         const {action,module,args}=r.request().postDataJSON();
+        if(action==='router_audit')return reply({ok:true,checked:4,changes:[],profile:namesReport});
         if(action.startsWith('veth-')){
           calls.push({action,module,args});
           if(action==='veth-check'){
             if(args.cidr.startsWith('10.1.1.'))return reply({ok:false,message:conflict});
             const candidate=args.cidr===veth.cidr?veth:target;
-            return reply({current:veth,target:{...candidate,gateway:args.gateway||candidate.gateway},token:'check-only',manual:applyMode==='manual'})
+            return reply({current:veth,target:{...candidate,gateway:args.gateway||candidate.gateway},before_profile:veth.profile,profile:args.profile,token:'check-only',manual:applyMode==='manual'})
           }
           if(action==='veth-apply'){
             if(applyMode==='reject')return reply({ok:false,message:conflict});
@@ -137,6 +139,45 @@ async function main(){
     await page.keyboard.press('Escape');
     veth={...initial,managed:false};await sync();
     await text('#core-veth','read-only');assert.equal(await page.locator('#core-veth button').count(),0);
+    const profile={container:'office-vpn',veth:'vpn-eth',bridge:'office-br',mount:'files',env:'config',lan:'users',user:'panel-rest'};
+    veth={...initial,profile,profile_managed:true};applyMode='accepted';await sync();
+    await click('#core-veth','Container settings');
+    assert.equal(await page.locator(modal+' input').count(),9);
+    assert.equal(await page.locator(modal).evaluate(e=>e.scrollWidth<=e.clientWidth),true);
+    const type=(name,value)=>page.locator(modal+' input[name="'+name+'"]').fill(value);
+    const before=calls.length;
+    await type('mount','bad name');await click(modal,'Check settings');
+    await text(modal,'Check the names');assert.equal(calls.length,before);
+    await type('mount','new-mount');await type('veth','office-br');await click(modal,'Check settings');
+    await text(modal,'must differ');assert.equal(calls.length,before);
+    await type('veth','vpn-eth');await type('container','');
+    await click(modal,'Check settings');
+    await text(modal,'office-vpn → universal-vpn-core');
+    await text(modal,'files → new-mount');
+    assert.equal(await page.locator(modal+' .veth-preview .spread').count(),2);
+    const proposed={...profile,container:'universal-vpn-core',mount:'new-mount'};
+    assert.deepEqual(calls.at(-1).args.profile,proposed);
+    await click(modal,'Apply and restart');
+    assert.deepEqual(jobs().at(-1).args.profile,proposed);
+    veth={...veth,profile:proposed,change:{...veth.change,state:'applied'}};
+    await sync();await text('#veth-progress','Container settings changed');
+    namesReport={matches:true,rows:[{key:'bridge',expected:'office-br',actual:'office-br',match:true}]};
+    await page.click('#router-audit');await text('#core-router-check','Names match the installation profile');
+    namesReport={matches:false,repairable:false,rows:[{key:'bridge',expected:'office-br',actual:null,match:false}]};
+    await page.click('#router-audit');await text('#core-router-check','Missing or ambiguous');
+    assert.ok(await page.locator('#router-repair').isDisabled());
+    namesReport={matches:false,repairable:true,token:'server-side-proof',
+      rows:[{key:'bridge',expected:'office-br',actual:'drift-br',match:false}]};
+    await page.click('#router-audit');await text('#core-router-check','drift-br');
+    await page.click('#router-repair');await text('dialog[open]','drift-br → office-br');
+    await click('dialog[open]','Restore names');
+    await page.locator('dialog[open]').waitFor({state:'hidden'});
+    assert.deepEqual(jobs().at(-1).args,{repair_token:'server-side-proof'});
+    veth={...veth,change:{...veth.change,state:'applied'}};await sync();
+    veth={...initial,profile,profile_managed:false};await sync();
+    await click('#core-veth','Container settings');
+    assert.equal(await page.locator(modal+' input[name=env]').evaluate(n=>n.readOnly),true);
+    assert.equal(await page.locator(modal+' input[name=cidr]').evaluate(n=>n.readOnly),false);
     assert.deepEqual(errors,[]);
     console.log('VETH UI OK: shared editor, validation, conflict retry, confirmation, canonical gateway, reconnect, failed change, dynamic addresses, mobile, RU/EN, legacy');
   }finally{await browser.close()}

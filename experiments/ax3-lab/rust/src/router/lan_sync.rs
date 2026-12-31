@@ -2,7 +2,7 @@
 //! cannot nominate a source network, a deletion target or an access list.
 use super::*;
 
-const TARGET: &str = "uvpn-main-lan";
+
 const MEMBERS: &str = "interface/list/member";
 const ADDRESSES: &str = "ip/address";
 const INCOMPLETE: &str = "Не удалось подтвердить состав LAN. Список клиентов не изменён";
@@ -61,7 +61,7 @@ fn inventory(api: &impl Rest) -> Checked<Inventory> {
     let mut sets = Inventory::default();
     // An ambiguous interface list cannot prove that a new port is LAN only.
     // Keep the existing inventory semantics for unrelated client operations.
-    if lan.is_disjoint(&wan) && !lan.contains("uvpn-main-br") && !lan.contains("uvpn-main-veth") {
+    if lan.is_disjoint(&wan) && !lan.iter().any(|name| crate::install_profile::current().service_link(name)) {
         sets.interfaces = lan.iter().map(|name| (*name).to_owned()).collect();
     }
     let mut excluded = BTreeSet::new();
@@ -79,7 +79,7 @@ fn inventory(api: &impl Rest) -> Checked<Inventory> {
             .and_then(|v| v.parse::<Ipv4Addr>().ok())
             .ok_or(INCOMPLETE)?;
         let enabled = !yes(&row["invalid"]) && !yes(&row["disabled"]);
-        if enabled && (wan.contains(iface) || matches!(iface, "uvpn-main-br" | "uvpn-main-veth")) {
+        if enabled && (wan.contains(iface) || crate::install_profile::current().service_link(iface)) {
             excluded.insert(host);
         }
         if !lan.contains(iface) && !paused.contains(iface) {
@@ -100,7 +100,7 @@ fn inventory(api: &impl Rest) -> Checked<Inventory> {
             || !Ipv4Addr::from(hi).is_private()
             || lo >> 24 != hi >> 24
             || overlaps((lo, hi), service)
-            || matches!(iface, "uvpn-main-br" | "uvpn-main-veth")
+            || crate::install_profile::current().service_link(iface)
             || wan.contains(iface)
             || !lan.contains(iface)
             || yes(&row["invalid"])
@@ -126,7 +126,8 @@ fn comment(cidr: &str) -> String {
     // normal client row uses a different, transaction-specific token.
     format!(
         "{PREFIX}{} | LAN · {cidr}",
-        digest(("uvpn-lan-v1", TARGET, cidr))
+        // Keep existing row identifiers stable when only the list is renamed.
+        digest(("uvpn-lan-v1", "uvpn-main-lan", cidr))
     )
 }
 
@@ -148,7 +149,7 @@ pub(crate) fn prepare(api: &impl Rest, old: &Value) -> Checked<(Vec<Delta>, Valu
     let state = snapshot(api)?;
     let group = state
         .groups
-        .get(TARGET)
+        .get(crate::install_profile::lan())
         .filter(|g| g.active && g.interfaces.contains("LAN"))
         .ok_or(INCOMPLETE)?;
     let mut actions = vec![];
@@ -169,7 +170,7 @@ pub(crate) fn prepare(api: &impl Rest, old: &Value) -> Checked<(Vec<Delta>, Valu
             id: digest(("sync-add", &state.baseline, cidr)),
             action: "add".into(),
             baseline: state.baseline.clone(),
-            list: TARGET.into(),
+            list: crate::install_profile::lan().into(),
             address: cidr.clone(),
             name: format!("LAN · {cidr}"),
             enabled: Some(true),
@@ -197,7 +198,7 @@ pub(crate) fn prepare(api: &impl Rest, old: &Value) -> Checked<(Vec<Delta>, Valu
             id: state.token(row),
             action: "delete".into(),
             baseline: String::new(),
-            list: TARGET.into(),
+            list: crate::install_profile::lan().into(),
             address: cidr.clone(),
             name: String::new(),
             enabled: None,
@@ -232,7 +233,7 @@ pub(crate) fn verify(api: &impl Rest, report: &Value) -> Checked<()> {
     let after = snapshot(api)?;
     let group = after
         .groups
-        .get(TARGET)
+        .get(crate::install_profile::lan())
         .filter(|g| g.active && (report["management_separated"] != true || g.management.is_empty()))
         .ok_or(CONFLICT)?;
     for name in list(&report["added"])?

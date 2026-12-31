@@ -24,16 +24,18 @@ const PROBE: &str = concat!(
 // The v1 monitor body is fixed. RouterOS normalizes line endings on import.
 // Never return script contents or evaluate any router-supplied source.
 fn monitor_body() -> &'static str {
-    let source = INSTALLER;
+    static SOURCE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let source = SOURCE.get_or_init(|| crate::install_profile::script(INSTALLER));
     let Some((_, script)) = source.split_once("test-script={") else { return "" };
     let Some((body, _)) = script.split_once("\n} do={") else { return "" };
     body.trim_end().strip_suffix('}').unwrap_or("").trim()
 }
+#[cfg(test)]
 const SCOPE: &str = "uvpn-main-lan";
 const LIVE: &str = "!uvpn-guard-ok";
 
 pub(super) fn head(path: &str, r: &Value) -> bool {
-    if r["src-address-list"] != SCOPE
+    if r["src-address-list"] != crate::install_profile::lan()
         || r["in-interface-list"] != "LAN"
         || yes(&r["disabled"])
         || yes(&r["invalid"])

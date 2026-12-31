@@ -1,6 +1,21 @@
 use super::*;
 
 #[test]
+fn profile_names_are_shown_without_repair_proof_or_misleading_rule_success() {
+    let rows = router_report(&json!({"checked":0,"profile":{
+        "matches":false,"token":"private","rows":[
+            {"key":"container","expected":"office","actual":"office","match":true},
+            {"key":"bridge","expected":"office-br","actual":"manual-br","match":false}
+        ]}}));
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["code"], "nameMatch");
+    assert_eq!(rows[1]["code"], "nameMismatch");
+    assert_eq!(rows[1]["level"], "error");
+    assert_eq!(rows[1]["actual"], "manual-br");
+    assert!(!json!(rows).to_string().contains("private"));
+}
+
+#[test]
 fn audit_has_no_repair_token_and_distinguishes_recovery() {
     let report = router_report(&json!({"checked":4,"token":"private","changes":[
         {"problem":"changed","path":"filter","key":"port","fields":["dst-port"]},

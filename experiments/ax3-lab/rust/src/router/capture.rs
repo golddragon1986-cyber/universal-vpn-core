@@ -15,6 +15,7 @@ const CONFLICT: &str =
     "Изменены правила клиентов Rust в RouterOS. Сверьте правила перед применением";
 const NOT_READY: &str = "RouterOS не подтвердил правила клиентов";
 const DNS_PORT: &str = "1055";
+#[cfg(test)]
 const LAN_LIST: &str = "uvpn-main-lan";
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -64,7 +65,7 @@ impl Delta {
                 }
             };
             rows.push(
-                json!({"what":"Маршрут клиентов сценария","key":LAN_LIST,"action":"Изменить",
+                json!({"what":"Маршрут клиентов сценария","key":crate::install_profile::lan(),"action":"Изменить",
                 "from":path(self.before_scenario),"to":path(self.after_scenario)}),
             );
         }
@@ -218,7 +219,7 @@ impl Policy {
         // list. Reuse the base ACL without copying or changing any of its members.
         let mut scopes: Vec<_> = modes.iter().map(|&wan| (group(wan), wan)).collect();
         if scenario {
-            scopes.push((LAN_LIST.to_owned(), false));
+            scopes.push((crate::install_profile::lan().to_owned(), false));
         }
         // Only established/related flows for the selected LAN clients bypass
         // FastTrack. No change to FastTrack itself or to the default forward policy.
@@ -228,7 +229,7 @@ impl Policy {
                 ("dst-address-list","src-address-list","out-interface-list"),
             ] {
                 emit(FILTER,json!({"chain":"forward","action":"accept","connection-state":"established,related",
-                    (lan):LAN_LIST,(dst):exported,(iface):"LAN"}));
+                    (lan):crate::install_profile::lan(),(dst):exported,(iface):"LAN"}));
             }
         }
         for (acl, wan) in &scopes {
@@ -242,7 +243,7 @@ impl Policy {
                     json!({"chain":"forward","action":"accept","connection-state":"established,related",(addr):acl,(iface):"LAN"}),
                 );
             }
-            if !wan && acl != LAN_LIST {
+            if !wan && acl != crate::install_profile::lan() {
                 for protocol in ["udp", "tcp"] {
                     emit(
                         FILTER,
@@ -328,16 +329,16 @@ impl Policy {
             // connection. Leave their return path to RouterOS.
             if !scenario && !prefixes.is_empty() {
                 for proto in ["udp", "tcp"] {
-                    emit(MANGLE, json!({"chain":name,"action":"accept","src-address-list":LAN_LIST,
+                    emit(MANGLE, json!({"chain":name,"action":"accept","src-address-list":crate::install_profile::lan(),
                         "protocol":proto,"dst-port":"53"}));
                 }
-                emit(MANGLE,json!({"chain":name,"action":"mark-routing","src-address-list":LAN_LIST,
+                emit(MANGLE,json!({"chain":name,"action":"mark-routing","src-address-list":crate::install_profile::lan(),
                     "dst-address-list":exported,"new-routing-mark":name,"passthrough":"false"}));
-                emit(MANGLE,json!({"chain":"prerouting","in-interface-list":"LAN","src-address-list":LAN_LIST,
+                emit(MANGLE,json!({"chain":"prerouting","in-interface-list":"LAN","src-address-list":crate::install_profile::lan(),
                     "dst-address-list":exported,"connection-nat-state":"!dstnat","action":"jump","jump-target":name}));
             } else if !scenario && !servers.is_empty() {
                 // In selective mode match only endpoints, never add a VPN default.
-                emit(MANGLE, json!({"chain":"prerouting","in-interface-list":"LAN","src-address-list":LAN_LIST,
+                emit(MANGLE, json!({"chain":"prerouting","in-interface-list":"LAN","src-address-list":crate::install_profile::lan(),
                     "dst-address-list":dest,"connection-nat-state":"!dstnat","action":"jump","jump-target":name}));
             }
             for (acl, _) in scopes {

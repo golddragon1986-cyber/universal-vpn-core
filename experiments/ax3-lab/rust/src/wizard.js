@@ -96,8 +96,8 @@ function followVeth(disconnected=false){
     return
   }
   const retry=Date.now()-waiting.since>120000;
-  vethNotice(retry?'Смена сети VETH пока не подтверждена. Проверьте доступность панели.':
-    disconnected?'Ожидаем восстановления связи с панелью…':'Меняем сеть VETH. Ожидаем подтверждения от RouterOS…',
+  vethNotice(retry?'Изменения пока не подтверждены. Проверьте доступность панели.':
+    disconnected?'Ожидаем восстановления связи с панелью…':'Меняем настройки контейнера. Ожидаем подтверждения от RouterOS…',
     'warn',retry?button('Проверить повторно',()=>refresh(true)):null);
   if(!posting)pollVeth=setTimeout(()=>refresh(true),retry?15000:2500)
 }
@@ -113,11 +113,12 @@ window.observeVeth=v=>{
   if(matches&&change.state==='pending'&&(!waiting.id||!!waiting.manual!==!!change.manual))track({...waiting,id,manual:!!change.manual});
   if(matches&&['applied','failed'].includes(change.state)){
     clearTimeout(pollVeth);
-    const failed=change.state==='failed',message=failed?'Не удалось изменить сеть VETH.':'Сеть VETH изменена.';
-    const same=!waiting.cidr||waiting.cidr===v.cidr&&waiting.gateway===v.gateway;
+    const failed=change.state==='failed',message=waiting.profile?(failed?'Не удалось изменить настройки контейнера.':'Настройки контейнера изменены.'):(failed?'Не удалось изменить сеть VETH.':'Сеть VETH изменена.');
+    const same=(!waiting.cidr||waiting.cidr===v.cidr&&waiting.gateway===v.gateway)&&(!waiting.profile||sameProfile(waiting.profile,v.profile));
+    const mismatch=waiting.profile?'Проверьте текущие настройки контейнера.':'Адрес VETH отличается от выбранного.';
     track(null);
     const detail=failed&&change.message?' · '+change.message:'';
-    vethNotice((same||failed?message:'Адрес VETH отличается от выбранного.')+detail+' · '+v.cidr,
+    vethNotice((same||failed?message:mismatch)+detail+' · '+v.cidr,
       failed?'negative':same?'positive':'warn',button('Закрыть',()=>vethNotice('')));
     router=report=null;
     return
@@ -151,9 +152,25 @@ function validateVeth(cidr,gateway){
     if(gw===address)return 'Адрес контейнера и шлюз должны различаться.'
   }
 }
+const profileFields=[
+  ['container','Имя контейнера','universal-vpn-core'],['user','Пользователь REST','uvpn-main-panel'],
+  ['veth','Интерфейс VETH','uvpn-main-veth'],['bridge','Мост контейнера','uvpn-main-br'],
+  ['mount','Список монтирования','uvpn-main'],['env','Список переменных','uvpn-main'],
+  ['lan','Список адресов клиентов LAN','uvpn-main-lan']
+];
+const sameProfile=(a,b)=>profileFields.every(([key])=>a?.[key]===b?.[key]);
+window.profileFieldLabel=key=>profileFields.find(row=>row[0]===key)?.[1]||key;
+window.trackProfileRepair=result=>{
+  track({id:result.id,manual:!!result.manual,profile:state.veth?.profile,since:Date.now()});
+  followVeth();render()
+};
 function editVeth(current){
   if(waiting||!current?.managed)return;
-  const dialog=el('dialog'),title=heading('Изменить сеть VETH');
+  const custom=!!current.profile_managed&&!!current.profile;
+  const caption=custom?'Настройки контейнера':'Изменить сеть VETH';
+  const review=custom?'Проверить настройки':'Проверить сеть';
+  const confirm=custom?'Применить и перезапустить':'Подтвердить смену сети';
+  const dialog=el('dialog'),title=heading(caption);
   dialog.id='veth-editor';title.id='veth-title';dialog.setAttribute('aria-labelledby',title.id);
   const ip=el('input'),gw=el('input');
   ip.value=current.cidr;ip.name='cidr';ip.maxLength=18;ip.required=true;ip.autofocus=true;
@@ -161,29 +178,40 @@ function editVeth(current){
   for(const n of [ip,gw]){n.autocomplete='off';n.spellcheck=false}
   const fields=stack(make('div','form-grid',field('IPv4 контейнера / маска',ip),field('Шлюз RouterOS (IPv4)',gw)),
     hint('Укажите частную подсеть с маской от /8 до /30. Оставьте шлюз пустым для автоматического выбора.'));
+  const names=new Map();
+  if(current.profile){
+    const grid=el('div','form-grid');
+    for(const [key,label,initial] of profileFields){
+      const input=el('input');input.name=key;input.placeholder=initial;input.value=current.profile[key]||initial;
+      input.maxLength=31;input.autocomplete='off';input.spellcheck=false;input.readOnly=!custom;
+      names.set(key,input);grid.append(field(label,input))
+    }
+    const note=custom?'Начните с латинской буквы. Допустимы цифры, точка, дефис и подчёркивание. Пустое поле вернёт стандартное имя.':'Для переименования нужен обработчик профиля установки на RouterOS';
+    fields.append(make('section','stack profile-names',el('h3','','Имена в RouterOS'),grid,hint(note)))
+  }
   const preview=make('div','stack veth-preview'),error=el('div','negative');
   error.setAttribute('role','alert');error.hidden=preview.hidden=true;
   const stop=button('Отмена',()=>dialog.close()),back=button('Назад',()=>reset());
-  const check=button('Проверить сеть'),apply=button('Подтвердить смену сети',()=>submit());
+  const check=button(review),apply=button(confirm,()=>submit());
   check.type='submit';check.className=apply.className='primary';back.hidden=apply.hidden=true;
   const actions=make('div','flex wrap veth-actions',stop,back,check,apply);
   const form=make('form','stack dialog-card',title,fields,preview,error,actions);
   let checked=null,working=false;
   function lock(value){
     working=value;
-    for(const n of [ip,gw,check,apply,back])n.disabled=value;
+    for(const n of [ip,gw,check,apply,back,...names.values()])n.disabled=value;
     stop.disabled=posting;
     form.setAttribute('aria-busy',String(value))
   }
   function reset(message){
     checked=null;fields.hidden=check.hidden=false;preview.hidden=back.hidden=apply.hidden=true;
-    title.textContent='Изменить сеть VETH';
+    title.textContent=caption;
     error.hidden=!message;error.textContent=message||'';
     ip.focus()
   }
   function changed(){
     const active=state.veth;
-    return waiting||!active?.managed||active.cidr!==current.cidr||active.gateway!==current.gateway
+    return waiting||!active?.managed||active.cidr!==current.cidr||active.gateway!==current.gateway||!sameProfile(active.profile,current.profile)
   }
   form.onsubmit=async e=>{
     e.preventDefault();
@@ -192,36 +220,53 @@ function editVeth(current){
     const problem=validateVeth(cidr,gateway);
     if(problem)return reset(problem);
     if(changed())return reset('Параметры VETH изменились. Откройте редактор заново.');
-    if(cidr===current.cidr&&gateway===current.gateway)return reset('Укажите другой адрес или шлюз.');
-    lock(true);error.hidden=true;check.textContent='Проверяем сеть…';
+    const profile={};
+    if(custom){
+      for(const [key,,initial] of profileFields){
+        const input=names.get(key);profile[key]=input.value.trim()||initial;
+        if(!/^[A-Za-z][A-Za-z0-9._-]{0,30}$/.test(profile[key])){
+          reset('Проверьте имена объектов в профиле установки');input.focus();return
+        }
+      }
+      if(profile.veth===profile.bridge){reset('Имена VETH и моста должны различаться.');names.get('bridge').focus();return}
+    }
+    const rename=custom&&!sameProfile(profile,current.profile);
+    if(!rename&&cidr===current.cidr&&gateway===current.gateway)return reset(custom?'Настройки не изменились.':'Укажите другой адрес или шлюз.');
+    const extra=rename?{profile}:{};
+    lock(true);error.hidden=true;check.textContent=custom?'Проверяем настройки…':'Проверяем сеть…';
     try{
-      const data=await run('system','veth-check',{cidr,gateway});
+      const data=await run('system','veth-check',{cidr,gateway,...extra});
       if(!dialog.open)return;
       const {target,token}=data;
-      if(!token||!target?.gateway||!target.cidr||changed()||data.current?.cidr!==current.cidr||data.current.gateway!==current.gateway)
+      if(!token||!target?.gateway||!target.cidr||changed()||data.current?.cidr!==current.cidr||data.current.gateway!==current.gateway||rename&&(!sameProfile(data.before_profile,current.profile)||!sameProfile(data.profile,profile)))
         throw Error('Параметры VETH изменились. Откройте редактор заново.');
-      checked={cidr:target.cidr,gateway:target.gateway,token};
-      const pair=(label,key)=>spread(hint(label),el('b','',current[key]+' → '+target[key]));
-      preview.replaceChildren(pair('IPv4 контейнера / маска','cidr'),pair('Шлюз RouterOS (IPv4)','gateway'),pair('Подсеть VETH','network'),
+      checked={cidr:target.cidr,gateway:target.gateway,token,...extra};
+      const changes=[];
+      const pair=(label,from,to)=>{if(from!==to)changes.push(spread(hint(label),el('b','',from+' → '+to)))};
+      pair('IPv4 контейнера / маска',current.cidr,target.cidr);
+      pair('Шлюз RouterOS (IPv4)',current.gateway,target.gateway);
+      pair('Подсеть VETH',current.network,target.network);
+      if(rename)for(const [key,label] of profileFields)pair(label,current.profile[key],profile[key]);
+      preview.replaceChildren(...changes,
         el('div','warn',data.manual?'Планировщик RouterOS отключён. Для перезапуска потребуется подтверждение в терминале роутера. Панель и VPN будут временно недоступны.':'Изменения вступят в силу сразу. Во время перезапуска контейнера панель и VPN будут временно недоступны.'));
-      title.textContent='Подтвердите смену сети VETH';
+      title.textContent=custom?'Проверьте изменения':'Подтвердите смену сети VETH';
       fields.hidden=check.hidden=true;preview.hidden=back.hidden=apply.hidden=false;
     }catch(err){reset(err.message)}
-    finally{lock(false);check.textContent='Проверить сеть';if(dialog.open)(checked?back:ip).focus()}
+    finally{lock(false);check.textContent=review;if(dialog.open)(checked?back:ip).focus()}
   };
   async function submit(){
     if(!checked||working)return;
     if(changed())return reset('Параметры VETH изменились. Откройте редактор заново.');
     const {cidr,gateway}=checked;
     posting=true;lock(true);apply.textContent='Применяем…';
-    track({id:'',cidr,gateway,before:state.veth.change?.id||'',since:Date.now()});
+    track({id:'',cidr,gateway,profile:checked.profile,before:state.veth.change?.id||'',since:Date.now()});
     try{
       const result=await run('system','veth-apply',checked);
       if(result.id)track({...waiting,id:result.id,manual:!!result.manual})
     }catch(err){
       if(!err.unconfirmed){track(null);reset(err.message);return}
     }finally{
-      posting=false;lock(false);apply.textContent='Подтвердить смену сети'
+      posting=false;lock(false);apply.textContent=confirm
     }
     dialog.close();followVeth();render()
   }
@@ -234,13 +279,13 @@ window.renderVethCard=(host,v)=>{
   const key=JSON.stringify([v,!!waiting]);
   if(host._veth===key)return;
   host._veth=key;
-  const core=host.id==='core-veth',label=el(core?'h3':'h2','','Сеть контейнера VETH');
+  const core=host.id==='core-veth',label=el(core?'h3':'h2','',v?.profile?'Контейнер и сеть':'Сеть контейнера VETH');
   const cell=(key,value)=>make('div','',hint(key),el('b','',value||'—'));
   const info=make('div','veth-info',cell('IPv4 контейнера / маска',v?.cidr),
     cell('Шлюз RouterOS (IPv4)',v?.gateway),cell('Подсеть VETH',v?.network));
   const head=core?make('div','ros-info',label,info):spread(label);
   host.replaceChildren(head);
-  if(v?.managed&&!window.inFirstSetup?.())(core?host:head).append(writeButton('Изменить сеть',()=>editVeth(v),!!waiting));
+  if(v?.managed&&!window.inFirstSetup?.())(core?host:head).append(writeButton(v?.profile?'Настройки контейнера':'Изменить сеть',()=>editVeth(v),!!waiting));
   if(!core)host.append(info);
   const notes=core?head:host;
   if(!v?.managed)notes.append(hint('В этой установке панель не управляет сетью VETH. Доступен только просмотр.'));

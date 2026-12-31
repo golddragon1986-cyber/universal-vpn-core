@@ -231,7 +231,7 @@ impl Binding {
     }
 }
 fn admin_name(list: &str) -> String {
-    if list == "uvpn-main-lan" {
+    if list == crate::install_profile::lan() {
         ADMIN.into()
     } else {
         format!(
@@ -312,7 +312,7 @@ fn snapshot(api: &impl Rest) -> Checked<State> {
         entry.blocked |= rid(row).is_err() || yes(&row["dynamic"]);
     }
     if groups.is_empty() {
-        let group = groups.entry("uvpn-main-lan".into()).or_default();
+        let group = groups.entry(crate::install_profile::lan().into()).or_default();
         group.interfaces.insert("LAN".into());
         group.blocked = true;
     }
@@ -333,7 +333,7 @@ fn snapshot(api: &impl Rest) -> Checked<State> {
             } else if !nat
                 && row["action"] == "accept"
                 && row["chain"] == "forward"
-                && matches!(s(row,"out-interface"), "uvpn-main-br" | "uvpn-main-veth")
+                && crate::install_profile::current().service_link(s(row,"out-interface"))
             {
                 group.routes.push(Binding::from(nat, row))
             }

@@ -5,6 +5,10 @@ import hashlib
 import json
 from pathlib import Path
 import re
+if __package__:
+    from . import profile_render
+else:
+    import profile_render
 
 
 HERE = Path(__file__).resolve().parent
@@ -213,7 +217,7 @@ def loader_downloads(loader, unified):
     return swap(loader, "#@MAX_TAR@", "$tarLimit" if unified else "33554432")
 
 
-def render(info, release=VERSION, pc=False):
+def render(info, release=VERSION, pc=False, *, base_templates=False):
     if release not in (VERSION, "0.9b") and not unified_release(release):
         raise ValueError("Unknown template version")
     if pc and release != "0.9b":
@@ -354,6 +358,10 @@ def render(info, release=VERSION, pc=False):
     if f':local tag "v{release}"' not in loader:
         raise ValueError("Mismatched release tag")
     result["install-latest.rsc"] = encode("install-latest.rsc", loader, release)
+    if not base_templates and profile_render.enabled(info, release):
+        if not unified or not guarded:
+            raise ValueError("The installation profile requires a current RouterOS kit")
+        return profile_render.build(result, release, encode, mapping)
     return result
 
 
@@ -366,6 +374,8 @@ def main(folder, github=False):
     info = json.loads((folder / "BUILD-INFO.json").read_text(encoding="utf-8"))
     release = info.get("version")
     scripts = render(info, release)
+    if release == "0.97b" and profile_render.WORKER in scripts:
+        scripts["upgrade-profile.rsc"] = profile_render.migration(scripts, release, mapping)
     for name, item in info["images"].items():
         archive = folder / name
         if archive.stat().st_size != item["bytes"] or file_hash(archive) != item["sha256"]:
