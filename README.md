@@ -35,7 +35,7 @@
 
 ¹ x86 and x86-64 are experimental. Internal UPX installs need **16 MiB free immediately after extraction**. On x86-64 UPX allow more than 50 MiB. Keep space for filesystem overhead, subscriptions, GeoDAT and logs.
 
-**ARM64 with 128 MiB of storage.** RouterOS typically leaves 90–91 MiB free on the routers we checked. With 15 MiB set aside for data, Full falls short by about **1.8–2.8 MiB** and UPX leaves about **43.4–44.4 MiB**. [See the disk calculation](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation#arm64-storage).
+**ARM64 with 128 MiB of storage.** RouterOS typically leaves 90–91 MiB free on the routers we checked. With 15 MiB set aside for data, Full falls short by about **1.9–2.9 MiB** and UPX leaves about **43.4–44.4 MiB**. [See the disk calculation](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation#arm64-storage).
 
 ### Quick install from Docker Hub
 
@@ -53,7 +53,7 @@ The router downloads one TAR and the scripts from GitHub. In **Files**, check th
 { /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/main/scripts/install-latest.rsc" dst-path="uvpn-menu.rsc" check-certificate=yes; /import file-name="uvpn-menu.rsc" }
 ```
 
-**In either menu**, check the image and drive. Press `Enter` to keep the default names, VETH subnet and gateway, or set your own. Wait for `Panel from LAN`. For an existing 0.97b installation, see the [optional profile upgrade](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.971b/version/0.971b/universal-vpn/README.md#profile).
+**In both installers**, press `Enter` at each of the seven name prompts to keep the defaults, or [choose your own names](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation-profile#setup). Confirm the image and drive, then check the VETH address and gateway. Open the **Panel from LAN** address printed in the terminal.
 
 <details>
 <summary><strong>Manual installation, checksums and source</strong></summary>
@@ -109,12 +109,13 @@ The router follows the rules for each device. If a VPN server stops responding, 
 | Control which devices a rule covers | [Choose rule participants](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Rules-and-logs#participants) and [set DNS priority](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Clients-and-DNS#order). |
 | Understand traffic | Check [usage by IP](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Clients-and-DNS#statistics) and [totals by rule](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Rules-and-logs#traffic). |
 | Compare channels | [Run a speed test from a device or the router](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Channel-speed) and [compare the last ten runs](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Channel-speed#compare). |
+| Manage RouterOS names | [Rename the container and its interfaces](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation-profile#edit), [restore names changed in WinBox](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation-profile#repair) or [check whether an existing installation supports editing](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation-profile#upgrade). |
 | Check router health | [Run the eight configuration checks](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Route-diagnostics#configuration), [review rule conflicts](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Core-status#repair) and [configure fallback DNS](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Core-status#guard). |
 | Diagnose a route | [Trace a request](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Route-diagnostics#trace) without contacting the site, then [inspect a live connection](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Route-diagnostics#monitor) to see the actual rule and exit. |
 | Move to another router | [Create a portable backup](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Backup-and-restore#download) with MRS files and [restore managed routes and rules](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Backup-and-restore#restore). Create panel accounts and access restrictions on the new router. |
 
 <details>
-<summary><strong>Panel examples</strong> · Traffic by IP, speed and diagnostics</summary>
+<summary><strong>Panel examples</strong> · Traffic, speed, installation profile and diagnostics</summary>
 
 **Traffic by IP.** Select an IP to review its policy and open its connections.
 
@@ -123,6 +124,10 @@ The router follows the rules for each device. If a VPN server stops responding, 
 **Speed history.** A series of five channels takes one entry in the history.
 
 ![UvpnC · Speed test results for five channels](docs/images/speed-en.png)
+
+**Installation profile.** Review each name before restarting. In this example the container becomes `office-vpn` and the bridge becomes `office-br`.
+
+![UvpnC · Review seven RouterOS names](docs/images/profile-en.png)
 
 **Configuration checks.** Here the container is running, but RouterOS monitoring has not been installed. [Set up Netwatch](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Core-status#guard) from Core status.
 
@@ -169,7 +174,7 @@ The router follows the rules for each device. If a VPN server stops responding, 
 
 ¹ Сборки x86 и x86-64 экспериментальные. Для UPX на внутреннем накопителе сразу после распаковки должно оставаться **не менее 16 МиБ**. Поэтому для x86-64 UPX понадобится больше 50 МиБ. Учтите место под файловую систему, подписки, GeoDAT и логи.
 
-**ARM64 с накопителем 128 МиБ.** На проверенных роутерах после установки RouterOS свободно 90–91 МиБ. Если отвести ещё 15 МиБ под данные, для Full не хватит примерно **1,8–2,8 МиБ**, а с UPX останется около **43,4–44,4 МиБ**. [Посмотреть расчёт](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Установка#arm64-storage).
+**ARM64 с накопителем 128 МиБ.** На проверенных роутерах после установки RouterOS свободно 90–91 МиБ. Если отвести ещё 15 МиБ под данные, для Full не хватит примерно **1,9–2,9 МиБ**, а с UPX останется около **43,4–44,4 МиБ**. [Посмотреть расчёт](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Установка#arm64-storage).
 
 ### Быстрая установка из Docker Hub
 
@@ -187,7 +192,7 @@ The router follows the rules for each device. If a VPN server stops responding, 
 { /tool fetch url="https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/main/scripts/install-latest.rsc" dst-path="uvpn-menu.rsc" check-certificate=yes; /import file-name="uvpn-menu.rsc" }
 ```
 
-**В обоих меню** сверьте образ и диск. Клавиша `Enter` оставляет предложенные имена, подсеть VETH и шлюз. При необходимости укажите свои значения. Дождитесь сообщения `Panel from LAN`. Для действующей установки 0.97b доступен [отдельный переход на профиль](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.971b/version/0.971b/universal-vpn/README.md#профиль).
+**В обоих установщиках** сначала появятся семь запросов имён. Нажимайте `Enter`, чтобы оставить предложенные значения, или [задайте свои имена](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Профиль-установки#setup). Подтвердите образ и диск, затем проверьте адрес VETH и шлюз. Откройте адрес из строки **Panel from LAN**.
 
 <details>
 <summary><strong>Ручная установка, контрольные суммы и исходники</strong></summary>
@@ -243,12 +248,13 @@ The router follows the rules for each device. If a VPN server stops responding, 
 | Применить правило к нескольким устройствам | [Выберите участников правила](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Проверка-маршрута#participants) и [задайте приоритет DNS](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Клиенты-и-DNS#order). |
 | Узнать расход трафика | Сравните [статистику по IP](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Клиенты-и-DNS#statistics) и [трафик по правилам](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Проверка-маршрута#traffic). |
 | Сравнить каналы | [Запустите тест с устройства или роутера](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Скорость-каналов) и [сравните последние десять замеров](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Скорость-каналов#compare). |
+| Настроить имена в RouterOS | [Переименуйте контейнер и интерфейсы](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Профиль-установки#edit), [верните имена после правки в WinBox](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Профиль-установки#repair) или [проверьте доступность редактора](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Профиль-установки#upgrade). |
 | Проверить роутер | [Запустите восемь проверок](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Диагностика-маршрутов#configuration), [разберите конфликты правил](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Состояние-ядра#repair) и [настройте резервный DNS](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Состояние-ядра#guard). |
 | Проверить маршрут | [Рассчитайте путь запроса](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Диагностика-маршрутов#trace) без обращения к сайту. В [активном соединении](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Диагностика-маршрутов#monitor) посмотрите правило и фактический выход. |
 | Перенести настройки | [Сохраните переносимую копию](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Резервная-копия#download) с файлами MRS и [восстановите маршруты и правила UvpnC](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Резервная-копия#restore). Учётные записи и ограничения доступа задайте на новом роутере. |
 
 <details>
-<summary><strong>Примеры в панели</strong> · Трафик по IP, скорость и диагностика</summary>
+<summary><strong>Примеры в панели</strong> · Трафик, скорость, профиль установки и диагностика</summary>
 
 **Трафик по IP.** Нажмите на адрес, чтобы увидеть его политику и перейти к активным соединениям.
 
@@ -257,6 +263,10 @@ The router follows the rules for each device. If a VPN server stops responding, 
 **История замеров.** Серия из пяти каналов занимает одну запись в истории.
 
 ![UvpnC · Результаты проверки пяти каналов](docs/images/speed-ru.png)
+
+**Профиль установки.** Перед перезапуском проверьте каждую замену. В примере контейнер получит имя `office-vpn`, а мост — `office-br`.
+
+![UvpnC · Проверка семи имён RouterOS](docs/images/profile-ru.png)
 
 **Проверка конфигурации.** В этом примере контейнер работает, но в RouterOS ещё нет контроля Netwatch. Его можно [установить из панели](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Состояние-ядра#guard).
 
