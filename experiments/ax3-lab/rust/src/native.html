@@ -288,6 +288,12 @@ textarea:focus-visible{outline:2px solid var(--blue);outline-offset:3px}
   #draft-bar button{font-size:13px;padding:7px 9px}
 }
 #chart-controls{margin-top:12px}#chart-controls select{flex:1 1 155px;text-overflow:ellipsis;font-size:13px}
+#chart-options{margin-top:12px;padding-top:10px;border-top:1px solid var(--line);font-size:12px;gap:6px 16px}
+#chart-options label{display:flex;align-items:center;gap:6px;min-height:28px;cursor:pointer}
+#chart-options input{margin:0;width:15px;height:15px}
+#chart-options label:has(:disabled){color:var(--muted);cursor:default}
+#chart-smooth{gap:2px;background:var(--input-bg)}
+#chart-smooth button{min-width:36px;padding:4px 8px;white-space:nowrap;font-size:13px}
 #overview .legend{min-width:0;flex-wrap:wrap}#legend-a,#legend-b{overflow-wrap:anywhere;max-width:100%}
 
 #home-routes{gap:10px}
@@ -938,6 +944,18 @@ main{padding-top:10px}
         </div>
         <div class="legend"><span class="key receive" id="legend-a">Приём</span><span class="key send" id="legend-b">Передача</span><small>Мбит/с</small></div><small id="chart-note" hidden></small>
         <div class="figure"><canvas id="traffic" role="img" aria-label="График приёма и передачи"></canvas><div class="tooltip" hidden></div></div>
+        <div class="flex wrap" id="chart-options">
+          <div class="flex wrap">
+            <span class="dim" id="average-label">Среднее за</span>
+            <div class="segments" role="group" id="chart-smooth" aria-labelledby="average-label">
+              <button type="button" data-seconds="1" title="Без сглаживания">1 с</button>
+              <button type="button" data-seconds="2">2 с</button>
+              <button type="button" data-seconds="4">4 с</button>
+              <button type="button" data-seconds="8">8 с</button>
+            </div>
+          </div>
+          <label><input id="chart-peaks" type="checkbox" checked>Показать исходные пики</label>
+        </div>
       </div>
       <div class="box">
         <div class="spread"><h2>Нагрузка на роутер</h2><small id="resource-source"></small></div>
@@ -1659,23 +1677,103 @@ function latestResources(){
   const row=list(dash.resources).at(-1);
   return freshSample(row)?row:[]
 }
+const plotSettings=(()=>{
+  const key='uvpnc.trafficChart',buttons=$('chart-smooth').querySelectorAll('button');
+  const peaks=$('chart-peaks');
+  let saved;
+  try{saved=JSON.parse(localStorage.getItem(key))}catch{}
+  const settings={seconds:[1,2,4,8].includes(saved?.seconds)?saved.seconds:4,
+    peaks:saved?.peaks!==false};
+  function display(){
+    for(const button of buttons)button.setAttribute('aria-pressed',+button.dataset.seconds===settings.seconds);
+    peaks.disabled=settings.seconds===1;
+    peaks.checked=!peaks.disabled&&settings.peaks
+  }
+  function change(values){
+    Object.assign(settings,values);
+    try{localStorage.setItem(key,JSON.stringify(settings))}catch{}
+    display();charts()
+  }
+  for(const button of buttons)button.onclick=()=>change({seconds:+button.dataset.seconds});
+  peaks.onchange=()=>change({peaks:peaks.checked});
+  display();
+  return settings
+})();
+// Each live rate describes the interval ending at its timestamp. Don't spread
+// a missing sample or a coarse history bucket over a new run of live data.
+function trafficAverage(rows,seconds,cadence){
+  if(seconds===1)return rows;
+  return rows.map((row,i)=>row.map((value,k)=>{
+    if(!k||!Number.isFinite(value))return value;
+    let remaining=seconds,sum=0;
+    for(let j=i;j>=0&&remaining>0;j--){
+      const current=rows[j][k];
+      if(!Number.isFinite(current))break;
+      const dt=j?rows[j][0]-rows[j-1][0]:cadence;
+      const gap=dt<=0||dt>3;
+      const weight=Math.min(remaining,gap?cadence:dt);
+      sum+=current*weight;remaining-=weight;
+      if(gap)break
+    }
+    return sum/(seconds-remaining)
+  }))
+}
+function trafficScale(canvas,series,now,key){
+  let max=0;
+  for(const rows of series)for(const row of rows)for(let k=1;k<row.length;k++){
+    if(Number.isFinite(row[k]))max=Math.max(max,row[k])
+  }
+  // Keep small background transfers near the baseline at a minimum of 1 Mbps.
+  const step=4*10**Math.floor(Math.log10(Math.max(1,max)/4));
+  const target=max<=1?1:Math.ceil(max/step)*step;
+  const scale=canvas._scale;
+  if(!scale||scale.key!==key||now<scale.time||now-scale.time>45||target>=scale.ceiling){
+    canvas._scale={key,time:now,ceiling:target}
+  }else{
+    scale.time=now;
+    scale.lowerSince??=now;
+    if(now-scale.lowerSince>=15)canvas._scale={key,time:now,ceiling:target}
+  }
+  return canvas._scale.ceiling
+}
 function chart(id,data,names,colors,percent){
   const canvas=$(id),ctx=canvas.getContext('2d'),tip=canvas.nextElementSibling;
   const w=canvas.clientWidth,h=canvas.clientHeight;if(!w||!h)return;
   const dpi=Math.min(3,window.devicePixelRatio||1);canvas.width=Math.round(w*dpi);canvas.height=Math.round(h*dpi);
   ctx.scale(dpi,dpi);ctx.font='11px system-ui';ctx.lineJoin='round';ctx.lineCap='round';
   const end=dash.now||Date.now()/1000,span=+$('period').value*60,start=end-span;
-  const points=data.filter(p=>p[0]>=start&&p[0]<=end&&p.slice(1).some(Number.isFinite));
+  const seconds=percent?1:plotSettings.seconds,peaks=seconds>1&&plotSettings.peaks;
+  const perChannel=$('chart-first').value||$('chart-second').value;
+  const history=data.filter(p=>p[0]>=start-seconds-3&&p[0]<=end&&(!percent||p.slice(1).some(Number.isFinite)));
+  const points=history.filter(p=>p[0]>=start);
+  const curve=seconds===1?points:trafficAverage(history,seconds,perChannel?2:1).slice(history.length-points.length);
   const top=11,bottom=h-23,left=39,right=w-12;
-  let ceiling=100;
-  if(!percent){
-    const max=Math.max(0.04,...points.flatMap(p=>p.slice(1)).filter(Number.isFinite));
-    const step=Math.pow(10,Math.floor(Math.log10(max/4)));
-    ceiling=Math.ceil(max/(step*4))*step*4
-  }
+  const ceiling=percent?100:trafficScale(canvas,peaks?[curve,points]:[curve],end,JSON.stringify([
+    span,$('chart-first').value,$('chart-second').value,$('chart-direction').value,plotSettings]));
   const x=t=>left+(t-start)/span*(right-left);
   const y=v=>bottom-Math.max(0,Math.min(1,v/ceiling))*(bottom-top);
   const line=(x1,y1,x2,y2,color)=>{ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.strokeStyle=color;ctx.lineWidth=1;ctx.stroke()};
+  // Build once per frame. Pointer movement only repaints the cached paths.
+  function trace(rows,k,color,fill){
+    const path=new Path2D(),area=fill?new Path2D():null;
+    let last,previous=null;
+    for(const row of rows){
+      if(!Number.isFinite(row[k])){previous=null;continue}
+      const px=x(row[0]),py=y(row[k]);
+      if(previous===null||row[0]-previous>45){
+        path.moveTo(px,py);
+        if(last)area?.lineTo(last[0],bottom);
+        area?.moveTo(px,bottom)
+      }else path.lineTo(px,py);
+      area?.lineTo(px,py);
+      previous=row[0];last=[px,py]
+    }
+    if(last)area?.lineTo(last[0],bottom);
+    return {path,area,color,last}
+  }
+  const lines=colors.map((color,i)=>trace(curve,i+1,color,seconds>1));
+  const raw=peaks?colors.map((color,i)=>trace(points,i+1,color,false)):[];
+  const dot=(px,py,color)=>{ctx.fillStyle=color;ctx.beginPath();ctx.arc(px,py,3,0,Math.PI*2);ctx.fill()};
   const paint=focus=>{
     ctx.clearRect(0,0,w,h);ctx.fillStyle='#9fb0c6';ctx.textAlign='right';
     for(let i=0;i<5;i++){
@@ -1686,31 +1784,34 @@ function chart(id,data,names,colors,percent){
       ctx.textAlign=i===ticks?'right':i===0?'left':'center';
       ctx.fillText(timestamp(start+span*i/ticks).slice(0,5),left+(right-left)*i/ticks,h-2)
     }
-    if(!points.length){ctx.textAlign='center';ctx.fillText(window.uiText('Ожидаем первый замер'),(left+right)/2,(top+bottom)/2);return}
-    colors.forEach((color,index)=>{
-      const k=index+1;let prev=0,last;
-      ctx.beginPath();
-      for(const p of points){
-        if(!Number.isFinite(p[k])){prev=0;continue}
-        const pt=[x(p[0]),y(p[k])];
-        if(!prev||p[0]-prev>45)ctx.moveTo(...pt);else ctx.lineTo(...pt);
-        prev=p[0];last=pt
-      }
-      ctx.lineWidth=2;ctx.strokeStyle=color;ctx.stroke();
-      if(last){ctx.fillStyle=color;ctx.beginPath();ctx.arc(...last,3,0,Math.PI*2);ctx.fill()}
-    });
-    if(focus){
-      const vx=x(focus[0]);line(vx,top,vx,bottom,'#b1cce0');
-      const values=percent?[pct(focus[1]),mib(focus[4]),mib(focus[5])]:focus.slice(1).map(v=>fmt(v,2)+' Мбит/с');
-      tip.textContent=timestamp(focus[0])+'\n'+names.map((n,i)=>n+'  '+values[i]).join('\n');
+    if(!lines.some(l=>l.last)){ctx.textAlign='center';ctx.fillText(window.uiText('Ожидаем первый замер'),(left+right)/2,(top+bottom)/2);return}
+    for(const {color,area} of lines)if(area){ctx.fillStyle=color+'12';ctx.fill(area)}
+    for(const {path,color} of raw){ctx.lineWidth=1;ctx.strokeStyle=color+'48';ctx.stroke(path)}
+    for(const {path,color,last} of lines){
+      ctx.lineWidth=2;ctx.strokeStyle=color;ctx.stroke(path);
+      if(last)dot(...last,color)
+    }
+    if(focus!==null){
+      const row=points[focus],vx=x(row[0]);line(vx,top,vx,bottom,'#b1cce0');
+      const tr=window.uiText;
+      const values=percent?[pct(row[1]),mib(row[4]),mib(row[5])]:row.slice(1).map((v,i)=>{
+        if(!Number.isFinite(v))return '—';
+        const mean=curve[focus][i+1],unit=' '+tr('Мбит/с');
+        if(peaks)dot(vx,y(v),'#ffb96f');
+        dot(vx,y(mean),colors[i]);
+        return seconds===1?fmt(v,2)+unit:'\n'+tr('Замер')+' '+fmt(v,2)+unit+' · '+
+          tr('Среднее за')+' '+tr(seconds+' с')+' '+fmt(mean,2)+unit
+      });
+      tip.textContent=timestamp(row[0])+'\n'+names.map((n,i)=>tr(n)+'  '+values[i]).join('\n');
       tip.hidden=false;tip.style.left=Math.max(0,Math.min(w-tip.offsetWidth,vx>w/2?vx-tip.offsetWidth-8:vx+8))+'px'
     }
   };
   function hover(px){
     canvas._hover=px;
     tip.hidden=true;
-    const nearest=px==null||!points.length?null:points.reduce((a,b)=>Math.abs(x(a[0])-px)<Math.abs(x(b[0])-px)?a:b);
-    paint(nearest&&Math.abs(x(nearest[0])-px)<=Math.max(3,45*(right-left)/span)?nearest:null)
+    const nearest=px==null||!points.length?null:points.reduce((best,p,i)=>
+      Math.abs(x(points[best][0])-px)<Math.abs(x(p[0])-px)?best:i,0);
+    paint(nearest!==null&&Math.abs(x(points[nearest][0])-px)<=Math.max(3,45*(right-left)/span)?nearest:null)
   }
   hover(canvas._hover);
   canvas.onpointermove=e=>hover(e.offsetX);

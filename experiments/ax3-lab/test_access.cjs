@@ -309,6 +309,10 @@ async function run(fresh){
     await b.setViewportSize({width:1242,height:1135});
     await capture(b,'guest-desktop');
     await b.locator('#period').selectOption('60');
+    assert.equal(await b.locator('#chart-smooth [aria-pressed=true]').getAttribute('data-seconds'),'4');
+    await b.locator('#chart-smooth [data-seconds="8"]').click();
+    assert.equal(await b.locator('#chart-smooth [aria-pressed=true]').getAttribute('data-seconds'),'8');
+    await b.locator('#chart-smooth [data-seconds="4"]').click();
     await b.locator('#chart-second').selectOption('peer');
     await b.locator('#chart-direction').selectOption('1');
     await b.locator('#language-toggle').click();

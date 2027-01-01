@@ -15,6 +15,78 @@ const subscriptions=Array.from({length:5},(_,i)=>({id:String(i),name:'Тариф
 const rows=n=>Object.fromEntries(Array.from({length:n},(_,i)=>['VPN '+(i+1),{download:2**24+i,upload:2**19}]));
 const traffic={online:true,source:'core',sampled:1,nodes:rows(60),clients:rows(120)};
 
+async function checkTraffic(p){
+  const graph=p.locator('#traffic'),tip=p.locator('#traffic + .tooltip');
+  const select=n=>p.locator('#chart-smooth [data-seconds="'+n+'"]').click();
+  const seconds=()=>p.locator('#chart-smooth [aria-pressed=true]').getAttribute('data-seconds');
+  const hover=async()=>{
+    const box=await graph.boundingBox();
+    await graph.hover({position:{x:box.width-12,y:42}});
+    await tip.waitFor();return tip.textContent()
+  };
+  assert.equal(await seconds(),'4');
+  assert.deepEqual(await p.evaluate(()=>{
+    const last=(rows,cadence=1)=>trafficAverage(rows,4,cadence).at(-1);
+    return [last([[0,40],[1,80],[2,40],[3,80]]),last([[0,20],[2,60]],2),
+      last([[0,10],[1,20],[2.5,60],[4,100]]),last([[0,10,5],[1,null,10],[2,20,15]]),
+      last([[0,90],[60,2],[61,4]]),last([[0,90],[15,5],[30,7]])]
+  }),[[3,60],[2,40],[4,65],[2,20,10],[61,3],[30,7]]);
+  assert.deepEqual(await p.evaluate(()=>{
+    const canvas={};
+    const scale=(now,x,key='A')=>trafficScale(canvas,[[[now,x]]],now,key);
+    return [scale(0,0),scale(1,80),scale(2,0),scale(16,0),scale(17,0),scale(18,80),scale(19,0,'B')]
+  }),[1,80,80,80,1,80,1]);
+  await p.setViewportSize({width:1280,height:900});
+  await p.locator('#period').selectOption('5');
+  await p.evaluate(()=>{
+    const now=Math.floor(Date.now()/1000);
+    dash.traffic=Array.from({length:300},(_,i)=>{
+      const base=i<22||i>=212&&i<245?0:i<130?20:i<212?70:40;
+      return [now-300+i,[[i===157?135:base*(i%2?2:1),base*(i%2?.15:.25)]]]
+    });
+    dash.channels=[[now-2,{A:[20e6,0],B:[30e6,0]}],[now,{A:[60e6,0],B:[20e6,0]}]];
+    window.stream.onmessage({data:JSON.stringify({now,rate:[now,[40,10],[100,20]]})});
+    window.beforePlot={stream:window.stream,traffic:JSON.stringify(dash.traffic),cpu:$('resources').toDataURL()}
+  });
+  assert.match(await p.locator('#rx b').textContent(),/^40/);
+  assert.equal(await p.locator('#legend-a').textContent(),'Приём · 40');
+  assert.match(await hover(),/Замер 40 Мбит\/с · Среднее за 4 с 60 Мбит\/с/);
+  for(const n of [1,2,8,4]){
+    await select(n);assert.equal(await seconds(),String(n));
+    assert.equal(await p.locator('#chart-peaks').isDisabled(),n===1);
+    assert.equal((await hover()).includes('Среднее за'),n!==1)
+  }
+  assert(await p.evaluate(()=>beforePlot.stream===window.stream&&beforePlot.traffic===JSON.stringify(dash.traffic)&&
+    beforePlot.cpu===$('resources').toDataURL()));
+  await p.mouse.move(0,0);
+  for(const width of [1280,768,360]){
+    await p.setViewportSize({width,height:900});
+    assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    if(process.env.UVPNC_CHART_SHOTS)await p.locator('.box:has(#traffic)').screenshot({
+      path:path.join(process.env.UVPNC_CHART_SHOTS,'chart-'+width+'.png'),scale:'css'})
+  }
+  await p.locator('#chart-second').selectOption('B');
+  await p.locator('#chart-first').selectOption('A');
+  assert.match(await hover(),/Замер 60 Мбит\/с · Среднее за 4 с 40 Мбит\/с/);
+  assert.match(await hover(),/Замер 20 Мбит\/с · Среднее за 4 с 25 Мбит\/с/);
+  await p.locator('#language-toggle').click();
+  assert.match(await hover(),/Sample 60 Mbps · Average over 4 s 40 Mbps/);
+  await p.locator('#language-toggle').click();
+  await select(8);
+  await p.locator('#chart-peaks').uncheck();
+  await p.evaluate(()=>{
+    const key='uvpnc.trafficChart';
+    localStorage.setItem(key,JSON.stringify({...JSON.parse(localStorage.getItem(key)),floor:false}))
+  });
+  await p.reload();
+  await graph.waitFor();
+  assert.equal(await seconds(),'8');
+  assert(!await p.locator('#chart-peaks').isChecked());
+  assert.equal(await p.locator('#chart-floor').count(),0);
+  assert.equal(await graph.evaluate(c=>c._scale.ceiling),1);
+  console.log('PASS traffic windows, live values, peaks, gaps, held scale, channel comparison, language and persistence')
+}
+
 async function main(){
   const browser=await chromium.launch({executablePath:process.env.CHROME_BIN||undefined,headless:true,
     args:['--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND']});
@@ -159,6 +231,7 @@ async function main(){
       assert.deepEqual(await names.allTextContents(),['Тариф 1']);
       assert(await ui('subs-pages').isHidden())
     }
+    await checkTraffic(p);
     initial.scenarios=[{id,name:'Всё через VPN',kind:'all',builtin:true}];
     initial.pool={};
     async function checkDns(settings,mode,defaultFake,expected,extra={}){
