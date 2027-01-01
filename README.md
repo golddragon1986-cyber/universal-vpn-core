@@ -21,8 +21,16 @@
 > **IPv4 fallback.** New installations use Fail-open and the router’s DNS. If the container fails, traffic may go directly through the ISP. [Review emergency mode](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Core-status#guard) before installation.
 
 1. **Prepare the router.** Save a RouterOS backup off the device and keep an independent WinBox connection from your LAN. [Check the architecture, Container package and permissions](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation#preflight).
-2. **Check the network.** Verify [HTTPS access](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Prepare-MikroTik#access). If `172.31.41.0/24` is in use, [choose another subnet](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/VETH-network#install). Setup changes client routing and DNS. Check for an active WAN list member and a working RouterOS DNS resolver independent of the container. Restrict DNS to trusted networks before enabling `allow-remote-requests`.
-3. **Choose the image.** Full uses less RAM. UPX uses less disk space. Check the minimums below and [estimate RAM under load](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation#ram-chart).
+2. **Check permissions** with `/system/device-mode/print`. Installation requires `container=yes` and `fetch=yes`. We recommend enabling `scheduler=yes` at the same time. If all three are enabled, skip this command.
+
+   ```routeros
+   /system/device-mode/update container=yes fetch=yes scheduler=yes
+   ```
+
+   Confirm on the router as instructed in the terminal. A software **Reboot** cancels the change. Check the permissions after restart. With the UvpnC scheduled task enabled, name and address changes run automatically. [When WinBox is needed](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation-profile#confirm).
+
+3. **Check the network.** Verify [HTTPS access](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Prepare-MikroTik#access). If `172.31.41.0/24` is in use, [choose another subnet](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/VETH-network#install). Setup changes client routing and DNS. Check for an active WAN list member and a working RouterOS DNS resolver independent of the container. Restrict DNS to trusted networks before enabling `allow-remote-requests`.
+4. **Choose the image.** Full uses less RAM. UPX uses less disk space. Check the minimums below and [estimate RAM under load](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation#ram-chart).
 
 **Free resources before download.** Both limits must be met. For example, ARM64 Full needs at least **85 MiB on the selected drive** and **60 MiB of free RAM**.
 
@@ -35,7 +43,7 @@
 
 ¹ x86 and x86-64 are experimental. Internal UPX installs need **16 MiB free immediately after extraction**. On x86-64 UPX allow more than 50 MiB. Keep space for filesystem overhead, subscriptions, GeoDAT and logs.
 
-**ARM64 with 128 MiB of storage.** RouterOS typically leaves 90–91 MiB free on the routers we checked. With 15 MiB set aside for data, Full falls short by about **1.9–2.9 MiB** and UPX leaves about **43.4–44.4 MiB**. [See the disk calculation](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation#arm64-storage).
+**ARM64 with 128 MiB of storage.** RouterOS typically leaves 90–91 MiB free. Full passes the disk check but leaves only 12–13 MiB for data. With 15 MiB set aside for subscriptions and logs, UPX leaves about **43–44 MiB**. [Check disk space and RAM](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation#arm64-storage).
 
 ### Quick install from Docker Hub
 
@@ -55,9 +63,11 @@ The router downloads one TAR and the scripts from GitHub. In **Files**, check th
 
 **In both installers**, press `Enter` at each of the seven name prompts to keep the defaults, or [choose your own names](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation-profile#setup). Confirm the image and drive, then check the VETH address and gateway. Open the **Panel from LAN** address printed in the terminal.
 
-**Docker Hub for image updates.** On successful installation, UvpnC sets the global RouterOS registry URL to `https://registry-1.docker.io` only if the URL, username and password are all empty. The approved RouterOS component upgrade uses the same check. Existing registry settings and hidden credentials are left untouched.
+**How the menu chooses.** It suggests Full if enough RAM is free and at least one drive fits Full. The internal drive comes first for the chosen image. To use internal storage when only an external drive fits Full, select UPX if the router meets both limits.
 
-**Already installed?** Update the panel in **Components**. Open **Core settings → Container settings → Update RouterOS components**. The panel prepares and checks the files. With standard permissions, approve the change with one command in WinBox. The command stays available until executed. [Supported source versions](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.971b/version/0.971b/universal-vpn/README.md#profile).
+**Docker Hub.** After a successful install or a confirmed RouterOS component update, UvpnC sets `https://registry-1.docker.io` only if it can verify that the registry URL, username and password are empty. [Check registry settings](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Full-image-update#registry).
+
+**Already installed?** [Update the panel](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Upgrade#path). To enable renaming on a compatible installation, open **Core settings → Container settings → Update RouterOS components**. [Follow the illustrated WinBox steps](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Installation-profile#upgrade).
 
 <details>
 <summary><strong>Manual installation, checksums and source</strong></summary>
@@ -164,8 +174,16 @@ The router follows the rules for each device. If a VPN server stops responding, 
 > **Аварийный режим IPv4.** При чистой установке включается Fail-open с DNS роутера. При отказе контейнера трафик может выйти напрямую через провайдера. До установки [проверьте условия аварийного режима](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Состояние-ядра#guard).
 
 1. **Подготовьте роутер.** Сохраните копию RouterOS на компьютере. Оставьте отдельный доступ через WinBox из локальной сети. [Проверьте архитектуру, пакет Container и разрешения](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Установка#preflight).
-2. **Проверьте сеть.** Сверьте [доступ по HTTPS](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Подготовка-MikroTik#access). Если сеть `172.31.41.0/24` занята, [выберите другую подсеть](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Сеть-VETH#install). Установка меняет маршрутизацию и DNS клиентов. Проверьте активного участника списка WAN и работу DNS роутера без контейнера. До включения `allow-remote-requests` ограничьте доступ к DNS доверенными сетями.
-3. **Выберите образ.** Full экономит ОЗУ, UPX занимает меньше места на диске. Сверьте минимумы в таблице и [оцените расход ОЗУ под нагрузкой](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Установка#ram-chart).
+2. **Проверьте разрешения** командой `/system/device-mode/print`. Для установки нужны `container=yes` и `fetch=yes`. Рекомендуем сразу разрешить `scheduler=yes`. Если все три уже включены, пропустите эту команду.
+
+   ```routeros
+   /system/device-mode/update container=yes fetch=yes scheduler=yes
+   ```
+
+   Подтвердите изменение на самом устройстве по подсказке в терминале. Обычная команда **Reboot** отменит изменение. После перезагрузки повторите проверку. Штатное задание UvpnC в планировщике автоматически применяет изменения имён и адресов. [Когда нужен WinBox](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Профиль-установки#confirm).
+
+3. **Проверьте сеть.** Сверьте [доступ по HTTPS](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Подготовка-MikroTik#access). Если сеть `172.31.41.0/24` занята, [выберите другую подсеть](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Сеть-VETH#install). Установка меняет маршрутизацию и DNS клиентов. Проверьте активного участника списка WAN и работу DNS роутера без контейнера. До включения `allow-remote-requests` ограничьте доступ к DNS доверенными сетями.
+4. **Выберите образ.** Full экономит ОЗУ, UPX занимает меньше места на диске. Сверьте минимумы в таблице и [оцените расход ОЗУ под нагрузкой](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Установка#ram-chart).
 
 **Сколько места и ОЗУ нужно до загрузки.** Установщик проверяет оба показателя. Например, для ARM64 Full должно быть свободно не менее **85 МиБ на выбранном диске** и **60 МиБ ОЗУ**.
 
@@ -178,7 +196,7 @@ The router follows the rules for each device. If a VPN server stops responding, 
 
 ¹ Сборки x86 и x86-64 экспериментальные. Для UPX на внутреннем накопителе сразу после распаковки должно оставаться **не менее 16 МиБ**. Поэтому для x86-64 UPX понадобится больше 50 МиБ. Учтите место под файловую систему, подписки, GeoDAT и логи.
 
-**ARM64 с накопителем 128 МиБ.** На проверенных роутерах после установки RouterOS свободно 90–91 МиБ. Если отвести ещё 15 МиБ под данные, для Full не хватит примерно **1,9–2,9 МиБ**, а с UPX останется около **43,4–44,4 МиБ**. [Посмотреть расчёт](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Установка#arm64-storage).
+**ARM64 с накопителем 128 МиБ.** После установки RouterOS обычно свободно 90–91 МиБ. Full пройдёт проверку диска, но на данные останется лишь 12–13 МиБ. С UPX после резерва в 15 МиБ под подписки и логи останется около **43–44 МиБ**. [Проверить место на диске и ОЗУ](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Установка#arm64-storage).
 
 ### Быстрая установка из Docker Hub
 
@@ -198,9 +216,11 @@ The router follows the rules for each device. If a VPN server stops responding, 
 
 **В обоих установщиках** сначала появятся семь запросов имён. Нажимайте `Enter`, чтобы оставить предложенные значения, или [задайте свои имена](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Профиль-установки#setup). Подтвердите образ и диск, затем проверьте адрес VETH и шлюз. Откройте адрес из строки **Panel from LAN**.
 
-**Docker Hub для обновлений образа.** После успешной установки UvpnC указывает в общих настройках RouterOS адрес `https://registry-1.docker.io`, только если адрес реестра, логин и пароль пусты. При подтверждённом обновлении компонентов RouterOS действует та же проверка. Если реестр уже задан или учётные данные скрыты, настройки сохраняются.
+**Как выбирается образ.** Если хватает ОЗУ и Full помещается хотя бы на один диск, меню предложит Full. Для выбранного образа первым идёт подходящий внутренний накопитель. Если Full помещается только на внешний диск, для установки на внутренний выберите UPX, предварительно проверив оба порога.
 
-**Контейнер уже установлен?** Обновите панель в «Компонентах». Откройте **Настройки ядра → Настройки контейнера → Обновить компоненты RouterOS**. Панель подготовит и проверит файлы. При штатных правах подтвердите операцию одной командой в WinBox. Команда доступна до выполнения. [Поддерживаемые исходные версии](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.971b/version/0.971b/universal-vpn/README.md#профиль).
+**Docker Hub.** После успешной установки или подтверждённого обновления компонентов RouterOS UvpnC укажет `https://registry-1.docker.io`, только если удалось проверить, что адрес реестра, логин и пароль пусты. [Как проверить реестр](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Обновление-образа#registry).
+
+**Контейнер уже установлен?** [Обновите панель](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Обновление#path). Если нужно включить переименование, откройте **Настройки ядра → Настройки контейнера → Обновить компоненты RouterOS**. [Как проверить совместимость и подтвердить обновление в WinBox](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Профиль-установки#upgrade).
 
 <details>
 <summary><strong>Ручная установка, контрольные суммы и исходники</strong></summary>
