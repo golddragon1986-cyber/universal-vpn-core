@@ -1185,6 +1185,10 @@ const list=v=>Array.isArray(v)?v:[];
 // Display only. The core, saved assignments and group editor keep the reserved ID.
 const sharedPoolLabel='Общий пул';
 const routeCaption=(id,label=id)=>id==='LOADBALANCE'?sharedPoolLabel:label;
+const isBalancerRoute=id=>id==='LOADBALANCE'||typeof id==='string'&&id.startsWith('BAL-');
+// Native option menus only support text. Use the text variant of the
+// scales glyph so it follows the current route's color on every platform.
+const routeOptionText=(id,label)=>isBalancerRoute(id)?'⚖︎ '+(label===id?routeCaption(id):label):label;
 const fmt=(n,d=0)=>Number.isFinite(n)?n.toLocaleString('ru-RU',{maximumFractionDigits:d}):'—';
 const txt=x=>typeof x==='string'&&x.trim()?x.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g,' '):Number.isFinite(x)?String(x):'—';
 const timestamp=(s,date=false)=>Number.isFinite(s)&&s>0?new Date(s*1000).toLocaleString('ru-RU',date?{day:'numeric',month:'short',year:'numeric'}:{hour:'2-digit',minute:'2-digit',second:'2-digit'}):'—';
@@ -1724,7 +1728,7 @@ function charts(){
   if(stamp('chart-controls',nodes)){
     for(const ctrl of [first,second]){
       const selected=ctrl.value;
-      ctrl.replaceChildren(new Option(ctrl===first?'Весь трафик Mihomo':'Без сравнения',''),...nodes.map(([v,n])=>new Option(n,v)));
+      ctrl.replaceChildren(new Option(ctrl===first?'Весь трафик Mihomo':'Без сравнения',''),...nodes.map(([v,n])=>new Option(routeOptionText(v,n),v)));
       if(channels.has(selected))ctrl.value=selected
     }
   }
@@ -1943,7 +1947,7 @@ function editorError(message=''){
   if(message)$('editor-error').scrollIntoView({block:'nearest'})
 }
 function targetChoices(control,value,inherit=false){
-  const choices=draftEdit.targets.map(t=>new Option(txt(routeCaption(t.value,t.label||t.value)),t.value));
+  const choices=draftEdit.targets.map(t=>new Option(routeOptionText(t.value,txt(routeCaption(t.value,t.label||t.value))),t.value));
   if(inherit)choices.unshift(new Option('Как у провайдера','inherit'));
   control.replaceChildren(...choices);
   if(value!==undefined)control.value=value

@@ -236,6 +236,9 @@ pub fn edit(data: &mut Value, action: &str, args: &Value, view: &Value) -> Check
         }
     }
     read(&next)?;
+    if kind=="clients" {
+        crate::personal::validate_client_changes(data,&next,view)?;
+    }
     *data = next;
     Ok(())
 }

@@ -440,12 +440,13 @@ async function sharedPool(browser,errors){
     automation:{tasks:{},balancers:{LOADBALANCE:pool,'BAL-test':{...pool,default:false,name:'Custom',failure:'LOADBALANCE'}}}};
   const page=await openPanel(browser,'overview',data,errors);
   const option=page.locator('#home-route option[value="LOADBALANCE"]');
-  assert.match(await option.textContent(),/^Общий пул( · Сейчас)?$/);
+  assert.match(await option.textContent(),/^⚖︎ Общий пул( · Сейчас)?$/);
+  assert.equal(await page.locator('#home-route option[value="BAL-test"]').textContent(),'⚖︎ Custom');
   await page.locator('nav [data-page=balancers]').click();
   const group=name=>page.locator('#balancers .au-card').filter({has:page.getByRole('heading',{name,exact:true})});
   const modal=page.locator('dialog.au-dialog[open]');
   await button(group('Custom'),'Изменить').click();
-  assert.equal(await modal.locator('option[value="LOADBALANCE"]').textContent(),'Общий пул');
+  assert.equal(await modal.locator('option[value="LOADBALANCE"]').textContent(),'⚖︎ Общий пул');
   await button(modal,'Отмена').click();
   await button(group('Общий пул'),'Изменить').click();
   assert.equal(await modal.locator('input:disabled').first().inputValue(),'Общий пул');
@@ -472,7 +473,7 @@ async function setupStart(browser,errors){
     if(action==='apply'){
       await button(wizard,'Основной маршрут').click();
       assert.equal(await button(wizard,'Сохранить выбор').count(),0);
-      assert.equal(await wizard.locator('option[value="LOADBALANCE"]').first().textContent(),'Общий пул');
+      assert.equal(await wizard.locator('option[value="LOADBALANCE"]').first().textContent(),'⚖︎ Общий пул');
       await wizard.locator('select').first().selectOption('LOADBALANCE');
       await page.waitForFunction(()=>state.preferred==='LOADBALANCE');
       await button(wizard,'Сценарии').click();

@@ -119,7 +119,7 @@ function editText(value,onInput,opts={}){
 const number=(value,change,min=0,max=60000,step=1)=>editText(value,change,{type:'number',min,max,step});
 function options(items,value,onSelect){
     const s=el('select');const known=new Set();
-    for(const [key,label] of items){if(!known.has(key)){s.add(new Option(label,key));known.add(key)}}
+    for(const [key,label] of items){if(!known.has(key)){s.add(new Option(routeOptionText(String(key).replace(/^group:/,''),label),key));known.add(key)}}
     if(value!=null&&value!==''&&!known.has(value))s.add(new Option('Недоступно · '+value,value));
     if(value!=null)s.value=value;
     s.onchange=()=>onSelect(s.value);return s

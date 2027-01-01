@@ -6,7 +6,7 @@ const row=(...nodes)=>{const a=el('div','flex wrap');a.append(...nodes);return a
 const link=(title,tab)=>{const a=el('a','button',title);a.dataset.page=tab;a.href='?tab='+tab;return a};
 const field=(label,control)=>{const a=el('label','form-field');a.append(el('span','',label),control);return a};
 const input=(value='',type='text')=>{const a=el('input');a.type=type;a.value=value;return a};
-function select(items,value){const a=el('select');for(const [v,label] of items)a.add(new Option(label,v));if(value!=null)a.value=value;return a}
+function select(items,value){const a=el('select');for(const [v,label] of items)a.add(new Option(routeOptionText(v,label),v));if(value!=null)a.value=value;return a}
 function act(title,fn,disabled=false){
  const b=button(title,async()=>{b.disabled=true;const label=b.textContent;b.textContent='Выполняется…';
  try{await fn()}catch(err){toast(err.message,true)}finally{b.disabled=false;b.textContent=label}},disabled);return b

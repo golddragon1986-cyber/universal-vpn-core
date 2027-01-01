@@ -446,7 +446,7 @@ function make(root,embedded){
      if(control.dataset.choices!==key){
        control.dataset.choices=key;
        control.replaceChildren(new Option(all,''),...[...items].map(([id,name])=>{
-         const option=new Option(name,id);
+         const option=new Option(routeOptionText(id,name),id);
          if(id.startsWith('CHANNEL-')||id.startsWith('BAL-'))option.translate=false;
          return option
        }))

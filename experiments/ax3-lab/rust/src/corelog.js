@@ -24,7 +24,7 @@
     if(document.activeElement===field)return;
     field._key=key;
     while(field.options.length>prefix)field.remove(field.options.length-1);
-    for(const name of values)field.add(new Option(routeCaption(name),name));
+    for(const name of values)field.add(new Option(routeOptionText(name,routeCaption(name)),name));
     if([...field.options].some(o=>o.value===value))field.value=value;
   }
   function selected(){

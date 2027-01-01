@@ -61,6 +61,53 @@ fn source_profile(row: &Value) -> &str {
     }
 }
 
+const DISABLED_NODE: &str = "Соединение недоступно для назначения. Сначала включите его в разделе VPN";
+const DISABLED_PROFILE: &str = "Профиль недоступен для назначения. Сначала включите его в разделе VPN";
+const LEGACY_SELECTOR: &str = "Выберите общий сценарий или конкретный маршрут для клиента";
+
+// Check the public draft catalogue *before* attach() prepares private
+// transports for existing clients. A dormant profile must not enable itself
+// merely because it was submitted as the source of a new personal scenario.
+pub(crate) fn validate_client_changes(old:&Value, next:&Value, view:&Value) -> Checked<()> {
+    let previous:BTreeMap<_,_> = list(&old["clients"]).iter()
+        .map(|r|(text(&r["id"]),r)).collect();
+    let enabled:BTreeSet<_> = list(&view["nodes"]).iter()
+        .filter(|n|n["enabled"]==true && n["stale"]!=true && n["personal_only"]!=true)
+        .map(|n|text(&n["name"])).collect();
+    for row in list(&next["clients"]) {
+        // Keep legacy assignments readable and removable. Re-enabling a
+        // client or moving a policy to a different address is a new binding.
+        if previous.get(text(&row["id"])).is_some_and(|prior|
+            ["address","list","dhcp_owner","route"].iter().all(|key| prior[*key]==row[*key])
+                && (prior["enabled"]==true || row["enabled"]!=true)) {
+            continue;
+        }
+        let route = text(&row["route"]);
+        if route=="SELECTOR" {return Err(LEGACY_SELECTOR)}
+        let target = if is_route(route) {
+            let (id,explicit)=parse(route)?;
+            let item=scenario(view,id)?;
+            let profile=source_profile(item);
+            if item["enabled"]==false || item["stale"]==true ||
+                !profile.is_empty() && !enabled.contains(profile) {
+                return Err(DISABLED_PROFILE);
+            }
+            match explicit {
+                Some(key)=>key,
+                None if profile.is_empty()=>view["preferred"].as_str().unwrap_or(text(&view["channel"])),
+                None=>continue,
+            }
+        } else {route};
+        if let Some(name)=target.strip_prefix("CHANNEL-") {
+            if name.is_empty() || !enabled.contains(name) {return Err(DISABLED_NODE)}
+        } else if (target=="LOADBALANCE" || target.starts_with("BAL-"))
+            && view["automation"]["balancers"][target]["enabled"]==false {
+            return Err(UNAVAILABLE);
+        }
+    }
+    Ok(())
+}
+
 // Bind the default channel at assignment time. A later change of the global
 // selector must not reroute clients which have a separate scenario.
 pub(crate) fn prepare(db: &mut Value, settings: &Value, view: &Value) -> Checked<()> {
@@ -363,6 +410,54 @@ mod tests {
             {"id":"d","name":"device","address":"192.168.13.8","route":format!("SCENARIO:{FIRST}"),"enabled":false},
             {"id":"e","name":"device","address":"192.168.14.8","route":"RULES","enabled":true}]},
             "automation":{"tasks":{"one":{"owner_scenario":FIRST},"any":{"name":"shared"}}}})
+    }
+    #[test]
+    fn new_assignments_check_both_profile_and_explicit_transport() {
+        let mut v=view();
+        v["nodes"]=json!([
+            {"name":"alpha","enabled":true},
+            {"name":"off","enabled":false},
+            {"name":"gone","enabled":true,"stale":true},
+            {"name":"profile-beta","enabled":false,"profile":true},
+            {"name":"profile-pinned","enabled":true,"personal_only":true}
+        ]);
+        let client=|route:&str|json!({"clients":[{"id":"a","address":"10.0.0.2","enabled":true,"route":route}]});
+        let old=client("RULES");
+        for route in ["CHANNEL-off","CHANNEL-gone","CHANNEL-missing","CHANNEL-profile-pinned",
+            "CHANNEL-profile-beta","SCENARIO:1111111111111111:CHANNEL-off"] {
+            assert_eq!(validate_client_changes(&old,&client(route),&v),Err(DISABLED_NODE),"{route}");
+        }
+        for route in [format!("SCENARIO:{OTHER}"),format!("SCENARIO:{OTHER}:CHANNEL-alpha")]{
+            assert_eq!(validate_client_changes(&old,&client(&route),&v),Err(DISABLED_PROFILE));
+        }
+        for route in ["RULES","BYPASS","DIRECT","TRANSIT","REJECT","LOADBALANCE","CHANNEL-alpha",
+            "SCENARIO:1111111111111111","SCENARIO:1111111111111111:CHANNEL-alpha"] {
+            validate_client_changes(&old,&client(route),&v).unwrap();
+        }
+        v["nodes"][3]["enabled"]=true.into();
+        validate_client_changes(&old,&client(&format!("SCENARIO:{OTHER}")),&v).unwrap();
+        v["preferred"]="CHANNEL-off".into();
+        assert_eq!(validate_client_changes(&old,&client(&format!("SCENARIO:{FIRST}")),&v),Err(DISABLED_NODE));
+        v["automation"]["balancers"]["BAL-off"]=json!({"enabled":false});
+        assert_eq!(validate_client_changes(&old,&client("BAL-off"),&v),Err(UNAVAILABLE));
+    }
+
+    #[test]
+    fn legacy_routes_may_be_removed_but_not_copied_or_reactivated() {
+        for route in ["SELECTOR","CHANNEL-off"] {
+            let old=json!({"clients":[{"id":"a","address":"10.0.0.2","enabled":true,"route":route}]});
+            let mut next=old.clone();
+            validate_client_changes(&old,&next,&view()).unwrap();
+            next["clients"][0]["enabled"]=false.into();
+            validate_client_changes(&old,&next,&view()).unwrap();
+            assert!(validate_client_changes(&next,&old,&view()).is_err());
+            assert!(validate_client_changes(&json!({}),&next,&view()).is_err());
+            next["clients"][0]["address"]="10.0.0.3".into();
+            assert!(validate_client_changes(&old,&next,&view()).is_err());
+            next["clients"][0]["route"]="RULES".into();
+            validate_client_changes(&old,&next,&view()).unwrap();
+            validate_client_changes(&old,&json!({}),&view()).unwrap();
+        }
     }
     #[test]
     fn no_profile_or_task_for_an_entirely_shadowed_network() {

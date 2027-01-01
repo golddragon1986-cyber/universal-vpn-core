@@ -20,6 +20,7 @@
   // substitute individual words in arbitrary provider messages or host names.
   const lookup = text => catalog.get(text) ?? text;
   function fragment(text) {
+    if(text.startsWith('⚖︎ '))return '⚖︎ '+lookup(text.slice(3));
     if (catalog.has(text)) return catalog.get(text);
     if (!ru.test(text)) return text;
     const disk=/^Недостаточно места на носителе\. Нужно (\d+) МиБ с резервом 8 МиБ, свободно (\d+) МиБ\. Операция остановлена\.$/u.exec(text);
@@ -397,7 +398,10 @@ window.panelI18n.add({
   "Напрямую": "Direct",
   "Блокировать": "Block",
   "Основной маршрут": "Main route",
-  "Основной маршрут · без сценария": "Main route · no scenario",
+  "Прежнее назначение": "Previous assignment",
+  "Выберите общий сценарий или конкретный маршрут для клиента": "Choose the shared scenario or a specific route for the client",
+  "Соединение недоступно для назначения. Сначала включите его в разделе VPN": "This connection is unavailable for assignment. Enable it on the VPN page first",
+  "Профиль недоступен для назначения. Сначала включите его в разделе VPN": "This profile is unavailable for assignment. Enable it on the VPN page first",
   "Автопереключение": "Automatic switching",
   "Основной": "Primary",
   "Резервный": "Backup",

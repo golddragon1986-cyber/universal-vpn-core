@@ -234,6 +234,7 @@ pub(super) fn edit(data: &mut Value, action: &str, args: &Value, view: &Value) -
     }
     let net = read(&next)?;
     policy::client_policies(&net)?;
+    crate::personal::validate_client_changes(data,&next,view)?;
     *data = next;
     Ok(())
 }
@@ -372,6 +373,22 @@ mod tests {
         assert_eq!(data["clients"], base);
         lease(&mut data, &args("cancel"), &json!([]), &live(false)).unwrap();
         assert_eq!(data, json!({"clients":[],"dhcp":[]}));
+    }
+    #[test]
+    fn disabled_target_rejects_the_entire_client_edit() {
+        let view=json!({"nodes":[{"name":"off","enabled":false}]});
+        let one=json!({"id":"a","address":"10.0.0.8","name":"A","enabled":true,"route":"DIRECT"});
+        let bad=json!({"id":"b","address":"10.0.0.9","name":"B","enabled":true,"route":"CHANNEL-off"});
+        let mut data=json!({});
+        let batch=json!({"items":[{"key":"a","row":one},{"key":"b","row":bad}]});
+        assert!(edit(&mut data,"client_change",&batch,&view).is_err());
+        assert!(super::super::edit(&mut data,"upsert",&json!({"kind":"clients","row":bad}),&view).is_err());
+        assert!(super::super::edit(&mut data,"replace",&json!({"kind":"clients","rows":[one,bad]}),&view).is_err());
+        assert_eq!(data,json!({}));
+        let mut route=args("route");
+        route["route"]="CHANNEL-off".into();
+        lease(&mut data,&route,&Value::Null,&live(false)).unwrap();
+        assert!(crate::personal::validate_client_changes(&json!({}),&data,&view).is_err());
     }
     #[test]
     fn client_batch_rejects_duplicate_rows_without_partial_updates() {

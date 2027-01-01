@@ -11,7 +11,7 @@ const block=(...children)=>define('div','box list stack',...children);
 const uid=()=>Array.from(crypto.getRandomValues(new Uint8Array(12)),v=>v.toString(16).padStart(2,'0')).join('');
 const copy=x=>JSON.parse(JSON.stringify(x));
 const split=s=>s.split(/[,\s]+/).filter(Boolean);
-const asOption=([value,label])=>new Option(label,value);
+const asOption=([value,label])=>new Option(routeOptionText(value,label),value);
 function select(entries,value){
   const n=el('select');n.append(...entries.map(asOption));
   if(value!==undefined && value!==null){
@@ -76,9 +76,14 @@ const generalHelp={
 // Older saved views can still contain the original internal target labels.
 const targetLabel=(id,label)=>({TRANSIT:'Через роутер',DIRECT:'Напрямую',LOADBALANCE:sharedPoolLabel,
   SELECTOR:'Основной маршрут',REJECT:'Заблокировать'}[id]||label||id);
-function clientChoices(s){
+const assignableNode=n=>n?.enabled===true&&!n.stale&&!n.personal_only;
+function clientChoices(s,nodes=new Map(list(s.nodes).map(n=>[n.name,n]))){
   const bypass=s.router_configured?'В обход ядра через RouterOS':'Напрямую через ядро · обход по RSC';
-  const options=list(s.network?.targets).map(t=>[t.value,targetLabel(t.value,t.label)]);
+  const options=list(s.network?.targets).filter(({value})=>{
+    if(!value||value==='SELECTOR')return false;
+    if(value.startsWith('CHANNEL-'))return assignableNode(nodes.get(value.slice(8)));
+    return !isBalancerRoute(value)||s.automation?.balancers?.[value]?.enabled!==false
+  }).map(t=>[t.value,targetLabel(t.value,t.label)]);
   return [['RULES','Общий сценарий'],['BYPASS',bypass],...options]
 }
 // A personal scenario is a client policy, never a proxy target. Keep the
@@ -86,37 +91,32 @@ function clientChoices(s){
 const personalKey=value=>/^SCENARIO:([0-9a-f]{16})(?::(.+))?$/.exec(value);
 function personalRoutes(s,check){
   const nodes=new Map(list(s.nodes).map(n=>[n.name,n]));
-  const scenarios=new Map(list(s.scenarios).filter(row=>
-    /^[0-9a-f]{16}$/.test(row.id)&&row.id!=='0000000000000000'&&!nodes.get(row.profile)?.stale
-  ).map(row=>[row.id,row]));
-  const channels=new Map();
-  for(const {value,label} of list(s.network?.targets)){
-    if(!value||['RULES','BYPASS','REJECT','SELECTOR','PASS'].includes(value))continue;
-    if(value.startsWith('CHANNEL-')){
-      const n=nodes.get(value.slice(8));
-      if(!n?.enabled||n.stale)continue
-    }
-    channels.set(value,targetLabel(value,label))
-  }
-  const title=row=>row?[!row.builtin&&row.subscription,row.name].filter(Boolean).join(' · '):'Сценарий недоступен';
+  const choices=clientChoices(s,nodes);
   const usesProfile=row=>row?.profile&&!row.builtin&&!row.kind;
+  const known=new Map(list(s.scenarios).filter(row=>
+    /^[0-9a-f]{16}$/.test(row.id)&&row.id!=='0000000000000000'
+  ).map(row=>[row.id,row]));
+  const scenarios=new Map([...known].filter(([,row])=>row.enabled!==false&&!row.stale&&
+    (!usesProfile(row)||assignableNode(nodes.get(row.profile)))));
+  const channels=new Map(choices.filter(([value])=>!['RULES','BYPASS','REJECT','PASS'].includes(value)));
+  const title=row=>row?[!row.builtin&&row.subscription,row.name].filter(Boolean).join(' · '):'Сценарий недоступен';
   const inherited=row=>usesProfile(row)?'Канал профиля':'Основной маршрут';
   function summary(value){
     const match=personalKey(value);
     if(!match)return null;
-    const [,id,channel]=match,row=scenarios.get(id);
+    const [,id,channel]=match,row=known.get(id);
     return [title(row),channel?channels.get(channel)||'Канал недоступен':inherited(row)]
   }
   const label=value=>summary(value)?.join(' · ');
   const main=s.preferred||s.channel;
-  const routeLabels=new Map(clientChoices(s));
+  const routeLabels=new Map(choices);
   const channelLabel=key=>channels.get(key)||routeLabels.get(key)||
     nodes.get(key?.replace(/^CHANNEL-/,''))?.label||'Канал недоступен';
   const profiles=new Map([...scenarios.values()].filter(usesProfile).map(row=>['CHANNEL-'+row.profile,row]));
   // One policy is stored per client. Resolve the implicit route for the
   // profile picker and filters without converting inheritance into a pin.
   function assignment(value,applied=false){
-    const match=personalKey(value),row=scenarios.get(match?.[1]);
+    const match=personalKey(value),row=known.get(match?.[1]);
     const own=usesProfile(row)&&!match?.[2];
     const key=match?match[2]||(own?'CHANNEL-'+row.profile:'SELECTOR'):value;
     const inherited=key==='RULES'||key==='SELECTOR';
@@ -176,6 +176,11 @@ function personalRoutes(s,check){
   }
   function editor(route,form){
     const current=personalKey(route.value);
+    if(!current&&!routeLabels.has(route.value)){
+      const old=route.selectedOptions[0];
+      old.textContent=route.value==='SELECTOR'?'Прежнее назначение':'Канал недоступен';
+      old.disabled=old.hidden=true
+    }
     if(!scenarios.size&&!current)return ()=>route.value;
     if(current)route.selectedOptions[0].remove();
     route.add(new Option('Персональный сценарий','SCENARIO'),1);
@@ -200,7 +205,10 @@ function personalRoutes(s,check){
       option.title=title(item);
       scenario.add(option)
     }
-    if(current&&!row)scenario.add(new Option('Сценарий недоступен',id));
+    if(current&&!row){
+      const missing=new Option(known.get(id)?.name||'Сценарий недоступен',id);
+      missing.disabled=missing.hidden=true;scenario.add(missing)
+    }
     if(!current&&value!=='RULES'){
       const none=new Option('Без сценария','');
       none.disabled=true;scenario.add(none)
@@ -220,26 +228,33 @@ function personalRoutes(s,check){
       const own=usesProfile(row);
       const key=current[2]||'SELECTOR';
       const choices=[...channels];
-      if(own||key==='SELECTOR')choices.unshift(['SELECTOR',own?
+      if(row&&(own||key==='SELECTOR'))choices.unshift(['SELECTOR',own?
         channels.get('CHANNEL-'+row.profile)||nodes.get(row.profile)?.label||'Канал профиля':'Основной маршрут']);
       route=select(choices,key);
       if(!choices.some(([v])=>v===key)){
-        route.selectedOptions[0].textContent='Канал недоступен';
-        route.selectedOptions[0].disabled=true
+        route.selectedOptions[0].textContent=selected.routeLabel;
+        route.selectedOptions[0].disabled=route.selectedOptions[0].hidden=true
       }
       route.onchange=()=>save('SCENARIO:'+id+(route.value==='SELECTOR'?'':':'+route.value))
     }else{
       route=select([['RULES',value==='RULES'?'Основной маршрут':'По правилам сценария']]);
-      const fixed=el('optgroup');fixed.label=window.uiText('Фиксированный маршрут');
-      const choices=clientChoices(s).filter(([v])=>v!=='RULES')
-        .map(([v,label])=>[v,v==='SELECTOR'?'Основной маршрут · без сценария':label]);
-      fixed.append(...choices.map(asOption));route.append(fixed);
-      if(value!=='RULES'&&!choices.some(([v])=>v===value))route.add(new Option('Канал недоступен',value));
+      const fixed=el('optgroup'),pools=el('optgroup');
+      fixed.label=window.uiText('Фиксированный маршрут');
+      pools.label=window.uiText('Балансировщики');
+      for(const entry of choices){
+        if(entry[0]==='RULES')continue;
+        (isBalancerRoute(entry[0])?pools:fixed).append(asOption(entry))
+      }
+      if(fixed.children.length)route.append(fixed);
+      if(pools.children.length)route.append(pools);
+      if(!routeLabels.has(value)){
+        const missing=new Option(value==='SELECTOR'?'Прежнее назначение':selected.routeLabel,value);
+        missing.disabled=missing.hidden=true;route.add(missing)
+      }
       route.value=value;
       route.onchange=()=>save(route.value)
     }
-    // Profiles absent from the fixed targets are still reachable by
-    // assigning their own scenario, including personal-only profiles.
+    // An enabled profile can supply its own scenario without a fixed target.
     const group=el('optgroup'),available=new Set([...route.options].map(opt=>opt.value));
     group.label=window.uiText('Профили');
     for(const [channel,item] of profiles){
@@ -272,7 +287,7 @@ function personalRoutes(s,check){
     }
     return {route,scenario}
   }
-  return {editor,label,summary,controls,assignment}
+  return {editor,label,summary,controls,assignment,choices}
 }
 window.clientPolicyLabel=(s,key)=>personalKey(key)?personalRoutes(s).label(key):clientChoices(s).find(([k])=>k===key)?.[1]||key;
 const modes=[['parallel','Параллельно'],['serial','Последовательно']];
@@ -846,7 +861,8 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
   const ip=s.veth?.ip||'—',gateway=s.veth?.gateway||'—';
   const help={...generalHelp,zones:'Включённые зоны используют реальные IP. Правки сохраняются в черновике панели, записи роутера не меняются. · DNS RouterOS · '+gateway};
   const clientRange=()=>note('Указывайте адреса LAN вне служебной подсети VETH · '+(s.veth?.network||'—'));
-  const connected=!!s.router_configured,clientOptions=clientChoices(s);
+  const personal=personalRoutes(s,check);
+  const connected=!!s.router_configured,clientOptions=personal.choices;
   const serviceTargets=[...targets.filter(([v])=>v!=='PASS'),['PASS','Продолжить проверку (PASS)']];
   if(scope?.id){
     const option=serviceTargets.find(([v])=>v==='SELECTOR');
@@ -854,7 +870,6 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
   }
   const options=kind=>kind==='rules'?serviceTargets:kind==='clients'?clientOptions:
     kind==='groups'?targets.filter(([v])=>v!=='REJECT'):targets;
-  const personal=personalRoutes(s,check);
   const label=(v,kind)=>kind==='clients'&&personalKey(v)?personal.label(v):
     (kind==='clients'?clientOptions:targets).find(([k])=>k===v)?.[1]||targetLabel(v);
   // Only the scenario name identifies an editor. The following channel

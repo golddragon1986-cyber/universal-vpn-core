@@ -22,12 +22,12 @@ const status={
     {name:'off',channel:'CHANNEL-off',label:'Via B',enabled:false}],
   network:{
     clients:[{id:'one',address:'10.0.0.7',name:'Office',enabled:true,list:'',route:'RULES'}],
-    targets:['SELECTOR','DIRECT','TRANSIT','REJECT','LOADBALANCE','CHANNEL-good','CHANNEL-off'].map(value=>
-      ({value,label:value==='CHANNEL-good'?'Via A':value})),
+    targets:['SELECTOR','DIRECT','TRANSIT','REJECT','LOADBALANCE','BAL-test','BAL-off','CHANNEL-good','CHANNEL-off','CHANNEL-profile-gone'].map(value=>
+      ({value,label:value==='CHANNEL-good'?'Via A':value==='BAL-test'?'Office VPN':value})),
     hosts:[],groups:[],zones:[],routes:[],rules:[],providers:[]
   },
   vpn:{},traffic:{},subs:[],personal:{[profile]:{name:'EU',channels:['CHANNEL-good'],profile:'profile-eu'}},
-  automation:{tasks:{
+  automation:{balancers:{'BAL-off':{enabled:false}},tasks:{
     'vpn-health':{name:'Probe all',enabled:true,steps:[],interval:120},
     personal:{name:'Group job',owner_scenario:profile,owner_scope:'personal',enabled:true,steps:[],interval:300},
     idle:{name:'Inactive group',owner_scenario:base,owner_scope:'personal',enabled:true,steps:[],interval:300}
@@ -176,8 +176,20 @@ async function main(){
     assert.equal(await route.inputValue(),'RULES');
     assert.equal(await selected(route),'Основной маршрут · Сейчас');
     assert.equal(await route.getAttribute('title'),'Основной маршрут · Via A');
-    assert.equal(await route.locator('option[value="SELECTOR"]').textContent(),'Основной маршрут · без сценария');
-    assert.equal(await route.locator('option[value="LOADBALANCE"]').textContent(),'Общий пул');
+    const disabledTargets=['SELECTOR','CHANNEL-off','CHANNEL-profile-gone','SCENARIO:'+profile,'BAL-off'];
+    assert(!(await options(route)).some(key=>disabledTargets.includes(key)));
+    const pools=route.locator('optgroup[label="Балансировщики"]');
+    assert.deepEqual(await pools.locator('option').allTextContents(),['⚖︎ Общий пул','⚖︎ Office VPN']);
+    assert.equal(await route.locator('optgroup[label="Фиксированный маршрут"] option[value="LOADBALANCE"]').count(),0);
+    for(const action of ['Добавить клиента','Списком']){
+      await btn(page.locator('#clients'),action).click();
+      const chooser=dialog.locator('select:has(option[value="SCENARIO"])');
+      assert(!(await options(chooser)).some(key=>disabledTargets.includes(key)));
+      await chooser.selectOption('SCENARIO');
+      assert(!(await options(scenario)).includes(profile));
+      assert(!(await options(channel)).includes('CHANNEL-off'));
+      await btn(dialog,'Отмена').click()
+    }
     assert.equal(await selected(policyName),"Общий сценарий · Сейчас");
     const filterRoute=page.locator('#clients .cp-tools select').first();
     const filterScenario=page.locator('#clients .cp-tools select').last();
@@ -199,6 +211,9 @@ async function main(){
     assert.match(await page.locator('.cp-sync').innerText(),/172\.22\.1\.1:19091/);
     assert.match(await page.locator('.cp-sync').innerText(),/Конфликт порта 19091/);
     assert.equal(status.pending,false);
+    status.nodes[0].enabled=status.nodes[0].independent=true;
+    status.revision++;
+    await page.evaluate(v=>{state=v;window.renderNetwork(v,'clients')},status);
     await setChoice(route,'SCENARIO:'+profile);
     assert.equal(edits.at(-1).args.row.route,'SCENARIO:'+profile);
     assert.equal(edits.at(-1).args.row.name,'Office');
@@ -210,14 +225,14 @@ async function main(){
     await setChoice(policyName,builtin);
     assert.equal(await selected(route),'Основной маршрут');
     await setChoice(route,'LOADBALANCE');
-    assert.equal(await selected(route),'Общий пул');
+    assert.equal(await selected(route),'⚖︎ Общий пул');
     assert.equal(edits.at(-1).args.row.route,'SCENARIO:'+builtin+':LOADBALANCE');
     await setChoice(route,'CHANNEL-good');
     assert(!(await options(policyName)).includes(profile));
     const chosen='SCENARIO:'+builtin+':CHANNEL-good';
     assert.equal(edits.at(-1).args.row.route,chosen);
     assert.equal(await selected(route),'Via A');
-    assert.equal(await route.locator('option[value="LOADBALANCE"]').textContent(),'Общий пул');
+    assert.equal(await route.locator('option[value="LOADBALANCE"]').textContent(),'⚖︎ Общий пул');
     assert.equal(await selected(policyName),status.scenarios[1].name);
     assert.deepEqual(await row.locator('.cp-actions button').allTextContents(),['Включено','Удалить']);
     assert.equal(await page.locator('.cp-matrix').getByRole('button',{name:'JSON',exact:true}).count(),0);
@@ -294,6 +309,7 @@ async function main(){
     assert(await row.locator('.cp-actions').evaluate(el=>el.children.length===2&&el.scrollWidth<=el.clientWidth+1));
     await page.locator('#language-toggle').click();
     await btn(dhcp,'Add to clients').waitFor();
+    assert.equal(await route.locator('option[value="LOADBALANCE"]').innerText(),'⚖︎ Shared pool');
     assert(await dhcp.locator('.dl-actions').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
     assert.match(await selected(route),/Current$/);
     assert.match(await selected(policyName),/Current$/);
@@ -306,7 +322,9 @@ async function main(){
         {id:'two',enabled:true,address:'10.0.0.8',route:'SCENARIO:'+id},
         {id:'fixed',enabled:true,address:'10.0.0.9',route:'CHANNEL-good'},
         {id:'inactive',enabled:false,address:'10.0.0.10',route:'RULES'},
-        {id:'bypass',enabled:true,address:'10.0.0.12',route:'BYPASS'}
+        {id:'bypass',enabled:true,address:'10.0.0.12',route:'BYPASS'},
+        {id:'legacy',enabled:true,address:'10.0.0.13',route:'SELECTOR'},
+        {id:'off',enabled:true,address:'10.0.0.14',route:'CHANNEL-off'}
       ];
       window.renderNetwork(data,'clients')
     },{data:status,id:profile});
@@ -317,8 +335,12 @@ async function main(){
     assert.equal(await page.locator('tr[data-client-id="inactive"] .is-current').count(),0);
     assert(!(await options(page.locator('tr[data-client-id="fixed"] td:nth-child(3) select'))).includes(profile));
     assert.deepEqual(await options(page.locator('tr[data-client-id="bypass"] td:nth-child(3) select')),['RULES','']);
+    for(const id of ['legacy','off']){
+      const missing=page.locator('tr[data-client-id="'+id+'"] td:nth-child(2) option:checked');
+      assert(await missing.evaluate(o=>o.disabled&&o.hidden));
+    }
     await filterRoute.selectOption('CHANNEL-profile-eu');
-    assert.deepEqual(await options(filterScenario),['','RULES',profile]);
+    assert.deepEqual(await options(filterScenario),['','RULES',profile,'NONE']);
     await filterScenario.selectOption(profile);
     assert.equal(await page.locator('.cp-matrix tbody tr').count(),1);
     assert(await assigned.isVisible());

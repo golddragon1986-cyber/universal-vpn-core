@@ -11,7 +11,7 @@ const hint=v=>el('div','hint',v);
 const heading=v=>el('h2','',v);
 const field=(label,control)=>make('label','form-field',hint(label),control);
 function pick(rows,value){
-  const c=el('select');c.append(...rows.map(([key,name])=>new Option(name,key)));if(value!=null)c.value=value;return c
+  const c=el('select');c.append(...rows.map(([key,name])=>new Option(routeOptionText(key,name),key)));if(value!=null)c.value=value;return c
 }
 const mutate=(...args)=>writeControl(act(...args));
 function act(text,fn,disabled=false,main=false){

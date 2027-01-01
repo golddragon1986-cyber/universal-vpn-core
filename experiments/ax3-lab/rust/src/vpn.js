@@ -135,7 +135,7 @@ const box=(checked=false,title='')=>{
 };
 function selector(items,selected='',aria=''){
   const c=el('select');c.setAttribute('aria-label',aria||'Значение');
-  items.forEach(([k,name])=>c.add(new Option(name,String(k??''))));
+  items.forEach(([k,name])=>c.add(new Option(routeOptionText(k,name),String(k??''))));
   c.value=String(selected??'');if(c.selectedIndex<0)c.selectedIndex=0;
   return c
 }

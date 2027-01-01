@@ -121,7 +121,7 @@ function mount(host){
       if(signature!==sig){
         signature=sig;
         const option=(id,name,active,disabled=false)=>{
-          const opt=new Option(join(name,id===active&&'Сейчас'),id);
+          const opt=new Option(routeOptionText(id,join(name,id===active&&'Сейчас')),id);
           opt.classList.toggle('is-current',id===active);
           opt.disabled=disabled;return opt
         };

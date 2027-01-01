@@ -9,6 +9,7 @@ struct Plan {
     blocked: BTreeSet<String>,
     destination: String,
     affected: BTreeSet<String>,
+    reassigns_clients: bool,
 }
 
 impl Plan {
@@ -223,7 +224,9 @@ impl Plan {
                 ("groups", "route", "Группа DNS"),
             ] {
                 if let Some(rows) = network.get_mut(key) {
-                    self.rows(rows, field, title);
+                    if self.rows(rows, field, title) && key=="clients" {
+                        self.reassigns_clients=true;
+                    }
                 }
             }
         }
@@ -270,7 +273,8 @@ impl Plan {
                 key.starts_with("CHANNEL-")
                     && nodes
                         .iter()
-                        .any(|n| n["profile"] != true && n["channel"] == key && remains(n))
+                        .any(|n| n["profile"] != true && n["channel"] == key && remains(n)
+                            && (!self.reassigns_clients || n["enabled"]==true))
             })
             .map(|i| json!({"value":i["value"],"label":i["label"]}))
             .collect()
@@ -360,6 +364,7 @@ pub(crate) fn prepare(
         references: BTreeSet::new(),
         blocked,
         affected: BTreeSet::new(),
+        reassigns_clients: false,
         destination: if edit {
             s(&args["destination"]).to_owned()
         } else {
@@ -417,6 +422,17 @@ mod tests {
           "channels":["CHANNEL-old","CHANNEL-new","LOADBALANCE","DIRECT","CHANNEL-profile-main","BAL-empty"],
           "targets":[{"value":"CHANNEL-old"},{"value":"CHANNEL-new"},{"value":"LOADBALANCE"},{"value":"DIRECT"},{"value":"CHANNEL-profile-main"},{"value":"BAL-empty"}],
           "scenarios":[{"id":"p","name":"One"},{"id":"other","name":"Two"},{"id":"provider","profile":"profile-main"}]})
+    }
+    #[test]
+    fn disabled_node_is_not_a_client_transfer_destination() {
+        let mut v=view();
+        v["nodes"][1]["enabled"]=false.into();
+        let mut modules=json!({"network":{"clients":[{"route":"CHANNEL-old","enabled":true}]}});
+        let mut overrides=json!({});
+        let args=json!({"subscription":"s","destination":"CHANNEL-new"});
+        let preview=prepare(&mut modules,&mut overrides,&Value::Null,&v,&args,false).unwrap();
+        assert!(!list(&preview["choices"]).iter().any(|r|r["value"]=="CHANNEL-new"));
+        assert!(prepare(&mut modules,&mut overrides,&Value::Null,&v,&args,true).is_err());
     }
     #[test]
     fn preview_and_transfer_only_route_fields() {

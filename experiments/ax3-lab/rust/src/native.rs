@@ -1065,6 +1065,7 @@ pub(crate) fn personal_transition(view: &Value, owner: &str, target: &str, route
     unchanged(&input)?;
     scenario(view, target)?;
     crate::personal::retarget(&mut input["modules"], owner, target, route)?;
+    crate::personal::validate_client_changes(&view["network"], &input["modules"]["network"], view)?;
     let mut modules = input["modules"].take();
     crate::personal::prepare(&mut modules, &input["overrides"], view)?;
     input["modules"] = modules;

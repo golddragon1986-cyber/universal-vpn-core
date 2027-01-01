@@ -397,8 +397,8 @@ function ruleModel(data,settings,version){
 }
 const inheritedRoute=(ordinary,route)=>(ordinary?'Исходный маршрут · ':'Как у провайдера · ')+route;
 function defaultChoices(restored,{ctx,ordinary,initial,controls,routes},t){
-   restored.replaceChildren(new Option(inheritedRoute(ordinary,ctx.target(initial.target)),'inherit'),...controls.map(([t,l])=>new Option(l,t)));
-   if(t!=='inherit'&&!routes.has(t))restored.add(new Option(ctx.target(t),t));
+   restored.replaceChildren(new Option(inheritedRoute(ordinary,ctx.target(initial.target)),'inherit'),...controls.map(([t,l])=>new Option(routeOptionText(t,l),t)));
+   if(t!=='inherit'&&!routes.has(t))restored.add(new Option(routeOptionText(t,ctx.target(t)),t));
    restored.value=t;
  }
 function ruleHead(){
