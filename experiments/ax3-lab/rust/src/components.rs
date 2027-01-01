@@ -1,4 +1,4 @@
-//! GitHub catalog and installers for the two optional ARM sidecars. No user-provided
+//! GitHub catalog and installers for the two optional VPN clients. No user-provided
 //! URLs, shell commands, archive paths or unverified binaries reach exec.
 mod history;
 mod cleanup;
@@ -136,29 +136,34 @@ impl Entry {
                 .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
     }
 }
-// Pinned SHA-256 values from the GitHub release assets API. They also allow
-// installation from a pre-positioned official archive when GitHub is down.
+// The fallback catalog also authorizes pre-positioned archives. Never share
+// a filename, size or digest across architectures, even for the same tag.
 fn pinned(client: &str) -> Option<Entry> {
-    // The pinned sizes and hashes below are valid only for ARM64 archives.
-    if ARMV7 || PC {
-        return None;
-    }
-    let (version, size, digest) = if client == "xray" {
-        (
-            "v26.11.9",
-            15_231_921,
-            "64ed6858982a7f5eb85d88b811089063bd4f17561f4c8f44e0f1dc8e6f6430be",
-        )
-    } else {
-        (
-            "v1.14.9",
-            30_115_024,
-            "798cc2578d0dc756e7f0326dad9c9ec50dcfe9257cbfcda3c2cb09899e66ed06",
-        )
+    pinned_for(client, if ARMV7 { "armv7" } else { GOARCH })
+}
+fn pinned_for(client: &str, arch: &str) -> Option<Entry> {
+    let (version, size, digest) = match (client, arch) {
+        ("xray", "arm64") => ("v26.12.31", 15_645_047,
+            "4ec39fc76592cc756f213157852600e2b973721367f84cae63015ddffa8b3b03"),
+        ("xray", "armv7") => ("v26.12.31", 16_415_909,
+            "b912e3b77a1bced1ed2f5657cd6061eb6982d92ad2ec45cb35abc05b04d42fc5"),
+        ("xray", "386") => ("v26.12.31", 16_449_407,
+            "3182ca8f62f1cdb5e6a9c4739bb007c72159bdd8738f674241e74581fe7e1ff8"),
+        ("xray", "amd64") => ("v26.12.31", 17_227_484,
+            "0bbcb82064445b3bac014f36769a5edb0450572648663980b37348c4ecd2b6dd"),
+        ("sing-box", "arm64") => ("v1.14.13", 28_505_210,
+            "8ce379c657fb5122ca6bc1482064908913c44bebb289b3f993f2371e387300fd"),
+        ("sing-box", "armv7") => ("v1.14.13", 28_683_020,
+            "68aa2d3dfabb7e556664e0bec9c6d2cb58279e37598afee3b622dcaebf628449"),
+        ("sing-box", "386") => ("v1.14.13", 29_969_908,
+            "0db4a21d77f3a9d72647bd3fd48d877dee22e6679ae52389e15cf79100781230"),
+        ("sing-box", "amd64") => ("v1.14.13", 31_199_985,
+            "a80076c89e8f9fcd49c74cf8a75e3a4625fe5d0e8061d65780fba3be595e4d55"),
+        _ => return None,
     };
     Some(Entry {
         version: version.into(),
-        asset: files(client, version).remove(0),
+        asset: files_for(client, version, arch).remove(0),
         size,
         sha256: digest.into(),
     })
@@ -1419,7 +1424,17 @@ mod tests {
         assert_eq!(files_for("sing-box", tag, "armv7"),
             ["sing-box-1.2.3-linux-armv7-musl.tar.gz", "sing-box-1.2.3-linux-armv7.tar.gz"]);
         for client in CLIENTS {
-            assert_eq!(pinned(client).is_some(), !ARMV7 && !PC);
+            let selected = pinned(client).unwrap();
+            assert!(selected.valid(client));
+            let mut digests = std::collections::HashSet::new();
+            for arch in ["arm64", "armv7", "amd64", "386"] {
+                let e = pinned_for(client, arch).unwrap();
+                assert_eq!(e.version, selected.version);
+                assert_eq!(e.asset, files_for(client, &e.version, arch)[0]);
+                assert!(digests.insert(e.sha256.clone()));
+                assert_eq!(e.valid(client), e == selected);
+            }
+            assert!(pinned_for(client, "unknown").is_none());
             let foreign = json!({"version":tag,"asset":files_for(client,tag,if ARMV7 { "arm64" } else { "armv7" })[0],
                 "size":12345,"sha256":"a".repeat(64)});
             let cache = json!({client: {"items":[foreign.clone()]}});
@@ -1469,8 +1484,7 @@ mod tests {
     }
 
     #[test]
-    fn official_arm64_archives_when_available() {
-        if PC || ARMV7 { return; }
+    fn official_archives_when_available() {
         let Some(dir) = std::env::var_os("UVPNC_TEST_RELEASES") else {
             return;
         };
@@ -1495,7 +1509,7 @@ mod tests {
             assert_eq!(sha.len(), 64);
             elf(&mut out).unwrap();
             eprintln!(
-                "{client}: ELF64 AArch64 · {} bytes",
+                "{client}: {PLATFORM} · {} bytes",
                 out.metadata().unwrap().len()
             );
             drop(out);

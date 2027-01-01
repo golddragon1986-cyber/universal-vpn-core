@@ -181,7 +181,7 @@ mod tests {
             previous_entry(&installed[client]["entry"], client).unwrap_or_else(|| pinned(client).unwrap());
         let hash = if entry == pinned(client).unwrap() {
             // SHA-256 of xray after extracting pinned Xray-linux-arm64-v8a.zip.
-            "c2d1e66a130556d32089adcf38202fcb6f9027e41fb456cc2cda9a5fabdc093a"
+            "baa3c10832fd2c53b7a0c113c7130c3db373b7b1b9804bef9f82159cd9e76673"
         } else {
             s(&installed[client]["digest"])
         };

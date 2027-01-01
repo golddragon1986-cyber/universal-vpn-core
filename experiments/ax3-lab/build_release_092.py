@@ -24,6 +24,8 @@ from build_release_091 import (
 )
 
 VERSION = "0.92b"
+CORE_PREDECESSOR = {"0.95b": "0.95rc", "0.96b": "0.95b", "0.97b": "0.96b",
+                    "0.971b": "0.97b", "0.98b": "0.971b"}
 
 
 def encode(value):
@@ -31,9 +33,9 @@ def encode(value):
 
 
 def core_assets(base, pins, inputs, core_source=None, release=VERSION):
-    if release in ("0.95b", "0.96b", "0.97b", "0.971b"):
+    if release in CORE_PREDECESSOR:
         # Pin the complete source archive and metadata to the preceding build.
-        prior = {"0.95b": "0.95rc", "0.96b": "0.95b", "0.97b": "0.96b", "0.971b": "0.97b"}[release]
+        prior = CORE_PREDECESSOR[release]
         check(core_source is not None, f"Use --core-source with the published {prior} Mihomo source ZIP")
         kit = Path(__file__).resolve().parents[2] / "version" / prior / "universal-vpn"
         refs = sums(regular(kit / "SHA256SUMS"))
@@ -181,7 +183,7 @@ def build(base, inputs, output, revision, upx, release=VERSION, core_source=None
                base_version=prior["version"], upgrade_from="0.9b",
                tested_upgrade_from=["0.9b", "0.91b"] + (["0.92b"] if release == "0.93b" else []), mihomo_source_sha256=sha(sources),
                rust_release_opt_level="z", images={})
-    if release in ("0.95rc", "0.95b", "0.96b", "0.97b", "0.971b"):
+    if release == "0.95rc" or release in CORE_PREDECESSOR:
         doc["mihomo_tags"] = core["tags"]
         doc["extra_patches"] = {
             arch: doc["extra_patches"].get(arch, []) +
@@ -191,6 +193,10 @@ def build(base, inputs, output, revision, upx, release=VERSION, core_source=None
     if release not in CONTRACT["historical"]:
         doc["update"] = CONTRACT["template"].copy()
         doc["tested_upgrade_from"] = []
+    bases = {}
+    if release == "0.98b":
+        from alpine_098 import load_bases
+        bases, doc["alpine_packages"] = load_bases(inputs)
     output.parent.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         kit = Path(tmp) / release
@@ -214,7 +220,7 @@ def build(base, inputs, output, revision, upx, release=VERSION, core_source=None
                 old = prior["images"][name]
                 check(old["sha256"] == pins[name], "Image hash mismatch")
                 row = image(base / name, old, registry / name, files,
-                            revision, release=release, layered=layered)
+                            revision, release=release, layered=layered, base_updates=bases.get(cpu))
                 doc["images"][name] = compatibility_tar(kit,name,row) if dual else row
                 check_image(release, name.removeprefix("universal-vpn-core-").removesuffix(".tar"), doc["images"][name])
         (kit / "BUILD-INFO.json").write_bytes(encode(doc))
@@ -235,7 +241,7 @@ if __name__ == "__main__":
         cli.add_argument("--" + key, type=Path, required=True)
     cli.add_argument("--revision", required=True)
     cli.add_argument("--release", default=VERSION)
-    cli.add_argument("--core-source", type=Path, help="0.97b source ZIP for 0.971b, 0.96b source ZIP for 0.97b, 0.95b source ZIP for 0.96b, 0.95rc source ZIP for 0.95b, or the 0.93b Fix 1 ZIP for 0.94b and 0.95rc")
+    cli.add_argument("--core-source", type=Path, help="Mihomo source ZIP from the pinned predecessor (0.971b for 0.98b), or the 0.93b Fix 1 ZIP for 0.94b and 0.95rc")
     try:
         build(**vars(cli.parse_args()))
     except ContractError as error:

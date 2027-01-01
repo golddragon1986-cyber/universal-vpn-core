@@ -850,13 +850,16 @@ mod tests {
                     assert_eq!(item["manifest"], r.manifest);
                     assert_eq!(item["mihomo"], r.mihomo.hash);
                     assert_eq!(item["upx"], upx);
-                    assert_eq!(item["downgrade"], *tag != "v0.971b");
+                    // This fixture fixes the image at 0.971b. A newer panel also
+                    // makes the newest historical core a downgrade.
+                    let lower = *tag != "v0.971b" || version(native::PANEL_VERSION) > version("0.971b");
+                    assert_eq!(item["downgrade"], lower);
                     let mut selection = Selection {component:Kind::Mihomo, tag:tag.to_string(),
                         manifest:Some(r.manifest.clone()), digest:r.mihomo.hash.clone(),
-                        current:"f".repeat(64), downgrade:*tag != "v0.971b", reinstall:false};
-                    selection.intent("0.971b","0.971b").unwrap();
+                        current:"f".repeat(64), downgrade:lower, reinstall:false};
+                    selection.intent(native::PANEL_VERSION,"0.971b").unwrap();
                     selection.downgrade = !selection.downgrade;
-                    assert_eq!(selection.intent("0.971b","0.971b"), Err(DOWNGRADE));
+                    assert_eq!(selection.intent(native::PANEL_VERSION,"0.971b"), Err(DOWNGRADE));
                     if let Some(root) = std::env::var_os("UVPNC_TEST_CORE_KITS") {
                         let path = Path::new(&root).join(format!("release-{}",r.version)).join(&r.tar.name);
                         check_binary(File::open(path).unwrap(), &r, Kind::Mihomo);

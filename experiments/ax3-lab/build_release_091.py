@@ -123,7 +123,7 @@ def notices(old, arch):
     return head.rstrip() + b"\n\nMihomo source and UvpnC patches: " + SOURCE.encode() + b"\n"
 
 
-def image(src, old, target, files, revision, *, release=VERSION, layered=False):
+def image(src, old, target, files, revision, *, release=VERSION, layered=False, base_updates=None):
     arch, suffix = IMAGES[src.name]
     check(old["version"] in (BASE_VERSION + suffix, VERSION + suffix) and old["platform"] == PLATFORMS[arch],
           "Wrong image version or platform")
@@ -139,6 +139,9 @@ def image(src, old, target, files, revision, *, release=VERSION, layered=False):
         STAMP: (sha((old["version"] + "\n").encode()), (version + "\n").encode()),
         NOTICES: (sha(previous), notices(previous, arch).replace(VERSION.encode(), release.encode())),
     }
+    if base_updates:
+        check(not updates.keys() & base_updates.keys(), "Alpine updates overlap application files")
+        updates.update(base_updates)
     payload, fingerprint, sizes = layer(raw, updates)
     del raw
     cfg = config["config"]
