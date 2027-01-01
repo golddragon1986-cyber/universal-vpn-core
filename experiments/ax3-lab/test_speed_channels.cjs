@@ -72,11 +72,13 @@ const state = {active,channel:'BAL-warp',preferred:'BAL-warp',revision:4,pending
           }
           if(action==='start'){
             assert.deepEqual(args.limits,{seconds:20,mib:160});
+            assert.equal(args.server,args.route==='channels'?'wtnet':'cloudflare');
             calls.push(args.route);
             const nodes=channels.filter(n=>args.route==='channels'||args.route===n.channel);
+            const colos=args.server==='cloudflare'?['HEL']:null;
             const routes=nodes.map(n=>({route:n.channel,label:n.label,
-              results:[1,4].map(streams=>({streams,passes:[{mbps:21.5},{mbps:23}]}))}));
-            report={ok:true,run_id:42,running:true,status:'running',routes,done:1,total:4*routes.length,
+              results:[1,4].map(streams=>({streams,passes:[{mbps:21.5,colos},{mbps:23,colos:colos&&streams===4?['AMS','HEL']:colos}]}))}));
+            report={ok:true,server:args.server,run_id:42,running:true,status:'running',routes,done:1,total:4*routes.length,
               current:{route:routes[0].route,streams:1,pass:2}};
           }
           if(action==='stop'){
@@ -224,6 +226,13 @@ const state = {active,channel:'BAL-warp',preferred:'BAL-warp',revision:4,pending
     await select.waitFor();
     assert(await box.getByText(/Измерение использует действующую конфигурацию/).isVisible());
     assert.equal(await select.inputValue(),'basic');
+    const server=box.locator('#sp-router-server');
+    assert.equal(await server.inputValue(),'cloudflare');
+    assert.match(await box.innerText(),/Cloudflare выбирает ближайший/);
+    assert.doesNotMatch(await box.innerText(),/speedtest\.wtnet/);
+    await server.selectOption('wtnet');
+    assert.match(await box.innerText(),/speedtest\.wtnet/);
+    await server.selectOption('cloudflare');
     assert.deepEqual(await select.locator('optgroup option').allTextContents(),channels.map(n=>n.label));
     await select.selectOption('all');
     assert.match(await box.innerText(),/1280 МиБ/);
@@ -232,6 +241,10 @@ const state = {active,channel:'BAL-warp',preferred:'BAL-warp',revision:4,pending
     await button.click();
     await box.getByText('Остановить измерение',{exact:true}).waitFor();
     assert(await select.isDisabled());
+    assert(await server.isDisabled());
+    assert.equal(await server.inputValue(),'cloudflare');
+    assert.match(await box.locator('tbody').innerText(),/HEL · Helsinki/);
+    assert.match(await box.locator('tbody').innerText(),/AMS · Amsterdam, HEL · Helsinki/);
     assert.equal(await box.locator('tbody tr').count(),1);
     await page.locator('#diag-trace').click();
     assert(await box.isHidden());
@@ -243,11 +256,22 @@ const state = {active,channel:'BAL-warp',preferred:'BAL-warp',revision:4,pending
     assert.equal(await select.inputValue(),channels[0].channel);
     await button.click();
     await box.getByText(/Завершённые проходы сохранены/).waitFor();
+    assert(await server.isEnabled());
+    saved.unshift({...report,source:'router',at:Date.now(),id:'r-cf'},
+      {...report,source:'router',server:undefined,at:Date.now(),id:'r-old',routes:[{route:'DIRECT',results:[]}]});
+    await page.evaluate(version=>window.speedHistory.watch({history_version:version,history_id:'r-cf'}),saved.length);
+    const cf=page.locator('#sp-records [data-run=r-cf]');
+    await cf.locator('tbody').waitFor();
+    assert.match(await cf.locator('.sp-meta').innerText(),/Сервер измерения · Cloudflare/);
+    assert.match(await cf.locator('tbody').innerText(),/HEL · Helsinki/);
+    assert.match(await page.locator('#sp-records [data-run=r-old] summary').innerText(),/WTnet/);
+    await server.selectOption('wtnet');
     await select.selectOption('channels');
     assert.match(await box.innerText(),/800 МиБ/);
     await button.click();
     await box.locator('tbody tr').nth(4).waitFor();
     assert.equal(await box.locator('tbody strong').count(),20);
+    assert.doesNotMatch(await box.locator('tbody').innerText(),/Helsinki/);
     assert.deepEqual(await box.locator('tbody td:first-child').allTextContents(),channels.map(n=>n.label));
     await button.click();
     await box.getByText(/Завершённые проходы сохранены/).waitFor();
@@ -276,6 +300,8 @@ const state = {active,channel:'BAL-warp',preferred:'BAL-warp',revision:4,pending
     assert(await modes.getByRole('button',{name:'From client',exact:true}).isVisible());
     assert.equal(await page.locator('#diagnostics').getByText('Connection speed',{exact:true}).count(),0);
     assert.equal(await select.inputValue(),'channels');
+    assert.equal(await server.inputValue(),'wtnet');
+    assert.equal(await server.locator('option[value=cloudflare]').innerText(),'Cloudflare · nearest');
     assert.equal(await select.locator('option[value=channels]').innerText(),'All enabled channels');
     await page.evaluate(v=>window.renderSpeed({...v,health_nodes:[],channel:'DIRECT'}),state);
     assert.equal(await select.inputValue(),'basic');
@@ -298,7 +324,9 @@ const state = {active,channel:'BAL-warp',preferred:'BAL-warp',revision:4,pending
       Date.now=()=>now+95000
     });
     await page.waitForFunction(()=>!document.getElementById('sp-launch').disabled);
-    assert.equal(saved.length,3,'no timed restart after cooldown');
+    assert.equal(saved.filter(r=>r.source==='client').length,3,'no timed restart after cooldown');
+    await page.locator('#sp-router').click();
+    assert.equal(await server.inputValue(),'wtnet','remember the chosen server after reload');
     assert.deepEqual(errors,[]);
     console.log('PASS individual and batch speed tests, applied channels, cancel, RU/EN and 320–1422 px');
   }finally{await browser.close()}

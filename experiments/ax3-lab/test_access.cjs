@@ -378,6 +378,7 @@ async function run(fresh){
         assert(await b.locator('#sp-channel').isDisabled());
         assert(await b.locator('#sp-launch').isDisabled());
         await b.locator('#sp-router').click();
+        assert(await b.locator('#sp-router-server').isDisabled());
         assert(await b.locator('#speed-native button.primary').isDisabled());
       }
       if(id==='quick-setup'){

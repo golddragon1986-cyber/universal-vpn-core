@@ -4,7 +4,7 @@ use super::*;
 use sha2::{Digest, Sha256};
 use std::net::{IpAddr, ToSocketAddrs};
 
-const HOST: &str = "speed.cloudflare.com";
+pub(super) const HOST: &str = "speed.cloudflare.com";
 const MAX_TIME: Duration = Duration::from_secs(60);
 // Encrypted wire bytes include handshakes, headers and TLS records.
 // The UI enforces the exact 3:2 split on the measured plaintext payload.

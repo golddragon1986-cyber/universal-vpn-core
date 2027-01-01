@@ -4,6 +4,9 @@
   const choices = {basic:'Основные маршруты', channels:'Все включённые каналы', all:'Все маршруты и каналы',
     scenario:'По сценарию', DIRECT:'Напрямую', selected:'Основной маршрут'};
   let view, config, target='basic', data, issue='', busy=false, reading=false, serial=0, timer;
+  const serverKey='uvpnc.speed.router.server';
+  let server='cloudflare';
+  try{if(localStorage.getItem(serverKey)==='wtnet')server='wtnet'}catch{}
   const visible = () => $('speed-native') && !$('speed-native').closest('[hidden]') && !document.hidden;
   const live = () => window.telemetryLive?.()===true;
   function routeLabel(report,key,savedLabel) {
@@ -32,6 +35,8 @@
     const box=el('div');
     if(Number.isFinite(pass.mbps))box.append(el('strong','',fmt(pass.mbps,1)+' Мбит/с'));
     else box.append(el('span','negative',list(pass.errors).join('. ')||'Нет данных'));
+    const sites=list(pass.colos);
+    if(sites.length)box.append(el('br'),el('small','dim',sites.map(window.speedSiteLabel).join(', ')));
     if(pass.retries)box.append(el('br'),el('small','dim','Повторов подключения — '+pass.retries));
     return box;
   }
@@ -64,7 +69,29 @@
     select.value=target;
     if(!select.value)select.value=target='basic';
     const budget=el('div','hint');
-    config??=window.speedHistory.limits('router',{seconds:20,mib:160});
+    if(!config){
+      config=window.speedHistory.limits('router',{seconds:20,mib:160});
+      const field=el('label','form-field sp-server'),picker=writeControl(el('select'));
+      picker.id='sp-router-server';
+      picker.add(new Option('Cloudflare · ближайший','cloudflare'));
+      picker.add(new Option('WTnet · Германия','wtnet'));
+      field.append(el('span','','Сервер измерения'),picker);
+      config.root.prepend(field);
+    }
+    const picker=config.root.querySelector('#sp-router-server'),hint=el('p','hint');
+    picker.value=running?(data.server||'wtnet'):server;
+    picker.disabled=running||busy||!!view.read_only;
+    function showServer(){
+      hint.textContent=picker.value==='cloudflare'?
+        'Cloudflare выбирает ближайший узел по сети для каждого маршрута. Два прохода в один поток и два в четыре потока.':
+        'Загрузка по HTTPS с speedtest.wtnet.de. Два прохода в один поток и два в четыре потока.'
+    }
+    picker.onchange=()=>{
+      server=picker.value;
+      try{localStorage.setItem(serverKey,server)}catch{}
+      showServer()
+    };
+    showServer();
     config.lock(running||busy);
     function preview(){
       const primary=applied!=='DIRECT'&&applied!=='REJECT';
@@ -78,7 +105,7 @@
     select.disabled=running||busy;
     const stop=data?.status==='stopping';
     const action=button(stop?'Остановка…':running?'Остановить измерение':'Измерить скорость',
-      ()=>send(running?'stop':'start',running?{run_id:data.run_id}:{route:target,limits:config.read()}),busy||stop);
+      ()=>send(running?'stop':'start',running?{run_id:data.run_id}:{route:target,server,limits:config.read()}),busy||stop);
     action.className=running?'danger':'primary';
     controls.append(select,action);preview();
     const status=el('div','dim');
@@ -102,8 +129,7 @@
     if(rows.length){
       const region=el('div');region.id='diag-speed-panel-results';box.append(region);
     }
-    box.append(el('p','hint','Базовая проверка сравнивает сценарий, прямое соединение и основной маршрут. Каналы проверяются по очереди без смены основного маршрута.'),
-      el('p','hint','Загрузка по HTTPS с speedtest.wtnet.de. Два прохода в один поток и два в четыре потока.'));
+    box.append(el('p','hint','Базовая проверка сравнивает сценарий, прямое соединение и основной маршрут. Каналы проверяются по очереди без смены основного маршрута.'),hint);
     host.replaceChildren(box);
     if(rows.length)window.renderRouterMeasurement('diag-speed-panel-results',data);
     if(data?.history_error)box.append(el('div','warn','Не удалось сохранить результат на роутере'));

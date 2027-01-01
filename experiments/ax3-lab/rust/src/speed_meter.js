@@ -4,6 +4,10 @@
 const labels={
  'С клиента':'From client','С роутера':'From router',
  'Сервер измерения':'Test server','Автовыбор у выхода VPN':'Automatic at VPN exit',
+ 'Cloudflare · ближайший':'Cloudflare · nearest',
+ 'WTnet · Германия':'WTnet · Germany',
+ 'Проверьте сервер измерения':'Check the test server',
+ 'Cloudflare выбирает ближайший узел по сети для каждого маршрута. Два прохода в один поток и два в четыре потока.':'Cloudflare selects the nearest network location per route. Two single-stream passes and two four-stream passes.',
  'Выход в интернет':'Internet exit','Маршрут теста':'Test route','Загрузка':'Download',
  'Отдача':'Upload','Пинг':'Ping','Джиттер':'Jitter','Старт':'Start','Повторить':'Repeat',
  'Подбираем потоки':'Choosing stream count',
@@ -231,6 +235,7 @@ function historyTable(){
 function siteLabel(code){
   return [code,cities[code]].filter(Boolean).join(' · ')
 }
+window.speedSiteLabel=siteLabel;
 function drawRows(id,rows){
   const details=rows.length>1;
   table(id,['Канал теста','Сервер измерения',...(details?['Протокол','Потоки']:[]),'Загрузка','Отдача','Пинг','Джиттер'],

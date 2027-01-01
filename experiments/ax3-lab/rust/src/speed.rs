@@ -17,8 +17,45 @@ use std::sync::{
 use std::thread;
 use std::time::{Duration, Instant};
 
-const HOST: &str = "speedtest.wtnet.de";
-const PATH: &str = "/files/1000mb.rbin";
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Server {
+    Wtnet,
+    Cloudflare,
+}
+const CF_DENIED: &str = "Cloudflare отклонил запрос (HTTP 403). Повторите замер позже.";
+const CF_BUSY: &str = "Cloudflare ограничил частоту запросов (HTTP 429).";
+const CF_CHANGED: &str = "Во время теста изменился узел Cloudflare";
+const CF_INVALID: &str = "Некорректный ответ Cloudflare";
+
+impl Server {
+    fn parse(args: &Value) -> Checked<Self> {
+        match args.get("server") {
+            None => Ok(Self::Wtnet),
+            Some(value) => serde_json::from_value(value.clone()).map_err(|_| "Проверьте сервер измерения"),
+        }
+    }
+    fn host(self) -> &'static str {
+        match self {
+            Self::Wtnet => "speedtest.wtnet.de",
+            Self::Cloudflare => client::HOST,
+        }
+    }
+    fn block(self, remaining: usize) -> usize {
+        match self {
+            Self::Wtnet => remaining,
+            Self::Cloudflare => remaining.min(8 * 1024 * 1024),
+        }
+    }
+    fn request(self, bytes: usize) -> String {
+        let host = self.host();
+        let (path, extra) = match self {
+            Self::Wtnet => ("/files/1000mb.rbin".to_string(), format!("Range: bytes=0-{}\r\nConnection: close",bytes-1)),
+            Self::Cloudflare => (format!("/__down?bytes={bytes}"), "Connection: keep-alive".to_string()),
+        };
+        format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n{extra}\r\nAccept-Encoding: identity\r\n\r\n")
+    }
+}
 #[path="speed_history.rs"]
 pub(crate) mod history;
 #[derive(Clone, Copy, Debug, Deserialize, serde::Serialize, PartialEq)]
@@ -422,9 +459,6 @@ pub(crate) fn setup_https(port:u16, host:&'static str, inspect:impl FnOnce()->Ch
     Ok(path)
 }
 
-fn socks(s: &mut (impl Read + Write)) -> io::Result<()> {
-    socks_host(s,HOST)
-}
 fn socks_host(s:&mut (impl Read+Write),host:&str)->io::Result<()> {
     s.write_all(&[5, 1, 0])?;
     let mut greeting = [0; 2];
@@ -461,8 +495,11 @@ fn socks_host(s:&mut (impl Read+Write),host:&str)->io::Result<()> {
     s.read_exact(&mut [0u8; 257][..n + 2])
 }
 
-fn validate_header(reader: &mut impl BufRead,limit:usize) -> Checked<()> {
-    const FORMAT: &str = "Сервер не подтвердил запрошенный диапазон";
+fn validate_header(reader: &mut impl BufRead, server: Server, limit: usize) -> Checked<Option<String>> {
+    let invalid = match server {
+        Server::Wtnet => "Сервер не подтвердил запрошенный диапазон",
+        Server::Cloudflare => CF_INVALID,
+    };
     const MAX: u64 = 16 * 1024;
     let mut header = Vec::with_capacity(1024);
     let mut limited = reader.take(MAX);
@@ -471,7 +508,7 @@ fn validate_header(reader: &mut impl BufRead,limit:usize) -> Checked<()> {
             .read_until(b'\n', &mut header)
             .map_err(|_| "Сервер не ответил на запрос HTTPS")?;
         if n == 0 {
-            return Err(FORMAT);
+            return Err(invalid);
         }
         if header.ends_with(b"\r\n\r\n") {
             break;
@@ -479,21 +516,30 @@ fn validate_header(reader: &mut impl BufRead,limit:usize) -> Checked<()> {
     }
     let mut fields = [httparse::EMPTY_HEADER; 64];
     let mut response = httparse::Response::new(&mut fields);
-    if !response.parse(&header).is_ok_and(|s| s.is_complete()) || response.code != Some(206) {
-        return Err(FORMAT);
+    if !response.parse(&header).is_ok_and(|s| s.is_complete()) {
+        return Err(invalid);
     }
+    match (server, response.code) {
+        (Server::Cloudflare, Some(403)) => return Err(CF_DENIED),
+        (Server::Cloudflare, Some(429)) => return Err(CF_BUSY),
+        (Server::Cloudflare, Some(200)) | (Server::Wtnet, Some(206)) => {}
+        _ => return Err(invalid),
+    }
+    let mut length = false;
+    let mut meta = None;
+    let mut ray = None;
     let prefix = format!("bytes 0-{}/", limit - 1);
     let mut valid = false;
     for h in response.headers.iter() {
         let value = std::str::from_utf8(h.value).unwrap_or_default().trim();
         if h.name.eq_ignore_ascii_case("Content-Range") {
-            if valid
+            if server != Server::Wtnet || valid
                 || !value
                     .strip_prefix(&prefix)
                     .and_then(|n| n.parse::<u64>().ok())
                     .is_some_and(|n| n >= limit as u64)
             {
-                return Err(FORMAT);
+                return Err(invalid);
             }
             valid = true;
         }
@@ -501,16 +547,27 @@ fn validate_header(reader: &mut impl BufRead,limit:usize) -> Checked<()> {
         if h.name.eq_ignore_ascii_case("Transfer-Encoding")
             || h.name.eq_ignore_ascii_case("Content-Encoding")
                 && !value.eq_ignore_ascii_case("identity")
-            || h.name.eq_ignore_ascii_case("Content-Length")
-                && value.parse::<usize>().ok() != Some(limit)
         {
-            return Err(FORMAT);
+            return Err(invalid);
+        }
+        if h.name.eq_ignore_ascii_case("Content-Length") {
+            if length || value.parse::<usize>().ok() != Some(limit) {
+                return Err(invalid);
+            }
+            length = true;
+        } else if h.name.eq_ignore_ascii_case("cf-meta-colo") {
+            meta = Some(value);
+        } else if h.name.eq_ignore_ascii_case("cf-ray") {
+            ray = value.rsplit_once('-').map(|(_, code)| code);
         }
     }
-    if valid {
-        Ok(())
-    } else {
-        Err(FORMAT)
+    match server {
+        Server::Wtnet if valid => Ok(None),
+        Server::Cloudflare if length => meta.or(ray)
+            .filter(|code| code.len() == 3 && code.bytes().all(|b| b.is_ascii_uppercase()))
+            .map(|code| Some(code.to_owned()))
+            .ok_or("Не удалось определить узел Cloudflare"),
+        _ => Err(invalid),
     }
 }
 
@@ -528,7 +585,20 @@ fn tls_config() -> Checked<Arc<ClientConfig>> {
     Ok(Arc::new(config))
 }
 type Download = BufReader<StreamOwned<ClientConnection, Connection>>;
-fn connect(port: u16, tls: &Arc<ClientConfig>, stop: &Arc<Stop>,limit:usize) -> Checked<Download> {
+struct Transfer {
+    reader: Download,
+    server: Server,
+    colo: Option<String>,
+    remaining: usize,
+}
+fn request_block(reader: &mut Download, server: Server, bytes: usize) -> Checked<Option<String>> {
+    let stream = reader.get_mut();
+    stream.write_all(server.request(bytes).as_bytes())
+        .and_then(|_| stream.flush())
+        .map_err(|_| "Не удалось отправить запрос HTTPS")?;
+    validate_header(reader, server, bytes)
+}
+fn connect(port: u16, tls: &Arc<ClientConfig>, stop: &Arc<Stop>, server: Server, limit: usize) -> Checked<Transfer> {
     stop.check()?;
     let socket = TcpStream::connect_timeout(
         &(Ipv4Addr::LOCALHOST, port).into(),
@@ -537,28 +607,23 @@ fn connect(port: u16, tls: &Arc<ClientConfig>, stop: &Arc<Stop>,limit:usize) -> 
     .map_err(|_| "Недоступен локальный вход Mihomo")?;
     let _ = socket.set_nodelay(true);
     let mut tcp = stop.register(socket)?;
-    socks(&mut tcp).map_err(|_| "Ядро не смогло подключиться к серверу теста")?;
+    socks_host(&mut tcp, server.host()).map_err(|_| "Ядро не смогло подключиться к серверу теста")?;
     tcp.deadline = Instant::now() + CONNECT;
     let mut session = ClientConnection::new(
         tls.clone(),
-        HOST.try_into().map_err(|_| "Некорректное имя сервера")?,
+        server.host().try_into().map_err(|_| "Некорректное имя сервера")?,
     )
     .map_err(|_| "Не удалось открыть сеанс TLS")?;
     session
         .complete_io(&mut tcp)
         .map_err(|_| "Ошибка подключения TLS к серверу теста")?;
     tcp.deadline = Instant::now() + CONNECT;
-    let mut stream = StreamOwned::new(session, tcp);
-    let request=format!("GET {PATH} HTTP/1.1\r\nHost: {HOST}\r\nRange: bytes=0-{}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",limit-1);
-    stream
-        .write_all(request.as_bytes())
-        .and_then(|_| stream.flush())
-        .map_err(|_| "Не удалось отправить запрос HTTPS")?;
-    let mut reader = BufReader::new(stream);
-    validate_header(&mut reader,limit)?;
-    Ok(reader)
+    let mut reader = BufReader::new(StreamOwned::new(session, tcp));
+    let remaining = server.block(limit);
+    let colo = request_block(&mut reader, server, remaining)?;
+    Ok(Transfer { reader, server, colo, remaining })
 }
-fn prepare(port: u16, tls: &Arc<ClientConfig>, stop: &Arc<Stop>,limit:usize) -> (Checked<Download>, u32) {
+fn prepare(port: u16, tls: &Arc<ClientConfig>, stop: &Arc<Stop>, server: Server, limit: usize) -> (Checked<Transfer>, u32) {
     let mut err = WORKER;
     for attempt in 0..ATTEMPTS {
         for _ in 0..10 * attempt {
@@ -567,8 +632,9 @@ fn prepare(port: u16, tls: &Arc<ClientConfig>, stop: &Arc<Stop>,limit:usize) -> 
             }
             thread::sleep(Duration::from_millis(25));
         }
-        match connect(port, tls, stop,limit) {
+        match connect(port, tls, stop, server, limit) {
             Ok(stream) => return (Ok(stream), attempt),
+            Err(e @ (CF_DENIED | CF_BUSY)) => return (Err(e), attempt),
             Err(e) => err = e,
         }
     }
@@ -579,18 +645,32 @@ struct Sample {
     bytes: usize,
     last: Instant,
 }
-fn sample(mut download: Download, deadline: Instant,limit:usize) -> Checked<Sample> {
+fn sample(transfer: Transfer, deadline: Instant,limit:usize) -> Checked<Sample> {
+    let Transfer { reader: mut download, server, colo, mut remaining } = transfer;
     download.get_mut().sock.deadline = deadline;
     download.get_mut().sock.idle = IDLE;
     let mut buffer = vec![0; 64 * 1024];
     let mut total = 0;
     let mut last = None;
     while total < limit && Instant::now() < deadline {
-        let n = (limit - total).min(buffer.len());
+        // Reuse the same authenticated connection for the next Cloudflare
+        // block. Count only payload and keep the original pass deadline.
+        if remaining == 0 {
+            remaining = server.block(limit - total);
+            match request_block(&mut download, server, remaining) {
+                Ok(next) if next != colo => return Err(CF_CHANGED),
+                Ok(_) => {}
+                Err(e @ (CF_DENIED | CF_BUSY)) => return Err(e),
+                Err(_) if Instant::now() >= deadline => break,
+                Err(e) => return Err(e),
+            }
+        }
+        let n = remaining.min(buffer.len());
         match download.read(&mut buffer[..n]) {
             Ok(0) => return Err("Поток остановился раньше времени"),
             Ok(n) => {
                 total += n;
+                remaining -= n;
                 last = Some(Instant::now());
             }
             Err(e)
@@ -648,6 +728,7 @@ fn parallel<T: Send, U: Send>(items: Vec<T>, f: impl Fn(T) -> U + Sync) -> Check
     })
 }
 fn measure_pass(
+    server: Server,
     spec:Pass,
     port: u16,
     streams: usize,
@@ -655,7 +736,7 @@ fn measure_pass(
     stop: &Arc<Stop>,
 ) -> Checked<Value> {
     stop.check()?;
-    let prepared = parallel(vec![port; streams], |p| prepare(p, tls, stop,spec.bytes))?;
+    let prepared = parallel(vec![port; streams], |p| prepare(p, tls, stop, server, spec.bytes))?;
     stop.check()?;
     let mut retries = 0;
     let mut errors = Vec::new();
@@ -671,11 +752,17 @@ fn measure_pass(
             }
         }
     }
+    if let Some(e) = errors.iter().copied().find(|&e| matches!(e, CF_DENIED | CF_BUSY)) {
+        return Err(e);
+    }
     if opened.len() != streams {
         return Ok(
             json!({"mbps":null,"opened":opened.len(),"completed":0,"errors":errors,"retries":retries}),
         );
     }
+    // A load-balanced route can legitimately use several exits. Each TLS
+    // connection must keep its own location for the entire pass.
+    let colos: BTreeSet<_> = opened.iter().filter_map(|d| d.colo.clone()).collect();
     // A single start and deadline for every stream. Neither the SOCKS/TLS
     // startup nor a failed partial set of four streams counts as throughput.
     let start = Instant::now();
@@ -684,6 +771,7 @@ fn measure_pass(
     for result in parallel(opened, |d| sample(d, deadline,spec.bytes))? {
         match result {
             Ok(s) => samples.push(s),
+            Err(e @ (CF_DENIED | CF_BUSY)) => return Err(e),
             Err(e) => {
                 if !errors.contains(&e) {
                     errors.push(e);
@@ -697,9 +785,11 @@ fn measure_pass(
     } else {
         None
     };
-    Ok(
-        json!({"mbps":mbps,"bytes":samples.iter().map(|s|s.bytes as u64).sum::<u64>(),"opened":streams,"completed":samples.len(),"errors":errors,"retries":retries}),
-    )
+    let mut result = json!({"mbps":mbps,"bytes":samples.iter().map(|s|s.bytes as u64).sum::<u64>(),"opened":streams,"completed":samples.len(),"errors":errors,"retries":retries});
+    if !colos.is_empty() {
+        result["colos"] = json!(colos);
+    }
+    Ok(result)
 }
 
 struct Session {
@@ -726,7 +816,7 @@ fn initial(active: &Active, routes: &[Route], id: u64) -> Value {
     json!({"ok":true,"status":"running","running":true,"run_id":id,"selected":active.channel,
         "scenario":active.id,"routes":rows,"done":0,"total":4*rows.len()})
 }
-fn measure(active_at_start: &Active, routes: &[Route], stop: &Arc<Stop>,spec:Pass) -> Checked<()> {
+fn measure(active_at_start: &Active, routes: &[Route], stop: &Arc<Stop>, server: Server, spec:Pass) -> Checked<()> {
     let tls = tls_config()?;
     let mut done = 0;
     for (index, r) in routes.iter().enumerate() {
@@ -743,7 +833,7 @@ fn measure(active_at_start: &Active, routes: &[Route], stop: &Arc<Stop>,spec:Pas
                     stop.check()?;
                 }
                 let result = match ready {
-                    Ok(()) => measure_pass(spec,r.port, streams, &tls, stop)?,
+                    Ok(()) => measure_pass(server,spec,r.port, streams, &tls, stop)?,
                     Err(e) => {
                         json!({"mbps":null,"opened":0,"completed":0,"errors":[e],"retries":0})
                     }
@@ -810,6 +900,7 @@ pub fn run(action: &str, args: &Value, base: &Value) -> Checked<Value> {
             if s.cancel.is_some() || client::BUSY_CLIENT.load(Ordering::Acquire) {
                 return Err("Другой замер уже выполняется");
             }
+            let server = Server::parse(args)?;
             let current = active()?;
             if base["generation"] != current.generation
                 || base["id"] != current.id
@@ -829,12 +920,13 @@ pub fn run(action: &str, args: &Value, base: &Value) -> Checked<Value> {
             };
             let stop = Arc::new(Stop::default());
             s.report = initial(&current, &routes, COUNTER.fetch_add(1, Ordering::Relaxed));
+            s.report["server"]=json!(server);
             s.report["limits"]=json!(limits);
             s.cancel = Some(stop.clone());
             if thread::Builder::new()
                 .name("diag-speed".into())
                 .spawn(move || {
-                    let result = measure(&current, &routes, &stop,limits.router());
+                    let result = measure(&current, &routes, &stop, server, limits.router());
                     // Leave the dedicated listener closed to traffic between runs.
                     if routes.iter().any(|r| r.port == CHANNEL_INPUT.port) {
                         let _ = select_channel("REJECT");
@@ -862,6 +954,75 @@ mod tests {
     use super::*;
     use std::io::Cursor;
     use std::net::TcpListener;
+
+    #[test]
+    fn router_servers_are_fixed_and_preserve_legacy_requests() {
+        assert_eq!(Server::parse(&json!({})), Ok(Server::Wtnet));
+        for bad in [json!(false), Value::Null, json!("https://example.org"), json!("")] {
+            assert!(Server::parse(&json!({"server":bad})).is_err());
+        }
+        let cf = Server::parse(&json!({"server":"cloudflare"})).unwrap();
+        assert_eq!(json!(cf), "cloudflare");
+        assert_eq!(cf.block(999_999_999), 8 * 1024 * 1024);
+        assert_eq!(cf.block(512), 512);
+        assert!(cf.request(512).starts_with("GET /__down?bytes=512 HTTP/1.1\r\nHost: speed.cloudflare.com\r\n"));
+        assert!(!cf.request(512).contains("Range:"));
+        assert!(Server::Wtnet.request(512).contains("Host: speedtest.wtnet.de\r\nRange: bytes=0-511\r\n"));
+    }
+
+    #[test]
+    fn cloudflare_checks_length_and_reports_only_the_actual_location() {
+        let parse = |headers:&str| -> Checked<Option<String>> {
+            let reply = format!("HTTP/1.1 200 OK\r\n{headers}\r\n\r\ndata");
+            let mut reader = BufReader::new(Cursor::new(reply.as_bytes()));
+            let colo = validate_header(&mut reader, Server::Cloudflare, 4)?;
+            assert_eq!(reader.fill_buf().unwrap(), b"data");
+            Ok(colo)
+        };
+        assert_eq!(parse("Content-Length: 4\r\nCF-RAY: abcd-HEL").unwrap().as_deref(), Some("HEL"));
+        assert_eq!(parse("Content-Length: 4\r\ncf-meta-colo: AMS\r\ncf-ray: abcd-HEL").unwrap().as_deref(), Some("AMS"));
+        for bad in ["CF-Ray: abcd-HEL", "Content-Length: 4", "Content-Length: 4\r\nCF-Ray: abc-H3L",
+            "Content-Length: 3\r\ncf-meta-colo: HEL","Content-Length: 4\r\ncf-meta-colo: HEL\r\nTransfer-Encoding: chunked",
+            "Content-Length: 4\r\ncf-meta-colo: HEL\r\nContent-Encoding: gzip"] {
+            assert!(parse(bad).is_err());
+        }
+        for (code, error) in [(403, CF_DENIED), (429, CF_BUSY), (206, CF_INVALID)] {
+            let reply = format!("HTTP/1.1 {code} Error\r\nContent-Length: 4\r\n\r\n");
+            assert_eq!(validate_header(&mut Cursor::new(reply.as_bytes()), Server::Cloudflare, 4), Err(error));
+        }
+    }
+
+    // Run all four passes through an installed listener without changing
+    // selectors or writing test runs into the operator's history.
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    #[ignore = "requires installed gateway and loopback speed listeners"]
+    fn ax3_cloudflare_download() {
+        assert_eq!(std::env::var("UVPNC_LAB_CHECK").as_deref(), Ok("speed-cloudflare"));
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let route = std::env::var("UVPNC_LAB_ROUTE").unwrap_or("DIRECT".into());
+        assert!(matches!(route.as_str(), "DIRECT" | "selected"));
+        let installed = active().unwrap();
+        let routes = plan(&installed, &json!({}), &route).unwrap();
+        session().report = initial(&installed, &routes, 1);
+        let stop = Arc::new(Stop::default());
+        measure(&installed, &routes, &stop, Server::Cloudflare, Limits{seconds:0,mib:5}.router()).unwrap();
+        let report = status();
+        assert_eq!(report["done"], 4);
+        for group in report["routes"][0]["results"].as_array().unwrap() {
+            for pass in group["passes"].as_array().unwrap() {
+                println!("{} streams: {pass}", group["streams"]);
+                assert!(pass["mbps"].is_number() && pass["colos"][0].is_string());
+                assert_eq!(pass["bytes"], 524288 * group["streams"].as_u64().unwrap());
+            }
+        }
+        let spec = Pass { bytes: 8 * 1024 * 1024 + 65536, period: None };
+        let next = measure_pass(Server::Cloudflare, spec, routes[0].port, 1, &tls_config().unwrap(), &stop).unwrap();
+        println!("Two blocks: {next}");
+        assert_eq!(next["bytes"], spec.bytes);
+        assert!(active().unwrap() == installed);
+    }
     // Opt in on an installed ARM64 lab router. The direct socket avoids
     // changing the production or per-channel selector during cancellation.
     #[cfg(target_arch = "aarch64")]
@@ -1000,7 +1161,7 @@ mod tests {
     fn response_must_match_requested_range_and_preserve_prefetched_body() {
         let reply=format!("HTTP/1.1 206 Partial Content\r\ncontent-range: bytes 0-{}/1000000000\r\nContent-Length: {LIMIT}\r\n\r\nbody",LIMIT-1);
         let mut input = BufReader::new(Cursor::new(reply.as_bytes()));
-        validate_header(&mut input,LIMIT).unwrap();
+        validate_header(&mut input,Server::Wtnet,LIMIT).unwrap();
         let mut body = String::new();
         input.read_to_string(&mut body).unwrap();
         assert_eq!(body, "body");
@@ -1011,7 +1172,7 @@ mod tests {
             reply.replace("Length: ", "Length: \r\nTransfer-Encoding: "),
             reply.replace("body", "").trim().to_owned(),
         ] {
-            assert!(validate_header(&mut Cursor::new(bad.as_bytes()),LIMIT).is_err());
+            assert!(validate_header(&mut Cursor::new(bad.as_bytes()),Server::Wtnet,LIMIT).is_err());
         }
     }
     #[test]
@@ -1048,7 +1209,7 @@ mod tests {
         };
         s.report["done"] = 1.into();
         let mut guarded = token.register(socket).unwrap();
-        let worker = thread::spawn(move || socks(&mut guarded));
+        let worker = thread::spawn(move || socks_host(&mut guarded, Server::Wtnet.host()));
         let mut greeting = [0u8; 3];
         peer.read_exact(&mut greeting).unwrap();
         assert_eq!(greeting, [5, 1, 0]);
@@ -1096,10 +1257,11 @@ mod tests {
                 reader: Cursor::new(answer),
                 sent: vec![],
             };
-            socks(&mut io).unwrap();
-            assert_eq!(&io.sent[..8], &[5, 1, 0, 5, 1, 0, 3, HOST.len() as u8]);
-            assert_eq!(&io.sent[8..8 + HOST.len()], HOST.as_bytes());
-            assert_eq!(&io.sent[8 + HOST.len()..], &[1, 187]);
+            let host = Server::Cloudflare.host();
+            socks_host(&mut io,host).unwrap();
+            assert_eq!(&io.sent[..8], &[5, 1, 0, 5, 1, 0, 3, host.len() as u8]);
+            assert_eq!(&io.sent[8..8 + host.len()], host.as_bytes());
+            assert_eq!(&io.sent[8 + host.len()..], &[1, 187]);
             let mut next = [0];
             io.read_exact(&mut next).unwrap();
             assert_eq!(next, [11]);

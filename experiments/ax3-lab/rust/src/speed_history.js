@@ -24,6 +24,7 @@ css.textContent=String.raw`
 .sp-limits{display:flex;flex-wrap:wrap;gap:12px 18px;align-items:end;min-width:0}
 #speed-console>.sp-limits{width:min(100%,820px);margin:0 auto;border-top:1px solid #2e4056;padding:14px clamp(16px,4cqi,38px)}
 .sp-limits label{flex:0 1 144px}
+#speed-native .sp-limits .sp-server{flex:1 1 230px;max-width:310px;min-width:0}
 #speed-console>.sp-limits label{flex:1 1 140px}
 @container speed (max-width:640px){
  #speed-console>.sp-limits label{flex-basis:calc(50% - 10px)}
@@ -145,6 +146,7 @@ function item(row,opened){
    const label=one.label||one.name||({selected:'Основной маршрут',DIRECT:'Напрямую',scenario:'По сценарию'}[one.route])||one.route;
    caption.textContent=routeCaption(one.route,routeCaption(label))+(one.colo?' · '+one.colo:'')
  }
+ if(!source)caption.append(' · '+(row.server==='cloudflare'?'Cloudflare':'WTnet'));
  const result=el('span','sp-stat');
  if(!many&&source&&Number.isFinite(one?.down)){
    result.append(el('span','','↓ '+fmt(one.down,1)));
@@ -157,6 +159,11 @@ function item(row,opened){
  const render=()=>{
    if(!d.open||body.childNodes.length)return;
    const meta=el('div','sp-meta'),p=row.limits||{};
+   if(!source){
+     const server=el('span');
+     server.append(el('span','','Сервер измерения'),' · '+(row.server==='cloudflare'?'Cloudflare':'WTnet'));
+     meta.append(server)
+   }
    for(const [label,value] of [['Время на канал',units(p.seconds,'с')],['Объём на канал',units(p.mib,'МиБ')],['Данные теста',size(row.bytes||0)]]){
      const n=el('span');n.append(el('span','',label),' · '+value);meta.append(n)
    }
