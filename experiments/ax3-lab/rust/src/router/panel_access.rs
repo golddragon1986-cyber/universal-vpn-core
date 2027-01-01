@@ -31,6 +31,9 @@ pub(crate) struct Admin {
     pub remote: std::net::SocketAddrV4,
     pub local: u16,
     pub external: u16,
+    // Computed from the current socket, saved policy and validated next
+    // policy. This is never an API parameter.
+    pub keep_login: bool,
 }
 
 pub(crate) fn defaults() -> Checked<Vec<String>> {
@@ -441,6 +444,7 @@ fn plan(api:&impl Rest,snapshot:&Snapshot, inventory:&Inventory, ports:&Ports, a
         }
     }
     if standard != *hosts {return Err(OWNER)}
+    let mut routed=None;
     if let Some(admin)=admin {
         let ip=*admin.remote.ip();
         if !ports.iter().filter(|(src,ext,_,_)| *ext==admin.external && contains(src,ip))
@@ -448,7 +452,7 @@ fn plan(api:&impl Rest,snapshot:&Snapshot, inventory:&Inventory, ports:&Ports, a
             return Err(ADMIN);
         }
         if !networks.iter().any(|s|contains(s,ip)) && !peers.iter().any(|(peer,_)|*peer==ip) {
-            routed_lan(api,snapshot,hosts,admin)?;
+            routed=Some(admin);
         }
     }
     let mut by_prefix=ports.iter().collect::<Vec<_>>();
@@ -491,6 +495,25 @@ fn plan(api:&impl Rest,snapshot:&Snapshot, inventory:&Inventory, ports:&Ports, a
             if includes(&r["dst-port"],ext) && intersects(s(r,"dst-address"),&dst.to_string()){
                 return Err(BUSY)
             }
+        }
+    }
+    if let Some(admin)=routed {
+        if admin.keep_login && (26000..=26031).contains(&admin.local) && admin.remote.ip().is_private() {
+            // This edit cannot move or change the administrator's listener.
+            // Require every existing LAN mapping and accept on that listener
+            // to match the current inventory, including every LAN destination.
+            // Conntrack is transient and is not needed to preserve an intact
+            // path that the authenticated request is already using.
+            let expected=desired.iter().filter(|r|r.internal==admin.local).collect::<BTreeSet<_>>();
+            let existing=snapshot.owned().filter(|e|e.rule.internal==admin.local)
+                .map(|e|&e.rule).collect::<BTreeSet<_>>();
+            if expected!=existing || !expected.iter().any(|r|!r.ipsec &&
+                r.destination.is_some_and(|(_,port)|port==admin.external)
+                && contains(&r.src,*admin.remote.ip())) {
+                return Err(STALE);
+            }
+        } else {
+            routed_lan(api,snapshot,hosts,admin)?;
         }
     }
     Ok(desired)
@@ -615,6 +638,13 @@ fn sync_with(api:&impl Rest, ports:&Ports, admin:Option<Admin>)->Checked<()> {
     let original=before.signatures();
     if original.len()!=old.len() || before.nat.pending || before.filter.pending {return Err(STALE)}
     if wanted==original {return Ok(())}
+    // Replace a complete set for one listener within one table so
+    // overlapping prefixes keep their relative priority. Changing a
+    // statistics port to a drop needs only its filter, not any DNAT edits.
+    let changed=original.symmetric_difference(&wanted)
+        .map(|r|(r.path(),r.internal)).collect::<BTreeSet<_>>();
+    let replace=|r:&Rule|changed.contains(&(r.path(),r.internal));
+    let retained=old.iter().copied().filter(|e|!replace(&e.rule)).collect::<Vec<_>>();
     api.check_write()?;
     let mut bytes=[0u8;8];
     SystemRandom::new().fill(&mut bytes).map_err(|_|STALE)?;
@@ -632,13 +662,13 @@ fn sync_with(api:&impl Rest, ports:&Ports, admin:Option<Admin>)->Checked<()> {
     let mut commit=|| -> Checked<()> {
         let mut staged=BTreeSet::new();
         for path in [FILTER,NAT] {
-            if wanted.is_empty(){break}
+            let mut rows=wanted.iter().filter(|r|r.path()==path && replace(r)).collect::<Vec<_>>();
+            if rows.is_empty(){continue}
             let table=fresh.table(path);
             let anchor:&str=match table.owned.first(){
                 Some(first)=>&first.id,
                 None=>table.anchor(path)?,
             };
-            let mut rows=wanted.iter().filter(|e|e.path()==path).collect::<Vec<_>>();
             rows.sort_by_key(|r|std::cmp::Reverse(prefix_length(&r.src)));
             for rule in rows {
                 add(api,rule,&nonce,anchor)?;
@@ -649,12 +679,12 @@ fn sync_with(api:&impl Rest, ports:&Ports, admin:Option<Admin>)->Checked<()> {
             validate_again(&check)?;
         }
         // Old NAT mappings are retired before removing old accepts.
-        for item in &old {
+        for item in old.iter().filter(|e|replace(&e.rule)) {
             attempted.push(*item);
             remove(api,item)?;
         }
         let result=wait(api)?;
-        verify(&result,&wanted,&nonce,&[])?;
+        verify(&result,&staged,&nonce,&retained)?;
         validate_again(&result)
     };
     if let Err(e)=commit() {

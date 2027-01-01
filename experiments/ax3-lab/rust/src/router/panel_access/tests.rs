@@ -109,7 +109,7 @@ fn lab()->Lab{
 }
 
 fn from_ip(ip:Ipv4Addr)->Admin {
-    Admin{remote:std::net::SocketAddrV4::new(ip,42001),external:19091,local:9091}
+    Admin{remote:std::net::SocketAddrV4::new(ip,42001),external:19091,local:9091,keep_login:false}
 }
 fn admin()->Option<Admin>{Some(from_ip("192.168.53.7".parse().unwrap()))}
 
@@ -182,6 +182,78 @@ fn routed_access_rejects_wan_stale_and_ambiguous_connections_before_writes() {
 }
 
 #[test]
+fn repeat_edit_of_stats_port_keeps_admin_mapping_without_transient_flow() {
+    let (api,mut client,mut ports)=routed();
+    ports.push(("192.168.53.0/24".into(),19091,26001,false));
+    ports.push(("10.0.0.0/24".into(),19091,26001,false));
+    sync_with(&api,&ports,Some(client)).unwrap();
+    let before=Snapshot::read(&api).unwrap();
+    let writes=api.writes.get();
+    client.local=26001;
+    client.keep_login=true;
+    api.rows.borrow_mut()[TRACK]=json!([]);
+    ports[1].3=true;
+    assert_eq!(sync_with(&api,&ports,Some(client)),Ok(()));
+    let after=Snapshot::read(&api).unwrap();
+    assert_eq!(after.nat.owned,before.nat.owned);
+    for r in before.filter.owned.iter().filter(|r|r.rule.internal==26001) {
+        assert!(after.filter.owned.contains(r));
+    }
+    assert_eq!(api.writes.get()-writes,2);
+    assert!(after.filter.owned.iter().any(|r|r.rule.internal==26000&&r.rule.deny));
+    // The pair is still provable when NAT and filter generations differ.
+    let updated=api.writes.get();
+    sync_with(&api,&ports,Some(client)).unwrap();
+    assert_eq!(api.writes.get(),updated);
+    ports[1].3=false;
+    sync_with(&api,&ports,Some(client)).unwrap();
+    assert_eq!(Snapshot::read(&api).unwrap().signatures(),before.signatures());
+}
+
+#[test]
+fn keeping_login_requires_an_intact_lan_pair_and_no_conflicting_wan_forward() {
+    for change in [
+        |rows:&mut Value| {rows[NAT].as_array_mut().unwrap().retain(|r|r["to-ports"]!="26001");},
+        |rows:&mut Value| {rows[FILTER].as_array_mut().unwrap().retain(|r|r["dst-port"]!="26001");},
+        |rows:&mut Value| {rows["interface/list/member"][1]["interface"]="bridge".into();},
+        |rows:&mut Value| {rows[NAT].as_array_mut().unwrap().push(json!({
+            ".id":"*77","action":"dst-nat","chain":"dstnat","protocol":"tcp","in-interface-list":"WAN",
+            "dst-port":"19091","to-addresses":veth_ip(),"to-ports":"26001"}));}
+    ] {
+        let (api,mut client,mut ports)=routed();
+        sync_with(&api,&ports,Some(client)).unwrap();
+        let writes=api.writes.get();
+        client.local=26001;
+        client.keep_login=true;
+        ports[1].3=true;
+        api.rows.borrow_mut()[TRACK]=json!([]);
+        change(&mut api.rows.borrow_mut());
+        assert!(sync_with(&api,&ports,Some(client)).is_err());
+        assert_eq!(api.writes.get(),writes);
+    }
+}
+
+#[test]
+fn stats_to_deny_rollback_preserves_other_listeners() {
+    for failure in 1..=2 {
+        let (api,mut client,mut ports)=routed();
+        sync_with(&api,&ports,Some(client)).unwrap();
+        let before=Snapshot::read(&api).unwrap();
+        client.local=26001;
+        client.keep_login=true;
+        api.rows.borrow_mut()[TRACK]=json!([]);
+        ports[1].3=true;
+        api.lost.set(api.writes.get()+failure);
+        assert!(sync_with(&api,&ports,Some(client)).is_err());
+        let after=Snapshot::read(&api).unwrap();
+        assert_eq!(before.signatures(),after.signatures());
+        assert_eq!(before.nat.owned,after.nat.owned);
+        assert!(before.filter.owned.iter().filter(|e|e.rule.internal==26001)
+            .all(|e|after.filter.owned.contains(e)));
+    }
+}
+
+#[test]
 fn narrowest_rule_is_first_for_drop_and_accept_even_after_rollback() {
     for narrow_deny in [true,false] {
         let api=lab();
@@ -198,7 +270,8 @@ fn narrowest_rule_is_first_for_drop_and_accept_even_after_rollback() {
         };
         check();
         rows[2].3=!narrow_deny;
-        api.lost.set(api.writes.get()+11);
+        // Two new filters, then the first old filter. DNAT is unchanged.
+        api.lost.set(api.writes.get()+3);
         assert!(sync_with(&api,&rows,admin()).is_err());
         check();
         sync_with(&api,&[],None).unwrap();
@@ -277,7 +350,9 @@ fn remote_access_requires_a_complete_authorized_pair(){
 fn partial_operation_is_undone_even_when_router_acknowledgment_was_lost(){
     for fail in 1..=6 {
         let api=lab();
-        sync_with(&api,&sources()[..1],admin()).unwrap();
+        // Change the old listener's source as well as adding a second
+        // port so that all six write/rollback boundaries are exercised.
+        sync_with(&api,&[("192.168.53.0/25".into(),19091,26000,false)],admin()).unwrap();
         let original=Snapshot::read(&api).unwrap().signatures();
         api.lost.set(api.writes.get()+fail);
         assert!(sync_with(&api,&sources(),admin()).is_err());

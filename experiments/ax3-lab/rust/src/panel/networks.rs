@@ -16,7 +16,7 @@ const PORT_BUSY: &str = "Внутренний порт панели занят";
 const FIRST: u16 = 26000;
 const DEFAULT: u16 = 19091;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Level {
     Login,
@@ -135,6 +135,17 @@ impl Config {
             _=>Level::Hidden
         }
     }
+    // Compare the actual grants, not just RouterOS forwards. Login and
+    // statistics use the same DNAT target but grant different permissions.
+    fn administrator(&self,next:&Self,remote:SocketAddrV4,local:u16)->Checked<panel_access::Admin>{
+        let external=self.external(local).ok_or(STALE)?;
+        let grants=|config:&Self|config.rules.iter()
+            .filter(|r|!r.disabled && r.port==external)
+            .map(|r|(r.network,r.bits,r.access)).collect::<BTreeSet<_>>();
+        let keep_login=self.enabled && next.enabled && next.external(local)==Some(external)
+            && self.lookup(*remote.ip(),external)==Level::Login && grants(self)==grants(next);
+        Ok(panel_access::Admin{remote,local,external,keep_login})
+    }
     fn change(&self,body:&[u8],peer:Ipv4Addr,local:u16)->Checked<Self>{
         let mut next=Self::parse(body)?;
         let current=self.external(local).ok_or(STALE)?;
@@ -219,7 +230,7 @@ fn apply(body:&[u8],remote:SocketAddrV4,local:u16)->Checked<Config>{
     let next=old.change(body,*remote.ip(),local)?;
     let added=bind_missing(&next)?;
     if next.enabled || old.enabled {
-        let admin=panel_access::Admin {remote,local,external:old.external(local).ok_or(STALE)?};
+        let admin=old.administrator(&next,remote,local)?;
         panel_access::sync(&next.forwards(), next.enabled.then_some(admin))?;
     }
     if let Err(e)=crate::native::save(PATH,&next.stored()) {
@@ -296,7 +307,7 @@ mod tests {
         rules.push(json!({"source":ip,"port":19091,"access":"login"}));
         rules.push(json!({"source":ip,"port":8080,"access":"stats"}));
         let next=Config::default().change(json!({"enabled":true,"revision":0,"rules":rules}).to_string().as_bytes(),ip,9091)?;
-        let admin=panel_access::Admin{remote,local:9091,external:19091};
+        let admin=Config::default().administrator(&next,remote,9091)?;
         let access=Arc::new(Access::open().map_err(|_|INVALID)?);
         assert!(!access.pending());
         start(access).map_err(|_|PORT_BUSY)?;
@@ -316,7 +327,7 @@ mod tests {
             let added=bind_missing(&blocked)?;
             let client_port=std::env::var("UVPNC_LAB_NEXT_PORT").map_err(|_|INVALID)?
                 .parse().map_err(|_|INVALID)?;
-            let second=panel_access::Admin{remote:SocketAddrV4::new(ip,client_port),local,external:19091};
+            let second=previous.administrator(&blocked,SocketAddrV4::new(ip,client_port),local)?;
             panel_access::sync(&blocked.forwards(),Some(second))?;
             publish(blocked,added);
             println!("ACL test deny");
@@ -328,6 +339,35 @@ mod tests {
         panel_access::bench_empty()?;
         println!("ACL test restored");
         result
+    }
+
+    #[test]
+    fn preserve_only_the_unchanged_published_login_port() {
+        let remote:SocketAddrV4="192.168.8.134:42003".parse().unwrap();
+        let mut policy=json!({"enabled":true,"revision":0,"rules":[
+            {"source":"10.0.0.0/24","port":19091,"access":"login"},
+            {"source":"192.168.88.0/24","port":19091,"access":"login"},
+            {"source":"192.168.8.134","port":19091,"access":"login"},
+            {"source":"192.168.8.134","port":8080,"access":"stats"}
+        ]});
+        let first=Config::default();
+        let old=first.change(policy.to_string().as_bytes(),*remote.ip(),9091).unwrap();
+        assert!(!first.administrator(&old,remote,9091).unwrap().keep_login);
+        assert_eq!(old.slots[&19091],26001);
+        policy["revision"]=old.revision.into();
+        policy["rules"][3]["access"]="deny".into();
+        let change=|doc:&Value|old.change(doc.to_string().as_bytes(),*remote.ip(),26001);
+        let next=change(&policy).unwrap();
+        assert!(old.administrator(&next,remote,26001).unwrap().keep_login);
+        assert_eq!(next.lookup(*remote.ip(),8080),Level::Deny);
+        assert_eq!(next.lookup(*remote.ip(),19091),Level::Login);
+        assert!(old.administrator(&next,remote,9091).is_err());
+        policy["rules"][0]["access"]="stats".into();
+        let altered=change(&policy).unwrap();
+        assert_eq!(altered.forwards(),next.forwards());
+        assert!(!old.administrator(&altered,remote,26001).unwrap().keep_login);
+        policy["rules"][2]["access"]="stats".into();
+        assert_eq!(change(&policy).err(),Some(LOCKOUT));
     }
 
     #[test]
