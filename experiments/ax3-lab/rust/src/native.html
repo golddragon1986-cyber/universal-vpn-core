@@ -292,9 +292,9 @@ textarea:focus-visible{outline:2px solid var(--blue);outline-offset:3px}
 #home-routes{gap:10px}
 #home-routes select{width:100%;text-overflow:ellipsis}
 #home-routes label{min-width:0}
-#home-routes :is(option,optgroup){color:var(--ink);font-weight:400;background:var(--surface)}
-#home-routes :is(select,option).is-current{color:var(--green);font-weight:700}
-#home-routes :is(select,option):disabled:not(.is-current){color:var(--muted)}
+:is(#home-routes,.cp-matrix) :is(option,optgroup){color:var(--ink);font-weight:400;background:var(--surface)}
+:is(#home-routes,.cp-matrix) :is(select,option).is-current{color:var(--green);font-weight:700}
+:is(#home-routes,.cp-matrix) :is(select,option):disabled:not(.is-current){color:var(--muted)}
 #home-routes [role=status]:empty{display:none}
 :is(#routes,#clients,#dns,#rules) .box.list.stack{padding:var(--inset)}
 #overview .legend .key{min-width:0;overflow-wrap:anywhere}

@@ -37,7 +37,6 @@ css.textContent=`
 .cp-card :is(button,input,select){min-height:var(--control-height);font-size:var(--control-size);padding:6px 9px}
 .cp-card :is(input,select){height:var(--control-height);width:100%;margin:0;text-overflow:ellipsis}
 .cp-card select{padding-right:29px}
-.cp-matrix :is(select,option).is-current{color:var(--green);font-weight:700}
 .cp-matrix{border-collapse:collapse;table-layout:fixed;width:100%;min-width:0}
 .cp-matrix th,.cp-matrix td{padding:10px 7px;border-bottom:1px solid var(--line);overflow-wrap:anywhere;min-width:0}
 .cp-matrix th{text-align:left}

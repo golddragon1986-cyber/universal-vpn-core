@@ -155,6 +155,24 @@ async function main(){
     assert.equal(await policyName.locator('option.is-current').getAttribute('value'),'RULES');
     assert(await route.evaluate(n=>n.classList.contains('is-current')));
     assert(await policyName.evaluate(n=>n.classList.contains('is-current')));
+    // The closed select is green, but its popup must not inherit that color
+    // for other choices or group labels. Check computed styles, not just classes.
+    for(const field of [route,policyName]){
+      const palette=await field.evaluate(select=>{
+        const color=node=>getComputedStyle(node).color;
+        const entries=[...select.querySelectorAll('option,optgroup')];
+        const probe=document.createElement('span');
+        probe.style.color='var(--green)';
+        select.parentElement.append(probe);
+        const current=color(probe);
+        probe.remove();
+        return {closed:color(select),current,green:entries.filter(n=>color(n)===current).map(n=>n.value),
+          ordinary:[...new Set(entries.filter(n=>!n.disabled&&!n.classList.contains('is-current')).map(color))]}
+      });
+      assert.equal(palette.closed,palette.current);
+      assert.deepEqual(palette.green,['RULES']);
+      assert.deepEqual(palette.ordinary,[await page.locator('body').evaluate(n=>getComputedStyle(n).color)]);
+    }
     assert.equal(await route.inputValue(),'RULES');
     assert.equal(await selected(route),'Основной маршрут · Сейчас');
     assert.equal(await route.getAttribute('title'),'Основной маршрут · Via A');
