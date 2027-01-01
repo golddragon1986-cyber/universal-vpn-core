@@ -1,5 +1,5 @@
 {
-# Universal VPN Core 0.971b. Clean installation only. No in-place upgrade.
+# Universal VPN Core 0.98b. Clean installation only. No in-place upgrade.
 :local lan "LAN"
 :local pfValid do={
     :if ([:typeof $1]!="array" || [:len $1]!=7) do={ :error "Invalid installation profile" }
@@ -76,28 +76,28 @@
 :if ([/system device-mode get container] != true || [/system device-mode get fetch] != true) do={ :error "Enable container and fetch in device mode first" }
 :local plain ("universal-vpn-core-" . $model . ".tar")
 :local packed ("universal-vpn-core-" . $model . "-upx.tar")
-:local digests {"universal-vpn-core-386-upx.tar"="a23060bff306c77b06fedea28ae22ee847aca54d1edaeddcc5581e1da420104c";"universal-vpn-core-386.tar"="8fd972d40a1f786fbd9116ce02ed935fc3786a1efc27727cde69953d89bf4f84";"universal-vpn-core-amd64-upx.tar"="95c8da613184913edd3490ad146022ef08304c6731ebc08cf2a08b87b33381b9";"universal-vpn-core-amd64.tar"="0c7576c09395355cce8aaa82b89855abacace8754b1d545d5494bdd7ae26c1e5";"universal-vpn-core-arm64-upx.tar"="ebb7d641f212b10c98c4ad46796e75a4d52ddfd87862ade5a29b32c8768a70ad";"universal-vpn-core-arm64.tar"="6a730f2e7c5a7cf1843d897c08f961f054bfa3d6222d78519775a31e9a99860b";"universal-vpn-core-armv7-upx.tar"="801f223eb2e327039b0139ece840890f095619af97ac2de5562e2db4d048c16c";"universal-vpn-core-armv7.tar"="a6621d3063b45e87ff5bc8ba55668418935fd7cc171900c0c7519a2b662b6580"}
-:local tarBytes {"universal-vpn-core-386-upx.tar"=23306240;"universal-vpn-core-386.tar"=30341120;"universal-vpn-core-amd64-upx.tar"=24903680;"universal-vpn-core-amd64.tar"=32000000;"universal-vpn-core-arm64-upx.tar"=22087680;"universal-vpn-core-arm64.tar"=30197760;"universal-vpn-core-armv7-upx.tar"=20541440;"universal-vpn-core-armv7.tar"=29460480}
+:local digests {"universal-vpn-core-386-upx.tar"="7dbcf2239eb4632096d1b21243258a3ce78d368171c7d6e47cb5144e799701b5";"universal-vpn-core-386.tar"="1822902c954cf7509561499e45543a4ed6defe1ca277a1a7e3c506279a29fd9f";"universal-vpn-core-amd64-upx.tar"="16c2a6490c3294c7024f235f4784ba138ff702530d9f392cd5f6ef915eadf11b";"universal-vpn-core-amd64.tar"="896be5af8e9d8b6b6df8b50a46c76511e4ab124678cc868b714e71c83322defc";"universal-vpn-core-arm64-upx.tar"="cfe6247f9e5e349ed1b4f2aaff139785af76896f78056d0b91f1a2ebe8e8aa5c";"universal-vpn-core-arm64.tar"="80dad33a92ae3e111df0525fe4e48e00075768588c24c1bee02b073eadb90268";"universal-vpn-core-armv7-upx.tar"="3aa02ca10b2596755efa142fd2b88bab22f7b454c798229e5eab86108ae1401d";"universal-vpn-core-armv7.tar"="a7aca0b286b945215650e2051fe541b18ef018cda8ce53c4005b9b733480cdfe"}
+:local tarBytes {"universal-vpn-core-386-upx.tar"=23347200;"universal-vpn-core-386.tar"=30412800;"universal-vpn-core-amd64-upx.tar"=24954880;"universal-vpn-core-amd64.tar"=32061440;"universal-vpn-core-arm64-upx.tar"=22128640;"universal-vpn-core-arm64.tar"=30269440;"universal-vpn-core-armv7-upx.tar"=20592640;"universal-vpn-core-armv7.tar"=29532160}
 :local ramBytes {"universal-vpn-core-386-upx.tar"=268435456;"universal-vpn-core-386.tar"=201326592;"universal-vpn-core-amd64-upx.tar"=268435456;"universal-vpn-core-amd64.tar"=201326592;"universal-vpn-core-arm64-upx.tar"=125829120;"universal-vpn-core-arm64.tar"=62914560;"universal-vpn-core-armv7-upx.tar"=104857600;"universal-vpn-core-armv7.tar"=50331648}
 # The installer only accepts the matching TAR on the dedicated tmpfs.
-:local ramSlot "uvpn0971ram"
+:local ramSlot "uvpn098ram"
 :local ramList [/disk find where slot=$ramSlot and type="tmpfs" and mount-point=$ramSlot and mounted=yes]
-:if ([:len $ramList] != 1) do={ :error "Expected a mounted uvpn0971ram tmpfs" }
+:if ([:len $ramList] != 1) do={ :error "Expected a mounted uvpn098ram tmpfs" }
 :local ramId [:pick $ramList 0]
 :local tarName ""
-:foreach item in=[/file find where name~"^uvpn0971ram/"] do={
+:foreach item in=[/file find where name~"^uvpn098ram/"] do={
     :local path [/file get $item name]
     :if ($path = ($ramSlot . "/" . $plain)) do={ :set tarName $plain } else={
-        :if ($path = ($ramSlot . "/" . $packed)) do={ :set tarName $packed } else={ :error "Unexpected files. Retained uvpn0971ram." }
+        :if ($path = ($ramSlot . "/" . $packed)) do={ :set tarName $packed } else={ :error "Unexpected files. Retained uvpn098ram." }
     }
 }
-:if ([:len $tarName] = 0 || [:len [/file find where name~"^uvpn0971ram/"]] != 1) do={ :error "Place exactly one matching TAR on uvpn0971ram" }
+:if ([:len $tarName] = 0 || [:len [/file find where name~"^uvpn098ram/"]] != 1) do={ :error "Place exactly one matching TAR on uvpn098ram" }
 :local image ($ramSlot . "/" . $tarName)
 :local digest ($digests->$tarName)
 :local upx ($tarName = $packed)
 :local minimum ($fullBytes - 1048576)
 :if ($upx) do={ :set minimum ($upxBytes - 1048576) }
-:if ([/file get [find where name=$image] size] != ($tarBytes->$tarName)) do={ :error "Invalid 0.971b TAR size" }
+:if ([/file get [find where name=$image] size] != ($tarBytes->$tarName)) do={ :error "Invalid 0.98b TAR size" }
 # The verified TAR is already resident on tmpfs. Count it once, using its
 # exact byte length rather than the size limit of the temporary disk.
 :local stageRam (($ramBytes->$tarName) - ($tarBytes->$tarName))
@@ -111,11 +111,11 @@
     :if ([:len $found] != 1 || [:pick $found 0] != $owned) do={ :error "RAM disk identity changed; not removing it" }
     :if ([/disk get $owned mount-point] != $slotName) do={ :error "RAM disk mount changed; not removing it" }
     :if ([:len [/container find where extracting=yes]] > 0) do={
-        :put "Extraction still in progress. Retained uvpn0971ram."
+        :put "Extraction still in progress. Retained uvpn098ram."
         :return false
     }
-    :foreach item in=[/file find where name~"^uvpn0971ram/"] do={
-        :if ([/file get $item name] != ($slotName . "/" . $tarName)) do={ :error "Unexpected files. Retained uvpn0971ram." }
+    :foreach item in=[/file find where name~"^uvpn098ram/"] do={
+        :if ([/file get $item name] != ($slotName . "/" . $tarName)) do={ :error "Unexpected files. Retained uvpn098ram." }
     }
     :do { /disk remove $owned } on-error={ :delay 1s }
     :delay 1s
@@ -142,7 +142,7 @@
         }
     }
     :foreach archive in={$plain;$packed} do={
-        :if ([:len [/file find where name=($folder . "/" . $archive)]] > 0) do={ :error "Place the TAR on uvpn0971ram only" }
+        :if ([:len [/file find where name=($folder . "/" . $archive)]] > 0) do={ :error "Place the TAR on uvpn098ram only" }
     }
     :if ([:len [/file find where name=($folder . "/01-install.rsc")]] = 1) do={
         :if ([:len $base] > 0) do={ :error "Multiple installation folders. Keep one target only." }
@@ -151,7 +151,7 @@
     }
 }
 :if ([:len $base] = 0) do={ :error "Place 01-install.rsc in the installation folder" }
-:if ([:len $digest] != 64) do={ :error "Use the 0.971b installation script" }
+:if ([:len $digest] != 64) do={ :error "Use the 0.98b installation script" }
 :if (!$writable) do={ :error ("Need " . $minimum . " free bytes after upload on internal storage or a writable ext4 disk") }
 :local root ($base . "/rootfs")
 :local data ($base . "/data")
@@ -420,7 +420,7 @@ $checkVethSlot
     :set serviceAddresses [/ip service get $restService available-from]
     :set aclJson [:serialize value=$serviceAddresses to=json options=json.no-string-conversion]
     :local uninstaller [/file find where name=($base . "/04-uninstall.rsc")]
-    :if ([:len $uninstaller] != 1 || [:convert [/file get $uninstaller contents] from=raw to=hex transform=sha512] != "601da0818a0760eaf8469f4a94669d03f580700d276272844e6f20954c1872925e9c312b327d6ff894a4f0a3ae4d23719408124b578ed715010ae65e6c4d5e37") do={
+    :if ([:len $uninstaller] != 1 || [:convert [/file get $uninstaller contents] from=raw to=hex transform=sha512] != "f19f3f6883840478db96bb01dba318a9ad6d4f3bd0ec6a75b3f6ac2d711bc58fe5dadd410ce0ed8f7ce47db7982b0ad73f3f23d697c23ab123b49462a14e02e4") do={
         :error "A matching 04-uninstall.rsc is required to restore the www-ssl address list"
     }
 }
@@ -432,8 +432,8 @@ $checkVethSlot
 :if ([/system resource get free-memory] < $stageRam) do={ :error "Insufficient free RAM for extraction" }
 # Identify only this release's data. Do not write to an older volume.
 /file add name=$marker type=file
-/file set [find where name=$marker] contents="uvpnc-0.971b"
-:if ([/file get [find where name=$marker] contents] != "uvpnc-0.971b") do={ :error "Cannot write 0.971b installation marker" }
+/file set [find where name=$marker] contents="uvpnc-0.98b"
+:if ([/file get [find where name=$marker] contents] != "uvpnc-0.98b") do={ :error "Cannot write 0.98b installation marker" }
 :local vWorkerStage false
 :local restOwned false
 :onerror installError in={
@@ -509,7 +509,7 @@ $checkVethSlot
 # RouterOS owns the handoff so the transaction survives a stopped container.
 # No command or path is taken from the request. The REST account retains its original rights.
 :local pfWorker ($base . "/05-profile.rsc")
-    :if ([:convert [/file get [find where name=$pfWorker] contents] from=raw to=hex transform=sha512]!="2181bc7d1641d5b121dcb8f91355bb1ddaa2d3f8dc0bb3a5671279da34776f6fee73935f948d0360032e9cb575b10b4fdd880844cef09b84ec57bd31d2a962d9") do={ :error "Profile worker checksum mismatch" }
+    :if ([:convert [/file get [find where name=$pfWorker] contents] from=raw to=hex transform=sha512]!="42806baba2ba9c2b1175a7e26a0aa3db3347b199158171e6200ea8bc5a1d6a1b61a0c91feeaed59f0a247d0b92f2398284e989b112698bdf3ce14f47330d6b01") do={ :error "Profile worker checksum mismatch" }
     /container envs add list=($pf->4) key=UVPNC_INSTALL_PROFILE value=[:serialize value=$pf to=dsv delimiter=","]
     /import file-name=$pfWorker
     /container add name=($pf->0) file=$image interface=($pf->1) root-dir=$root layer-dir=($base . "/layers") mountlists=($pf->3) envlists=($pf->4) dns=$routerDnsPrimary memory-high=unlimited memory-max=unlimited logging=yes start-on-boot=no
@@ -564,10 +564,10 @@ $checkVethSlot
 }
 # Verify the extracted OCI configuration before allowing any start.
 :if ([/container get $instance image-id] != $digest) do={
-    :error "Wrong image. Do not start. Remove this installation and use the exact 0.971b TAR for this architecture from this release."
+    :error "Wrong image. Do not start. Remove this installation and use the exact 0.98b TAR for this architecture from this release."
 }
 # Only release this installation's temporary storage after extraction and verification.
-:if ([$releaseRam owned=$ramId slotName=$ramSlot tarName=$tarName] != true) do={ :error "RAM disk still in use. Inspect uvpn0971ram." }
+:if ([$releaseRam owned=$ramId slotName=$ramSlot tarName=$tarName] != true) do={ :error "RAM disk still in use. Inspect uvpn098ram." }
 :if ($upx && $base = $internal && [/system resource get free-hdd-space] < 16777216) do={
     :error "Less than 16 MiB free on internal storage. Container remains stopped. Use external storage."
 }

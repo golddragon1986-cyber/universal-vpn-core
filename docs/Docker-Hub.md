@@ -24,19 +24,19 @@ Choose which sites and devices use a VPN from a local web panel on MikroTik. Uvp
 
 **Docker Hub for image updates.** On successful installation, UvpnC sets the global RouterOS registry URL to `https://registry-1.docker.io` only if the URL, username and password are all empty. The approved RouterOS component upgrade uses the same check. Existing registry settings and hidden credentials are left untouched.
 
-**Already installed?** Update the panel in **Components**. Open **Core settings → Container settings → Update RouterOS components**. The panel prepares and checks the files. With standard permissions, approve the change with one command in WinBox. The command stays available until executed. [Supported source versions](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.971b/version/0.971b/universal-vpn/README.md#profile). GitHub downloads the complete TAR for panel updates. Docker Hub can reuse both cached lower layers on image updates.
+**Upgrading from 0.971b?** Update the panel in **Components** for the new features. Update the image or installed Alpine packages separately for the system updates. Docker Hub can reuse the cached Mihomo layer and download just the new base and panel. [Download sizes and upgrade steps](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.98b/version/0.98b/universal-vpn/README.md#upgrade).
 
-The [Python builder](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.971b/experiments/ax3-lab/build_release_092.py) produces [three OCI layers](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.971b/experiments/ax3-lab/oci_layers.py) for Alpine, Mihomo and the panel. The common tags select the platform automatically. The MikroTik installer uses the architecture tags to check the exact image ID before starting the container.
+The [Python builder](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.98b/experiments/ax3-lab/build_release_092.py) produces [three OCI layers](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.98b/experiments/ax3-lab/oci_layers.py) for Alpine, Mihomo and the panel. The common tags select the platform automatically. The MikroTik installer uses the architecture tags to check the exact image ID before starting the container.
 
 | Platform | Full | UPX |
 |---|---|---|
-| Automatic selection | `latest` · `0.971b` | `upx` · `0.971b-upx` |
-| ARMv7 | `0.971b-armv7` | `0.971b-armv7-upx` |
-| ARM64 | `0.971b-arm64` | `0.971b-arm64-upx` |
-| x86 · experimental | `0.971b-386` | `0.971b-386-upx` |
-| x86-64 · experimental | `0.971b-amd64` | `0.971b-amd64-upx` |
+| Automatic selection | `latest` · `0.98b` | `upx` · `0.98b-upx` |
+| ARMv7 | `0.98b-armv7` | `0.98b-armv7-upx` |
+| ARM64 | `0.98b-arm64` | `0.98b-arm64-upx` |
+| x86 · experimental | `0.98b-386` | `0.98b-386-upx` |
+| x86-64 · experimental | `0.98b-amd64` | `0.98b-amd64-upx` |
 
-[Release notes, checksums and Mihomo source](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/tag/v0.971b)
+[Release notes, checksums and Mihomo source](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/tag/v0.98b)
 
 ---
 
@@ -66,16 +66,16 @@ The [Python builder](https://github.com/golddragon1986-cyber/universal-vpn-core/
 
 **Docker Hub для обновлений образа.** После успешной установки UvpnC указывает в общих настройках RouterOS адрес `https://registry-1.docker.io`, только если адрес реестра, логин и пароль пусты. При подтверждённом обновлении компонентов RouterOS действует та же проверка. Если реестр уже задан или учётные данные скрыты, настройки сохраняются.
 
-**Контейнер уже установлен?** Обновите панель в «Компонентах». Откройте **Настройки ядра → Настройки контейнера → Обновить компоненты RouterOS**. Панель подготовит и проверит файлы. При штатных правах подтвердите операцию одной командой в WinBox. Команда доступна до выполнения. [Поддерживаемые исходные версии](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.971b/version/0.971b/universal-vpn/README.md#профиль). Для обновления панели GitHub отдаёт весь TAR. При замене образа Docker Hub может повторно использовать сохранённые слои базы и ядра.
+**При переходе с 0.971b** обновите панель в «Компонентах» для получения новых функций. Отдельно обновите образ или установленные пакеты Alpine. Если слой Mihomo сохранился в кеше, Docker Hub загрузит только новую базу и панель. [Объём загрузки и порядок обновления](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.98b/version/0.98b/universal-vpn/README.md#обновление).
 
-[Сборщик на Python](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.971b/experiments/ax3-lab/build_release_092.py) формирует [три слоя OCI](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.971b/experiments/ax3-lab/oci_layers.py) для Alpine, Mihomo и панели. Общие теги выбирают платформу автоматически. Установщик MikroTik использует теги архитектур, чтобы проверить точный ID образа перед запуском контейнера.
+[Сборщик на Python](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.98b/experiments/ax3-lab/build_release_092.py) формирует [три слоя OCI](https://github.com/golddragon1986-cyber/universal-vpn-core/blob/v0.98b/experiments/ax3-lab/oci_layers.py) для Alpine, Mihomo и панели. Общие теги выбирают платформу автоматически. Установщик MikroTik использует теги архитектур, чтобы проверить точный ID образа перед запуском контейнера.
 
 | Платформа | Full | UPX |
 |---|---|---|
-| Автовыбор | `latest` · `0.971b` | `upx` · `0.971b-upx` |
-| ARMv7 | `0.971b-armv7` | `0.971b-armv7-upx` |
-| ARM64 | `0.971b-arm64` | `0.971b-arm64-upx` |
-| x86 · экспериментальная | `0.971b-386` | `0.971b-386-upx` |
-| x86-64 · экспериментальная | `0.971b-amd64` | `0.971b-amd64-upx` |
+| Автовыбор | `latest` · `0.98b` | `upx` · `0.98b-upx` |
+| ARMv7 | `0.98b-armv7` | `0.98b-armv7-upx` |
+| ARM64 | `0.98b-arm64` | `0.98b-arm64-upx` |
+| x86 · экспериментальная | `0.98b-386` | `0.98b-386-upx` |
+| x86-64 · экспериментальная | `0.98b-amd64` | `0.98b-amd64-upx` |
 
-[Изменения, контрольные суммы и исходники Mihomo](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/tag/v0.971b)
+[Изменения, контрольные суммы и исходники Mihomo](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/tag/v0.98b)

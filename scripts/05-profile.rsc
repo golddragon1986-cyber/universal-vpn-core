@@ -1,5 +1,5 @@
 {
-# Universal VPN Core 0.971b profile worker
+# Universal VPN Core 0.98b profile worker
 # RouterOS owns the handoff so the transaction survives a stopped container.
 # No command or path is taken from the request. The REST account retains its original rights.
 /ip firewall address-list add list=uvpn-main-veth-request address=127.0.0.1 disabled=yes comment="idle"

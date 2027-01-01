@@ -15,7 +15,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE.parent))
 from oci_layers import registry_row
 PROJECT = HERE.parents[2]
-VERSION = "0.971b"
+VERSION = "0.98b"
 KIT = PROJECT / "version" / VERSION / "universal-vpn"
 STEPS = ("02-enable-routing.rsc", "03-disable-routing.rsc", "04-uninstall.rsc")
 
