@@ -1,0 +1,42 @@
+{
+  "id": "a8bdf28140e5b930",
+  "revision": "office-portal-example",
+  "profile": {
+    "name": "Office",
+    "base": "custom",
+    "fallback": "DIRECT",
+    "dns": {
+      "fake_ip": false,
+      "groups": [
+        {
+          "id": "default",
+          "name": "DNS",
+          "mode": "parallel",
+          "route": "DIRECT",
+          "zones": [],
+          "addresses": ["https://1.1.1.1/dns-query"],
+          "enabled": true,
+          "fake_ip": null
+        }
+      ]
+    },
+    "geodata": {
+      "included": [],
+      "excluded": [],
+      "names": {},
+      "sources": {},
+      "route": null
+    },
+    "removed_rules": []
+  },
+  "rules": [
+    {
+      "name": "Office portal",
+      "enabled": true,
+      "exact_domains": [
+        "portal.example.org"
+      ],
+      "target": "SELECTOR"
+    }
+  ]
+}
