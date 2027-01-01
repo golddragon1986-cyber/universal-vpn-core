@@ -109,6 +109,40 @@ async function run(fresh){
       await a.reload();
       await a.locator('#overview').waitFor();
       assert(await a.locator('#quick-setup').isHidden());
+      if(process.env.UVPNC_IDLE_TEST==='1'){
+        await a.setViewportSize({width:1150,height:840});
+        await a.locator('#sections [data-page=security]').click();
+        const minutes=a.locator('#access-idle-minutes');
+        await minutes.waitFor();
+        assert.equal(await minutes.inputValue(),'5');
+        for(const value of ['0','1']){
+          await minutes.fill(value);
+          await a.locator('.access-idle button').click();
+          await a.locator('.access-idle .access-success').waitFor();
+          await a.reload();
+          await minutes.waitFor();
+          assert.equal(await minutes.inputValue(),value)
+        }
+        const session=async()=>await (await a.request.get(origin+'/api/auth/session')).json();
+        await sleep(2200);
+        const before=await session();
+        assert(before.idle_ms>0&&before.idle_ms<59000);
+        const pulse=a.waitForResponse(r=>r.url()===origin+'/api/auth/activity'&&r.ok());
+        await a.keyboard.press('Tab');await pulse;
+        const renewed=await session();
+        assert(renewed.idle_ms>before.idle_ms);
+        // Keep ordinary status reads running throughout one real idle minute.
+        for(let i=0;i<6;i++){
+          await sleep(10000);
+          await a.request.get(origin+'/api/native/status')
+        }
+        await a.locator('#guest-login').waitFor();
+        assert.equal((await session()).user,null);
+        assert.equal((await a.request.get(origin+'/api/native/status')).status(),401);
+        assert.deepEqual(errors,[]);
+        console.log('PASS 5 minute default, 0 and 1 persisted, trusted activity, real idle expiry despite background traffic');
+        return
+      }
       for(const width of [1242,926,821,736,621,520,446,390,360,320]){
         await a.setViewportSize({width,height:890});
         await checkHeader(a,account);

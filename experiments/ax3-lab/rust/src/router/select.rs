@@ -21,7 +21,7 @@ const INVALID: &str = "Некорректная выборка RouterOS";
 fn supported(table: &str) -> bool {
     matches!(table, ACL | FILTER | NAT | MANGLE | RAW | TABLE | ROUTE | RULE | MEMBERS | ADDRESS
         | LEASE | "ip/service" | "ip/arp" | "ip/pool" | "interface/veth" | "interface/bridge/port"
-        | "ipv6/address" | "ip/dns/static" | "ip/dns/forwarders")
+        | "ipv6/address" | "ip/dns/static" | "ip/dns/forwarders" | "ip/firewall/connection")
 }
 
 // Do not classify arbitrary POSTs or a print-to-file command as a read.

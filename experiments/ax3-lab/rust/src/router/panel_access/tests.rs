@@ -1,8 +1,8 @@
 use super::*;
 use std::cell::{Cell,RefCell};
 
-fn sources() -> Vec<(String,u16,u16)> {
-    vec![("192.168.53.0/24".into(),19091,26000),("192.168.53.7".into(),19092,26001)]
+fn sources() -> Vec<Port> {
+    vec![("192.168.53.0/24".into(),19091,26000,false),("192.168.53.7".into(),19092,26001,false)]
 }
 
 #[cfg(all(target_os="linux", target_arch="x86_64"))]
@@ -20,8 +20,8 @@ fn chr_panel_networks()->Checked<()> {
         let mut rows=sources();
         let peer=std::env::var("UVPNC_TEST_IPSEC_PEER").ok()
             .map(|s|s.parse::<Ipv4Addr>().map_err(|_|BAD)).transpose()?;
-        if let Some(ip)=peer {rows.push((ip.to_string(),19091,26000))}
-        let admin=peer.or(admin);
+        if let Some(ip)=peer {rows.push((ip.to_string(),19091,26000,false))}
+        let admin=peer.or(admin).map(from_ip);
         sync_with(&api,&rows,admin)?;
         let first=wait(&api)?;
         let expected=if peer.is_some(){8}else{4};
@@ -29,7 +29,7 @@ fn chr_panel_networks()->Checked<()> {
         if peer.is_some() && first.owned().filter(|e|e.rule.ipsec).count()!=2 {return Err(ADMIN)}
         sync_with(&api,&rows,admin)?;
         if !wait(&api)?.owned().eq(first.owned()) {return Err("unexpected ACL rewrite")}
-        rows.push(("192.168.53.8".into(),53,26002));
+        rows.push(("192.168.53.8".into(),53,26002,false));
         if sync_with(&api,&rows,admin).is_ok() || !wait(&api)?.owned().eq(first.owned()) {
             return Err("invalid policy was not rejected");
         }
@@ -108,7 +108,102 @@ fn lab()->Lab{
     Lab{rows:RefCell::new(rows), writes:Cell::new(0), fail:Cell::new(0),lost:Cell::new(0)}
 }
 
-fn admin()->Option<Ipv4Addr>{Some("192.168.53.7".parse().unwrap())}
+fn from_ip(ip:Ipv4Addr)->Admin {
+    Admin{remote:std::net::SocketAddrV4::new(ip,42001),external:19091,local:9091}
+}
+fn admin()->Option<Admin>{Some(from_ip("192.168.53.7".parse().unwrap()))}
+
+const TRACK:&str="ip/firewall/connection";
+fn routed()->(Lab,Admin,Vec<Port>){
+    let api=lab();
+    let ip="192.168.8.134";
+    let client=from_ip(ip.parse().unwrap());
+    {
+        let mut rows=api.rows.borrow_mut();
+        rows[TRACK]=json!([{"protocol":"tcp","src-address":ip,"src-port":"42001",
+            "dst-address":"192.168.53.1","dst-port":"19091","reply-src-address":veth_ip(),
+            "reply-src-port":"9091","reply-dst-address":ip,"reply-dst-port":"42001",
+            "tcp-state":"established","seen-reply":"true","dstnat":"true","srcnat":"false"}]);
+        rows[FILTER].as_array_mut().unwrap().insert(2,json!({".id":"*C","chain":SERVICE,
+            "comment":BASE,"action":"accept","protocol":"tcp","in-interface-list":"LAN",
+            "connection-state":"new","connection-nat-state":"dstnat","dst-address":veth_ip(),"dst-port":"9091"}));
+    }
+    (api,client,vec![(ip.into(),19091,26001,false),(ip.into(),8080,26000,false)])
+}
+
+#[test]
+fn routed_admin_initial_save_and_managed_listener_require_real_lan_path() {
+    let (api,mut client,mut ports)=routed();
+    sync_with(&api,&ports,Some(client)).unwrap();
+    let snapshot=Snapshot::read(&api).unwrap();
+    assert!(snapshot.owned().all(|r|r.rule.fields()["in-interface-list"]=="LAN"));
+    client.local=26001;
+    assert_eq!(sync_with(&api,&ports,Some(client)),Err(FLOW));
+    api.rows.borrow_mut()[TRACK][0]["reply-src-port"]="26001".into();
+    ports[1].3=true;
+    sync_with(&api,&ports,Some(client)).unwrap();
+    let snapshot=Snapshot::read(&api).unwrap();
+    assert_eq!(snapshot.filter.owned.iter().filter(|r|r.rule.deny).count(),1);
+    assert!(snapshot.filter.owned.iter().filter(|r|r.rule.deny).all(|r|r.rule.internal==26000));
+    let writes=api.writes.get();
+    sync_with(&api,&ports,Some(client)).unwrap();
+    assert_eq!(writes,api.writes.get());
+    sync_with(&api,&[],None).unwrap();
+    assert!(Snapshot::read(&api).unwrap().owned().next().is_none());
+}
+
+#[test]
+fn routed_access_rejects_wan_stale_and_ambiguous_connections_before_writes() {
+    for (field,bad) in [("src-address","192.168.8.11"),("src-port","42002"),("protocol","udp"),
+        ("dst-port","8080"),("dst-address","203.0.113.1"),("reply-src-address","10.99.0.1"),
+        ("reply-src-port","26000"),("reply-dst-address","192.168.8.12"),("reply-dst-port","1111"),
+        ("tcp-state","close"),("dstnat","false"),("srcnat","true"),("seen-reply","false")] {
+        let (api,who,ports)=routed();
+        api.rows.borrow_mut()[TRACK][0][field]=bad.into();
+        assert!(sync_with(&api,&ports,Some(who)).is_err(),"{field}");
+        assert_eq!(api.writes.get(),0);
+    }
+    for change in [
+        |r:&mut Value|r[TRACK]=json!([]),
+        |r:&mut Value|r[TRACK]=json!([r[TRACK][0],r[TRACK][0]]),
+        |r:&mut Value|r[FILTER][2]["in-interface-list"]="WAN".into(),
+        |r:&mut Value|r[NAT][0]["in-interface-list"]="WAN".into(),
+        |r:&mut Value|{
+            let mut other=r[NAT][0].clone();
+            other[".id"]="*99".into();other["in-interface-list"]="WAN".into();other["comment"]="foreign".into();
+            r[NAT].as_array_mut().unwrap().insert(0,other)
+        }
+    ] {
+        let (api,who,ports)=routed();
+        change(&mut api.rows.borrow_mut());
+        assert!(sync_with(&api,&ports,Some(who)).is_err());
+        assert_eq!(api.writes.get(),0)
+    }
+}
+
+#[test]
+fn narrowest_rule_is_first_for_drop_and_accept_even_after_rollback() {
+    for narrow_deny in [true,false] {
+        let api=lab();
+        let group=("10.10.0.0/16".into(),8080,26002,!narrow_deny);
+        let host=("10.10.1.5".into(),8080,26002,narrow_deny);
+        let mut rows=vec![sources()[0].clone(),group,host];
+        sync_with(&api,&rows,admin()).unwrap();
+        let check=||{
+            let snap=Snapshot::read(&api).unwrap();
+            let order:Vec<_>=snap.filter.owned.iter().filter(|r|r.rule.internal==26002)
+                .map(|r|r.rule.fields()["action"].clone()).collect();
+            assert_eq!(order,if narrow_deny {vec![json!("drop"),json!("accept")]} else {vec![json!("accept"),json!("drop")]});
+            ordered(&snap).unwrap();
+        };
+        check();
+        rows[2].3=!narrow_deny;
+        api.lost.set(api.writes.get()+11);
+        assert!(sync_with(&api,&rows,admin()).is_err());
+        check();
+        sync_with(&api,&[],None).unwrap();
+    }
+}
 
 #[test]
 fn scoped_dnat_filter_reapply_and_cleanup(){
@@ -149,7 +244,7 @@ fn reject_busy_ports_unowned_entries_and_missing_admin_without_writes(){
     let api=lab();
     for invalid in [("192.168.53.7",53,26000),("192.168.53.7",19091,9091),
         ("192.168.53.7;bad",19091,26000),("192.168.53.8",19091,26000)]{
-        assert!(sync_with(&api,&[(invalid.0.into(),invalid.1,invalid.2)],admin()).is_err());
+        assert!(sync_with(&api,&[(invalid.0.into(),invalid.1,invalid.2,false)],admin()).is_err());
     }
     assert_eq!(api.writes.get(),0);
 }
@@ -158,10 +253,10 @@ fn reject_busy_ports_unowned_entries_and_missing_admin_without_writes(){
 fn remote_access_requires_a_complete_authorized_pair(){
     let api=lab();
     let src="192.168.8.134";
-    let peer=Some(src.parse().unwrap());
-    let ports=[("192.168.8.0/24".into(),19091,26000)];
+    let peer=Some(from_ip(src.parse().unwrap()));
+    let ports=[("192.168.8.0/24".into(),19091,26000,false)];
     assert!(sync_with(&api,&ports,peer).is_err());
-    let nat=Rule{src:src.into(),internal:9091,ipsec:true,
+    let nat=Rule{src:src.into(),internal:9091,ipsec:true,deny:false,
         destination:Some(("192.168.53.1".parse().unwrap(),19091))};
     let mut binding=nat.fields();binding[".id"]="*B5".into();binding["comment"]="local panel".into();
     api.rows.borrow_mut()[NAT].as_array_mut().unwrap().insert(0,binding);

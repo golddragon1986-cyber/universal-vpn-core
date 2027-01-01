@@ -4,7 +4,7 @@ use super::*;
 use crate::router::panel_access;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::{Arc, OnceLock, RwLock};
 
 type Checked<T> = Result<T, &'static str>;
@@ -21,6 +21,7 @@ const DEFAULT: u16 = 19091;
 pub(super) enum Level {
     Login,
     Stats,
+    Deny,
     #[serde(skip)]
     Hidden,
 }
@@ -30,6 +31,8 @@ struct Rule {
     source: String,
     port: u16,
     access: Level,
+    #[serde(default, skip_serializing_if="std::ops::Not::not")]
+    disabled: bool,
     #[serde(skip)]
     network: u32,
     #[serde(skip)]
@@ -68,7 +71,7 @@ impl Rule {
 impl Config {
     fn parse(bytes:&[u8])->Checked<Self> {
         let mut next:Self=serde_json::from_slice(bytes).map_err(|_|INVALID)?;
-        if next.rules.len()>32 || next.enabled && next.rules.is_empty() {return Err(INVALID)}
+        if next.rules.len()>32 || next.enabled && next.rules.iter().all(|r|r.disabled) {return Err(INVALID)}
         let mut unique=BTreeSet::new();
         for row in &mut next.rules {
             row.parse()?;
@@ -80,7 +83,7 @@ impl Config {
     fn assign_slots(&mut self, old:&BTreeMap<u16,u16>) -> Checked<()> {
         self.slots.clear();
         if !self.enabled { return Ok(()) }
-        let ports=self.rules.iter().map(|r|r.port).collect::<BTreeSet<_>>();
+        let ports=self.rules.iter().filter(|r|!r.disabled).map(|r|r.port).collect::<BTreeSet<_>>();
         let mut free=(FIRST..FIRST+32).collect::<BTreeSet<_>>();
         for (&external,&local) in old {
             if ports.contains(&external) {
@@ -110,15 +113,15 @@ impl Config {
     }
     fn lookup(&self,peer:Ipv4Addr,port:u16)->Level {
         self.rules.iter()
-            .filter(|r| r.port==port && u32::from(peer)&mask(r.bits)==r.network)
+            .filter(|r| !r.disabled && r.port==port && u32::from(peer)&mask(r.bits)==r.network)
             .max_by_key(|r|r.bits).map_or(Level::Hidden,|r|r.access)
     }
-    fn forwards(&self)->Vec<(String,u16,u16)>{
+    fn forwards(&self)->Vec<panel_access::Port>{
         if !self.enabled {return vec![]}
-        let mut rows=self.rules.iter().collect::<Vec<_>>();
+        let mut rows=self.rules.iter().filter(|r|!r.disabled).collect::<Vec<_>>();
         rows.sort_by_key(|r|std::cmp::Reverse(r.bits));
         rows.into_iter().map(|r|{
-            (r.source.clone(),r.port,self.slots[&r.port])
+            (r.source.clone(),r.port,self.slots[&r.port],r.access==Level::Deny)
         }).collect()
     }
     fn external(&self,local:u16)->Option<u16>{
@@ -153,7 +156,7 @@ pub(super) fn level(peer:IpAddr,local:u16)->Level{
 fn bind_missing(next:&Config)->Checked<BTreeMap<u16,TcpListener>>{
     let ports=PORTS.lock().map_err(|_|PORT_BUSY)?;
     let mut listeners=BTreeMap::new();
-    for (_,_,port) in next.forwards(){
+    for (_,_,port,_) in next.forwards(){
         if !ports.contains_key(&port) && !listeners.contains_key(&port) {
             let listener=TcpListener::bind(("0.0.0.0",port)).map_err(|_|PORT_BUSY)?;
             listener.set_nonblocking(true).map_err(|_|PORT_BUSY)?;
@@ -207,16 +210,17 @@ fn read()->Checked<Config>{
     CURRENT.get().ok_or(STALE)?.read().map(|s|s.clone()).map_err(|_|STALE)
 }
 
-fn apply(body:&[u8],peer:Ipv4Addr,local:u16)->Checked<Config>{
+fn apply(body:&[u8],remote:SocketAddrV4,local:u16)->Checked<Config>{
     const BUSY:&str="Дождитесь завершения активных задач";
     let _guard=crate::native::CHANGE.try_lock().map_err(|_|BUSY)?;
     if crate::router::recovery::pending() || crate::veth::moving() || crate::upgrade::pending()
         || crate::router::image_update::busy() || crate::queue::busy() {return Err(BUSY)}
     let old=read()?;
-    let next=old.change(body,peer,local)?;
+    let next=old.change(body,*remote.ip(),local)?;
     let added=bind_missing(&next)?;
     if next.enabled || old.enabled {
-        panel_access::sync(&next.forwards(), next.enabled.then_some(peer))?;
+        let admin=panel_access::Admin {remote,local,external:old.external(local).ok_or(STALE)?};
+        panel_access::sync(&next.forwards(), next.enabled.then_some(admin))?;
     }
     if let Err(e)=crate::native::save(PATH,&next.stored()) {
         if next.enabled || old.enabled {panel_access::sync(&old.forwards(),None)?;}
@@ -226,28 +230,29 @@ fn apply(body:&[u8],peer:Ipv4Addr,local:u16)->Checked<Config>{
     Ok(next)
 }
 
-fn response(peer:Ipv4Addr,local:u16,body:Option<&[u8]>)->Checked<Value>{
+fn response(remote:SocketAddrV4,local:u16,body:Option<&[u8]>)->Checked<Value>{
+    let peer=*remote.ip();
     let before=read()?;
     let port=before.external(local).ok_or(STALE)?;
     let configured=crate::router::configured();
     let defaults=if configured {panel_access::defaults().unwrap_or_default()} else {vec![]};
-    let mut config=if let Some(body)=body {apply(body,peer,local)?} else {before};
+    let mut config=if let Some(body)=body {apply(body,remote,local)?} else {before};
     if config.revision==0 {
         for cidr in &defaults {
-            let mut row=Rule{source:cidr.clone(),access:Level::Login,port:DEFAULT,network:0,bits:0};
+            let mut row=Rule{source:cidr.clone(),access:Level::Login,port:DEFAULT,disabled:false,network:0,bits:0};
             row.parse()?;
             config.rules.push(row);
         }
         if config.lookup(peer,port)!=Level::Login {
-            config.rules.push(Rule{source:peer.to_string(),access:Level::Login,port,network:peer.into(),bits:32});
+            config.rules.push(Rule{source:peer.to_string(),access:Level::Login,port,disabled:false,network:peer.into(),bits:32});
         }
     }
     Ok(json!({"ok":true,"peer":peer,"port":port,"configured":configured,"defaults":defaults,
         "revision":config.revision,"enabled":config.enabled,"rules":config.rules}))
 }
 
-pub(super) fn handle(w:&mut impl Write, peer:IpAddr, local:u16, post:bool, body:&[u8])->io::Result<()>{
-    let IpAddr::V4(peer)=peer else{return failure(w,"403 Forbidden")};
+pub(super) fn handle(w:&mut impl Write, remote:SocketAddr, local:u16, post:bool, body:&[u8])->io::Result<()>{
+    let SocketAddr::V4(peer)=remote else{return failure(w,"403 Forbidden")};
     match response(peer,local,post.then_some(body)){
         Ok(reply)=>send_json(w,"200 OK",reply),
         Err(message)=>send_json(w,"400 Bad Request",json!({"ok":false,"message":message}))
@@ -271,6 +276,83 @@ pub(super) fn stats(w:&mut impl Write, req:&Request, peer:IpAddr)->io::Result<()
 mod tests {
     use super::*;
 
+    // Explicit isolated hardware check. The authenticated operator supplies
+    // a live TCP peer from the lab PC. Never save a policy to the data volume.
+    #[cfg(all(target_os="linux",target_arch="aarch64"))]
+    #[test]
+    #[ignore="requires a dedicated RouterOS bench with unrestricted LAN sign-in"]
+    fn ax3_routed_access() -> Checked<()> {
+        assert_eq!(std::env::var("UVPNC_LAB_CHECK").as_deref(),Ok("routed-access"));
+        #[allow(deprecated)]
+        let _=rustls::crypto::ring::default_provider().install_default();
+        let remote:SocketAddrV4=std::env::var("UVPNC_LAB_PEER").unwrap().parse().unwrap();
+        let ip=*remote.ip();
+        assert!(ip.is_private());
+        assert!(matches!(fs::symlink_metadata(PATH),Err(e) if e.kind()==io::ErrorKind::NotFound));
+        assert!(std::path::Path::new("/etc/mihomo/native/.panel-users.json").is_file());
+        let defaults=panel_access::defaults()?;
+        assert_eq!(defaults.len(),2);
+        let mut rules=defaults.iter().map(|src|json!({"source":src,"port":19091,"access":"login"})).collect::<Vec<_>>();
+        rules.push(json!({"source":ip,"port":19091,"access":"login"}));
+        rules.push(json!({"source":ip,"port":8080,"access":"stats"}));
+        let next=Config::default().change(json!({"enabled":true,"revision":0,"rules":rules}).to_string().as_bytes(),ip,9091)?;
+        let admin=panel_access::Admin{remote,local:9091,external:19091};
+        let access=Arc::new(Access::open().map_err(|_|INVALID)?);
+        assert!(!access.pending());
+        start(access).map_err(|_|PORT_BUSY)?;
+        let added=bind_missing(&next)?;
+        panel_access::bench_empty()?;
+        panel_access::sync(&next.forwards(),Some(admin))?;
+        publish(next,added);
+        println!("ACL test active");
+        std::thread::sleep(Duration::from_secs(40));
+        // Only the statistics port changes. A fresh TCP connection must
+        // time out, while the independent sign-in port remains usable.
+        rules.last_mut().unwrap()["access"]="deny".into();
+        let result=(||->Checked<()>{
+            let previous=read()?;
+            let local=previous.slots[&19091];
+            let blocked=previous.change(json!({"enabled":true,"revision":1,"rules":rules}).to_string().as_bytes(),ip,local)?;
+            let added=bind_missing(&blocked)?;
+            let client_port=std::env::var("UVPNC_LAB_NEXT_PORT").map_err(|_|INVALID)?
+                .parse().map_err(|_|INVALID)?;
+            let second=panel_access::Admin{remote:SocketAddrV4::new(ip,client_port),local,external:19091};
+            panel_access::sync(&blocked.forwards(),Some(second))?;
+            publish(blocked,added);
+            println!("ACL test deny");
+            std::thread::sleep(Duration::from_secs(26));
+            Ok(())
+        })();
+        panel_access::sync(&[],None)?;
+        publish(Config::default(),BTreeMap::new());
+        panel_access::bench_empty()?;
+        println!("ACL test restored");
+        result
+    }
+
+    #[test]
+    fn disabled_rules_survive_reload_but_do_not_open_ports_or_override_subnets() {
+        let mut data=settings();
+        let ip="192.168.53.7".parse::<Ipv4Addr>().unwrap();
+        data["rules"][1]["disabled"]=true.into();
+        data["rules"][2]["disabled"]=true.into();
+        let c=Config::default().change(data.to_string().as_bytes(),ip,9091).unwrap();
+        let restored=Config::load(c.stored().to_string().as_bytes()).unwrap();
+        assert!(restored.rules[1].disabled && restored.rules[2].disabled);
+        assert_eq!(restored.lookup(ip,19091),Level::Login);
+        assert_eq!(restored.lookup(ip,19092),Level::Hidden);
+        assert_eq!(restored.forwards().len(),1);
+        assert!(!restored.slots.contains_key(&19092));
+        data["revision"]=restored.revision.into();
+        data["rules"][1]["disabled"]=false.into();
+        assert_eq!(restored.change(data.to_string().as_bytes(),ip,restored.slots[&19091]).err(),Some(LOCKOUT));
+        data["rules"][1]["disabled"]=true.into();
+        data["rules"][0]["disabled"]=true.into();
+        assert!(restored.change(data.to_string().as_bytes(),ip,restored.slots[&19091]).is_err());
+        data["rules"][2]["disabled"]=false.into();
+        assert_eq!(restored.change(data.to_string().as_bytes(),ip,restored.slots[&19091]).err(),Some(LOCKOUT));
+    }
+
     fn settings()->Value {
         json!({"revision":0,"enabled":true,"rules":[
             {"source":"192.168.53.0/24","port":19091,"access":"login"},
@@ -279,6 +361,21 @@ mod tests {
         ]})
     }
 
+    #[test]
+    fn deny_can_overrule_a_subnet_or_be_overruled_by_an_enabled_host(){
+        let ip="192.168.53.7".parse().unwrap();
+        let mut data=settings();
+        data["rules"][1]["access"]="deny".into();
+        assert_eq!(Config::parse(data.to_string().as_bytes()).unwrap().lookup(ip,19091),Level::Deny);
+        assert_eq!(Config::default().change(data.to_string().as_bytes(),ip,9091).err(),Some(LOCKOUT));
+        data["rules"][0]["access"]="deny".into();
+        data["rules"][1]["access"]="login".into();
+        let c=Config::default().change(data.to_string().as_bytes(),ip,9091).unwrap();
+        assert_eq!(c.lookup(ip,19091),Level::Login);
+        assert_eq!(c.lookup("192.168.53.8".parse().unwrap(),19091),Level::Deny);
+        data["rules"][1]["disabled"]=true.into();
+        assert_eq!(Config::default().change(data.to_string().as_bytes(),ip,9091).err(),Some(LOCKOUT));
+    }
     #[test]
     fn exact_client_overrides_subnet_only_on_one_port() {
         let config=Config::parse(settings().to_string().as_bytes()).unwrap();

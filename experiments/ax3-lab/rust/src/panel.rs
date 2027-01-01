@@ -839,7 +839,8 @@ fn relay(
 
 fn handle(client: TcpStream, access: Option<&Access>) -> io::Result<()> {
     let mut w = &client;
-    let peer = client.peer_addr()?.ip();
+    let remote = client.peer_addr()?;
+    let peer = remote.ip();
     let port = client.local_addr()?.port();
     let gateway = peer.to_string() == crate::veth::current().gateway && port == 9091;
     if networks::level(peer, port) == networks::Level::Hidden && !gateway {
@@ -881,7 +882,7 @@ fn handle(client: TcpStream, access: Option<&Access>) -> io::Result<()> {
             "/api/native/upgrade-check" | "/api/native/veth-health");
         if !probe {
             match networks::level(peer, port) {
-                networks::Level::Hidden => return Ok(()),
+                networks::Level::Hidden | networks::Level::Deny => return Ok(()),
                 networks::Level::Stats => return networks::stats(&mut w, &request, peer),
                 networks::Level::Login => {}
             }
@@ -1032,7 +1033,7 @@ fn handle(client: TcpStream, access: Option<&Access>) -> io::Result<()> {
                     || request.target!=path || request.post && !request.auth_header {
                     return failure(&mut w, "403 Forbidden");
                 }
-                return networks::handle(&mut w, peer, port, request.post, &body)
+                return networks::handle(&mut w, remote, port, request.post, &body)
             }
             return access.handle(&mut w,&request,peer,op,&body);
         }

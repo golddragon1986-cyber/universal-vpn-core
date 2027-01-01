@@ -104,6 +104,20 @@ fn http_bootstrap_permissions_persistence_and_revocation() {
     let setup = json!({"name":"owner","password":"OwnerA12","code":code,"role":"read"});
     let first = exchange(&a, "/api/auth/setup", "", setup.clone());
     let owner = session(&first);
+    assert!(get("/api/auth/users",owner).contains(r#""idle_minutes":5"#));
+    status(&exchange(&a,"/api/auth/activity","",json!({})),403);
+    status(&exchange(&a,"/api/auth/idle","",json!({"minutes":0})),403);
+    for bad in [json!({"minutes":-1}),json!({"minutes":0.1}),json!({"minutes":"0"}),json!({})] {
+        status(&exchange(&a,"/api/auth/idle",owner,bad),400);
+    }
+    status(&exchange(&a,"/api/auth/idle",owner,json!({"minutes":0})),200);
+    assert!(get("/api/auth/session",owner).contains(r#""idle_ms":null"#));
+    let restored=files.open().unwrap();
+    let credentials=json!({"name":"owner","password":"OwnerA12"});
+    let after=exchange(&restored,"/api/auth/login","",credentials);
+    assert!(exchange(&restored,"/api/auth/users",session(&after),Value::Null).contains(r#""idle_minutes":0"#));
+    status(&exchange(&a,"/api/auth/idle",owner,json!({"minutes":5})),200);
+    assert!(exchange(&a,"/api/auth/activity",owner,json!({})).contains(r#""idle_ms":300000"#));
     let cross_origin = b"POST /api/auth/setup HTTP/1.1\r\nHost: panel\r\nOrigin: https://unrelated.example\r\nX-Uvpnc-Auth: 1\r\n\r\n";
     assert!(matches!(
         parse(cross_origin, "127.0.0.1".parse().unwrap()),
@@ -150,6 +164,8 @@ fn http_bootstrap_permissions_persistence_and_revocation() {
     );
     let login = exchange(&a, "/api/auth/login", "", other.clone());
     let reader = session(&login);
+    status(&exchange(&a,"/api/auth/idle",reader,json!({"minutes":0})),403);
+    status(&exchange(&a,"/api/auth/activity",reader,json!({})),200);
     assert!(login.contains(r#""role":"read""#));
     let panel = get("/", reader);
     assert!(panel.contains("id=\"sections\"") && panel.contains("/assets/reader.js"));

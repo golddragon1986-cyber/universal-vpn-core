@@ -36,6 +36,7 @@ const messages={
   'Проверьте штатные правила доступа к панели в RouterOS':'Check the standard panel access rules in RouterOS',
   'Порт пересекается со службой или другим пробросом RouterOS':'The port conflicts with a service or port forward in RouterOS',
   'Не удалось подтвердить доступ администратора через LAN или существующую пару правил IPsec':'Could not verify administrator access over LAN or the existing pair of IPsec rules',
+  'RouterOS не подтвердил текущее TCP-соединение с панелью. Повторите вход через LAN и примените правила снова':'RouterOS could not verify the current TCP connection to the panel. Sign in over LAN and apply the rules again.',
   'Правила доступа изменились. Повторите проверку RouterOS':'Access rules changed. Check RouterOS again.',
   'Не удалось подтвердить откат. Проверьте правила uvpn-access в RouterOS':'Could not verify rollback. Check uvpn-access rules in RouterOS.',
   'Неверное имя или пароль':'Invalid username or password',
@@ -58,7 +59,30 @@ async function api(op,data){
   }
   return v
 }
-let signedIn='',checking=false;
+let signedIn='',checking=false,idleTimer,activityTimer,activityBusy=false,lastActivity=0;
+function scheduleIdle(ms){
+  clearTimeout(idleTimer);
+  if(ms===undefined)return;
+  // Ask the server again at the deadline. Another tab may have renewed the
+  // same session. Passive checks never count as user interaction.
+  idleTimer=setTimeout(checkSession,ms===null?60000:Math.min(60000,ms+100))
+}
+async function reportActivity(){
+  if(activityBusy||!signedIn||document.hidden)return;
+  activityBusy=true;
+  lastActivity=Date.now();
+  try{
+    const v=await api('activity',{});
+    scheduleIdle(v.idle_ms)
+  }catch(e){if(e.status===401||e.status===403)checkSession()}
+  finally{activityBusy=false}
+}
+function interacted(event){
+  if(!event.isTrusted||document.hidden||!signedIn)return;
+  clearTimeout(activityTimer);
+  if(Date.now()-lastActivity>=15000)void reportActivity();
+  else activityTimer=setTimeout(reportActivity,1000)
+}
 function leave(){
   try{localStorage.setItem('uvpnc.sessionChanged',String(Date.now()))}catch{}
   location.replace('/')
@@ -88,8 +112,9 @@ async function checkSession(){
   checking=true;
   try{
     const v=await api('session');
-    if(v.user?.name!==signedIn||v.user?.role!==(window.readerMode?.active?'read':'full'))location.replace('/')
-  }catch{}finally{checking=false}
+    if(v.user?.name!==signedIn||v.user?.role!==(window.readerMode?.active?'read':'full'))location.replace('/');
+    else scheduleIdle(v.idle_ms)
+  }catch{idleTimer=setTimeout(checkSession,5000)}finally{checking=false}
 }
 window.addEventListener('storage',e=>{if(e.key==='uvpnc.sessionChanged')location.reload()});
 window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
@@ -199,7 +224,7 @@ function networkEditor(){
     const ip=prefix(state.peer)?.ip;
     let best=null,bits=0;
     for(const rule of rules){
-      if(Number(rule.port)!==state.port)continue;
+      if(rule.disabled||Number(rule.port)!==state.port)continue;
       const range=prefix(rule.source);
       if(range&&range.bits>bits&&ip>=range.start&&ip<range.start+range.size){
         best=rule;bits=range.bits
@@ -210,7 +235,7 @@ function networkEditor(){
   function populate(data,success){
     state=data;dirty=false;saved=success;
     enabled=data.enabled;
-    rules=data.rules.map(({source,port,access})=>({source,port,access}))
+    rules=data.rules.map(({source,port,access,disabled})=>({source,port,access,disabled:!!disabled}))
   }
   async function load(){
     if(loading)return;
@@ -239,6 +264,7 @@ function networkEditor(){
     const error=alert();error.id='access-net-error';
     const sourceTitle=t('IPv4 или сеть CIDR','IPv4 or CIDR network'),portTitle=t('Порт','Port'),modeTitle=t('Доступ','Access');
     const login=t('Вход в панель','Panel sign-in'),stats=t('Только своя статистика','Own statistics only');
+    const deny=t('Нет доступа','No access');
     const save=node('button','primary',t('Применить','Apply'));
     save.id='access-net-save';save.type='submit';
     const add=btn(t('Добавить правило','Add rule'),()=>{
@@ -268,7 +294,7 @@ function networkEditor(){
     function rows(){
       body.replaceChildren();
       if(!rules.length){body.append(note(t('Нет правил доступа','No access rules')));return}
-      const head=node('div','access-net-head',...[sourceTitle,portTitle,modeTitle].map(s=>node('span','',s)));
+      const head=node('div','access-net-head',...[sourceTitle,portTitle,modeTitle,t('Действия','Actions')].map(s=>node('span','',s)));
       head.setAttribute('aria-hidden','true');
       body.append(head);
       const field=(name,element)=>node('label','access-label',node('span','',name),element);
@@ -276,13 +302,22 @@ function networkEditor(){
         const source=input('source','text','off');source.placeholder='192.168.88.0/24';source.maxLength=18;source.value=rule.source;
         const port=input('port','number','off');port.min='1';port.max='65535';port.value=rule.port;
         const access=node('select');access.name='access';
-        access.add(new Option(login,'login'));access.add(new Option(stats,'stats'));access.value=rule.access;
+        access.add(new Option(login,'login'));access.add(new Option(stats,'stats'));access.add(new Option(deny,'deny'));access.value=rule.access;
         source.oninput=()=>{rule.source=source.value;changed()};
         port.oninput=()=>{rule.port=port.value;changed()};
         access.onchange=()=>{rule.access=access.value;changed()};
-        const remove=btn(t('Убрать','Remove'),()=>{rules.splice(i,1);changed();rows()},'access-danger access-net-remove');
-        remove.setAttribute('aria-label',t('Убрать правило ','Remove rule ')+(i+1));
-        body.append(node('div','access-net-rule',field(sourceTitle,source),field(portTitle,port),field(modeTitle,access),remove))
+        const toggle=btn('',()=>{rule.disabled=!rule.disabled;changed();paint()},'access-net-state');
+        const remove=btn(t('Удалить','Delete'),()=>{rules.splice(i,1);changed();rows()},'access-danger access-net-remove');
+        remove.setAttribute('aria-label',t('Удалить правило ','Delete rule ')+(i+1));
+        const actions=node('div','access-net-actions',toggle,remove);
+        const entry=node('div','access-net-rule',field(sourceTitle,source),field(portTitle,port),field(modeTitle,access),actions);
+        function paint(){
+          entry.classList.toggle('is-disabled',!!rule.disabled);
+          toggle.textContent=rule.disabled?t('Отключено','Disabled'):t('Включено','Enabled');
+          toggle.setAttribute('aria-pressed',String(!rule.disabled));
+          toggle.title=(rule.disabled?t('Включить правило ','Enable rule '):t('Отключить правило ','Disable rule '))+(i+1)
+        }
+        paint();body.append(entry)
       })
     }
     on.onchange=()=>{enabled=on.checked;changed()};
@@ -314,7 +349,7 @@ function networkEditor(){
       const forwarding=state.configured?t('Панель автоматически обновит проброс портов в RouterOS.','The panel will update port forwarding in RouterOS automatically.'):'';
       if(!confirm([question,forwarding].filter(Boolean).join('\n')))return;
       const payload={enabled,revision:state.revision,
-        rules:rules.map(r=>({source:r.source.trim(),port:Number(r.port),access:r.access}))};
+        rules:rules.map(r=>({source:r.source.trim(),port:Number(r.port),access:r.access,...(r.disabled?{disabled:true}:{})}))};
       loading=true;form.inert=true;save.disabled=true;
       status.textContent=t('Применяем правила…','Applying rules…');
       try{populate(await api('networks',payload),true);render()}
@@ -322,15 +357,46 @@ function networkEditor(){
       finally{loading=false;form.inert=false}
     };
     form.replaceChildren(
-      title(node('h2','',t('Доступ по IP и порту','IP and port access')),toggle),
+      title(node('h2','',t('Доступ к панели по IP и порту','Panel access by IP and port')),toggle),
       title(current,reload),hint,
       note(t('«Только своя статистика» открывает страницу трафика для IP посетителя без входа в панель.',
         '“Own statistics only” shows traffic for the visitor’s IP without panel sign-in.')),
+      note(t('«Нет доступа» блокирует новые подключения без ответа. Время ожидания определяет клиент.',
+        '“No access” silently drops new connections. The client determines the timeout.')),
       body,title(row(add,reset),save),status,error);
     if(!state.configured)hint.after(note(t('Нет подключения к RouterOS. Автоматический проброс портов недоступен.','RouterOS is not connected. Automatic port forwarding is unavailable.')));
     rows();update()
   }
   return {form,load,updateLanguage:render,open(){if(!dirty&&!loading)load()}}
+}
+function idleSettings(current){
+  const minutes=input('idle_minutes','number','off');
+  minutes.id='access-idle-minutes';minutes.min='0';minutes.step='1';minutes.max='4294967295';
+  minutes.value=String(current);
+  const label=node('label','access-label',node('span','',t('Автовыход, мин','Auto sign-out, min')),minutes);
+  const save=node('button','',t('Сохранить','Save'));
+  save.type='submit';save.disabled=true;
+  const info=node('span','access-note');info.setAttribute('role','status');
+  const description=note(t('Для всех пользователей после указанного времени бездействия. 0 — никогда.',
+    'Applies to all users after this many minutes of inactivity. 0 — never.'));
+  const form=node('form','access-idle',label,save,description,info);
+  minutes.oninput=()=>{info.textContent='';save.disabled=!minutes.validity.valid||+minutes.value===current};
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    if(form.inert||!minutes.validity.valid)return;
+    form.inert=true;
+    try{
+      const saved=await api('idle',{minutes:minutes.valueAsNumber});
+      current=saved.idle_minutes;
+      minutes.value=String(current);
+      save.disabled=true;
+      info.className='access-success';info.textContent=t('Сохранено','Saved');
+      scheduleIdle(current?current*60000:null);
+      try{localStorage.setItem('uvpnc.idleChanged',String(Date.now()))}catch{}
+    }catch(e){info.className='access-error';info.textContent=e.message}
+    finally{form.inert=false}
+  };
+  return form
 }
 async function users(status=''){
   const accounts=byId('access-users');
@@ -356,18 +422,23 @@ async function users(status=''){
       note(t('Полный доступ позволяет изменять настройки и управлять пользователями. При доступе только для чтения открыты все разделы, пароли и ключи скрыты.',
         'Full access allows configuration and account management. Read-only users can view all sections. Passwords and keys are hidden.')),
       grid([t('Имя','Name'),t('Доступ','Access'),...(read?[]:[t('Действия','Actions')])],list),
+      ...(read?[]:[idleSettings(data.idle_minutes??5)]),
       note(t('Без входа видны общие показатели системы и подписок. Учёт трафика, сценарий и правила относятся к IP посетителя.','Guests see aggregate system and subscription statistics. Traffic accounting, scenario and rules are scoped to their IP.')),
       node('span','access-success',status));
   }catch(e){accounts.replaceChildren(note(e.message),btn(t('Повторить','Retry'),()=>users()))}
 }
 if(admin){
   window.checkPanelSession=checkSession;
+  for(const name of ['pointerdown','pointermove','keydown','wheel','touchstart','input']){
+    document.addEventListener(name,interacted,{capture:true,passive:true})
+  }
+  window.addEventListener('storage',e=>{if(e.key==='uvpnc.idleChanged')checkSession()});
   let shown=false,networks=null;
   const accounts=node('div','box access-stack');accounts.id='access-users';admin.append(accounts);
   window.renderAccess=(s,page)=>{
     if(!s.account)return;
     signedIn=s.account;
-    if(!byId('access-logout'))accountButton(signedIn);
+    if(!byId('access-logout')){accountButton(signedIn);void checkSession()}
     else if(byId('access-user').textContent!==signedIn)location.reload();
     if(s.read_only||window.readerMode?.active){
       networks?.form.remove();networks=null

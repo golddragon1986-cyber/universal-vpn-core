@@ -55,6 +55,7 @@ header{height:var(--bar);position:sticky;top:0;z-index:5;display:flex;align-item
 header :is(button,.button){padding:6px 8px}
 .shell{display:grid;grid-template-columns:202px minmax(0,1fr)}
 nav{position:sticky;top:var(--bar);min-height:calc(100dvh - var(--bar));display:flex;flex-direction:column;align-self:start;padding:8px 9px;gap:1px;background:var(--surface);border-right:1px solid var(--line)}
+nav.page-scroll{position:static}
 nav a{border-radius:8px;padding:clamp(4px,calc(2.5dvh - 13.5px),7px) 10px;font-weight:580;color:#d4deed;line-height:20px;white-space:nowrap}
 nav svg{color:var(--muted)}
 nav a:hover{background:var(--raised)}
@@ -1252,6 +1253,14 @@ if(window.ResizeObserver){
   new ResizeObserver(([entry])=>{
     document.documentElement.style.setProperty('--draft-height',entry.target.offsetHeight+'px')
   }).observe($('draft-bar'))
+  // Keep a single scroll surface when the menu outgrows the viewport,
+  // including when zoom or the user's role changes the available space.
+  const menu=$('sections'),header=document.querySelector('header');
+  const fitMenu=()=>menu.classList.toggle('page-scroll',
+    menu.getBoundingClientRect().height+header.getBoundingClientRect().height>window.innerHeight+1);
+  const menuSize=new ResizeObserver(fitMenu);
+  menuSize.observe(menu);menuSize.observe(header);
+  window.addEventListener('resize',fitMenu);
 }
 function toast(message,error=false){
   clearTimeout(toastTimer); $('toast').className=error?'negative':'positive';text('toast',message);$('toast').hidden=false;

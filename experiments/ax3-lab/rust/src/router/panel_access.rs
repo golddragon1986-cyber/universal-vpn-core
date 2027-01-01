@@ -15,18 +15,36 @@ const BAD: &str = "Проверьте адреса и порты доступа 
 const OWNER: &str = "Проверьте штатные правила доступа к панели в RouterOS";
 const BUSY: &str = "Порт пересекается со службой или другим пробросом RouterOS";
 const ADMIN: &str = "Не удалось подтвердить доступ администратора через LAN или существующую пару правил IPsec";
+const FLOW: &str = "RouterOS не подтвердил текущее TCP-соединение с панелью. Повторите вход через LAN и примените правила снова";
 const STALE: &str = "Правила доступа изменились. Повторите проверку RouterOS";
 const PARTIAL: &str = "Не удалось подтвердить откат. Проверьте правила uvpn-access в RouterOS";
 
-type Ports = [(String, u16, u16)];
+// Source, external port, local listener, drop new connections.
+pub(crate) type Port = (String, u16, u16, bool);
+type Ports = [Port];
 type Inventory = (BTreeSet<String>, BTreeSet<Ipv4Addr>, BTreeSet<String>);
+
+// Only the accepted TCP socket and the previously published port map
+// supply these fields. Never trust a browser-supplied host or source port.
+#[derive(Clone, Copy)]
+pub(crate) struct Admin {
+    pub remote: std::net::SocketAddrV4,
+    pub local: u16,
+    pub external: u16,
+}
 
 pub(crate) fn defaults() -> Checked<Vec<String>> {
     let (active, _, _) = clients::lan_sync::access_inventory(&Session::new()?)?;
     Ok(active.into_iter().collect())
 }
 
-pub(crate) fn sync(ports: &Ports, administrator: Option<Ipv4Addr>) -> Checked<()> {
+#[cfg(all(test,target_os="linux",target_arch="aarch64"))]
+pub(crate) fn bench_empty() -> Checked<()> {
+    if Snapshot::read(&Session::new()?)?.owned().next().is_some() {return Err(STALE)}
+    Ok(())
+}
+
+pub(crate) fn sync(ports: &Ports, administrator: Option<Admin>) -> Checked<()> {
     if !configured() && ports.is_empty() { return Ok(()); }
     sync_with(&Session::new()?, ports, administrator)
 }
@@ -51,7 +69,7 @@ fn validate(ports: &Ports) -> Checked<()> {
     let mut external = BTreeMap::new();
     let mut internal = BTreeMap::new();
     if ports.len() > 32 { return Err(BAD); }
-    for (src, outer, inner) in ports {
+    for (src, outer, inner, _) in ports {
         if *outer == 0 || *outer == 53 || !(26000..=26031).contains(inner)
             || !keys.insert((source(src)?, outer))
             || external.insert(outer, inner).is_some_and(|p| p != inner)
@@ -68,6 +86,7 @@ struct Rule {
     src: String,
     internal: u16,
     ipsec: bool,
+    deny: bool,
     // Only the NAT rule has a router LAN destination address and public port.
     destination: Option<(Ipv4Addr, u16)>,
 }
@@ -82,7 +101,7 @@ impl Rule {
             json!({"chain":"dstnat","action":"dst-nat","dst-address":host,"dst-port":port.to_string(),
                    "to-addresses":veth_ip(),"to-ports":self.internal.to_string()})
         } else {
-            json!({"chain":SERVICE,"action":"accept","dst-address":veth_ip(),
+            json!({"chain":SERVICE,"action":if self.deny {"drop"} else {"accept"},"dst-address":veth_ip(),
                    "connection-state":"new","connection-nat-state":"dstnat","dst-port":self.internal.to_string()})
         };
         row["src-address"] = self.src.clone().into();
@@ -150,6 +169,7 @@ fn owned(path: &str, row: &Value) -> Checked<Option<Owned>> {
         src:source(s(row,"src-address"))?,
         internal:port(row, if path==NAT {"to-ports"}else{"dst-port"}).ok_or(STALE)?,
         ipsec:row["ipsec-policy"]=="in,ipsec",
+        deny:path==FILTER && row["action"]=="drop",
         destination:if path==NAT {
             Some((host(row,"dst-address").ok_or(STALE)?,port(row,"dst-port").ok_or(STALE)?))
         }else{None}
@@ -266,7 +286,7 @@ fn check_services(api:&impl Rest, ports:&Ports)->Checked<()> {
     let entries=select::fields(api,"ip/service","proto,port,disabled,dynamic")?;
     for service in list(&entries)? {
         if yes(&service["disabled"]) || service["proto"]=="udp" || yes(&service["dynamic"]){continue}
-        if ports.iter().any(|(_,p,_)|includes(&service["port"],*p)){return Err(BUSY)}
+        if ports.iter().any(|(_,p,_,_)|includes(&service["port"],*p)){return Err(BUSY)}
     }
     Ok(())
 }
@@ -301,7 +321,7 @@ fn check_filter(table:&Table)->Checked<()> {
                     "jump-target":SERVICE,"dst-address":veth_ip()})) {return Err(OWNER)}
             jump=true;
         }
-        if row["chain"]!=SERVICE {continue}
+        if row["chain"]!=SERVICE || s(row,"comment").starts_with(TAG) {continue}
         if row["action"]=="drop" {
             if drop || !established || !stock(row,&json!({"chain":SERVICE,"action":"drop"})) {
                 return Err(OWNER);
@@ -321,24 +341,83 @@ fn check_filter(table:&Table)->Checked<()> {
 // prefix or infer permission from a remote address alone.
 fn ipsec_pair(row:&Value, filters:&Table, dst:Ipv4Addr)->Option<Ipv4Addr>{
     let peer=host(row,"src-address")?;
-    let rule=Rule{src:peer.to_string(), internal:9091, ipsec:true, destination:Some((dst,19091))};
+    let rule=Rule{src:peer.to_string(), internal:9091, ipsec:true, deny:false, destination:Some((dst,19091))};
     if !active(row) || !matches(row,&rule.fields()) {return None}
     let filter=Rule{destination:None,..rule}.fields();
     for r in &filters.rows {
         if !active(r) || r["chain"]!=SERVICE {continue}
-        if r["action"]=="drop" {break}
+        if r["action"]=="drop" && !s(r,"comment").starts_with(TAG) {break}
         if matches(r,&filter) {return Some(peer)}
     }
     None
 }
 
-fn insert_pair(desired:&mut BTreeSet<Rule>,src:String,ext:u16,internal:u16,ipsec:bool,dst:Ipv4Addr) {
-    let filter=Rule{src,internal,ipsec,destination:None};
+fn insert_pair(desired:&mut BTreeSet<Rule>,src:String,ext:u16,internal:u16,ipsec:bool,dst:Ipv4Addr,deny:bool) {
+    let filter=Rule{src,internal,ipsec,deny,destination:None};
     desired.insert(filter.clone());
-    desired.insert(Rule{destination:Some((dst,ext)),..filter});
+    desired.insert(Rule{destination:Some((dst,ext)),deny:false,..filter});
 }
 
-fn plan(snapshot:&Snapshot, inventory:&Inventory, ports:&Ports, admin:Option<Ipv4Addr>) -> Checked<BTreeSet<Rule>> {
+fn prefix_length(src:&str)->u8 {
+    src.split_once('/').and_then(|(_,bits)|bits.parse().ok()).unwrap_or(32)
+}
+
+fn routed_lan(api:&impl Rest, snap:&Snapshot, hosts:&BTreeSet<Ipv4Addr>, admin:Admin) -> Checked<()> {
+    let ip = *admin.remote.ip();
+    let peer_port = admin.remote.port();
+    if !ip.is_private() || peer_port == 0 {
+        return Err(ADMIN);
+    }
+    // Match both directions of this exact established connection. A client
+    // routed through a LAN gateway retains its original source address.
+    let rows = select::rows(api, "ip/firewall/connection",
+        "protocol,src-address,src-port,dst-address,dst-port,reply-src-address,reply-src-port,reply-dst-address,reply-dst-port,tcp-state,dstnat,srcnat,seen-reply",
+        vec!["protocol=tcp".into(),format!("src-address={ip}"),"#&".into(),
+            format!("src-port={peer_port}"),"#&".into(),format!("dst-port={}",admin.external),"#&".into()])?;
+    let [flow] = list(&rows)?.as_slice() else { return Err(FLOW) };
+    let dst = host(flow,"dst-address").filter(|h|hosts.contains(h)).ok_or(ADMIN)?;
+    if flow["protocol"]!="tcp" || flow["tcp-state"]!="established"
+        || !yes(&flow["seen-reply"]) || !yes(&flow["dstnat"]) || yes(&flow["srcnat"])
+        || host(flow,"src-address")!=Some(ip) || port(flow,"src-port")!=Some(peer_port)
+        || port(flow,"dst-port")!=Some(admin.external) || flow["reply-src-address"]!=veth_ip()
+        || port(flow,"reply-src-port")!=Some(admin.local) || host(flow,"reply-dst-address")!=Some(ip)
+        || port(flow,"reply-dst-port")!=Some(peer_port) {
+        return Err(FLOW);
+    }
+    // Conntrack alone does not identify the ingress interface. Require a
+    // complete LAN-only pair, reject other possible mappings to this socket.
+    let mut mapped=false;
+    for row in &snap.nat.rows {
+        if !active(row) || row["chain"]!="dstnat" || !includes(&row["dst-port"],admin.external)
+            || !intersects(s(row,"dst-address"),&dst.to_string())
+            || !intersects(s(row,"src-address"),&ip.to_string())
+            || matches!(s(row,"protocol"),"udp"|"17"|"icmp"|"icmpv6") || guard::head(NAT,row) {
+            continue;
+        }
+        let managed = s(row,"comment").starts_with(TAG);
+        if managed && port(row,"to-ports")!=Some(admin.local) {continue}
+        if !managed && stock(row,&clients::panel_ports::payload(dst)) && admin.local!=9091 {continue}
+        if row["in-interface-list"]!="LAN" || !(managed || stock(row,&clients::panel_ports::payload(dst))) {
+            return Err(ADMIN);
+        }
+        mapped=true;
+    }
+    if !mapped {return Err(ADMIN)}
+    if admin.local==9091 {
+        let stock_filter=json!({"chain":SERVICE,"action":"accept","dst-address":veth_ip(),
+            "connection-state":"new","connection-nat-state":"dstnat","dst-port":"9091",
+            "protocol":"tcp","in-interface-list":"LAN"});
+        if !snap.filter.rows.iter().take_while(|r|!(r["action"]=="drop"&&r["comment"]==BASE))
+            .any(|r|stock(r,&stock_filter)) {return Err(ADMIN)}
+    } else {
+        let matched=snap.filter.owned.iter().find(|r|!r.rule.ipsec && r.rule.internal==admin.local
+            && contains(&r.rule.src,ip)).ok_or(ADMIN)?;
+        if matched.rule.deny {return Err(ADMIN)}
+    }
+    Ok(())
+}
+
+fn plan(api:&impl Rest,snapshot:&Snapshot, inventory:&Inventory, ports:&Ports, admin:Option<Admin>) -> Checked<BTreeSet<Rule>> {
     let (networks,hosts,interfaces)=inventory;
     check_filter(&snapshot.filter)?;
     let mut desired=BTreeSet::new();
@@ -362,21 +441,38 @@ fn plan(snapshot:&Snapshot, inventory:&Inventory, ports:&Ports, admin:Option<Ipv
         }
     }
     if standard != *hosts {return Err(OWNER)}
-    if let Some(ip)=admin {
-        if !ports.iter().any(|(src,_,_)|contains(src,ip))
-            || !(networks.iter().any(|s| contains(s,ip)) || peers.iter().any(|(peer,_)|*peer==ip)) {
-            return Err(ADMIN)
+    if let Some(admin)=admin {
+        let ip=*admin.remote.ip();
+        if !ports.iter().filter(|(src,ext,_,_)| *ext==admin.external && contains(src,ip))
+            .max_by_key(|(src,_,_,_)|prefix_length(src)).is_some_and(|p|!p.3) {
+            return Err(ADMIN);
+        }
+        if !networks.iter().any(|s|contains(s,ip)) && !peers.iter().any(|(peer,_)|*peer==ip) {
+            routed_lan(api,snapshot,hosts,admin)?;
         }
     }
-    for (src,ext,inner) in ports {
+    let mut by_prefix=ports.iter().collect::<Vec<_>>();
+    by_prefix.sort_by_key(|p|std::cmp::Reverse(prefix_length(&p.0)));
+    let mut pinned=BTreeSet::new();
+    for (src,ext,inner,deny) in by_prefix {
         let canonical=source(src)?;
         for dst in hosts {
-            insert_pair(&mut desired,canonical.clone(),*ext,*inner,false,*dst);
+            insert_pair(&mut desired,canonical.clone(),*ext,*inner,false,*dst,*deny);
         }
         for (peer,dst) in &peers {
-            if contains(&canonical,*peer) {
-                insert_pair(&mut desired,peer.to_string(),*ext,*inner,true,*dst);
+            if contains(&canonical,*peer) && pinned.insert((*peer,*dst,*ext)) {
+                insert_pair(&mut desired,peer.to_string(),*ext,*inner,true,*dst,*deny);
             }
+        }
+    }
+    for rule in desired.iter().filter(|r| r.deny) {
+        // A pre-existing accept for this listener could turn a silent
+        // drop into a completed TCP handshake. Do not edit foreign rules.
+        if snapshot.filter.rows.iter().any(|r|active(r) && r["chain"]==SERVICE && r["action"]=="accept"
+            && !s(r,"comment").starts_with(TAG) && r["connection-state"]!="established,related"
+            && !matches!(s(r,"protocol"),"udp"|"17"|"icmp"|"icmpv6")
+            && includes(&r["dst-port"],rule.internal) && intersects(s(r,"src-address"),&rule.src)) {
+            return Err(BUSY);
         }
     }
     for rule in &desired {
@@ -440,6 +536,17 @@ fn ordered(snap:&Snapshot)->Checked<()> {
         if table.rows.iter().skip_while(|r| r[".id"]!=anchor)
             .any(|r|s(r,"comment").starts_with(TAG)) {return Err(STALE)}
     }
+    // RouterOS uses first match. A broad allow must never shadow a deny,
+    // and a broad deny must never lock out a more specific sign-in rule.
+    for (i,item) in snap.filter.owned.iter().enumerate() {
+        let r=&item.rule;
+        if snap.filter.owned[..i].iter().any(|earlier| {
+            let a=&earlier.rule;
+            earlier.nonce==item.nonce && a.internal==r.internal && a.ipsec==r.ipsec
+                && a.deny!=r.deny && prefix_length(&a.src)<prefix_length(&r.src)
+                && intersects(&a.src,&r.src)
+        }) {return Err(STALE)}
+    }
     Ok(())
 }
 
@@ -460,17 +567,23 @@ fn rollback(api:&impl Rest, before:&Snapshot, wanted:&BTreeSet<Rule>, nonce:&str
         else {!before.owned().any(|b|b==r)}) {return Err(STALE)}
     // Restore only old records removed by this operation. Restore accept
     // rules before their NAT mappings. Keep the new path up until verified.
-    for old in attempted.iter().rev() {
-        if !snap.owned().any(|r|r==*old) {
-            let path=old.rule.path();
-            let anchor=snap.table(path).anchor(path)?;
-            add(api,&old.rule,&old.nonce,anchor)?;
+    for path in [FILTER,NAT] {
+        let table=snap.table(path);
+        let anchor=table.owned.iter().find(|r|r.nonce!=nonce).map(|r|r.id.as_str())
+            .unwrap_or(table.anchor(path)?);
+        // Deletions run in table order. Reinsert the missing prefix in
+        // that same order, ahead of the first surviving old rule.
+        for old in attempted.iter().filter(|r|r.rule.path()==path) {
+            if !snap.owned().any(|r|r==*old) {
+                add(api,&old.rule,&old.nonce,anchor)?;
+            }
         }
     }
     let restored=wait(api)?;
     let originals=|snap:&Snapshot| snap.owned().filter(|r|r.nonce!=nonce)
         .map(|r|(r.nonce.clone(),r.rule.clone())).collect::<BTreeSet<_>>();
     if originals(&restored)!=originals(before) {return Err(STALE)}
+    ordered(&restored)?;
     for entry in restored.owned().filter(|e|e.nonce==nonce){
         if !wanted.contains(&entry.rule){return Err(STALE)}
         remove(api,entry)?;
@@ -484,7 +597,7 @@ fn rollback(api:&impl Rest, before:&Snapshot, wanted:&BTreeSet<Rule>, nonce:&str
 
 // The caller holds the panel policy transaction lock. All acceptance
 // predicates are in place and active before publishing the new NAT targets.
-fn sync_with(api:&impl Rest, ports:&Ports, admin:Option<Ipv4Addr>)->Checked<()> {
+fn sync_with(api:&impl Rest, ports:&Ports, admin:Option<Admin>)->Checked<()> {
     validate(ports)?;
     let before=Snapshot::read(api)?;
     if ports.is_empty() && before.owned().next().is_none(){return Ok(())}
@@ -494,7 +607,7 @@ fn sync_with(api:&impl Rest, ports:&Ports, admin:Option<Ipv4Addr>)->Checked<()> 
         check_services(api,ports)?;
         if snap.nat.rows.iter().any(|r|guard::head(NAT,r)){dns_only(api)?;}
         let inventory=clients::lan_sync::access_inventory(api)?;
-        plan(snap,&inventory,ports,admin)
+        plan(api,snap,&inventory,ports,admin)
     };
     let wanted=desired(&before)?;
     ordered(&before)?;
@@ -525,7 +638,9 @@ fn sync_with(api:&impl Rest, ports:&Ports, admin:Option<Ipv4Addr>)->Checked<()> 
                 Some(first)=>&first.id,
                 None=>table.anchor(path)?,
             };
-            for rule in wanted.iter().filter(|e|e.path()==path) {
+            let mut rows=wanted.iter().filter(|e|e.path()==path).collect::<Vec<_>>();
+            rows.sort_by_key(|r|std::cmp::Reverse(prefix_length(&r.src)));
+            for rule in rows {
                 add(api,rule,&nonce,anchor)?;
                 staged.insert(rule.clone());
             }

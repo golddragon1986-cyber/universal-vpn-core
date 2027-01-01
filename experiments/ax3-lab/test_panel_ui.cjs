@@ -63,7 +63,12 @@ function installMocks(initial) {
   window.fetch = async (url, opts={}) => {
     const {status} = api;
     if(status.networkAccess){
-      if(url==='/api/auth/users')return reply({ok:true,users:[{name:status.account,role:'full'}]});
+      if(url==='/api/auth/users')return reply({ok:true,idle_minutes:api.idle??5,users:[{name:status.account,role:'full'}]});
+      if(url==='/api/auth/idle'){
+        api.idle=JSON.parse(opts.body).minutes;
+        return reply({ok:true,idle_minutes:api.idle})
+      }
+      if(url==='/api/auth/activity')return reply({ok:true,idle_ms:300000});
       if(url==='/api/auth/session')return reply({ok:true,user:{name:status.account,role:'full'}});
       if(url==='/api/auth/networks'){
         if(opts.method==='POST'){
@@ -332,10 +337,20 @@ async function networkAccess(browser,errors){
   const sent=()=>p.evaluate(()=>testAPI.networkWrites||[]);
   const save=p.locator('#access-net-save');
   await p.locator('#access-net-peer').waitFor();
+  assert.equal(await form.locator('h2').innerText(),'Доступ к панели по IP и порту');
+  const idle=p.locator('#access-idle-minutes');
+  assert.equal(await idle.inputValue(),'5');
+  await idle.fill('-1');
+  assert(await p.locator('.access-idle button').isDisabled());
+  await idle.fill('0');
+  await p.locator('.access-idle button').click();
+  await p.waitForFunction(()=>testAPI.idle===0);
+  assert.deepEqual(await sent(),[]);
   assert.equal(await p.locator('#access-net-peer').innerText(),'192.168.53.7:19091');
   assert.deepEqual(await rows.locator('[name=source]').evaluateAll(list=>list.map(i=>i.value)),networkAccess.defaults);
   assert.equal(await rows.first().locator('[name=port]').inputValue(),'19091');
   assert.equal(await rows.first().locator('select').inputValue(),'login');
+  assert.deepEqual(await rows.first().locator('select option').allTextContents(),['Вход в панель','Только своя статистика','Нет доступа']);
   assert(!(await p.locator('#access-net-enabled').isChecked()));
   await p.locator('#access-net-enabled').check();
   await p.locator('#access-net-add').click();
@@ -345,6 +360,20 @@ async function networkAccess(browser,errors){
   await p.locator('#access-net-error').waitFor();
   assert.match(await p.locator('#access-net-error').innerText(),/192\.168\.53\.7:19091/);
   assert.deepEqual(await sent(),[]);
+  await rows.last().locator('select').selectOption('deny');
+  await save.click();
+  assert.match(await p.locator('#access-net-error').innerText(),/192\.168\.53\.7:19091/);
+  assert.deepEqual(await sent(),[]);
+  const toggle=rows.last().locator('.access-net-state');
+  await toggle.click();
+  assert.equal(await toggle.getAttribute('aria-pressed'),'false');
+  assert.equal(await toggle.innerText(),'Отключено');
+  await rows.first().locator('.access-net-state').click();
+  await save.click();
+  assert.match(await p.locator('#access-net-error').innerText(),/192\.168\.53\.7:19091/);
+  await rows.first().locator('.access-net-state').click();
+  await toggle.click();
+  await rows.last().locator('select').selectOption('stats');
   await rows.last().locator('[name=port]').fill('19123');
   await p.evaluate(()=>{window.confirm=message=>{testAPI.accessPrompt=message;return false}});
   await save.click();
@@ -352,17 +381,44 @@ async function networkAccess(browser,errors){
   assert.deepEqual(await sent(),[]);
   await p.evaluate(()=>{window.confirm=()=>true});
   await save.click();
-  await p.waitForFunction(()=>testAPI.networkWrites?.length===1);
+  await p.waitForFunction(()=>testAPI.networkWrites?.length===1&&!document.querySelector('#access-networks').inert);
   assert.deepEqual(await sent(),[{enabled:true,revision:12,rules:[
     ...networkAccess.rules,{source:'192.168.53.7',port:19123,access:'stats'}
   ]}]);
-  await p.setViewportSize({width:360,height:800});
-  assert(await form.evaluate(f=>f.scrollWidth<=f.clientWidth+1&&f.getBoundingClientRect().right<=innerWidth+1));
+  await rows.last().locator('select').selectOption('deny');
+  await toggle.click();
+  await save.click();
+  await p.waitForFunction(()=>testAPI.networkWrites?.length===2&&!document.querySelector('#access-networks').inert);
+  assert.deepEqual((await sent())[1].rules.at(-1),{source:'192.168.53.7',port:19123,access:'deny',disabled:true});
+  assert.equal(await toggle.getAttribute('aria-pressed'),'false');
+  await toggle.click();
+  await save.click();
+  await p.waitForFunction(()=>testAPI.networkWrites?.length===3&&!document.querySelector('#access-networks').inert);
+  assert.deepEqual((await sent())[2].rules.at(-1),{source:'192.168.53.7',port:19123,access:'deny'});
+  const nav=p.locator('#sections');
+  await p.setViewportSize({width:961,height:540});
+  await p.waitForFunction(()=>getComputedStyle(document.getElementById('sections')).position==='static');
+  assert(await nav.evaluate(n=>n.scrollHeight<=n.clientHeight+1&&!['auto','scroll'].includes(getComputedStyle(n).overflowY)));
+  await p.evaluate(()=>scrollTo(0,0));
+  const top=(await nav.boundingBox()).y;
+  await p.mouse.move(80,240);
+  await p.mouse.wheel(0,130);
+  await p.waitForFunction(()=>scrollY>0);
+  assert((await nav.boundingBox()).y<top);
+  await p.setViewportSize({width:961,height:1100});
+  await p.waitForFunction(()=>getComputedStyle(document.getElementById('sections')).position==='sticky');
+  for(const width of [1340,1024,896,796,720,540,360,320]){
+    await p.setViewportSize({width,height:800});
+    assert(await form.evaluate(f=>f.scrollWidth<=f.clientWidth+1&&f.getBoundingClientRect().right<=innerWidth+1),String(width));
+    assert(await rows.first().locator('.access-net-actions button').evaluateAll(bs=>bs.every(b=>b.scrollWidth<=b.clientWidth+1)));
+    if(process.env.ACL_SHOTS&&[896,360].includes(width))await form.screenshot({path:path.join(process.env.ACL_SHOTS,'acl-'+width+'.png')})
+  }
+  assert.equal(await rows.last().locator('.access-net-remove').innerText(),'Удалить');
   await rows.last().locator('.access-net-remove').click();
   await rows.first().locator('[name=source]').fill('10.0.0.0/8');
   await p.locator('#access-net-defaults').click();
   assert.deepEqual(await rows.locator('[name=source]').evaluateAll(list=>list.map(i=>i.value)),networkAccess.defaults);
-  assert.equal((await sent()).length,1);
+  assert.equal((await sent()).length,3);
   await p.locator('#language-toggle').click();
   await button(form,'Restore LAN list').waitFor();
   assert(await form.locator('option[value=stats]').first().evaluate(o=>o.textContent==='Own statistics only'));

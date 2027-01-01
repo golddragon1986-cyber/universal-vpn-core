@@ -15,7 +15,7 @@ use std::{
     num::NonZeroU32,
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         Mutex,
     },
     time::{Duration, Instant},
@@ -23,7 +23,8 @@ use std::{
 
 const STORE: &str = "/etc/mihomo/native/.panel-users.json";
 const CODE: &str = "/tmp/uvpnc-setup-code";
-const TTL: Duration = Duration::from_secs(8 * 3600);
+const DEFAULT_IDLE: u32 = 5;
+const IDLE_FILE: &str = ".panel-idle.json";
 const ITERATIONS: u32 = 600_000;
 const LIMIT: usize = 64;
 const FORBIDDEN: &str = "403 Forbidden";
@@ -131,9 +132,14 @@ struct Accounts {
 struct Session {
     peer: IpAddr,
     host: String,
-    expires: Instant,
+    last_active: Instant,
     name: String,
     role: Role,
+}
+impl Session {
+    fn alive(&self, now:Instant, minutes:u32) -> bool {
+        minutes == 0 || now.saturating_duration_since(self.last_active) < Duration::from_secs(u64::from(minutes)*60)
+    }
 }
 #[derive(Clone)]
 pub(super) struct Identity {
@@ -147,6 +153,7 @@ pub(super) struct Access {
     // and stream revalidation never wait on password hashing or disk writes.
     accounts: Mutex<Accounts>,
     sessions: Mutex<HashMap<String, Session>>,
+    idle_minutes: AtomicU32,
     setup: AtomicBool,
 }
 
@@ -163,6 +170,10 @@ impl Access {
         Self::load(STORE.into(), CODE.into())
     }
     pub(super) fn load(path: PathBuf, code_path: PathBuf) -> io::Result<Self> {
+        let idle_minutes=match fs::read(path.with_file_name(IDLE_FILE)) {
+            Ok(bytes)=>serde_json::from_slice::<u32>(&bytes).unwrap_or(DEFAULT_IDLE),
+            Err(_) => DEFAULT_IDLE,
+        };
         let mut users = Vec::new();
         let mut code = None;
         match fs::symlink_metadata(&path) {
@@ -211,6 +222,7 @@ impl Access {
                 failures: vec![],
             }),
             sessions: Mutex::new(HashMap::new()),
+            idle_minutes: AtomicU32::new(idle_minutes),
         })
     }
     pub fn pending(&self) -> bool {
@@ -225,14 +237,25 @@ impl Access {
             .is_some()
     }
     pub fn identity(&self, req: &Request, peer: IpAddr) -> Option<Identity> {
+        self.session(req,peer,false).map(|(who,_)|who)
+    }
+    // Telemetry, background refreshes and permission checks are passive.
+    // Only the explicit, same-origin activity request renews an idle timer.
+    fn session(&self, req:&Request, peer:IpAddr, touch:bool) -> Option<(Identity,Option<u64>)> {
         let key = token(req)?;
-        let sessions = self.sessions.lock().ok()?;
-        let s = sessions.get(key)?;
-        (s.expires > Instant::now() && s.peer == peer && req.host.eq_ignore_ascii_case(&s.host))
-            .then(|| Identity {
-                name: s.name.clone(),
-                role: s.role,
-            })
+        let mut sessions = self.sessions.lock().ok()?;
+        let now=Instant::now();
+        let minutes=self.idle_minutes.load(Ordering::Acquire);
+        let s = sessions.get_mut(key)?;
+        if !s.alive(now,minutes) {
+            sessions.remove(key);
+            return None;
+        }
+        if s.peer!=peer || !req.host.eq_ignore_ascii_case(&s.host) {return None}
+        if touch {s.last_active=now;}
+        let remaining=(minutes>0).then(||u64::from(minutes)*60_000
+            -now.saturating_duration_since(s.last_active).as_millis() as u64);
+        Some((Identity{name:s.name.clone(),role:s.role},remaining))
     }
     fn commit(&self, a: &mut Accounts, users: Vec<User>, changed: &str) -> Checked<()> {
         if !users.iter().any(|u| u.role == Role::Full) {
@@ -265,14 +288,15 @@ impl Access {
     ) -> Checked<(Value, String)> {
         let mut sessions = self.sessions.lock().map_err(|_| UNAVAILABLE)?;
         let now = Instant::now();
-        sessions.retain(|_, s| s.expires > now);
+        let minutes=self.idle_minutes.load(Ordering::Acquire);
+        sessions.retain(|_, s| s.alive(now,minutes));
         if let Some(old) = token(req) {
             sessions.remove(old);
         }
         if sessions.len() >= 128 {
             if let Some(old) = sessions
                 .iter()
-                .min_by_key(|(_, s)| s.expires)
+                .min_by_key(|(_, s)| s.last_active)
                 .map(|(k, _)| k.clone())
             {
                 sessions.remove(&old);
@@ -283,14 +307,14 @@ impl Access {
             Session {
                 peer,
                 host: req.host.to_owned(),
-                expires: now + TTL,
+                last_active: now,
                 name: user.name.clone(),
                 role: user.role,
             },
         );
         Ok((
             json!({"ok":true,"user":user.public()}),
-            cookie(req, &key, TTL.as_secs()),
+            cookie(req, &key),
         ))
     }
     fn action(
@@ -307,9 +331,32 @@ impl Access {
             if let Some(old) = token(req) {
                 self.sessions.lock().map_err(|_| UNAVAILABLE)?.remove(old);
             }
-            return Ok((json!({"ok":true}), cookie(req, "", 0)));
+            return Ok((json!({"ok":true}), cookie(req, "")));
+        }
+        if op=="activity" {
+            let (_,remaining)=self.session(req,peer,true).ok_or((FORBIDDEN,"Обновите страницу и войдите в панель"))?;
+            return Ok((json!({"ok":true,"idle_ms":remaining}),String::new()));
         }
         let mut a = self.accounts.try_lock().map_err(|_| BUSY)?;
+        if op=="idle" {
+            if !self.identity(req,peer).is_some_and(|who|who.role==Role::Full) {
+                return Err((FORBIDDEN,"Требуется полный доступ"));
+            }
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Idle {minutes:u32}
+            let Idle{minutes}=serde_json::from_slice(body).map_err(|_|(BAD,"Укажите целое число минут от 0"))?;
+            let path=self.path.with_file_name(IDLE_FILE);
+            crate::native::save(path.to_str().ok_or(UNAVAILABLE)?,&json!(minutes)).map_err(|_|UNAVAILABLE)?;
+            let mut sessions=self.sessions.lock().map_err(|_|UNAVAILABLE)?;
+            let now=Instant::now();
+            let previous=self.idle_minutes.swap(minutes,Ordering::AcqRel);
+            // Increasing or disabling a timeout must not resurrect stale cookies.
+            sessions.retain(|_,s|s.alive(now,previous));
+            if let Some(s)=token(req).and_then(|k|sessions.get_mut(k)){s.last_active=now;}
+            sessions.retain(|_,s|s.alive(now,minutes));
+            return Ok((json!({"ok":true,"idle_minutes":minutes}),String::new()));
+        }
         let input: Input =
             serde_json::from_slice(body).map_err(|_| (BAD, "Проверьте поля формы"))?;
         let name = input.name.trim();
@@ -422,13 +469,15 @@ impl Access {
                 Err((status, msg)) => send_json(w, status, json!({"ok":false,"message":msg})),
             };
         }
-        let user = self.identity(req, peer);
+        let session = self.session(req,peer,false);
+        let remaining=session.as_ref().and_then(|(_,ms)|*ms);
+        let user = session.map(|(user,_)|user);
         match op {
             "session" => send_json(
                 w,
                 "200 OK",
                 json!({"ok":true,"setup":self.pending(),"container":self.pending().then(|| &crate::install_profile::current().container),"wizard":self.pending() && self.wizard_pending(),"peer":peer,
-                "user":user.map(|i|json!({"name":i.name,"role":i.role}))}),
+                "idle_ms":remaining,"user":user.map(|i|json!({"name":i.name,"role":i.role}))}),
             ),
             "users" => {
                 let Ok(a) = self.accounts.try_lock() else {
@@ -440,7 +489,8 @@ impl Access {
                 send_json(
                     w,
                     "200 OK",
-                    json!({"ok":true,"users":a.users.iter().map(User::public).collect::<Vec<_>>()}),
+                    json!({"ok":true,"idle_minutes":self.idle_minutes.load(Ordering::Acquire),
+                        "users":a.users.iter().map(User::public).collect::<Vec<_>>()}),
                 )
             }
             "overview" if !self.pending() && req.target == "/api/auth/overview" => {
@@ -484,9 +534,10 @@ struct Input {
     code: String,
     role: Option<Role>,
 }
-fn cookie(req: &Request, key: &str, age: u64) -> String {
+fn cookie(req: &Request, key: &str) -> String {
     let secure = if req.secure { "; Secure" } else { "" };
-    format!("Set-Cookie: uvpnc_session={key}; Path=/; Max-Age={age}; HttpOnly; SameSite=Strict{secure}\r\n")
+    let expiry = if key.is_empty() { "; Max-Age=0" } else { "" };
+    format!("Set-Cookie: uvpnc_session={key}; Path=/{expiry}; HttpOnly; SameSite=Strict{secure}\r\n")
 }
 
 #[test]
@@ -522,6 +573,7 @@ fn session_requires_matching_host_peer_and_an_unexpired_token() {
             failures: vec![],
         }),
         sessions: Mutex::new(HashMap::new()),
+        idle_minutes: AtomicU32::new(DEFAULT_IDLE),
         setup: AtomicBool::new(false),
     };
     let peer = "10.0.0.11".parse().unwrap();
@@ -544,6 +596,15 @@ fn session_requires_matching_host_peer_and_an_unexpired_token() {
     assert!(a
         .identity(&super::parse(changed.as_bytes(), peer).unwrap(), peer)
         .is_none());
-    a.sessions.lock().unwrap().get_mut(&key).unwrap().expires = Instant::now();
+    let first=a.sessions.lock().unwrap()[&key].last_active;
+    assert_eq!(a.session(&request,peer,false).unwrap().1.is_some(),true);
+    assert_eq!(a.sessions.lock().unwrap()[&key].last_active,first);
+    a.sessions.lock().unwrap().get_mut(&key).unwrap().last_active = Instant::now()-Duration::from_secs(301);
+    assert!(a.session(&request,peer,true).is_none());
+    a.idle_minutes.store(0,Ordering::Release);
     assert!(a.identity(&request, peer).is_none());
+    a.issue(&request,peer,&u,key.clone()).unwrap();
+    a.sessions.lock().unwrap().get_mut(&key).unwrap().last_active=Instant::now()-Duration::from_secs(31_000);
+    assert!(a.identity(&request,peer).is_some());
+    assert!(a.session(&request,peer,true).unwrap().1.is_none());
 }
