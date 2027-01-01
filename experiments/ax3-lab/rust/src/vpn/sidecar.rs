@@ -736,6 +736,9 @@ impl Runtime {
         matches!(self.child.try_wait(), Ok(None))
     }
     fn spawn(client: &str, cfg: Value) -> Checked<Self> {
+        Self::spawn_at(client, cfg, None)
+    }
+    fn spawn_at(client: &str, cfg: Value, sandbox: Option<&std::path::Path>) -> Checked<Self> {
         let exe = binary(client)?;
         // Also check pre-existing sidecars before launching them on Linux.
         #[cfg(target_os = "linux")]
@@ -749,11 +752,20 @@ impl Runtime {
                 return Err("Порт дополнительного клиента уже занят");
             }
         }
-        let path = format!("/run/uvpnc-{client}-{}.json", fresh()?);
+        let path = if let Some(dir) = sandbox {
+            dir.join(format!("{client}.json")).to_str().ok_or(START)?.to_owned()
+        } else {
+            format!("/run/uvpnc-{client}-{}.json", fresh()?)
+        };
         crate::native::save(&path, &cfg)?;
         let result = (|| {
-            let child = Command::new(exe)
-                .args(["run", if client == SB { "-c" } else { "-config" }, &path])
+            let mut command = Command::new(exe);
+            if let Some(dir) = sandbox {
+                command.current_dir(dir).env_clear().env("HOME",dir).env("TMPDIR",dir)
+                    .env("GOMAXPROCS","1").env("GOMEMLIMIT","48MiB");
+                crate::native::temporary_child(&mut command);
+            }
+            let child = command.args(["run", if client == SB { "-c" } else { "-config" }, &path])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -784,6 +796,20 @@ impl Runtime {
     }
 }
 type Engines = BTreeMap<&'static str, Runtime>;
+// Never adopt or replace a live runtime. Reassign only the requested
+// nodes to free loopback ports and keep them alive for one probe batch.
+pub(super) struct ProbeRuntimes { _children: Engines }
+pub(super) fn temporary(nodes: Vec<Value>, dir: &std::path::Path) -> Checked<(Value, ProbeRuntimes)> {
+    let mut db = json!({"nodes":nodes});
+    assign(&mut db)?;
+    let mut engines = Engines::new();
+    for key in [SB, XR] {
+        if !selected(&db, key).is_empty() {
+            engines.insert(key, Runtime::spawn_at(key, configuration(&db, key)?, Some(dir))?);
+        }
+    }
+    Ok((db, ProbeRuntimes { _children: engines }))
+}
 static LIVE: Mutex<Engines> = Mutex::new(BTreeMap::new());
 pub struct Stage {
     retained: BTreeSet<&'static str>,

@@ -24,6 +24,9 @@ pub(super) fn run(req: &Value, peer: Option<IpAddr>) -> Checked<Value> {
     let probe = req["action"] == "setup_probe";
     let base = read(ACTIVE)?;
     let id = current_revision(&base, req)?;
+    if req["action"] == "setup_connections" {
+        return connections(req, base);
+    }
     let plan = plan_id(&base, &id);
     let mut next = build(plan, &as_candidate(&base))?;
     let mut result = json!({"ok":true,"revision":base["view"]["revision"],
@@ -99,15 +102,12 @@ fn isolated(
     peer: Ipv4Addr,
     table: Option<&str>,
     port: u16,
-    api: u16,
-    key: &str,
 ) -> Checked<Value> {
     // Allow-list data fields. Never inherit ingress ports, TUN, firewall,
     // UI, controller, cache or subscription updater settings.
     let mut cfg = json!({"mode":"rule","log-level":"silent","allow-lan":false,
         "geo-auto-update":false,"tun":{"enable":false},
         "profile":{"store-selected":false,"store-fake-ip":false},
-        "external-controller":format!("127.0.0.1:{api}"),"secret":key,
         "listeners":[{"type":"socks","listen":"127.0.0.1","port":port,"udp":false,"name":"setup-check"}]});
     for k in [
         "dns",
@@ -190,6 +190,7 @@ fn isolated(
 struct Sandbox {
     dir: PathBuf,
     child: Option<Child>,
+    token: String,
 }
 impl Drop for Sandbox {
     fn drop(&mut self) {
@@ -242,7 +243,7 @@ fn stage_sets(cfg: &mut Value, home: &Path) -> Checked<()> {
     Ok(())
 }
 
-fn probe_request(src: Value, peer: Ipv4Addr, table: Option<&str>) -> Checked<Value> {
+fn sandbox() -> Checked<Sandbox> {
     let mem = fs::read_to_string("/proc/meminfo").map_err(|_| RAM)?;
     let available = crate::dashboard::bytes(&mem, "MemAvailable:").ok_or(RAM)?;
     if crate::storage::ram::headroom(available, &crate::panel::container_memory()) < 128 * MIB
@@ -254,35 +255,20 @@ fn probe_request(src: Value, peer: Ipv4Addr, table: Option<&str>) -> Checked<Val
     use ring::rand::{SecureRandom, SystemRandom};
     SystemRandom::new().fill(&mut random).map_err(|_| START)?;
     let token: String = random.iter().map(|b| format!("{b:02x}")).collect();
-    let socks = reserve()?;
-    let api = reserve()?;
-    let port = socks.local_addr().map_err(|_| START)?.port();
-    let controller = api.local_addr().map_err(|_| START)?;
-    let mut cfg = isolated(src, peer, table, port, controller.port(), &token)?;
     let dir = Path::new("/dev/shm").join(format!("uvpnc-check-{}", &token[..12]));
-    let mut builder = fs::DirBuilder::new();
+    let builder = &mut fs::DirBuilder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
     }
     builder.create(&dir).map_err(|_| RAM)?;
-    let mut sandbox = Sandbox { dir, child: None };
-    stage_sets(&mut cfg, &sandbox.dir)?;
-    let file = sandbox.dir.join("check.json");
-    fs::write(&file, cfg.to_string()).map_err(|_| RAM)?;
-    drop(cfg);
-    let mut cmd = Command::new("/mihomo");
-    cmd.env_clear()
-        .env("GOMAXPROCS", "1")
-        .env("GOMEMLIMIT", "64MiB")
-        .arg("-d")
-        .arg(&sandbox.dir)
-        .arg("-f")
-        .arg(&file)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+    Ok(Sandbox { dir, child: None, token })
+}
+
+pub(crate) fn temporary_child(cmd: &mut Command) {
+    #[cfg(not(target_os = "linux"))]
+    let _ = cmd;
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::process::CommandExt;
@@ -296,55 +282,137 @@ fn probe_request(src: Value, peer: Ipv4Addr, table: Option<&str>) -> Checked<Val
             });
         }
     }
-    drop((api, socks));
-    sandbox.child = Some(cmd.spawn().map_err(|_| START)?);
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .proxy(None)
-        .max_redirects(0)
-        .timeout_global(Some(Duration::from_secs(2)))
-        .build()
-        .into();
-    let query = |path: &str| -> Option<Value> {
-        let mut r = agent
-            .get(format!("http://{controller}/{path}"))
-            .header("Authorization", format!("Bearer {token}"))
+}
+
+struct Controller {
+    agent: ureq::Agent,
+    addr: std::net::SocketAddr,
+    key: String,
+}
+impl Controller {
+    fn query(&self, path: &str) -> Checked<Value> {
+        let mut response = self.agent
+            .get(format!("http://{}{path}", self.addr))
+            .header("Authorization", format!("Bearer {}", self.key))
             .call()
-            .ok()?;
-        serde_json::from_slice(
-            &r.body_mut()
-                .with_config()
-                .limit(256 * 1024)
-                .read_to_vec()
-                .ok()?,
-        )
-        .ok()
+            .map_err(|error| super::core_request_error(path,error))?;
+        serde_json::from_reader(response.body_mut().with_config().limit(256*1024).reader())
+            .map_err(|_| START)
+    }
+}
+
+fn launch(sandbox: &mut Sandbox, mut cfg: Value, socks: Option<TcpListener>) -> Checked<Controller> {
+    let api = reserve()?;
+    let addr = api.local_addr().map_err(|_| START)?;
+    let port = socks.as_ref().map(|s| s.local_addr()).transpose().map_err(|_| START)?;
+    cfg["external-controller"] = addr.to_string().into();
+    cfg["secret"] = sandbox.token.clone().into();
+    let file = sandbox.dir.join("check.json");
+    let bytes = serde_json::to_vec(&cfg).map_err(|_| START)?;
+    drop(cfg);
+    if bytes.len() as u64 + 2*MIB > crate::storage::ram::shm().unwrap_or(0) { return Err(RAM); }
+    fs::write(&file,bytes).map_err(|_| RAM)?;
+    let mut cmd = Command::new("/mihomo");
+    cmd.env_clear()
+        .env("GOMAXPROCS", "1")
+        .env("GOMEMLIMIT", "64MiB")
+        .arg("-d")
+        .arg(&sandbox.dir)
+        .arg("-f")
+        .arg(&file)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    temporary_child(&mut cmd);
+    drop((api,socks));
+    sandbox.child = Some(cmd.spawn().map_err(|_| START)?);
+    let mut controller = Controller {
+        addr, key:sandbox.token.clone(),
+        agent: ureq::Agent::config_builder().proxy(None).max_redirects(0)
+            .timeout_global(Some(Duration::from_secs(2))).build().into(),
     };
-    let deadline = Instant::now() + Duration::from_secs(9);
+    let deadline = Instant::now()+Duration::from_secs(9);
     loop {
-        if Instant::now() >= deadline
-            || sandbox
-                .child
-                .as_mut()
-                .ok_or(START)?
-                .try_wait()
-                .map_err(|_| START)?
-                .is_some()
-        {
-            return Err(START);
-        }
-        if query("version").is_some()
-            && std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_ok()
-        {
-            break;
-        }
+        if Instant::now() >= deadline || sandbox.child.as_mut().ok_or(START)?
+            .try_wait().map_err(|_| START)?.is_some() { return Err(START); }
+        if controller.query("/version").is_ok() && port.is_none_or(|addr|
+            std::net::TcpStream::connect(addr).is_ok()) { break; }
         std::thread::sleep(Duration::from_millis(100));
     }
     fs::remove_file(file).map_err(|_| RAM)?;
+    if port.is_none() { controller.agent = super::agent(); }
+    Ok(controller)
+}
+
+// A VPN-step check must work before the operator chooses a scenario, DNS
+// or a main route. Never inherit ingress, groups, rules or live sidecars.
+fn connection_config(proxies: Vec<Value>) -> Value {
+    json!({"mode":"rule","log-level":"silent","allow-lan":false,
+        "geo-auto-update":false,"tun":{"enable":false},"find-process-mode":"off",
+        "profile":{"store-selected":false,"store-fake-ip":false},
+        "unified-delay":true,"proxies":proxies,"rules":["MATCH,REJECT"]})
+}
+
+const INVALID: &str = "Выберите от 1 до 10 соединений для проверки";
+fn connections(req: &Value, base: Value) -> Checked<Value> {
+    let args = &req["args"];
+    let installation = crate::bootstrap::quick_setup();
+    if args["installation"].as_str() != installation.as_deref() {
+        return Err("Обновите страницу быстрой настройки");
+    }
+    let targets = args["targets"].as_array().filter(|v|(1..=super::PROBE_LIMIT).contains(&v.len())).ok_or(INVALID)?;
+    let mut temp = sandbox()?;
+    let mut batch = {
+        // The VPN catalogue is a complete module, even in a draft. Avoid
+        // cloning the full active state and rule sets for a ten-node check.
+        let modules = if base["staged"].is_object() && base["restore"]["finish_only"] != true {
+            &base["staged"]
+        } else {
+            &base["modules"]
+        };
+        crate::vpn::draft_batch(&modules["vpn"], &base["view"], targets, &temp.dir)?
+    };
+    drop(base);
+    let controller = if batch.proxies.is_empty() {
+        None
+    } else {
+        Some(launch(&mut temp, connection_config(std::mem::take(&mut batch.proxies)), None)?)
+    };
+    let replies = std::thread::scope(|scope| {
+        let mut workers = Vec::new();
+        for path in &batch.paths {
+            let client = controller.as_ref();
+            workers.push(std::thread::Builder::new().name("wizard-delay".into()).spawn_scoped(scope, move || {
+                let path = path.as_ref().map_err(|e| *e)?;
+                let api = client.ok_or(START)?;
+                let _permit = super::PROBES.acquire();
+                super::probe_delay_with(path, |url| api.query(url))
+            }).map_err(|_| START)?);
+        }
+        Ok::<_, &'static str>(workers.into_iter().map(|job| match job.join().unwrap_or(Err(START)) {
+            Ok(reply) => reply,
+            Err(error) => json!({"ok":false,"message":error}),
+        }).collect::<Vec<_>>())
+    })?;
+    current_revision(&read(ACTIVE)?, req)?;
+    if installation != crate::bootstrap::quick_setup() {
+        return Err("Обновите страницу быстрой настройки");
+    }
+    Ok(json!({"ok":true,"revision":req["revision"],"results":replies}))
+}
+
+fn probe_request(src: Value, peer: Ipv4Addr, table: Option<&str>) -> Checked<Value> {
+    let mut temp = sandbox()?;
+    let socks = reserve()?;
+    let port = socks.local_addr().map_err(|_| START)?.port();
+    let mut cfg = isolated(src, peer, table, port)?;
+    stage_sets(&mut cfg, &temp.dir)?;
+    let controller = launch(&mut temp,cfg,Some(socks))?;
     // The local API may be up before the resolver has finished starting.
     // Retry transport establishment once, never change the selected route.
     let attempt = || {
         crate::speed::setup_https(port, HOST, || {
-            let active = query("connections").ok_or(START)?;
+            let active = controller.query("/connections")?;
             let row = active["connections"]
                 .as_array()
                 .into_iter()
@@ -368,6 +436,48 @@ fn probe_request(src: Value, peer: Ipv4Addr, table: Option<&str>) -> Checked<Val
 mod tests {
     use super::*;
     #[test]
+    fn wizard_checks_reject_unbounded_requests_and_live_listeners() {
+        for targets in [vec![],vec![json!({"name":"n"});super::super::PROBE_LIMIT+1]] {
+            let req = json!({"args":{"targets":targets,"installation":crate::bootstrap::quick_setup()}});
+            assert_eq!(connections(&req,json!({})),Err(INVALID));
+        }
+        let cfg = connection_config(vec![json!({"name":"TEST-0-0","type":"reject"})]);
+        assert_eq!(cfg["rules"],json!(["MATCH,REJECT"]));
+        assert_eq!(cfg["tun"]["enable"],false);
+        for key in ["external-controller","port","listeners","dns","proxy-groups","proxy-providers"] {
+            assert!(cfg[key].is_null());
+        }
+    }
+
+    #[cfg(target_arch="aarch64")]
+    #[test]
+    #[ignore="explicit probe on an installed gateway, no settings written"]
+    fn ax3_wizard_connections() {
+        assert_eq!(std::env::var("UVPNC_LAB_CHECK").as_deref(),Ok("wizard-connections"));
+        let mut state=read(ACTIVE).unwrap();
+        let before=state["view"]["revision"].clone();
+        let mut targets:Vec<_>=state["view"]["nodes"].as_array().unwrap().iter()
+            .filter(|n| n["enabled"]==true && n["stale"]!=true)
+            .take(4).map(|n|json!({"name":n["name"]})).collect();
+        assert!(!targets.is_empty());
+        let count=targets.len();
+        targets.push(json!({"name":"missing-only-in-this-test"}));
+        // Simulate an empty active catalogue and a wizard draft entirely
+        // in memory, using the lab router's own enabled connections.
+        state["staged"]=state["modules"].take();
+        state["modules"]=json!({"vpn":{"nodes":[]}});
+        let req=json!({"id":state["id"],"revision":before,"args":{
+            "targets":targets,"installation":crate::bootstrap::quick_setup()}});
+        let out=connections(&req,state).unwrap();
+        let results=out["results"].as_array().unwrap();
+        assert_eq!(results.len(),count+1);
+        assert_eq!(results[count]["ok"],false);
+        let ok=results.iter().filter(|r|r["delay_ms"].as_u64().is_some_and(|ms|ms>0)).count();
+        println!("Wizard targets={count} available={ok} missing target rejected, revision unchanged");
+        assert!(ok>0);
+    }
+
+    #[test]
     fn only_draft_rules_and_local_listeners() {
         let src = json!({"external-controller":"0.0.0.0:9090","secret":"old","tun":{"enable":true},
             "mixed-port":80,"tproxy-port":12,"listeners":[{"type":"redir"}],
@@ -379,12 +489,9 @@ mod tests {
             Ipv4Addr::new(10, 0, 0, 35),
             Some("mine"),
             3456,
-            3457,
-            "new",
         )
         .unwrap();
-        assert_eq!(cfg["external-controller"], "127.0.0.1:3457");
-        assert_eq!(cfg["secret"], "new");
+        assert!(cfg["external-controller"].is_null() && cfg["secret"].is_null());
         assert_eq!(cfg["tun"]["enable"], false);
         assert!(cfg["mixed-port"].is_null() && cfg["tproxy-port"].is_null());
         assert_eq!(cfg["listeners"].as_array().unwrap().len(), 1);

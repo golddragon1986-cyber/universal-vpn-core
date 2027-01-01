@@ -632,7 +632,9 @@ fn lab_status() -> Value {
             let has = |arg: &[u8]| args.split(|&v| v == 0).any(|s| s == arg);
             if let Some(item) = process(&path, id) {
                 if comm.trim() == "mihomo" {
-                    if has(b"-t") || has(b"convert-ruleset") {
+                    let wizard = args.split(|&v| v == 0).any(|arg|
+                        arg.starts_with(b"/dev/shm/uvpnc-check-") && arg.ends_with(b"/check.json"));
+                    if has(b"-t") || has(b"convert-ruleset") || wizard {
                         validators.push(item);
                     } else {
                         mihomo.push(item);

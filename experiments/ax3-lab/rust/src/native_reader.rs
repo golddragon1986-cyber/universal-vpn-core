@@ -243,6 +243,7 @@ mod tests {
             ("queue", "cancel"),
             ("vpn", "subscription_address"),
             ("vpn", "probe"),
+            ("network", "setup_connections"),
             ("vpn", "delete_preview"),
             ("speed", "record"),
             ("speed", "start"),

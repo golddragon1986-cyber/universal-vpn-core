@@ -31,6 +31,7 @@ mod autobalance;
 mod provider;
 #[path = "vpn/probe.rs"]
 mod probe;
+pub(crate) use probe::draft_batch;
 #[path = "vpn/transfer.rs"]
 pub(crate) mod transfer;
 #[path = "vpn/channels.rs"]

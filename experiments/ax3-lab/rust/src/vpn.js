@@ -91,7 +91,8 @@ css.textContent=[
 ].join('\n');
 document.head.append(css);
 
-const profileCache=new Map(),latency=new Map();
+const profileCache=new Map(),liveLatency=new Map(),wizardLatency=new Map();
+let wizardRevision='';
 let profileScope='';
 // Shared by the two disclosures. This response contains only public member
 // labels and metadata. The connection editor requests its own record on click.
@@ -111,6 +112,7 @@ function profileInfo(snapshot,name){
 // owns its filters and bulk selection, including when both wizard folds are open.
 function createPanel(section='',onBusy=null){
 let data={},initialized=false,latest='',task=null,visible=[],stopping=false,checking=false;
+const latency=section?wizardLatency:liveLatency;
 const running=new Set(),probeLimit=10;
 const root=section?el('div','vpn-panel stack'):$('vpn-extra');
 const profileOpen=new Set(),marks=new Set(),expanded=new Set();
@@ -196,7 +198,7 @@ function showResult(c,name){
 function probeButton(n){
   const key=probeKey(n);
   const test=act('',()=>checks([n]),'',!!task||checking);
-  if(n.profile&&!n.member&&!n.enabled)test.dataset.hint='Проверить первый сервер профиля без переключения сценария. Для проверки других серверов раскройте профиль.';
+  if(n.profile&&!n.member&&(section||!n.enabled))test.dataset.hint='Проверить первый сервер профиля без переключения сценария. Для проверки других серверов раскройте профиль.';
   test.dataset.name=key;showResult(test,key);
   return test
 }
@@ -204,38 +206,59 @@ async function checks(entries,select=false){
   if(task||checking)return;
   const targets=visibleChecks(entries,select);
   if(!targets.length)return;
-  const revision=data.revision;
+  const revision=data.revision,version={id:data.active,revision},installation=data.quick_setup_id;
+  const current=()=>revision===data.revision&&version.id===data.active&&installation===data.quick_setup_id;
   if(select)marks.clear();
   checking=true;stopping=false;total=targets.length;done=passed=failures=0;draw();
-  let next=0;
+  let next=0,issue='';
+  function record(node,out){
+    const key=probeKey(node);
+    if(Number.isFinite(out?.delay_ms)&&out.delay_ms>0){
+      latency.set(key,out.delay_ms);passed++;
+      if(!section&&!node.member)window.recordDelay?.(node.name,out.delay_ms);
+      if(select)marks.add(node.name);
+      return
+    }
+    const message=out?.message||'Сервер не ответил';
+    const offline=message==='Сервер не ответил'||message==='Истекло время проверки сервера';
+    latency.set(key,offline?false:message);
+    if(!offline)failures++;else if(!section&&!node.member)window.recordDelay?.(node.name,-1);
+    if(total===1)toast(message,true)
+  }
   async function worker(){
-    while(!stopping&&revision===data.revision&&next<targets.length){
-      const node=targets[next++],key=probeKey(node);
-      running.add(key);
-      const paint=()=>items.querySelectorAll('.v-test').forEach(b=>{if(b.dataset.name===key)showResult(b,key)});
+    while(!stopping&&current()&&next<targets.length){
+      const batch=targets.slice(next,next+(section?probeLimit:1));
+      next+=batch.length;
+      const keys=new Set(batch.map(probeKey));
+      for(const key of keys)running.add(key);
+      const paint=()=>items.querySelectorAll('.v-test').forEach(b=>{if(keys.has(b.dataset.name))showResult(b,b.dataset.name)});
       paint();
       try{
-        const out=await window.moduleRun('vpn','probe',{name:node.name,member:node.member});
-        if(revision!==data.revision)break;
-        if(!Number.isFinite(out.delay_ms)||out.delay_ms<=0)throw new Error('Сервер не ответил');
-        latency.set(key,out.delay_ms);passed++;
-        if(!node.member)window.recordDelay?.(node.name,out.delay_ms);
-        if(select)marks.add(node.name)
+        const probes=batch.map(({name,member})=>({name,member}));
+        if(section){
+          const out=await window.moduleRun('network','setup_connections',{installation,targets:probes},version);
+          if(!current())break;
+          if(out.revision!==revision||!Array.isArray(out.results)||out.results.length!==batch.length)
+            throw Error('Не удалось подтвердить результат проверки');
+          batch.forEach((node,i)=>record(node,out.results[i]))
+        }else{
+          const out=await window.moduleRun('vpn','probe',probes[0]);
+          if(current())record(batch[0],out)
+        }
       }catch(e){
-        const offline=e.message==='Сервер не ответил'||e.message==='Истекло время проверки сервера';
-        if(revision!==data.revision)break;
-        latency.set(key,offline?false:e.message||'Ошибка проверки');
-        if(!offline)failures++;else if(!node.member)window.recordDelay?.(node.name,-1);
-        if(total===1)toast(e.message,true)
+        if(!current())break;
+        if(section){issue=e.message||'Ошибка проверки';stopping=true}
+        for(const node of batch)record(node,{message:e.message||'Ошибка проверки'})
       }finally{
-        running.delete(key);
-        if(revision===data.revision){done++;paint();updateTools()}
+        for(const key of keys)running.delete(key);
+        if(current()){done+=batch.length;paint();updateTools()}
       }
     }
   }
   try{
-    await Promise.all(Array.from({length:Math.min(probeLimit,total)},worker));
-    if(total>1)toast((done<total?'Остановлено · ':'')+progress())
+    await Promise.all(Array.from({length:section?1:Math.min(probeLimit,total)},worker));
+    if(!current())toast('Конфигурация изменилась. Откройте редактор заново.',true);
+    else if(total>1)toast(issue||((done<total?'Остановлено · ':'')+progress()),!!issue)
   }finally{checking=false;running.clear();draw()}
 }
 let lastReport=null;
@@ -583,6 +606,7 @@ function draw(){
   if(!flash.textContent)flash.hidden=true
 }
 function updateLatency(){
+  if(section)return;
   for(const n of nodes())if(n.enabled){
     const ms=window.toolbarDelay?.(n.name);
     if(ms===-1||Number.isFinite(ms)&&ms>0)latency.set(n.name,ms===-1?false:ms)
@@ -598,10 +622,15 @@ function updateMeters(){
 }
 function render(snapshot){
   data=snapshot;
+  if(section){
+    const scope=JSON.stringify([data.quick_setup_id,data.active,data.revision]);
+    if(scope!==wizardRevision){wizardRevision=scope;latency.clear();marks.clear()}
+  }
   if(!initialized){
     if(!root)return;
     root.classList.add('stack');root.replaceChildren(top,bar,flash,items);
     if(!section)root.append(summary);
+    else bar.append(el('small','hint','Соединения проверяются во временном ядре по черновику. Рабочий маршрут не изменится.'));
     search.oninput=group.onchange=kind.onchange=clientFilter.onchange=flag.onchange=()=>{openDuringFilter.clear();draw()};
   }
   const key=JSON.stringify([nodes(),subs(),tab(),data.active,data.planned,data.revision,data.pending,data.vpn,data.pool?.selected,Object.entries(data.pool?.channels||{}).map(([k,p])=>[k,p?.selected])]);

@@ -1749,6 +1749,8 @@ window.panelI18n.add({
   "Срок до": "Expires",
   "Автобалансировка": "Automatic load balancing",
   "Проверка серверов": "Check servers",
+  "Соединения проверяются во временном ядре по черновику. Рабочий маршрут не изменится.": "Connections are tested in a temporary core using the draft. The active route stays unchanged.",
+  "Выберите от 1 до 10 соединений для проверки": "Select 1 to 10 connections to check",
   "Найти соединение": "Find connection",
   "Доступны": "Available",
   "Недоступны": "Unavailable",

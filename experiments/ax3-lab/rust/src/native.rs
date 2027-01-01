@@ -22,6 +22,7 @@ mod draft;
 mod restore;
 #[path = "setup_probe.rs"]
 mod setup_probe;
+pub(crate) use setup_probe::temporary_child;
 #[cfg(target_os = "linux")]
 mod boot_space;
 #[path = "native_immediate.rs"]
@@ -2024,7 +2025,11 @@ pub(crate) fn review_config(state: &Value, draft: bool) -> Checked<Value> {
 }
 
 fn probe_delay(path: &str) -> Checked<Value> {
-    let answer = query(&format!(
+    probe_delay_with(path, query)
+}
+
+fn probe_delay_with(path: &str, fetch: impl FnOnce(&str) -> Checked<Value>) -> Checked<Value> {
+    let answer = fetch(&format!(
         "{path}?url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204&timeout=5000&expected=204"
     ))?;
     let ms = answer["delay"]
@@ -2168,7 +2173,7 @@ pub(crate) fn dispatch_from(path:&str, post:bool, body:&[u8], peer:Option<std::n
         };
     }
     if post && path == "/api/native/run" && args["module"] == "network"
-        && matches!(args["action"].as_str(),Some("setup_probe" | "setup_review")) {
+        && matches!(args["action"].as_str(),Some("setup_probe" | "setup_review" | "setup_connections")) {
         return match setup_probe::run(&args, peer) {
             Ok(value) => ("200 OK",value),
             Err(error) => (BAD,json!({"ok":false,"message":error})),

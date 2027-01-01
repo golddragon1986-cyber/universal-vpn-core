@@ -18,8 +18,9 @@ async function main(){
   p.on('pageerror',err=>errors.push(err.message));
   await p.addInitScript(()=>{window.EventSource=class{close(){}}});
   const jobs=new Map(),pending=new Set(),requests=[],release=new Set();
-  let resolveAll=false,peak=0;
-  await p.route('**/*',r=>{
+  let resolveAll=false,peak=0,pauseDraft=false;
+  const batches=[];
+  await p.route('**/*',async r=>{
     const url=new URL(r.request().url()),u=url.pathname;
     if(url.host!=='panel.test')return r.abort();
     if(u==='/'||/^\/assets\/[\w-]+\.(js|css)$/.test(u))
@@ -30,6 +31,13 @@ async function main(){
     if(u==='/api/dashboard')return reply({system:{},now:1});
     if(u==='/api/native/run'){
       const {action,module,args}=r.request().postDataJSON();
+      if(action==='setup_connections'&&module==='network'){
+        const request=r.request().postDataJSON();
+        batches.push(request);
+        while(pauseDraft)await p.waitForTimeout(20);
+        return reply({ok:true,revision:request.revision,results:args.targets.map(n=>
+          n.name==='node-5'?{ok:false,message:'Сервер не ответил'}:{ok:true,delay_ms:71})});
+      }
       if(module==='queue'){
         const token=args.nonce;
         if(action==='submit'&&args.body.module==='vpn'&&args.body.action==='probe'){
@@ -82,8 +90,50 @@ async function main(){
   assert.equal(await root.locator('.v-entry input:checked').count(),nodes.length-1);
   assert.equal(peak,10);
   assert.equal(await active(),0);
+  // First setup is a server-side draft. No active probes, apply or queue
+  // requests may be used, even if the draft has the same connection names.
+  initial.quick_setup_id='installation-1';initial.pending=true;
+  initial.router_configured=false;initial.peer='192.0.2.35';
+  initial.channels=['DIRECT'];initial.health_nodes=[];
+  initial.nodes=[...nodes,{name:'new-import',label:'Imported',protocol:'vless',client:'mihomo',enabled:false}];
+  nodes[0].enabled=false;
+  await p.goto('https://panel.test/?tab=quick-setup');
+  const wizard=p.locator('#wizard');
+  await wizard.getByRole('button',{name:'VPN',exact:true}).click();
+  const box=wizard.locator('[data-vpn-section="subscriptions"]');
+  const check=box.getByRole('button',{name:'Проверить и выбрать доступные',exact:true});
+  await check.waitFor();
+  await p.evaluate(()=>{window.recordDelay=()=>{throw Error('draft leaked into live latency')}});
+  const sub=box.locator('.v-sub').first();
+  if(!(await sub.evaluate(n=>n.open)))await sub.locator('summary').first().click();
+  const node=box.locator('.v-test[data-name="node-0"]').first();
+  await node.click();
+  await node.filter({hasText:'71 мс'}).waitFor();
+  assert.equal(batches.length,1);
+  assert.deepEqual(batches[0],{module:'network',action:'setup_connections',id:'base',revision:4,
+    args:{installation:'installation-1',targets:[{name:'node-0'}]}});
+  await check.click();
+  await box.locator('.v-test[data-name="node-5"]').filter({hasText:'Нет ответа'}).waitFor();
+  await check.waitFor();
+  assert.deepEqual(batches.map(b=>b.args.targets.length),[1,10,10,4]);
+  assert.equal(await box.locator('.v-entry input:checked').count(),23);
+  pauseDraft=true;
+  await box.getByRole('button',{name:'Проверка серверов',exact:true}).click();
+  await box.getByRole('button',{name:'Остановить',exact:true}).click();
+  pauseDraft=false;
+  await check.waitFor();
+  assert.equal(batches.length,5,'stop prevents the next batch');
+  const singles=wizard.locator('[data-vpn-section="connections"]');
+  await singles.locator('summary').first().click();
+  const imported=singles.locator('.v-test[data-name="new-import"]');
+  await imported.click();
+  await imported.filter({hasText:'71 мс'}).waitFor();
+  assert.deepEqual(batches.at(-1).args.targets,[{name:'new-import'}]);
+  await p.evaluate(()=>{state.revision++;window.renderWizard(state)});
+  await imported.filter({hasText:'Проверить'}).waitFor();
+  assert.equal(requests.length,nodes.length,'no live checks from wizard');
   assert.deepEqual(errors,[]);
-  console.log('PASS 24 probes, peak 10, sliding window, failure, cancellation and correct selection')
+  console.log('PASS live and first-setup checks, imported VPN, subscription batches, cancellation, selection and stale results')
  }finally{await b.close()}
 }
 main().catch(e=>{console.error(e);process.exitCode=1});
