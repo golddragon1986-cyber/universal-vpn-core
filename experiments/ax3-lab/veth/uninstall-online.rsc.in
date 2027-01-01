@@ -1,0 +1,102 @@
+{
+# UvpnC online removal. Run interactively from a trusted LAN after backing up.
+# Only allow-listed releases can supply code. A profile upgrade changes step 04
+# without changing the marker. In that case only its verified local copy is valid.
+:local pinned "https://raw.githubusercontent.com/golddragon1986-cyber/universal-vpn-core/@COMMIT@/version/"
+:local locate do={
+    :local folders {"universal-vpn"=true;"flash/universal-vpn"=true}
+    :foreach diskId in=[/disk find where mount-filesystem=yes] do={
+        :local mp [/disk get $diskId mount-point]
+        :if ([:len $mp]>0) do={ :set ($folders->($mp . "/universal-vpn")) true }
+    }
+    :local found ""
+    :foreach folder,unused in=$folders do={
+        :local mid [/file find where name=($folder . "/universal-vpn.install-marker")]
+        :if ([:len $mid]>0) do={
+            :if ([:len $found]>0 || [:len $mid]!=1) do={ :error "Multiple installation markers. Check Files." }
+            :set found $folder
+        }
+    }
+    :if ([:len $found]=0) do={ :error "No installation marker. Check the drive and Files." }
+    :return $found
+}
+:local base [$locate]
+:local marker ($base . "/universal-vpn.install-marker")
+:local original [/file get [find where name=$marker] contents]
+:local profiles [/container envs find where key="UVPNC_INSTALL_PROFILE"]
+:if ([:len $profiles]>1) do={ :error "Multiple installation profiles" }
+:local profiled ([:len $profiles]=1)
+:local targetName "universal-vpn-core"
+:local targetVeth "uvpn-main-veth"
+:local profileText ""
+:if ($profiled) do={
+    :set profileText [:tostr [/container envs get $profiles value]]
+    :local names [:toarray $profileText]
+    :if ([:len $names]!=7) do={ :error "Invalid UvpnC profile" }
+    :set targetName ($names->0)
+    :set targetVeth ($names->1)
+}
+:local release ""
+:local upgraded false
+:local checkOldGuard false
+:local hashes [:toarray ""]
+# @HASHES@
+:if ([:len $release]=0) do={ :error "Unsupported installation marker. Use the original uninstaller." }
+:local verifyTarget do={
+    :if ($4 && ([:len [/tool netwatch find where name="uvpn-guard" or comment~"^uvpn-guard/"]]>0 || [:len [/ip firewall address-list find where list~"^uvpn-guard-"]]>0 || [:len [/ip firewall filter find where comment~"^uvpn-guard/"]]>0 || [:len [/ip firewall nat find where comment~"^uvpn-guard/"]]>0 || [:len [/ip firewall raw find where comment~"^uvpn-guard/"]]>0 || [:len [/ip firewall mangle find where comment~"^uvpn-guard/"]]>0)) do={ :error "Remove emergency monitoring before using this older step 04." }
+    :if ([:len [/ip firewall nat find where comment~"^uvpn-access/v1 "]]>0 || [:len [/ip firewall filter find where comment~"^uvpn-access/v1 "]]>0) do={ :error "Disable panel access restrictions in Security first." }
+    :if ([:len [/container find where name="uvpn-083-backup"]]>0) do={ :error "Migration backup found. Check both installations." }
+    :local ids [/container find where name=$1 and interface=$2]
+    :if ([:len $ids]!=1) do={ :error "Cannot identify one UvpnC container" }
+    :local selected [:tostr [/container get $ids root-dir]]
+    :if ([:pick $selected 0 1]="/") do={ :set selected [:pick $selected 1 [:len $selected]] }
+    :if ($selected!=($3 . "/rootfs") && $selected!=($3 . "/rootfs-usb-a") && $selected!=($3 . "/rootfs-usb-b")) do={ :error "Unexpected UvpnC root directory" }
+    :if ([:len [/container find where downloading=yes or extracting=yes]]>0) do={ :error "Wait for container downloads and extraction." }
+    :return ($ids->0)
+}
+:local targetId [$verifyTarget $targetName $targetVeth $base $checkOldGuard]
+:local localStep [/file find where name=($base . "/04-uninstall.rsc")]
+:local expected ($hashes->"04-uninstall.rsc")
+:local body ""
+:if ([:len $localStep]>0) do={
+    :if ([:len $localStep]!=1) do={ :error "Ambiguous uninstall script" }
+    :set body [/file get $localStep contents]
+    :if ([:convert $body from=raw to=hex transform=sha512]!=$expected) do={ :error "Local step 04 differs. Check the installation and profile update." }
+}
+:if ($upgraded) do={
+    :if ([:len $localStep]!=1) do={ :error "Missing updated local step 04. Check the profile backup." }
+    :put "Profile upgrade: using the verified local step 04."
+} else={
+    :local reply [/tool fetch url=($pinned . $release . "/universal-vpn/04-uninstall.rsc") check-certificate=yes output=user as-value]
+    :set body ($reply->"data")
+}
+:if ([:convert $body from=raw to=hex transform=sha512]!=$expected) do={ :error "Step 04 SHA-512 mismatch" }
+:local runRemoval [:parse $body]
+:put ("Container: " . $targetName . " | VETH: " . $targetVeth . " | " . $original)
+:put ("Folder: " . $base . " | This permanently removes UvpnC, its settings, subscriptions and data.")
+:local answer [:terminal/ask "Type DELETE to remove UvpnC or press Enter to cancel: "]
+:if ([:typeof $answer]!="str" || $answer!="DELETE") do={ :error "Cancelled. Nothing removed." }
+:local currentProfiles [/container envs find where key="UVPNC_INSTALL_PROFILE"]
+:if ([:len $currentProfiles]!=[:len $profiles]) do={ :error "Installation profile changed. Cancelled." }
+:if ($profiled) do={
+    :if ([:tostr [/container envs get $currentProfiles value]]!=$profileText) do={ :error "Installation profile changed. Cancelled." }
+}
+:if ([$locate]!=$base || [/file get [find where name=$marker] contents]!=$original || [$verifyTarget $targetName $targetVeth $base $checkOldGuard]!=$targetId) do={ :error "Installation changed. Cancelled." }
+# Step 04 consumes its confirmation before checking ownership and making changes.
+# @CONFIRM@
+$runRemoval
+:if ([:len [/file find where name=$marker]]>0 || [:len [/container find where name=$targetName]]>0) do={ :error "Removal incomplete. Check the RouterOS log." }
+# Remove only byte-identical setup files. No wildcard or recursive directory removal.
+:foreach step,digest in=$hashes do={
+    :local filePath ($base . "/" . $step)
+    :local entry [/file find where name=$filePath]
+    :if ([:len $entry]=1 && [/file get $entry type]!="directory") do={
+        :local actual [:convert [/file get $entry contents] from=raw to=hex transform=sha512]
+        # The manual profile ZIP uses the 0.97b header on its companion 05.
+        :if ($actual=$digest || ($upgraded && $release="0.97b" && $step="05-profile.rsc" && $actual="@ZIP05@")) do={
+            /file remove $entry
+        } else={ :put ("Kept modified file: " . $filePath) }
+    }
+}
+:put ("UvpnC removed. Check client DNS and Internet access. Inspect remaining files in " . $base)
+}
