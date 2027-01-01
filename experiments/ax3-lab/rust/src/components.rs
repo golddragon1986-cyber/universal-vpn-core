@@ -16,7 +16,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 type Checked<T> = Result<T, &'static str>;
 const CLIENTS: [&str; 2] = ["xray", "sing-box"];
-pub(crate) const SOURCES: [&str; 3] = ["mihomo", "sing-box", "xray"];
+pub(crate) const SOURCES: [&str; 2] = CLIENTS;
 // Never reuse another architecture's ETag, archive or rollback metadata.
 pub(crate) const ARMV7: bool = cfg!(target_arch = "arm");
 pub(crate) const I386: bool = cfg!(all(target_os = "linux", target_arch = "x86"));
@@ -407,7 +407,7 @@ pub(crate) fn snapshot() -> Value {
             "previous":if present&&valid_tag(previous){previous}else{""},
             "checked":cache[client]["checked"],"error":cache[client]["error"],"tags":cache[client]["tags"]});
     }
-    json!({"ok":true,"mihomo":cache["mihomo"],"clients":rows,"job":job().clone(),"supported":supported_target(),"platform":PLATFORM})
+    json!({"ok":true,"clients":rows,"job":job().clone(),"supported":supported_target(),"platform":PLATFORM})
 }
 
 fn release_url(url: &url::Url) -> bool {

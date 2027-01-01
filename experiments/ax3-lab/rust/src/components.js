@@ -36,7 +36,7 @@
     'wireguard-tools-wg':'WireGuard tools',busybox:'BusyBox','apk-tools':'Alpine APK',
     'ca-certificates':'Сертификаты CA','iptables-legacy':'iptables legacy',
     musl:'musl libc',libssl3:'OpenSSL TLS',libcrypto3:'OpenSSL Crypto',python3:'Python 3'};
-  const repos={mihomo:'MetaCubeX/mihomo',xray:'XTLS/Xray-core','sing-box':'SagerNet/sing-box'};
+  const repos={xray:'XTLS/Xray-core','sing-box':'SagerNet/sing-box'};
   const optional=['openvpn','wireguard-tools-wg','sing-box','xray'];
   const transfer=el('div','hint');
   transfer.hidden=true;transfer.setAttribute('role','status');
@@ -163,18 +163,16 @@
     }
   }
   function releases(key,repo,cache,local){
-    // Official core archives lack the required patch. Only the supervised,
-    // hash-pinned updater below can replace Mihomo or the running panel.
-    const checked=key==='mihomo'?[]:list(repo.entries),entries=new Map(checked.map(e=>[e.version,e]));
+    const entries=new Map(list(repo.entries).map(e=>[e.version,e]));
     const all=[...new Set([...list(repo.tags),...list(cache.releases?.[key]),...entries.keys()].filter(stable))];
     const rows=all.map(tag=>({tag,id:'git:'+tag,entry:entries.get(tag),source:'GitHub'}));
-    if(local&&(key==='mihomo'||!entries.has(local)))rows.unshift({id:'local:'+local,tag:local,source:'Установленная сборка',installed:true});
-    if(key!=='mihomo')for(const tag of new Set(list(cache.apk?.[key])))rows.push({id:'apk:'+tag,tag,source:'Alpine',apk:true});
+    if(local&&!entries.has(local))rows.unshift({id:'local:'+local,tag:local,source:'Установленная сборка',installed:true});
+    for(const tag of new Set(list(cache.apk?.[key])))rows.push({id:'apk:'+tag,tag,source:'Alpine',apk:true});
     return rows;
   }
   function makeRow(key,data,cache,busy,details){
     const github=data.github||{},core=key==='mihomo',native=core||key==='panel',side=native?null:github.clients?.[key];
-    const name=labels[key]||key,repo=(core?github.mihomo:side)||{};
+    const name=labels[key]||key,repo=side||{};
     const apk=data.installed?.[key],external=side?.present&&!side?.installed;
     const local=native?apk||(core?localVersion:''):side?.installed;
     const version=local||(external?'Внешняя установка':apk)||(core?'Версия неизвестна':'Не установлен');
@@ -186,8 +184,11 @@
     else if(side?.present)title.append(el('small','',external?'Внешняя установка':'GitHub'));
     else if(apk)title.append(el('small','','Alpine'));
     if(side?.present&&apk)current.append(el('small','','Alpine · '+apk));
-    const choices=key==='panel'?[]:releases(key,repo,cache,local);
-    if(native)choices.unshift(...window.nativeComponents.options(key,data));
+    const choices=native?window.nativeComponents.options(key,data):releases(key,repo,cache,local);
+    if(core){
+      const installed=choices.find(r=>r.installed);
+      if(installed)current.append(el('small','dim','UvpnC '+installed.release.slice(1)));
+    }
     const picker=el('select');picker.setAttribute('aria-label',name+' · '+tr('Доступные версии'));
     picker.dataset.component=key;
     for(const r of choices){
@@ -289,7 +290,7 @@
     if(data.updaterError)wrapper.append(el('div','warn',data.updaterError));
     const issues={...cache.errors};
     for(const [key,row] of Object.entries(github.clients||{}))if(row.error)issues[key]=row.error;
-    if(github.mihomo?.error)issues.mihomo=github.mihomo.error;
+    delete issues.mihomo; // Old caches contained a separate MetaCubeX catalog.
     for(const [key,msg] of Object.entries(issues)){
       const when=cache.verified_at?.[key],source=labels[key]||({apk:'Alpine',github:'GitHub'})[key]||key;
       const warning=el('div','warn',source+' · '+tr(msg));
@@ -303,7 +304,7 @@
     wrapper.append(status,transfer);
     wrapper.className='stack';host.replaceChildren(wrapper,grid);
     table(grid.id,['Компонент','Текущая версия','Доступные версии','Управление'],rows.map(r=>r.row));
-    const why='Панель и Mihomo обновляются из выпусков Universal VPN Core. Версии Mihomo из MetaCubeX доступны только для просмотра.';
+    const why='Для Mihomo доступны совместимые сборки UvpnC с патчем учёта и DNS. Одинаковые файлы показаны один раз.';
     noteBox.prepend(note('Если для двух версий не хватает места, обновление выполняется в ОЗУ с автоматическим откатом при ошибке. Не отключайте питание.'),note(why),note('Для установки из GitHub нужен архив для этой архитектуры с опубликованной суммой SHA-256.'));
     $('release-components').replaceChildren(noteBox)
   }

@@ -5,7 +5,8 @@ const assert=require('node:assert/strict');
 const path=require('node:path');
 const src=path.join(__dirname,'rust','src');
 const a='a'.repeat(64),b='b'.repeat(64),c='c'.repeat(64),d='d'.repeat(64);
-const release={version:'0.81b',tag:'v0.81b',panel:c,mihomo:d,core:'v1.19.35',upx:true,sizes:{panel:4000000,mihomo:57000000}};
+const release={version:'0.81b',tag:'v0.81b',panel:c,mihomo:d,core:'v1.19.35',upx:true,sizes:{panel:4000000,mihomo:57000000},
+  component_updates:true,patched_core:true,manifest:'7'.repeat(64)};
 const state={active:'base',revision:7,version:'0.8b',traffic:{source:'core'},settings:{mode:'fake-ip'},nodes:[],network:{},scenarios:[]};
 const catalog={installed:{panel:'0.8b',mihomo:'v1.19.35'},names:[],cache:{},github:{
   supported:true,platform:'Linux ARM64',job:{running:false},clients:{},mihomo:{tags:['v1.19.36']}}};
@@ -217,8 +218,28 @@ async function main(){
   assert.doesNotMatch(await panel.locator('select option:checked').innerText(),/Сохранённые данные/);
   await actionLabel('panel','Обновиться',true);
   await actionLabel('mihomo','Обновиться',true);
-  await core.locator('select').selectOption('git:v1.19.36');
+  assert.equal(await core.locator('option[value^="git:"]').count(),0);
+  assert.equal(await core.locator('option').count(),1);
+  // The same upstream version can represent different patched binaries.
+  const older={...release,version:'0.8b',tag:'v0.8b',downgrade:true,mihomo:'8'.repeat(64),manifest:'6'.repeat(64)};
+  catalog.mihomo_builds=[{...release,tag:'v0.805b',version:'0.805b'},older,
+    {...older,tag:'v0.801b',version:'0.801b',patched_core:false,mihomo:'1'.repeat(64)},
+    {...older,tag:'v0.802b',version:'0.802b',component_updates:false,mihomo:'2'.repeat(64)}];
+  await p.reload();
+  await op('mihomo','github').waitFor();
+  assert.deepEqual(await core.locator('option').evaluateAll(opts=>opts.map(o=>o.value)),['uvpnc:v0.81b','uvpnc:v0.8b']);
+  await core.locator('select').selectOption('uvpnc:v0.8b');
+  await actionLabel('mihomo','Понизить версию');
+  await op('mihomo','github').click();
+  await op('mihomo','rollback').waitFor();
+  assert.deepEqual(calls.at(-1),{action:'github',args:{component:'mihomo',tag:older.tag,current:b,digest:older.mihomo,manifest:older.manifest,downgrade:true}});
   assert.equal(await op('mihomo','github').count(),0);
+  assert.match(await core.locator('option:checked').innerText(),/Установлено/);
+  await op('mihomo','rollback').click();
+  await op('mihomo','github').waitFor();
+  delete supervisor.items[1].previous;
+  await p.reload();
+  await op('mihomo','github').waitFor();
   await core.locator('select').selectOption('uvpnc:v0.81b');
   fail=true;await op('mihomo','github').click();
   await p.getByText('Invalid checksum',{exact:true}).waitFor();
@@ -226,14 +247,14 @@ async function main(){
   assert.match(prompts.at(-1),/RAM-диск.*питание/);
   fail=false;await op('mihomo','github').click();
   await op('mihomo','rollback').waitFor();
-  assert.deepEqual(calls.at(-1),{action:'github',args:{component:'mihomo',tag:release.tag,current:b,digest:d}});
+  assert.deepEqual(calls.at(-1),{action:'github',args:{component:'mihomo',tag:release.tag,current:b,digest:d,manifest:release.manifest}});
   assert.equal(await op('panel','rollback').count(),0);
   await op('mihomo','rollback').click();
   await op('mihomo','github').waitFor();
   assert.deepEqual(calls.at(-1),{action:'rollback',args:{component:'mihomo',rollback:true,current:d,digest:b}});
   await Promise.all([p.waitForEvent('load'),op('panel','github').click()]);
   await op('panel','rollback').waitFor();
-  assert.deepEqual(calls.at(-1),{action:'github',args:{component:'panel',tag:release.tag,current:a,digest:c}});
+  assert.deepEqual(calls.at(-1),{action:'github',args:{component:'panel',tag:release.tag,current:a,digest:c,manifest:release.manifest}});
   await p.setViewportSize({width:360,height:800});
   assert(await p.locator('#components').evaluate(root=>root.scrollWidth<=root.clientWidth+1));
   await Promise.all([p.waitForEvent('load'),op('panel','rollback').click()]);

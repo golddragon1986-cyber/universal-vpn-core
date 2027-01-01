@@ -49,6 +49,7 @@ struct Release {
     tag: String,
     tar: Asset,
     core: String,
+    patched_core: bool,
     version: String,
     upx: bool,
     component_updates: bool,
@@ -180,8 +181,22 @@ fn parse_target(meta: &Value, manifest: &[u8], cpu: &str, upx: bool) -> Checked<
     let info = asset(meta, tag, "BUILD-INFO.json", 128 * 1024)?;
     if info.size != manifest.len() as u64 { return Err(MANIFEST_SIZE); }
     if info.hash != format!("{:x}", Sha256::digest(manifest)) { return Err(MANIFEST_HASH); }
+    let mut release = manifest_target(tag, manifest, cpu, upx)?;
+    let tar = asset(meta, tag, &release.tar.name, MAX_TAR)?;
+    if release.tar.hash != tar.hash || release.tar.size != tar.size {
+        return Err(TAR_MISMATCH);
+    }
+    release.asset_id = meta["assets"].as_array().and_then(|items| items.iter()
+        .find(|a| a["name"] == tar.name)).and_then(|a| a["id"].as_u64())
+        .filter(|id| (1..=i64::MAX as u64).contains(id));
+    Ok(release)
+}
+
+// Embedded release manifests seed the offline picker only. Installation
+// always goes through parse_target and verifies GitHub's assets again.
+fn manifest_target(tag: &str, manifest: &[u8], cpu: &str, upx: bool) -> Checked<Release> {
     let doc: Value = serde_json::from_slice(manifest).map_err(|_| MANIFEST_FORMAT)?;
-    let rev = &tag[1..];
+    let rev = tag.strip_prefix('v').ok_or(INVALID)?;
     let (arch, platform) = match cpu {
         "arm" => ("armv7", "linux/arm/v7"),
         "arm64" => ("arm64", "linux/arm64"),
@@ -191,7 +206,6 @@ fn parse_target(meta: &Value, manifest: &[u8], cpu: &str, upx: bool) -> Checked<
     };
     let suffix = if upx { "-upx" } else { "" };
     let name = format!("universal-vpn-core-{arch}{suffix}.tar");
-    let tar = asset(meta, tag, &name, MAX_TAR)?;
     let row = &doc["images"][&name];
     let core = doc["mihomo"]
         .as_str()
@@ -206,9 +220,11 @@ fn parse_target(meta: &Value, manifest: &[u8], cpu: &str, upx: bool) -> Checked<
     {
         return Err(PLATFORM);
     }
-    if row["sha256"] != tar.hash || row["bytes"] != tar.size {
-        return Err(TAR_MISMATCH);
-    }
+    let tar = Asset {
+        name: name.clone(),
+        hash: row["sha256"].as_str().filter(|s| valid(s)).ok_or(TAR_MISMATCH)?.into(),
+        size: row["bytes"].as_u64().filter(|n| (1..=MAX_TAR).contains(n)).ok_or(TAR_MISMATCH)?,
+    };
     let file = |item: &str, member: &str| -> Checked<Asset> {
         let prefix = if upx { "packed_" } else { "" };
         let hash = row[format!("{prefix}{item}_sha256")]
@@ -236,10 +252,10 @@ fn parse_target(meta: &Value, manifest: &[u8], cpu: &str, upx: bool) -> Checked<
     }
     let (health, allow_downgrade) = versions::contract(&doc, rev).map_err(|_| MANIFEST_FORMAT)?;
     Ok(Release {
-        asset_id: meta["assets"].as_array().and_then(|items| items.iter()
-            .find(|a| a["name"] == name)).and_then(|a| a["id"].as_u64())
-            .filter(|id| (1..=i64::MAX as u64).contains(id)),
-        manifest: info.hash,
+        asset_id: None,
+        manifest: format!("{:x}", Sha256::digest(manifest)),
+        patched_core: doc["core_patches"].as_array().is_some_and(|patches| patches.iter()
+            .any(|p| p.as_str().is_some_and(|s| s.starts_with("patches/mihomo-") && s.ends_with("-accounting-dns.patch")))),
         health,
         allow_downgrade,
         image_id:row["image_id"].as_str().filter(|v|valid(v)).map(str::to_owned),
@@ -268,7 +284,7 @@ impl Release {
     }
     fn public(&self) -> Value {
         json!({"tag":self.tag,"version":self.version,"core":self.core,"upx":self.upx,
-          "manifest":self.manifest,
+          "manifest":self.manifest,"patched_core":self.patched_core,
           "component_updates":self.component_updates,"sizes":{"panel":self.panel.size,"mihomo":self.mihomo.size},
           "size":self.tar.size,"panel":self.panel.hash,"mihomo":self.mihomo.hash})
     }
@@ -327,6 +343,42 @@ fn fetch_release(base: &str, cpu: &str, upx: bool, selected: Option<&ReleaseRef>
 }
 pub(crate) fn catalog() -> Checked<Value> {
     Ok(latest()?.public())
+}
+
+// One stable release per distinct patched binary. The latest live release
+// and an explicitly previewed release are also eligible in the picker.
+const CORE_KITS: &[(&str, &[u8])] = &[
+    ("v0.971b", include_bytes!("../../../../../version/0.971b/universal-vpn/BUILD-INFO.json")),
+    ("v0.94b", include_bytes!("../../../../../version/0.94b/universal-vpn/BUILD-INFO.json")),
+    ("v0.93b", include_bytes!("../../../../../version/0.93b/universal-vpn/BUILD-INFO.json")),
+    ("v0.91b", include_bytes!("../../../../../version/0.91b/universal-vpn/BUILD-INFO.json")),
+];
+
+fn mark_direction(entry: &mut Value, base: &str, panel: &str) {
+    if let Some(target) = entry["version"].as_str().and_then(version) {
+        entry["downgrade"] = (Some(target) < version(base) || Some(target) < version(panel)).into();
+    }
+}
+
+fn core_kits(base: &str, cpu: &str, upx: bool) -> Vec<Value> {
+    CORE_KITS.iter().filter_map(|(tag, manifest)| {
+        let mut r = manifest_target(tag, manifest, cpu, upx).ok()?;
+        r.restrict(base);
+        if !r.component_updates || !r.patched_core { return None; }
+        let mut item = r.public();
+        mark_direction(&mut item, base, native::PANEL_VERSION);
+        Some(item)
+    }).collect()
+}
+
+pub(crate) fn component_choices(cache: &mut Value) -> Vec<Value> {
+    let Ok((base, upx)) = installed() else { return Vec::new() };
+    // A cached latest response predates a manual panel or image upgrade.
+    if let Some(saved) = cache.get_mut("uvpnc") {
+        mark_direction(saved, &base, native::PANEL_VERSION);
+        if saved["upx"] != upx { saved["component_updates"] = false.into(); }
+    }
+    core_kits(&base, components::GOARCH, upx)
 }
 
 pub(crate) fn ram_image_offer(selected: Option<&ReleaseRef>, archive:bool) -> Checked<Option<Value>> {
@@ -541,6 +593,31 @@ impl Drop for Temp {
         let _ = fs::remove_file(&self.0);
     }
 }
+// Check the authenticated candidate against the applied configuration while
+// the current core is still serving clients. Never expose config lines in logs.
+fn check_core_config(path: &Path) -> Checked<()> {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    let mut child = Command::new(path)
+        .args(["-t", "-d", "/etc/mihomo", "-f", "/etc/mihomo/native/run.json"])
+        .env_clear()
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+        .spawn().map_err(|_| "Не удалось запустить проверку сборки Mihomo")?;
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(_)) => return Err("Сборка Mihomo не прошла проверку действующей конфигурации"),
+            Ok(None) if start.elapsed() < Duration::from_secs(30) =>
+                std::thread::sleep(Duration::from_millis(100)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("Не удалось завершить проверку конфигурации Mihomo вовремя");
+            }
+        }
+    }
+}
 fn download(sel: &Selection, ticket: &mut Option<system::Ticket>) -> Checked<()> {
     let release = match &sel.manifest {
         Some(hash) => {
@@ -556,6 +633,9 @@ fn download(sel: &Selection, ticket: &mut Option<system::Ticket>) -> Checked<()>
         return Err(IMAGE_ONLY);
     }
     let kind = sel.component;
+    if kind == Kind::Mihomo && !release.patched_core {
+        return Err("Не подтверждён патч учёта и DNS для Mihomo");
+    }
     let file = release.file(kind);
     if sel.tag != release.tag || sel.digest != file.hash {
         return Err(CHANGED);
@@ -605,6 +685,11 @@ fn download(sel: &Selection, ticket: &mut Option<system::Ticket>) -> Checked<()>
     clean()?;
     sel.check()?;
     vacant(kind)?;
+    if kind == Kind::Mihomo {
+        components::progress("Проверка конфигурации Mihomo", 0, 0);
+        check_core_config(&tmp.0)?;
+        clean()?;
+    }
     let next = slot("next");
     let sum = suffix(&next, "sha256");
     fs::hard_link(&tmp.0, &next).map_err(|_| IO)?;
@@ -748,6 +833,43 @@ mod tests {
             m["assets"][0] = release_meta("v0.8b",&body)["assets"][0].clone();
             assert_eq!(parse(&m, &body, true, false).unwrap_err(), expected);
         }
+    }
+
+    #[test]
+    fn core_picker_uses_patched_distinct_archives_and_rechecks_direction() {
+        for cpu in ["arm", "arm64", "386", "amd64"] {
+            for upx in [true, false] {
+                let rows = core_kits("0.971b", cpu, upx);
+                assert_eq!(rows.len(), 4);
+                let mut seen = std::collections::BTreeSet::new();
+                for (item, (tag, body)) in rows.iter().zip(CORE_KITS) {
+                    let meta = release_meta(tag, body);
+                    let mut r = parse_target(&meta, body, cpu, upx).unwrap();
+                    r.restrict("0.971b");
+                    assert!(r.patched_core && r.component_updates && seen.insert(r.mihomo.hash.clone()));
+                    assert_eq!(item["manifest"], r.manifest);
+                    assert_eq!(item["mihomo"], r.mihomo.hash);
+                    assert_eq!(item["upx"], upx);
+                    assert_eq!(item["downgrade"], *tag != "v0.971b");
+                    let mut selection = Selection {component:Kind::Mihomo, tag:tag.to_string(),
+                        manifest:Some(r.manifest.clone()), digest:r.mihomo.hash.clone(),
+                        current:"f".repeat(64), downgrade:*tag != "v0.971b", reinstall:false};
+                    selection.intent("0.971b","0.971b").unwrap();
+                    selection.downgrade = !selection.downgrade;
+                    assert_eq!(selection.intent("0.971b","0.971b"), Err(DOWNGRADE));
+                    if let Some(root) = std::env::var_os("UVPNC_TEST_CORE_KITS") {
+                        let path = Path::new(&root).join(format!("release-{}",r.version)).join(&r.tar.name);
+                        check_binary(File::open(path).unwrap(), &r, Kind::Mihomo);
+                    }
+                }
+            }
+        }
+        assert!(core_kits("0.83b","arm64",false).is_empty());
+        let mut cached = json!({"version":"0.97b"});
+        mark_direction(&mut cached,"0.97b","0.971b");
+        assert_eq!(cached["downgrade"],true);
+        mark_direction(&mut cached,"0.97b","0.97b");
+        assert_eq!(cached["downgrade"],false);
     }
 
     #[test]

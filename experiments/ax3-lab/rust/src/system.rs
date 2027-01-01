@@ -642,7 +642,7 @@ fn merge_catalog(cache: &mut Value, catalog: &Value, errors: &mut Value) {
 
 // Store only the names of unavailable sources in the public operation log.
 fn catalog_result(item: &mut Value, errors: &Value) {
-    let sources = [("uvpnc", "Universal VPN Core"), ("mihomo", "Mihomo"),
+    let sources = [("uvpnc", "Universal VPN Core"),
         ("sing-box", "sing-box"), ("xray", "Xray"), ("apk", "Alpine")];
     let missing: Vec<_> = sources.iter().filter_map(|&(key, label)| {
         (errors[key].is_string() || (errors["github"].is_string()
@@ -726,7 +726,9 @@ fn components() -> Value {
         .into_iter()
         .filter(|n| APK[..4].contains(n) || !versions[*n].is_null())
         .collect::<Vec<_>>();
-    json!({"installed":versions,"cache":native::read(CACHE).ok(),"names":names,
+    let mut cache = native::read(CACHE).unwrap_or(Value::Null);
+    let builds = crate::upgrade::github::component_choices(&mut cache);
+    json!({"installed":versions,"cache":cache,"mihomo_builds":builds,"names":names,
         "github":crate::components::snapshot(),"apk":Path::new("/sbin/apk").is_file()})
 }
 pub(crate) fn packages_busy() -> bool {
@@ -895,7 +897,7 @@ mod tests {
         assert_eq!(cache["releases"]["mihomo"], json!(["v1.19.34"]));
         assert_eq!(cache["releases"]["xray"], json!(["v26.2.1", "v26.1.1"]));
         assert_eq!(cache["verified_at"]["xray"], 123);
-        assert_eq!(errors, json!({"mihomo":"timeout","sing-box":"offline"}));
+        assert_eq!(errors, json!({"sing-box":"offline"}));
     }
 
     #[test]

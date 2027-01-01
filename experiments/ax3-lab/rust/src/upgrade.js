@@ -41,10 +41,23 @@
   }
   function options(key,data){
     const row=data.updater?.items?.find(r=>r.component===key);
-    const release=data.cache?.uvpnc;
+    const primary=data.cache?.uvpnc;
+    const core=key==='mihomo';
     const entries=[];
     if(valid(row?.next))entries.push({...staged(row.next),ram:!!row.next_ram});
-    if(release&&/^v\d{1,4}\.\d{1,6}(?:b|rc)$/.test(release.tag)&&release.tag==='v'+release.version&&valid(release[key])){
+    const builds=core?[primary,...(data.mihomo_builds||[])]:[primary];
+    // A cached older release can contain the very same binary as a newer
+    // kit. Prefer the newer label unless the administrator chose a tag.
+    if(core&&!primary?.selected){
+      const rank=r=>Number(r?.version?.replace(/(b|rc)$/,''))||0;
+      builds.sort((a,b)=>rank(b)-rank(a))
+    }
+    const seen=new Set(),tags=new Set();
+    for(const release of builds){
+      if(!release||!/^v\d{1,4}\.\d{1,6}(?:b|rc)$/.test(release.tag)||release.tag!=='v'+release.version||!valid(release[key]))continue;
+      if(core&&(release.patched_core!==true||release.component_updates!==true||!valid(release.manifest)))continue;
+      if(seen.has(release[key])||tags.has(release.tag))continue;
+      seen.add(release[key]);tags.add(release.tag);
       const same=row?.current===release[key];
       const localPanel=key==='panel'&&valid(row?.current)&&data.installed?.panel===release.version&&!same;
       const tag=key==='panel'?release.version:release.core+' · UvpnC '+release.version;
@@ -55,12 +68,12 @@
       if(row?.next===release[key]){
         return [{...staged(row.next,tag),release:release.tag,ram:!!row.next_ram,downgrade:release.downgrade===true}];
       }
-      const cached=data.cache?.errors?.uvpnc&&!release.selected?' · '+tr('Сохранённые данные'):'';
+      const cached=release===primary&&data.cache?.errors?.uvpnc&&!release.selected?' · '+tr('Сохранённые данные'):'';
       entries.push({tag,source:'GitHub'+cached+(release.upx?' · UPX':'')+(same?' · '+tr('Установлено'):''),
         id:'uvpnc:'+release.tag,digest:release[key],op:same||localPanel&&!valid(release.manifest)?null:'github',
         ram:release.sizes?.[key]>data.updater?.disk_budget,release:release.tag,localPanel,
         restoreBase:key==='mihomo'&&data.updater?.fixpack==='0.93b-fix1'&&release.version==='0.93b'&&!same,
-        manifest:release.manifest,downgrade:release.downgrade===true})
+        installed:same,manifest:release.manifest,downgrade:release.downgrade===true})
     }
     return entries
   }
@@ -92,7 +105,7 @@
       action==='github'?'Установить обновление из GitHub?':'Установить подготовленную сборку?';
     const text=[tr(choice.downgrade?'Установить компонент из более раннего выпуска?':prompt),restart?'':tr(labels[component])+' · '+(choice.tag||choice.digest.slice(0,12)),tr(effect)];
     if(choice.restoreBase)text.unshift(tr('Вернуть исходное ядро 0.93b? Оно не ведёт статистику по ID правил.'));
-    if(choice.downgrade)text.push(tr('Сохраните резервную копию настроек. Старая панель может не поддерживать выбор версий.'));
+    if(choice.downgrade)text.push(tr(component==='mihomo'?'В более раннем ядре могут отсутствовать функции текущей конфигурации.':'Сохраните резервную копию настроек. Старая панель может не поддерживать выбор версий.'));
     if(choice.localPanel)text.unshift(tr('Заменить текущий файл официальной панелью той же версии? Локальные изменения программы будут потеряны.'),
       tr('Текущий SHA-256')+' '+row.current,tr('Официальный SHA-256')+' '+choice.digest);
     if(choice.ram)text.push(tr('Обновление через RAM-диск. При ошибке вернём прежнюю версию. Не выключайте питание. После успеха копия для ручного отката не сохраняется.'));
@@ -217,8 +230,14 @@
     'Сохраните резервную копию настроек. Старая панель может не поддерживать выбор версий.':'Back up settings first. The older panel may lack the version picker.',
     [conflict]:'A different build is staged. Verify its SHA-256 before installing.',
     'Версия компонента изменилась. Проверьте её ещё раз.':'The installed component has changed. Check its version again.',
-    'Панель и Mihomo обновляются из выпусков Universal VPN Core. Версии Mihomo из MetaCubeX доступны только для просмотра.':'The panel and Mihomo use Universal VPN Core releases. MetaCubeX versions are listed for reference only.',
+    'Для Mihomo доступны совместимые сборки UvpnC с патчем учёта и DNS. Одинаковые файлы показаны один раз.':'Mihomo lists compatible UvpnC builds with the accounting and DNS patch. Identical binaries appear once.',
+    'В более раннем ядре могут отсутствовать функции текущей конфигурации.':'An older core may lack features used by the current configuration.',
     'Проверка выпуска GitHub':'Checking GitHub release','Загрузка выпуска с GitHub':'Downloading GitHub release',
+    'Проверка конфигурации Mihomo':'Checking the Mihomo configuration',
+    'Не подтверждён патч учёта и DNS для Mihomo':'Could not verify the Mihomo accounting and DNS patch',
+    'Не удалось запустить проверку сборки Mihomo':'Could not start the Mihomo build check',
+    'Сборка Mihomo не прошла проверку действующей конфигурации':'The Mihomo build failed to validate the active configuration',
+    'Не удалось завершить проверку конфигурации Mihomo вовремя':'Mihomo configuration check timed out',
     'Только образ':'Image only','Для этого выпуска требуется обновление образа контейнера':'This release requires updating the container image',
     'Установить обновление из GitHub?':'Install the update from GitHub?',
     'Ждём подтверждения запуска…':'Waiting for startup confirmation…',
