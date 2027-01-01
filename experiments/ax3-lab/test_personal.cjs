@@ -150,13 +150,22 @@ async function main(){
       await input.selectOption(selection);
       await page.waitForFunction(rev=>state.revision>rev&&!busy&&!pending,previous)
     };
-    assert.deepEqual(await options(policyName),['RULES',builtin,profile,custom]);
+    assert.deepEqual(await options(policyName),['RULES',builtin,custom]);
+    assert.equal(await route.locator('option.is-current').getAttribute('value'),'RULES');
+    assert.equal(await policyName.locator('option.is-current').getAttribute('value'),'RULES');
+    assert(await route.evaluate(n=>n.classList.contains('is-current')));
+    assert(await policyName.evaluate(n=>n.classList.contains('is-current')));
     assert.equal(await route.inputValue(),'RULES');
-    assert.equal(await selected(route),'Основной маршрут');
+    assert.equal(await selected(route),'Основной маршрут · Сейчас');
     assert.equal(await route.getAttribute('title'),'Основной маршрут · Via A');
     assert.equal(await route.locator('option[value="SELECTOR"]').textContent(),'Основной маршрут · без сценария');
     assert.equal(await route.locator('option[value="LOADBALANCE"]').textContent(),'Общий пул');
-    assert.equal(await selected(policyName),"Общий сценарий");
+    assert.equal(await selected(policyName),"Общий сценарий · Сейчас");
+    const filterRoute=page.locator('#clients .cp-tools select').first();
+    const filterScenario=page.locator('#clients .cp-tools select').last();
+    assert.deepEqual(await options(filterRoute),['','MAIN','CHANNEL-good']);
+    assert.deepEqual(await options(filterScenario),['','RULES']);
+    if(process.env.CLIENT_SHOTS)await page.locator('#clients .cp-card').first().screenshot({path:path.join(process.env.CLIENT_SHOTS,'clients.png')});
     assert.equal(await row.locator('input').count(),1);
     assert.equal(edits.length,0);
     await page.locator('#dhcp-refresh').click();
@@ -172,10 +181,13 @@ async function main(){
     assert.match(await page.locator('.cp-sync').innerText(),/172\.22\.1\.1:19091/);
     assert.match(await page.locator('.cp-sync').innerText(),/Конфликт порта 19091/);
     assert.equal(status.pending,false);
-    await setChoice(policyName,profile);
+    await setChoice(route,'SCENARIO:'+profile);
     assert.equal(edits.at(-1).args.row.route,'SCENARIO:'+profile);
     assert.equal(edits.at(-1).args.row.name,'Office');
     assert.equal(await selected(policyName),'EU');
+    assert(!(await policyName.evaluate(n=>n.classList.contains('is-current'))));
+    assert.equal(await policyName.locator('option.is-current').getAttribute('value'),'RULES');
+    assert.deepEqual(await options(policyName),['RULES',builtin,profile,custom]);
     assert.equal(await row.locator('td:nth-child(3) button,td:nth-child(3) small').count(),0);
     await setChoice(policyName,builtin);
     assert.equal(await selected(route),'Основной маршрут');
@@ -183,6 +195,7 @@ async function main(){
     assert.equal(await selected(route),'Общий пул');
     assert.equal(edits.at(-1).args.row.route,'SCENARIO:'+builtin+':LOADBALANCE');
     await setChoice(route,'CHANNEL-good');
+    assert(!(await options(policyName)).includes(profile));
     const chosen='SCENARIO:'+builtin+':CHANNEL-good';
     assert.equal(edits.at(-1).args.row.route,chosen);
     assert.equal(await selected(route),'Via A');
@@ -196,9 +209,9 @@ async function main(){
     await lookup.getByText(/Всё через VPN · Via A/).waitFor();
     await setChoice(policyName,'RULES');
     await policyName.locator('option[value="RULES"]:checked').waitFor({state:'attached'});
-    assert.equal(await selected(policyName),"Общий сценарий");
+    assert.equal(await selected(policyName),"Общий сценарий · Сейчас");
     assert.equal(edits.at(-1).args.row.route,'RULES');
-    assert.equal(await selected(route),'Основной маршрут');
+    assert.equal(await selected(route),'Основной маршрут · Сейчас');
     await btn(page.locator('#clients'),'Добавить клиента').click();
     await dialog.locator('input[placeholder*="10.0.0.35"]').fill('10.0.1.0/24');
     const policy=dialog.locator('select:has(option[value="SCENARIO"])');
@@ -216,6 +229,19 @@ async function main(){
     await save('Добавить в черновик');
     assert.deepEqual(edits.at(-1).args.items.map(x=>x.row.route),Array(2).fill('SCENARIO:'+builtin+':DIRECT'));
     assert.deepEqual(edits.at(-1).args.items.map(x=>x.row.name),["Контейнер \u00b7 10.0.2.0/24", "Контейнер \u00b7 10.0.3.8-10.0.3.10"]);
+    const beforeFilter=edits.length;
+    await filterScenario.selectOption(builtin);
+    assert.equal(await page.locator('.cp-matrix tbody tr').count(),2);
+    assert.equal(await page.locator('.cp-matrix select.is-current').count(),0);
+    await filterRoute.selectOption('TRANSIT');
+    assert.deepEqual(await options(filterScenario),['',custom]);
+    assert.equal(await filterScenario.inputValue(),'');
+    assert.equal(await page.locator('.cp-matrix tbody tr').count(),1);
+    await filterScenario.selectOption(custom);
+    assert.equal(new URL(page.url()).searchParams.get('client_scenario'),custom);
+    await btn(page.locator('.cp-tools'),'Сбросить поиск').click();
+    assert.equal(await page.locator('.cp-matrix tbody tr').count(),4);
+    assert.equal(edits.length,beforeFilter);
     const dhcpRow=id=>page.locator('tr[data-lease-id="'+id+'"]');
     const clientRow=l=>page.locator('tr[data-client-id="lease-'+l.owner+'"]');
     const dhcp=dhcpRow('lease'),fixed=dhcpRow('fixed');
@@ -233,7 +259,7 @@ async function main(){
     const count=edits.length;
     await btn(dhcp,'В клиентах').click();
     assert.equal(edits.length,count);
-    await setChoice(linked.locator('td:nth-child(3) select'),profile);
+    await setChoice(linked.locator('td:nth-child(2) select'),'SCENARIO:'+profile);
     assert.equal(edits.at(-1).args.route,'SCENARIO:'+profile);
     await btn(linked,'Удалить').click();
     await linked.waitFor({state:'detached'});
@@ -251,6 +277,33 @@ async function main(){
     await page.locator('#language-toggle').click();
     await btn(dhcp,'Add to clients').waitFor();
     assert(await dhcp.locator('.dl-actions').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    assert.match(await selected(route),/Current$/);
+    assert.match(await selected(policyName),/Current$/);
+    assert.equal(await selected(filterScenario),'All scenarios');
+    await page.evaluate(({data,id})=>{
+      data.pending=false;data.router_configured=false;data.revision++;
+      data.preferred=data.channel='CHANNEL-profile-eu';
+      data.network.clients=[
+        {id:'one',enabled:true,address:'10.0.0.7',route:'RULES'},
+        {id:'two',enabled:true,address:'10.0.0.8',route:'SCENARIO:'+id},
+        {id:'fixed',enabled:true,address:'10.0.0.9',route:'CHANNEL-good'},
+        {id:'inactive',enabled:false,address:'10.0.0.10',route:'RULES'},
+        {id:'bypass',enabled:true,address:'10.0.0.12',route:'BYPASS'}
+      ];
+      window.renderNetwork(data,'clients')
+    },{data:status,id:profile});
+    const assigned=page.locator('tr[data-client-id="two"]');
+    assert((await options(policyName)).includes(profile));
+    assert.equal(await assigned.locator('select.is-current').count(),2);
+    assert.equal(await assigned.locator('td:nth-child(3) option:checked').innerText(),'EU · Current');
+    assert.equal(await page.locator('tr[data-client-id="inactive"] .is-current').count(),0);
+    assert(!(await options(page.locator('tr[data-client-id="fixed"] td:nth-child(3) select'))).includes(profile));
+    assert.deepEqual(await options(page.locator('tr[data-client-id="bypass"] td:nth-child(3) select')),['RULES','']);
+    await filterRoute.selectOption('CHANNEL-profile-eu');
+    assert.deepEqual(await options(filterScenario),['','RULES',profile]);
+    await filterScenario.selectOption(profile);
+    assert.equal(await page.locator('.cp-matrix tbody tr').count(),1);
+    assert(await assigned.isVisible());
     assert.equal(edits.filter(e=>e.action==='client_sync').length,1);
     assert.deepEqual(errors,[]);
     console.log('PASS personal client scenarios, DHCP, single and bulk edits, reset, lookup, JSON, scheduler, EN and mobile');

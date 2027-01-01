@@ -78,6 +78,7 @@
       if (state.subs?.some(s => s.name === text) || state.nodes?.some(n => n.label === text || n.name === text) ||
           state.scenarios?.some(s => !s.builtin && s.name === text)) return text;
     }
+    if (!attr && el.matches('option[data-client-name]')) return text.replace(/ · Сейчас$/, ' · Current');
     if (el.matches('#home-scenario option,#home-route option,#chart-first option,#chart-second option')) {
       const key = el.value;
       if (key.startsWith('CHANNEL-') || el.parentElement?.label === 'Профили' || el.parentElement?.label === 'Profiles' ||

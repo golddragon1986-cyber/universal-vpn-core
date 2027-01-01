@@ -37,6 +37,7 @@ css.textContent=`
 .cp-card :is(button,input,select){min-height:var(--control-height);font-size:var(--control-size);padding:6px 9px}
 .cp-card :is(input,select){height:var(--control-height);width:100%;margin:0;text-overflow:ellipsis}
 .cp-card select{padding-right:29px}
+.cp-matrix :is(select,option).is-current{color:var(--green);font-weight:700}
 .cp-matrix{border-collapse:collapse;table-layout:fixed;width:100%;min-width:0}
 .cp-matrix th,.cp-matrix td{padding:10px 7px;border-bottom:1px solid var(--line);overflow-wrap:anywhere;min-width:0}
 .cp-matrix th{text-align:left}
@@ -113,7 +114,8 @@ const words={
   'Пропущены':'Skipped','Доступ к панели выделен в отдельный список':'Panel access moved to a separate list',
   'Аренда больше не найдена':'Lease no longer found','Удалить маршрут':'Remove route',
   'Включены':'Enabled','Отключены':'Disabled','Всего':'Total','Соединений':'Connections',
-  'Клиенты контейнера':'Container clients','Список RouterOS':'RouterOS list','Все списки':'All lists',
+  'Клиенты контейнера':'Container clients','Все сценарии':'All scenarios',
+  'Фильтр по маршруту':'Filter by route','Фильтр по сценарию':'Filter by scenario',
   'IP, сеть, диапазон или имя':'IP, subnet, range or name','Поиск клиентов':'Find clients','Показать клиентов':'Show clients',
   'Все состояния':'All states','Добавить клиента':'Add client','Списком':'Add multiple','Сбросить поиск':'Clear search',
   'Адрес клиента':'Client address','Имя клиента':'Client name','Маршрут клиента':'Client route','Вернуть':'Restore',
@@ -197,10 +199,10 @@ function make(root,embedded){
  let context,view,net,connected,loading=false,saving=false,updated=0,stamp='',lastGeneration='';
  let snapshot={clients:[],lists:{},live:false},leases=[],leaseError='',routerError='',error='',liveDHCP=false;
  const query=input(embedded?'':url.searchParams.get('q'),'Поиск клиентов');query.type='search';query.placeholder='IP, сеть, диапазон или имя';
- const origin=menu([['','Все списки']],'','Список RouterOS');
- let source=embedded?'':url.searchParams.get('source')||'';
- const status=menu([['','Все состояния'],['enabled','Включены'],['disabled','Отключены'],['pending','Черновик']],
-    !embedded&&['enabled','disabled','pending'].includes(url.searchParams.get('status'))?url.searchParams.get('status'):'','Состояние');
+ const routeFilter=menu([['','Все маршруты']],'','Фильтр по маршруту');
+ const scenarioFilter=menu([['','Все сценарии']],'','Фильтр по сценарию');
+ let path=embedded?'':url.searchParams.get('client_route')||'';
+ let scenarioId=embedded?'':url.searchParams.get('client_scenario')||'';
  let index=1,revealId='';
  const title=el('h2','','Клиенты контейнера'),meta=el('div','cp-meta'),message=el('div','cp-message warn'),tools=dom('div','flex wrap cp-header-tools');
  message.setAttribute('role','status');
@@ -210,9 +212,9 @@ function make(root,embedded){
        add=button('Добавить клиента',()=>context.editor('clients',null,editorOptions()));add.className='primary';
  refresh.title='Сверить сети LAN и пробросы панели с RouterOS и сразу применить изменения через очередь';
  tools.append(...(embedded&&window.inFirstSetup?.()?[]:[refresh]),bulk,add);
- const search=dom('form','cp-tools',field('Поиск клиентов',query),field('Список RouterOS',origin),field('Состояние',status));
+ const search=dom('form','cp-tools',field('Поиск клиентов',query),field('Маршрут',routeFilter),field('Сценарий',scenarioFilter));
  const submit=el('button','','Найти');submit.type='submit';
- search.append(submit,button('Сбросить поиск',()=>{query.value='';status.value=origin.value='';filter()}));
+ search.append(submit,button('Сбросить поиск',resetSearch));
  const table=el('table','wide cp-matrix'),tbody=table.createTBody(),head=table.createTHead().insertRow();
  const columns=['Адрес или сеть','Маршрут','Сценарий','Действия'];
  for(const label of columns)head.append(el('th','',label));
@@ -232,17 +234,22 @@ function make(root,embedded){
    statistics=button('Статистика',()=>switchView(true));
    root.replaceChildren(dom('div','segments',manage,statistics),container,leasesHost,footer,stats.host)
  }else root.replaceChildren(container,leasesHost,footer);
+ function resetSearch(){
+   query.value=routeFilter.value=scenarioFilter.value='';
+   filter()
+ }
  function filter(){
-   index=1;source=origin.value;stamp='';
+   index=1;path=routeFilter.value;scenarioId=scenarioFilter.value;stamp='';
+   draw();
    if(!embedded){
      const u=new URL(location.href);
-     for(const [key,value] of Object.entries({q:query.value.trim(),source,status:status.value}))
+     u.searchParams.delete('source');u.searchParams.delete('status');
+     for(const [key,value] of Object.entries({q:query.value.trim(),client_route:path,client_scenario:scenarioId}))
        if(value)u.searchParams.set(key,value);else u.searchParams.delete(key);
      history.replaceState(history.state,'',u);
    }
-   draw();
  }
- search.onsubmit=e=>{e.preventDefault();filter()};query.oninput=origin.onchange=status.onchange=filter;
+ search.onsubmit=e=>{e.preventDefault();filter()};query.oninput=routeFilter.onchange=scenarioFilter.onchange=filter;
  function available(){return root.isConnected&&!root.closest('[hidden]')&&!document.hidden}
  async function load(){
    if(!connected||!available()||loading||saving)return;
@@ -345,8 +352,7 @@ function make(root,embedded){
  function stage(item,row,undo=false){return save('client_change',makeChange(item,row,undo))}
  function reveal(id){
    revealId=id;
-   query.value=origin.value=status.value='';
-   filter()
+   resetSearch()
  }
  async function leaseAction(lease,action,route){
    const {id,owner,address}=lease;
@@ -359,7 +365,7 @@ function make(root,embedded){
  function editorOptions(){
    const available=connected&&snapshot.live?lists():[];
    const lan=state.veth?.profile?.lan||'uvpn-main-lan';
-   const group=available.includes(source)?source:available.includes(lan)?lan:available[0]||'';
+   const group=available.includes(lan)?lan:available[0]||'';
    return {lists:available,group,save:row=>stage({row},row),
      batch:rows=>save('client_change',{items:rows.map(row=>makeChange({row},row))})};
  }
@@ -395,8 +401,10 @@ function make(root,embedded){
     const pending=lease&&list(net.dhcp).find(op=>op.id===lease.id)?.action;
     const locked=!!r.dhcp_owner&&(!liveDHCP||!lease||loading||pending==='disable'||pending==='unpin'||
       (lease.disabled&&pending!=='enable')||(lease.dynamic&&!lease.active));
+    const live=item.prev||(!added&&info?{enabled:info.enabled,route:'RULES'}:null);
+    const applied=live?.enabled&&info?.active!==false?live.route||'RULES':null;
     const {route,scenario}=context.personal.controls(r.route,r.address,value=>changes(()=>
-      lease?leaseAction(lease,'route',value):stage(item,{...r,route:value})));
+      lease?leaseAction(lease,'route',value):stage(item,{...r,route:value})),applied);
     route.disabled=scenario.disabled=removed||readonly||saving||locked;
     policy.append(route);
     scenarioCell.append(scenario);
@@ -427,17 +435,35 @@ function make(root,embedded){
    }
    const applied=view.pending&&Array.isArray(view.applied_clients)?view.applied_clients:list(net.clients);
    const {rows,stale}=combine(net,applied,snapshot);
-   const groups=[...new Set([...Object.keys(snapshot.lists||{}),...rows.map(i=>i.row.list).filter(Boolean),source].filter(Boolean))].sort();
-   if(origin.dataset.groups!==JSON.stringify(groups)){
-     origin.dataset.groups=JSON.stringify(groups);
-     origin.replaceChildren(new Option(localize('Все списки'),''),...groups.map(g=>new Option(g,g)));
-     origin.value=source;
+   const routes=new Map(),scenarios=new Map();
+   const matchesRoute=p=>!path||(path==='MAIN'?p.inherited:p.channel===path);
+   for(const item of rows){
+     const p=item.assignment=context.personal.assignment(item.row.route||'RULES');
+     if(p.inherited)routes.set('MAIN','Основной маршрут');
+     if(p.channel)routes.set(p.channel,p.routeLabel)
    }
-   origin.title=source;status.title=status.selectedOptions[0]?.textContent||'';
+   function fill(control,all,items,value){
+     const key=JSON.stringify([...items]);
+     if(control.dataset.choices!==key){
+       control.dataset.choices=key;
+       control.replaceChildren(new Option(all,''),...[...items].map(([id,name])=>{
+         const option=new Option(name,id);
+         if(id.startsWith('CHANNEL-')||id.startsWith('BAL-'))option.translate=false;
+         return option
+       }))
+     }
+     control.value=items.has(value)?value:'';
+     control.title=control.selectedOptions[0].textContent;
+     return control.value
+   }
+   if(rows.length||!connected||updated){
+     path=fill(routeFilter,'Все маршруты',routes,path);
+     for(const {assignment:p} of rows)if(matchesRoute(p))scenarios.set(p.scenario,p.scenarioLabel);
+     scenarioId=fill(scenarioFilter,'Все сценарии',scenarios,scenarioId)
+   }
    const q=query.value.trim().toLowerCase(),range=ipRange(q);
-   const filtered=rows.filter(({row:r,changed,removed,info})=>{
-     if(source&&r.list!==source)return false;
-     if(status.value==='pending'&&!changed||status.value==='enabled'&&(!r.enabled||removed)||status.value==='disabled'&&r.enabled&&!removed)return false;
+   const filtered=rows.filter(({row:r,assignment:p,info})=>{
+     if(!matchesRoute(p)||scenarioId&&p.scenario!==scenarioId)return false;
      if(!range)return !q||[r.address,r.name,r.list,info?.name,...list(info?.interfaces)].some(v=>v?.toLowerCase().includes(q));
      const span=ipRange(r.address);
      return range&&span&&range[0]<=span[1]&&range[1]>=span[0];
@@ -449,7 +475,7 @@ function make(root,embedded){
    }
    index=Math.min(total,index);
    const first=(index-1)*25,items=filtered.slice(first,first+25);
-   const key=JSON.stringify([items,index,total,saving,liveDHCP,context.choices,view.revision,view.active,
+   const key=JSON.stringify([items,index,total,saving,liveDHCP,context.choices,view.revision,view.active,view.planned,view.channel,view.preferred,
      items.some(it=>it.row.dhcp_owner)&&[loading,leases.map(l=>[l.id,l.owner,l.disabled,l.active,l.dynamic])]]);
    if(key!==stamp){
      stamp=key;tbody.replaceChildren();

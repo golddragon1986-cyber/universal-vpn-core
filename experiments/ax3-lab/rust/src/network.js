@@ -108,6 +108,34 @@ function personalRoutes(s,check){
     return [title(row),channel?channels.get(channel)||'Канал недоступен':inherited(row)]
   }
   const label=value=>summary(value)?.join(' · ');
+  const main=s.preferred||s.channel;
+  const routeLabels=new Map(clientChoices(s));
+  const channelLabel=key=>channels.get(key)||routeLabels.get(key)||
+    nodes.get(key?.replace(/^CHANNEL-/,''))?.label||'Канал недоступен';
+  const profiles=new Map([...scenarios.values()].filter(usesProfile).map(row=>['CHANNEL-'+row.profile,row]));
+  // One policy is stored per client. Resolve the implicit route for the
+  // profile picker and filters without converting inheritance into a pin.
+  function assignment(value,applied=false){
+    const match=personalKey(value),row=scenarios.get(match?.[1]);
+    const own=usesProfile(row)&&!match?.[2];
+    const key=match?match[2]||(own?'CHANNEL-'+row.profile:'SELECTOR'):value;
+    const inherited=key==='RULES'||key==='SELECTOR';
+    const channel=inherited?(applied?s.channel:main):key;
+    const scenario=match?.[1]||(value==='RULES'?'RULES':'NONE');
+    return {channel,inherited,scenario,route:match?match[2]||'SELECTOR':value,
+      routeLabel:channelLabel(channel),scenarioLabel:match?title(row):value==='RULES'?'Общий сценарий':'Без сценария'}
+  }
+  function highlight(control,key){
+    const option=[...control.options].find(opt=>opt.value===key);
+    if(!option)return;
+    option.classList.add('is-current');
+    if(option.translate===false){
+      option.translate=true;
+      option.dataset.clientName='';
+    }
+    option.textContent+=' · Сейчас';
+    control.classList.toggle('is-current',control.value===key)
+  }
   function fields(match){
     const [,id='',channel='SELECTOR']=match||[];
     const scenario=select([['','Выберите сценарий'],...[...scenarios].map(([key,row])=>[key,title(row)])]);
@@ -160,10 +188,13 @@ function personalRoutes(s,check){
   }
   // The two table controls project one stored policy. Never publish an
   // intermediate client row when switching the channel of a scenario.
-  function controls(value,address,save){
+  function controls(value,address,save,applied){
     const current=personalKey(value),id=current?.[1],row=scenarios.get(id);
+    const selected=assignment(value),live=applied&&assignment(applied,true);
     const scenario=select([['RULES','Общий сценарий']]);
     for(const [key,item] of scenarios){
+      if(key!==id&&item.profile&&!item.kind&&'CHANNEL-'+item.profile!==selected.channel)continue;
+      if(!current&&['BYPASS','REJECT'].includes(value))continue;
       const option=new Option(item.name,key);
       option.translate=!!item.builtin;
       option.title=title(item);
@@ -184,8 +215,6 @@ function personalRoutes(s,check){
       const keep=!usesProfile(scenarios.get(next))&&channels.has(pin);
       return save('SCENARIO:'+next+(keep?':'+pin:''))
     };
-    const main=s.preferred||s.channel;
-    const channelLabel=key=>channels.get(key)||targetLabel(key,'Основной маршрут');
     let route;
     if(current){
       const own=usesProfile(row);
@@ -209,14 +238,41 @@ function personalRoutes(s,check){
       route.value=value;
       route.onchange=()=>save(route.value)
     }
+    // Profiles absent from the fixed targets are still reachable by
+    // assigning their own scenario, including personal-only profiles.
+    const group=el('optgroup'),available=new Set([...route.options].map(opt=>opt.value));
+    group.label=window.uiText('Профили');
+    for(const [channel,item] of profiles){
+      if(channel===selected.channel||available.has(channel))continue;
+      const option=new Option(title(item),'SCENARIO:'+item.id);
+      option.translate=false;group.append(option)
+    }
+    if(group.children.length){
+      const change=route.onchange;
+      route.append(group);
+      route.onchange=()=>personalKey(route.value)?save(route.value):change()
+    }
     route.setAttribute('aria-label','Маршрут клиента '+address);
     for(const opt of route.options)if(opt.value.startsWith('CHANNEL-'))opt.translate=false;
     const followsMain=value==='RULES'||value==='SELECTOR'||(current&&!current[2]&&row&&!usesProfile(row));
     route.title=route.selectedOptions[0].textContent;
     if(followsMain&&main&&main!=='SELECTOR')route.title+=' · '+channelLabel(main);
+    if(value==='RULES'){
+      const shared=list(s.scenarios).find(sc=>sc.id===(s.planned||s.active));
+      if(shared)scenario.title+=' · '+shared.name
+    }
+    if(live){
+      // SELECTOR can represent the main channel or a profile's own
+      // channel. Only mark an inherited choice if it still resolves alike.
+      if(live.route!=='SELECTOR'&&live.route!=='RULES'||live.channel===selected.channel)
+        highlight(route,live.route);
+      if(live.channel!==selected.channel)route.title+='\nСейчас · '+live.routeLabel;
+      if(live.scenario!=='RULES'||!s.planned||s.planned===s.active)
+        highlight(scenario,live.scenario==='NONE'?'':live.scenario)
+    }
     return {route,scenario}
   }
-  return {editor,label,summary,controls}
+  return {editor,label,summary,controls,assignment}
 }
 window.clientPolicyLabel=(s,key)=>personalKey(key)?personalRoutes(s).label(key):clientChoices(s).find(([k])=>k===key)?.[1]||key;
 const modes=[['parallel','Параллельно'],['serial','Последовательно']];
