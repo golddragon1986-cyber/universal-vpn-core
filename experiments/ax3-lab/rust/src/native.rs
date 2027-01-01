@@ -1432,6 +1432,24 @@ fn inspect_scenario(base: &Value, key: &str, settings: Option<&Value>) -> Checke
     inspect_rules(base, key, settings, None)
 }
 
+// Build and validate an inactive copy first. No intermediate empty copy
+// survives a failed conversion, and the planned scenario stays unchanged.
+fn import_scenario(base:&Value, view:&Value, args:&Value)->Checked<Value>{
+    let mut trial=as_candidate(base);
+    if trial["modules"]["library"].is_null(){trial["modules"]["library"]=blank();}
+    let id=crate::library::import_entry(&mut trial["modules"]["library"],view,args)?;
+    let settings={
+        let candidate=scenario_candidate(&trial,&id,None)?;
+        let item=scenario(&candidate.view,&id)?;
+        let mut converted=crate::legacy_scenario::convert(
+            &json!({"document":args["document"],"import":true}),&candidate.view,item)?;
+        converted["settings"].take()
+    };
+    trial["modules"]["library"]["entries"][&id]["settings"]=settings;
+    scenario_candidate(&trial,&id,None)?;
+    Ok(trial["modules"]["library"].take())
+}
+
 fn inspect_rules(base: &Value, key: &str, settings: Option<&Value>, client: Option<&str>) -> Checked<Value> {
     let mut candidate = scenario_candidate(base, key, settings)?;
     let mut preview = candidate.view;
@@ -1705,6 +1723,13 @@ fn operation(edit: bool, req: Value, log: &mut Option<crate::system::Ticket>) ->
                 let candidate = scenario_candidate(&base, key, None)?;
                 crate::rule_lookup::lookup(&candidate.config, args)
             }
+            "scenario" if action == "export_file" => {
+                let key=args["key"].as_str().ok_or("Нет сценария")?;
+                let item=scenario(&view,key)?;
+                let preview=inspect_scenario(&base,key,None)?;
+                let document=crate::legacy_scenario::exported(&preview["settings"],&preview,item)?;
+                Ok(json!({"ok":true,"document":document}))
+            }
             "scenario" if action == "legacy" => {
                 let key = args["key"].as_str().ok_or("Нет сценария")?;
                 let preview = inspect_scenario(&base, key, None)?;
@@ -1767,6 +1792,9 @@ fn operation(edit: bool, req: Value, log: &mut Option<crate::system::Ticket>) ->
         "network" => crate::network::edit(&mut part, action, args, &view)?,
         "automation" => crate::automation::edit(&mut part, action, args, &view)?,
         "geo" => crate::geo::edit(&mut part, action, args, &view)?,
+        "library" if action=="import_file" => {
+            part=import_scenario(&base,&view,args)?;
+        }
         "library" => {
             crate::library::edit(&mut part, action, args, &view, &as_candidate(&base))?;
             if action == "delete" {
@@ -2399,6 +2427,41 @@ pub fn serve() -> Checked<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_arch="aarch64")]
+    #[test]
+    #[ignore="read-only round trip using installed scenario metadata"]
+    fn ax3_scenario_files() -> Checked<()> {
+        assert_eq!(std::env::var("UVPNC_LAB_CHECK").as_deref(),Ok("scenario-files"));
+        #[allow(deprecated)]
+        let _=rustls::crypto::ring::default_provider().install_default();
+        let base=read(ACTIVE)?;
+        let view=presented(&base);
+        let mut count=0;
+        for item in view["scenarios"].as_array().unwrap(){
+            let key=item["id"].as_str().unwrap();
+            let preview=inspect_scenario(&base,key,None)?;
+            let doc=crate::legacy_scenario::exported(&preview["settings"],&preview,item)?;
+            let name=format!("Roundtrip-{count}");
+            let source=item.get("source").and_then(Value::as_str).unwrap_or(key);
+            let library=import_scenario(&base,&view,&json!({"key":source,"name":name,"document":doc}))?;
+            let (new_id,_)=library["entries"].as_object().unwrap().iter().find(|(_,r)|r["name"]==name).unwrap();
+            assert_ne!(new_id,key);
+            let mut copy=as_candidate(&base);
+            copy["modules"]["library"]=library.clone();
+            let check=scenario_candidate(&copy,new_id,None)?;
+            let imported=crate::legacy_scenario::exported(&check.view["settings"],&check.view,scenario(&check.view,new_id)?)?;
+            for field in ["rules","fallback","dns_groups","ipv6","fake_ip"]{
+                assert!(doc[field]==imported[field],"scenario {count} field {field}");
+            }
+            for field in ["base","dns","fallback","geodata","removed_rules"] {
+                assert!(doc["profile"][field]==imported["profile"][field],"scenario {count} profile field {field}");
+            }
+            count+=1;
+            println!("Roundtrip {count} validated");
+        }
+        assert!(count>0 && read(ACTIVE)?==base);
+        Ok(())
+    }
     #[test]
     fn full_volume_may_reuse_only_the_current_startup_file() {
         let dir = std::env::temp_dir().join(format!("uvpnc-boot-space-{}", std::process::id()));

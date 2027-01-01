@@ -28,7 +28,7 @@
     create:'Создание',delete:'Удаление',rename:'Переименование',save_task:'Сохранение задачи',delete_task:'Удаление задачи',
     profile_strategy:'Стратегия балансировки профиля',save_balancer:'Сохранение балансировщика',delete_balancer:'Удаление балансировщика',run_task:'Запуск задачи',
     categories:'Проверка категорий',preset:'Обновление GeoDAT',settings:'Настройки',flush:'Очистка DNS',
-    import:'Импорт соединений',save:'Сохранение',clear:'Очистка журнала',domain_refresh:'Обновление доменов'
+    import:'Импорт соединений',import_file:'Импорт сценария',save:'Сохранение',clear:'Очистка журнала',domain_refresh:'Обновление доменов'
   };
   const labels={done:'Готово',partial:'Частично',running:'Выполняется',queued:'Ожидает',error:'Ошибка',canceled:'Отменено',interrupted:'Прервано'};
   const active=row=>['running','queued'].includes(row.state);
@@ -36,7 +36,7 @@
   // Old panels may still supply failed draft saves in /events. Match the
   // backend's draft_error without treating provider updates as local edits.
   const draftActions={
-    scenario:['draft','settings','select'],channel:['select'],library:['create','clone','rename','delete'],
+    scenario:['draft','settings','select'],channel:['select'],library:['create','clone','rename','delete','import_file'],
     network:['upsert','replace','reset','remove','toggle','up','down','client_change','client_lease',
       'domain_filters','domain_clear','domain_dns','domain_add','domain_enable','domain_disable','domain_delete'],
     automation:['save_task','delete_task','save_balancer','delete_balancer','profile_strategy','clone_profile'],

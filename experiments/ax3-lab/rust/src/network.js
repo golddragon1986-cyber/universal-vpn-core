@@ -659,21 +659,21 @@ networkStyle.textContent=`
   .dns-servers-table td::before{content:attr(data-label);font-size:12px;color:var(--muted)}
   .dns-servers-table td>*{max-width:100%;min-width:0}
 }
-#dns-workspace{container-type:inline-size;padding-block:0;min-width:0}
+.dns-workspace{container-type:inline-size;padding-block:0;min-width:0}
 .dns-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:14px 0}
 .dns-toolbar button{min-width:0;font-size:13px;padding:7px 11px;gap:8px}
 .dns-toolbar svg{width:17px;height:17px;flex:none;color:#a6c5ff}
 .dns-toolbar .dns-check{margin-inline-start:auto}
 .dns-tool-count{display:inline-grid;place-items:center;min-width:21px;padding-inline:5px;height:20px;border-radius:6px;color:#c5dafa;background:#132035;font-variant-numeric:tabular-nums}
-#dns-workspace>details{border-top:1px solid var(--line);min-width:0}
-#dns-workspace>details>summary{display:flex;align-items:center;font-size:16px;font-weight:650;gap:11px;list-style:none;padding:15px 2px;cursor:pointer}
-#dns-workspace>details>summary::-webkit-details-marker{display:none}
-#dns-workspace>details>summary::before{content:"";width:7px;height:7px;margin:0 3px;border:solid #a6c5ff;border-width:0 2px 2px 0;transform:rotate(-45deg)}
-#dns-workspace>details[open]>summary::before{transform:translateY(-2px) rotate(45deg)}
-#dns-workspace>details>summary:hover{color:#a6c5ff}
-#dns-workspace>details>summary:focus-visible{outline:2px solid var(--blue);outline-offset:-2px;border-radius:6px}
-#dns-workspace>details>.stack{margin:0;padding:0 0 16px}
-#dns-workspace .hint:empty,.dns-tool-dialog .hint:empty{display:none}
+.dns-workspace>details{border-top:1px solid var(--line);min-width:0}
+.dns-workspace>details>summary{display:flex;align-items:center;font-size:16px;font-weight:650;gap:11px;list-style:none;padding:15px 2px;cursor:pointer}
+.dns-workspace>details>summary::-webkit-details-marker{display:none}
+.dns-workspace>details>summary::before{content:"";width:7px;height:7px;margin:0 3px;border:solid #a6c5ff;border-width:0 2px 2px 0;transform:rotate(-45deg)}
+.dns-workspace>details[open]>summary::before{transform:translateY(-2px) rotate(45deg)}
+.dns-workspace>details>summary:hover{color:#a6c5ff}
+.dns-workspace>details>summary:focus-visible{outline:2px solid var(--blue);outline-offset:-2px;border-radius:6px}
+.dns-workspace>details>.stack{margin:0;padding:0 0 16px}
+.dns-workspace .hint:empty,.dns-tool-dialog .hint:empty{display:none}
 .dns-tool-dialog{--dialog-width:1040px;--dialog-padding:18px}
 .dns-tool-dialog .dns-heading{position:sticky;top:0;z-index:2;background:var(--surface);padding:10px 0;gap:10px;border-bottom:1px solid var(--line);flex-wrap:nowrap}
 .dns-tool-dialog>.dialog-card{padding-top:6px}
@@ -708,7 +708,7 @@ networkStyle.textContent=`
 document.head.append(networkStyle);
 const domainPages={};
 let routerRead;
-let dnsClient='*';
+const dnsClients={'':'*','wizard-':'*'};
 // A missing membership list is the pre-participant shared policy.
 const ruleMembers=row=>row.members===undefined?['*']:list(row.members);
 function participants(s){
@@ -1047,29 +1047,28 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
   }
   // The selected client's scenario owns the mode and its DNS groups.
   function dnsScenario(host,numberRows){
-    const params=byId('dns-params'),current=s.planned||s.active;
-    if(prefix||!params){scenarioGroups(host,s,s.draft||s.settings||{},current);numberRows();return}
-    const binding=clientScope(s,dnsClient);
+    const params=byId(prefix+'dns-params');
+    const binding=clientScope(s,dnsClients[prefix]);
     const {client,key,item}=binding,personal=client!=='*';
-    dnsClient=client;
+    dnsClients[prefix]=client;
     const who=select([...participants(s)].map(([id,t])=>[id,id==='*'?'Общие':t]),client);
-    who.id='dns-client';
+    who.id=prefix+'dns-client';
     who.onchange=()=>{
-      dnsClient=who.value;
-      const root=byId('dns-extra');root._network=null;
-      window.renderNetwork(state,'dns');
+      dnsClients[prefix]=who.value;
+      const root=byId(prefix+'dns-extra');root._network=null;
+      window.renderNetwork(state,'dns',prefix?root:null);
     };
-    const scenario=el('output','scenario-value');scenario.id='dns-scenario';
+    const scenario=el('output','scenario-value');scenario.id=prefix+'dns-scenario';
     scenario.setAttribute('for',who.id);
     showScenario(scenario,s,binding);
-    const mode=el('output','scenario-value','—');mode.id='dns-mode-select';
+    const mode=el('output','scenario-value','—');mode.id=prefix+'dns-mode-select';
     mode.setAttribute('for',who.id);
     const status=note(''),edit=button('Редактировать сценарий',()=>openSettings(item));
     const controls=define('div','dns-choices',field('DNS для',who),field('Сценарий',scenario),field('Режим DNS',mode),edit);
     params.replaceChildren(controls,status);
     async function load(){
-      const immediate=window.subscriptionScenario?.(s,key);
-      const valid=()=>params.contains(scenario)&&s.revision===state.revision&&client===dnsClient;
+      const immediate=!window.inFirstSetup?.()&&window.subscriptionScenario?.(s,key);
+      const valid=()=>params.isConnected&&params.contains(scenario)&&s.revision===state.revision&&client===dnsClients[prefix];
       edit.disabled=true;
       status.textContent='Загружаем DNS сценария…';host.hidden=true;host.replaceChildren();numberRows();
       try{
@@ -1158,7 +1157,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
         }catch(e){toast(e.message,true)}
         finally{opening=false}
       }
-      const linked=!prefix&&item;
+      const linked=!!item;
       const scenario=()=>item?window.editorLinks?.scenario(item.id,item.name)??dnsLink(item.name,()=>open()):'—';
       host.replaceChildren(...rows.map(g=>{
         const name=linked?dnsLink(g.name,()=>open(g.id)):el('strong','',g.name);
@@ -1344,7 +1343,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
     }
   }
   function dnsMember(){
-    return prefix?'*':clientScope(s,dnsClient).client
+    return clientScope(s,dnsClients[prefix]).client
   }
   function dnsGroups(){
     const scope=el('tbody'),above=el('tbody'),local=el('tbody'),router=el('tbody'),rows=list(net.groups);
@@ -1356,7 +1355,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
     table.setAttribute('aria-label','DNS-группы');
     const actions=line(primary('Добавить локальную группу',()=>editor('groups')));
     const content=stack(table,note('При совпадении зон группа выше DNS RouterOS имеет приоритет. Группы без доменов не заменяют локальные зоны.'),actions);
-    const section=define('details',prefix?'box dns-table-panel':'dns-table-panel',el('summary','','DNS-группы'),content);
+    const section=define('details','dns-table-panel',el('summary','','DNS-группы'),content);
     section.id=prefix+'dns-groups';
     section.open=byId(section.id)?.open??true;
 
@@ -1424,8 +1423,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
   // Only its contents need to be rebound to the new revision.
   const dnsDialogs=new Map();
   function dnsTool(id,title,tools,...body){
-    if(prefix)return block(spread(title,tools),...body);
-    const key='dns-'+id;
+    const key=prefix+'dns-'+id;
     const dialog=byId(key)||el('dialog','dns-tool-dialog');
     dialog.id=key;title.id=key+'-title';
     dialog.setAttribute('aria-labelledby',title.id);
@@ -1454,7 +1452,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
     const head=spread(title,close);head.classList.add('dns-heading');
     const content=stack(tools,...body);content.classList.add('dns-window-content');
     dialog.replaceChildren(define('div','dialog-card stack',head,content));
-    dialog.onclose=()=>{if(trigger.isConnected&&!byId('dns').hidden)trigger.focus({preventScroll:true})};
+    dialog.onclose=()=>{if(trigger.isConnected&&!trigger.closest('[hidden]'))trigger.focus({preventScroll:true})};
     dnsDialogs.set(key,dialog);
     return trigger
   }
@@ -1471,8 +1469,8 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
       tools.append(el('small','hint',participants(s).get(dnsMember())))
     }
     tools.append(test);
-    const card=define('div','box',tools,groups.section,domains);card.id='dns-workspace';
-    const old=root.querySelector('#dns-workspace');
+    const card=define('div','box dns-workspace',tools,groups.section,domains);card.id=prefix+'dns-workspace';
+    const old=root.querySelector('.dns-workspace');
     if(old)old.replaceWith(card);else root.prepend(card);
     for(const dialog of root.querySelectorAll('dialog.dns-tool-dialog')){
       if(!dnsDialogs.has(dialog.id)){if(dialog.open)dialog.close();dialog.remove()}
@@ -1509,7 +1507,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
         check();return edit('zones','replace',{rows:[...manual,...pending.map(make)]})
       },manual.length+pending.length>256));
       title.textContent='Локальные зоны RouterOS · '+keys.size;
-      if(!prefix)section.querySelector('.dns-tool-count').textContent=String(keys.size);
+      section.querySelector('.dns-tool-count').textContent=String(keys.size);
       const q=filter.value.toLowerCase().trim();
       const matches=[...keys].sort().filter(k=>!q||k.includes(q)||JSON.stringify(live.get(k)||[]).toLowerCase().includes(q));
       const size=40,count=Math.max(1,Math.ceil(matches.length/size));at=Math.max(0,Math.min(at,count-1));
@@ -1954,7 +1952,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
     return block(spread(el('h2','','Ручной экспорт политик RouterOS'),changeAction('Подготовить RSC',open,!!s.pending||!choices.length)),summary)
   }
   function domainList(page){
-    const {client,key}=clientScope(s,prefix?'*':dnsClient);
+    const {client,key}=clientScope(s,dnsClients[prefix]);
     const shared=client==='*',editable=shared&&key===(s.planned||s.active);
     const previous=domainPages[prefix+page];
     const prefs=previous?.client===client&&previous.key===key?previous:
@@ -1969,9 +1967,8 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
     const submit=action('Найти',()=>load(0));
     const bottom=line(),footer=spread(action('Найти',()=>load(0)),bottom);
     footer.hidden=true;
-    const details=define('details',prefix?'box':'dns-domain-panel',summary);
+    const details=define('details','dns-domain-panel',summary);
     details.id=prefix+'dns-domains';
-    if(prefix)summary.style.cssText='font-size:16px;font-weight:650;cursor:pointer';
     let response=null,pending=false;
     const update=async(op,args={})=>{
       check();if(!editable)throw Error('Для изменений откройте правило или сценарий');
@@ -2065,7 +2062,6 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
     search.onkeydown=e=>{if(e.key==='Enter')submit.click()};
     origin.onchange=status.onchange=()=>load(0);
     const content=stack(spread(context,tools),count,grid(field('Домен или часть имени',search),field('Источник',origin),field('Состояние',status)),spread(submit,navigation),statusText,output,footer);
-    if(prefix)content.style.marginTop='16px';
     details.append(content);
     details.ontoggle=()=>{prefs.opened=details.open;if(details.open&&!response)load(prefs.page)};
     details.open=prefs.opened;
@@ -2113,7 +2109,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
     };
     const stats=action('Состояние кеша групп',showCache);
     const clear=changeAction('Очистить кеш DNS',async()=>{await run('flush');await showCache();toast('Кеш DNS ядра и групп очищен')});
-    groupActions.append(clear);
+    if(!window.inFirstSetup?.())groupActions.append(clear);
     domain.onkeydown=e=>{if(e.key==='Enter')test.click()};
     if(client!=='*')return dnsTool('diagnostics',el('h2','','Проверка DNS'),note('Проверяется действующий DNS выбранного клиента без учёта черновика.'),
       grid(field('Домен',domain),field('Тип записи',kind)),line(test),output);
@@ -2127,13 +2123,7 @@ function createContext(s,prefix='',serviceOnly=false,sceneOnly=false,scope=null)
       s,embedded:!!prefix,choices:clientOptions,personal,policyCell,edit,run,editor,bulk,meters:clientsInRange(s.traffic),
       find:findClient,changes:()=>changes(true),policyExport
     });
-    if(page==='dns'){
-      if(!prefix)return dnsWorkspace(root,page);
-      const groups=dnsGroups();
-      const [hosts,fillHosts]=collection('hosts'),[zones,fillZones]=zoneTable(groups.updateRouter);
-      root.replaceChildren(stack(groups.section,hosts,zones,diagnostics(groups.actions),domainList(page)));
-      fillHosts();fillZones();return
-    }
+    if(page==='dns')return dnsWorkspace(root,page);
     const [rules,fill]=collection('rules');
     root.replaceChildren(stack(rules));fill()
   }

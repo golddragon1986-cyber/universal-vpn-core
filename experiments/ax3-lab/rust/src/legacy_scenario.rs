@@ -718,7 +718,7 @@ fn provider_alias(doc: &mut Value, item: &Value, export: bool) -> Checked<()> {
     Ok(())
 }
 
-fn exported(settings: &Value, preview: &Value, item: &Value) -> Checked<Value> {
+pub(crate) fn exported(settings: &Value, preview: &Value, item: &Value) -> Checked<Value> {
     let base = item["kind"].as_str().unwrap_or_default();
     let ordinary = !base.is_empty();
     let rows = list(settings.get("routing").unwrap_or(&preview["source_rules"]))?;
@@ -1091,6 +1091,26 @@ mod tests {
         let view = json!({"source_rules":scenario::body(&cfg).unwrap(),"settings":crate::settings::defaults(&cfg).unwrap(),"targets":[{"value":"DIRECT"},{"value":"SELECTOR"},{"value":"REJECT"}]});
         let row = json!({"id":"0123456789abcdef","name":"Тестовый сценарий"});
         (cfg, view, row)
+    }
+    #[test]
+    fn scenario_file_excludes_connection_data_and_rebinds_the_identity(){
+        let (mut cfg,mut view,mut item)=fixture();
+        item["kind"]="custom".into();
+        view["nodes"]=json!([{"password":"must-not-export","private-key":"key-must-stay-local"}]);
+        view["subs"]=json!([{"url":"https://example.test/secret-url"}]);
+        let doc=exported(&view["settings"],&view,&item).unwrap();
+        let text=doc.to_string();
+        assert!(!text.contains("must-not-export")&&!text.contains("secret-url")&&!text.contains("key-must-stay-local"));
+        let dest=json!({"id":"1111111111111111","name":"Imported","kind":"custom"});
+        let mut input=json!({"document":doc,"import":true});
+        input["document"]["profile"]["dns"]["fake_ip"]=true.into();
+        let out=convert(&input,&view,&dest).unwrap();
+        assert_eq!(out["settings"]["legacy"]["document"]["id"],dest["id"]);
+        assert_eq!(out["settings"]["legacy"]["document"]["profile"]["name"],dest["name"]);
+        apply(&mut cfg,&out["settings"],&view["targets"]).unwrap();
+        assert_eq!(cfg["dns"]["enhanced-mode"],"fake-ip");
+        input["document"]["proxies"]=json!([]);
+        assert!(convert(&input,&view,&dest).is_err());
     }
     fn open(view: &Value, row: &Value) -> Value {
         convert(&json!({}), view, row).unwrap()["document"].clone()

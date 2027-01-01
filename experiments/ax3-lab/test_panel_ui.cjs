@@ -115,6 +115,10 @@ function installMocks(initial) {
       return reply({ok:true,peer:status.peer,revision:status.revision,scenario:status.planned,
         policy:'RULES',path:{chains:['example','SELECTOR'],rule:'Match'},bytes:1024,ms:123});
     }
+    if(module==='scenario'&&action==='export_file'&&status.scenarioFile){
+      if(args.key!==status.scenarioFile.id)throw Error('wrong scenario');
+      return reply({ok:true,document:status.scenarioFile})
+    }
     if (module === 'scenario' && action === 'capture' && status.scenarios.some(x => x.id === args.key))
       return reply({ok:true, scenario_capture:false});
     if (module === 'speed' && action === 'status') return reply({ok:true,running:false});
@@ -180,6 +184,9 @@ function installMocks(initial) {
           api.unexpected.push(path);
         } else if (body.id !== status.active || body.revision !== status.revision) {
           result = {ok:false, message:'Настройки изменились в другой вкладке. Откройте редактор заново'};
+        } else if(status.scenarioFile&&body.module==='library'&&body.action==='import_file'){
+          status.scenarios.push({id:'0000000000000003',custom:true,name:body.args.name});
+          status.pending=true;status.revision++;
         } else if(status.backupTest&&body.module==='system'&&body.action==='restore'){
           status.pending=true;status.revision++;
           status.changes={sections:['restore'],scenarios:[]};
@@ -454,7 +461,8 @@ async function sharedPool(browser,errors){
 }
 
 async function setupStart(browser,errors){
-  const fresh={...status(),quick_setup_id:'12345',router_configured:false,peer:'192.0.2.35',preferred:'DIRECT',channels:['DIRECT','LOADBALANCE']};
+  const fresh={...status(),quick_setup_id:'12345',router_configured:false,peer:'192.0.2.35',preferred:'DIRECT',channels:['DIRECT','LOADBALANCE'],
+    source_rules:['MATCH,DIRECT'],targets:[{value:'DIRECT',label:'Direct'},{value:'SELECTOR',label:'Selector'}]};
   for(const action of ['later','finish','apply']){
     const page=await openPanel(browser,'quick-setup',{...fresh,pending:action==='apply',failFirst:action==='apply'},errors);
     const wizard=page.locator('#wizard');
@@ -472,8 +480,18 @@ async function setupStart(browser,errors){
       await wizard.locator('select').first().selectOption(B);
       await page.waitForFunction(()=>state.planned==='0000000000000002');
       await button(wizard,'DNS').click();
-      await wizard.locator('select').first().selectOption('redir-host');
+      await wizard.locator('#wizard-dns-client').waitFor();
+      assert.equal(await wizard.locator('#wizard-dns-scenario').getAttribute('data-scenario'),B);
+      assert.equal(await wizard.locator('#wizard-dns-workspace .dns-toolbar button').count(),3);
+      assert.equal(await button(wizard,'Очистить кеш DNS').count(),0);
+      await wizard.locator('#wizard-dns-diagnostics-open').click();
+      await wizard.locator('#wizard-dns-diagnostics[open]').waitFor();
+      await page.keyboard.press('Escape');
+      await button(wizard,'Редактировать сценарий').click();
+      await page.locator('#dns-mode').selectOption('redir-host');
+      await page.locator('#draft-save').click();
       await page.waitForFunction(()=>state.draft?.mode==='redir-host');
+      await wizard.locator('#wizard-dns-mode-select').filter({hasText:'RealIP'}).waitFor();
       assert(await page.locator('#draft-bar').isHidden());
       await page.setViewportSize({width:360,height:720});
       assert(await page.locator('#menu-toggle').isHidden());
@@ -516,6 +534,40 @@ async function setupStart(browser,errors){
   await navigate(upgraded,'quick-setup');
   assert.equal(await button(upgraded.locator('#wizard'),'Настроить позже').count(),0);
   return {ok:true};
+}
+async function scenarioFiles(browser,errors){
+  const scenarioFile={id:B,revision:'r1',rules:[],profile:{name:'B',base:'custom',fallback:'DIRECT',
+    dns:{fake_ip:false,groups:[]},geodata:{included:[],excluded:[],names:{},sources:{},route:null},removed_rules:[]}};
+  const page=await openPanel(browser,'scenarios',{...status(),scenarioFile},errors);
+  const tools=page.locator('#scenarios-extra'),dialog=page.locator('#scenario-file-dialog');
+  await button(tools,'Экспорт сценария').click();
+  await dialog.locator('select').selectOption(B);
+  const received=page.waitForEvent('download');
+  await button(dialog,'Скачать JSON').click();
+  const download=await received;
+  assert.equal(download.suggestedFilename(),'uvpnc-scenario-'+B+'.json');
+  assert.deepEqual(JSON.parse(fs.readFileSync(await download.path(),'utf8')),scenarioFile);
+  await button(tools,'Импорт сценария').click();
+  const file=dialog.locator('input[type=file]');
+  await file.setInputFiles({name:'invalid.json',mimeType:'application/json',buffer:Buffer.from('{')});
+  await dialog.getByRole('alert').filter({hasText:'Ошибка синтаксиса'}).waitFor();
+  assert(await button(dialog,saveLabel).isDisabled());
+  await file.setInputFiles(await download.path());
+  const name=dialog.locator('input[type=text]');
+  await page.waitForFunction(()=>document.querySelector('#scenario-file-dialog input[type=text]').value==='B (2)');
+  await name.fill('Новый из файла');
+  await page.setViewportSize({width:360,height:720});
+  assert(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await button(dialog,saveLabel).click();
+  await dialog.waitFor({state:'hidden'});
+  const result=await page.evaluate(()=>({writes:testAPI.submissions,active:state.active,pending:state.pending}));
+  assert.equal(result.active,A);assert(result.pending);
+  assert.equal(result.writes.length,1);
+  const {path,body}=result.writes[0];
+  assert.equal(path,'native/edit');assert.equal(body.module,'library');assert.equal(body.action,'import_file');
+  assert.equal(body.args.name,'Новый из файла');
+  assert.deepEqual(body.args.document,scenarioFile);
+  return {ok:true}
 }
 async function scenarios(browser, errors) {
   const page = await openPanel(browser, 'scenarios', status(), errors);
@@ -1181,7 +1233,7 @@ async function main() {
     '--disable-background-networking', '--disable-sync', '--no-first-run',
     '--disable-component-update', '--host-resolver-rules=MAP * ~NOTFOUND'
   ]});
-  const tests = [setupStart, sharedPool, scenarios, dns, dnsGroupOrder, domainScope, routes, auditRouter, routerConflicts, emergencyRouter, restoreRouterOS, networkAccess, routeScope, staleTask, availability, nestedOr];
+  const tests = [setupStart, sharedPool, scenarios, scenarioFiles, dns, dnsGroupOrder, domainScope, routes, auditRouter, routerConflicts, emergencyRouter, restoreRouterOS, networkAccess, routeScope, staleTask, availability, nestedOr];
   let failed = 0, broken = 0;
   try {
     for (const test of tests) {

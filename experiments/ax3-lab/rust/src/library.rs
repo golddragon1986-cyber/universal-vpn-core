@@ -42,22 +42,58 @@ pub fn resolve(data: &Value, id: &str, v: &mut Value) -> Checked<String> {
     let selected = row(v, id)?;
     Ok(text(selected.get("source").unwrap_or(&selected["id"])).into())
 }
+fn unique_name(v:&Value, name:&str, except:Option<&str>) -> Checked<()> {
+    if name.is_empty() || name.len()>240 || name.chars().any(char::is_control)
+        || v["scenarios"].as_array().into_iter().flatten()
+            .any(|r| r["name"]==name && (except.is_none() || r["id"].as_str()!=except)) {
+        return Err("Укажите уникальное название сценария");
+    }
+    Ok(())
+}
+
+fn insert(data:&mut Value, v:&Value, source:&str, item:Value)->Checked<String>{
+    if data["entries"].as_object().is_some_and(|o|o.len()>=128) {
+        return Err("Достигнут лимит сценариев");
+    }
+    let name=text(&item["name"]);
+    let id=uid(&format!("{source}-{name}-{:?}",std::time::SystemTime::now()));
+    if row(v,&id).is_ok() || data["entries"].get(&id).is_some(){return Err("Укажите уникальное название сценария")}
+    data["entries"][&id]=item;
+    Ok(id)
+}
+
+// Ignore the file's ID and revision. A subscription scenario must use a
+// transport that actually exists in this installation, never a file path.
+pub(crate) fn import_entry(data:&mut Value, v:&Value, args:&Value)->Checked<String>{
+    let document=&args["document"];
+    if !document.is_object() || serde_json::to_vec(document).map_or(true,|b|b.len()>2*1024*1024){
+        return Err("Выберите JSON сценария размером до 2 МиБ");
+    }
+    let name=text(&args["name"]).trim();
+    unique_name(v,name,None)?;
+    let (source,kind)=if let Some(profile)=document.get("profile"){
+        let kind=text(&profile["base"]);
+        if kind!="custom" && !PRESETS.iter().any(|(key,_)|*key==kind) {
+            return Err("Неизвестная основа сценария");
+        }
+        let template=row(v,&uid("all"))?;
+        (text(&template["source"]),json!(kind))
+    }else{
+        let local=row(v,text(&args["key"]))?;
+        if local["custom"]==true || local["builtin"]==true || !text(&local["kind"]).is_empty(){
+            return Err("Выберите исходный профиль на этом устройстве");
+        }
+        (text(&local["id"]),Value::Null)
+    };
+    row(v,source)?;
+    insert(data,v,source,json!({"name":name,"source":source,"kind":kind}))
+}
+
 pub fn edit(data: &mut Value, action: &str, args: &Value, v: &Value, base: &Value) -> Checked<()> {
     let key = text(&args["key"]);
     let name = text(&args["name"]).trim();
     let item = row(v, key)?;
-    if action != "delete"
-        && (name.is_empty()
-            || name.len() > 240
-            || name.chars().any(char::is_control)
-            || v["scenarios"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|r| r["name"] == name && (action != "rename" || r["id"] != key)))
-    {
-        return Err("Укажите уникальное название сценария");
-    }
+    if action != "delete" { unique_name(v,name,(action=="rename").then_some(key))?; }
     match action {
         "rename" if item["custom"] == true => data["entries"][key]["name"] = name.into(),
         "delete" if item["custom"] == true => {
@@ -70,10 +106,6 @@ pub fn edit(data: &mut Value, action: &str, args: &Value, v: &Value, base: &Valu
                 .remove(key);
         }
         "create" | "clone" => {
-            if data["entries"].as_object().is_some_and(|o| o.len() >= 128) {
-                return Err("Достигнут лимит сценариев");
-            }
-            let id = uid(&format!("{key}-{name}-{:?}", std::time::SystemTime::now()));
             let mut new = json!({"name":name,"source":item.get("source").unwrap_or(&item["id"]),"kind":item["kind"]});
             if action == "create" {
                 new["kind"] = "custom".into()
@@ -89,7 +121,7 @@ pub fn edit(data: &mut Value, action: &str, args: &Value, v: &Value, base: &Valu
                     new["settings"] = old.clone()
                 }
             }
-            data["entries"][id] = new;
+            insert(data,v,key,new)?;
         }
         _ => return Err("Для редактирования создайте копию сценария"),
     };
@@ -218,6 +250,28 @@ pub(crate) fn render(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn file_import_allocates_an_inactive_copy_using_local_sources_only() {
+        let mut v=json!({"default":"a","active":"a","scenarios":[{"id":"a","name":"Root","profile":"P"}]});
+        let mut d=json!({});
+        resolve(&d,"a",&mut v).unwrap();
+        let original=v.clone();
+        let mut request=json!({"key":"../../not-a-path","name":"Added","document":{
+            "id":"a","profile":{"base":"custom","name":"Root"}}});
+        let id=import_entry(&mut d,&v,&request).unwrap();
+        assert_ne!(id,"a");
+        assert_eq!(d["entries"][&id],json!({"source":"a","name":"Added","kind":"custom"}));
+        assert_eq!(v,original);
+        request["document"]=json!({"id":"a","name":"Root"});
+        assert!(import_entry(&mut d,&v,&request).is_err());
+        request["key"]="a".into();
+        request["name"]="Root".into();
+        assert!(import_entry(&mut d,&v,&request).is_err());
+        request["name"]="Profile copy".into();
+        let other=import_entry(&mut d,&v,&request).unwrap();
+        assert_eq!(d["entries"][&other]["source"],"a");
+        assert_eq!(v["active"],"a");
+    }
     #[test]
     fn offline_template_edits_do_not_enable_activation() {
         for kind in ["outside-ru", "whitelist", "blocked"] {

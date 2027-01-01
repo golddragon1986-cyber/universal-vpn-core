@@ -619,11 +619,11 @@ main{padding-top:10px}
   #overview :is(.metrics,.overview-left>.box,#subscriptions-summary,#usage-card){grid-column:1/-1}
   #active-card,#system-card{order:-1}
 }
-#dns-params .dns-choices{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1.65fr) minmax(118px,1fr) auto;gap:10px;align-items:end}
-#dns-params .dns-choices>*{min-width:0}
-#dns-params select{width:100%;text-overflow:ellipsis}
-@media(max-width:1120px){#dns-params .dns-choices{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media(max-width:650px){#dns-params .dns-choices{grid-template-columns:minmax(0,1fr)}}
+:is(#dns-params,#wizard-dns-params) .dns-choices{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1.65fr) minmax(118px,1fr) auto;gap:10px;align-items:end}
+:is(#dns-params,#wizard-dns-params) .dns-choices>*{min-width:0}
+:is(#dns-params,#wizard-dns-params) select{width:100%;text-overflow:ellipsis}
+@media(max-width:1120px){:is(#dns-params,#wizard-dns-params) .dns-choices{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:650px){:is(#dns-params,#wizard-dns-params) .dns-choices{grid-template-columns:minmax(0,1fr)}}
 #json-tools{justify-content:flex-start}
 #json-tools label{display:flex;flex-direction:row;align-items:center;font-weight:400}
 #json-tools input[type=checkbox]{flex-shrink:0;margin:0}

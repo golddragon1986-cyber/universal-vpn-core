@@ -216,7 +216,7 @@ fn draft_error(row: &Value) -> bool {
     let action = s(&row["action"]);
     match (module, action) {
         ("" | "scenario", "draft") | ("scenario", "settings" | "select")
-        | ("channel", "select") | ("library", "create" | "clone" | "rename" | "delete")
+        | ("channel", "select") | ("library", "create" | "clone" | "rename" | "delete" | "import_file")
         | ("automation", "save_task" | "delete_task" | "save_balancer" | "delete_balancer" | "profile_strategy" | "clone_profile")
         | ("network", "upsert" | "replace" | "reset" | "remove" | "toggle" | "up" | "down"
             | "client_change" | "client_lease" | "domain_filters" | "domain_clear" | "domain_dns"
@@ -239,7 +239,7 @@ fn inspection(module: &str, action: &str) -> bool {
                 | ("geo", "browse" | "catalog" | "index_search")
                 | ("network", "routes_page" | "router_zones")
                 | ("router" | "scenario", "inspect")
-                | ("scenario", "legacy" | "lookup" | "capture")
+                | ("scenario", "legacy" | "lookup" | "capture" | "export_file")
                 | ("system", "legacy_preview" | "veth-check" | "memory-read")
                 | ("upgrade", "status" | "versions" | "preview")
                 | ("image", "check")

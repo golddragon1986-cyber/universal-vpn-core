@@ -31,7 +31,80 @@ function library(v){
     try{await save('library',action,{key:item.id,name:n.value},version);d.close()}catch(err){error.textContent=err.message}finally{submit.disabled=false}};
   d.append(f);document.body.append(d);d.onclose=()=>d.remove();d.showModal();n.select()
  }
- const actions=row(writeButton('Новый сценарий',()=>nameDialog('create',current())),link('Автопереключение','scheduler'));
+ function fileDialog(importing){
+  const version={id:v.active,revision:v.revision},limit=2*1024*1024;
+  const d=el('dialog'),f=el('form','dialog-card stack'),error=el('p','negative');
+  d.id='scenario-file-dialog';d.setAttribute('aria-labelledby','scenario-file-title');
+  const title=el('h2','',importing?'Импорт сценария':'Экспорт сценария');
+  title.id='scenario-file-title';error.setAttribute('role','alert');
+  const options=items=>items.map(r=>[r.id,[r.subscription,label(r)].filter(Boolean).join(' · ')]);
+  const local=entries.filter(item=>!item.kind&&!item.custom&&!item.builtin);
+  const target=select(options(entries),v.planned||v.active);
+  const transport=select([['','Выберите исходный профиль'],...options(local)]);
+  const binding=field('Профиль на этом устройстве',transport);binding.hidden=true;
+  const file=input('','file'),name=input(),summary=note('');
+  file.accept='.json,application/json';file.required=true;name.required=true;name.maxLength=100;
+  name.autocomplete='off';name.disabled=true;
+  const submit=el('button','primary',importing?'Сохранить в черновик':'Скачать JSON');
+  submit.disabled=importing||!target.value;
+  let documentData=null,sequence=0;
+  const check=()=>{if(stale(version))throw Error('Список сценариев изменился. Обновите страницу.')};
+  file.onchange=async()=>{
+    const attempt=++sequence,chosen=file.files[0];
+    documentData=null;name.value=summary.textContent=error.textContent='';
+    name.disabled=submit.disabled=binding.hidden=true;transport.required=false;
+    if(!chosen)return;
+    try{
+      if(chosen.size>limit)throw Error('Файл должен быть не больше 2 МиБ');
+      const doc=JSON.parse((await chosen.text()).replace(/^\uFEFF/,''));
+      if(attempt!==sequence||!d.open)return;
+      check();
+      if(!doc||typeof doc.id!=='string'||typeof doc.revision!=='string'||!Array.isArray(doc.rules)||
+         !(doc.profile?.base||doc.references&&Array.isArray(doc.dns_groups)))throw Error('Выберите JSON-файл сценария UvpnC');
+      const original=String(doc.profile?.name||doc.name||chosen.name.replace(/\.json$/i,'')).trim().slice(0,90);
+      let candidate=original,i=2;
+      while(entries.some(r=>r.name===candidate))candidate=original+' ('+(i++)+')';
+      name.value=candidate;name.disabled=false;
+      if(!doc.profile){
+        const source=entries.find(r=>r.id===doc.id);
+        transport.value=local.find(r=>r.id===(source?.source||doc.id))?.id||'';
+        binding.hidden=false;transport.required=true;
+      }
+      summary.replaceChildren(el('span','','Правил'),' · '+doc.rules.length);
+      documentData=doc;submit.disabled=false;
+    }catch(e){if(attempt===sequence)error.textContent=e instanceof SyntaxError?'Ошибка синтаксиса JSON. Проверьте кавычки, запятые и скобки.':e.message}
+  };
+  f.append(title,...(importing?[field('Файл сценария JSON',file),field('Название',name),binding,summary]:[field('Сценарий',target)]),
+   note(importing?'Появится новый сценарий в черновике. Текущий маршрут и сценарий сохранятся.':'Файл содержит правила и настройки DNS. VPN-соединения, ключи и файлы GeoDAT не включаются.'),
+   error,row(button('Отмена',()=>d.close()),submit));
+  f.onsubmit=async event=>{
+    event.preventDefault();if(d.inert)return;
+    d.inert=true;error.textContent='';
+    try{
+      check();
+      if(importing){
+        if(!documentData)throw Error('Выберите JSON-файл сценария UvpnC');
+        await save('library','import_file',{name:name.value.trim(),key:transport.value,document:documentData},version)
+      }else{
+        const {document:doc}=await moduleRun('scenario','export_file',{key:target.value},version);
+        check();if(!d.open)return;
+        const blob=text=>new Blob([text],{type:'application/json'});
+        let data=blob(JSON.stringify(doc,null,2));
+        if(data.size>limit)data=blob(JSON.stringify(doc));
+        if(data.size>limit)throw Error('Файл должен быть не больше 2 МиБ');
+        const anchor=el('a'),url=URL.createObjectURL(data);
+        anchor.href=url;anchor.download='uvpnc-scenario-'+target.value+'.json';
+        anchor.click();setTimeout(()=>URL.revokeObjectURL(url),2000)
+      }
+      d.close()
+    }catch(e){error.textContent=e.message}
+    finally{d.inert=false}
+  };
+  d.append(f);document.body.append(d);d.onclose=()=>d.remove();d.showModal()
+ }
+ const actions=row(writeButton('Новый сценарий',()=>nameDialog('create',current())),
+   writeButton('Импорт сценария',()=>fileDialog(true)),writeButton('Экспорт сценария',()=>fileDialog(false)),
+   link('Автопереключение','scheduler'));
  host.replaceChildren(actions);
  const nodes=$('scenarios-list').children;
  if(!entries.some(item=>item.kind==='blocked'))actions.append(mutate(v.network?.blocked_ready?'Обновить GeoDAT':'Загрузить GeoDAT',()=>save('geo','preset',{key:'blocked'})));

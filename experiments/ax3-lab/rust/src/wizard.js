@@ -581,23 +581,11 @@ function scenario(v){
     ...(v.quick_setup_id?[]:[line(mutate('Сохранить выбор',next))]),hint('Сценарий и канал можно менять независимо, если новый профиль содержит выбранный канал.'))]
 }
 function network(v,page){
-  const n=v.network||{},dns=page==='dns';
-  const title=dns?'Группы и режим DNS':'Устройства и политики';
-  const extra=stack();
-  const box=card(title,null);
-  if(dns){
-    const settings=v.draft||v.settings;
-    const mode=writeControl(pick([['fake-ip','FakeIP'],['redir-host','RealIP']],settings?.mode));
-    const storeMode=async()=>{
-      const out=await request('native/draft',{id:v.active,revision:v.revision,settings:{...settings,mode:mode.value}});
-      await refresh(true);toast(out.message||(out.applied?'Изменения применены':'Режим DNS сохранён в черновике'))
-    };
-    if(!settings)mode.disabled=true;
-    selectOnChange(v,mode,storeMode);
-    const saveMode=v.quick_setup_id?[]:[mutate(window.subscriptionScenario?.(v,v.planned||v.active)?'Применить режим':'Сохранить режим',storeMode,!settings)];
-    box.append(spread(field('Режим DNS сценария',mode),line(...saveMode,button('Параметры и JSON',()=>openSettings()))),
-      hint('Серверы сценария · '+(list(v.dns?.upstreams).join(', ')||'Определяются профилем')),
-      hint('Режим DNS · '+(v.dns?.mode==='fake-ip'?'FakeIP':'RealIP')+' · политик '+(n.summary?.policies||0)))
+  const n=v.network||{},extra=stack();
+  const box=card(page==='dns'?'DNS':'Устройства и политики',null);
+  if(page==='dns'){
+    const params=stack();params.id='wizard-dns-params';box.append(params);
+    extra.id='wizard-dns-extra'
   }else{
     const peer=v.peer,valid=peer&&/^\d{1,3}(?:\.\d{1,3}){3}$/.test(peer);
     const existing=list(n.clients).find(r=>r.address===peer);
