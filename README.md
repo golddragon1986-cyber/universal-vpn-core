@@ -151,7 +151,7 @@ The router follows the rules for each device. If a VPN server stops responding, 
 
 </details>
 
-**[Open the wiki](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/English)** · [Troubleshooting](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Troubleshooting) · [Latest release](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest)
+**[Open the wiki](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/English)** · [Troubleshooting](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Troubleshooting) · [Latest release](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest) · [Uninstall](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Recovery-and-removal#uninstall)
 
 ---
 
@@ -306,4 +306,4 @@ The router follows the rules for each device. If a VPN server stops responding, 
 
 </details>
 
-**[Открыть вики](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Русский)** · [Диагностика](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Диагностика) · [Последний релиз](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest)
+**[Открыть вики](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Русский)** · [Диагностика](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Диагностика) · [Последний релиз](https://github.com/golddragon1986-cyber/universal-vpn-core/releases/latest) · [Удаление](https://github.com/golddragon1986-cyber/universal-vpn-core/wiki/Отключение-и-удаление#uninstall)
